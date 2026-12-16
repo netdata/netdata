@@ -1533,7 +1533,10 @@ impl MatrixLanes {
         // The merge has completed. Go transfers its logical credits before
         // rejecting the two values at the invariant boundary.
         self.invariant_mixed |= mixed
-            && matches!(self.consumer, MatrixConsumer::Invariant | MatrixConsumer::RootInvariant);
+            && matches!(
+                self.consumer,
+                MatrixConsumer::Invariant | MatrixConsumer::RootInvariant
+            );
         if self.consumer == MatrixConsumer::Vector {
             // gatherVector takes the float first. The histogram left at that time
             // can never match a later evaluation timestamp.
@@ -2414,7 +2417,10 @@ impl<'q> Graph<'q> {
                 Operation::Map(_) | Operation::Info => child,
                 Operation::Absence(_)
                     if matches!(&query.expression.arena[node.ast].expression,
-                        Expr::Call { function: Some(function), .. } if function.name == "absent_over_time") => Drop,
+                        Expr::Call { function: Some(function), .. } if function.name == "absent_over_time") =>
+                {
+                    Drop
+                }
                 Operation::Selector(_)
                 | Operation::Absence(_)
                 | Operation::Scalar(_)
@@ -2602,12 +2608,16 @@ impl<'q> Graph<'q> {
         control: &Control,
         account: &'q QueryAccounting,
     ) -> Result<Option<Self>, ExecutionError> {
-        if !matches!(query.expression.arena[root_ast].value_type, ValueType::Vector | ValueType::Scalar) {
+        if !matches!(
+            query.expression.arena[root_ast].value_type,
+            ValueType::Vector | ValueType::Scalar
+        ) {
             return Ok(None);
         }
         let header = prepared.evaluator_header();
         let mut grid = scope.unwrap_or_else(|| Grid::from(header));
-        if grid.interval_ms < 0 && grid.start_ms == grid.end_ms
+        if grid.interval_ms < 0
+            && grid.start_ms == grid.end_ms
             && matches!(&query.expression.arena[node].expression, Expr::Call {
                 function: Some(f), arguments,
             } if matches!(f.name, "timestamp" | "start_timestamp")
@@ -2716,7 +2726,10 @@ impl<'q> Graph<'q> {
                     step_ms: lookup.interval_ms,
                     lookback_ms,
                 };
-                let moving_smooth = if smoothed && !fixed && (scope.is_some() || prepared.header.step_ms != 0) {
+                let moving_smooth = if smoothed
+                    && !fixed
+                    && (scope.is_some() || prepared.header.step_ms != 0)
+                {
                     let lookback = schedule.lookback_ms;
                     let width = lookback.checked_mul(2);
                     let lower_ms = width.and_then(|width| schedule.start_ms.checked_sub(width / 2));
@@ -3546,8 +3559,8 @@ impl<'q> Graph<'q> {
         };
         let forward_window = (average.matrix_call == MatrixCall::Window
             && (!average.clock.fixed || parent.fixed.is_some()))
-            .then(|| subquery::ForwardWindow::new(&parent, average.clock))
-            .flatten();
+        .then(|| subquery::ForwardWindow::new(&parent, average.clock))
+        .flatten();
         Self::raw(
             parent,
             maps,
@@ -3561,7 +3574,8 @@ impl<'q> Graph<'q> {
             GraphInput::Subquery(SubquerySpec {
                 child,
                 inner,
-                ring_capacity: (average.matrix_call == MatrixCall::Window).then_some(average.ring_capacity),
+                ring_capacity: (average.matrix_call == MatrixCall::Window)
+                    .then_some(average.ring_capacity),
                 forward_window,
                 outer_width_ms: average.schedule.width,
                 clock: average.clock,
@@ -4581,7 +4595,8 @@ impl<'q> Graph<'q> {
             }
             collisions
         } else {
-            let appendable = grew || nodes[input].dynamic
+            let appendable = grew
+                || nodes[input].dynamic
                 || matches!(inputs[input], RuntimeState::ComputedAggregate(_));
             CollisionState::new_with_growth(
                 labels.len(),
@@ -4755,7 +4770,11 @@ impl<'q> Graph<'q> {
         for node in self.nodes.iter_mut().rev() {
             if node.prepare_label {
                 node.label_operation = Some(crate::label_functions::LabelOperation::prepare(
-                    &compiled.expression, node.ast, prepared, account, control,
+                    &compiled.expression,
+                    node.ast,
+                    prepared,
+                    account,
+                    control,
                 )?);
                 node.prepare_label = false;
             }
@@ -4783,7 +4802,9 @@ impl<'q> Graph<'q> {
             .iter()
             .any(|g| g.arguments.is_some() && (g.binary.is_some() || g.subquery.is_some()));
         // A generic or rejected call can fail before its sibling is expanded.
-        let defer_input = chains.iter().any(|g| g.root_plan.matrix_call != MatrixCall::Window);
+        let defer_input = chains
+            .iter()
+            .any(|g| g.root_plan.matrix_call != MatrixCall::Window);
         pending.push((chains.len() - 1, defer_input, false, false));
         while let Some((id, deferred, private, visited)) = pending.pop() {
             if visited {
@@ -4880,13 +4901,22 @@ impl<'q> Graph<'q> {
             for resource in resources {
                 merge(resource)?;
             }
-        } else if let Some(failed) = resources.iter().position(|resource| resource.expansion_failed) {
+        } else if let Some(failed) = resources
+            .iter()
+            .position(|resource| resource.expansion_failed)
+        {
             // Expansion carries its own warnings and those of the matrix call's earlier arguments.
             let chain = &chains[resources[failed].operand];
             if let Some(arguments) = &chain.arguments {
-                for arg in arguments.iter().filter(|arg| arg.before_input && arg.owner == 0) {
+                for arg in arguments
+                    .iter()
+                    .filter(|arg| arg.before_input && arg.owner == 0)
+                {
                     let subtree = chains[arg.graph].subtree_start..=arg.graph;
-                    for resource in resources.iter_mut().filter(|r| subtree.contains(&r.operand)) {
+                    for resource in resources
+                        .iter_mut()
+                        .filter(|r| subtree.contains(&r.operand))
+                    {
                         merge(resource)?;
                     }
                 }

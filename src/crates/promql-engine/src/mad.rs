@@ -5,7 +5,9 @@ use crate::{
     accounting::QueryAccounting,
     annotations::AnnotationKind,
     range_numeric::{NumericRangeInput, NumericRangeOutput, scan},
-    range_quantile_rank::{FirstPass, NAN_KEY, Plan, Selector, ZERO_KEY, ordered_key, ordered_value},
+    range_quantile_rank::{
+        FirstPass, NAN_KEY, Plan, Selector, ZERO_KEY, ordered_key, ordered_value,
+    },
     storage::{Control, Series, StorageError},
     value::{SampleRef, SampleValueRef},
 };

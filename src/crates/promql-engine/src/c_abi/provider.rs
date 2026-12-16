@@ -632,17 +632,16 @@ impl<'a> storage::SeriesSelection for Selection<'a> {
 impl storage::Series for Series<'_> {
     type Owner = storage::TrackResources;
     fn native_selector_span(&self) -> storage::SelectorSpan {
-        self.owner
-            .provider
-            .table
-            .series_selector_span
-            .map_or_else(storage::SelectorSpan::default, |span| unsafe {
+        self.owner.provider.table.series_selector_span.map_or_else(
+            storage::SelectorSpan::default,
+            |span| unsafe {
                 let span = span(self.owner.handle);
                 storage::SelectorSpan {
                     first_ms: span.first_ms,
                     widest_ms: span.widest_ms,
                 }
-            })
+            },
+        )
     }
     #[cfg(feature = "qualification")]
     fn qualification_handle(&self) -> *const std::ffi::c_void {
@@ -868,7 +867,10 @@ impl Cursor<'_> {
         let provider = self.owner.provider;
         let mut error = types::Bytes::default();
         let status = unsafe {
-            provider.table.cursor_release.expect("validated cursor release")(
+            provider
+                .table
+                .cursor_release
+                .expect("validated cursor release")(
                 provider.table.context,
                 self.owner.handle,
                 from_ms,
@@ -884,7 +886,10 @@ impl Cursor<'_> {
         let provider = self.owner.provider;
         let mut error = types::Bytes::default();
         let status = unsafe {
-            provider.table.cursor_window.expect("validated cursor window")(
+            provider
+                .table
+                .cursor_window
+                .expect("validated cursor window")(
                 provider.table.context,
                 self.owner.handle,
                 first_ms,

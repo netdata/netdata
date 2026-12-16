@@ -201,7 +201,10 @@ fn completed_float_map_join_avoids_repeated_operand_reads() {
                         .load(std::sync::atomic::Ordering::Relaxed) as u64
                 );
                 // Both operands select every member for the three output ticks.
-                assert_eq!(counters.peak.load(std::sync::atomic::Ordering::Relaxed), 2 * count);
+                assert_eq!(
+                    counters.peak.load(std::sync::atomic::Ordering::Relaxed),
+                    2 * count
+                );
                 println!(
                     "{{\"float_map_join\":\"{function}\",\"rows\":{count},\"page_size\":{page_size},\"fetched\":{},\"read\":{},\"queryable\":{},\"work\":{},\"workspace_peak\":{}}}",
                     observed.samples_fetched,
@@ -788,7 +791,10 @@ fn single_tick_set_operators_preserve_complete_paged_results() {
                                 as u64
                         );
                         // The two set operands each select count members at the shared tick.
-                        assert_eq!(counters.peak.load(std::sync::atomic::Ordering::Relaxed), 2 * count);
+                        assert_eq!(
+                            counters.peak.load(std::sync::atomic::Ordering::Relaxed),
+                            2 * count
+                        );
                         println!(
                             "{{\"instant_set_rows\":{count},\"page_size\":{page_size},\"delayed\":{delayed},\"operator\":\"{operator}\",\"request\":\"{request:?}\",\"fetched\":{},\"read\":{},\"queryable\":{},\"work\":{},\"workspace_peak\":{}}}",
                             observed.samples_fetched,
@@ -894,7 +900,10 @@ fn instant_histogram_set_replay_avoids_repeated_full_discovery() {
                         .load(std::sync::atomic::Ordering::Relaxed) as u64
                 );
                 // Three groups each have two bucket selectors over both source members.
-                assert_eq!(counters.peak.load(std::sync::atomic::Ordering::Relaxed), 3 * 2 * 2);
+                assert_eq!(
+                    counters.peak.load(std::sync::atomic::Ordering::Relaxed),
+                    3 * 2 * 2
+                );
                 println!(
                     "{{\"instant_histogram\":true,\"page_size\":{page_size},\"delayed\":{delayed},\"request\":\"{request:?}\",\"fetched\":{},\"read\":{},\"queryable\":{},\"work\":{},\"workspace_peak\":{}}}",
                     observed.samples_fetched,
@@ -1494,7 +1503,10 @@ fn raw_float_average_reuses_validated_acquisition_without_extra_reads() {
             );
             // The 1s and 2s samples participate in all eight windows on each member.
             // Their first delivery supplies every subsequent window on the retained cursor.
-            assert_eq!(report.observations.statistics.samples.samples_read, (2 * count) as u64);
+            assert_eq!(
+                report.observations.statistics.samples.samples_read,
+                (2 * count) as u64
+            );
             let work = report.observations.work;
             let fetched = report.observations.samples_fetched;
             println!(
@@ -1610,12 +1622,20 @@ fn label_heavy_join_discards_output_with_exact_series_and_statistics() {
             Ok(())
         }
         fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), AccountedVec<u8>> {
-            let OutputChunk::Series { series_id, labels, points } = chunk else {
+            let OutputChunk::Series {
+                series_id,
+                labels,
+                points,
+            } = chunk
+            else {
                 panic!("series output");
             };
             assert_eq!(labels.len(), 1);
             assert_eq!(labels[0].name, b"instance");
-            let instance: usize = std::str::from_utf8(labels[0].value).unwrap().parse().unwrap();
+            let instance: usize = std::str::from_utf8(labels[0].value)
+                .unwrap()
+                .parse()
+                .unwrap();
             assert!(instance < self.count);
             assert_eq!(labels[0].value, instance.to_string().as_bytes());
             assert_eq!(self.ids[instance].get_or_insert(series_id), &series_id);
@@ -1636,7 +1656,13 @@ fn label_heavy_join_discards_output_with_exact_series_and_statistics() {
         fn commit(&mut self, observations: &QueryObservations) -> Result<(), AccountedVec<u8>> {
             assert_eq!(self.next, 2 * self.count);
             assert!(self.per_tick.iter().all(|&count| count == 2));
-            assert_eq!(self.ids.iter().collect::<std::collections::BTreeSet<_>>().len(), self.count);
+            assert_eq!(
+                self.ids
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len(),
+                self.count
+            );
             assert_eq!(observations.output_samples, (2 * self.count) as u64);
             assert_eq!(
                 observations.statistics.samples.total_queryable_samples,
@@ -3147,7 +3173,10 @@ fn output_identity_full_hash_alias_after_growth_keeps_distinct_labels() {
                     } else {
                         assert_eq!(label, values[1]);
                         assert_eq!(row.series_id, 9);
-                        assert_eq!(actual, [(3000, (-2.0f64).to_bits()), (4000, (-2.0f64).to_bits())]);
+                        assert_eq!(
+                            actual,
+                            [(3000, (-2.0f64).to_bits()), (4000, (-2.0f64).to_bits())]
+                        );
                     }
                 } else {
                     assert_eq!(&*row.labels.0[0].name, b"instance");

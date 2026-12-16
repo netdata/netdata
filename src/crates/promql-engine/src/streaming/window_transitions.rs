@@ -39,7 +39,9 @@ impl Transitions {
             if sample.time_ms > lower && !sample.value.is_stale() {
                 row.samples_read(weight(sample.value));
                 if failure.is_none() {
-                    failure = Self::receive(state, scan, operator, tick, sample, 0, &arithmetic, work).err();
+                    failure =
+                        Self::receive(state, scan, operator, tick, sample, 0, &arithmetic, work)
+                            .err();
                 }
             }
             Ok(Some(sample.time_ms))
@@ -65,7 +67,13 @@ impl Transitions {
         row: &Row,
         work: &mut WindowWork,
     ) -> Result<(), ExecutionError> {
-        let WindowOperator::Transitions { kind, start_timestamps, anchored: false, .. } = operator else {
+        let WindowOperator::Transitions {
+            kind,
+            start_timestamps,
+            anchored: false,
+            ..
+        } = operator
+        else {
             unreachable!("ordinary moving transitions");
         };
         let lower = tick - scan.schedule.width;
@@ -88,18 +96,32 @@ impl Transitions {
             ));
         }
         let state = state.as_deref_mut().expect("transition slots");
-        if state.previous.as_ref().is_some_and(|point| point.time_ms() <= lower) {
+        if state
+            .previous
+            .as_ref()
+            .is_some_and(|point| point.time_ms() <= lower)
+        {
             state.previous = None;
         }
         let previous = state.previous.as_ref().map(Previous::time_ms);
         let changed = Previous::advance_with(
-            &mut state.previous, sample, kind, start_timestamps, HistogramWork::streaming(row),
-        ).map_err(fold_error)?;
+            &mut state.previous,
+            sample,
+            kind,
+            start_timestamps,
+            HistogramWork::streaming(row),
+        )
+        .map_err(fold_error)?;
         // Only windows that still contain the predecessor count this transition.
-        let changed_windows = previous.filter(|_| changed)
+        let changed_windows = previous
+            .filter(|_| changed)
             .map_or(0, |time| scan.live_memberships(time, lower, capacity));
         state.windows.credit(
-            &mut state.active.units, skip..live, weight(sample.value), row.account, |slot| &mut slot.units,
+            &mut state.active.units,
+            skip..live,
+            weight(sample.value),
+            row.account,
+            |slot| &mut slot.units,
         );
         if changed_windows > skip {
             // The pair leaves when its first member expires. Go's signed
@@ -139,9 +161,14 @@ impl Transitions {
         if visible > scan.ticks.end_ms || first.time_ms <= visible - scan.schedule.width {
             return None;
         }
-        Some((visible, fold_error(FoldError::NonAdvancingMerge {
-            kind, time_ms: first.time_ms,
-        }).into()))
+        Some((
+            visible,
+            fold_error(FoldError::NonAdvancingMerge {
+                kind,
+                time_ms: first.time_ms,
+            })
+            .into(),
+        ))
     }
 
     pub(super) fn settle(
@@ -154,7 +181,9 @@ impl Transitions {
             return (Output::default(), 0);
         };
         let expired = slots.windows.settle(Transition::default());
-        let units = slots.windows.expire(&mut slots.active.units, expired.units, |slot| slot.units);
+        let units = slots
+            .windows
+            .expire(&mut slots.active.units, expired.units, |slot| slot.units);
         let changes = slots.active.changes;
         slots.active.changes = changes.wrapping_sub(expired.changes);
         if tick == scan.ticks.end_ms {
@@ -222,7 +251,10 @@ impl AnchoredTransitions {
             time_ms: sample.time_ms,
             start_time_ms: sample.start_time_ms,
             value: OwnedValue::from_sample_with(
-                sample.value, row.account, MemoryKind::Workspace, HistogramWork::streaming(row),
+                sample.value,
+                row.account,
+                MemoryKind::Workspace,
+                HistogramWork::streaming(row),
             ),
             units: weight(sample.value),
         });
@@ -244,7 +276,12 @@ impl AnchoredTransitions {
         if sample.time_ms <= lower {
             return Ok(());
         }
-        let WindowOperator::Transitions { kind, start_timestamps, .. } = operator else {
+        let WindowOperator::Transitions {
+            kind,
+            start_timestamps,
+            ..
+        } = operator
+        else {
             unreachable!("anchored transitions");
         };
         let capacity = scan.live_capacity(tick);
@@ -254,28 +291,52 @@ impl AnchoredTransitions {
             sample.time_ms > nominal_start.wrapping_add(shift)
         };
         if self.windows.is_none() {
-            self.windows = Some(LiveSlots::new(capacity, AnchoredSlot::default, row.account)?);
+            self.windows = Some(LiveSlots::new(
+                capacity,
+                AnchoredSlot::default,
+                row.account,
+            )?);
         }
-        let previous_windows = self.previous.as_ref()
+        let previous_windows = self
+            .previous
+            .as_ref()
             .filter(|previous| previous.time_ms() > lower)
-            .map_or(0, |previous| scan.live_memberships(previous.time_ms(), lower, capacity));
+            .map_or(0, |previous| {
+                scan.live_memberships(previous.time_ms(), lower, capacity)
+            });
         let arithmetic = HistogramWork::streaming(row);
         let changed = if !(0..previous_windows.min(live)).any(interior) {
             Previous::replace_with(
-                &mut self.previous, sample, kind == FoldKind::Resets && start_timestamps, arithmetic,
+                &mut self.previous,
+                sample,
+                kind == FoldKind::Resets && start_timestamps,
+                arithmetic,
             )?;
             false
         } else {
-            Previous::advance_with(&mut self.previous, sample, kind, start_timestamps, arithmetic)
-                .map_err(fold_error)?
+            Previous::advance_with(
+                &mut self.previous,
+                sample,
+                kind,
+                start_timestamps,
+                arithmetic,
+            )
+            .map_err(fold_error)?
         };
-        for (index, window) in self.windows.as_mut().expect("anchored windows").live_mut(live).enumerate() {
+        for (index, window) in self
+            .windows
+            .as_mut()
+            .expect("anchored windows")
+            .live_mut(live)
+            .enumerate()
+        {
             add_units(&mut window.result.units, units, row.account);
             let interior = interior(index);
             window.interior |= interior;
-            window.result.changes = window.result.changes.wrapping_add(i64::from(
-                changed && interior && index < previous_windows,
-            ));
+            window.result.changes = window
+                .result
+                .changes
+                .wrapping_add(i64::from(changed && interior && index < previous_windows));
             work.folds = work.folds.saturating_add(u64::from(interior));
         }
         work.max_windows = work.max_windows.max(live as u64);
@@ -294,21 +355,29 @@ impl AnchoredTransitions {
     ) -> Result<(Output, u64, Option<i64>), ExecutionError> {
         let window = scan.schedule.rate_window(tick, false);
         let (request, offset) = range_clock.expect("anchored range clock");
-        let nominal_start = crate::range_float::RateInput::for_offset(window, request, offset).range_start_ms;
+        let nominal_start =
+            crate::range_float::RateInput::for_offset(window, request, offset).range_start_ms;
         let mut failure = None;
         let mut prime = None;
         if let Some(seed) = self.seed.take_if(|seed| seed.time_ms <= tick) {
             prime = Some(seed.time_ms);
             failure = match seed.value {
-                Ok(value) => self.receive(
-                    scan, operator, tick, nominal_start,
-                    SampleRef {
-                        time_ms: seed.time_ms,
-                        start_time_ms: seed.start_time_ms,
-                        value: value.as_ref(),
-                    },
-                    seed.units, row, work,
-                ).err(),
+                Ok(value) => self
+                    .receive(
+                        scan,
+                        operator,
+                        tick,
+                        nominal_start,
+                        SampleRef {
+                            time_ms: seed.time_ms,
+                            start_time_ms: seed.start_time_ms,
+                            value: value.as_ref(),
+                        },
+                        seed.units,
+                        row,
+                        work,
+                    )
+                    .err(),
                 Err(error) => Some(error.into()),
             };
         }
@@ -318,22 +387,37 @@ impl AnchoredTransitions {
                 let units = weight(sample.value);
                 row.samples_read(units);
                 if failure.is_none() {
-                    failure = self.receive(scan, operator, tick, nominal_start, sample, units, row, work).err();
+                    failure = self
+                        .receive(
+                            scan,
+                            operator,
+                            tick,
+                            nominal_start,
+                            sample,
+                            units,
+                            row,
+                            work,
+                        )
+                        .err();
                 }
             }
             Ok(Some(sample.time_ms))
         })?;
-        if let Some(prime) = prime && reader.scanned_to().is_some_and(|through| prime <= through) {
+        if let Some(prime) = prime
+            && reader.scanned_to().is_some_and(|through| prime <= through)
+        {
             reader.release_inclusive_row(prime, row)?;
         }
         row.control.check()?;
         if let Some(error) = failure {
             return Err(error);
         }
-        let done = self.windows.as_mut().map_or_else(
-            AnchoredSlot::default,
-            |windows| windows.settle(AnchoredSlot::default()),
-        );
+        let done = self
+            .windows
+            .as_mut()
+            .map_or_else(AnchoredSlot::default, |windows| {
+                windows.settle(AnchoredSlot::default())
+            });
         if tick == scan.ticks.end_ms {
             self.previous = None;
             self.windows = None;
@@ -342,8 +426,21 @@ impl AnchoredTransitions {
         }) {
             self.previous = None;
         }
-        let value = done.interior.then_some(OwnedValue::Float(done.result.changes as f64));
-        let float_samples = value.as_ref().and_then(|value| hold_float(row.account, value.as_ref()));
-        Ok((Output { value, float_samples, nonempty: done.interior, ..Output::default() }, done.result.units, None))
+        let value = done
+            .interior
+            .then_some(OwnedValue::Float(done.result.changes as f64));
+        let float_samples = value
+            .as_ref()
+            .and_then(|value| hold_float(row.account, value.as_ref()));
+        Ok((
+            Output {
+                value,
+                float_samples,
+                nonempty: done.interior,
+                ..Output::default()
+            },
+            done.result.units,
+            None,
+        ))
     }
 }

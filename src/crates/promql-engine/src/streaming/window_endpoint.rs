@@ -80,7 +80,10 @@ impl MovingEndpoint {
                 if let Some(current) = current {
                     let state = state.as_mut().expect("mixed last endpoint");
                     let (units, _) = state.units.settle();
-                    Ok((endpoint_output((units != 0).then_some(current), units), units))
+                    Ok((
+                        endpoint_output((units != 0).then_some(current), units),
+                        units,
+                    ))
                 } else {
                     settle(state, next, row)
                 }
@@ -196,7 +199,10 @@ impl Endpoint for First {
         live: usize,
         row: &Row,
     ) -> Result<(), ExecutionError> {
-        self.slots.credit(&mut self.units, skip..live, units, row.account, |s| &mut s.expiry);
+        self.slots
+            .credit(&mut self.units, skip..live, units, row.account, |s| {
+                &mut s.expiry
+            });
         // A point that filled a future window also filled every earlier
         // future window. Only the head can differ on an exact-edge tie.
         let head = skip == 0 && self.slots.at_mut(0).first.is_none();
@@ -228,7 +234,9 @@ impl Endpoint for First {
         row: &Row,
     ) -> Result<(Option<ValueParts>, u64), ExecutionError> {
         let slot = self.slots.settle(FirstSlot::default());
-        let units = self.slots.expire(&mut self.units, slot.expiry, |s| s.expiry);
+        let units = self
+            .slots
+            .expire(&mut self.units, slot.expiry, |s| s.expiry);
         if matches!(slot.first, Some(FirstValue::Float(_))) {
             self.floats.resize(self.floats.units() - 1);
         }
@@ -309,9 +317,10 @@ fn receive<T: Endpoint>(
     }
     work.max_windows = work.max_windows.max(live as u64);
     work.folds = work.folds.saturating_add((live - skip) as u64);
-    state.as_mut().expect("endpoint slots").receive(
-        sample, weight(sample.value), skip, live, row,
-    )
+    state
+        .as_mut()
+        .expect("endpoint slots")
+        .receive(sample, weight(sample.value), skip, live, row)
 }
 
 #[cfg(test)]
@@ -323,21 +332,44 @@ fn computed_first_defers_both_lanes_without_wrapping_the_next_tick() {
         let control = Control::default();
         let row = Row::new(&control, &account);
         let scan = MovingScan {
-            ticks: TimeBounds { start_ms: 2_000, end_ms: 3_000 },
-            schedule: WindowSchedule { width: 2_000, step_ms: 1_000, range_ns: 2_000_000_000, max_windows: 2 },
+            ticks: TimeBounds {
+                start_ms: 2_000,
+                end_ms: 3_000,
+            },
+            schedule: WindowSchedule {
+                width: 2_000,
+                step_ms: 1_000,
+                range_ns: 2_000_000_000,
+                max_windows: 2,
+            },
             statistics_only: false,
         };
-        let first = SampleRef { time_ms: 2_000, start_time_ms: 0, value: SampleValueRef::Float(1.0) };
-        let histogram = FloatHistogram { count: 4.0, zero_count: 4.0, ..Default::default() };
-        let companion = SampleRef { value: SampleValueRef::FloatHistogram(histogram.as_ref()), ..first };
+        let first = SampleRef {
+            time_ms: 2_000,
+            start_time_ms: 0,
+            value: SampleValueRef::Float(1.0),
+        };
+        let histogram = FloatHistogram {
+            count: 4.0,
+            zero_count: 4.0,
+            ..Default::default()
+        };
+        let companion = SampleRef {
+            value: SampleValueRef::FloatHistogram(histogram.as_ref()),
+            ..first
+        };
         let extra = u64::MAX - weight(companion.value);
         for prior in [0, extra] {
             let mut work = WindowWork::default();
             let mut state = First::new(2, &account).unwrap();
-            state.slots.credit(&mut state.units, 0..2, prior, &account, |s| &mut s.expiry);
+            state
+                .slots
+                .credit(&mut state.units, 0..2, prior, &account, |s| &mut s.expiry);
             let context = AllocationContext::new(&account, MemoryKind::Workspace);
             let mut endpoint = MovingEndpoint::First(Some(AccountedBox::new(state, &context)));
-            endpoint.receive_computed(&scan, 2_000, first, Some(companion), &row, &mut work).unwrap();
+            endpoint
+                .receive_computed(&scan, 2_000, first, Some(companion), &row, &mut work)
+                .unwrap();
             // The head sees the float. One tick later both lanes enter the
             // total, including the last unit beyond MAX in the second case.
             let (head, units) = endpoint.settle_computed(&scan, 2_000, None, &row).unwrap();

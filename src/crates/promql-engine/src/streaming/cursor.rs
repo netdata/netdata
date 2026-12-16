@@ -327,11 +327,14 @@ impl<S: SeriesSource> MatrixStream<S> {
                     })?
                 } else {
                     let mut consumed = None;
-                    self.stream.window_row(first, first, &mut vector_row, &mut |point| {
-                        consumed = Some(member(point.sample)?);
-                        Ok(ControlFlow::Break(()))
-                    })?;
-                    consumed.ok_or(StorageError::Invalid("provider replay omitted primed point"))?
+                    self.stream
+                        .window_row(first, first, &mut vector_row, &mut |point| {
+                            consumed = Some(member(point.sample)?);
+                            Ok(ControlFlow::Break(()))
+                        })?;
+                    consumed.ok_or(StorageError::Invalid(
+                        "provider replay omitted primed point",
+                    ))?
                 };
                 if preserve_end_probe && first == through {
                     self.stream.set_scanned_to(before_prime);
@@ -527,12 +530,21 @@ pub(crate) fn discard_matrix<S: Series>(
             return Ok(());
         }
         visited = Some(point.time_ms);
-        let header = decoder.as_mut().map(|decoder| {
-            decoder.next_with(point.value, crate::histogram_work::HistogramWork::streaming(row))
-        }).transpose()?;
+        let header = decoder
+            .as_mut()
+            .map(|decoder| {
+                decoder.next_with(
+                    point.value,
+                    crate::histogram_work::HistogramWork::streaming(row),
+                )
+            })
+            .transpose()?;
         if point.time_ms > interval.lower_ms && !point.value.is_stale() {
-            let value = header.as_ref().map_or(point.value, |(value, _)| value.as_ref());
-            let projected = crate::matrix_reader::window_value(value, point.time_ms, interval.end_ms);
+            let value = header
+                .as_ref()
+                .map_or(point.value, |(value, _)| value.as_ref());
+            let projected =
+                crate::matrix_reader::window_value(value, point.time_ms, interval.end_ms);
             let weight = weight(projected);
             row.samples_read(weight);
             crate::statistics::add_units(&mut units, weight, row.account);
@@ -541,12 +553,19 @@ pub(crate) fn discard_matrix<S: Series>(
     };
     let cursor = own_cursor(series, physical, row.control, row.account)?;
     if let Some(mut matrix) = prime_matrix_observed(
-        cursor, physical, interval, row.control, row.account, |point, _| visit(point),
+        cursor,
+        physical,
+        interval,
+        row.control,
+        row.account,
+        |point, _| visit(point),
     )? {
         let mut traversal = Row::new(row.control, row.account);
         let through = interval.end_ms.min(physical.end_ms);
         while matrix.stream.scanned_to().is_none_or(|t| t < through) {
-            let Some(point) = matrix.stream.next_until(through, &mut traversal)? else { break };
+            let Some(point) = matrix.stream.next_until(through, &mut traversal)? else {
+                break;
+            };
             let time = point.sample.time_ms;
             visit(point.sample)?;
             matrix.stream.release_inclusive_row(time, &mut traversal)?;
@@ -603,7 +622,8 @@ pub(crate) fn read_matrix<S: Series>(
         let mut failure = None;
         reader.visit_consuming(row, |sample| {
             if !sample.value.is_stale() {
-                let value = crate::matrix_reader::window_value(sample.value, sample.time_ms, end_ms);
+                let value =
+                    crate::matrix_reader::window_value(sample.value, sample.time_ms, end_ms);
                 row.samples_read(weight(value));
             }
             if failure.is_none() {
@@ -773,7 +793,8 @@ impl<C: VectorCursor> SeriesSource for CursorSource<C> {
             self.sync_resources();
         }
         row.provider_call();
-        let result = self.cursor
+        let result = self
+            .cursor
             .value
             .release_with(from_ms, row)
             .map_err(|error| error.accounted(row.account));

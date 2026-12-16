@@ -234,7 +234,8 @@ where
                                             )?;
                                             if plan.matrix_call == MatrixCall::RejectedModifier {
                                                 let (child, operands) = child_run(runs, id);
-                                                if let Some(next) = time.checked_add(child.run.plan.schedule.step_ms)
+                                                if let Some(next) = time
+                                                    .checked_add(child.run.plan.schedule.step_ms)
                                                     .filter(|&t| t <= child.run.plan.last)
                                                 {
                                                     return Ok(Some((index, id, Some(next))));
@@ -287,7 +288,9 @@ where
                             .map(|b| b.left)
                             .or_else(|| input.graph.subquery.as_ref().map(|s| s.child));
                         let second = input.graph.binary.as_ref().map(|b| b.right);
-                        let blocked = arguments.as_ref().is_some_and(|args| args.blocked_before_input());
+                        let blocked = arguments
+                            .as_ref()
+                            .is_some_and(|args| args.blocked_before_input());
                         let finish = Self::enter(input, ctx, arguments, chain + 1 < initial.len())?;
                         if let Some(id) = first.filter(|_| !blocked) {
                             bindings.push(finish);
@@ -452,7 +455,10 @@ where
                 }
             };
         match action {
-            TickAction::BlockedArguments { mut index, previous } => {
+            TickAction::BlockedArguments {
+                mut index,
+                previous,
+            } => {
                 let args = owner.arguments.as_mut().expect("blocked scalar input");
                 if let Some((id, time)) = previous {
                     let result = returned.take().expect("completed scalar argument");
@@ -750,7 +756,10 @@ where
                     child.finish_operators(operands)?;
                     child.finish_work(operands, false)?;
                     child.merge_notes(&mut owner.run)?;
-                    owner.run.progress.add(child.logical_units(operands, child.run.plan.last));
+                    owner
+                        .run
+                        .progress
+                        .add(child.logical_units(operands, child.run.plan.last));
                 }
                 *returned = Some(Ok(if state.blocked {
                     Produced::Blocked

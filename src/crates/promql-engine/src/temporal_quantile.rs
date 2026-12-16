@@ -6,7 +6,9 @@ use crate::{
     histogram_work::HistogramWork,
     numerical::quiet_nan,
     range_numeric::NumericRangeOutput,
-    range_quantile_rank::{FirstPass, NAN_KEY, Plan, Selector, ZERO_KEY, ordered_key, ordered_value},
+    range_quantile_rank::{
+        FirstPass, NAN_KEY, Plan, Selector, ZERO_KEY, ordered_key, ordered_value,
+    },
     storage::{Control, StorageError},
     temporal_quantile_sort::all_nan_ordinal,
     value::{SampleRef, SampleValueRef},

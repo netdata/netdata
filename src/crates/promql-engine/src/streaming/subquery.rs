@@ -118,21 +118,26 @@ impl ForwardWindow {
 
     fn state(self) -> Option<WindowState> {
         match self.operator {
-            Operator::Window(WindowOperator::Select(FoldKind::First)) => {
-                Some(WindowState::Endpoint(window_endpoint::MovingEndpoint::First(None), None))
-            }
-            Operator::Window(WindowOperator::Last) => {
-                Some(WindowState::Endpoint(window_endpoint::MovingEndpoint::Last(None), None))
-            }
-            Operator::Window(WindowOperator::Transitions { anchored: false, .. }) => {
-                Some(WindowState::Transition(None, None))
-            }
+            Operator::Window(WindowOperator::Select(FoldKind::First)) => Some(
+                WindowState::Endpoint(window_endpoint::MovingEndpoint::First(None), None),
+            ),
+            Operator::Window(WindowOperator::Last) => Some(WindowState::Endpoint(
+                window_endpoint::MovingEndpoint::Last(None),
+                None,
+            )),
+            Operator::Window(WindowOperator::Transitions {
+                anchored: false, ..
+            }) => Some(WindowState::Transition(None, None)),
             Operator::Window(WindowOperator::Rolling(RollingOperator::Extrapolated {
-                start_timestamps, ..
-            })) => Some(WindowState::Rate(window_rate::MovingRate::new(start_timestamps))),
+                start_timestamps,
+                ..
+            })) => Some(WindowState::Rate(window_rate::MovingRate::new(
+                start_timestamps,
+            ))),
             Operator::Window(WindowOperator::Instant { .. }) => Some(WindowState::Instant(None)),
-            Operator::Window(operator) => window_fold::MovingFold::new(operator)
-                .map(WindowState::Fold),
+            Operator::Window(operator) => {
+                window_fold::MovingFold::new(operator).map(WindowState::Fold)
+            }
             Operator::Numeric(NumericWindow {
                 kind: NumericRangeFunction::Deriv | NumericRangeFunction::PredictLinear,
                 ..
@@ -207,9 +212,13 @@ impl ForwardWindow {
                 )?;
                 return Ok(Some(through));
             }
-            (WindowState::Instant(state), Operator::Window(WindowOperator::Instant {
-                counter, start_timestamps,
-            })) => {
+            (
+                WindowState::Instant(state),
+                Operator::Window(WindowOperator::Instant {
+                    counter,
+                    start_timestamps,
+                }),
+            ) => {
                 let lower = outer_time - self.scan.schedule.width;
                 let capacity = self.scan.live_capacity(outer_time);
                 let mut receive = |sample: SampleRef<'_>| {
@@ -220,7 +229,10 @@ impl ForwardWindow {
                         Some(state) => state,
                         None => state.insert(AccountedBox::new(
                             ComputedInstant {
-                                tails: crate::range_rates::InstantStep::new(counter, start_timestamps),
+                                tails: crate::range_rates::InstantStep::new(
+                                    counter,
+                                    start_timestamps,
+                                ),
                                 logical: window::WindowUnits::new(capacity, row.account)?,
                             },
                             &AllocationContext::new(row.account, MemoryKind::Workspace),
@@ -239,7 +251,9 @@ impl ForwardWindow {
                     if companion.time_ms == outer_time {
                         // The current tick only sees the first lane. Keep this one slot
                         // until settlement can hand the companion to the next tick.
-                        if capacity > 1 { return Ok(None); }
+                        if capacity > 1 {
+                            return Ok(None);
+                        }
                     } else {
                         receive(companion)?;
                     }
@@ -248,7 +262,13 @@ impl ForwardWindow {
             (WindowState::Fold(fold), Operator::Window(operator)) => {
                 for (lane, point) in std::iter::once(first).chain(companion).enumerate() {
                     fold.receive_computed(
-                        &self.scan, operator, outer_time, point, lane != 0, row, work,
+                        &self.scan,
+                        operator,
+                        outer_time,
+                        point,
+                        lane != 0,
+                        row,
+                        work,
                     )?;
                 }
             }
@@ -257,7 +277,15 @@ impl ForwardWindow {
                     let sample = numeric::first_window_view(point, grid);
                     let skip = usize::from(lane != 0 && point.time_ms == outer_time);
                     numeric::MovingRegression::receive(
-                        state, &self.scan, window, outer_time, request_time, sample, skip, row, work,
+                        state,
+                        &self.scan,
+                        window,
+                        outer_time,
+                        request_time,
+                        sample,
+                        skip,
+                        row,
+                        work,
                     )?;
                 }
             }
@@ -265,7 +293,6 @@ impl ForwardWindow {
         }
         Ok(Some(first.time_ms))
     }
-
 }
 
 fn physical_scan(plan: &Plan, clock: Clock) -> MovingScan {
@@ -297,11 +324,21 @@ struct ComputedInstant {
 }
 
 impl ComputedInstant {
-    fn receive(&mut self, sample: SampleRef<'_>, live: usize, row: &crate::streaming::Row)
-        -> Result<(), ExecutionError>
-    {
-        self.tails.receive_with(&sample, crate::histogram_work::HistogramWork::streaming(row))?;
-        self.logical.receive(crate::statistics::weight(sample.value), 0..live, row.account);
+    fn receive(
+        &mut self,
+        sample: SampleRef<'_>,
+        live: usize,
+        row: &crate::streaming::Row,
+    ) -> Result<(), ExecutionError> {
+        self.tails.receive_with(
+            &sample,
+            crate::histogram_work::HistogramWork::streaming(row),
+        )?;
+        self.logical.receive(
+            crate::statistics::weight(sample.value),
+            0..live,
+            row.account,
+        );
         Ok(())
     }
 
@@ -317,15 +354,24 @@ impl ComputedInstant {
         let (units, _) = self.logical.settle();
         let next = (!final_tick).then(|| physical + scan.schedule.step_ms);
         let lower = next.map_or(i64::MAX, |next| next - scan.schedule.width);
-        let mut result: Output = self.tails.finish_window(lower, row.control, row.account)?.into();
+        let mut result: Output = self
+            .tails
+            .finish_window(lower, row.control, row.account)?
+            .into();
         result.nonempty = units != 0;
         if let Some(next) = next {
             self.tails.expire(lower);
             if let Some(companion) = companion
-                && companion.time_ms > lower && !companion.value.is_stale()
+                && companion.time_ms > lower
+                && !companion.value.is_stale()
             {
-                let live = scan.live_memberships(companion.time_ms, lower, scan.live_capacity(next));
-                self.receive(numeric::first_window_view(companion, scan.grid(physical)), live, row)?;
+                let live =
+                    scan.live_memberships(companion.time_ms, lower, scan.live_capacity(next));
+                self.receive(
+                    numeric::first_window_view(companion, scan.grid(physical)),
+                    live,
+                    row,
+                )?;
                 work.max_windows = work.max_windows.max(live as u64);
                 work.folds = work.folds.saturating_add(live as u64);
             }
@@ -542,11 +588,12 @@ impl SubqueryState {
                 end_ms: self.inner.end_ms,
             };
             // The first productive point can leave fewer inner ticks than a full window.
-            let remaining = last_retained.max(inner_time).abs_diff(inner_time)
-                / self.inner.interval_ms as u64;
-            let capacity = self.ring_capacity.expect("outer subquery ring").min(
-                usize::try_from(remaining.saturating_add(1)).unwrap_or(usize::MAX),
-            );
+            let remaining =
+                last_retained.max(inner_time).abs_diff(inner_time) / self.inner.interval_ms as u64;
+            let capacity = self
+                .ring_capacity
+                .expect("outer subquery ring")
+                .min(usize::try_from(remaining.saturating_add(1)).unwrap_or(usize::MAX));
             let (capacity, window) = if let Some(forward) = self.forward_window {
                 (1, forward.state().expect("computed forward window"))
             } else {
@@ -636,7 +683,11 @@ impl SubqueryState {
                 sample.ordinal,
                 sample.drop_name,
                 inner_time,
-                if self.clock.fixed { outer_time } else { self.inner.end_ms },
+                if self.clock.fixed {
+                    outer_time
+                } else {
+                    self.inner.end_ms
+                },
                 run.control,
                 run.account,
             )?;
@@ -705,8 +756,12 @@ impl SubqueryState {
             typed.input.produce(inner_time, start, value, row)?;
             if let Some(forward) = self.forward_window {
                 let through = forward.receive(
-                    &mut typed.window, outer_time, request_time,
-                    typed.input.produced_lanes(inner_time), row, &mut run.work,
+                    &mut typed.window,
+                    outer_time,
+                    request_time,
+                    typed.input.produced_lanes(inner_time),
+                    row,
+                    &mut run.work,
                 )?;
                 if let Some(through) = through {
                     typed.input.release_inclusive_row(through, row)?;
@@ -722,7 +777,9 @@ impl SubqueryState {
         let edge = self.clock.end(outer_time);
         // Go finishes the producer even when a fixed window consumes only its prefix.
         // Later child errors and annotations still belong to this matrix argument.
-        let through = if self.discards_matrix() || self.matrix_use != MatrixUse::Publish && self.clock.fixed {
+        let through = if self.discards_matrix()
+            || self.matrix_use != MatrixUse::Publish && self.clock.fixed
+        {
             self.inner.end_ms
         } else {
             edge.min(self.inner.end_ms)
@@ -851,8 +908,12 @@ impl ComputedWindowState {
     ) -> Result<(), ExecutionError> {
         let plan = &spec.plan;
         if source.discards_matrix() {
-            plan.matrix_call.finish_generic(run.scope.prepared, run.control, run.account)?;
-            self.output.as_mut().expect("generic window output").set_computed_time(time);
+            plan.matrix_call
+                .finish_generic(run.scope.prepared, run.control, run.account)?;
+            self.output
+                .as_mut()
+                .expect("generic window output")
+                .set_computed_time(time);
             return Ok(());
         }
         let fixed = plan.fixed.is_some();
@@ -887,13 +948,20 @@ impl ComputedWindowState {
                 WindowState::Rate(rate) => {
                     let range_clock = Some((time, at.offset_ns));
                     let (result, units, _) = rate.advance(
-                        &scan, operator, &mut typed.input, physical, range_clock, row, &mut run.work,
+                        &scan,
+                        operator,
+                        &mut typed.input,
+                        physical,
+                        range_clock,
+                        row,
+                        &mut run.work,
                     )?;
                     let release = typed.input.scanned_to().and_then(|scanned| {
                         if final_tick {
                             Some(scanned)
                         } else {
-                            physical.checked_add(plan.schedule.step_ms)
+                            physical
+                                .checked_add(plan.schedule.step_ms)
                                 .map(|next| (next - plan.schedule.width).min(scanned))
                         }
                     });
@@ -901,16 +969,25 @@ impl ComputedWindowState {
                 }
                 WindowState::Instant(state) => {
                     let result = if let Some(tail) = state {
-                        tail.settle(&scan, physical, final_tick,
-                            typed.input.produced_lanes(physical).nth(1), row, &mut run.work)?
+                        tail.settle(
+                            &scan,
+                            physical,
+                            final_tick,
+                            typed.input.produced_lanes(physical).nth(1),
+                            row,
+                            &mut run.work,
+                        )?
                     } else {
                         (Output::default(), 0)
                     };
-                    if final_tick { *state = None; }
+                    if final_tick {
+                        *state = None;
+                    }
                     (result.0, result.1, typed.input.scanned_to(), None)
                 }
                 WindowState::Endpoint(endpoint, current) => {
-                    let (result, units) = endpoint.settle_computed(&scan, physical, current.take(), row)?;
+                    let (result, units) =
+                        endpoint.settle_computed(&scan, physical, current.take(), row)?;
                     (result, units, None, None)
                 }
                 WindowState::Transition(state, failure) => {
@@ -918,9 +995,8 @@ impl ComputedWindowState {
                         row.control.check()?;
                         return Err(error);
                     }
-                    let (result, units) = window_transitions::Transitions::settle(
-                        state, &scan, physical, row,
-                    );
+                    let (result, units) =
+                        window_transitions::Transitions::settle(state, &scan, physical, row);
                     (result, units, None, None)
                 }
                 WindowState::Regression(_) => unreachable!("numeric computed window"),
@@ -933,9 +1009,11 @@ impl ComputedWindowState {
                     let released = if final_tick {
                         scanned
                     } else {
-                        physical.checked_add(plan.schedule.step_ms).and_then(|next| {
-                            scanned.map(|scanned| (next - plan.schedule.width).min(scanned))
-                        })
+                        physical
+                            .checked_add(plan.schedule.step_ms)
+                            .and_then(|next| {
+                                scanned.map(|scanned| (next - plan.schedule.width).min(scanned))
+                            })
                     };
                     let (result, units, release_from) = scan.evaluate_tick(
                         operator,
@@ -948,7 +1026,12 @@ impl ComputedWindowState {
                         run.account,
                         &mut run.work,
                     )?;
-                    (result, units, released, (!final_tick).then_some(release_from).flatten())
+                    (
+                        result,
+                        units,
+                        released,
+                        (!final_tick).then_some(release_from).flatten(),
+                    )
                 }
             };
             run.window_notes(&result.annotations, typed.metric())?;
@@ -1159,11 +1242,8 @@ impl ComputedWindowState {
 mod tests {
     use super::*;
     use crate::{
-        accounting::EngineAccounting,
-        annotations::AnnotationKind,
-        histogram::FloatHistogram,
-        streaming::Row,
-        value::SampleValueRef,
+        accounting::EngineAccounting, annotations::AnnotationKind, histogram::FloatHistogram,
+        streaming::Row, value::SampleValueRef,
     };
 
     #[test]
@@ -1171,35 +1251,88 @@ mod tests {
         let account = EngineAccounting::default().query();
         let control = Control::default();
         let row = Row::new(&control, &account);
-        let histogram = FloatHistogram { count: 4.0, zero_count: 4.0, ..Default::default() };
+        let histogram = FloatHistogram {
+            count: 4.0,
+            zero_count: 4.0,
+            ..Default::default()
+        };
         let companion = SampleRef {
-            time_ms: 2_000, start_time_ms: 0,
+            time_ms: 2_000,
+            start_time_ms: 0,
             value: SampleValueRef::FloatHistogram(histogram.as_ref()),
         };
         let float = |time| SampleRef {
-            time_ms: time, start_time_ms: 0, value: SampleValueRef::Float(1.0),
+            time_ms: time,
+            start_time_ms: 0,
+            value: SampleValueRef::Float(1.0),
         };
         let scan = MovingScan {
-            ticks: TimeBounds { start_ms: 2_000, end_ms: 4_000 },
-            schedule: WindowSchedule { width: 2_000, step_ms: 1_000, range_ns: 2_000_000_000, max_windows: 2 },
+            ticks: TimeBounds {
+                start_ms: 2_000,
+                end_ms: 4_000,
+            },
+            schedule: WindowSchedule {
+                width: 2_000,
+                step_ms: 1_000,
+                range_ns: 2_000_000_000,
+                max_windows: 2,
+            },
             statistics_only: false,
         };
         for operator in [WindowOperator::Count, WindowOperator::Present] {
-            let forward = ForwardWindow { scan, operator: Operator::Window(operator) };
+            let forward = ForwardWindow {
+                scan,
+                operator: Operator::Window(operator),
+            };
             let mut state = forward.state().unwrap();
             let mut work = WindowWork::default();
-            forward.receive(&mut state, 2_000, 2_000, [float(1_000)].into_iter(), &row, &mut work).unwrap();
-            forward.receive(&mut state, 2_000, 2_000, [float(2_000), companion].into_iter(), &row, &mut work).unwrap();
+            forward
+                .receive(
+                    &mut state,
+                    2_000,
+                    2_000,
+                    [float(1_000)].into_iter(),
+                    &row,
+                    &mut work,
+                )
+                .unwrap();
+            forward
+                .receive(
+                    &mut state,
+                    2_000,
+                    2_000,
+                    [float(2_000), companion].into_iter(),
+                    &row,
+                    &mut work,
+                )
+                .unwrap();
             // Go engine.go:3120–3165 stops at the first lane at 2s. At 3s the
             // 11-unit histogram joins the two floats. At 4s only the 3s float remains.
             for (tick, expected, count) in [(2_000, 2, 2.0), (3_000, 13, 3.0), (4_000, 1, 1.0)] {
                 if tick == 3_000 {
-                    forward.receive(&mut state, tick, tick, [float(tick)].into_iter(), &row, &mut work).unwrap();
+                    forward
+                        .receive(
+                            &mut state,
+                            tick,
+                            tick,
+                            [float(tick)].into_iter(),
+                            &row,
+                            &mut work,
+                        )
+                        .unwrap();
                 }
-                let WindowState::Fold(fold) = &mut state else { unreachable!() };
+                let WindowState::Fold(fold) = &mut state else {
+                    unreachable!()
+                };
                 let (out, units) = fold.settle_computed(operator, tick == 4_000, &row).unwrap();
-                let expected_value = if matches!(operator, WindowOperator::Count) { count } else { 1.0 };
-                assert!(matches!(out.value, Some(OwnedValue::Float(value)) if value == expected_value));
+                let expected_value = if matches!(operator, WindowOperator::Count) {
+                    count
+                } else {
+                    1.0
+                };
+                assert!(
+                    matches!(out.value, Some(OwnedValue::Float(value)) if value == expected_value)
+                );
                 assert_eq!(units, expected);
             }
             assert_eq!(work.folds, 6);
@@ -1212,41 +1345,97 @@ mod tests {
         let account = EngineAccounting::default().query();
         let control = Control::default();
         let row = Row::new(&control, &account);
-        let histogram = FloatHistogram { count: 4.0, zero_count: 4.0, ..Default::default() };
+        let histogram = FloatHistogram {
+            count: 4.0,
+            zero_count: 4.0,
+            ..Default::default()
+        };
         let companion = SampleRef {
-            time_ms: 2_000, start_time_ms: 0,
+            time_ms: 2_000,
+            start_time_ms: 0,
             value: SampleValueRef::FloatHistogram(histogram.as_ref()),
         };
         let float = |time| SampleRef {
-            time_ms: time, start_time_ms: 0, value: SampleValueRef::Float(time as f64 / 1000.0),
+            time_ms: time,
+            start_time_ms: 0,
+            value: SampleValueRef::Float(time as f64 / 1000.0),
         };
         let scan = MovingScan {
-            ticks: TimeBounds { start_ms: 2_000, end_ms: 3_000 },
-            schedule: WindowSchedule { width: 2_000, step_ms: 1_000, range_ns: 2_000_000_000, max_windows: 2 },
+            ticks: TimeBounds {
+                start_ms: 2_000,
+                end_ms: 3_000,
+            },
+            schedule: WindowSchedule {
+                width: 2_000,
+                step_ms: 1_000,
+                range_ns: 2_000_000_000,
+                max_windows: 2,
+            },
             statistics_only: false,
         };
         for counter in [false, true] {
             let forward = ForwardWindow {
                 scan,
-                operator: Operator::Window(WindowOperator::Instant { counter, start_timestamps: false }),
+                operator: Operator::Window(WindowOperator::Instant {
+                    counter,
+                    start_timestamps: false,
+                }),
             };
             let mut state = forward.state().unwrap();
             let mut work = WindowWork::default();
-            let accept = forward.receive(&mut state, 2_000, 2_000, [float(1_000)].into_iter(), &row, &mut work).unwrap();
+            let accept = forward
+                .receive(
+                    &mut state,
+                    2_000,
+                    2_000,
+                    [float(1_000)].into_iter(),
+                    &row,
+                    &mut work,
+                )
+                .unwrap();
             assert_eq!(accept, Some(1_000));
-            let retain = forward.receive(&mut state, 2_000, 2_000, [float(2_000), companion].into_iter(), &row, &mut work).unwrap();
+            let retain = forward
+                .receive(
+                    &mut state,
+                    2_000,
+                    2_000,
+                    [float(2_000), companion].into_iter(),
+                    &row,
+                    &mut work,
+                )
+                .unwrap();
             assert_eq!(retain, None);
-            let WindowState::Instant(Some(tail)) = &mut state else { unreachable!() };
-            let (first, units) = tail.settle(&scan, 2_000, false, Some(companion), &row, &mut work).unwrap();
+            let WindowState::Instant(Some(tail)) = &mut state else {
+                unreachable!()
+            };
+            let (first, units) = tail
+                .settle(&scan, 2_000, false, Some(companion), &row, &mut work)
+                .unwrap();
             // Go engine.go:3120–3165 takes only the float at the exact upper edge.
             assert!(matches!(first.value, Some(OwnedValue::Float(1.0))));
             assert_eq!(units, 2);
-            forward.receive(&mut state, 3_000, 3_000, [float(3_000)].into_iter(), &row, &mut work).unwrap();
-            let WindowState::Instant(Some(tail)) = &mut state else { unreachable!() };
-            let (second, units) = tail.settle(&scan, 3_000, true, None, &row, &mut work).unwrap();
+            forward
+                .receive(
+                    &mut state,
+                    3_000,
+                    3_000,
+                    [float(3_000)].into_iter(),
+                    &row,
+                    &mut work,
+                )
+                .unwrap();
+            let WindowState::Instant(Some(tail)) = &mut state else {
+                unreachable!()
+            };
+            let (second, units) = tail
+                .settle(&scan, 3_000, true, None, &row, &mut work)
+                .unwrap();
             // Go functions.go:851–896 replaces the earlier equal-time float with the histogram.
             assert!(second.value.is_none());
-            assert_eq!(second.annotations[0], Some(AnnotationKind::MixedFloatsHistograms));
+            assert_eq!(
+                second.annotations[0],
+                Some(AnnotationKind::MixedFloatsHistograms)
+            );
             assert_eq!(units, 2 + 11);
             // One membership at 1s, two at 2s, then the deferred companion and one at 3s.
             assert_eq!(work.folds, 5);

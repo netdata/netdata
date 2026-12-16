@@ -70,7 +70,8 @@ impl StrictCursor {
     }
 
     fn lower_bound(&self, time_ms: i64) -> usize {
-        self.samples.partition_point(|sample| sample.time_ms < time_ms)
+        self.samples
+            .partition_point(|sample| sample.time_ms < time_ms)
     }
 
     fn decode_forward(&mut self, index: usize) {
@@ -102,11 +103,7 @@ impl VectorCursor for StrictCursor {
         ProviderResources::default()
     }
 
-    fn next(
-        &mut self,
-        until_ms: i64,
-        _: &Control,
-    ) -> Result<CursorNext<'_>, StorageError> {
+    fn next(&mut self, until_ms: i64, _: &Control) -> Result<CursorNext<'_>, StorageError> {
         if self.forward == self.samples.len() {
             if self.terminal_error {
                 return Err(StorageError::Provider(b"terminal fault".to_vec().into()));
@@ -160,15 +157,12 @@ impl VectorCursor for StrictCursor {
         Ok(())
     }
 
-    fn window_next(
-        &mut self,
-        until_ms: i64,
-        _: &Control,
-    ) -> Result<CursorNext<'_>, StorageError> {
+    fn window_next(&mut self, until_ms: i64, _: &Control) -> Result<CursorNext<'_>, StorageError> {
         let Some(to) = self.to else {
             return Ok(CursorNext::End);
         };
-        while self.replay < self.samples.len() && self.samples[self.replay].time_ms < self.replay_first
+        while self.replay < self.samples.len()
+            && self.samples[self.replay].time_ms < self.replay_first
         {
             self.decode_replay(self.replay);
             self.replay += 1;
@@ -192,10 +186,7 @@ fn cursor_source_owns_no_second_lease_while_cursor_policy_is_preserved() {
     fn self_accounted_source<T: SeriesSource<Owner = crate::storage::SelfAccounting>>() {}
     tracked_cursor::<StrictCursor>();
     self_accounted_source::<CursorSource<StrictCursor>>();
-    assert_eq!(
-        std::mem::size_of::<crate::storage::SelfAccounting>(),
-        0
-    );
+    assert_eq!(std::mem::size_of::<crate::storage::SelfAccounting>(), 0);
     assert_eq!(
         std::mem::size_of::<crate::storage::TrackResources>(),
         std::mem::size_of::<crate::storage::ResourceLease>()
@@ -255,7 +246,10 @@ fn forward_visit_rejects_repeated_times_and_preserves_visitor_error_order() {
         cursor.ignore_endpoint = true;
         let mut reader = from_owner(
             ResourceOwner::new(cursor, ProviderResources::default(), &account),
-            TimeBounds { start_ms: 1, end_ms: 7 },
+            TimeBounds {
+                start_ms: 1,
+                end_ms: 7,
+            },
             &account,
         )
         .unwrap();
@@ -291,7 +285,10 @@ fn forward_visit_releases_only_the_consumed_prefix_and_stops_at_the_endpoint() {
     cursor.terminal_error = true;
     let mut reader = from_owner(
         ResourceOwner::new(cursor, ProviderResources::default(), &account),
-        TimeBounds { start_ms: 1, end_ms: 7 },
+        TimeBounds {
+            start_ms: 1,
+            end_ms: 7,
+        },
         &account,
     )
     .unwrap();
@@ -306,7 +303,10 @@ fn forward_visit_releases_only_the_consumed_prefix_and_stops_at_the_endpoint() {
         .unwrap();
     assert_eq!(received, [1, 3, 5]);
     let source = &reader.source.as_ref().unwrap().value.cursor.value;
-    assert_eq!((source.from, source.forward, source.forward_decodes), (2, 3, 3));
+    assert_eq!(
+        (source.from, source.forward, source.forward_decodes),
+        (2, 3, 3)
+    );
     reader
         .visit_until(7, &mut row, |sample, _| {
             received.push(sample.time_ms);
@@ -315,7 +315,10 @@ fn forward_visit_releases_only_the_consumed_prefix_and_stops_at_the_endpoint() {
         .unwrap();
     assert_eq!(received, [1, 3, 5, 7]);
     let source = &reader.source.as_ref().unwrap().value.cursor.value;
-    assert_eq!((source.from, source.forward, source.forward_decodes), (4, 4, 4));
+    assert_eq!(
+        (source.from, source.forward, source.forward_decodes),
+        (4, 4, 4)
+    );
     // An exact hit needs no EOF proof. A separate terminal probe still sees its fault.
     assert!(matches!(
         reader.next_until(7, &mut row),
@@ -353,7 +356,13 @@ fn bounded_reads_keep_the_successor_and_never_decode_it_twice() {
             .unwrap();
         // A disk cursor keeps its successor C-owned, so no endpoint successor is exposed.
         assert_eq!(endpoint.next_sample_ms, None);
-        let source = &reader.source.as_ref().expect("open reader").value.cursor.value;
+        let source = &reader
+            .source
+            .as_ref()
+            .expect("open reader")
+            .value
+            .cursor
+            .value;
         assert_eq!(source.forward_decodes, forward_decodes);
     }
     assert_eq!(received, [1, 3, 7, 9]);
@@ -390,7 +399,13 @@ fn bounded_reads_keep_the_successor_and_never_decode_it_twice() {
         })
         .unwrap();
     assert_eq!(received, [11, 13, 16]);
-    let source = &reader.source.as_ref().expect("open reader").value.cursor.value;
+    let source = &reader
+        .source
+        .as_ref()
+        .expect("open reader")
+        .value
+        .cursor
+        .value;
     assert_eq!(source.replay_decodes, before_replay);
     assert_eq!(source.forward_decodes, 7);
     let failure = reader.advance_to(17, &control, &account, |_, _| {
@@ -440,9 +455,18 @@ fn replay_never_moves_or_decodes_the_forward_position() {
             .unwrap();
         assert_eq!(replayed, [1, 3]);
     }
-    let source = &reader.source.as_ref().expect("open reader").value.cursor.value;
-    let (forward, forward_decodes, replay_decodes) =
-        (source.forward, source.forward_decodes, source.replay_decodes);
+    let source = &reader
+        .source
+        .as_ref()
+        .expect("open reader")
+        .value
+        .cursor
+        .value;
+    let (forward, forward_decodes, replay_decodes) = (
+        source.forward,
+        source.forward_decodes,
+        source.replay_decodes,
+    );
     let mut received = Vec::new();
     reader
         .advance_to(9, &control, &account, |sample, _| {
@@ -451,7 +475,13 @@ fn replay_never_moves_or_decodes_the_forward_position() {
         })
         .unwrap();
     assert_eq!(received, [7, 9]);
-    let source = &reader.source.as_ref().expect("open reader").value.cursor.value;
+    let source = &reader
+        .source
+        .as_ref()
+        .expect("open reader")
+        .value
+        .cursor
+        .value;
     assert!(source.forward > forward);
     assert!(source.forward_decodes > forward_decodes);
     assert_eq!(source.replay_decodes, replay_decodes);
@@ -595,9 +625,9 @@ fn matrix_reset_errors_precede_replay_start_errors_and_release_the_cursor() {
         let observed = match &result {
             Ok(()) => None,
             Err(ExecutionError::Sink(bytes)) if failed_callback => Some(&bytes[..]),
-            Err(ExecutionError::Evaluation(EvaluationError::Storage(
-                StorageError::Provider(bytes),
-            ))) => Some(&bytes[..]),
+            Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(
+                bytes,
+            )))) => Some(&bytes[..]),
             outcome => panic!("unexpected matrix reader outcome: {outcome:?}"),
         };
         assert_eq!(observed, expected);

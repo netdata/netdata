@@ -8,8 +8,8 @@ use crate::{
     histogram_work::{HistogramEvaluationError, HistogramWork},
     matrix_reader::{MatrixWindow, Progress, scan as scan_matrix},
     range_float::{
-        Extrapolation, FloatStep, RateInput, RateKind, RateResult, RateValue, RateWindow, extrapolation_factor,
-        start_time_overlap, start_timestamp_reset, uses_first_start,
+        Extrapolation, FloatStep, RateInput, RateKind, RateResult, RateValue, RateWindow,
+        extrapolation_factor, start_time_overlap, start_timestamp_reset, uses_first_start,
     },
     result::{OwnedHistogram, OwnedValue},
     shared::Strong,
@@ -155,7 +155,9 @@ impl Step {
                 kind,
                 step: FloatStep::new(input, kind),
             },
-            RateFunction::Instant { counter } => Self::Instant(InstantStep::new(counter, input.window.start_timestamps)),
+            RateFunction::Instant { counter } => {
+                Self::Instant(InstantStep::new(counter, input.window.start_timestamps))
+            }
         }
     }
     pub(crate) fn receive(
@@ -467,7 +469,10 @@ impl NativeStep {
                 {
                     add_native_reset(
                         self.value.as_mut().expect("native accumulator"),
-                        &mut self.output, &mut self.mismatch, prior, work,
+                        &mut self.output,
+                        &mut self.mismatch,
+                        prior,
+                        work,
                     )?;
                 }
                 if let Some(converted) = converted {
@@ -688,7 +693,9 @@ fn add_native_reset(
     match value.arithmetic_with(prior, false, work) {
         Ok(flags) => {
             if flags.nhcb_bounds_reconciled {
-                output.note(AnnotationKind::MismatchedCustomBuckets(HistogramOperation::Addition));
+                output.note(AnnotationKind::MismatchedCustomBuckets(
+                    HistogramOperation::Addition,
+                ));
             }
         }
         Err(HistogramEvaluationError::Arithmetic(HistogramError::IncompatibleSchema)) => {
@@ -733,7 +740,12 @@ impl NativeRateEvents {
             && let Some(previous) = self.last.as_ref().filter(|point| point.time > lower)
         {
             let overlap = start_time_overlap(previous.start, previous.time, current.start);
-            let reset = if start_timestamp_reset(previous.start, previous.time, current.start, current.time) {
+            let reset = if start_timestamp_reset(
+                previous.start,
+                previous.time,
+                current.start,
+                current.time,
+            ) {
                 Ok(true)
             } else {
                 detect_reset_with(current.value.as_ref(), previous.value.as_ref(), work)
@@ -744,13 +756,15 @@ impl NativeRateEvents {
                     Ok(reset) => (reset.then(|| previous.clone()), None),
                     Err(error) => (None, Some(error)),
                 };
-                self.events.try_push(NativeRateEvent {
-                    previous_time: previous.time,
-                    time: current.time,
-                    overlap,
-                    reset,
-                    fault,
-                }).map_err(|_| StorageError::Invalid("cannot allocate histogram rate events"))?;
+                self.events
+                    .try_push(NativeRateEvent {
+                        previous_time: previous.time,
+                        time: current.time,
+                        overlap,
+                        reset,
+                        fault,
+                    })
+                    .map_err(|_| StorageError::Invalid("cannot allocate histogram rate events"))?;
             }
         }
         if kind != RateKind::Delta {
@@ -763,7 +777,8 @@ impl NativeRateEvents {
         if self.last.as_ref().is_some_and(|point| point.time <= lower) {
             self.last = None;
         }
-        let expired = self.events[self.head..].partition_point(|event| event.previous_time <= lower);
+        let expired =
+            self.events[self.head..].partition_point(|event| event.previous_time <= lower);
         for event in &mut self.events[self.head..self.head + expired] {
             event.reset = None;
             event.fault = None;
@@ -804,7 +819,10 @@ impl NativeRateWindow {
                 self.second = Some(point.clone());
             }
             let value = point.value.as_ref();
-            self.schema = Some(self.schema.map_or(value.schema, |schema| schema.min(value.schema)));
+            self.schema = Some(
+                self.schema
+                    .map_or(value.schema, |schema| schema.min(value.schema)),
+            );
             self.custom |= value.schema == CUSTOM_BUCKETS_SCHEMA;
             self.exponential |= value.schema != CUSTOM_BUCKETS_SCHEMA;
             self.gauge |= value.reset_hint == GAUGE;
@@ -827,24 +845,40 @@ impl NativeRateWindow {
         let work = HistogramWork::streaming(row);
         let mut step = NativeStep::new(input, kind);
         step.count = self.count;
-        step.first = Some(HistogramPoint::copy_with(first.sample(), input.window, work)?);
+        step.first = Some(HistogramPoint::copy_with(
+            first.sample(),
+            input.window,
+            work,
+        )?);
         if self.count > 1 {
             let second = self.second.as_ref().unwrap_or(&last);
-            step.second = Some(HistogramPoint::copy_with(second.sample(), input.window, work)?);
+            step.second = Some(HistogramPoint::copy_with(
+                second.sample(),
+                input.window,
+                work,
+            )?);
             if self.count > 2 {
-                step.last = Some(HistogramPoint::copy_with(last.sample(), input.window, work)?);
+                step.last = Some(HistogramPoint::copy_with(
+                    last.sample(),
+                    input.window,
+                    work,
+                )?);
             }
             if kind != RateKind::Delta {
                 if !step.prepare_endpoints(control, account)? {
                     return Ok(step.output);
                 }
                 if (step.custom && self.exponential) || (!step.custom && self.custom) {
-                    return Ok(RateOutput::only(AnnotationKind::MixedExponentialCustomHistograms));
+                    return Ok(RateOutput::only(
+                        AnnotationKind::MixedExponentialCustomHistograms,
+                    ));
                 }
                 if self.gauge {
                     step.output.note(AnnotationKind::NativeHistogramNotCounter);
                 }
-                step.schema = step.schema.min(self.schema.expect("native counter population"));
+                step.schema = step
+                    .schema
+                    .min(self.schema.expect("native counter population"));
                 if !step.subtract(control, account)? {
                     return Ok(step.output);
                 }
@@ -856,7 +890,8 @@ impl NativeRateWindow {
                 // using the captured second value, before applying the shared reset events.
                 step.receive_with(second.sample(), work)?;
                 let begin = history.head
-                    + history.events[history.head..].partition_point(|event| event.previous_time <= first.time);
+                    + history.events[history.head..]
+                        .partition_point(|event| event.previous_time <= first.time);
                 for event in &mut history.events[begin..] {
                     if event.time > last.time || step.mismatch {
                         break;
@@ -871,13 +906,18 @@ impl NativeRateWindow {
                     if let Some(previous) = &event.reset {
                         add_native_reset(
                             step.value.as_mut().expect("native accumulator"),
-                            &mut step.output, &mut step.mismatch, previous.value.as_ref(), work,
+                            &mut step.output,
+                            &mut step.mismatch,
+                            previous.value.as_ref(),
+                            work,
                         )?;
                     }
                 }
             }
         }
-        let mut result = step.finish_pass(control, account)?.expect("native forward rate complete");
+        let mut result = step
+            .finish_pass(control, account)?
+            .expect("native forward rate complete");
         result.nonempty = true;
         Ok(result)
     }
@@ -902,7 +942,12 @@ pub(crate) struct InstantStep {
 }
 impl InstantStep {
     pub(crate) fn new(counter: bool, start_timestamps: bool) -> Self {
-        Self { counter, start_timestamps, floats: [None, None], histograms: [None, None] }
+        Self {
+            counter,
+            start_timestamps,
+            floats: [None, None],
+            histograms: [None, None],
+        }
     }
 
     pub(crate) fn expire(&mut self, lower: i64) {
@@ -989,8 +1034,14 @@ impl InstantStep {
             // fail after expiration, so it must follow the normal move below.
             if work.is_streaming()
                 && let [Some(first), Some(last)] = &mut self.floats
-                && first.float_samples.as_ref().is_some_and(|s| s.accounting().same_query(account))
-                && last.float_samples.as_ref().is_some_and(|s| s.accounting().same_query(account))
+                && first
+                    .float_samples
+                    .as_ref()
+                    .is_some_and(|s| s.accounting().same_query(account))
+                && last
+                    .float_samples
+                    .as_ref()
+                    .is_some_and(|s| s.accounting().same_query(account))
                 && let (OwnedValue::Float(a), OwnedValue::Float(b)) =
                     (&mut first.point.value, &mut last.point.value)
             {
@@ -1000,7 +1051,11 @@ impl InstantStep {
                 first.point.start = last.point.start;
                 *b = value;
                 last.point.time = sample.time_ms;
-                last.point.start = if self.start_timestamps { sample.start_time_ms } else { 0 };
+                last.point.start = if self.start_timestamps {
+                    sample.start_time_ms
+                } else {
+                    0
+                };
                 return Ok(());
             }
             &mut self.floats
@@ -1015,7 +1070,9 @@ impl InstantStep {
         });
         // A streaming float copy only charges row work. The occupied slot stays
         // charged throughout. Checked copies can still fail after expiration.
-        if !work.is_streaming() && let Some(samples) = &mut float_samples {
+        if !work.is_streaming()
+            && let Some(samples) = &mut float_samples
+        {
             samples.resize(0);
         }
         points[0] = points[1].take();
@@ -1050,10 +1107,17 @@ impl InstantStep {
         let [Some(first), Some(last)] = instant_operands(times) else {
             return Ok(RateOutput::default());
         };
-        let mut latest = self.operand_mut(last).take().expect("selected latest instant operand");
+        let mut latest = self
+            .operand_mut(last)
+            .take()
+            .expect("selected latest instant operand");
         let consume = latest.point.time <= consume_through;
-        let result = self.operand(first).as_ref().expect("selected first instant operand")
-            .point.evaluate(&mut latest.point, self.counter, consume, control, account);
+        let result = self
+            .operand(first)
+            .as_ref()
+            .expect("selected first instant operand")
+            .point
+            .evaluate(&mut latest.point, self.counter, consume, control, account);
         if !consume {
             *self.operand_mut(last) = Some(latest);
         }
@@ -1072,11 +1136,19 @@ impl InstantStep {
     }
 
     fn operand(&self, index: usize) -> &Option<HeldInstantPoint> {
-        if index < 2 { &self.floats[index] } else { &self.histograms[index - 2] }
+        if index < 2 {
+            &self.floats[index]
+        } else {
+            &self.histograms[index - 2]
+        }
     }
 
     fn operand_mut(&mut self, index: usize) -> &mut Option<HeldInstantPoint> {
-        if index < 2 { &mut self.floats[index] } else { &mut self.histograms[index - 2] }
+        if index < 2 {
+            &mut self.floats[index]
+        } else {
+            &mut self.histograms[index - 2]
+        }
     }
 }
 
@@ -3799,7 +3871,9 @@ mod tests {
             start_time_ms,
             value: SampleValueRef::Float(value),
         };
-        for (counter, starts, expected) in [(true, true, 5.0), (true, false, 1.0), (false, true, 2.0)] {
+        for (counter, starts, expected) in
+            [(true, true, 5.0), (true, false, 1.0), (false, true, 2.0)]
+        {
             let account = EngineAccounting::default().query();
             let row = crate::streaming::Row::new(&control, &account);
             let mut step = InstantStep::new(counter, starts);
@@ -3809,7 +3883,8 @@ mod tests {
                 point(5000, 0, f64::from_bits(crate::value::STALE_NAN_BITS)),
                 point(6000, 4000, 10.0),
             ] {
-                step.receive_with(&sample, HistogramWork::streaming(&row)).unwrap();
+                step.receive_with(&sample, HistogramWork::streaming(&row))
+                    .unwrap();
             }
             assert_eq!(row.work.get(), 3);
             // The live pair spans 2 s. A new counter starts at the preceding
@@ -3832,7 +3907,8 @@ mod tests {
         let mut step = InstantStep::new(true, false);
         for (time, account) in [(1000, &a), (4000, &b), (6000, &a)] {
             let row = crate::streaming::Row::new(&control, account);
-            step.receive_with(&point(time, 0, 1.0), HistogramWork::streaming(&row)).unwrap();
+            step.receive_with(&point(time, 0, 1.0), HistogramWork::streaming(&row))
+                .unwrap();
         }
         assert_eq!((a.current_samples(), b.current_samples()), (1, 1));
         step.expire(4000);

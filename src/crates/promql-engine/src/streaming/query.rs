@@ -106,9 +106,16 @@ impl<'q> PreparedQuery<'q> {
                     grid: None,
                     parents: None,
                 }
-            } else if let Some(graph) =
-                graph::Graph::selection(query, prepared, series_root, input, query.expression.root, None, control, account)?
-            {
+            } else if let Some(graph) = graph::Graph::selection(
+                query,
+                prepared,
+                series_root,
+                input,
+                query.expression.root,
+                None,
+                control,
+                account,
+            )? {
                 Fragment::Ready(graph)
             } else if let Some(plan) =
                 matrix::MatrixPlan::prepare(query, prepared, control, account)?
@@ -258,16 +265,26 @@ enum MatrixCall {
 }
 
 impl MatrixCall {
-    fn finish_generic(self, prepared: &Prepared<'_>, control: &Control, account: &QueryAccounting) -> Result<(), ExecutionError> {
+    fn finish_generic(
+        self,
+        prepared: &Prepared<'_>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
         match self {
             Self::Generic(RangeFunction::Rate(RateFunction::Extrapolated(_))) => {
-                let text = crate::binary_labels::formatted(format_args!(
-                    "unexpected error: interface conversion: parser.Expr is *parser.ParenExpr, not *parser.MatrixSelector"
-                ), control, account)?;
+                let text = crate::binary_labels::formatted(
+                    format_args!(
+                        "unexpected error: interface conversion: parser.Expr is *parser.ParenExpr, not *parser.MatrixSelector"
+                    ),
+                    control,
+                    account,
+                )?;
                 Err(EvaluationError::WrappedRuntime(text).into())
             }
-            Self::Generic(RangeFunction::Rate(RateFunction::Instant { .. })) =>
-                prepared.index_error(0, 0, control, account).map_err(Into::into),
+            Self::Generic(RangeFunction::Rate(RateFunction::Instant { .. })) => prepared
+                .index_error(0, 0, control, account)
+                .map_err(Into::into),
             _ => Ok(()),
         }
     }
@@ -528,13 +545,18 @@ impl Plan {
     ) -> Result<Fragment<'q>, ExecutionError> {
         let unsupported =
             || EvaluationError::Unsupported("streaming evaluator does not cover this expression");
-        let requested_grid = grid_override.unwrap_or_else(|| Grid::from(prepared.evaluator_header()));
+        let requested_grid =
+            grid_override.unwrap_or_else(|| Grid::from(prepared.evaluator_header()));
         let instant = grid_override.is_none() && prepared.header.step_ms == 0;
         let reversed = requested_grid.interval_ms < 0;
         // A signed millisecond embedding interval can wrap during conversion to nanoseconds.
         // Only a proved finite first row is executable on a forward clock.
         let grid = if reversed {
-            Grid { end_ms: requested_grid.start_ms, interval_ms: 1, ..requested_grid }
+            Grid {
+                end_ms: requested_grid.start_ms,
+                interval_ms: 1,
+                ..requested_grid
+            }
         } else {
             requested_grid
         };
@@ -647,9 +669,18 @@ impl Plan {
             let Expr::Selector(selector) = &arena[node].expression else {
                 unreachable!("raw graph leaf")
             };
-            if selector.smoothed && aggregate.is_none() && force_graph
+            if selector.smoothed
+                && aggregate.is_none()
+                && force_graph
                 && let Some(graph) = graph::Graph::selection(
-                    query, prepared, series_root, input, root_ast, grid_override, control, account,
+                    query,
+                    prepared,
+                    series_root,
+                    input,
+                    root_ast,
+                    grid_override,
+                    control,
+                    account,
                 )?
             {
                 return Ok(Fragment::Ready(graph));
@@ -840,9 +871,9 @@ impl Plan {
                 arena.unparenthesized(*matrix, control, account)?,
             );
         };
-        let (_, prepared_argument) = crate::evaluator::matrix_argument(
-            &query.expression, prepared, node, control, account,
-        )?.expect("range function matrix argument");
+        let (_, prepared_argument) =
+            crate::evaluator::matrix_argument(&query.expression, prepared, node, control, account)?
+                .expect("range function matrix argument");
         let generic = matches!(arena[prepared_argument].expression, Expr::Paren(_));
         if let Expr::Subquery { expression, .. } = arena[argument].expression {
             if reversed {
@@ -861,7 +892,9 @@ impl Plan {
                 control,
                 account,
             )?;
-            if generic { window.matrix_call = MatrixCall::Generic(function); }
+            if generic {
+                window.matrix_call = MatrixCall::Generic(function);
+            }
             return Ok(Fragment::Subquery {
                 expression,
                 window,
@@ -886,7 +919,9 @@ impl Plan {
         let matrix_call = if reversed {
             if requested_grid.start_ms == requested_grid.end_ms
                 && function == RangeFunction::Numeric(NumericRangeFunction::PredictLinear)
-                && !generic && !s.anchored && !s.smoothed
+                && !generic
+                && !s.anchored
+                && !s.smoothed
             {
                 MatrixCall::ExhaustedScalar
             } else if matches!(series_root, SeriesRoot::AbsentOverTime(_))
@@ -898,9 +933,16 @@ impl Plan {
             }
         } else if generic {
             MatrixCall::Generic(function)
-        } else if (s.anchored || s.smoothed) && crate::evaluator::matrix_modifier_error(
-            &query.expression, prepared, node, control, account,
-        )?.is_some() {
+        } else if (s.anchored || s.smoothed)
+            && crate::evaluator::matrix_modifier_error(
+                &query.expression,
+                prepared,
+                node,
+                control,
+                account,
+            )?
+            .is_some()
+        {
             MatrixCall::RejectedModifier
         } else {
             MatrixCall::Window
@@ -916,10 +958,22 @@ impl Plan {
             plan.statistics_only = s.skip_histogram_buckets;
             plan.last = map_grid.last_or_end();
             return graph::Graph::raw(
-                plan, if aggregate.is_some() { graph_maps } else { window_maps },
-                map_grid, query.options.delayed_name_removal, query, prepared, control,
-                root_ast, account, graph::GraphInput::Storage,
-            ).map(Fragment::Ready);
+                plan,
+                if aggregate.is_some() {
+                    graph_maps
+                } else {
+                    window_maps
+                },
+                map_grid,
+                query.options.delayed_name_removal,
+                query,
+                prepared,
+                control,
+                root_ast,
+                account,
+                graph::GraphInput::Storage,
+            )
+            .map(Fragment::Ready);
         }
         let range_ns = prepared.range(argument, range);
         let offset_ns = prepared.offset(selector, s.modifiers.original_offset);

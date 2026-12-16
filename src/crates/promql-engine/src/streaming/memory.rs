@@ -525,7 +525,6 @@ impl SeriesReader<TypedMemoryVector> {
             .into_iter()
             .flat_map(|point| std::iter::once(point.first()).chain(point.companion()))
     }
-
 }
 
 impl SeriesSource for TypedMemoryVector {

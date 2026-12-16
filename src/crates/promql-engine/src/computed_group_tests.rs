@@ -146,13 +146,19 @@ fn mapped_subqueries_complete_each_cold_clock_before_reuse() {
                     (20, 20)
                 };
                 assert_eq!(
-                    (observed.samples_fetched, observed.statistics.samples.samples_read),
+                    (
+                        observed.samples_fetched,
+                        observed.statistics.samples.samples_read
+                    ),
                     (16 * fetched, 16 * read),
                     "{expression} page {page}"
                 );
                 // All series in this fixture share the same cursor counters.
                 let cursors = &provider.series[0].source.counters;
-                assert_eq!(cursors.opened.load(std::sync::atomic::Ordering::Relaxed), 16);
+                assert_eq!(
+                    cursors.opened.load(std::sync::atomic::Ordering::Relaxed),
+                    16
+                );
                 drop(query);
                 provider.assert_closed();
                 engine.accounting.snapshot().assert_memory_released();

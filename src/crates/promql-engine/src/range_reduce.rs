@@ -210,10 +210,7 @@ impl HistogramFold {
             return Ok(());
         }
         let Some(native) = &mut self.fold else {
-            self.fold = Some(NativeFold::new(
-                kind,
-                retain_histogram_with(value, work)?,
-            ));
+            self.fold = Some(NativeFold::new(kind, retain_histogram_with(value, work)?));
             return Ok(());
         };
         let converted;
@@ -690,10 +687,12 @@ impl SelectedEndpoint {
 
     pub(crate) fn take_value(&mut self) -> Option<crate::statistics::ValueParts> {
         self.time = None;
-        self.value.take().map(|value| crate::statistics::ValueParts {
-            value,
-            float_samples: self.samples.take(),
-        })
+        self.value
+            .take()
+            .map(|value| crate::statistics::ValueParts {
+                value,
+                float_samples: self.samples.take(),
+            })
     }
 
     pub(crate) fn update(

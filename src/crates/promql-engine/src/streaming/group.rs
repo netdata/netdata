@@ -262,17 +262,26 @@ impl MemberInput for WindowInput {
     ) -> (Self, Self::State<'a>) {
         let moving = plan.fixed.is_none() && !plan.statistics_only && plan.schedule.width > 0;
         let overlap = moving && plan.schedule.step_ms < plan.schedule.width;
-        let read = || WindowInputState::Read(
-            plan.statistics_only.then(crate::histogram_stats::StatisticsDecoder::default),
-        );
+        let read = || {
+            WindowInputState::Read(
+                plan.statistics_only
+                    .then(crate::histogram_stats::StatisticsDecoder::default),
+            )
+        };
         let state = if let Operator::Numeric(window) = plan.operator {
-            if overlap && matches!(window.kind, NumericRangeFunction::Deriv | NumericRangeFunction::PredictLinear) {
+            if overlap
+                && matches!(
+                    window.kind,
+                    NumericRangeFunction::Deriv | NumericRangeFunction::PredictLinear
+                )
+            {
                 WindowInputState::Regression(None)
             } else {
                 read()
             }
         } else if let WindowOperator::Rolling(RollingOperator::Extrapolated {
-            start_timestamps, ..
+            start_timestamps,
+            ..
         }) = config
             && moving
         {
@@ -295,22 +304,28 @@ impl MemberInput for WindowInput {
                 window_special::MovingSpecial::new(&plan.series_scan()),
                 &AllocationContext::new(account, MemoryKind::Workspace),
             ))
-        } else if matches!(config, WindowOperator::Instant { .. })
-            && overlap
-        {
+        } else if matches!(config, WindowOperator::Instant { .. }) && overlap {
             WindowInputState::Instant(None)
-        } else if plan.statistics_only && plan.fixed.is_none() && plan.schedule.width > 0
+        } else if plan.statistics_only
+            && plan.fixed.is_none()
+            && plan.schedule.width > 0
             && let Some(window) = window_fold::HeaderWindow::new(config)
         {
             WindowInputState::HeaderWindow(AccountedBox::new(
                 window,
                 &AllocationContext::new(account, MemoryKind::Workspace),
             ))
-        } else if overlap
-            && let Some(fold) = window_fold::MovingFold::new(config)
-        {
+        } else if overlap && let Some(fold) = window_fold::MovingFold::new(config) {
             WindowInputState::Fold(fold)
-        } else if overlap && matches!(config, WindowOperator::Transitions { anchored: false, .. }) {
+        } else if overlap
+            && matches!(
+                config,
+                WindowOperator::Transitions {
+                    anchored: false,
+                    ..
+                }
+            )
+        {
             WindowInputState::Transition(None)
         } else if overlap && config == WindowOperator::Select(FoldKind::First) {
             WindowInputState::Endpoint(window_endpoint::MovingEndpoint::First(None))
@@ -320,7 +335,10 @@ impl MemberInput for WindowInput {
             read()
         };
         (
-            Self { operator: config, state },
+            Self {
+                operator: config,
+                state,
+            },
             (series.label_count() > 0).then(|| series.label(0).name),
         )
     }
@@ -668,7 +686,9 @@ where
 
 impl<'r, 'q: 'r, Q: QueryProvider + 'q> SelectorState<'r, 'q, Q> {
     pub(super) fn resume_mapped(
-        &mut self, ordinal: usize, point: crate::instant_select::ResumePoint<ValueParts>,
+        &mut self,
+        ordinal: usize,
+        point: crate::instant_select::ResumePoint<ValueParts>,
     ) {
         self.members[ordinal].restore_mapped(point);
     }
@@ -907,10 +927,15 @@ impl SelectionValue for crate::instant_statistics::OwnedProjection {
         };
         let (time, _, value) = point.parts();
         let owned = OwnedValue::from_sample_checked(
-            value.as_ref(), run.control, run.account, MemoryKind::Workspace,
+            value.as_ref(),
+            run.control,
+            run.account,
+            MemoryKind::Workspace,
         )?;
         Ok(Some(super::graph::TickSample::computed_value(
-            ordinal, ValueParts::new(owned, run.account), time,
+            ordinal,
+            ValueParts::new(owned, run.account),
+            time,
         )))
     }
 }
@@ -1004,10 +1029,13 @@ where
             catalog
                 .query()
                 .set_forward_range(schedule.start_ms, schedule.step_ms, width);
-            let reader = match crate::streaming::open_cursor(series, bounds, run.control, run.account) {
-                Ok(reader) => reader,
-                Err(error) => return Err(self.arbitrate(error.into(), self.members.len(), None, run)),
-            };
+            let reader =
+                match crate::streaming::open_cursor(series, bounds, run.control, run.account) {
+                    Ok(reader) => reader,
+                    Err(error) => {
+                        return Err(self.arbitrate(error.into(), self.members.len(), None, run));
+                    }
+                };
             self.members.push(ProjectedMember {
                 ordinal,
                 reader: Some(reader),
@@ -1029,12 +1057,24 @@ where
         run: &FoldRun<'_>,
     ) -> Result<u64, ExecutionError> {
         let reader = member.reader.as_mut().expect("live projected reader");
-        let seed = member.seed.take().map(|seed| (previous.expect("projected selector seed"), seed));
+        let seed = member
+            .seed
+            .take()
+            .map(|seed| (previous.expect("projected selector seed"), seed));
         let window = crate::instant_select::InstantWindow::for_selector(
-            lookup, lookup, schedule.step_ms, schedule.lookback_ms, member.span,
-            TimeBounds { start_ms: reader.bounds().start_ms, end_ms: lookup }, false,
+            lookup,
+            lookup,
+            schedule.step_ms,
+            schedule.lookback_ms,
+            member.span,
+            TimeBounds {
+                start_ms: reader.bounds().start_ms,
+                end_ms: lookup,
+            },
+            false,
         );
-        let state = crate::streaming::visit_once_row(reader, window, row, &mut member.projector, seed)?;
+        let state =
+            crate::streaming::visit_once_row(reader, window, row, &mut member.projector, seed)?;
         let units = state.selected().map_or(0, |point| point.units());
         crate::statistics::add_units(&mut member.logical, units, run.account);
         member.seed = Some(state);
@@ -1054,7 +1094,8 @@ where
             while last != Some(self.schedule.end_ms) {
                 let next = match last {
                     None => self.schedule.start_ms,
-                    Some(last) => last.checked_add(self.schedule.step_ms)
+                    Some(last) => last
+                        .checked_add(self.schedule.step_ms)
                         .filter(|&t| t <= self.schedule.end_ms)
                         .ok_or(StorageError::Invalid("invalid selector drain schedule"))?,
                 };
@@ -1062,7 +1103,11 @@ where
                 row.begin()?;
                 let units = Self::lookup(member, self.schedule, last, next, &mut row, run)?;
                 run.progress.add(units);
-                member.reader.as_mut().expect("live projected reader").sync_resources();
+                member
+                    .reader
+                    .as_mut()
+                    .expect("live projected reader")
+                    .sync_resources();
                 row.end();
                 last = Some(next);
             }
@@ -1113,8 +1158,10 @@ where
         self.last_lookup = Some(lookup);
         for member in &mut *self.members {
             if let Some(sample) = P::Value::tick(
-                member.seed.as_mut().expect("acquired selector"), member.ordinal,
-                self.fixed || lookup == self.schedule.end_ms, run,
+                member.seed.as_mut().expect("acquired selector"),
+                member.ordinal,
+                self.fixed || lookup == self.schedule.end_ms,
+                run,
             )? {
                 output.samples.push(sample);
             }
@@ -1155,10 +1202,14 @@ impl<'r, 'q: 'r, Q: QueryProvider + 'q>
         let position = if members.get(ordinal).is_some_and(|m| m.ordinal == ordinal) {
             ordinal
         } else {
-            members.binary_search_by_key(&ordinal, |member| member.ordinal)
+            members
+                .binary_search_by_key(&ordinal, |member| member.ordinal)
                 .map_err(|_| ExecutionError::Internal)?
         };
-        members[position].seed.as_mut().ok_or(ExecutionError::Internal)?
+        members[position]
+            .seed
+            .as_mut()
+            .ok_or(ExecutionError::Internal)?
             .restore_selected(point);
         Ok(())
     }
@@ -1642,7 +1693,13 @@ where
                 let reader = member.reader.as_mut().expect("smooth reader");
                 let (mut result, _, release_from) = if let Some(forward) = &mut member.forward {
                     forward.advance(
-                        &scan, WindowOperator::SmoothedSelector, reader, tick, None, row, &mut run.work,
+                        &scan,
+                        WindowOperator::SmoothedSelector,
+                        reader,
+                        tick,
+                        None,
+                        row,
+                        &mut run.work,
                     )?
                 } else {
                     scan.advance_tick(reader, tick, &mut member.decoder, row)?;
@@ -1963,8 +2020,14 @@ where
                             &mut self.members[ordinal].input.state
                         {
                             numeric::MovingRegression::advance(
-                                state, &plan.series_scan(), window, &mut self.readers[ordinal],
-                                evaluation_time, request_time, row, &mut run.work,
+                                state,
+                                &plan.series_scan(),
+                                window,
+                                &mut self.readers[ordinal],
+                                evaluation_time,
+                                request_time,
+                                row,
+                                &mut run.work,
                             )?
                         } else {
                             numeric::ranked_window(
@@ -2166,16 +2229,24 @@ impl<'d, 'r> AggregateState<'d, 'r> {
             Expr::Aggregate { operator, .. } => *operator,
             _ => unreachable!("graph aggregate"),
         };
-        let collisions = cleanup.then(|| super::graph::CollisionState::new(
-            descriptors.len(),
-            |ordinal| {
-                crate::label_hash::full(&descriptors[ordinal].labels, run.control, run.account)
-                    .map_err(Into::into)
-            },
-            |left, right| Ok(descriptors[left].labels.same(&descriptors[right].labels)),
-            run.control,
-            run.account,
-        )).transpose()?;
+        let collisions = cleanup
+            .then(|| {
+                super::graph::CollisionState::new(
+                    descriptors.len(),
+                    |ordinal| {
+                        crate::label_hash::full(
+                            &descriptors[ordinal].labels,
+                            run.control,
+                            run.account,
+                        )
+                        .map_err(Into::into)
+                    },
+                    |left, right| Ok(descriptors[left].labels.same(&descriptors[right].labels)),
+                    run.control,
+                    run.account,
+                )
+            })
+            .transpose()?;
         Ok(Self {
             descriptors,
             membership,
@@ -2295,12 +2366,18 @@ impl<'d, 'r> AggregateState<'d, 'r> {
 // Prometheus separates fields with 0xff for grouping, even when a value contains that byte.
 fn grouping_bytes<'a>(labels: impl Iterator<Item = LabelRef<'a>>) -> impl Iterator<Item = u8> {
     labels.flat_map(|label| {
-        [label.name, &[0xff], label.value, &[0xff]].into_iter().flatten().copied()
+        [label.name, &[0xff], label.value, &[0xff]]
+            .into_iter()
+            .flatten()
+            .copied()
     })
 }
 
 fn raw_labels(labels: &OwnedLabels) -> impl Iterator<Item = LabelRef<'_>> {
-    labels.0.iter().map(|label| LabelRef { name: &label.name, value: &label.value })
+    labels.0.iter().map(|label| LabelRef {
+        name: &label.name,
+        value: &label.value,
+    })
 }
 
 fn same_group_key<'a>(
@@ -2380,13 +2457,19 @@ impl ComputedAggregateState {
         };
         for child in children {
             if !child.available() {
-                membership.push(Membership { group: usize::MAX,
-                    name: AccountedVec::new(run.account, MemoryKind::Workspace) });
+                membership.push(Membership {
+                    group: usize::MAX,
+                    name: AccountedVec::new(run.account, MemoryKind::Workspace),
+                });
                 continue;
             }
             Plan::append_computed_group_member(
                 self.root,
-                &GroupDescriptor { hash: child.hash, labels: child.labels, whole_drop_name: None },
+                &GroupDescriptor {
+                    hash: child.hash,
+                    labels: child.labels,
+                    whole_drop_name: None,
+                },
                 &mut self.descriptors,
                 membership,
                 &mut self.positions,
@@ -2410,8 +2493,14 @@ impl ComputedAggregateState {
                 .set_computed_time(time);
             return Ok(());
         }
-        let mut tick =
-            AggregateState::new(self.root, false, false, &self.descriptors, &self.membership, run)?;
+        let mut tick = AggregateState::new(
+            self.root,
+            false,
+            false,
+            &self.descriptors,
+            &self.membership,
+            run,
+        )?;
         tick.output = self.output.take();
         let result = tick.evaluate(input, time, run, row).map(|_| ());
         self.output = tick.output.take();
@@ -2590,35 +2679,73 @@ impl Plan {
             };
             let range_clock = nominal_end.map(|end| run.rate_clock(self, end));
             let forward = match &mut member.input.state {
-                WindowInputState::Endpoint(endpoint) => Some(endpoint.advance(
-                    &scan, reader, tick, row, &mut run.work,
-                )?),
+                WindowInputState::Endpoint(endpoint) => {
+                    Some(endpoint.advance(&scan, reader, tick, row, &mut run.work)?)
+                }
                 WindowInputState::Regression(_) => {
                     // A numeric peer-open failure drains only the reached source prefix.
                     scan.advance_tick(reader, tick, &mut None, row)?;
                     None
                 }
-                WindowInputState::Transition(state) => Some(window_transitions::Transitions::advance(
-                    state, &scan, operator, reader, tick, row, &mut run.work,
-                )?),
-                WindowInputState::Fold(fold) => Some(fold.advance(
-                    &scan, operator, reader, tick, row, &mut run.work,
-                )?),
+                WindowInputState::Transition(state) => {
+                    Some(window_transitions::Transitions::advance(
+                        state,
+                        &scan,
+                        operator,
+                        reader,
+                        tick,
+                        row,
+                        &mut run.work,
+                    )?)
+                }
+                WindowInputState::Fold(fold) => {
+                    Some(fold.advance(&scan, operator, reader, tick, row, &mut run.work)?)
+                }
                 WindowInputState::HeaderWindow(fold) => Some(fold.advance(
-                    &scan, operator, reader, tick, range_clock, true, row, &mut run.work,
+                    &scan,
+                    operator,
+                    reader,
+                    tick,
+                    range_clock,
+                    true,
+                    row,
+                    &mut run.work,
                 )?),
                 WindowInputState::Anchored(anchored) => Some(anchored.advance(
-                    &scan, operator, reader, tick, range_clock, row, &mut run.work,
+                    &scan,
+                    operator,
+                    reader,
+                    tick,
+                    range_clock,
+                    row,
+                    &mut run.work,
                 )?),
                 WindowInputState::Special(special) => Some(special.advance(
-                    &scan, operator, reader, tick, range_clock, row, &mut run.work,
+                    &scan,
+                    operator,
+                    reader,
+                    tick,
+                    range_clock,
+                    row,
+                    &mut run.work,
                 )?),
                 WindowInputState::Rate(rate) => Some(rate.advance(
-                    &scan, operator, reader, tick, range_clock, row, &mut run.work,
+                    &scan,
+                    operator,
+                    reader,
+                    tick,
+                    range_clock,
+                    row,
+                    &mut run.work,
                 )?),
-                WindowInputState::Instant(tail) => {
-                    Some(scan.advance_instant_tail(tail, operator, reader, tick, row, &mut run.work)?)
-                }
+                WindowInputState::Instant(tail) => Some(scan.advance_instant_tail(
+                    tail,
+                    operator,
+                    reader,
+                    tick,
+                    row,
+                    &mut run.work,
+                )?),
                 WindowInputState::Read(decoder) => {
                     let forward = if fixed.is_none()
                         && !self.statistics_only
@@ -2626,7 +2753,12 @@ impl Plan {
                         && self.schedule.step_ms >= self.schedule.width
                     {
                         scan.advance_disjoint_window(
-                            operator, reader, tick, range_clock, row, &mut run.work,
+                            operator,
+                            reader,
+                            tick,
+                            range_clock,
+                            row,
+                            &mut run.work,
                         )?
                     } else {
                         None
@@ -2816,7 +2948,9 @@ impl Plan {
                 if descriptor.hash != hash {
                     return Ok(false);
                 }
-                let prior = keys.unnormalized.binary_search_by_key(&position, |(group, _)| *group)
+                let prior = keys
+                    .unnormalized
+                    .binary_search_by_key(&position, |(group, _)| *group)
                     .map(|index| &keys.unnormalized[index].1)
                     .unwrap_or(&descriptor.labels);
                 same_group_key(prior, raw_labels(&labels), run.control, run.account)
@@ -2829,7 +2963,10 @@ impl Plan {
         } else {
             let group = descriptors.len();
             if labels.0.iter().any(|label| label.value.is_empty()) {
-                keys.unnormalized.push((group, labels.copy_checked(run.account, MemoryKind::Workspace, run.control)?));
+                keys.unnormalized.push((
+                    group,
+                    labels.copy_checked(run.account, MemoryKind::Workspace, run.control)?,
+                ));
                 labels.reset_checked(run.account, run.control)?;
             }
             descriptors.push(GroupDescriptor {

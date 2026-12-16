@@ -2,11 +2,11 @@
 use crate::{
     accounting::{AccountedVec, AllocationContext, MemoryKind, QueryAccounting},
     frontend::ast::Matcher,
+    point::Point,
     storage::{
         Control, CursorNext, LabelRef, PageSamples, ProviderResources, SampleCursor, SamplePage,
         Series, StorageError, TimeBounds, VectorCursor, matches_checked,
     },
-    point::Point,
     value::{Sample, SampleValue},
 };
 use std::{
@@ -816,11 +816,7 @@ impl VectorCursor for GeneratedVector<'_> {
         }
     }
 
-    fn next(
-        &mut self,
-        until_ms: i64,
-        control: &Control,
-    ) -> Result<CursorNext<'_>, StorageError> {
+    fn next(&mut self, until_ms: i64, control: &Control) -> Result<CursorNext<'_>, StorageError> {
         self.next_impl(until_ms, control, &mut |_| {})
     }
 
@@ -881,14 +877,8 @@ impl VectorCursor for GeneratedVector<'_> {
 
 impl Drop for GeneratedVector<'_> {
     fn drop(&mut self) {
-        self.source
-            .counters
-            .closed
-            .fetch_add(1, Ordering::Relaxed);
-        self.source
-            .counters
-            .active
-            .fetch_sub(1, Ordering::Relaxed);
+        self.source.counters.closed.fetch_add(1, Ordering::Relaxed);
+        self.source.counters.active.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -1049,7 +1039,9 @@ impl SampleCursor for GeneratedCursor<'_> {
         }
         if self.values.is_empty() {
             if self.source.fail_terminal {
-                return Err(StorageError::Provider(self.source.failure_message().to_vec().into()));
+                return Err(StorageError::Provider(
+                    self.source.failure_message().to_vec().into(),
+                ));
             }
             return Ok(None);
         }
@@ -1395,7 +1387,6 @@ impl Series for FixtureHandle<'_> {
     ) -> Result<Self::Vector<'_>, StorageError> {
         crate::storage::legacy_vector_cursor(self, bounds, control)
     }
-
 }
 impl Drop for FixtureQuery<'_> {
     fn drop(&mut self) {

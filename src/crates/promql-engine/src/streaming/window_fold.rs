@@ -34,17 +34,25 @@ impl HeaderKernel {
         work: &mut WindowWork,
     ) -> Result<(), ExecutionError> {
         match self {
-            Self::Fold(fold) => fold.receive_computed(scan, operator, tick, sample, false, row, work),
+            Self::Fold(fold) => {
+                fold.receive_computed(scan, operator, tick, sample, false, row, work)
+            }
             Self::Rate(rate) => {
                 let sample = numeric::first_window_view(sample, scan.grid(tick));
-                rate.receive_computed(scan, operator, tick, sample, None, row, work).map(|_| ())
+                rate.receive_computed(scan, operator, tick, sample, None, row, work)
+                    .map(|_| ())
             }
             Self::Endpoint(endpoint) => {
                 let sample = numeric::first_window_view(sample, scan.grid(tick));
-                endpoint.receive_computed(scan, tick, sample, None, row, work).map(|_| ())
+                endpoint
+                    .receive_computed(scan, tick, sample, None, row, work)
+                    .map(|_| ())
             }
             Self::Instant(tail) => {
-                let WindowOperator::Instant { start_timestamps, .. } = operator else {
+                let WindowOperator::Instant {
+                    start_timestamps, ..
+                } = operator
+                else {
                     unreachable!("instant header window");
                 };
                 let sample = numeric::first_window_view(sample, scan.grid(tick));
@@ -76,13 +84,15 @@ pub(super) struct PrimedWindow {
 impl HeaderWindow {
     pub(super) fn new(operator: WindowOperator) -> Option<Self> {
         let kernel = match operator {
-            WindowOperator::Rolling(RollingOperator::Extrapolated { start_timestamps, .. }) => {
-                HeaderKernel::Rate(window_rate::MovingRate::new(start_timestamps))
-            }
+            WindowOperator::Rolling(RollingOperator::Extrapolated {
+                start_timestamps, ..
+            }) => HeaderKernel::Rate(window_rate::MovingRate::new(start_timestamps)),
             WindowOperator::Select(FoldKind::First) => {
                 HeaderKernel::Endpoint(window_endpoint::MovingEndpoint::First(None))
             }
-            WindowOperator::Last => HeaderKernel::Endpoint(window_endpoint::MovingEndpoint::Last(None)),
+            WindowOperator::Last => {
+                HeaderKernel::Endpoint(window_endpoint::MovingEndpoint::Last(None))
+            }
             WindowOperator::Instant { .. } => HeaderKernel::Instant(None),
             _ => HeaderKernel::Fold(MovingFold::new(operator)?),
         };
@@ -238,10 +248,12 @@ impl PrimedWindow {
             if fault.is_none() {
                 // Acquisition starts at the successor. The logical epoch includes the
                 // prime until both decoders have the same previous live histogram.
-                let projected = if histogram && !sample.value.is_stale()
+                let projected = if histogram
+                    && !sample.value.is_stale()
                     && let Some(mut decoder) = self.initial_epoch.take()
                 {
-                    decoder.next_with(sample.value, HistogramWork::streaming(row))
+                    decoder
+                        .next_with(sample.value, HistogramWork::streaming(row))
                         .map(|(value, _)| value)
                 } else {
                     Ok(acquired)
@@ -310,11 +322,14 @@ impl MovingFold {
         if sample.time_ms <= lower || sample.value.is_stale() {
             return Ok(());
         }
-        let sample = numeric::first_window_view(sample, Grid {
-            start_ms: scan.ticks.start_ms,
-            end_ms: tick,
-            interval_ms: scan.schedule.step_ms,
-        });
+        let sample = numeric::first_window_view(
+            sample,
+            Grid {
+                start_ms: scan.ticks.start_ms,
+                end_ms: tick,
+                interval_ms: scan.schedule.step_ms,
+            },
+        );
         let kind = fold_kind(operator);
         let capacity = scan.live_capacity(tick);
         let live = scan.live_memberships(sample.time_ms, lower, capacity);
@@ -326,7 +341,9 @@ impl MovingFold {
         let units = weight(sample.value);
         macro_rules! feed {
             ($state:expr) => {
-                receive($state, capacity, kind, &sample, units, skip, live, row, work)
+                receive(
+                    $state, capacity, kind, &sample, units, skip, live, row, work,
+                )
             };
         }
         match self {
@@ -376,25 +393,45 @@ impl MovingFold {
 trait FoldSlots: Sized {
     type Completed;
 
-    fn open(capacity: usize, kind: FoldKind, account: &QueryAccounting) -> Result<Self, ExecutionError>;
+    fn open(
+        capacity: usize,
+        kind: FoldKind,
+        account: &QueryAccounting,
+    ) -> Result<Self, ExecutionError>;
     fn feed(
-        &mut self, offsets: std::ops::Range<usize>, kind: FoldKind,
-        sample: &SampleRef<'_>, units: u64, row: &Row,
+        &mut self,
+        offsets: std::ops::Range<usize>,
+        kind: FoldKind,
+        sample: &SampleRef<'_>,
+        units: u64,
+        row: &Row,
     );
     fn close(&mut self, kind: FoldKind) -> Self::Completed;
-    fn finish(done: Self::Completed, kind: FoldKind, row: &Row) -> Result<(Output, u64), ExecutionError>;
+    fn finish(
+        done: Self::Completed,
+        kind: FoldKind,
+        row: &Row,
+    ) -> Result<(Output, u64), ExecutionError>;
 }
 
 impl<T: Slot> FoldSlots for LiveSlots<T> {
     type Completed = T;
 
-    fn open(capacity: usize, kind: FoldKind, account: &QueryAccounting) -> Result<Self, ExecutionError> {
+    fn open(
+        capacity: usize,
+        kind: FoldKind,
+        account: &QueryAccounting,
+    ) -> Result<Self, ExecutionError> {
         Self::new(capacity, || T::new(kind), account)
     }
 
     fn feed(
-        &mut self, offsets: std::ops::Range<usize>, kind: FoldKind,
-        sample: &SampleRef<'_>, units: u64, row: &Row,
+        &mut self,
+        offsets: std::ops::Range<usize>,
+        kind: FoldKind,
+        sample: &SampleRef<'_>,
+        units: u64,
+        row: &Row,
     ) {
         for slot in self.live_mut(offsets.end).skip(offsets.start) {
             slot.receive(kind, sample, units, row);
@@ -412,13 +449,7 @@ impl<T: Slot> FoldSlots for LiveSlots<T> {
 
 trait Slot {
     fn new(kind: FoldKind) -> Self;
-    fn receive(
-        &mut self,
-        kind: FoldKind,
-        sample: &SampleRef<'_>,
-        units: u64,
-        row: &Row,
-    );
+    fn receive(&mut self, kind: FoldKind, sample: &SampleRef<'_>, units: u64, row: &Row);
     fn finish(self, kind: FoldKind, row: &Row) -> Result<(Output, u64), ExecutionError>;
 }
 
@@ -447,13 +478,21 @@ fn output(
 impl<const COUNT: usize> FoldSlots for WindowUnits<COUNT> {
     type Completed = (u64, Option<u64>);
 
-    fn open(capacity: usize, _: FoldKind, account: &QueryAccounting) -> Result<Self, ExecutionError> {
+    fn open(
+        capacity: usize,
+        _: FoldKind,
+        account: &QueryAccounting,
+    ) -> Result<Self, ExecutionError> {
         Self::new(capacity, account)
     }
 
     fn feed(
-        &mut self, offsets: std::ops::Range<usize>, _: FoldKind,
-        _: &SampleRef<'_>, units: u64, row: &Row,
+        &mut self,
+        offsets: std::ops::Range<usize>,
+        _: FoldKind,
+        _: &SampleRef<'_>,
+        units: u64,
+        row: &Row,
     ) {
         self.receive(units, offsets, row.account);
     }
@@ -462,7 +501,11 @@ impl<const COUNT: usize> FoldSlots for WindowUnits<COUNT> {
         self.settle()
     }
 
-    fn finish((units, count): Self::Completed, _: FoldKind, row: &Row) -> Result<(Output, u64), ExecutionError> {
+    fn finish(
+        (units, count): Self::Completed,
+        _: FoldKind,
+        row: &Row,
+    ) -> Result<(Output, u64), ExecutionError> {
         let value = (units != 0).then(|| count.unwrap_or(1) as f64);
         Ok(output(value, units, None, row.account))
     }
@@ -487,13 +530,7 @@ impl Slot for Number {
         }
     }
 
-    fn receive(
-        &mut self,
-        kind: FoldKind,
-        sample: &SampleRef<'_>,
-        units: u64,
-        row: &Row,
-    ) {
+    fn receive(&mut self, kind: FoldKind, sample: &SampleRef<'_>, units: u64, row: &Row) {
         add_units(&mut self.units, units, row.account);
         if let SampleValueRef::Float(value) = sample.value {
             self.floats = true;
@@ -516,7 +553,9 @@ impl Slot for Number {
     fn finish(mut self, kind: FoldKind, row: &Row) -> Result<(Output, u64), ExecutionError> {
         let mixed = self.floats && self.histograms;
         if let Some(native) = &mut self.native {
-            let result = native.finish(row.control, row.account).map_err(fold_error)?;
+            let result = native
+                .finish(row.control, row.account)
+                .map_err(fold_error)?;
             return Ok((result.into(), self.units));
         }
         let mixed_sum_or_avg = mixed && matches!(kind, FoldKind::Sum | FoldKind::Avg);
@@ -545,13 +584,7 @@ impl Slot for Extremum {
         }
     }
 
-    fn receive(
-        &mut self,
-        kind: FoldKind,
-        sample: &SampleRef<'_>,
-        units: u64,
-        row: &Row,
-    ) {
+    fn receive(&mut self, kind: FoldKind, sample: &SampleRef<'_>, units: u64, row: &Row) {
         add_units(&mut self.units, units, row.account);
         if let SampleValueRef::Float(value) = sample.value {
             if self
@@ -591,13 +624,7 @@ impl Slot for Timestamp {
         }
     }
 
-    fn receive(
-        &mut self,
-        kind: FoldKind,
-        sample: &SampleRef<'_>,
-        units: u64,
-        row: &Row,
-    ) {
+    fn receive(&mut self, kind: FoldKind, sample: &SampleRef<'_>, units: u64, row: &Row) {
         add_units(&mut self.units, units, row.account);
         if kind == FoldKind::TsFirst {
             self.float_or_first.get_or_insert(sample.time_ms);
@@ -683,7 +710,8 @@ fn advance<S: SeriesSource, T: FoldSlots>(
     scan.advance_members(reader, tick, row, false, |member, units, lower, row| {
         if allocation_failure.is_none() {
             let live = scan.live_memberships(member.time_ms, lower, capacity);
-            allocation_failure = receive(state, capacity, kind, member, units, 0, live, row, work).err();
+            allocation_failure =
+                receive(state, capacity, kind, member, units, 0, live, row, work).err();
         }
         true
     })?;

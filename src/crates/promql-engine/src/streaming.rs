@@ -18,7 +18,9 @@ pub(crate) use cursor::{
     read_matrix, visit_extended_once,
 };
 mod memory;
-pub(crate) use memory::{DirectFloatReader, DirectValueReader, TickLanes, direct_floats, direct_values};
+pub(crate) use memory::{
+    DirectFloatReader, DirectValueReader, TickLanes, direct_floats, direct_values,
+};
 #[cfg(test)]
 pub(crate) use memory::{TYPED_SLOT_BYTES, computed_floats};
 mod scheduled;
@@ -517,9 +519,11 @@ impl<S: SeriesSource> SeriesReader<S> {
             return Ok(());
         };
         let mut previous = self.previous();
-        while let Some((time_ms, release)) = self.read_next(bounds, previous, row, |point, row| {
-            Ok((point.sample.time_ms, visit(&point.sample, row)?))
-        })? {
+        while let Some((time_ms, release)) =
+            self.read_next(bounds, previous, row, |point, row| {
+                Ok((point.sample.time_ms, visit(&point.sample, row)?))
+            })?
+        {
             if let Some(time) = release {
                 self.release_inclusive_row(time, row)?;
             }
@@ -557,7 +561,10 @@ impl<S: SeriesSource> SeriesReader<S> {
         let start = self
             .scanned_to()
             .map_or(self.bounds.start_ms, |last| last.saturating_add(1));
-        Ok(Some(TimeBounds { start_ms: start, end_ms }))
+        Ok(Some(TimeBounds {
+            start_ms: start,
+            end_ms,
+        }))
     }
 
     #[inline(always)]

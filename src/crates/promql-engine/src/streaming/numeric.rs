@@ -86,8 +86,17 @@ impl MovingRegression {
                 row.samples_read(crate::statistics::weight(sample.value));
                 if allocation_failure.is_none() {
                     allocation_failure = Self::receive(
-                        state, scan, window, tick, request_time, sample, 0, row, work,
-                    ).err();
+                        state,
+                        scan,
+                        window,
+                        tick,
+                        request_time,
+                        sample,
+                        0,
+                        row,
+                        work,
+                    )
+                    .err();
                 }
             }
             Ok(Some(sample.time_ms))
@@ -434,7 +443,10 @@ pub(super) fn ranked_window(
     let outcome = (|| -> Result<(Output, u64), ExecutionError> {
         // A fresh stored interval supplies its own membership pass. A computed
         // interval may have a second lane available only through window_row.
-        let ranked = matches!(window.kind, NumericRangeFunction::Quantile | NumericRangeFunction::Mad);
+        let ranked = matches!(
+            window.kind,
+            NumericRangeFunction::Quantile | NumericRangeFunction::Mad
+        );
         let consume_forward = matches!(input, Input::Stored { disjoint } if disjoint || ranked)
             && reader.scanned_to().is_none_or(|last| last < range.start_ms);
         let mut member = |sample: SampleRef<'_>| -> Result<(), ExecutionError> {
@@ -554,8 +566,10 @@ pub(super) fn finish_window(
                 work.folds = work
                     .folds
                     .saturating_add(u64::from(!sample.value.is_stale()));
-                Ok(step
-                    .receive_with(&sample, crate::histogram_work::HistogramWork::streaming(row))?)
+                Ok(step.receive_with(
+                    &sample,
+                    crate::histogram_work::HistogramWork::streaming(row),
+                )?)
             })?,
             Pass::Backing(_) => unreachable!("one RAM backing pass completes each median stage"),
         }
@@ -629,14 +643,20 @@ mod tests {
         ] {
             for page in [1, 17] {
                 let account = EngineAccounting::default().query();
-                let window = NumericWindow { kind, parameters: [0.5, 0.] };
+                let window = NumericWindow {
+                    kind,
+                    parameters: [0.5, 0.],
+                };
                 let source = GeneratedSeries::new(2, page, crate::test_storage::counter);
                 let mut results = Vec::new();
                 plan(window, 2000, 2000, &account)
                     .scan_numeric(
                         window,
                         &source,
-                        TimeBounds { start_ms: 1, end_ms: 2000 },
+                        TimeBounds {
+                            start_ms: 1,
+                            end_ms: 2000,
+                        },
                         &Control::default(),
                         &account,
                         &mut AccountedVec::new(&account, MemoryKind::Workspace),
@@ -651,7 +671,10 @@ mod tests {
                     )
                     .unwrap();
                 assert_eq!(results, [(expected, 2)]);
-                assert_eq!(source.counters.samples_returned.load(Ordering::Relaxed), 2 * passes);
+                assert_eq!(
+                    source.counters.samples_returned.load(Ordering::Relaxed),
+                    2 * passes
+                );
                 assert_eq!(account.snapshot().statistics.samples.samples_read, 2);
                 account.snapshot().assert_memory_released();
             }

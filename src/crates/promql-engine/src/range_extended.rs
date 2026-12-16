@@ -112,7 +112,6 @@ where
             _ => Err(changed_kind()),
         }
     }
-
 }
 
 fn interpolate_float(mut left: f64, right: f64, elapsed: f64, interval: f64, counter: bool) -> f64 {
@@ -958,7 +957,8 @@ pub(crate) struct SmoothNeighbors {
 
 impl SmoothNeighbors {
     fn take(&mut self, index: u64) -> Result<Point, StorageError> {
-        self.before.take_if(|(position, _)| *position == index)
+        self.before
+            .take_if(|(position, _)| *position == index)
             .or_else(|| self.at_or_after.take_if(|(position, _)| *position == index))
             .map(|(_, point)| point)
             .ok_or(StorageError::Invalid("missing captured smoothing neighbor"))
@@ -1025,12 +1025,16 @@ impl ForwardSmooth {
                 &mut neighbors.at_or_after
             };
             *slot = None;
-            let value = retain_histogram_with(sample.value, row.account, HistogramWork::streaming(row))?;
-            *slot = Some((index, Point {
-                time: sample.time_ms,
-                value: OwnedValue::Histogram(value),
-                float_samples: None,
-            }));
+            let value =
+                retain_histogram_with(sample.value, row.account, HistogramWork::streaming(row))?;
+            *slot = Some((
+                index,
+                Point {
+                    time: sample.time_ms,
+                    value: OwnedValue::Histogram(value),
+                    float_samples: None,
+                },
+            ));
         }
         Ok(())
     }
@@ -1084,7 +1088,12 @@ impl ForwardSmooth {
             visit: |_: &mut Visit<'_>| -> Result<(), crate::execution::ExecutionError> {
                 unreachable!("captured smoothing never visits a replay")
             },
-        }.smooth(self.description, self.float.map(|(_, value)| value), Some(neighbors))
+        }
+        .smooth(
+            self.description,
+            self.float.map(|(_, value)| value),
+            Some(neighbors),
+        )
     }
 }
 
@@ -1093,7 +1102,11 @@ where
     E: From<StorageError> + From<Interrupted>,
     V: FnMut(&mut Visit<'_>) -> Result<(), E>,
 {
-    fn smooth_point(&mut self, neighbors: &mut Option<SmoothNeighbors>, index: u64) -> Result<Point, E> {
+    fn smooth_point(
+        &mut self,
+        neighbors: &mut Option<SmoothNeighbors>,
+        index: u64,
+    ) -> Result<Point, E> {
         match neighbors {
             Some(neighbors) => Ok(neighbors.take(index)?),
             None => self.point(index),

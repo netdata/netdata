@@ -317,7 +317,10 @@ impl Plan {
             account.work(1);
             if !row.available() {
                 self.inputs.push(row);
-                self.bindings.push(Binding { group: usize::MAX, canonical: None });
+                self.bindings.push(Binding {
+                    group: usize::MAX,
+                    canonical: None,
+                });
                 continue;
             }
             let hash = group_hash(&row.labels, grouping.as_deref(), *without, control, account)?;

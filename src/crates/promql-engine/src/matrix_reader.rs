@@ -572,14 +572,13 @@ mod tests {
                 owner: self,
             })
         }
-    fn vector_cursor(
-        &self,
-        bounds: TimeBounds,
-        control: &Control,
-    ) -> Result<Self::Vector<'_>, StorageError> {
-        crate::storage::legacy_vector_cursor(self, bounds, control)
-    }
-
+        fn vector_cursor(
+            &self,
+            bounds: TimeBounds,
+            control: &Control,
+        ) -> Result<Self::Vector<'_>, StorageError> {
+            crate::storage::legacy_vector_cursor(self, bounds, control)
+        }
     }
     impl SampleCursor for ObservedCursor<'_> {
         type Owner = crate::storage::TrackResources;

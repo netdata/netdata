@@ -338,8 +338,7 @@ pub type ReleaseCallback =
     unsafe extern "C" fn(*mut c_void, *mut c_void, i64, *const CallbackControl, *mut Bytes) -> u32;
 pub type WindowCallback =
     unsafe extern "C" fn(*mut c_void, *mut c_void, i64, *const CallbackControl, *mut Bytes) -> u32;
-pub type TierPlanCallback =
-    unsafe extern "C" fn(*mut c_void, i64, i64, bool, bool, i64);
+pub type TierPlanCallback = unsafe extern "C" fn(*mut c_void, i64, i64, bool, bool, i64);
 pub type SelectorSpanCallback = unsafe extern "C" fn(*mut c_void) -> SelectorSpan;
 pub type TemporaryCreateCallback = unsafe extern "C" fn(
     *mut c_void,

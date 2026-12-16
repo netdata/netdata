@@ -3,12 +3,12 @@ use super::window::LiveSlots;
 use super::*;
 use crate::{
     accounting::AccountedBox,
+    histogram_work::HistogramWork,
     numerical::{source_add, source_sub},
     range_float::{
         Extrapolation, Point as FloatPoint, RateInput, RateKind, RateResult, RateValue,
         extrapolated_float, start_time_overlap,
     },
-    histogram_work::HistogramWork,
     range_rates::{HistogramPoint, NativeRateEvents, NativeRateWindow, RateOutput},
     range_step::Output,
     statistics::{add_units, weight},
@@ -53,16 +53,38 @@ impl MovingRate {
             ($state:expr) => {{
                 if first_live {
                     receive(
-                        $state, scan, tick, capacity, &first, weight(first.value), 0, live,
-                        lower, kind, true, row, work,
+                        $state,
+                        scan,
+                        tick,
+                        capacity,
+                        &first,
+                        weight(first.value),
+                        0,
+                        live,
+                        lower,
+                        kind,
+                        true,
+                        row,
+                        work,
                     )?;
                 }
                 if let Some(companion) = companion {
                     let skip = usize::from(companion.time_ms == tick);
                     if skip < live && !companion.value.is_stale() {
                         receive(
-                            $state, scan, tick, capacity, &companion, weight(companion.value),
-                            skip, live, lower, kind, !first_is_float, row, work,
+                            $state,
+                            scan,
+                            tick,
+                            capacity,
+                            &companion,
+                            weight(companion.value),
+                            skip,
+                            live,
+                            lower,
+                            kind,
+                            !first_is_float,
+                            row,
+                            work,
                         )?;
                     }
                 }
@@ -200,9 +222,13 @@ impl<const STARTS: usize> RateSlots<STARTS> {
                 }
                 let native = self.native.as_mut().expect("native rate windows");
                 let histogram = HistogramPoint::shared(
-                    *sample, scan.schedule.rate_window(tick, STARTS != 0), HistogramWork::streaming(row),
+                    *sample,
+                    scan.schedule.rate_window(tick, STARTS != 0),
+                    HistogramWork::streaming(row),
                 )?;
-                native.history.receive(&histogram, lower, kind, HistogramWork::streaming(row))?;
+                native
+                    .history
+                    .receive(&histogram, lower, kind, HistogramWork::streaming(row))?;
                 for window in native.windows.live_mut(live).skip(skip) {
                     window.receive(&histogram, kind);
                 }
@@ -212,7 +238,9 @@ impl<const STARTS: usize> RateSlots<STARTS> {
             let current = FloatPoint::from_sample(*sample, value, STARTS != 0);
             // The float total still describes the current window before credit.
             let previous = (self.float_count != 0 && self.last.time > lower).then_some(self.last);
-            if kind != RateKind::Delta && let Some(previous) = previous {
+            if kind != RateKind::Delta
+                && let Some(previous) = previous
+            {
                 if start_time_overlap(previous.start, previous.time, current.start) {
                     self.overlap_at = previous.time;
                 }
@@ -248,9 +276,15 @@ impl<const STARTS: usize> RateSlots<STARTS> {
             add_units(&mut self.units, units, account);
         } else {
             if float {
-                self.slots.credit(&mut self.float_count, skip..live, 1, account, |slot| &mut slot.float_count);
+                self.slots
+                    .credit(&mut self.float_count, skip..live, 1, account, |slot| {
+                        &mut slot.float_count
+                    });
             }
-            self.slots.credit(&mut self.units, skip..live, units, account, |slot| &mut slot.units);
+            self.slots
+                .credit(&mut self.units, skip..live, units, account, |slot| {
+                    &mut slot.units
+                });
         }
         work.max_windows = work.max_windows.max(live as u64);
         work.folds = work.folds.saturating_add((live - skip) as u64);
@@ -265,11 +299,18 @@ impl<const STARTS: usize> RateSlots<STARTS> {
     ) -> Result<(RateResult, u64), ExecutionError> {
         let slot = self.slots.settle(RateSlot::default());
         let (units, float_count) = if self.slots.is_single() {
-            (std::mem::take(&mut self.units), std::mem::take(&mut self.float_count))
+            (
+                std::mem::take(&mut self.units),
+                std::mem::take(&mut self.float_count),
+            )
         } else {
             (
-                self.slots.expire(&mut self.units, slot.units, |slot| slot.units),
-                self.slots.expire(&mut self.float_count, slot.float_count, |slot| slot.float_count),
+                self.slots
+                    .expire(&mut self.units, slot.units, |slot| slot.units),
+                self.slots
+                    .expire(&mut self.float_count, slot.float_count, |slot| {
+                        slot.float_count
+                    }),
             )
         };
         let lower = input.window.start_ms;
@@ -354,8 +395,18 @@ fn receive<const STARTS: usize>(
         ));
     }
     state.as_mut().expect("rated window slots").receive(
-        sample, scan, tick, capacity, units, live, skip, lower, kind,
-        track_native, row, work,
+        sample,
+        scan,
+        tick,
+        capacity,
+        units,
+        live,
+        skip,
+        lower,
+        kind,
+        track_native,
+        row,
+        work,
     )
 }
 
@@ -377,7 +428,8 @@ fn advance<S: SeriesSource, const STARTS: usize>(
             let live = scan.live_memberships(sample.time_ms, lower, capacity);
             failure = receive(
                 state, scan, tick, capacity, sample, units, 0, live, lower, kind, true, row, work,
-            ).err();
+            )
+            .err();
         }
         true
     })?;
@@ -414,7 +466,10 @@ fn settle<const STARTS: usize>(
             RateOutput::from_float(result, units != 0)
         };
         if tick != scan.ticks.end_ms {
-            native.history.expire(tick + scan.schedule.step_ms - scan.schedule.width, row.account);
+            native.history.expire(
+                tick + scan.schedule.step_ms - scan.schedule.width,
+                row.account,
+            );
         }
         output
     } else {
@@ -423,7 +478,10 @@ fn settle<const STARTS: usize>(
     if tick == scan.ticks.end_ms {
         *state = None;
     } else {
-        slots.expire_resets(tick + scan.schedule.step_ms - scan.schedule.width, row.account);
+        slots.expire_resets(
+            tick + scan.schedule.step_ms - scan.schedule.width,
+            row.account,
+        );
     }
     output.account_value(row.account);
     Ok((output.into(), units, None))
@@ -450,10 +508,17 @@ mod tests {
         let control = Control::default();
         let row = Row::new(&control, &account);
         let step_ms = 300_000 / capacity as i64;
-        let grid = Grid { start_ms: 300_000, end_ms: 600_000, interval_ms: step_ms };
+        let grid = Grid {
+            start_ms: 300_000,
+            end_ms: 600_000,
+            interval_ms: step_ms,
+        };
         let (schedule, _) = window_schedule(grid, 300_000_000_000, 0).unwrap();
         let scan = MovingScan {
-            ticks: TimeBounds { start_ms: grid.start_ms, end_ms: grid.end_ms },
+            ticks: TimeBounds {
+                start_ms: grid.start_ms,
+                end_ms: grid.end_ms,
+            },
             schedule,
             statistics_only: false,
         };

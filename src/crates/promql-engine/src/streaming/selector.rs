@@ -466,19 +466,25 @@ mod tests {
             Sample {
                 time_ms: 3_000 + i64::try_from(index).unwrap() * 1_000,
                 value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
-                    count, zero_count: count, ..Default::default()
+                    count,
+                    zero_count: count,
+                    ..Default::default()
                 }),
                 ..counter(index)
             }
         });
-        let input = crate::range_extended::smooth_input(5_000, 1_000_000_000, Some(bounds(3_000, 6_000)));
+        let input =
+            crate::range_extended::smooth_input(5_000, 1_000_000_000, Some(bounds(3_000, 6_000)));
         let result = smooth_once(&series, input, true, &mut row).unwrap();
         let Some(OwnedValue::Histogram(histogram)) = result.value.as_ref() else {
             panic!("expected exact native result");
         };
         // The 4s point is decoder history outside (4s,6s]. Its count of 8
         // makes the drop to 4 at 5s a reset, even though 5s is the only member.
-        assert_eq!(histogram.as_ref().reset_hint, crate::histogram::COUNTER_RESET);
+        assert_eq!(
+            histogram.as_ref().reset_hint,
+            crate::histogram::COUNTER_RESET
+        );
         assert_eq!(histogram.as_ref().count, 4.0);
         drop(result);
         account.snapshot().assert_memory_released();

@@ -752,7 +752,11 @@ impl<C: SampleCursor> PageVector<C> {
         }
     }
 
-    fn page(&mut self, control: &Control, replay: bool) -> Result<Option<PageSamples<'_>>, StorageError> {
+    fn page(
+        &mut self,
+        control: &Control,
+        replay: bool,
+    ) -> Result<Option<PageSamples<'_>>, StorageError> {
         let mut resources = self.cursor.resources();
         let page = self.cursor.next(control, &mut resources)?;
         let Some(page) = page else {
@@ -771,20 +775,49 @@ impl<C: SampleCursor> PageVector<C> {
         replay: bool,
     ) -> Result<CursorNext<'_>, StorageError> {
         loop {
-            let position = if replay { self.replay.position } else { self.forward.position };
-            let acquired = if replay { self.replay.acquired } else { self.forward.acquired };
-            if acquired && self.cursor.current_page().is_none_or(|page| position >= page.len()) {
+            let position = if replay {
+                self.replay.position
+            } else {
+                self.forward.position
+            };
+            let acquired = if replay {
+                self.replay.acquired
+            } else {
+                self.forward.acquired
+            };
+            if acquired
+                && self
+                    .cursor
+                    .current_page()
+                    .is_none_or(|page| position >= page.len())
+            {
                 if replay {
                     self.replay.acquired = false;
                 } else {
                     self.forward.acquired = false;
                 }
             }
-            let acquired = if replay { self.replay.acquired } else { self.forward.acquired };
+            let acquired = if replay {
+                self.replay.acquired
+            } else {
+                self.forward.acquired
+            };
             if !acquired {
-                let from_ms = if replay { self.replay.from_ms } else { self.forward.from_ms };
-                let last = if replay { self.replay.last } else { self.forward.last };
-                let next_at = if replay { self.replay.next_at } else { self.forward.next_at };
+                let from_ms = if replay {
+                    self.replay.from_ms
+                } else {
+                    self.forward.from_ms
+                };
+                let last = if replay {
+                    self.replay.last
+                } else {
+                    self.forward.last
+                };
+                let next_at = if replay {
+                    self.replay.next_at
+                } else {
+                    self.forward.next_at
+                };
                 // Resume after the last delivered time; the bound alone would rewind forward.
                 let target = match last {
                     Some(delivered) => delivered.saturating_add(1).max(from_ms),
@@ -817,7 +850,11 @@ impl<C: SampleCursor> PageVector<C> {
                     self.forward.acquired = true;
                 }
             }
-            let position = if replay { self.replay.position } else { self.forward.position };
+            let position = if replay {
+                self.replay.position
+            } else {
+                self.forward.position
+            };
             let (time_ms, page_len, rollup_interval_ms) = {
                 let Some(page) = self.cursor.current_page() else {
                     return Err(StorageError::Invalid(
@@ -838,7 +875,11 @@ impl<C: SampleCursor> PageVector<C> {
                 }
                 continue;
             }
-            let from_ms = if replay { self.replay.from_ms } else { self.forward.from_ms };
+            let from_ms = if replay {
+                self.replay.from_ms
+            } else {
+                self.forward.from_ms
+            };
             if time_ms < from_ms {
                 if replay {
                     self.replay.position += 1;
@@ -897,9 +938,9 @@ impl<C: SampleCursor> PageVector<C> {
                 .next_at
                 .is_none_or(|next| page.sample(0).time_ms >= next);
         }
-        self.forward.last.is_some_and(|last| {
-            page.sample(self.forward.position - 1).time_ms == last
-        })
+        self.forward
+            .last
+            .is_some_and(|last| page.sample(self.forward.position - 1).time_ms == last)
     }
 }
 
@@ -911,11 +952,7 @@ impl<C: SampleCursor> VectorCursor for PageVector<C> {
         self.cursor.resources()
     }
 
-    fn next(
-        &mut self,
-        until_ms: i64,
-        control: &Control,
-    ) -> Result<CursorNext<'_>, StorageError> {
+    fn next(&mut self, until_ms: i64, control: &Control) -> Result<CursorNext<'_>, StorageError> {
         if self.replay_touched && !self.forward_page_current() {
             self.forward.acquired = false;
         }
@@ -974,11 +1011,7 @@ pub trait VectorCursor {
     /// Legacy page providers lend allocations whose peak would be missed at row end.
     const SNAPSHOT_BEFORE_RELEASE: bool = false;
     fn resources(&self) -> ProviderResources;
-    fn next(
-        &mut self,
-        until_ms: i64,
-        control: &Control,
-    ) -> Result<CursorNext<'_>, StorageError>;
+    fn next(&mut self, until_ms: i64, control: &Control) -> Result<CursorNext<'_>, StorageError>;
     fn next_with(
         &mut self,
         until_ms: i64,
@@ -1674,7 +1707,11 @@ pub(crate) fn validate_stream_sample(
     row: &crate::point::Row,
 ) -> Result<(), crate::execution::ExecutionError> {
     validate_sample_fields::<crate::execution::ExecutionError>(
-        time_ms, bounds, bounds.start_ms, None, previous,
+        time_ms,
+        bounds,
+        bounds.start_ms,
+        None,
+        previous,
     )?;
     row.work(1);
     Ok(())
@@ -2291,14 +2328,13 @@ mod tests {
                     fail_seek: self.fail_seek,
                 })
             }
-    fn vector_cursor(
-        &self,
-        bounds: TimeBounds,
-        control: &Control,
-    ) -> Result<Self::Vector<'_>, StorageError> {
-        crate::storage::legacy_vector_cursor(self, bounds, control)
-    }
-
+            fn vector_cursor(
+                &self,
+                bounds: TimeBounds,
+                control: &Control,
+            ) -> Result<Self::Vector<'_>, StorageError> {
+                crate::storage::legacy_vector_cursor(self, bounds, control)
+            }
         }
         impl SampleCursor for Cursor<'_> {
             type Owner = crate::storage::TrackResources;

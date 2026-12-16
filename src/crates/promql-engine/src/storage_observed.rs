@@ -530,7 +530,11 @@ impl<'q, Q: QueryProvider, S: Series, P: SeriesSelection> Series for ObservedSer
         label
     }
     fn borrowed_labels(&self) -> Option<LabelsRef<'_>> {
-        let labels = self.value.as_ref().expect("live series").borrowed_labels()?;
+        let labels = self
+            .value
+            .as_ref()
+            .expect("live series")
+            .borrowed_labels()?;
         self.observe();
         Some(labels)
     }
@@ -662,8 +666,8 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection, C: SampleCursor> SampleCur
         }
     }
 }
-impl<Q: QueryProvider, S: Series, P: SeriesSelection, V: VectorCursor>
-    VectorCursor for ObservedVectorCursor<'_, '_, Q, S, P, V>
+impl<Q: QueryProvider, S: Series, P: SeriesSelection, V: VectorCursor> VectorCursor
+    for ObservedVectorCursor<'_, '_, Q, S, P, V>
 {
     type Owner = SelfAccounting;
     const SNAPSHOT_BEFORE_RELEASE: bool = V::SNAPSHOT_BEFORE_RELEASE;
@@ -676,11 +680,7 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection, V: VectorCursor>
         ProviderResources::default()
     }
 
-    fn next(
-        &mut self,
-        until_ms: i64,
-        control: &Control,
-    ) -> Result<CursorNext<'_>, StorageError> {
+    fn next(&mut self, until_ms: i64, control: &Control) -> Result<CursorNext<'_>, StorageError> {
         self.value
             .as_mut()
             .expect("live cursor")
@@ -969,14 +969,13 @@ mod tests {
                 }],
             })
         }
-    fn vector_cursor(
-        &self,
-        bounds: TimeBounds,
-        control: &Control,
-    ) -> Result<Self::Vector<'_>, StorageError> {
-        crate::storage::legacy_vector_cursor(self, bounds, control)
-    }
-
+        fn vector_cursor(
+            &self,
+            bounds: TimeBounds,
+            control: &Control,
+        ) -> Result<Self::Vector<'_>, StorageError> {
+            crate::storage::legacy_vector_cursor(self, bounds, control)
+        }
     }
     impl Drop for Selection<'_> {
         fn drop(&mut self) {
@@ -1528,20 +1527,42 @@ mod tests {
             assert_eq!(held(&account), 0);
         }
     }
-    fn walk_observed_fixture(mode: Mode) -> (Result<std::ops::ControlFlow<()>, EvaluationError>, crate::accounting::QueryObservations) {
+    fn walk_observed_fixture(
+        mode: Mode,
+    ) -> (
+        Result<std::ops::ControlFlow<()>, EvaluationError>,
+        crate::accounting::QueryObservations,
+    ) {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let bounds = TimeBounds { start_ms: 0, end_ms: 0 };
+        let bounds = TimeBounds {
+            start_ms: 0,
+            end_ms: 0,
+        };
         let observed = {
             let raw = SourceProvider(mode).open(bounds, &control).unwrap();
             let query = ObservedQuery::new(raw, &account);
-            let mut selection = query.select(SelectionRequest {
-                matchers: &[], bounds, hints: Default::default(), accounting: Some(&account),
-            }, &control).unwrap();
+            let mut selection = query
+                .select(
+                    SelectionRequest {
+                        matchers: &[],
+                        bounds,
+                        hints: Default::default(),
+                        accounting: Some(&account),
+                    },
+                    &control,
+                )
+                .unwrap();
             let series = selection.next(&control).unwrap().unwrap();
-            crate::storage::walk(&series, bounds, crate::storage::WalkStart::Next, &control, &account,
-                |_| panic!("invalid or cancelled page must not be delivered"))
+            crate::storage::walk(
+                &series,
+                bounds,
+                crate::storage::WalkStart::Next,
+                &control,
+                &account,
+                |_| panic!("invalid or cancelled page must not be delivered"),
+            )
         };
         (observed, account.snapshot())
     }
@@ -1574,7 +1595,8 @@ mod tests {
             )
             .unwrap();
         let series = selection.next(&control).unwrap().unwrap();
-        let mut reader = crate::streaming::open_cursor(&series, bounds, &control, &account).unwrap();
+        let mut reader =
+            crate::streaming::open_cursor(&series, bounds, &control, &account).unwrap();
         let mut row = crate::point::Row::new(&control, &account);
         assert_eq!(held(&account), 0);
         reader
@@ -1601,10 +1623,16 @@ mod tests {
 
     #[test]
     fn observed_execution_rejects_inconsistent_page_snapshots_and_releases_owners() {
-        let (result, observed) = walk_observed_fixture(Mode { mismatched_page: true, ..Mode::default() });
-        assert!(matches!(result, Err(EvaluationError::Storage(
-            StorageError::Invalid("page resource snapshot differs from cursor")
-        ))));
+        let (result, observed) = walk_observed_fixture(Mode {
+            mismatched_page: true,
+            ..Mode::default()
+        });
+        assert!(matches!(
+            result,
+            Err(EvaluationError::Storage(StorageError::Invalid(
+                "page resource snapshot differs from cursor"
+            )))
+        ));
         // Cursor::next claims a 16-byte allocation before reporting its inconsistent page.
         assert_eq!(observed.memory[MemoryKind::ProviderHeld as usize].peak, 16);
         observed.assert_memory_released();
@@ -1612,11 +1640,17 @@ mod tests {
 
     #[test]
     fn cancellation_after_a_returned_page_keeps_exposure_and_received_counters() {
-        let (result, observed) = walk_observed_fixture(Mode { cancel_page: true, ..Mode::default() });
+        let (result, observed) = walk_observed_fixture(Mode {
+            cancel_page: true,
+            ..Mode::default()
+        });
         assert!(matches!(result, Err(EvaluationError::Interrupted(_))));
         // The returned fixture page exposes one Sample before the cancellation is polled.
         assert_eq!(observed.samples_fetched, 1);
-        assert_eq!(observed.memory[MemoryKind::BorrowedView as usize].peak, size_of::<Sample>() as u64);
+        assert_eq!(
+            observed.memory[MemoryKind::BorrowedView as usize].peak,
+            size_of::<Sample>() as u64
+        );
         assert_eq!(observed.output_samples, 0);
         observed.assert_memory_released();
     }

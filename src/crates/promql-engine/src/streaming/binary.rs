@@ -332,9 +332,18 @@ impl BinaryState {
                         )?;
                     }
                 }
-                crate::vector_matching::Action::Sample { labels, hash, parts, drop_name } => {
+                crate::vector_matching::Action::Sample {
+                    labels,
+                    hash,
+                    parts,
+                    drop_name,
+                } => {
                     // A set chooses the current operand unchanged, including its name-removal mark.
-                    let drop_name = if self.operator.is_set() { selected.2 } else { drop_name };
+                    let drop_name = if self.operator.is_set() {
+                        selected.2
+                    } else {
+                        drop_name
+                    };
                     let ordinal = if let Some(ordinal) = self.output_index.find(
                         hash,
                         |prior| Ok(self.output_labels[prior].same(labels)),

@@ -435,8 +435,7 @@ unsafe extern "C" fn cursor_release(
     if cursor.to.is_none_or(|to| from_ms > to) {
         cursor.forward = cursor.forward.max(target);
         cursor.to = Some(from_ms);
-    }
-    else {
+    } else {
         cursor.replay = cursor.from;
         while cursor.replay < target {
             cursor.replay += 1;
@@ -546,7 +545,10 @@ fn paged_c_collection_outlives_all_foreign_and_plan_handles() {
                 0
             );
             // By-value float points expose no borrowed page view.
-            assert_eq!(observations.memory[MemoryKind::BorrowedView as usize].peak, 0);
+            assert_eq!(
+                observations.memory[MemoryKind::BorrowedView as usize].peak,
+                0
+            );
             assert_eq!(netdata_promql_report_release(report), types::OK);
             assert_eq!(netdata_promql_query_release(query), types::OK);
             drop(fixture);

@@ -33,7 +33,11 @@ impl Spec {
     ) -> Result<(), ExecutionError> {
         if self.dynamic() && self.count.is_none() {
             self.count = Some(crate::count_values::Plan::prepare(
-                &query.expression, root, prepared, control, account,
+                &query.expression,
+                root,
+                prepared,
+                control,
+                account,
             )?);
         }
         Ok(())

@@ -1334,14 +1334,13 @@ mod tests {
                 self.bounds.borrow_mut().push(bounds);
                 self.source.cursor(bounds, control)
             }
-    fn vector_cursor(
-        &self,
-        bounds: TimeBounds,
-        control: &Control,
-    ) -> Result<Self::Vector<'_>, StorageError> {
-        crate::storage::legacy_vector_cursor(self, bounds, control)
-    }
-
+            fn vector_cursor(
+                &self,
+                bounds: TimeBounds,
+                control: &Control,
+            ) -> Result<Self::Vector<'_>, StorageError> {
+                crate::storage::legacy_vector_cursor(self, bounds, control)
+            }
         }
         for page in [1, 17, 1024] {
             for (previous, current) in [

@@ -58,7 +58,11 @@ impl<T> LiveSlots<T> {
         let length = self.slots.len();
         debug_assert!(offset < length);
         let index = self.head + offset;
-        &mut self.slots[if index < length { index } else { index - length }]
+        &mut self.slots[if index < length {
+            index
+        } else {
+            index - length
+        }]
     }
 
     // Every member in [start, end) expires just after end - 1. Only a
@@ -88,12 +92,7 @@ impl<T> LiveSlots<T> {
 
     // Called after rotating out the completed slot. An overflowing total
     // loses its excess, so recover from the still-live buckets in that case.
-    pub(super) fn expire(
-        &self,
-        total: &mut u64,
-        expired: u64,
-        field: impl Fn(&T) -> u64,
-    ) -> u64 {
+    pub(super) fn expire(&self, total: &mut u64, expired: u64, field: impl Fn(&T) -> u64) -> u64 {
         let done = *total;
         *total = if done == u64::MAX {
             self.slots.iter().map(field).fold(0, u64::saturating_add)
@@ -105,7 +104,11 @@ impl<T> LiveSlots<T> {
 
     pub(super) fn settle(&mut self, initial: T) -> T {
         let current = self.head;
-        self.head = if current + 1 == self.slots.len() { 0 } else { current + 1 };
+        self.head = if current + 1 == self.slots.len() {
+            0
+        } else {
+            current + 1
+        };
         std::mem::replace(&mut self.slots[current], initial)
     }
 }
@@ -128,20 +131,28 @@ impl<const COUNT: usize> WindowUnits<COUNT> {
     }
 
     pub(super) fn receive(
-        &mut self, units: u64, offsets: std::ops::Range<usize>, account: &QueryAccounting,
+        &mut self,
+        units: u64,
+        offsets: std::ops::Range<usize>,
+        account: &QueryAccounting,
     ) {
-        self.expiries.credit(&mut self.units, offsets.clone(), units, account, |n| &mut n.0);
+        self.expiries
+            .credit(&mut self.units, offsets.clone(), units, account, |n| {
+                &mut n.0
+            });
         if let Some(count) = self.count.first_mut() {
-            self.expiries.credit(count, offsets, 1, account, |n| &mut n.1[0]);
+            self.expiries
+                .credit(count, offsets, 1, account, |n| &mut n.1[0]);
         }
     }
 
     pub(super) fn settle(&mut self) -> (u64, Option<u64>) {
         let expired = self.expiries.settle((0, [0; COUNT]));
         let units = self.expiries.expire(&mut self.units, expired.0, |n| n.0);
-        let count = self.count.first_mut().map(|count| {
-            self.expiries.expire(count, expired.1[0], |n| n.1[0])
-        });
+        let count = self
+            .count
+            .first_mut()
+            .map(|count| self.expiries.expire(count, expired.1[0], |n| n.1[0]));
         (units, count)
     }
 }
@@ -175,8 +186,11 @@ impl MovingScan {
 
     pub(super) fn live_capacity(&self, tick: i64) -> usize {
         let later = (self.ticks.end_ms - tick) / self.schedule.step_ms;
-        self.schedule.max_windows
-            .min(usize::try_from(later).unwrap_or(usize::MAX).saturating_add(1))
+        self.schedule.max_windows.min(
+            usize::try_from(later)
+                .unwrap_or(usize::MAX)
+                .saturating_add(1),
+        )
     }
 
     pub(super) fn live_memberships(&self, time: i64, lower: i64, capacity: usize) -> usize {
@@ -305,11 +319,17 @@ impl MovingScan {
     ) -> Result<u64, ExecutionError> {
         let mut units = 0;
         work.max_windows = work.max_windows.max(1);
-        self.advance_members(reader, tick, row, may_replay_native, |member, read, _, row| {
-            add_units(&mut units, read, row.account);
-            work.folds = work.folds.saturating_add(1);
-            consume(member)
-        })?;
+        self.advance_members(
+            reader,
+            tick,
+            row,
+            may_replay_native,
+            |member, read, _, row| {
+                add_units(&mut units, read, row.account);
+                work.folds = work.folds.saturating_add(1);
+                consume(member)
+            },
+        )?;
         Ok(units)
     }
 
@@ -361,13 +381,28 @@ impl MovingScan {
                 step.consume_native();
                 let units = match &mut number {
                     NumericalFold::Sum(sum) => self.disjoint_members(
-                        reader, tick, row, work, false, numerical_member(step, histograms, |v| sum.add(v)),
+                        reader,
+                        tick,
+                        row,
+                        work,
+                        false,
+                        numerical_member(step, histograms, |v| sum.add(v)),
                     ),
                     NumericalFold::Average(avg) => self.disjoint_members(
-                        reader, tick, row, work, false, numerical_member(step, histograms, |v| avg.add(v)),
+                        reader,
+                        tick,
+                        row,
+                        work,
+                        false,
+                        numerical_member(step, histograms, |v| avg.add(v)),
                     ),
                     NumericalFold::Variance(var) => self.disjoint_members(
-                        reader, tick, row, work, false, numerical_member(step, histograms, |v| var.add(v)),
+                        reader,
+                        tick,
+                        row,
+                        work,
+                        false,
+                        numerical_member(step, histograms, |v| var.add(v)),
                     ),
                 }?;
                 step.numerical = Some(number);
@@ -375,14 +410,15 @@ impl MovingScan {
             } else {
                 let mut failure = None;
                 let mut seen_float = false;
-                let units = self.disjoint_members(reader, tick, row, work, may_replay_native, |sample| {
-                    seen_float |= matches!(sample.value, SampleValueRef::Float(_));
-                    if failure.is_none() {
-                        failure = kernel.receive_with(sample, histograms).err();
-                    }
-                    // A later float makes a native-only second pass unnecessary.
-                    !may_replay_native || seen_float
-                })?;
+                let units =
+                    self.disjoint_members(reader, tick, row, work, may_replay_native, |sample| {
+                        seen_float |= matches!(sample.value, SampleValueRef::Float(_));
+                        if failure.is_none() {
+                            failure = kernel.receive_with(sample, histograms).err();
+                        }
+                        // A later float makes a native-only second pass unnecessary.
+                        !may_replay_native || seen_float
+                    })?;
                 if let Some(error) = failure {
                     return Err(error.into());
                 }
@@ -426,7 +462,11 @@ impl MovingScan {
         row: &mut Row,
         work: &mut WindowWork,
     ) -> Result<(Output, u64, Option<i64>), ExecutionError> {
-        let WindowOperator::Instant { counter, start_timestamps } = operator else {
+        let WindowOperator::Instant {
+            counter,
+            start_timestamps,
+        } = operator
+        else {
             unreachable!("moving instant rate");
         };
         let arithmetic = Row::new(row.control, row.account);
@@ -437,8 +477,15 @@ impl MovingScan {
                 row.samples_read(weight(sample.value));
                 if failure.is_none() {
                     failure = InstantTail::receive(
-                        state, self, tick, sample, start_timestamps, &arithmetic, work,
-                    ).err();
+                        state,
+                        self,
+                        tick,
+                        sample,
+                        start_timestamps,
+                        &arithmetic,
+                        work,
+                    )
+                    .err();
                 }
             }
             Ok(Some(sample.time_ms))
@@ -506,54 +553,49 @@ impl MovingScan {
                 .statistics_only
                 .then(crate::histogram_stats::StatisticsDecoder::default);
             let mut index = 0;
-            reader.window_row(
-                replay_start,
-                tick,
-                row,
-                &mut |point| {
-                    let sample = point.sample;
-                    if self.statistics_only
-                        && !sample.value.is_stale()
-                        && !matches!(sample.value, SampleValueRef::Float(_))
-                        && released.is_some_and(|released| sample.time_ms <= released)
-                    {
-                        release_from = Some(sample.time_ms);
-                    }
-                    let projected = decoder
-                        .as_mut()
-                        .map(|decoder| {
-                            decoder.next_with(
-                                sample.value,
-                                crate::histogram_work::HistogramWork::streaming(&arithmetic),
-                            )
-                        })
-                        .transpose()?;
-                    // A retained predecessor primes hint inference but is not a window member.
-                    if sample.time_ms < start {
-                        return Ok(ControlFlow::Continue(()));
-                    }
-                    let sample = projected.as_ref().map_or(sample, |(value, _)| SampleRef {
-                        value: value.as_ref(),
-                        ..sample
-                    });
-                    let sample = numeric::first_window_view(sample, grid);
-                    if sample.value.is_stale() {
-                        return Ok(ControlFlow::Continue(()));
-                    }
-                    let widened = sample.time_ms > lower;
-                    let member = if anchored {
-                        sample.time_ms > input.range_start_ms
-                    } else {
-                        widened
-                    };
-                    if widened && measure {
-                        add_units(&mut units, weight(sample.value), account);
-                    }
-                    consume(index, sample, member)?;
-                    index += u64::from(member);
-                    Ok(ControlFlow::Continue(()))
-                },
-            )?;
+            reader.window_row(replay_start, tick, row, &mut |point| {
+                let sample = point.sample;
+                if self.statistics_only
+                    && !sample.value.is_stale()
+                    && !matches!(sample.value, SampleValueRef::Float(_))
+                    && released.is_some_and(|released| sample.time_ms <= released)
+                {
+                    release_from = Some(sample.time_ms);
+                }
+                let projected = decoder
+                    .as_mut()
+                    .map(|decoder| {
+                        decoder.next_with(
+                            sample.value,
+                            crate::histogram_work::HistogramWork::streaming(&arithmetic),
+                        )
+                    })
+                    .transpose()?;
+                // A retained predecessor primes hint inference but is not a window member.
+                if sample.time_ms < start {
+                    return Ok(ControlFlow::Continue(()));
+                }
+                let sample = projected.as_ref().map_or(sample, |(value, _)| SampleRef {
+                    value: value.as_ref(),
+                    ..sample
+                });
+                let sample = numeric::first_window_view(sample, grid);
+                if sample.value.is_stale() {
+                    return Ok(ControlFlow::Continue(()));
+                }
+                let widened = sample.time_ms > lower;
+                let member = if anchored {
+                    sample.time_ms > input.range_start_ms
+                } else {
+                    widened
+                };
+                if widened && measure {
+                    add_units(&mut units, weight(sample.value), account);
+                }
+                consume(index, sample, member)?;
+                index += u64::from(member);
+                Ok(ControlFlow::Continue(()))
+            })?;
             measure = false;
             Ok(())
         };
@@ -707,8 +749,8 @@ impl InstantTail {
             return Ok((Output::default(), 0, None));
         };
         let (units, _) = tail.units.settle();
-        let next_lower = (tick != scan.ticks.end_ms)
-            .then(|| tick + scan.schedule.step_ms - scan.schedule.width);
+        let next_lower =
+            (tick != scan.ticks.end_ms).then(|| tick + scan.schedule.step_ms - scan.schedule.width);
         let mut result = if let [Some(first), Some(last)] = &mut tail.points {
             let take_last = next_lower.is_none_or(|lower| last.time_ms() <= lower);
             let last_is_float = last.is_float();
@@ -741,16 +783,25 @@ impl InstantTail {
     }
 
     fn observe(
-        &mut self, sample: SampleRef<'_>, units: u64, live: usize, start_timestamps: bool, row: &Row,
+        &mut self,
+        sample: SampleRef<'_>,
+        units: u64,
+        live: usize,
+        start_timestamps: bool,
+        row: &Row,
     ) -> Result<(), StorageError> {
         let expired = self.points[0].take();
         let removed_float = expired.as_ref().is_some_and(InstantPoint::is_float);
         let current = InstantPoint::capture_with(
-            &sample, start_timestamps, expired, HistogramWork::streaming(row),
+            &sample,
+            start_timestamps,
+            expired,
+            HistogramWork::streaming(row),
         )?;
         if current.is_float() != removed_float {
             self.float_samples.resize(
-                self.float_samples.units() + u64::from(current.is_float()) - u64::from(removed_float),
+                self.float_samples.units() + u64::from(current.is_float())
+                    - u64::from(removed_float),
             );
         }
         // A later window containing an older point necessarily contains these two.
@@ -785,7 +836,10 @@ mod expiry_tests {
     fn membership_clips_at_the_last_opening_and_the_end_of_the_grid() {
         for (width, step) in [(1, 3), (3, 3), (4, 3), (15, 3), (16, 3), (300, 1)] {
             let scan = MovingScan {
-                ticks: TimeBounds { start_ms: -900, end_ms: 0 },
+                ticks: TimeBounds {
+                    start_ms: -900,
+                    end_ms: 0,
+                },
                 schedule: WindowSchedule {
                     width,
                     step_ms: step,
@@ -797,9 +851,14 @@ mod expiry_tests {
             for tick in [-900, -step * 2, -step, 0] {
                 let capacity = scan.live_capacity(tick);
                 for time in tick - width + 1..=tick {
-                    let expected = (tick..=0).step_by(step as usize)
-                        .take_while(|end| time > end - width).count();
-                    assert_eq!(scan.live_memberships(time, tick - width, capacity), expected);
+                    let expected = (tick..=0)
+                        .step_by(step as usize)
+                        .take_while(|end| time > end - width)
+                        .count();
+                    assert_eq!(
+                        scan.live_memberships(time, tick - width, capacity),
+                        expected
+                    );
                 }
             }
         }

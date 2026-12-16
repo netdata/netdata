@@ -340,7 +340,9 @@ impl NumericStep {
             Accumulator::Smoothing(state) => state.count,
         };
         let value = match self.accumulator {
-            Accumulator::Regression(regression) => regression.value(self.function, self.parameters[0]),
+            Accumulator::Regression(regression) => {
+                regression.value(self.function, self.parameters[0])
+            }
             Accumulator::Smoothing(smoothing) => (count >= 2).then_some(smoothing.current),
         };
         let state_samples = self.state_samples.take();

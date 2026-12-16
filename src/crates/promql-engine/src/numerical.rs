@@ -139,10 +139,22 @@ mod tests {
     #[test]
     fn compensated_add_preserves_ordered_bits_at_finite_boundaries() {
         let values = [
-            0.0, -0.0, f64::from_bits(1), -f64::from_bits(1),
-            f64::MIN_POSITIVE, -f64::MIN_POSITIVE, 1.0, -1.0,
-            1e16, -1e16, f64::MAX, -f64::MAX, f64::INFINITY, f64::NEG_INFINITY,
-            f64::from_bits(0xfff0_0000_0000_0012), f64::from_bits(0x7ff8_0000_0000_0042),
+            0.0,
+            -0.0,
+            f64::from_bits(1),
+            -f64::from_bits(1),
+            f64::MIN_POSITIVE,
+            -f64::MIN_POSITIVE,
+            1.0,
+            -1.0,
+            1e16,
+            -1e16,
+            f64::MAX,
+            -f64::MAX,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::from_bits(0xfff0_0000_0000_0012),
+            f64::from_bits(0x7ff8_0000_0000_0042),
         ];
         for sum in values {
             for increment in values {

@@ -352,13 +352,20 @@ where
         let generic_raw = matches!(plan.matrix_call, MatrixCall::Generic(_)) && storage.is_some();
         if !blocked_before_input && plan.matrix_call == MatrixCall::RejectedModifier {
             let error = crate::evaluator::matrix_modifier_error(
-                &compiled.expression, scope.prepared, plan.fold, control, account,
-            )?.expect("bound matrix modifier");
+                &compiled.expression,
+                scope.prepared,
+                plan.fold,
+                control,
+                account,
+            )?
+            .expect("bound matrix modifier");
             return Err(error.evaluation_error(control, account).into());
         }
         if !blocked_before_input && generic_raw && plan.map_grid.start_ms != plan.map_grid.end_ms {
             let text = crate::binary_labels::formatted(
-                format_args!("cannot do range evaluation of matrix selector"), control, account,
+                format_args!("cannot do range evaluation of matrix selector"),
+                control,
+                account,
             )?;
             return Err(EvaluationError::Runtime(text).into());
         }
@@ -385,13 +392,20 @@ where
         };
         if !blocked_before_input && plan.matrix_call == MatrixCall::AbsenceCapacity {
             if !catalog.roster_view(plan.selector).is_empty() {
-                return Err(EvaluationError::Unsupported("signed absence grid with a source").into());
+                return Err(
+                    EvaluationError::Unsupported("signed absence grid with a source").into(),
+                );
             }
             // engine.go:2473-2496 allocates missing points after evaluating the input.
             let grid = Grid::from(scope.prepared.evaluator_header());
-            scope.prepared.slice_capacity(grid.steps().expect("nonzero interval"), control, account)?;
+            scope.prepared.slice_capacity(
+                grid.steps().expect("nonzero interval"),
+                control,
+                account,
+            )?;
         }
-        if !blocked_before_input && (generic_raw || plan.matrix_call == MatrixCall::ExhaustedScalar) {
+        if !blocked_before_input && (generic_raw || plan.matrix_call == MatrixCall::ExhaustedScalar)
+        {
             let arena = &compiled.expression.arena;
             let Expr::Matrix { range, .. } = arena[plan.argument].expression else {
                 unreachable!("stored matrix argument")
@@ -400,7 +414,9 @@ where
                 unreachable!("stored matrix selector")
             };
             let tick = plan.map_grid.start_ms;
-            let offset = scope.prepared.adjusted_offset(plan.selector, &selector.modifiers, tick);
+            let offset = scope
+                .prepared
+                .adjusted_offset(plan.selector, &selector.modifiers, tick);
             let end = tick.wrapping_sub(offset / 1_000_000);
             let width = scope.prepared.range(plan.argument, range) / 1_000_000;
             let interval = crate::streaming::MatrixInterval::new(end.wrapping_sub(width), end);
@@ -408,7 +424,11 @@ where
             row.begin()?;
             for member in catalog.roster_view(plan.selector) {
                 let units = crate::streaming::discard_matrix(
-                    &member.value, scope.data_bounds, interval, plan.statistics_only, &mut row,
+                    &member.value,
+                    scope.data_bounds,
+                    interval,
+                    plan.statistics_only,
+                    &mut row,
                 )?;
                 progress.add(units);
                 if plan.matrix_call == MatrixCall::ExhaustedScalar {
@@ -420,7 +440,8 @@ where
                 }
             }
             row.end();
-            plan.matrix_call.finish_generic(scope.prepared, control, account)?;
+            plan.matrix_call
+                .finish_generic(scope.prepared, control, account)?;
         }
         let roster = storage
             .filter(|_| !blocked_before_input && expansion_failure.is_none() && !generic_raw)
@@ -679,11 +700,17 @@ where
                                     }
                                     super::graph::DirectKind::Clock => {
                                         // A computed parent requires the whole input vector before it runs.
-                                        let publish_partial = !nested && selection_labels.as_ref()
-                                            .is_some_and(|labels| labels.selector_clock.is_some()
-                                                && matches!(labels.root, SeriesRoot::Values));
+                                        let publish_partial = !nested
+                                            && selection_labels.as_ref().is_some_and(|labels| {
+                                                labels.selector_clock.is_some()
+                                                    && matches!(labels.root, SeriesRoot::Values)
+                                            });
                                         RuntimeState::Clock(group::ClockState::new(
-                                            &roster, direct, &spec.plan, publish_partial, &mut run,
+                                            &roster,
+                                            direct,
+                                            &spec.plan,
+                                            publish_partial,
+                                            &mut run,
                                         )?)
                                     }
                                 },
@@ -731,7 +758,8 @@ where
                                                 }
                                             )
                                     })
-                                    && nodes.iter().filter(|n| n.children.contains(&index)).count() == 1;
+                                    && nodes.iter().filter(|n| n.children.contains(&index)).count()
+                                        == 1;
                                 RuntimeState::Window(group::WindowState::new(
                                     &roster,
                                     window_members.take().expect("one window runtime"),
@@ -750,7 +778,8 @@ where
                             )?)
                         }
                         Operation::Aggregate => {
-                            let cleanup = !nested && index == *root && compiled.options.delayed_name_removal;
+                            let cleanup =
+                                !nested && index == *root && compiled.options.delayed_name_removal;
                             if let Some(descriptors) = descriptor_nodes[index].as_deref() {
                                 RuntimeState::Aggregate(group::AggregateState::new(
                                     node.ast,
@@ -1242,7 +1271,10 @@ where
         if let Some(state) = self.states.get_mut(index) {
             match state {
                 RuntimeState::Window(state) if state.duplicate => {
-                    return Err(EvaluationError::Invalid(crate::histogram_call::DUPLICATE_LABELSET).into());
+                    return Err(EvaluationError::Invalid(
+                        crate::histogram_call::DUPLICATE_LABELSET,
+                    )
+                    .into());
                 }
                 RuntimeState::Rule(state) => state.finish(&mut self.run)?,
                 RuntimeState::Binary(state) => state.finish(runs, &mut self.run)?,
@@ -1587,7 +1619,10 @@ where
         let mut owner = self;
         loop {
             let node = &owner.nodes[index];
-            if owner.skip || owner.blocked_before_input() || node.name_policy != NamePolicy::LastProductive {
+            if owner.skip
+                || owner.blocked_before_input()
+                || node.name_policy != NamePolicy::LastProductive
+            {
                 return false;
             }
             // A label call can adopt another input's mark only if their full keys can merge.
@@ -1781,10 +1816,7 @@ where
         let roster = self.roster;
         let mut source_labels = Graph::source_projection(&self.nodes[self.root].operation)
             .filter(|_| {
-                !ordinal_major
-                    && publication.is_none()
-                    && provisional.is_none()
-                    && !computed_window
+                !ordinal_major && publication.is_none() && provisional.is_none() && !computed_window
             })
             .map(|projection| {
                 (

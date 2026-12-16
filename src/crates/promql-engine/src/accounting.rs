@@ -1330,7 +1330,11 @@ mod tests {
         });
         let observed = query.snapshot();
         assert_eq!(
-            (observed.work, observed.samples_fetched, observed.output_samples),
+            (
+                observed.work,
+                observed.samples_fetched,
+                observed.output_samples
+            ),
             (16384, 8192, 8192)
         );
         observed.assert_memory_released();

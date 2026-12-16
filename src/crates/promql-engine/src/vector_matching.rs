@@ -280,12 +280,19 @@ impl<'a> Step<'a> {
         for row in ordinals {
             control.check()?;
             account.work(1);
-            if !self.plan.sides[side].rows.get(row).is_some_and(|descriptor| {
-                descriptor.ordinal == row && descriptor.available()
-            }) {
-                return Err(EvaluationError::Invalid("binary child replay row is missing"));
+            if !self.plan.sides[side]
+                .rows
+                .get(row)
+                .is_some_and(|descriptor| descriptor.ordinal == row && descriptor.available())
+            {
+                return Err(EvaluationError::Invalid(
+                    "binary child replay row is missing",
+                ));
             }
-            self.active[side].push(Active { row, reserved: false });
+            self.active[side].push(Active {
+                row,
+                reserved: false,
+            });
         }
         Ok(())
     }
@@ -658,21 +665,22 @@ impl<'a> Step<'a> {
                 };
                 (fake, own)
             } else {
-                let right = if let Some(position) = self.first_active(one, signature, control, account)? {
-                    Operand {
-                        side: one,
-                        row: self.active[one][position].row,
-                        position,
-                        fill: None,
-                    }
-                } else if let Some(fill) = self.matching.fill_right {
-                    Operand {
-                        fill: Some(fill),
-                        ..own
-                    }
-                } else {
-                    continue;
-                };
+                let right =
+                    if let Some(position) = self.first_active(one, signature, control, account)? {
+                        Operand {
+                            side: one,
+                            row: self.active[one][position].row,
+                            position,
+                            fill: None,
+                        }
+                    } else if let Some(fill) = self.matching.fill_right {
+                        Operand {
+                            fill: Some(fill),
+                            ..own
+                        }
+                    } else {
+                        continue;
+                    };
                 (own, right)
             };
             self.choice = Some(Choice::Pair {
@@ -789,75 +797,80 @@ impl<'a> Step<'a> {
                 Phase::Emit => {
                     self.phase = Phase::Pairs;
                     let value = self.values[0].take().expect("first replay value");
-                    let (labels, parts, drop_name, hash) =
-                        match self.choice.expect("binary choice") {
-                            Choice::Set(operand) => {
-                                let descriptor = &self.plan.sides[operand.side].rows[operand.row];
-                                control.check()?;
-                                (&descriptor.labels, value, descriptor.drop_name, descriptor.hash)
+                    let (labels, parts, drop_name, hash) = match self.choice.expect("binary choice")
+                    {
+                        Choice::Set(operand) => {
+                            let descriptor = &self.plan.sides[operand.side].rows[operand.row];
+                            control.check()?;
+                            (
+                                &descriptor.labels,
+                                value,
+                                descriptor.drop_name,
+                                descriptor.hash,
+                            )
+                        }
+                        Choice::Pair {
+                            left,
+                            right,
+                            signature,
+                        } => {
+                            let other = self.values[1].take().expect("second replay value");
+                            let (lhs, rhs) = if self.swapped() {
+                                (other, value)
+                            } else {
+                                (value, other)
+                            };
+                            let pair = binary_value::evaluate(
+                                self.operator,
+                                lhs.value,
+                                rhs.value,
+                                control,
+                                account,
+                            )?;
+                            if pair.diagnostic.is_some() {
+                                self.last_diagnostic = pair.diagnostic;
                             }
-                            Choice::Pair {
-                                left,
-                                right,
-                                signature,
-                            } => {
-                                let other = self.values[1].take().expect("second replay value");
-                                let (lhs, rhs) = if self.swapped() {
-                                    (other, value)
-                                } else {
-                                    (value, other)
-                                };
-                                let pair = binary_value::evaluate(
-                                    self.operator,
-                                    lhs.value,
-                                    rhs.value,
-                                    control,
-                                    account,
-                                )?;
-                                if pair.diagnostic.is_some() {
-                                    self.last_diagnostic = pair.diagnostic;
-                                }
-                                let Some(mut value) = pair.value else {
-                                    continue;
-                                };
-                                let rows = if left.fill.is_none() && right.fill.is_none() {
-                                    let mut rows = [0; 2];
-                                    rows[left.side] = left.row;
-                                    rows[right.side] = right.row;
-                                    Some(rows)
-                                } else {
-                                    None
-                                };
-                                let left = self.labels(left, control, account)?;
-                                let right = self.labels(right, control, account)?;
-                                let position = self.result_labels(
-                                    cache,
-                                    [left.as_ref(), right.as_ref()],
-                                    rows,
-                                    !options.delayed_name_removal && self.return_bool,
-                                    control,
-                                    account,
-                                )?;
-                                let hash = label_hash::full(
-                                    &cache.entries[position].labels,
-                                    control,
-                                    account,
-                                )?;
-                                self.reserve_pair(signature, hash, control, account)?;
-                                if self.return_bool {
-                                    value = OwnedValue::Float(f64::from(pair.keep));
-                                } else if !pair.keep {
-                                    continue;
-                                }
-                                drop((lhs.float_samples, rhs.float_samples));
-                                (
-                                    &cache.entries[position].labels,
-                                    crate::statistics::ValueParts::new(value, account),
-                                    self.return_bool,
-                                    hash,
-                                )
+                            let Some(mut value) = pair.value else {
+                                continue;
+                            };
+                            let rows = if left.fill.is_none() && right.fill.is_none() {
+                                let mut rows = [0; 2];
+                                rows[left.side] = left.row;
+                                rows[right.side] = right.row;
+                                Some(rows)
+                            } else {
+                                None
+                            };
+                            let left = self.labels(left, control, account)?;
+                            let right = self.labels(right, control, account)?;
+                            let position = self.result_labels(
+                                cache,
+                                [left.as_ref(), right.as_ref()],
+                                rows,
+                                !options.delayed_name_removal && self.return_bool,
+                                control,
+                                account,
+                            )?;
+                            let hash = label_hash::full(
+                                &cache.entries[position].labels,
+                                control,
+                                account,
+                            )?;
+                            self.reserve_pair(signature, hash, control, account)?;
+                            if self.return_bool {
+                                value = OwnedValue::Float(f64::from(pair.keep));
+                            } else if !pair.keep {
+                                continue;
                             }
-                        };
+                            drop((lhs.float_samples, rhs.float_samples));
+                            (
+                                &cache.entries[position].labels,
+                                crate::statistics::ValueParts::new(value, account),
+                                self.return_bool,
+                                hash,
+                            )
+                        }
+                    };
                     self.record_seen(hash, control, account)?;
                     return Ok(Action::Sample {
                         labels,
