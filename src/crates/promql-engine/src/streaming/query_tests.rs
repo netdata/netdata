@@ -2826,9 +2826,13 @@ fn overlapping_increase_expires_each_reset_at_its_left_edge() {
         }
     }
 
-    let query = Engine::default().compile(
-        b"increase(counter_total[3s])", EngineOptions::default(), &Control::default(),
-    ).unwrap();
+    let query = Engine::default()
+        .compile(
+            b"increase(counter_total[3s])",
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
     for page_size in [1, 17, 1024] {
         let mut provider = FixtureProvider::new(8, page_size, 1);
         provider.series[0].source.sample = sample;
@@ -2838,7 +2842,11 @@ fn overlapping_increase_expires_each_reset_at_its_left_edge() {
         // therefore use a 0.5s zero crossing. The last uses the full 1s left gap.
         assert_eq!(
             floats(&answer.series[0]),
-            [(4000, 5.0_f64.to_bits()), (6000, 5.0_f64.to_bits()), (8000, 6.0_f64.to_bits())]
+            [
+                (4000, 5.0_f64.to_bits()),
+                (6000, 5.0_f64.to_bits()),
+                (8000, 6.0_f64.to_bits())
+            ]
         );
         assert_eq!(stats.statistics.samples.total_queryable_samples, 9);
         assert_eq!(stats.statistics.samples.samples_read, 7);
@@ -2896,26 +2904,43 @@ fn disjoint_instant_rate_releases_raw_history_during_acquisition() {
         let control = Control::default();
         let account = EngineAccounting::default().query();
         let source = &provider.series[0].source;
-        let bounds = TimeBounds { start_ms: 1, end_ms: 64000 };
+        let bounds = TimeBounds {
+            start_ms: 1,
+            end_ms: 64000,
+        };
         let mut reader = crate::streaming::open_cursor(source, bounds, &control, &account).unwrap();
         let mut row = crate::streaming::Row::new(&control, &account);
         let scan = MovingScan {
-            ticks: TimeBounds { start_ms: 32000, end_ms: 64000 },
-            schedule: WindowSchedule { step_ms: 32000, width: 32000, range_ns: 32_000_000_000, max_windows: 1 },
+            ticks: TimeBounds {
+                start_ms: 32000,
+                end_ms: 64000,
+            },
+            schedule: WindowSchedule {
+                step_ms: 32000,
+                width: 32000,
+                range_ns: 32_000_000_000,
+                max_windows: 1,
+            },
             statistics_only: false,
         };
         let mut work = WindowWork::default();
         for tick in [32000, 64000] {
             scan.advance_disjoint_window(
-                WindowOperator::Instant { counter: true, start_timestamps: false },
-                &mut reader, tick, None, &mut row, &mut work,
-            ).unwrap().expect("forward reduction");
+                WindowOperator::Instant {
+                    counter: true,
+                    start_timestamps: false,
+                },
+                &mut reader,
+                tick,
+                None,
+                &mut row,
+                &mut work,
+            )
+            .unwrap()
+            .expect("forward reduction");
             assert_eq!(reader.keep_from(), Some(tick + 1));
         }
-        assert_eq!(
-            source.counters.peak_pinned_pages.load(Ordering::Relaxed),
-            1
-        );
+        assert_eq!(source.counters.peak_pinned_pages.load(Ordering::Relaxed), 1);
         reader.close(&row).unwrap();
         drop((reader, row));
         account.snapshot().assert_memory_released();
@@ -2956,18 +2981,24 @@ fn disjoint_delta_and_regression_fetch_each_input_once() {
 
 #[test]
 fn overlapping_regressions_use_the_request_clock_with_a_source_offset() {
-    let query = Engine::default().compile(
-        b"predict_linear(counter_total[3s] offset 1s, time())",
-        EngineOptions::default(),
-        &Control::default(),
-    ).unwrap();
+    let query = Engine::default()
+        .compile(
+            b"predict_linear(counter_total[3s] offset 1s, time())",
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
     let provider = FixtureProvider::new(8, 17, 1);
     let (answer, stats) = collect(&query, &provider, range(5000, 9000, 2000));
     // At request tick T, the last source time is T-1s. The source value equals
     // its time, so the slope is 1, the intercept is T, and the horizon is T.
     assert_eq!(
         floats(&answer.series[0]),
-        [(5000, 10.0_f64.to_bits()), (7000, 14.0_f64.to_bits()), (9000, 18.0_f64.to_bits())]
+        [
+            (5000, 10.0_f64.to_bits()),
+            (7000, 14.0_f64.to_bits()),
+            (9000, 18.0_f64.to_bits())
+        ]
     );
     assert_eq!(stats.statistics.samples.total_queryable_samples, 9);
     drop(answer);
@@ -2980,10 +3011,18 @@ fn windows_expire_counts_pairs_and_first_operands_across_gaps() {
         Sample {
             time_ms: (index as i64 + 1) * 1000,
             start_time_ms: 0,
-            value: SampleValue::Float([
-                1.0, 2.0, f64::from_bits(STALE_NAN_BITS), 4.0, 5.0,
-                f64::from_bits(STALE_NAN_BITS), 2.0, 3.0,
-            ][index]),
+            value: SampleValue::Float(
+                [
+                    1.0,
+                    2.0,
+                    f64::from_bits(STALE_NAN_BITS),
+                    4.0,
+                    5.0,
+                    f64::from_bits(STALE_NAN_BITS),
+                    2.0,
+                    3.0,
+                ][index],
+            ),
         }
     }
 
@@ -3006,17 +3045,26 @@ fn windows_expire_counts_pairs_and_first_operands_across_gaps() {
         ("increase", [4.0, 4.0, 2.5, 4.0, 4.0]),
         ("rate", [1.0, 1.0, 0.625, 1.0, 1.0]),
     ] {
-        let query = Engine::default().compile(
-            format!("{name}(counter_total[4s])").as_bytes(),
-            EngineOptions::default(),
-            &Control::default(),
-        ).unwrap();
+        let query = Engine::default()
+            .compile(
+                format!("{name}(counter_total[4s])").as_bytes(),
+                EngineOptions::default(),
+                &Control::default(),
+            )
+            .unwrap();
         for page_size in [1, 17, 1024] {
             let mut provider = FixtureProvider::new(8, page_size, 1);
             provider.series[0].source.sample = sample;
             let (answer, stats) = collect(&query, &provider, range(4000, 8000, 1000));
             let expected = values.map(f64::to_bits);
-            assert_eq!(floats(&answer.series[0]).iter().map(|point| point.1).collect::<Vec<_>>(), expected, "{name}");
+            assert_eq!(
+                floats(&answer.series[0])
+                    .iter()
+                    .map(|point| point.1)
+                    .collect::<Vec<_>>(),
+                expected,
+                "{name}"
+            );
             // The five windows have 3, 3, 2, 3 and 3 live members. All eight
             // stored positions are visited once. The two stale markers add no credits.
             assert_eq!(stats.statistics.samples.total_queryable_samples, 14);
@@ -3030,9 +3078,13 @@ fn windows_expire_counts_pairs_and_first_operands_across_gaps() {
     // Three identical members contribute 1 each at 4s and 8s. The
     // overlapping schedule also sees 3 * 0.625 at 6s and two more
     // logical participations per member, with the same physical reads.
-    let query = Engine::default().compile(
-        b"sum(rate(counter_total[4s]))", EngineOptions::default(), &Control::default(),
-    ).unwrap();
+    let query = Engine::default()
+        .compile(
+            b"sum(rate(counter_total[4s]))",
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
     for (step, units) in [(4000, 6), (2000, 8)] {
         let mut provider = FixtureProvider::new(8, 1, 3);
         for series in &mut provider.series {
@@ -3100,7 +3152,11 @@ fn disjoint_numerical_windows_keep_live_nan_mixed_and_overflow_rules() {
             AnnotationKind::MixedFloatsHistograms
         };
         assert_eq!(
-            answer.annotations.iter().map(|note| note.kind).collect::<Vec<_>>(),
+            answer
+                .annotations
+                .iter()
+                .map(|note| note.kind)
+                .collect::<Vec<_>>(),
             [note]
         );
         let (time, bits) = points.next().unwrap();
@@ -4367,7 +4423,10 @@ fn smoothed_selector_interpolates_once_on_its_source_clock() {
 fn smoothed_native_selector_reads_the_widened_population_once() {
     let control = Control::default();
     let engine = Engine::default();
-    let mut options = EngineOptions { lookback_ms: 1000, ..Default::default() };
+    let mut options = EngineOptions {
+        lookback_ms: 1000,
+        ..Default::default()
+    };
     options.parser.extended_range_selectors = true;
     let mut provider = FixtureProvider::new(4, 1, 1);
     provider.series[0].source.sample = |index| {
@@ -4375,14 +4434,22 @@ fn smoothed_native_selector_reads_the_widened_population_once() {
         Sample {
             time_ms,
             value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
-                count, zero_count: count, ..Default::default()
+                count,
+                zero_count: count,
+                ..Default::default()
             }),
             ..crate::test_storage::counter(index)
         }
     };
-    for (expression, header) in [("counter_total smoothed", false), ("histogram_count(counter_total smoothed)", true)] {
-        let query = engine.compile(expression.as_bytes(), options, &control).unwrap();
-        let (result, observed) = collect(&query, &provider, QueryRequest::Instant { time_ms: 5000 });
+    for (expression, header) in [
+        ("counter_total smoothed", false),
+        ("histogram_count(counter_total smoothed)", true),
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), options, &control)
+            .unwrap();
+        let (result, observed) =
+            collect(&query, &provider, QueryRequest::Instant { time_ms: 5000 });
         let count = match (&result.series[0].points[0].value, header) {
             (OwnedValue::Float(count), true) => *count,
             (OwnedValue::Histogram(histogram), false) => histogram.as_ref().count,
@@ -5284,7 +5351,8 @@ fn projected_labels_are_reused_only_for_an_interning_sink_and_a_delivered_id() {
             label_events: Some(Vec::new()),
             ..Default::default()
         };
-        let report = query.execute_reported(&provider, range(1000, 3000, 1000), &control, &mut sink);
+        let report =
+            query.execute_reported(&provider, range(1000, 3000, 1000), &control, &mut sink);
         report.result.unwrap();
         provider.assert_closed();
         // Average removes the metric name and keeps instance and job.
@@ -5292,9 +5360,14 @@ fn projected_labels_are_reused_only_for_an_interning_sink_and_a_delivered_id() {
         assert_eq!(
             sink.label_events.unwrap(),
             [
-                (0, 2), (2, 2),
-                (0, repeat), (1, 2), (2, 2),
-                (0, repeat), (1, repeat), (2, repeat),
+                (0, 2),
+                (2, 2),
+                (0, repeat),
+                (1, 2),
+                (2, 2),
+                (0, repeat),
+                (1, repeat),
+                (2, repeat),
             ]
         );
         assert_eq!((sink.commits, sink.aborts), (1, 0));
@@ -8672,11 +8745,18 @@ fn delayed_stored_root_merges_distinct_sample_kinds() {
     provider.series[1].source.sample = zero_histogram;
 
     for (selector, request, ticks) in [
-        (r#"{job="worker"}[1s]"#, QueryRequest::Instant { time_ms: 2000 }, 1),
+        (
+            r#"{job="worker"}[1s]"#,
+            QueryRequest::Instant { time_ms: 2000 },
+            1,
+        ),
         (r#"{job="worker"}[1s] @ 2"#, range(2000, 3000, 1000), 2),
     ] {
         let sum = format!("sum_over_time({selector})");
-        for expression in [sum.clone(), format!(r#"label_join({sum}, "copied", "", "job") * 1"#)] {
+        for expression in [
+            sum.clone(),
+            format!(r#"label_join({sum}, "copied", "", "job") * 1"#),
+        ] {
             let query = engine
                 .compile(
                     expression.as_bytes(),
@@ -8766,7 +8846,11 @@ fn failed_invariant_unwrap_preserves_completed_logical_samples() {
                 // An earlier c supplies one float on each step. A failed subquery
                 // never transfers its private units (engine.go:2044–2046).
                 assert_eq!(
-                    report.observations.statistics.samples.total_queryable_samples,
+                    report
+                        .observations
+                        .statistics
+                        .samples
+                        .total_queryable_samples,
                     logical,
                     "{expression}"
                 );
@@ -8776,7 +8860,9 @@ fn failed_invariant_unwrap_preserves_completed_logical_samples() {
                 engine.accounting.snapshot().assert_memory_released();
             }
             provider.series[1].source.sample = crate::test_storage::counter;
-            let query = engine.compile(nested.as_bytes(), options, &control).unwrap();
+            let query = engine
+                .compile(nested.as_bytes(), options, &control)
+                .unwrap();
             let report = query.collect_reported(&provider, range(2000, 3000, 1000), &control);
             assert!(matches!(
                 report.result,
@@ -8786,7 +8872,11 @@ fn failed_invariant_unwrap_preserves_completed_logical_samples() {
             ));
             // Same-kind overlap fails inside the child's merge, before any transfer.
             assert_eq!(
-                report.observations.statistics.samples.total_queryable_samples,
+                report
+                    .observations
+                    .statistics
+                    .samples
+                    .total_queryable_samples,
                 0
             );
             provider.assert_closed();
@@ -8819,7 +8909,11 @@ fn failed_invariant_unwrap_preserves_completed_logical_samples() {
         // A producer error leaves its fixed credits private. If c fails on the
         // second step, its first result is the only completed earlier credit.
         assert_eq!(
-            report.observations.statistics.samples.total_queryable_samples,
+            report
+                .observations
+                .statistics
+                .samples
+                .total_queryable_samples,
             logical,
             "{expression}"
         );
@@ -8856,7 +8950,11 @@ fn failed_invariant_unwrap_preserves_completed_logical_samples() {
             report.result
         );
         assert_eq!(
-            report.observations.statistics.samples.total_queryable_samples,
+            report
+                .observations
+                .statistics
+                .samples
+                .total_queryable_samples,
             logical,
             "{expression}"
         );
@@ -8877,7 +8975,11 @@ fn failed_invariant_unwrap_preserves_completed_logical_samples() {
         Err(ExecutionError::Evaluation(EvaluationError::Storage(_)))
     ));
     assert_eq!(
-        report.observations.statistics.samples.total_queryable_samples,
+        report
+            .observations
+            .statistics
+            .samples
+            .total_queryable_samples,
         1
     );
     provider.assert_closed();
@@ -10091,17 +10193,22 @@ fn header_instant_tails_fetch_every_physical_input_once() {
         let count = index as f64 + 1.0;
         Sample {
             value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
-                count, zero_count: count, ..Default::default()
+                count,
+                zero_count: count,
+                ..Default::default()
             }),
             ..crate::test_storage::counter(index)
         }
     };
     for (selector, fetched) in [("counter_total[4s]", 6), ("counter_total[4s] @ 4", 4)] {
         for function in ["irate", "idelta"] {
-            let query = engine.compile(
-                format!("histogram_count({function}({selector}))").as_bytes(),
-                EngineOptions::default(), &control,
-            ).unwrap();
+            let query = engine
+                .compile(
+                    format!("histogram_count({function}({selector}))").as_bytes(),
+                    EngineOptions::default(),
+                    &control,
+                )
+                .unwrap();
             let (answer, work) = collect(&query, &provider, range(4_000, 6_000, 2_000));
             let bits = 1.0_f64.to_bits(); // The newest two counts increase by one over one second.
             assert_eq!(floats(&answer.series[0]), [(4_000, bits), (6_000, bits)]);
@@ -10143,7 +10250,11 @@ fn forward_native_rate_applies_resets_to_the_difference_in_order() {
             let OwnedValue::Histogram(histogram) = &point.value else {
                 panic!("expected native increase");
             };
-            assert_eq!(histogram.as_ref().count.to_bits(), expected.to_bits(), "{source}");
+            assert_eq!(
+                histogram.as_ref().count.to_bits(),
+                expected.to_bits(),
+                "{source}"
+            );
         }
         assert_eq!(work.samples_fetched, 5);
         assert_eq!(work.statistics.samples.total_queryable_samples, 8 * 11);
@@ -10201,8 +10312,14 @@ fn computed_count_sample_peak_is_independent_of_inner_history() {
         let provider = FixtureProvider::new(width, 1, 1);
         let tick = width as i64 * 1_000;
         let (answer, work) = collect(&query, &provider, QueryRequest::Instant { time_ms: tick });
-        assert_eq!(floats(&answer.series[0]), [(tick, (width as f64).to_bits())]);
-        assert_eq!(work.statistics.samples.total_queryable_samples, width as u64);
+        assert_eq!(
+            floats(&answer.series[0]),
+            [(tick, (width as f64).to_bits())]
+        );
+        assert_eq!(
+            work.statistics.samples.total_queryable_samples,
+            width as u64
+        );
         assert_eq!(work.samples_fetched, width as u64);
         work.statistics.samples.peak_samples
     });
@@ -10228,7 +10345,11 @@ fn invariant_computed_count_uses_one_inner_window_for_all_request_ticks() {
     // The fixed source members at 1s through 4s contribute to each of three outputs.
     assert_eq!(
         floats(&answer.series[0]),
-        [(6_000, 4.0_f64.to_bits()), (8_000, 4.0_f64.to_bits()), (10_000, 4.0_f64.to_bits())]
+        [
+            (6_000, 4.0_f64.to_bits()),
+            (8_000, 4.0_f64.to_bits()),
+            (10_000, 4.0_f64.to_bits())
+        ]
     );
     assert_eq!(work.statistics.samples.total_queryable_samples, 12);
     assert_eq!(work.samples_fetched, 4);
@@ -11941,9 +12062,16 @@ fn binary_positions_follow_the_filtered_tick_on_both_sides() {
     provider.series[3].source.sample = point::<3>;
     provider.series[2].labels[1].1 = b"1".to_vec();
     provider.series[3].labels[1].1 = b"0".to_vec();
-    for expr in ["(left > 0) + on(instance) right", "right + on(instance) (left > 0)"] {
+    for expr in [
+        "(left > 0) + on(instance) right",
+        "right + on(instance) (left > 0)",
+    ] {
         let query = engine
-            .compile(expr.as_bytes(), EngineOptions::default(), &Control::default())
+            .compile(
+                expr.as_bytes(),
+                EngineOptions::default(),
+                &Control::default(),
+            )
             .unwrap();
         let (answer, observed) = collect(&query, &provider, range(1000, 2000, 1000));
         // Matrix order is by output labels. Instance 0 has 4+20, instance 1 has 3+10.

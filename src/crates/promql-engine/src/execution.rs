@@ -863,7 +863,11 @@ mod tests {
                                         16
                                     );
                                     // Four members each supply four points in (0s, 4s]. The scalar map needs no further reads.
-                                                                        assert_eq!(report.observations.statistics.samples.samples_read, 4 * 4, "{expression}");
+                                    assert_eq!(
+                                        report.observations.statistics.samples.samples_read,
+                                        4 * 4,
+                                        "{expression}"
+                                    );
                                     provider.assert_closed();
                                     drop((report, query));
                                     engine.accounting.snapshot().assert_memory_released();
@@ -1075,7 +1079,11 @@ mod tests {
                                         16
                                     );
                                     // Four members each supply four points in (0s, 4s]. The scalar map needs no further reads.
-                                    assert_eq!(report.observations.statistics.samples.samples_read, 4 * 4, "{expression}");
+                                    assert_eq!(
+                                        report.observations.statistics.samples.samples_read,
+                                        4 * 4,
+                                        "{expression}"
+                                    );
                                     provider.assert_closed();
                                     drop((report, query));
                                     engine.accounting.snapshot().assert_memory_released();
@@ -1175,7 +1183,11 @@ mod tests {
                                     16
                                 );
                                 // Four members each supply four points in (0s, 4s]. The scalar map needs no further reads.
-                                assert_eq!(report.observations.statistics.samples.samples_read, 4 * 4, "{expression}");
+                                assert_eq!(
+                                    report.observations.statistics.samples.samples_read,
+                                    4 * 4,
+                                    "{expression}"
+                                );
                                 provider.assert_closed();
                                 drop((report, query));
                                 engine.accounting.snapshot().assert_memory_released();
@@ -2103,14 +2115,29 @@ mod tests {
                 provider.series[1].source.fail_open = fail_open;
                 provider.series[1].source.fail_position = Some(0);
                 provider.series[1].source.failure_message = Some(b"B first");
-                let query = engine.compile(b"counter_total", EngineOptions::default(), &control).unwrap();
-                let report = query.collect_reported(&provider, QueryRequest::Range {
-                    start_ms: 3000, end_ms: 5000, step_ms: 1000,
-                }, &control);
+                let query = engine
+                    .compile(b"counter_total", EngineOptions::default(), &control)
+                    .unwrap();
+                let report = query.collect_reported(
+                    &provider,
+                    QueryRequest::Range {
+                        start_ms: 3000,
+                        end_ms: 5000,
+                        step_ms: 1000,
+                    },
+                    &control,
+                );
                 assert!(matches!(&report.result,
                     Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes))))
                     if &**bytes == b"A terminal"));
-                assert_eq!(report.observations.statistics.samples.total_queryable_samples, 1);
+                assert_eq!(
+                    report
+                        .observations
+                        .statistics
+                        .samples
+                        .total_queryable_samples,
+                    1
+                );
                 provider.assert_closed();
                 drop((report, query));
                 engine.accounting.snapshot().assert_memory_released();
@@ -2216,10 +2243,24 @@ mod tests {
                     "{source}, {request:?}, page {page}"
                 );
                 // B's first page stopped before delivering any point.
-                assert_eq!(provider.series[1].source.counters.samples_returned.load(Ordering::Relaxed), 0);
+                assert_eq!(
+                    provider.series[1]
+                        .source
+                        .counters
+                        .samples_returned
+                        .load(Ordering::Relaxed),
+                    0
+                );
                 if page == 1 && matches!(request, QueryRequest::Range { .. }) {
                     // Single-point pages expose exactly A's 1s, 2s and 3s predecessors.
-                    assert_eq!(provider.series[0].source.counters.samples_returned.load(Ordering::Relaxed), 3);
+                    assert_eq!(
+                        provider.series[0]
+                            .source
+                            .counters
+                            .samples_returned
+                            .load(Ordering::Relaxed),
+                        3
+                    );
                 }
                 provider.assert_closed();
                 drop((report, query));
@@ -4340,9 +4381,12 @@ mod tests {
             if interval > 0 {
                 result.unwrap();
             } else {
-                assert!(matches!(result, Err(CompileError::InvalidOption(
-                    "default subquery interval must be at least 1 ms"
-                ))));
+                assert!(matches!(
+                    result,
+                    Err(CompileError::InvalidOption(
+                        "default subquery interval must be at least 1 ms"
+                    ))
+                ));
             }
         }
         engine.accounting.snapshot().assert_memory_released();
@@ -4509,8 +4553,10 @@ mod tests {
             ];
             let tick = self.output.chunks / 2;
             let identity = labels[0].value[0] - b'0';
-            let &(_, time, value) = expected[2 * tick..2 * tick + 2].iter()
-                .find(|(member, _, _)| *member == identity).expect("winner for this tick");
+            let &(_, time, value) = expected[2 * tick..2 * tick + 2]
+                .iter()
+                .find(|(member, _, _)| *member == identity)
+                .expect("winner for this tick");
             if self.output.chunks % 2 == 0 {
                 self.first_in_tick = Some(identity);
             } else {
@@ -4638,7 +4684,7 @@ mod tests {
                             provider: &input,
                             marks: Vec::new(),
                             identities: Vec::new(),
-                        first_in_tick: None,
+                            first_in_tick: None,
                             cancel_after_first: phase == "cancel",
                             control: &control,
                         };
@@ -5438,7 +5484,10 @@ mod tests {
                         .map(|row| row.source.counters.samples_returned.load(Ordering::Relaxed))
                         .sum();
                     let points = local_group_fetches(true);
-                    assert_eq!(report.observations.samples_fetched, (4 * groups * points) as u64);
+                    assert_eq!(
+                        report.observations.samples_fetched,
+                        (4 * groups * points) as u64
+                    );
                     assert_eq!(fetched, 4 * groups * points);
                     assert!(
                         provider.series.iter().all(|row| row
@@ -5555,7 +5604,10 @@ mod tests {
                                     })
                                     .sum();
                                 let points = local_group_fetches(mode == "range");
-                                assert_eq!(report.observations.samples_fetched, (2 * groups * points) as u64);
+                                assert_eq!(
+                                    report.observations.samples_fetched,
+                                    (2 * groups * points) as u64
+                                );
                                 assert_eq!(fetched, 2 * groups * points);
                                 assert!(provider.series[..groups * 2].iter().all(|row| {
                                     row.source.counters.peak.load(Ordering::Relaxed) == 1
@@ -5656,7 +5708,10 @@ mod tests {
                                 })
                                 .sum();
                             let points = local_group_fetches(mode == "range");
-                            assert_eq!(report.observations.samples_fetched, (2 * groups * points) as u64);
+                            assert_eq!(
+                                report.observations.samples_fetched,
+                                (2 * groups * points) as u64
+                            );
                             assert_eq!(fetched, 2 * groups * points);
                             assert!(provider.series.iter().all(|row| {
                                 row.source.counters.peak.load(Ordering::Relaxed) <= 1
@@ -6240,7 +6295,10 @@ mod tests {
                                 .sum();
                             let points = local_group_fetches(true);
                             // Each of the two names has two members per group.
-                            assert_eq!(report.observations.samples_fetched, (4 * groups * points) as u64);
+                            assert_eq!(
+                                report.observations.samples_fetched,
+                                (4 * groups * points) as u64
+                            );
                             assert_eq!(fetched - fetched_before, 4 * groups * points);
                             println!(
                                 "empty-group-singleton window={window} reverse={reverse} page={page} later={later} groups={groups} work={} fetched={}",
@@ -10708,7 +10766,9 @@ mod tests {
                     let mut provider = FixtureProvider::new(1, page, 43);
                     for (index, series) in provider.series.iter_mut().enumerate() {
                         let value = if index < 2 {
-                            crate::test_storage::FULL_LABEL_HASH_COLLISION_VALUES[if phase == "distinct-alias" { index } else { 0 }].to_vec()
+                            crate::test_storage::FULL_LABEL_HASH_COLLISION_VALUES
+                                [if phase == "distinct-alias" { index } else { 0 }]
+                            .to_vec()
                         } else {
                             format!("unique{index}").into_bytes()
                         };
@@ -10758,8 +10818,14 @@ mod tests {
                     }
                     // Sorting uses current-tick values. Each reached child has exactly one point.
                     for (i, series) in provider.series.iter().enumerate() {
-                        assert_eq!(series.source.counters.samples_returned.load(Ordering::Relaxed),
-                            usize::from(phase != "scan" || i != 42));
+                        assert_eq!(
+                            series
+                                .source
+                                .counters
+                                .samples_returned
+                                .load(Ordering::Relaxed),
+                            usize::from(phase != "scan" || i != 42)
+                        );
                     }
                     assert!(report.annotations.is_empty());
                     provider.assert_closed();
@@ -11291,7 +11357,8 @@ mod tests {
                         let account = query.execution_accounting();
                         // The history spans multiple pages. Cancel while acquiring its second page.
                         provider.series[0].source.cancel_position = Some(1);
-                        let report = query.collect_reported_in(&provider, request, &control, &account);
+                        let report =
+                            query.collect_reported_in(&provider, request, &control, &account);
                         assert!(matches!(
                             &report.result,
                             Err(ExecutionError::Evaluation(EvaluationError::Storage(
@@ -11681,7 +11748,8 @@ mod tests {
                             let account = query.execution_accounting();
                             // The history spans multiple pages. Cancel while acquiring its second page.
                             provider.series[0].source.cancel_position = Some(1);
-                            let report = query.collect_reported_in(&provider, request, &control, &account);
+                            let report =
+                                query.collect_reported_in(&provider, request, &control, &account);
                             assert!(matches!(
                                 &report.result,
                                 Err(ExecutionError::Evaluation(EvaluationError::Storage(
@@ -12037,7 +12105,14 @@ mod tests {
                         assert!(matches!(report.result, Err(ExecutionError::Internal)));
                     }
                     // The window and scalar operand each keep one cursor for their own series.
-                    assert!(provider.series.iter().all(|s| s.source.counters.peak.load(Ordering::Relaxed) == 1));
+                    assert!(
+                        provider.series.iter().all(|s| s
+                            .source
+                            .counters
+                            .peak
+                            .load(Ordering::Relaxed)
+                            == 1)
+                    );
                     provider.assert_closed();
                     assert_eq!(engine.accounting.snapshot().active_executions, 0);
                     drop((report, query, provider, sink));
@@ -15353,7 +15428,11 @@ mod tests {
                             .counters
                             .peak
                             .load(Ordering::Relaxed),
-                        if expression.starts_with(b"count") { 2 * 2 } else { 1 }
+                        if expression.starts_with(b"count") {
+                            2 * 2
+                        } else {
+                            1
+                        }
                     );
                     peaks.push(
                         [
@@ -15683,7 +15762,8 @@ mod tests {
                             provider.series[prefix + 1].source.cancel_position = Some(0);
                             let cancelled = Control::default();
                             let mut sink = RecordingSink::default();
-                            let report = query.execute_reported(&provider, request, &cancelled, &mut sink);
+                            let report =
+                                query.execute_reported(&provider, request, &cancelled, &mut sink);
                             assert!(matches!(
                                 &report.result,
                                 Err(ExecutionError::Evaluation(EvaluationError::Storage(
@@ -15781,11 +15861,18 @@ mod tests {
                     assert_eq!(series.labels.0.len(), 1);
                     assert_eq!(&*series.labels.0[0].name, b"a");
                     assert_eq!(&*series.labels.0[0].value, label);
-                    let actual: Vec<_> = series.points.iter()
-                        .map(|point| (point.time_ms, float_bits(point))).collect();
+                    let actual: Vec<_> = series
+                        .points
+                        .iter()
+                        .map(|point| (point.time_ms, float_bits(point)))
+                        .collect();
                     // A point at 2s remains in the 1.5s lookback at 3s. A stale marker ends the carry.
                     let expected = if overlap {
-                        vec![(1000, 1.0f64.to_bits()), (2000, 2.0f64.to_bits()), (3000, 2.0f64.to_bits())]
+                        vec![
+                            (1000, 1.0f64.to_bits()),
+                            (2000, 2.0f64.to_bits()),
+                            (3000, 2.0f64.to_bits()),
+                        ]
                     } else if label == first_value {
                         vec![(1000, (-0.0f64).to_bits())]
                     } else {
@@ -15893,9 +15980,13 @@ mod tests {
                             } else {
                                 &[3000, 4000]
                             };
-                            let actual: Vec<_> = row.points.iter()
-                                .map(|point| (point.time_ms, float_bits(point))).collect();
-                            let expected: Vec<_> = times.iter().map(|&t| (t, 1.0f64.to_bits())).collect();
+                            let actual: Vec<_> = row
+                                .points
+                                .iter()
+                                .map(|point| (point.time_ms, float_bits(point)))
+                                .collect();
+                            let expected: Vec<_> =
+                                times.iter().map(|&t| (t, 1.0f64.to_bits())).collect();
                             assert_eq!(actual, expected);
                         }
                         assert_eq!(observed.memory[MemoryKind::Workspace as usize].current, 0);
@@ -21299,7 +21390,11 @@ mod tests {
                 )
                 .unwrap();
             let (answer, observed) = query
-                .collect(&provider, QueryRequest::Instant { time_ms: 1024_000 }, &control)
+                .collect(
+                    &provider,
+                    QueryRequest::Instant { time_ms: 1024_000 },
+                    &control,
+                )
                 .unwrap();
             assert_eq!(answer.series.len(), 1);
             assert_eq!(float_bits(&answer.series[0].points[0]), 1.0f64.to_bits());
