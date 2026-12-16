@@ -78,30 +78,44 @@ func TestArcconfCLI(t *testing.T) {
 
 // The known errors on the integration page quote these messages.
 func TestCollector_CheckErrorMessages(t *testing.T) {
-	ndsudo := os.Args[0]
-	t.Cleanup(ndexec.SetRunnerPathsForTests("", ndsudo))
+	fake := os.Args[0]
+	t.Cleanup(ndexec.SetRunnerPathsForTests("", fake))
+
+	ndsudo := &ndsudoArcconfCLI{
+		timeout: 10 * time.Second,
+	}
+	direct := &directArcconfCLI{
+		arcconfPath: fake,
+		timeout:     10 * time.Second,
+	}
 
 	for name, tc := range map[string]struct {
+		cli      arcconfCLI
 		behavior string
 		wantErr  string
 	}{
-		"arcconf missing": {
+		"ndsudo: arcconf missing": {
+			cli:      ndsudo,
 			behavior: "arcconf-missing",
-			wantErr: "read logical devices: RunNDSudo: " + ndsudo +
+			wantErr: "read logical devices: RunNDSudo: " + fake +
 				" arcconf-ld-info: exit status 4 (stderr: arcconf : not available in PATH.)",
 		},
-		"no controller": {
+		"ndsudo: no controller": {
+			cli:      ndsudo,
 			behavior: "no-controller",
-			wantErr:  "read logical devices: RunNDSudo: " + ndsudo + " arcconf-ld-info: exit status 6 (stderr: )",
+			wantErr:  "read logical devices: RunNDSudo: " + fake + " arcconf-ld-info: exit status 6 (stderr: )",
+		},
+		"direct: no controller": {
+			cli:      direct,
+			behavior: "no-controller",
+			wantErr: "read logical devices: '" + fake + " GETCONFIG 1 LD' execution failed: RunDirect: " + fake +
+				" GETCONFIG 1 LD: exit status 6 (stderr: )",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(fakeArcconfEnv, tc.behavior)
-			c := newTestCollector(&ndsudoArcconfCLI{
-				timeout: 10 * time.Second,
-			})
 
-			assert.EqualError(t, c.Check(t.Context()), tc.wantErr)
+			assert.EqualError(t, newTestCollector(tc.cli).Check(t.Context()), tc.wantErr)
 		})
 	}
 }

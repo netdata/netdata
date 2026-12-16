@@ -10,7 +10,9 @@ import (
 	"runtime"
 	"strconv"
 	"testing"
+	"time"
 
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
@@ -28,11 +30,24 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 }
 
 func TestCollector_Init(t *testing.T) {
-	collecttest.InstallFakeExecutable(t, "arcconf")
+	path := collecttest.InstallFakeExecutable(t, "arcconf")
 
 	c := New()
+	c.Timeout = confopt.Duration(7 * time.Second)
 	require.NoError(t, c.Init(t.Context()))
-	assert.NotNil(t, c.arcconf)
+
+	var want arcconfCLI = &ndsudoArcconfCLI{
+		Logger:  c.Logger,
+		timeout: 7 * time.Second,
+	}
+	if runtime.GOOS == "windows" {
+		want = &directArcconfCLI{
+			Logger:      c.Logger,
+			arcconfPath: path,
+			timeout:     7 * time.Second,
+		}
+	}
+	assert.Equal(t, want, c.arcconf)
 }
 
 func TestCollector_InitWithoutArcconf(t *testing.T) {
@@ -143,22 +158,20 @@ func TestCollector_CollectHealth(t *testing.T) {
 				logical:  []byte(logicalDeviceReport(0, "Optimal")),
 				physical: []byte(physicalDeviceReport(0, "Online")),
 			}
+			chart := "adaptecraid_logical_device_status_0"
 			if tc.device == "logical" {
 				arcconf.logical = []byte(logicalDeviceReport(0, tc.state))
 			} else {
 				arcconf.physical = []byte(physicalDeviceReport(0, tc.state))
+				chart = "adaptecraid_physical_device_state_0"
 			}
 			c := newTestCollector(arcconf)
 
-			require.NoError(t, collectCycle(t.Context(), c))
-
-			wantOK, wantCritical := 0.0, 1.0
+			want := map[string]float64{"ok": 0, "critical": 1}
 			if tc.healthy {
-				wantOK, wantCritical = 1, 0
+				want = map[string]float64{"ok": 1, "critical": 0}
 			}
-			got := readings(t, c)
-			assert.Equal(t, wantOK, got[tc.device+"_device_ok/0"])
-			assert.Equal(t, wantCritical, got[tc.device+"_device_critical/0"])
+			assert.Equal(t, want, chartValues(collectPlan(t, c, newTestEngine(t, c)))[chart])
 		})
 	}
 }

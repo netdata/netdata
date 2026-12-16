@@ -14,7 +14,40 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const temperatureContext = "adaptecraid.physical_device_temperature"
+const (
+	logicalStatusContext = "adaptecraid.logical_device_status"
+	physicalStateContext = "adaptecraid.physical_device_state"
+	smartWarningsContext = "adaptecraid.physical_device_smart_warnings"
+	temperatureContext   = "adaptecraid.physical_device_temperature"
+)
+
+func TestCollector_ChartLabels(t *testing.T) {
+	logical := map[string]string{"ld_number": "0", "ld_name": "LogicalDrv 0", "raid_level": "10"}
+
+	for format, physical := range map[string]map[string]string{
+		"old": {
+			"pd_number": "0",
+			"location":  "Connector 0, Device 0",
+			"vendor":    "ATA",
+			"model":     "XF1230-1A0480",
+		},
+		"current": {
+			"pd_number": "0",
+			"location":  "Connector 0, Device 1",
+			"vendor":    "NETAPP",
+			"model":     "X422_HCOBE600A10",
+		},
+	} {
+		t.Run(format+" report format", func(t *testing.T) {
+			c := newTestCollector(fixtureArcconf(t, format, format))
+			charts := createdCharts(collectPlan(t, c, newTestEngine(t, c)))
+
+			assert.Equal(t, []map[string]string{logical}, charts[logicalStatusContext])
+			assert.Contains(t, charts[physicalStateContext], physical)
+			assert.Contains(t, charts[smartWarningsContext], physical)
+		})
+	}
+}
 
 // Detection fixes the labels and the charts of a device, even when its first collection reports something else.
 func TestCollector_DetectionFixesChartsAndLabels(t *testing.T) {
@@ -22,10 +55,6 @@ func TestCollector_DetectionFixesChartsAndLabels(t *testing.T) {
 		logical:  []byte(logicalDeviceReport(0, "Optimal")),
 		physical: []byte(physicalDeviceReport(0, "Online") + "S.M.A.R.T. warnings : 7\nTemperature : 42 C/ 107 F\n"),
 	}
-	reference := newTestCollector(arcconf)
-	want := createdCharts(collectPlan(t, reference, newTestEngine(t, reference)))
-	require.Contains(t, want, temperatureContext)
-
 	c := newTestCollector(arcconf)
 	require.NoError(t, c.Check(t.Context()))
 	arcconf.logical = []byte(
@@ -36,7 +65,14 @@ func TestCollector_DetectionFixesChartsAndLabels(t *testing.T) {
 	)
 	plan := collectPlan(t, c, newTestEngine(t, c))
 
-	assert.Equal(t, want, createdCharts(plan))
+	logical := []map[string]string{{"ld_number": "0", "ld_name": "volume", "raid_level": "5"}}
+	physical := []map[string]string{{"pd_number": "0", "location": "bay 1", "vendor": "ATA", "model": "disk"}}
+	assert.Equal(t, map[string][]map[string]string{
+		logicalStatusContext: logical,
+		physicalStateContext: physical,
+		smartWarningsContext: physical,
+		temperatureContext:   physical,
+	}, createdCharts(plan))
 	assert.Equal(t, []string{
 		"adaptecraid_logical_device_status_0",
 		"adaptecraid_physical_device_state_0",
@@ -126,18 +162,34 @@ func createdCharts(plan chartengine.Plan) map[string][]map[string]string {
 	return charts
 }
 
-// chartsWithValues returns the sorted IDs of the charts that have a value in at least one dimension.
-func chartsWithValues(plan chartengine.Plan) []string {
-	var ids []string
+// chartValues returns the dimension values of the updated charts by chart ID, without gaps.
+func chartValues(plan chartengine.Plan) map[string]map[string]float64 {
+	charts := make(map[string]map[string]float64)
 	for _, action := range plan.Actions {
 		update, ok := action.(chartengine.UpdateChartAction)
-		if ok &&
-			slices.ContainsFunc(update.Values, func(v chartengine.UpdateDimensionValue) bool { return !v.IsEmpty }) {
-			ids = append(ids, update.ChartID)
+		if !ok {
+			continue
+		}
+		for _, v := range update.Values {
+			if v.IsEmpty {
+				continue
+			}
+			if charts[update.ChartID] == nil {
+				charts[update.ChartID] = make(map[string]float64)
+			}
+			value := float64(v.Int64)
+			if v.IsFloat {
+				value = v.Float64
+			}
+			charts[update.ChartID][v.Name] = value
 		}
 	}
-	slices.Sort(ids)
-	return ids
+	return charts
+}
+
+// chartsWithValues returns the sorted IDs of the charts that have a value in at least one dimension.
+func chartsWithValues(plan chartengine.Plan) []string {
+	return slices.Sorted(maps.Keys(chartValues(plan)))
 }
 
 func assertNoChartChanges(t *testing.T, plan chartengine.Plan) {
