@@ -24,6 +24,10 @@ func TestArtifacts(t *testing.T) {
 	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, chartTemplateYAML, nil)
 	// The alert converts seconds to days, so its unit differs from the chart's.
 	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, chartTemplateYAML)
+	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
+		collecttest.ConfigSchemaCheck{
+			Defaults: true,
+		})
 }
 
 // The form submits every schema default, so each one must decode to the constructor's value.
