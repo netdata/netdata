@@ -39,6 +39,10 @@ if(OS_LINUX)
     add_executable(apps-jvm-perfdata-test EXCLUDE_FROM_ALL
             ${JVM_TEST_DIR}/perfdata.c ${JVM_DIR}/perfdata.c)
 
+    add_executable(apps-jvm-snapshot-test EXCLUDE_FROM_ALL
+            ${JVM_TEST_DIR}/snapshot.c ${JVM_SNAPSHOT_SOURCES} ${JVM_DIR}/perfdata.c)
+    target_link_libraries(apps-jvm-snapshot-test PRIVATE pthread)
+
     foreach(apps_test IN ITEMS stat identity ebpfgo-fd)
         string(REPLACE "-" "_" apps_source "${apps_test}")
         add_executable(apps-${apps_test}-test EXCLUDE_FROM_ALL

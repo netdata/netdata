@@ -9,9 +9,10 @@
 
 include_guard()
 
-# The decoder tests also build with apps.plugin disabled.
+# The decoder and snapshot tests also build with apps.plugin disabled.
 if(OS_LINUX)
     set(JVM_DIR src/collectors/apps.plugin/jvm)
+    set(JVM_SNAPSHOT_SOURCES ${JVM_DIR}/snapshot.c ${JVM_DIR}/protocol.c)
 endif()
 
 if(ENABLE_PLUGIN_APPS)
