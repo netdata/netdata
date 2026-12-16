@@ -35,8 +35,10 @@ static inline void ll_recursive_unlock_unset_thread_writer(DICTIONARY *dict) {
 }
 
 static inline bool ll_recursive_lock_is_thread_the_writer(DICTIONARY *dict) {
+    // 0 means "no writer"; any other value is a valid thread id, negative ones included
+    // (macOS thread ids are 64-bit and can come out negative in a pid_t)
     pid_t tid = gettid_cached();
-    return tid > 0 && tid == __atomic_load_n(&dict->items.writer_pid, __ATOMIC_RELAXED);
+    return tid != 0 && tid == __atomic_load_n(&dict->items.writer_pid, __ATOMIC_RELAXED);
 }
 
 static inline void ll_recursive_lock(DICTIONARY *dict, char rw) {
