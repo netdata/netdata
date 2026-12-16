@@ -85,6 +85,8 @@ modules:
               group: Target
               detailed_description: |
                 The URL appears in the `url` label of every chart and in alert notifications, so do not put passwords or tokens in it. Use the options of the Auth group or `headers` for them.
+
+                When you add a job in the UI, **Test** checks the settings and sends one request. It succeeds even if the endpoint is down. The status chart shows the result of the check.
             - name: timeout
               description: HTTP request timeout, in seconds.
               default_value: 1
@@ -152,7 +154,7 @@ modules:
               required: false
               group: Checks
               detailed_description: |
-                The pattern can match any part of the body and is case-sensitive. Start it with `(?i)` to ignore case, and use `^` and `$` to match the whole body.
+                The pattern can match any part of the body and is case-sensitive. Start it with `(?i)` to ignore case. `^` is the start of the body and `$` is its end. Many bodies end with a line break, so write `^ready\s*$` to match a body that contains only `ready`.
 
                 Put the pattern in single quotes in the configuration file, so that YAML keeps its backslashes.
             - name: header_match
@@ -170,7 +172,7 @@ modules:
                 | Not set | `yes` | The header is absent. |
                 | Set | `yes` | The header is absent, or its value does not match. |
 
-                A header with an empty value counts as absent. If the response repeats a header, Netdata checks its first value.
+                A header with an empty value counts as absent. If the response repeats a header, Netdata checks its first value. Netdata unpacks gzip responses and drops their `Content-Encoding` header, so a rule cannot find it.
             - name: header_match[].key
               description: Name of the response header to check.
               default_value: ""
@@ -212,6 +214,8 @@ modules:
               group: Auth
               detailed_description: |
                 Netdata sends the content of the file in the `Authorization` header. It reads the file before every request, so it uses a new token without a restart.
+
+                Outside Kubernetes, a missing file under `/var/run/secrets/` is not an error: Netdata sends the request without a token.
             - name: cookie_file
               description: Path to a file with the cookies to send, in the [Netscape format](https://everything.curl.dev/http/cookies/fileformat.html).
               default_value: ""
@@ -249,7 +253,7 @@ modules:
               required: false
               group: Proxy
               detailed_description: |
-                `proxy_username` and `proxy_password` reach the proxy only when `url` starts with `http://`. For an `https://` endpoint, put them in the proxy URL: `http://netdata:${env+urienc:PROXY_PASSWORD}@proxy.example.com:3128`.
+                For an `https://` endpoint, leave `proxy_username` and `proxy_password` empty: Netdata sends them to the endpoint, not to the proxy. Put them in the proxy URL instead: `http://netdata:${env+urienc:PROXY_PASSWORD}@proxy.example.com:3128`.
             - name: proxy_username
               description: Username for proxy authentication.
               default_value: ""
@@ -408,23 +412,34 @@ modules:
             cause: |
               Netdata sends the request from its own host, which can have other DNS servers, firewall rules, and trusted certificates than the computer with the browser.
             fix: |
-              Run the collector in debug mode (see Diagnostics). The line that starts with `HTTP request failed` gives the reason:
+              Send the same request from the Netdata host, as the `netdata` user. If Netdata runs in a container, do this inside the container:
+
+              ```bash
+              sudo -u netdata curl -v https://www.example.com/health
+              ```
+
+              The debug output of the collector (see Diagnostics) also gives the reason, in the line that starts with `HTTP request failed`:
 
               | Reason | What to do |
               |:---|:---|
               | `connect: connection refused` | Check the address and port from the Netdata host. If Netdata runs in a container, `127.0.0.1` is the container itself, not the host. |
               | `no such host` | Check that the Netdata host can resolve the host name in `url`. |
               | `tls: failed to verify certificate: x509: certificate signed by unknown authority` | Set `tls_ca` to the certificate of the authority that signed the server certificate. |
-              | `unsupported protocol scheme ""` | Start `url` with `http://` or `https://`. |
+              | `unsupported protocol scheme` | Start `url` with `http://` or `https://`. |
               | `stopped after 10 redirects` | Set `url` to the address that the redirects lead to, or fix the redirect loop. |
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed, and it uses a secret reference such as `${env:HEALTH_PASSWORD}`. Netdata hides the details of every error of such a job, because they can contain the secret.
+            fix: |
+              To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
           - error: "create HTTP request: first path segment in URL cannot contain colon"
             cause: |
               The value of `url` has no scheme, for example `127.0.0.1:8080`.
             fix: |
               Start `url` with `http://` or `https://`: `http://127.0.0.1:8080`.
-          - error: "parse 'header_match': header '`name`', value '`pattern`': invalid syntax"
+          - error: "parse 'header_match': header '`name`', value '`pattern`': `reason`"
             cause: |
-              A value pattern in `header_match` does not start with a format character, or its regular expression is not valid.
+              A value pattern in `header_match` does not start with a format character (`invalid syntax` or `unsupported matcher format`), or its regular expression is not valid.
             fix: |
               Start the pattern with `=` for an exact text, `*` for wildcards, or `~` for a regular expression, followed by a space: `= nginx`.
           - error: "parse 'response_match': error parsing regexp: `reason`"
@@ -464,14 +479,14 @@ modules:
               The file in `bearer_token_file` contains no token.
             fix: |
               Write the token to the file. A running job reads it before the next request. If the job failed to start, restart Netdata, or set `autodetection_retry` to let it try again by itself.
-          - error: "init HTTP client: error on creating TLS config: could not read certificate \"`path`\": `reason`"
+          - error: "init HTTP client: error on creating TLS config: `reason`"
             cause: |
-              The file in `tls_ca` or `tls_cert` does not exist, or the `netdata` user cannot read it.
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`).
             fix: |
-              Correct the path, or give the `netdata` user read access to the file. Then restart Netdata: the job does not try again by itself.
-          - error: "read response body: context deadline exceeded (Client.Timeout or context cancellation while reading body)"
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata: the job does not try again by itself.
+          - error: "read response body: context deadline exceeded"
             cause: |
-              The response started in time, but the body did not finish within `timeout`. The status is `bad_content`.
+              The response started in time, but the body did not finish within `timeout`. The status is `bad_content`. The message can also be `net/http: request canceled`.
             fix: |
               Increase `timeout`, or set `url` to a page with a smaller response.
           - error: "read response body: HTTP response body exceeds the 64 MiB limit"

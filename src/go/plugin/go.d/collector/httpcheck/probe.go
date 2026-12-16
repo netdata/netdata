@@ -73,7 +73,8 @@ func (c *Collector) isAcceptedRedirect(resp *http.Response, err error) bool {
 		slices.Contains(c.AcceptedStatuses, resp.StatusCode)
 }
 
-// withoutURL drops the URL that net/http adds to its errors, because it may contain credentials.
+// withoutURL drops the request URL that net/http adds to its errors, because it may contain
+// credentials.
 func withoutURL(err error) error {
 	if urlErr, ok := errors.AsType[*url.Error](err); ok {
 		return urlErr.Err

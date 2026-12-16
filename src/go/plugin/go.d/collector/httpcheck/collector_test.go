@@ -173,6 +173,11 @@ func TestCollector_Collect(t *testing.T) {
 			wantStatus: statusSuccess,
 			wantLength: 5,
 		},
+		"second accepted status": {
+			handler:    respond(204, ""),
+			configure:  func(cfg *Config) { cfg.AcceptedStatuses = []int{200, 204} },
+			wantStatus: statusSuccess,
+		},
 		"unexpected status": {
 			handler:    respond(502, "bad gateway"),
 			wantStatus: statusBadStatus,
@@ -322,6 +327,30 @@ func TestCollector_Collect(t *testing.T) {
 			wantLength: 5,
 		},
 
+		"every header rule counts": {
+			handler: respond(200, "ready"),
+			configure: func(cfg *Config) {
+				cfg.HeaderMatch = []headerMatchConfig{{Key: "Server"}, {Key: "X-Cache"}}
+			},
+			wantStatus: statusBadHeader,
+			wantLength: 5,
+		},
+		"empty header value counts as absent": {
+			handler: func(w http.ResponseWriter, _ *http.Request) { w.Header().Set("X-Cache", "") },
+			configure: headerRule(headerMatchConfig{
+				Key: "X-Cache",
+			}),
+			wantStatus: statusBadHeader,
+		},
+		"header rule without a key is ignored": {
+			handler: respond(200, "ready"),
+			configure: headerRule(headerMatchConfig{
+				Value: "= nginx",
+			}),
+			wantStatus: statusSuccess,
+			wantLength: 5,
+		},
+
 		"cookie file": {
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				if _, err := r.Cookie("JSESSIONID"); err != nil {
@@ -397,6 +426,22 @@ func TestCollector_ResponseTimeEndsAtHeaders(t *testing.T) {
 	got := readValue(t, c, "response_time")
 	assert.GreaterOrEqual(t, got, float64(headersDelay.Milliseconds()))
 	assert.Less(t, got, float64((elapsed - bodyDelay/2).Milliseconds()))
+}
+
+func TestCollector_ReusesConnection(t *testing.T) {
+	remotes := make(map[string]bool)
+	c := newTestCollector(t, func(w http.ResponseWriter, r *http.Request) {
+		remotes[r.RemoteAddr] = true
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte("the body of a rejected status is not checked"))
+	})
+	require.NoError(t, c.Init(t.Context()))
+
+	for range 3 {
+		require.NoError(t, collectCycle(t, t.Context(), c))
+	}
+
+	assert.Len(t, remotes, 1)
 }
 
 func TestCollector_StateDuration(t *testing.T) {

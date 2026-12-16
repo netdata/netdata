@@ -352,7 +352,7 @@
     },
     "response_match": {
       "ui:placeholder": "\"status\":\\s*\"ok\"",
-      "ui:help": "The pattern can match any part of the body. Use `^` and `$` to match the whole body, and `(?i)` at the start to ignore case."
+      "ui:help": "The pattern can match any part of the body. Use `(?i)` at the start to ignore case. Many bodies end with a line break: to match a whole body, write `^ready\\s*$`."
     },
     "header_match": {
       "ui:listFlavour": "list",
@@ -379,7 +379,7 @@
       "ui:placeholder": "http://proxy.example.com:3128"
     },
     "proxy_username": {
-      "ui:help": "The user name and password reach the proxy only when the endpoint URL starts with `http://`. For an `https://` endpoint, put them in the proxy URL instead."
+      "ui:help": "For an `https://` endpoint, leave the user name and password empty: Netdata sends them to the endpoint, not to the proxy. The integration page shows how to put them in the proxy URL instead."
     },
     "proxy_password": {
       "ui:widget": "password"
