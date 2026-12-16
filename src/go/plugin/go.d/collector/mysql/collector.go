@@ -8,7 +8,6 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -91,7 +90,6 @@ type Collector struct {
 	dbMu sync.RWMutex // protects db pointer lifecycle across collect/functions/cleanup
 	db   *sql.DB
 
-	safeDSN string
 	version *semver.Version
 
 	doDisableSessionQueryLog bool
@@ -138,18 +136,12 @@ func (c *Collector) Init(context.Context) error {
 		return errors.New("config: dsn not set")
 	}
 
-	cfg, err := mysqldsn.Parse(c.DSN)
-	if err != nil {
+	if _, err := mysqldsn.Parse(c.DSN); err != nil {
 		if c.MyCNF != "" {
 			return errors.New("error on parsing DSN derived from MySQL configuration: invalid DSN")
 		}
 		return fmt.Errorf("error on parsing DSN: %v", err)
 	}
-
-	cfg.Passwd = strings.Repeat("x", len(cfg.Passwd))
-	c.safeDSN = cfg.FormatDSN()
-
-	c.Debugf("using DSN [%s]", c.safeDSN)
 
 	funcCfg := c.Functions
 	funcCfg.Timeout = c.Timeout
@@ -175,6 +167,6 @@ func (c *Collector) Cleanup(ctx context.Context) {
 		c.funcRouter.Cleanup(ctx)
 	}
 	if err := c.closeDB(); err != nil {
-		c.Errorf("cleanup: error on closing the mysql database [%s]: %v", c.safeDSN, err)
+		c.Errorf("cleanup: error on closing the mysql database: %v", err)
 	}
 }

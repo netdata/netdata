@@ -43,6 +43,7 @@ func TestParse_ErrorsDoNotShowPassword(t *testing.T) {
 		"no slash, bad escape":    {dsn: "netdata:sentinel/sentinel%zz@tcp(192.0.2.10:3306)", wantError: invalid},
 		"no slash, bad parameter": {dsn: "netdata:x/sentinel?timeout=sentinel@tcp(192.0.2.10)", wantError: invalid},
 		"no @":                    {dsn: "netdata:sentinel(192.0.2.10:3306)/", wantError: invalid},
+		"no @, @( in password":    {dsn: "netdata:x@(sentinel(192.0.2.10:3306)/", wantError: invalid},
 		"no server":               {dsn: "netdata:sentinel/", wantError: invalid},
 		"no network":              {dsn: "netdata:sentinel@192.0.2.10:3306/", wantError: invalid},
 		"unknown TLS configuration": {

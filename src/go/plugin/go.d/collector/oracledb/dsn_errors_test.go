@@ -14,9 +14,17 @@ import (
 
 func TestCollector_InitErrorsDoNotShowPassword(t *testing.T) {
 	for name, dsn := range map[string]string{
-		"% in the password": "oracle://netdata:sentinel%sentinel@127.0.0.1:1521/XE",
-		"/ in the password": "oracle://netdata:sentinel/sentinel@127.0.0.1:1521/XE",
-		"invalid port":      "oracle://netdata:sentinel@127.0.0.1:port/XE",
+		"% in the password":                "oracle://netdata:sentinel%sentinel@127.0.0.1:1521/XE",
+		"/ in the password":                "oracle://netdata:sentinel/sentinel@127.0.0.1:1521/XE",
+		"@ and ? in the password":          "oracle://netdata:abc@sentinel?xyz@127.0.0.1:1521/XE",
+		"? in the password":                "oracle://netdata:12?sentinel@127.0.0.1:1521/XE",
+		": and / in the password":          "oracle://netdata:sentinel:1/x@127.0.0.1:1521/XE",
+		"@, : and / in the password":       "oracle://netdata:abc@sentinel:/xyz@127.0.0.1:1521/XE",
+		"@, : and # in the password":       "oracle://netdata:abc@sentinel:1#xyz@127.0.0.1:1521/XE",
+		"password that starts with a port": "oracle://netdata:1/sentinel@127.0.0.1:1521/XE",
+		"invalid port":                     "oracle://netdata:sentinel@127.0.0.1:port/XE",
+		"no port":                          "oracle://netdata:sentinel@127.0.0.1/XE",
+		"wallet password with &":           "oracle://netdata:sentinel@127.0.0.1:1521/XE?WALLET PASSWORD=abc&sentinel",
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := New()
@@ -24,17 +32,16 @@ func TestCollector_InitErrorsDoNotShowPassword(t *testing.T) {
 
 			err := c.Init(t.Context())
 
-			assert.EqualError(t, err, "invalid oracle DSN: "+errInvalidURL.Error())
+			assert.EqualError(t, err, "invalid oracle DSN: "+errInvalidDSN.Error())
 		})
 	}
 }
 
 func TestCollector_ConnectionErrorsDoNotShowPasswords(t *testing.T) {
 	for name, dsn := range map[string]string{
-		"user password":   "oracle://netdata:sentinel@127.0.0.1:1/XE",
-		"wallet password": "oracle://netdata:sentinel@127.0.0.1:1/XE?WALLET PASSWORD=sentinel",
-		// go-ora takes the user name for the server, and the rest for the service name.
-		"password that starts with a port": "oracle://127.0.0.1:1/sentinel@192.0.2.10:1521/XE",
+		"user password":            "oracle://netdata:sentinel@127.0.0.1:1/XE",
+		"wallet password":          "oracle://netdata:sentinel@127.0.0.1:1/XE?WALLET PASSWORD=sentinel",
+		"percent-encoded password": "oracle://netdata:abc%40sentinel%3A%2Fxyz@127.0.0.1:1/XE",
 	} {
 		t.Run(name, func(t *testing.T) {
 			var logs bytes.Buffer
