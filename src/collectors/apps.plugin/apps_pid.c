@@ -546,6 +546,9 @@ static bool update_pid_comm_and_cmdline(struct pid_stat *p, const char *comm, bo
         p->comm_orig = new_comm;
         p->comm_collected = true;
         invalidate_pid_identity(p);
+#if defined(OS_LINUX)
+        p->cgroup_burst_reads = APPS_PID_CGROUP_BURST_READS;
+#endif
     }
 
 #if (PROCESSES_HAVE_CMDLINE == 1)
