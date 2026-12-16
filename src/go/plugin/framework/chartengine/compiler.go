@@ -356,17 +356,11 @@ func compileDimensionOptions(in *charttpl.DimensionOptions) compiledDimensionOpt
 }
 
 func compileAlgorithm(raw string) (program.Algorithm, error) {
-	normalized := strings.TrimSpace(raw)
-	switch normalized {
-	case "":
-		return program.AlgorithmAuto, nil
-	case string(program.AlgorithmAbsolute):
-		return program.AlgorithmAbsolute, nil
-	case string(program.AlgorithmIncremental):
-		return program.AlgorithmIncremental, nil
-	default:
+	algorithm := program.Algorithm(strings.TrimSpace(raw))
+	if !algorithm.Valid() {
 		return program.AlgorithmAuto, fmt.Errorf("invalid algorithm %q", raw)
 	}
+	return algorithm, nil
 }
 
 func resolveChartType(raw string) (program.ChartType, error) {

@@ -21,8 +21,10 @@ const (
 )
 
 const (
-	AlgorithmAbsolute    = program.AlgorithmAbsolute
-	AlgorithmIncremental = program.AlgorithmIncremental
+	AlgorithmAbsolute             = program.AlgorithmAbsolute
+	AlgorithmIncremental          = program.AlgorithmIncremental
+	AlgorithmPercentOfAbsolute    = program.AlgorithmPercentOfAbsolute
+	AlgorithmPercentOfIncremental = program.AlgorithmPercentOfIncremental
 )
 
 const (

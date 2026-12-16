@@ -73,18 +73,30 @@ type dimensionAlgorithm uint8
 const (
 	dimensionAlgorithmAbsolute dimensionAlgorithm = iota
 	dimensionAlgorithmIncremental
+	dimensionAlgorithmPercentOfAbsolute
+	dimensionAlgorithmPercentOfIncremental
 )
 
 func compactDimensionAlgorithm(algorithm program.Algorithm) dimensionAlgorithm {
-	if algorithm == program.AlgorithmIncremental {
+	switch algorithm {
+	case program.AlgorithmIncremental:
 		return dimensionAlgorithmIncremental
+	case program.AlgorithmPercentOfAbsolute:
+		return dimensionAlgorithmPercentOfAbsolute
+	case program.AlgorithmPercentOfIncremental:
+		return dimensionAlgorithmPercentOfIncremental
 	}
 	return dimensionAlgorithmAbsolute
 }
 
 func (a dimensionAlgorithm) programAlgorithm() program.Algorithm {
-	if a == dimensionAlgorithmIncremental {
+	switch a {
+	case dimensionAlgorithmIncremental:
 		return program.AlgorithmIncremental
+	case dimensionAlgorithmPercentOfAbsolute:
+		return program.AlgorithmPercentOfAbsolute
+	case dimensionAlgorithmPercentOfIncremental:
+		return program.AlgorithmPercentOfIncremental
 	}
 	return program.AlgorithmAbsolute
 }
