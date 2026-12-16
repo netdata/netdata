@@ -1,7 +1,7 @@
 version: v1
 context_namespace: nvidia_smi
-# Each listed device reports its supported readings, including gaps. A missing instance
-# therefore means the device left the inventory on this successful poll.
+# A listed device always reports its supported readings, as gaps when they are unavailable. An instance without any of
+# them after a successful collection is a device that nvidia-smi no longer lists.
 groups:
   - chart_defaults:
       instances:

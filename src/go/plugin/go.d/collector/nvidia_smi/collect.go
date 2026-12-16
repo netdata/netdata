@@ -14,12 +14,12 @@ func (c *Collector) check(ctx context.Context) error {
 		return err
 	}
 
-	gpus, err := c.queryGPUs(ctx)
+	listed, err := c.queryGPUs(ctx)
 	if err != nil {
 		return err
 	}
 
-	c.trackGPUs(gpus)
+	c.trackGPUs(listed)
 	if len(c.gpus) == 0 {
 		return errors.New("nvidia-smi lists no GPUs")
 	}
@@ -29,15 +29,15 @@ func (c *Collector) check(ctx context.Context) error {
 
 // collect succeeds without GPUs, so the charts of the last GPU are removed when it leaves the listing.
 func (c *Collector) collect(ctx context.Context) error {
-	gpus, err := c.queryGPUs(ctx)
+	listed, err := c.queryGPUs(ctx)
 	if err != nil {
 		return err
 	}
 
-	c.trackGPUs(gpus)
-	for i := range gpus {
-		if tracked, ok := c.gpus[gpus[i].UUID]; ok {
-			c.mx.writeGPU(tracked, &gpus[i])
+	c.trackGPUs(listed)
+	for i := range listed {
+		if gpu, ok := c.gpus[listed[i].UUID]; ok {
+			c.mx.writeGPU(gpu, &listed[i])
 		}
 	}
 

@@ -61,6 +61,62 @@ func TestCollector_UnavailableReadingsAreGaps(t *testing.T) {
 	}, chartsWithValues(plan))
 }
 
+func TestCollector_UnsupportedReadingsHaveNoCharts(t *testing.T) {
+	contexts := func(t *testing.T, body string) []string {
+		c := newTestCollector(&fakeSMI{
+			data: gpuListing("<gpu><uuid>GPU-A</uuid>" + body + "</gpu>"),
+		})
+		return createdContexts(collectPlan(t, c, newTestEngine(t, c)))
+	}
+	unsupported := contexts(t, "")
+
+	for name, tc := range map[string]struct {
+		body string
+		want []string // contexts that a GPU with only a UUID does not have
+	}{
+		"N/A": {
+			body: `<fan_speed>N/A</fan_speed><voltage><graphics_volt>[N/A]</graphics_volt></voltage>
+			<mig_mode><current_mig>N/A</current_mig></mig_mode>`,
+		},
+		"fan speed": {
+			body: "<fan_speed>30 %</fan_speed>",
+			want: []string{"nvidia_smi.gpu_fan_speed_perc"},
+		},
+		"GPU utilization": {
+			body: "<utilization><gpu_util>1 %</gpu_util></utilization>",
+			want: []string{"nvidia_smi.gpu_utilization"},
+		},
+		"memory utilization": {
+			body: "<utilization><memory_util>1 %</memory_util></utilization>",
+			want: []string{"nvidia_smi.gpu_memory_utilization"},
+		},
+		"decoder utilization": {
+			body: "<utilization><decoder_util>1 %</decoder_util></utilization>",
+			want: []string{"nvidia_smi.gpu_decoder_utilization"},
+		},
+		"encoder utilization": {
+			body: "<utilization><encoder_util>1 %</encoder_util></utilization>",
+			want: []string{"nvidia_smi.gpu_encoder_utilization"},
+		},
+		"voltage": {
+			body: "<voltage><graphics_volt>700 mV</graphics_volt></voltage>",
+			want: []string{"nvidia_smi.gpu_voltage"},
+		},
+		"power draw": {
+			body: "<power_readings><power_draw>20 W</power_draw></power_readings>",
+			want: []string{"nvidia_smi.gpu_power_draw"},
+		},
+		"MIG mode": {
+			body: "<mig_mode><current_mig>Disabled</current_mig></mig_mode>",
+			want: []string{"nvidia_smi.gpu_mig_mode_current_status", "nvidia_smi.gpu_mig_devices_count"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.ElementsMatch(t, slices.Concat(unsupported, tc.want), contexts(t, tc.body))
+		})
+	}
+}
+
 // The charts of a GPU and of a MIG GPU instance live exactly as long as nvidia-smi lists them.
 func TestCollector_DeviceLifecycle(t *testing.T) {
 	const (
@@ -91,13 +147,13 @@ func TestCollector_DeviceLifecycle(t *testing.T) {
 			want:    all,
 		},
 		{
-			name:    "GPUs keep their index when the order changes",
-			listing: gpuListing(gpuBMIG, gpuAMIG),
-			want:    all,
-		},
-		{
 			name: "failed query",
 			want: all,
+		},
+		{
+			name:    "GPUs keep their index when the order changes, even after a failure",
+			listing: gpuListing(gpuBMIG, gpuAMIG),
+			want:    all,
 		},
 		{
 			name:    "instance removed",

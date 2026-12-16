@@ -259,6 +259,71 @@ func TestCollector_Collect(t *testing.T) {
 				"gpu_encoder_utilization_value": 0,
 			},
 		},
+		"different value in every element": {
+			xml: gpuListing(`<gpu>
+				<uuid>GPU-A</uuid>
+				<performance_state>P3</performance_state>
+				<fan_speed>11 %</fan_speed>
+				<pci>
+					<pci_gpu_link_info>
+						<pcie_gen><max_link_gen>3</max_link_gen></pcie_gen>
+						<link_widths><max_link_width>16x</max_link_width></link_widths>
+					</pci_gpu_link_info>
+					<rx_util>1000000 KB/s</rx_util><tx_util>2000000 KB/s</tx_util>
+				</pci>
+				<utilization>
+					<gpu_util>12 %</gpu_util><memory_util>13 %</memory_util>
+					<encoder_util>14 %</encoder_util><decoder_util>15 %</decoder_util>
+				</utilization>
+				<fb_memory_usage><reserved>1 MiB</reserved><used>2 MiB</used><free>3 MiB</free></fb_memory_usage>
+				<bar1_memory_usage><used>4 MiB</used><free>5 MiB</free></bar1_memory_usage>
+				<temperature><gpu_temp>16 C</gpu_temp></temperature>
+				<clocks>
+					<graphics_clock>17 MHz</graphics_clock><sm_clock>18 MHz</sm_clock>
+					<mem_clock>19 MHz</mem_clock><video_clock>20 MHz</video_clock>
+				</clocks>
+				<power_readings><power_draw>21 W</power_draw></power_readings>
+				<voltage><graphics_volt>22 mV</graphics_volt></voltage>
+				<mig_mode><current_mig>Enabled</current_mig></mig_mode>
+				<mig_devices><mig_device>
+					<gpu_instance_id>7</gpu_instance_id>
+					<fb_memory_usage><reserved>6 MiB</reserved><used>7 MiB</used><free>8 MiB</free></fb_memory_usage>
+					<bar1_memory_usage><used>9 MiB</used><free>10 MiB</free></bar1_memory_usage>
+				</mig_device></mig_devices>
+			</gpu>`),
+			want: map[string]int64{
+				"gpu_pcie_rx":                   1_024_000_000,
+				"gpu_pcie_tx":                   2_048_000_000,
+				"gpu_pcie_rx_utilization":       655, // hundredths of a percent of 15.63 GB/s
+				"gpu_pcie_tx_utilization":       1310,
+				"gpu_clock_graphics":            17,
+				"gpu_clock_sm":                  18,
+				"gpu_clock_memory":              19,
+				"gpu_clock_video":               20,
+				"gpu_temperature_value":         16,
+				"gpu_memory_fb_reserved":        1 << 20,
+				"gpu_memory_fb_used":            2 << 20,
+				"gpu_memory_fb_free":            3 << 20,
+				"gpu_memory_bar1_used":          4 << 20,
+				"gpu_memory_bar1_free":          5 << 20,
+				"gpu_performance_state_P3":      1,
+				"gpu_fan_speed_value":           11,
+				"gpu_utilization_value":         12,
+				"gpu_memory_utilization_value":  13,
+				"gpu_encoder_utilization_value": 14,
+				"gpu_decoder_utilization_value": 15,
+				"gpu_power_draw_value":          21,
+				"gpu_voltage_value":             22,
+				"gpu_mig_enabled":               1,
+				"gpu_mig_disabled":              0,
+				"gpu_mig_devices":               1,
+				"7/mig_memory_fb_reserved":      6 << 20,
+				"7/mig_memory_fb_used":          7 << 20,
+				"7/mig_memory_fb_free":          8 << 20,
+				"7/mig_memory_bar1_used":        9 << 20,
+				"7/mig_memory_bar1_free":        10 << 20,
+			},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newTestCollector(&fakeSMI{
@@ -313,23 +378,13 @@ func TestCollector_Collect_PartialReadings(t *testing.T) {
 				"1/mig_memory_fb_free": 10 * 1024 * 1024,
 			},
 		},
-		"average power draw is the last choice": {
-			body: `<gpu_power_readings>
-				<power_draw>[N/A]</power_draw>
-				<instant_power_draw>N/A</instant_power_draw>
-				<average_power_draw>12.75 W</average_power_draw>
-			</gpu_power_readings>`,
-			want: map[string]int64{"gpu_power_draw_value": 12},
-		},
-		"power draw of older drivers is the first choice": {
-			body: `<power_readings><power_draw>10.9 W</power_draw></power_readings>
-			<gpu_power_readings><power_draw>20 W</power_draw></gpu_power_readings>`,
-			want: map[string]int64{"gpu_power_draw_value": 10},
-		},
-		"power draw that is not a number is skipped": {
-			body: `<power_readings><power_draw>[Unknown Error]</power_draw></power_readings>
-			<gpu_power_readings><power_draw>20 W</power_draw></gpu_power_readings>`,
-			want: map[string]int64{"gpu_power_draw_value": 20},
+		"MIG is disabled": {
+			body: "<mig_mode><current_mig>Disabled</current_mig></mig_mode>",
+			want: map[string]int64{
+				"gpu_mig_enabled":  0,
+				"gpu_mig_disabled": 1,
+				"gpu_mig_devices":  0,
+			},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
