@@ -7,42 +7,72 @@
 #define _COMMON_PLUGIN_MODULE_NAME "PerflibProcessor"
 #include "../common-contexts/common-contexts.h"
 
-struct processor {
-    RRDSET *st;
-    RRDDIM *rd_user;
-    RRDDIM *rd_system;
-    RRDDIM *rd_irq;
-    RRDDIM *rd_dpc;
-    RRDDIM *rd_idle;
+// The dimensions are percentages of the sum of their deltas: one missing counter would make the others fill 100% (idle
+// missing: 100% busy). The value hook makes the helper update a chart only when all five counters were read, so the
+// next sample spans the gap for every dimension.
+#define PROCESSOR_CPU_DIMS                                                                                             \
+    PERFLIB_DIM_NAMED("% Interrupt Time", "interrupts", "irq", 1, 1, RRD_ALGORITHM_PCENT_OVER_DIFF_TOTAL),            \
+        PERFLIB_DIM("% User Time", "user", 1, 1, RRD_ALGORITHM_PCENT_OVER_DIFF_TOTAL),                                \
+        PERFLIB_DIM_NAMED("% Privileged Time", "privileged", "system", 1, 1, RRD_ALGORITHM_PCENT_OVER_DIFF_TOTAL),    \
+        PERFLIB_DIM("% DPC Time", "dpc", 1, 1, RRD_ALGORITHM_PCENT_OVER_DIFF_TOTAL),                                  \
+        PERFLIB_DIM("% Idle Time", "idle", 1, 1, RRD_ALGORITHM_PCENT_OVER_DIFF_TOTAL)
 
-    COUNTER_DATA percentProcessorTime;
-    COUNTER_DATA percentUserTime;
-    COUNTER_DATA percentPrivilegedTime;
-    COUNTER_DATA percentDPCTime;
-    COUNTER_DATA percentInterruptTime;
-    COUNTER_DATA percentIdleTime;
+static bool processor_cpu_values(
+    const struct perflib_chart *chart,
+    const struct perflib_instance *inst __maybe_unused,
+    COUNTER_DATA *counters,
+    collected_number *values)
+{
+    for (size_t d = 0; d < chart->dim_count; d++)
+        values[d] = (collected_number)counters[d].current.Data;
+    return true;
+}
 
-    COUNTER_DATA interruptsPerSec;
+// system.cpu, from the _Total instance
+static const struct perflib_chart processor_total_charts[] = {
+    {
+        .family = "cpu",
+        .context = "system.cpu",
+        .title = "Total CPU Utilization",
+        .units = "percentage",
+        .priority = NETDATA_CHART_PRIO_SYSTEM_CPU,
+        .chart_type = RRDSET_TYPE_STACKED,
+        .instance_values = processor_cpu_values,
+        PERFLIB_DIMS(PROCESSOR_CPU_DIMS),
+    },
 };
 
-struct processor total = {0};
+// cpu.cpu<N>, one per logical processor
+static const struct perflib_chart processor_core_charts[] = {
+    {
+        .family = "utilization",
+        .context = "cpu.cpu",
+        .title = "Core Utilization",
+        .units = "percentage",
+        .priority = NETDATA_CHART_PRIO_CPU_PER_CORE,
+        .chart_type = RRDSET_TYPE_STACKED,
+        .instance_values = processor_cpu_values,
+        PERFLIB_DIMS(PROCESSOR_CPU_DIMS),
+    },
+};
 
-void initialize_processor_keys(struct processor *p)
-{
-    p->percentProcessorTime.key = "% Processor Time";
-    p->percentUserTime.key = "% User Time";
-    p->percentPrivilegedTime.key = "% Privileged Time";
-    p->percentDPCTime.key = "% DPC Time";
-    p->percentInterruptTime.key = "% Interrupt Time";
-    p->percentIdleTime.key = "% Idle Time";
-    p->interruptsPerSec.key = "Interrupts/sec";
-}
+static const struct perflib_instance_chart_set processor_total_set =
+    PERFLIB_INSTANCE_CHART_SET(processor_total_charts, .type = "system", .module = "PerflibProcessor");
 
-void dict_processor_insert_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
-{
-    struct processor *p = value;
-    initialize_processor_keys(p);
-}
+static const struct perflib_instance_chart_set processor_core_set = PERFLIB_INSTANCE_CHART_SET(
+    processor_core_charts,
+    .type = "cpu",
+    .module = "PerflibProcessor",
+    .label_key = "cpu");
+
+struct processor {
+    struct perflib_instance_charts charts;
+};
+
+static struct processor total = {0};
+
+// _Total already counts every CPU.
+static COUNTER_DATA total_interrupts = {.key = "Interrupts/sec"};
 
 static DICTIONARY *processors = NULL;
 
@@ -70,12 +100,8 @@ struct processor_numa_node_relationship {
 
 static void initialize(void)
 {
-    initialize_processor_keys(&total);
-
     processors = dictionary_create_advanced(
         DICT_OPTION_DONT_OVERWRITE_VALUE | DICT_OPTION_FIXED_SIZE, NULL, sizeof(struct processor));
-
-    dictionary_register_insert_callback(processors, dict_processor_insert_cb, NULL);
 }
 
 static unsigned int processor_mask_span(KAFFINITY mask)
@@ -395,68 +421,37 @@ do_processors(PERF_DATA_BLOCK *pDataBlock, const char *object_name, bool process
             cores_found++;
         }
 
-        perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->percentProcessorTime);
+        if (is_total) {
+            // A failed read zeroes the counter: skip the sample, or the drop and the return would chart a burst of
+            // interrupts.
+            if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &total_interrupts)) {
+                interrupts = total_interrupts.current.Data;
+                interrupts_read = true;
+            }
 
-        // _Total already counts every CPU. A failed read zeroes the counter: skip the sample, or the drop and the
-        // return would chart a burst of interrupts.
-        if (is_total && perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->interruptsPerSec)) {
-            interrupts = p->interruptsPerSec.current.Data;
-            interrupts_read = true;
+            // The processor count does not depend on the _Total chart's sample.
+            if (!cpus_var)
+                cpus_var = rrdvar_host_variable_add_and_acquire(localhost, "active_processors");
         }
 
-        // The processor count does not depend on the _Total chart's sample.
-        if (is_total && !cpus_var)
-            cpus_var = rrdvar_host_variable_add_and_acquire(localhost, "active_processors");
-
-        // The dimensions are percentages of the sum of their deltas: one missing (zeroed) counter would make the
-        // others fill 100% (idle missing: 100% busy), and on its return its whole counter would be one delta. Skip
-        // the sample instead, so the next one spans the gap for every dimension.
-        bool all_read = perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->percentUserTime);
-        all_read = perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->percentPrivilegedTime) && all_read;
-        all_read = perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->percentDPCTime) && all_read;
-        all_read = perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->percentInterruptTime) && all_read;
-        all_read = perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->percentIdleTime) && all_read;
-        if (!all_read)
+        struct perflib_instance inst = {.pDataBlock = pDataBlock, .pObjectType = pObjectType, .pi = pi, .data = p};
+        bool created;
+        RRDSET *st = perflib_instance_chart_update(
+            is_total ? &processor_total_set : &processor_core_set,
+            &p->charts,
+            0,
+            is_total ? "cpu" : windows_shared_buffer,
+            windows_shared_buffer,
+            &inst,
+            update_every,
+            &created);
+        if (!st)
             continue;
 
-        if (!p->st) {
-            p->st = rrdset_create_localhost(
-                is_total ? "system" : "cpu",
-                is_total ? "cpu" : windows_shared_buffer,
-                NULL,
-                is_total ? "cpu" : "utilization",
-                is_total ? "system.cpu" : "cpu.cpu",
-                is_total ? "Total CPU Utilization" : "Core Utilization",
-                "percentage",
-                PLUGIN_WINDOWS_NAME,
-                "PerflibProcessor",
-                is_total ? NETDATA_CHART_PRIO_SYSTEM_CPU : NETDATA_CHART_PRIO_CPU_PER_CORE,
-                update_every,
-                RRDSET_TYPE_STACKED);
+        if (created)
+            rrddim_hide(st, "idle");
 
-            p->rd_irq = rrddim_add(p->st, "interrupts", "irq", 1, 1, RRD_ALGORITHM_PCENT_OVER_DIFF_TOTAL);
-            p->rd_user = rrddim_add(p->st, "user", NULL, 1, 1, RRD_ALGORITHM_PCENT_OVER_DIFF_TOTAL);
-            p->rd_system = rrddim_add(p->st, "privileged", "system", 1, 1, RRD_ALGORITHM_PCENT_OVER_DIFF_TOTAL);
-            p->rd_dpc = rrddim_add(p->st, "dpc", NULL, 1, 1, RRD_ALGORITHM_PCENT_OVER_DIFF_TOTAL);
-            p->rd_idle = rrddim_add(p->st, "idle", NULL, 1, 1, RRD_ALGORITHM_PCENT_OVER_DIFF_TOTAL);
-            rrddim_hide(p->st, "idle");
-
-            if (!is_total)
-                rrdlabels_add(p->st->rrdlabels, "cpu", windows_shared_buffer, RRDLABEL_SRC_AUTO);
-        }
-
-        uint64_t user = p->percentUserTime.current.Data;
-        uint64_t system = p->percentPrivilegedTime.current.Data;
-        uint64_t dpc = p->percentDPCTime.current.Data;
-        uint64_t irq = p->percentInterruptTime.current.Data;
-        uint64_t idle = p->percentIdleTime.current.Data;
-
-        rrddim_set_by_pointer(p->st, p->rd_user, (collected_number)user);
-        rrddim_set_by_pointer(p->st, p->rd_system, (collected_number)system);
-        rrddim_set_by_pointer(p->st, p->rd_irq, (collected_number)irq);
-        rrddim_set_by_pointer(p->st, p->rd_dpc, (collected_number)dpc);
-        rrddim_set_by_pointer(p->st, p->rd_idle, (collected_number)idle);
-        rrdset_done(p->st);
+        rrdset_done(st);
     }
 
     if (topology_mapping_failed) {

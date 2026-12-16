@@ -6,32 +6,75 @@
 #define CONFIG_SECTION_PERFLIB_MSMQ "plugin:windows:PerflibMSMQ"
 #define MSMQ_DEFAULT_INDIVIDUAL_QUEUES 100
 
-struct msmq_queue;
+// The table rows; the Other (aggregated) charts index their sums with them.
+enum msmq_row {
+    MSMQ_ROW_MESSAGES,
+    MSMQ_ROW_BYTES,
+    MSMQ_ROW_JOURNAL_MESSAGES,
+    MSMQ_ROW_JOURNAL_BYTES,
+};
+
+// One chart per queue and counter, each with one dimension: <type>.msmq_queue_<queue>_<hash>_<row id>.
+static const struct perflib_chart msmq_queue_charts[] = {
+    [MSMQ_ROW_MESSAGES] = {
+        .type = "msmq_queue_messages",
+        .id = "messages",
+        .family = "queues",
+        .context = "msmq.queue_messages",
+        .title = "MSMQ messages in queue",
+        .units = "messages",
+        .priority = PRIO_MSMQ_QUEUE_MESSAGES,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(PERFLIB_DIM("Messages in Queue", "queued", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    [MSMQ_ROW_BYTES] = {
+        .type = "msmq_queue_bytes",
+        .id = "bytes",
+        .family = "queues",
+        .context = "msmq.queue_bytes",
+        .title = "MSMQ bytes in queue",
+        .units = "bytes",
+        .priority = PRIO_MSMQ_QUEUE_BYTES,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(PERFLIB_DIM("Bytes in Queue", "queued", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    [MSMQ_ROW_JOURNAL_MESSAGES] = {
+        .type = "msmq_queue_journal_messages",
+        .id = "journal_messages",
+        .family = "journal",
+        .context = "msmq.queue_journal_messages",
+        .title = "MSMQ messages in journal queue",
+        .units = "messages",
+        .priority = PRIO_MSMQ_JOURNAL_MESSAGES,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(PERFLIB_DIM("Messages in Journal Queue", "queued", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    [MSMQ_ROW_JOURNAL_BYTES] = {
+        .type = "msmq_queue_journal_bytes",
+        .id = "journal_bytes",
+        .family = "journal",
+        .context = "msmq.queue_journal_bytes",
+        .title = "MSMQ bytes in journal queue",
+        .units = "bytes",
+        .priority = PRIO_MSMQ_JOURNAL_BYTES,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(PERFLIB_DIM("Bytes in Journal Queue", "queued", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+};
+
+#define MSMQ_COUNTERS _countof(msmq_queue_charts)
+
+struct msmq_queue {
+    usec_t last_collected;
+    // One per msmq_queue_charts row, in the same order; sampled before the top-N cut, which also needs them.
+    COUNTER_DATA counters[MSMQ_COUNTERS];
+    struct perflib_instance_charts charts;
+};
 
 typedef struct {
     DICT_ITEM_CONST DICTIONARY_ITEM *item;
     struct msmq_queue *mq;
 } MSMQ_SAMPLE;
-
-struct msmq_queue {
-    usec_t last_collected;
-    RRDSET *st_messages;
-    RRDDIM *rd_messages;
-
-    RRDSET *st_bytes;
-    RRDDIM *rd_bytes;
-
-    RRDSET *st_journal_messages;
-    RRDDIM *rd_journal_messages;
-
-    RRDSET *st_journal_bytes;
-    RRDDIM *rd_journal_bytes;
-
-    COUNTER_DATA messages_in_queue;
-    COUNTER_DATA bytes_in_queue;
-    COUNTER_DATA messages_in_journal_queue;
-    COUNTER_DATA bytes_in_journal_queue;
-};
 
 static int msmq_sample_compare(const void *a, const void *b)
 {
@@ -41,6 +84,38 @@ static int msmq_sample_compare(const void *a, const void *b)
     int cmp = strcasecmp(name_a, name_b);
     return cmp ? cmp : strcmp(name_a, name_b);
 }
+
+// The charts use the counters sampled this collection instead of reading them again.
+static bool msmq_queue_read(const struct perflib_instance *inst, COUNTER_DATA *cd)
+{
+    const struct msmq_queue *mq = inst->data;
+    for (size_t c = 0; c < MSMQ_COUNTERS; c++) {
+        if (mq->counters[c].key == cd->key) {
+            cd->current = mq->counters[c].current;
+            return mq->counters[c].updated;
+        }
+    }
+    return false;
+}
+
+// The queue name is truncated to fit the ID limit; the hash of the full name keeps truncated IDs unique.
+static void msmq_queue_chart_id(
+    const struct perflib_instance_chart_set *set __maybe_unused,
+    const struct perflib_chart *chart,
+    const char *instance_id,
+    char *id,
+    size_t size)
+{
+    windows_plugin_instance_chart_id(
+        id, size, strlen(chart->type), "msmq_queue_", instance_id, chart->id, strlen(chart->id));
+}
+
+static const struct perflib_instance_chart_set msmq_queue_set = PERFLIB_INSTANCE_CHART_SET(
+    msmq_queue_charts,
+    .module = "PerflibMSMQ",
+    .label_key = "queue",
+    .read = msmq_queue_read,
+    .chart_id = msmq_queue_chart_id);
 
 static DICTIONARY *msmq_queues = NULL;
 static SIMPLE_PATTERN *queues_to_chart = NULL;
@@ -56,27 +131,18 @@ static void msmq_chart_obsolete(RRDSET **st, RRDDIM **rd)
     *rd = NULL;
 }
 
-static void msmq_queue_obsolete_charts(struct msmq_queue *mq)
-{
-    msmq_chart_obsolete(&mq->st_messages, &mq->rd_messages);
-    msmq_chart_obsolete(&mq->st_bytes, &mq->rd_bytes);
-    msmq_chart_obsolete(&mq->st_journal_messages, &mq->rd_journal_messages);
-    msmq_chart_obsolete(&mq->st_journal_bytes, &mq->rd_journal_bytes);
-}
-
 static void msmq_queue_delete_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
 {
-    msmq_queue_obsolete_charts(value);
+    struct msmq_queue *mq = value;
+    perflib_instance_charts_release(&mq->charts);
 }
 
 static void msmq_queue_insert_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
 {
     struct msmq_queue *mq = value;
 
-    mq->messages_in_queue.key = "Messages in Queue";
-    mq->bytes_in_queue.key = "Bytes in Queue";
-    mq->messages_in_journal_queue.key = "Messages in Journal Queue";
-    mq->bytes_in_journal_queue.key = "Bytes in Journal Queue";
+    for (size_t c = 0; c < MSMQ_COUNTERS; c++)
+        mq->counters[c].key = msmq_queue_charts[c].dims[0].cd.key;
 }
 
 static SIMPLE_PATTERN *msmq_pattern_create(const char *input)
@@ -112,166 +178,7 @@ static void initialize(void)
     dictionary_register_delete_callback(msmq_queues, msmq_queue_delete_cb, NULL);
 }
 
-static void msmq_chart(
-    RRDSET **st,
-    RRDDIM **rd,
-    const char *chart_type,
-    const char *chart_id,
-    const char *queue_name,
-    const char *suffix,
-    size_t chart_type_length,
-    size_t suffix_length,
-    const char *family,
-    const char *context,
-    const char *title,
-    const char *units,
-    int priority,
-    uint64_t value,
-    int update_every,
-    const char *queue_label)
-{
-    if (unlikely(!*st)) {
-        char dynamic_id[RRD_ID_LENGTH_MAX + 1];
-        if (queue_name) {
-            windows_plugin_instance_chart_id(
-                dynamic_id, sizeof(dynamic_id), chart_type_length, "msmq_queue_", queue_name, suffix, suffix_length);
-            chart_id = dynamic_id;
-        }
-
-        *st = rrdset_create_localhost(
-            chart_type,
-            chart_id,
-            NULL,
-            family,
-            context,
-            title,
-            units,
-            PLUGIN_WINDOWS_NAME,
-            "PerflibMSMQ",
-            priority,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        *rd = rrddim_add(*st, "queued", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-        rrdlabels_add((*st)->rrdlabels, "queue", queue_label, RRDLABEL_SRC_AUTO);
-    }
-
-    rrdset_isnot_obsolete___safe_from_collector_thread(*st);
-    rrddim_set_by_pointer(*st, *rd, (collected_number)value);
-    rrdset_done(*st);
-}
-
-static void msmq_queue_chart(
-    RRDSET **st,
-    RRDDIM **rd,
-    const char *queue,
-    const char *chart_type,
-    size_t chart_type_length,
-    const char *suffix,
-    size_t suffix_length,
-    const char *family,
-    const char *context,
-    const char *title,
-    const char *units,
-    int priority,
-    uint64_t value,
-    int update_every)
-{
-    msmq_chart(
-        st,
-        rd,
-        chart_type,
-        NULL,
-        queue,
-        suffix,
-        chart_type_length,
-        suffix_length,
-        family,
-        context,
-        title,
-        units,
-        priority,
-        value,
-        update_every,
-        queue);
-}
-
-static void msmq_queue_chart_messages(struct msmq_queue *mq, const char *queue, int update_every)
-{
-    msmq_queue_chart(
-        &mq->st_messages,
-        &mq->rd_messages,
-        queue,
-        "msmq_queue_messages",
-        sizeof("msmq_queue_messages") - 1,
-        "messages",
-        sizeof("messages") - 1,
-        "queues",
-        "msmq.queue_messages",
-        "MSMQ messages in queue",
-        "messages",
-        PRIO_MSMQ_QUEUE_MESSAGES,
-        mq->messages_in_queue.current.Data,
-        update_every);
-}
-
-static void msmq_queue_chart_bytes(struct msmq_queue *mq, const char *queue, int update_every)
-{
-    msmq_queue_chart(
-        &mq->st_bytes,
-        &mq->rd_bytes,
-        queue,
-        "msmq_queue_bytes",
-        sizeof("msmq_queue_bytes") - 1,
-        "bytes",
-        sizeof("bytes") - 1,
-        "queues",
-        "msmq.queue_bytes",
-        "MSMQ bytes in queue",
-        "bytes",
-        PRIO_MSMQ_QUEUE_BYTES,
-        mq->bytes_in_queue.current.Data,
-        update_every);
-}
-
-static void msmq_queue_chart_journal_messages(struct msmq_queue *mq, const char *queue, int update_every)
-{
-    msmq_queue_chart(
-        &mq->st_journal_messages,
-        &mq->rd_journal_messages,
-        queue,
-        "msmq_queue_journal_messages",
-        sizeof("msmq_queue_journal_messages") - 1,
-        "journal_messages",
-        sizeof("journal_messages") - 1,
-        "journal",
-        "msmq.queue_journal_messages",
-        "MSMQ messages in journal queue",
-        "messages",
-        PRIO_MSMQ_JOURNAL_MESSAGES,
-        mq->messages_in_journal_queue.current.Data,
-        update_every);
-}
-
-static void msmq_queue_chart_journal_bytes(struct msmq_queue *mq, const char *queue, int update_every)
-{
-    msmq_queue_chart(
-        &mq->st_journal_bytes,
-        &mq->rd_journal_bytes,
-        queue,
-        "msmq_queue_journal_bytes",
-        sizeof("msmq_queue_journal_bytes") - 1,
-        "journal_bytes",
-        sizeof("journal_bytes") - 1,
-        "journal",
-        "msmq.queue_journal_bytes",
-        "MSMQ bytes in journal queue",
-        "bytes",
-        PRIO_MSMQ_JOURNAL_BYTES,
-        mq->bytes_in_journal_queue.current.Data,
-        update_every);
-}
-
+// The "Other (aggregated)" charts: one fixed chart per counter, summing the queues that are not charted individually.
 static void msmq_chart_other(
     RRDSET **st,
     RRDDIM **rd,
@@ -285,23 +192,28 @@ static void msmq_chart_other(
     uint64_t value,
     int update_every)
 {
-    msmq_chart(
-        st,
-        rd,
-        chart_type,
-        id,
-        NULL,
-        NULL,
-        0,
-        0,
-        family,
-        context,
-        title,
-        units,
-        priority,
-        value,
-        update_every,
-        "Other (aggregated)");
+    if (unlikely(!*st)) {
+        *st = rrdset_create_localhost(
+            chart_type,
+            id,
+            NULL,
+            family,
+            context,
+            title,
+            units,
+            PLUGIN_WINDOWS_NAME,
+            "PerflibMSMQ",
+            priority,
+            update_every,
+            RRDSET_TYPE_LINE);
+
+        *rd = rrddim_add(*st, "queued", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+        rrdlabels_add((*st)->rrdlabels, "queue", "Other (aggregated)", RRDLABEL_SRC_AUTO);
+    }
+
+    rrdset_isnot_obsolete___safe_from_collector_thread(*st);
+    rrddim_set_by_pointer(*st, *rd, (collected_number)value);
+    rrdset_done(*st);
 }
 
 static void msmq_queues_evict(usec_t now_ut, bool all)
@@ -358,15 +270,8 @@ static void do_msmq(PERF_DATA_BLOCK *pDataBlock, int update_every)
 
         struct msmq_queue *mq = dictionary_acquired_item_value(item);
         mq->last_collected = now_ut;
-        mq->messages_in_queue.updated = false;
-        mq->bytes_in_queue.updated = false;
-        mq->messages_in_journal_queue.updated = false;
-        mq->bytes_in_journal_queue.updated = false;
-
-        perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &mq->messages_in_queue);
-        perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &mq->bytes_in_queue);
-        perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &mq->messages_in_journal_queue);
-        perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &mq->bytes_in_journal_queue);
+        for (size_t c = 0; c < MSMQ_COUNTERS; c++)
+            mq->counters[c].updated = perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &mq->counters[c]);
 
         samples[samples_count++] = (MSMQ_SAMPLE){ .item = item, .mq = mq };
     }
@@ -375,26 +280,29 @@ static void do_msmq(PERF_DATA_BLOCK *pDataBlock, int update_every)
     qsort(samples, samples_count, sizeof(*samples), msmq_sample_compare);
 
     size_t individual = 0;
-    uint64_t other_messages = 0, other_bytes = 0, other_journal_messages = 0, other_journal_bytes = 0;
-    bool other_messages_ok = complete, other_bytes_ok = complete;
-    bool other_journal_messages_ok = complete, other_journal_bytes_ok = complete;
+    // Per counter, in msmq_queue_charts order: the sum over the aggregated queues, and whether all of them were read.
+    uint64_t other[MSMQ_COUNTERS] = {0};
+    bool other_ok[MSMQ_COUNTERS];
+    for (size_t c = 0; c < MSMQ_COUNTERS; c++)
+        other_ok[c] = complete;
+
     for (size_t i = 0; i < samples_count; i++) {
         MSMQ_SAMPLE *s = &samples[i];
         struct msmq_queue *mq = s->mq;
         const char *queue = dictionary_acquired_item_name(s->item);
         if (simple_pattern_matches(queues_to_chart, queue) && individual < (size_t)max_individual_queues) {
             individual++;
-            if (mq->messages_in_queue.updated) msmq_queue_chart_messages(mq, queue, update_every);
-            if (mq->bytes_in_queue.updated) msmq_queue_chart_bytes(mq, queue, update_every);
-            if (mq->messages_in_journal_queue.updated) msmq_queue_chart_journal_messages(mq, queue, update_every);
-            if (mq->bytes_in_journal_queue.updated) msmq_queue_chart_journal_bytes(mq, queue, update_every);
+            struct perflib_instance inst = {.pDataBlock = pDataBlock, .pObjectType = pObjectType, .data = mq};
+            perflib_instance_charts_collect(&msmq_queue_set, &mq->charts, queue, queue, &inst, update_every);
         } else {
-            msmq_queue_obsolete_charts(mq);
+            perflib_instance_charts_release(&mq->charts);
             aggregated_queues++;
-            if (mq->messages_in_queue.updated) other_messages += mq->messages_in_queue.current.Data; else other_messages_ok = false;
-            if (mq->bytes_in_queue.updated) other_bytes += mq->bytes_in_queue.current.Data; else other_bytes_ok = false;
-            if (mq->messages_in_journal_queue.updated) other_journal_messages += mq->messages_in_journal_queue.current.Data; else other_journal_messages_ok = false;
-            if (mq->bytes_in_journal_queue.updated) other_journal_bytes += mq->bytes_in_journal_queue.current.Data; else other_journal_bytes_ok = false;
+            for (size_t c = 0; c < MSMQ_COUNTERS; c++) {
+                if (mq->counters[c].updated)
+                    other[c] += mq->counters[c].current.Data;
+                else
+                    other_ok[c] = false;
+            }
         }
         dictionary_acquired_item_release(msmq_queues, s->item);
     }
@@ -402,7 +310,7 @@ static void do_msmq(PERF_DATA_BLOCK *pDataBlock, int update_every)
 
     // The static Other charts are created lazily and obsolete when no queue is aggregated.
     if (aggregated_queues) {
-        if (other_messages_ok)
+        if (other_ok[MSMQ_ROW_MESSAGES])
             msmq_chart_other(
                 &other_st_messages,
                 &other_rd_messages,
@@ -413,9 +321,9 @@ static void do_msmq(PERF_DATA_BLOCK *pDataBlock, int update_every)
                 "MSMQ messages in other queues",
                 "messages",
                 PRIO_MSMQ_QUEUE_MESSAGES,
-                other_messages,
+                other[MSMQ_ROW_MESSAGES],
                 update_every);
-        if (other_bytes_ok)
+        if (other_ok[MSMQ_ROW_BYTES])
             msmq_chart_other(
                 &other_st_bytes,
                 &other_rd_bytes,
@@ -426,9 +334,9 @@ static void do_msmq(PERF_DATA_BLOCK *pDataBlock, int update_every)
                 "MSMQ bytes in other queues",
                 "bytes",
                 PRIO_MSMQ_QUEUE_BYTES,
-                other_bytes,
+                other[MSMQ_ROW_BYTES],
                 update_every);
-        if (other_journal_messages_ok)
+        if (other_ok[MSMQ_ROW_JOURNAL_MESSAGES])
             msmq_chart_other(
                 &other_st_journal_messages,
                 &other_rd_journal_messages,
@@ -439,9 +347,9 @@ static void do_msmq(PERF_DATA_BLOCK *pDataBlock, int update_every)
                 "MSMQ messages in other journal queues",
                 "messages",
                 PRIO_MSMQ_JOURNAL_MESSAGES,
-                other_journal_messages,
+                other[MSMQ_ROW_JOURNAL_MESSAGES],
                 update_every);
-        if (other_journal_bytes_ok)
+        if (other_ok[MSMQ_ROW_JOURNAL_BYTES])
             msmq_chart_other(
                 &other_st_journal_bytes,
                 &other_rd_journal_bytes,
@@ -452,7 +360,7 @@ static void do_msmq(PERF_DATA_BLOCK *pDataBlock, int update_every)
                 "MSMQ bytes in other journal queues",
                 "bytes",
                 PRIO_MSMQ_JOURNAL_BYTES,
-                other_journal_bytes,
+                other[MSMQ_ROW_JOURNAL_BYTES],
                 update_every);
     } else if (complete) {
         msmq_other_charts_obsolete();
