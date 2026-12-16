@@ -621,6 +621,8 @@ struct pid_stat {
 #endif
     STRING *cgroup_path;            // /proc/PID/cgroup selected lookup key
     struct cgroup_lookup_entry *cgroup_cache; // borrowed pointer, protected by apps_pids_mutex
+    size_t cgroup_next_read_iteration; // periodic /proc/PID/cgroup refresh is due at this iteration
+    uint8_t cgroup_burst_reads;     // reads left after a new process instance or a comm change
     uint64_t starttime;             // raw /proc/PID/stat field 21, in clock ticks
 #if defined(ENABLE_PLUGIN_EBPF_DEV)
     uint64_t scope_generation, scope_from, scope_to;
@@ -972,6 +974,12 @@ bool OS_FUNCTION(apps_os_read_pid_io)(struct pid_stat *p, void *ptr);
 
 #if defined(OS_LINUX)
 bool apps_os_read_pid_cgroup_linux(struct pid_stat *p, void *ptr);
+
+// /proc/PID/cgroup feeds Functions and APPS_LOOKUP, not charts. It is read on every iteration while unknown, on the
+// first APPS_PID_CGROUP_BURST_READS iterations after a new process instance or comm change, and otherwise about every
+// APPS_PID_CGROUP_REFRESH_SECONDS, spread over the PIDs.
+#define APPS_PID_CGROUP_BURST_READS 3
+#define APPS_PID_CGROUP_REFRESH_SECONDS 30
 #endif
 
 #if (PROCESSES_HAVE_PID_LIMITS == 1)
