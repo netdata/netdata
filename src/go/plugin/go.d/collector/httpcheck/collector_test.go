@@ -3,7 +3,9 @@
 package httpcheck
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/credentialfile/testutil"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -198,6 +201,7 @@ func TestCollector_Collect(t *testing.T) {
 			configure: func(cfg *Config) {
 				cfg.NotFollowRedirect = true
 				cfg.AcceptedStatuses = []int{301}
+				cfg.HeaderMatch = []headerMatchConfig{{Key: "Location", Value: "= /target"}}
 			},
 			wantStatus: statusSuccess,
 		},
@@ -356,6 +360,24 @@ func TestCollector_Collect(t *testing.T) {
 			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
+}
+
+// A debug run shows why a request failed. The URL can hold credentials, so it stays out of the log.
+func TestCollector_LogsRequestFailureWithoutURL(t *testing.T) {
+	const secret = "private-query-sentinel"
+	logger.Level.Set(slog.LevelDebug)
+	t.Cleanup(func() { logger.Level.Set(slog.LevelInfo) })
+
+	c := newTestCollector(t, nil)
+	var logs bytes.Buffer
+	c.Logger = logger.NewWithWriter(&logs)
+	c.URL += "/?token=" + secret
+	require.NoError(t, c.Init(t.Context()))
+
+	require.NoError(t, collectCycle(t, t.Context(), c))
+
+	assert.Contains(t, logs.String(), "HTTP request failed: dial tcp")
+	assert.NotContains(t, logs.String(), secret)
 }
 
 func TestCollector_ResponseTimeEndsAtHeaders(t *testing.T) {

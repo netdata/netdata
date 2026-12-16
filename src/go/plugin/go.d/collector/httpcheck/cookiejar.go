@@ -75,13 +75,13 @@ func loadCookieJar(
 
 		cookie, err := parseCookie(line)
 		if err != nil {
-			return nil, fmt.Errorf("cookie line %d: %w", lineNumber, err)
+			return nil, fmt.Errorf("line %d: %w", lineNumber, err)
 		}
 		cookie.HttpOnly = httpOnly
 		addCookie(jar, cookie)
 	}
 	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("read cookie file: %w", err)
+		return nil, err
 	}
 
 	return jar, nil

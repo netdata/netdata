@@ -43,8 +43,8 @@ func (c *Collector) probe(ctx context.Context) (probeResult, error) {
 
 	var result probeResult
 	if err != nil {
+		c.Debugf("HTTP request failed: %v", withoutURL(err))
 		result.status = requestErrorStatus(err)
-		c.Debugf("HTTP request failed: %s", result.status)
 	} else {
 		result.responseTime = elapsed
 		result.status, result.responseLength = c.checkResponse(resp)
@@ -56,15 +56,11 @@ func (c *Collector) probe(ctx context.Context) (probeResult, error) {
 func (c *Collector) prepareRequest(ctx context.Context) (*http.Request, error) {
 	req, err := web.NewHTTPRequest(ctx, c.RequestConfig)
 	if err != nil {
-		// url.Error includes the full URL, which may contain credentials.
-		if urlErr, ok := errors.AsType[*url.Error](err); ok {
-			err = urlErr.Err
-		}
-		return nil, fmt.Errorf("create HTTP request: %w", err)
+		return nil, fmt.Errorf("create HTTP request: %w", withoutURL(err))
 	}
 
 	if err := c.refreshCookies(ctx); err != nil {
-		return nil, fmt.Errorf("read cookie file '%s': %w", c.CookieFile, err)
+		return nil, fmt.Errorf("read cookie file: %w", err)
 	}
 
 	return req, nil
@@ -75,6 +71,14 @@ func (c *Collector) prepareRequest(ctx context.Context) (*http.Request, error) {
 func (c *Collector) isAcceptedRedirect(resp *http.Response, err error) bool {
 	return errors.Is(err, web.ErrRedirectAttempted) && resp != nil &&
 		slices.Contains(c.AcceptedStatuses, resp.StatusCode)
+}
+
+// withoutURL drops the URL that net/http adds to its errors, because it may contain credentials.
+func withoutURL(err error) error {
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
+		return urlErr.Err
+	}
+	return err
 }
 
 func requestErrorStatus(err error) string {
@@ -100,6 +104,7 @@ func (c *Collector) checkResponse(resp *http.Response) (status string, length in
 		return statusBadContent, 0
 	}
 	if !c.responsePattern.Match(body) {
+		c.Debugf("response body (%d bytes) does not match '%s'", len(body), c.responsePattern)
 		return statusBadContent, len(body)
 	}
 
