@@ -43,7 +43,10 @@ modules:
         auto_detection:
           description: ""
         limits:
-          description: ""
+          description: |
+            Choose database aliases that stay distinct when dots, spaces and backslashes become underscores and
+            apostrophes are removed. For example, `app.one` and `app_one` share one set of charts, and their values
+            are added together.
         performance_impact:
           description: ""
     setup:
@@ -178,7 +181,7 @@ modules:
             - name: pgbouncer.db_client_connections
               description: Database client connections
               unit: connections
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: active
                 - name: waiting
@@ -186,7 +189,7 @@ modules:
             - name: pgbouncer.db_server_connections
               description: Database server connections
               unit: connections
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: active
                 - name: idle

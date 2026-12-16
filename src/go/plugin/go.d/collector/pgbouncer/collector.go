@@ -6,39 +6,37 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
-	"errors"
 	"fmt"
 	"time"
 
-	"github.com/blang/semver/v4"
-	_ "github.com/jackc/pgx/v5/stdlib"
-
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
 //go:embed "config_schema.json"
 var configSchema string
 
+//go:embed charts.yaml
+var chartTemplateYAML string
+
 func init() {
 	collectorapi.Register("pgbouncer", collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
 		Config: Config{
 			Timeout: confopt.Duration(time.Second),
 			DSN:     "postgres://postgres:postgres@127.0.0.1:6432/pgbouncer",
 		},
-		charts:               globalCharts.Copy(),
-		recheckSettingsEvery: time.Minute * 5,
-		metrics: &metrics{
-			dbs: make(map[string]*dbMetrics),
-		},
+		store:   store,
+		metrics: newMetrics(store),
 	}
 }
 
@@ -54,16 +52,12 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts *collectorapi.Charts
-
-	db *sql.DB
-
-	version              *semver.Version
-	recheckSettingsTime  time.Time
-	recheckSettingsEvery time.Duration
-	maxClientConn        int64
-
+	store   metrix.CollectorStore
 	metrics *metrics
+
+	db             *sql.DB
+	versionChecked bool
+	postgresNames  map[string]string
 }
 
 func (c *Collector) Configuration() any {
@@ -79,39 +73,31 @@ func (c *Collector) Init(context.Context) error {
 	return nil
 }
 
-func (c *Collector) Check(context.Context) error {
-	mx, err := c.collect()
+func (c *Collector) Check(ctx context.Context) error {
+	_, err := c.collect(ctx)
+	return err
+}
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
+
+func (c *Collector) Collect(ctx context.Context) error {
+	s, err := c.collect(ctx)
 	if err != nil {
 		return err
 	}
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-	}
-	return nil
-}
-
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
-
-func (c *Collector) Collect(context.Context) map[string]int64 {
-	mx, err := c.collect()
-	if err != nil {
-		c.Error(err)
-	}
-
-	if len(mx) == 0 {
-		return nil
-	}
-	return mx
+	c.metrics.write(s)
+	return ctx.Err()
 }
 
 func (c *Collector) Cleanup(context.Context) {
-	if c.db == nil {
-		return
+	if c.db != nil {
+		if err := c.db.Close(); err != nil {
+			c.Warningf("cleanup: closing PgBouncer connection: %v", err)
+		}
+		c.db = nil
 	}
-	if err := c.db.Close(); err != nil {
-		c.Warningf("cleanup: error on closing the PgBouncer database [%s]: %v", c.DSN, err)
-	}
-	c.db = nil
+	c.versionChecked = false
+	c.postgresNames = nil
 }

@@ -2,23 +2,26 @@
 
 package pgbouncer
 
-type metrics struct {
-	dbs map[string]*dbMetrics
+type snapshot struct {
+	maxClientConn int64
+	dbs           map[string]*dbMetrics
+	postgresNames map[string]string
 }
 
-// dbMetrics represents PgBouncer database (not the PostgreSQL database of the outgoing connection).
+func (s *snapshot) database(name string) *dbMetrics {
+	db := s.dbs[name]
+	if db == nil {
+		db = &dbMetrics{}
+		s.dbs[name] = db
+	}
+	return db
+}
+
+// dbMetrics combines the SHOW results for one PgBouncer database alias.
 type dbMetrics struct {
-	name     string
-	pgDBName string
-
-	updated   bool
-	hasCharts bool
-
 	// command 'SHOW DATABASES;'
 	maxConnections     int64
 	currentConnections int64
-	paused             int64
-	disabled           int64
 
 	// command 'SHOW STATS;'
 	// https://github.com/pgbouncer/pgbouncer/blob/9a346b0e451d842d7202abc3eccf0ff5a66b2dd6/src/stats.c#L76
