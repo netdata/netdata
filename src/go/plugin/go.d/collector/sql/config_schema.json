@@ -341,7 +341,7 @@
                   },
                   "type": {
                     "title": "Type",
-                    "description": "How the chart is drawn. `stacked` suits dimensions that are parts of a whole.",
+                    "description": "How the chart is drawn: `line`, `area`, or `stacked` for dimensions that are parts of a whole.",
                     "type": "string",
                     "enum": [
                       "line",
@@ -507,12 +507,13 @@
           "properties": {
             "id": {
               "title": "ID",
-              "description": "Name of the Function, unique in this job. It cannot contain `:`.",
-              "type": "string"
+              "description": "Name of the Function, unique in this job. It cannot contain spaces, colons, double quotes, or backslashes. The Live tab shows it in readable form: `slow-queries` becomes `Slow queries`.",
+              "type": "string",
+              "pattern": "^[^\\s:\"\\\\]+$"
             },
             "name": {
               "title": "Name",
-              "description": "Name in the Live tab. Leave empty to derive it from `id`: `slow-queries` becomes `Slow Queries`.",
+              "description": "Has no effect at present: the Live tab shows the name that it derives from `id`.",
               "type": "string"
             },
             "description": {
@@ -533,7 +534,7 @@
             },
             "limit": {
               "title": "Row limit",
-              "description": "Maximum number of rows in the table. Netdata does not read the rows after it.",
+              "description": "Maximum number of rows in the table. It does not make the query cheaper: put a `LIMIT` in the SQL as well.",
               "type": "integer",
               "minimum": 1,
               "maximum": 10000,
@@ -704,7 +705,7 @@
       "ui:help": "- MySQL, MariaDB: `netdata:password@tcp(127.0.0.1:3306)/` ([format](https://github.com/go-sql-driver/mysql#dsn-data-source-name))\n- PostgreSQL: `postgres://netdata:password@127.0.0.1:5432/postgres` ([format](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING))\n- Oracle: `oracle://netdata:password@127.0.0.1:1521/ORCLPDB1` ([format](https://github.com/sijms/go-ora))\n- SQL Server, Azure SQL: `sqlserver://netdata:password@127.0.0.1:1433?database=master` ([format](https://github.com/microsoft/go-mssqldb#connection-parameters-and-dsn))\n\nIn the URL formats, percent-encode reserved characters in the user name and password (`@` as `%40`).\n\nThe password can come from a secret, such as `${env:DB_PASSWORD}`."
     },
     "timeout": {
-      "ui:help": "Applies to the connection check and to each query separately. When one query times out, the job collects nothing in that interval.\n\nZero means no limit."
+      "ui:help": "Zero means no limit."
     },
     "vnode": {
       "ui:placeholder": "orders-db",
@@ -899,7 +900,7 @@
         "columns": {
           "additionalProperties": {
             "type": {
-              "ui:help": "A `duration` is a number shown as time, such as `1h 5m`. Convert an SQL interval first, for example with `EXTRACT(EPOCH FROM now() - query_start)::float8` in PostgreSQL.\n\nA `timestamp` is a date and time column, or a number of milliseconds since 1970."
+              "ui:help": "A `duration` is a number shown as time, such as `1h 5m`. Convert an SQL interval first, for example with `EXTRACT(EPOCH FROM now() - query_start)::float8` in PostgreSQL.\n\nA `timestamp` is a date and time column, or a number of milliseconds since 1970. MySQL and MariaDB return date and time columns as text unless the DSN has `?parseTime=true`."
             },
             "units": {
               "ui:placeholder": "milliseconds"

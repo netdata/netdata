@@ -147,7 +147,7 @@ modules:
               group: Base
               detailed_description: |
                 Applies to the connection check and to each query separately. When one query times out, the job collects
-                nothing in that interval. Zero means no limit.
+                nothing in that interval. With zero, nothing stops a query that hangs.
             - name: vnode
               description: Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
               default_value: ""
@@ -234,7 +234,7 @@ modules:
                 | A boolean | 1 for true, 0 for false. The words `yes`, `on`, and `up` also count as true |
                 | `NULL` or other text | 0. Use `status_when` to chart a text state |
                 | Several rows with the same labels, or without labels | Their sum |
-                | No row, or no column or name that matches `source` | A gap |
+                | No row, or no column or name that matches `source` | A gap. The charts of a query appear once it returns a row |
             - name: metrics[].id
               description: Name of the block, unique in this job. It appears in errors and labels the timing chart of the block's own query.
               default_value: ""
@@ -282,7 +282,9 @@ modules:
                 Choose columns with few, stable values, such as a database or table name. The charts of a value stay
                 until the job restarts, even when the query no longer returns it.
 
-                Values that differ only in letter case, or in a space, `.`, or `_`, share one chart.
+                Values that differ only in letter case, or in a space, `.`, or `_`, share one chart. With several
+                labels, the values are joined with `_` before the comparison: `app` and `user_roles` share a chart with
+                `app_user` and `roles`.
             - name: metrics[].labels_from_row[].source
               description: Name of the result column that holds the label value.
               default_value: ""
@@ -322,7 +324,7 @@ modules:
               required: true
               group: Metrics
             - name: metrics[].charts[].type
-              description: How the chart is drawn. `stacked` suits dimensions that are parts of a whole.
+              description: "How the chart is drawn: `line`, `area`, or `stacked` for dimensions that are parts of a whole."
               default_value: line
               required: false
               group: Metrics
@@ -376,8 +378,6 @@ modules:
               default_value: ""
               required: false
               group: Metrics
-              detailed_description: |
-                A match anywhere in the value counts. Use `^` and `$` to match the whole value.
 
             - name: static_labels
               description: Labels to add to every chart of this job, such as `env` with the value `production`.
@@ -398,12 +398,12 @@ modules:
               required: false
               group: Functions
             - name: functions[].id
-              description: Name of the Function, unique in this job. It cannot contain `:`.
+              description: "Name of the Function, unique in this job. It cannot contain spaces, colons, double quotes, or backslashes. The Live tab shows it in readable form: `slow-queries` becomes `Slow queries`."
               default_value: ""
               required: true
               group: Functions
             - name: functions[].name
-              description: "Name in the Live tab. Leave empty to derive it from `id`: `slow-queries` becomes `Slow Queries`."
+              description: "Has no effect at present: the Live tab shows the name that it derives from `id`."
               default_value: ""
               required: false
               group: Functions
@@ -418,15 +418,15 @@ modules:
               required: true
               group: Functions
               detailed_description: |
-                When the query can return more rows than `limit`, sort it with `ORDER BY`, so that the rows that matter
-                come first.
+                End a query that can return many rows with `ORDER BY` and `LIMIT`. The table keeps the first rows up to
+                `limit`, but the database still returns all of them.
             - name: functions[].timeout
               description: Query timeout of this Function, in seconds. Leave empty to use `timeout` of the job.
               default_value: ""
               required: false
               group: Functions
             - name: functions[].limit
-              description: Maximum number of rows in the table. Netdata does not read the rows after it.
+              description: "Maximum number of rows in the table. It does not make the query cheaper: put a `LIMIT` in the SQL as well."
               default_value: 100
               required: false
               group: Functions
@@ -456,7 +456,8 @@ modules:
 
                 A `duration` is a number. Convert an SQL interval first, for example with
                 `EXTRACT(EPOCH FROM now() - query_start)::float8` in PostgreSQL. A `timestamp` is a date and time
-                column, or a number of milliseconds since 1970.
+                column, or a number of milliseconds since 1970. MySQL and MariaDB return date and time columns as text
+                unless the DSN has `?parseTime=true`.
         examples:
           folding:
             title: Config
@@ -712,13 +713,25 @@ modules:
             fix: |
               Correct the credentials. In the URL formats, percent-encode reserved characters in the password (`@` as
               `%40`).
-          - error: "`open <driver> connection: the DSN is not a valid URL (special characters in the user name and password must be percent-encoded)`"
+          - error: "`the DSN is not valid (check its format; in a URL, percent-encode special characters in the user name and password)`"
             when: |
-              With `oracle`, `sqlserver`, or `azuresql`. `pgx` reports `cannot parse` and `failed to parse as URL`.
+              At job start. `sqlserver` and `azuresql` report `unable to parse connection string: invalid URL format`.
             cause: |
-              `dsn` has a character that is not allowed in a URL, usually in the password.
+              `dsn` is not in the format of the selected driver, or a URL has a character that is not allowed, usually
+              in the password.
             fix: |
-              Percent-encode the character, for example `%` as `%25`, `/` as `%2F`, and `#` as `%23`.
+              Compare `dsn` with the format of the driver in the options above. In a URL, percent-encode the character,
+              for example `%` as `%25`, `/` as `%2F`, and `#` as `%23`.
+          - error: "`job output: collector lifecycle failed; resolved configuration details redacted`"
+            when: |
+              `dsn` or another option has a secret reference, such as `${env:DB_PASSWORD}`.
+            cause: |
+              The job failed for another reason on this list. Netdata hides the message, because it could contain the
+              secret.
+            fix: |
+              From the Netdata host, connect with the client of the database, with the address and user in `dsn`, and
+              run each query of the job. When Netdata cannot read the secret itself, see
+              [secrets management](/src/collectors/SECRETS.md#troubleshooting).
           - error: "`check failed: metrics[1] (\"orders\") query failed: ERROR: permission denied for table orders (SQLSTATE 42501)`"
             when: |
               The message names the metric block by position and `id`, or the reusable query by `id`. The rest comes
@@ -731,7 +744,9 @@ modules:
               ```sql
               GRANT SELECT ON orders TO netdata;
               ```
-          - error: "`check failed: metrics[1] (\"orders\") query failed: timeout: context deadline exceeded`"
+          - error: "`context deadline exceeded`"
+            when: |
+              After `check failed` or `collect failed`, with the name of the metric block or reusable query.
             cause: |
               The query took longer than `timeout`.
             fix: |
