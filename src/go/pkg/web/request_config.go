@@ -60,16 +60,17 @@ func (r RequestConfig) Copy() RequestConfig {
 	return r
 }
 
-// RedactedURL returns the configured URL without its password, for error messages and log lines. It hides a URL whose
-// user name and password cannot be told apart from the rest, such as one that cannot be parsed or has no scheme.
+// RedactedURL returns the URL for errors and log lines: without the password, and "<invalid URL>" if the URL is one that
+// NewHTTPRequest refuses because its user name and password cannot be recognized.
 func (r RequestConfig) RedactedURL() string {
-	if u, err := url.Parse(r.URL); err == nil && u.Host != "" {
-		return u.Redacted()
-	}
-	if strings.Contains(r.URL, "@") {
+	if checkURLCredentials(r.URL) != nil {
 		return "<invalid URL>"
 	}
-	return r.URL
+	u, err := url.Parse(r.URL)
+	if err != nil || u.User == nil {
+		return r.URL
+	}
+	return u.Redacted()
 }
 
 var userAgent = fmt.Sprintf("Netdata %s.plugin/%s", executable.Name, buildinfo.Version)
@@ -83,6 +84,10 @@ func NewHTTPRequest(ctx context.Context, cfg RequestConfig) (*http.Request, erro
 type readCredentialFile func(context.Context, string) ([]byte, error)
 
 func newHTTPRequest(ctx context.Context, cfg RequestConfig, readFile readCredentialFile) (*http.Request, error) {
+	if err := checkURLCredentials(cfg.URL); err != nil {
+		return nil, err
+	}
+
 	var body io.Reader
 	if cfg.Body != "" {
 		body = strings.NewReader(cfg.Body)
@@ -95,11 +100,7 @@ func newHTTPRequest(ctx context.Context, cfg RequestConfig, readFile readCredent
 
 	req, err := http.NewRequestWithContext(ctx, method, cfg.URL, body)
 	if err != nil {
-		return nil, withoutURLCredentials(err, cfg.URL)
-	}
-	if req.URL.Host == "" && strings.Contains(cfg.URL, "@") {
-		// Such a request always fails, and the error of net/http would quote the user name and password.
-		return nil, errors.New("the URL has no host; check that it starts with http:// or https://")
+		return nil, err
 	}
 
 	req.Header.Set("User-Agent", userAgent)
@@ -170,27 +171,31 @@ func newHTTPRequestWithPath(
 	urlPath string,
 	readFile readCredentialFile,
 ) (*http.Request, error) {
+	// Joining the paths drops repeated slashes, which tell a mistyped URL from a valid one.
+	if err := checkURLCredentials(cfg.URL); err != nil {
+		return nil, err
+	}
+
 	// Make a copy to avoid modifying the original config
 	cfg = cfg.Copy()
 
 	// Join the paths properly
 	v, err := url.JoinPath(cfg.URL, urlPath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to join URL path: %w", withoutURLCredentials(err, cfg.URL))
+		return nil, fmt.Errorf("failed to join URL path: %w", err)
 	}
 	cfg.URL = v
 
 	return newHTTPRequest(ctx, cfg, readFile)
 }
 
-// ParseURL parses a configured URL. Unlike the error of url.Parse, its error does not quote a URL that can contain a
-// user name and password.
+// ParseURL parses a configured HTTP URL. It refuses the same URLs as NewHTTPRequest, so URL.Redacted hides the password of
+// the result. Unlike the error of url.Parse, its error does not quote a URL that can contain a user name and password.
 func ParseURL(rawURL string) (*url.URL, error) {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return nil, withoutURLCredentials(err, rawURL)
+	if err := checkURLCredentials(rawURL); err != nil {
+		return nil, err
 	}
-	return u, nil
+	return url.Parse(rawURL)
 }
 
 // errUnparseableURL stands for the parse error of a URL that can contain credentials. The parse error repeats the URL,
@@ -199,12 +204,34 @@ var errUnparseableURL = errors.New(
 	"the URL cannot be parsed; if it contains a user name or password, percent-encode their special characters",
 )
 
-// withoutURLCredentials replaces a parse error of rawURL unless the URL has no user name and password.
-func withoutURLCredentials(err error, rawURL string) error {
-	if _, ok := errors.AsType[*url.Error](err); ok && strings.Contains(rawURL, "@") {
+var errMistypedURL = errors.New(
+	"the URL must start with 'http://' or 'https://', written once and followed by the host or 'user:password@host'",
+)
+
+// checkURLCredentials refuses a URL whose user name and password would appear in errors: one that cannot be parsed, and
+// one in which net/url does not recognize them, so that neither net/http nor URL.Redacted hides the password. A URL with
+// a valid host and an "@" only in the path or query is accepted, although an unencoded "/" in the user name or password
+// can produce one.
+func checkURLCredentials(rawURL string) error {
+	if !strings.Contains(rawURL, "@") {
+		return nil
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
 		return errUnparseableURL
 	}
-	return err
+	if u.User == nil && (u.Host == "" || hasRepeatedScheme(u)) {
+		return errMistypedURL
+	}
+	return nil
+}
+
+// hasRepeatedScheme reports whether u was written as "http://http://host" or similar. The second scheme is then parsed
+// as the host, with an empty port or followed by two slashes. A host can also be named "http".
+func hasRepeatedScheme(u *url.URL) bool {
+	name := u.Hostname()
+	return (strings.EqualFold(name, "http") || strings.EqualFold(name, "https")) &&
+		(strings.HasSuffix(u.Host, ":") || strings.HasPrefix(u.Path, "//"))
 }
 
 // URLQuery creates a URL-encoded query string from a single key-value pair.

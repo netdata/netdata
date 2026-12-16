@@ -242,7 +242,7 @@ func TestCollector_HidesURLPassword(t *testing.T) {
 		"URL has no scheme": {
 			url:     "jdoe:x9k4@127.0.0.1/stub_status",
 			wantLog: "using URL <invalid URL>",
-			wantErr: "failed to create HTTP request: the URL has no host",
+			wantErr: "failed to create HTTP request: the URL must start with 'http://' or 'https://'",
 		},
 	}
 
