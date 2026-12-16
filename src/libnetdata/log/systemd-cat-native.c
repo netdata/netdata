@@ -246,8 +246,10 @@ static CURLcode journal_remote_send_buffer(CURL* curl, BUFFER *msg) {
     // systemd-journal-remote replies 202 when it accepts the upload
     long http_code = 0;
     if(curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code) != CURLE_OK ||
-       http_code < 200 || http_code > 299)
+       http_code < 200 || http_code > 299) {
+        fprintf(stderr, "systemd-journal-remote replied with HTTP code %ld\n", http_code);
         return CURLE_HTTP_RETURNED_ERROR;
+    }
 
     return CURLE_OK;
 }
@@ -419,7 +421,9 @@ static log_to_journal_remote_ret_t log_input_to_journal_remote(const char *url, 
             res = journal_remote_send_buffer(curl, msg);
             if(res != CURLE_OK) {
                 fprintf(stderr, "journal_remote_send_buffer() failed: %s\n", curl_easy_strerror(res));
-                ret = LOG_TO_JOURNAL_REMOTE_CANNOT_SEND;
+                // a read error is terminal: keep it, so --keep-trying does not restart the input
+                if(ret == LOG_TO_JOURNAL_REMOTE_OK)
+                    ret = LOG_TO_JOURNAL_REMOTE_CANNOT_SEND;
             }
 
             msg_full_events = 0;
