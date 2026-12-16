@@ -17,84 +17,61 @@ modules:
       info_provided_to_referring_integrations:
         description: ""
       keywords:
-        - db
-        - database
         - sql
+        - custom query
         - mysql
-        - maria
-        - postgres
+        - mariadb
         - postgresql
-        - pgx
+        - postgres
         - oracle
-        - sqlserver
+        - sql server
         - mssql
-        - generic
+        - azure sql
     overview:
       multi_instance: true
       data_collection:
         metrics_description: |
-          Metrics and charts for this collector are **entirely defined by your SQL
-          configuration**. There is no fixed metric reference: each job can expose
-          different metrics depending on its `metrics` and `queries` blocks.
+          Monitor anything a SQL query can return from MySQL, MariaDB, PostgreSQL, Oracle Database, Microsoft SQL
+          Server, and Azure SQL. You write the queries, and Netdata turns their results into charts and live tables:
 
-          To see what a specific job collects, open that job's dashboard in Netdata
-          and inspect the charts and dimensions it created.
+          - **Charts** of numbers, counters, and states, with one chart per database, table, or any other value in the
+            rows. Use them for dashboards and alerts.
+          - **Functions**, tables in the Live tab that run a query when somebody opens them. Use them for details such
+            as running sessions or slow queries.
 
-          Jobs can also define **functions** that provide interactive table views in
-          Netdata's Live tab. A job can have metrics only, functions only, or both.
-
-          :::tip
-
-          To change what is collected, edit the `metrics` (and optional `queries`)
-          in the job configuration. After you save the changes, the updated set of
-          charts and metrics is reflected in Netdata after the next data collection.
-
-          :::
+          Use this collector for your own tables and for server views that Netdata does not cover. To monitor the
+          database server itself, start with the ready-made collectors for
+          [MySQL](/src/go/plugin/go.d/collector/mysql/integrations/mysql.md),
+          [MariaDB](/src/go/plugin/go.d/collector/mysql/integrations/mariadb.md),
+          [PostgreSQL](/src/go/plugin/go.d/collector/postgres/integrations/postgresql.md),
+          [Oracle Database](/src/go/plugin/go.d/collector/oracledb/integrations/oracle_db.md), and
+          [Microsoft SQL Server](/src/go/plugin/go.d/collector/mssql/integrations/microsoft_sql_server.md). They need no
+          SQL.
         method_description: |
-          The collector connects to your database using Go’s **database/sql** package
-          and the selected driver:
+          The collector connects to the database with the credentials in `dsn`, or with a Microsoft Entra ID token for
+          Azure databases. It runs each configured query every `update_every` seconds, and the query of a Function when
+          somebody opens its table.
 
-            - `mysql` — MySQL / MariaDB
-            - `pgx`   — PostgreSQL
-            - `oracle` — Oracle Database
-            - `sqlserver` — Microsoft SQL Server / Azure SQL
-
-          For each metric block you define, it executes the SQL query (inline or via
-          `query_ref`), reads the result set, and maps it to Netdata charts and
-          dimensions.
-
-          Additionally, you can define **functions** that expose SQL query results as
-          interactive table views in Netdata's Live tab. Functions support filtering,
-          sorting, and searching without creating persistent metrics.
-
-          ### Result Processing Modes
-
-          | Mode       | How it works                                                                 | Best used when                                      |
-          |------------|------------------------------------------------------------------------------|-----------------------------------------------------|
-          | **columns**| Specific numeric columns from each row become dimensions on your charts.     | The result set has stable, known column names.      |
-          | **kv**     | One column provides metric names (keys) and another provides their values.   | The set of metrics is dynamic or key–value shaped.  |
+          It sends your SQL to the database unchanged, so a statement that modifies data would do so on every run. Use a
+          database user that can only read.
       default_behavior:
         auto_detection:
-          description: |
-            This is a **generic collector** and does **not** perform automatic detection.
-
-            It does not create any jobs on its own — you must configure at least one
-            job before it can collect data.
+          description: ""
         limits:
           description: |
-            There are no built-in limits on the number of queries or rows processed.
-            However, each metric block must define at least one chart, and each chart
-            must define at least one dimension.
-
-            Keep your queries lightweight and scoped to the data you actually need
-            to avoid adding load on the database server.
+            - **Values** are whole numbers. Fractions are dropped, so scale them in the query.
+            - **Charts** have no limit: every combination of row labels gets its own charts, and they stay until the job
+              restarts. Use label columns with few, stable values.
+            - **Failed queries** stop the whole collection. When one query of a job fails or times out, all charts of
+              the job have a gap. Put independent queries in separate jobs.
+            - **Functions** show 100 rows unless `functions[].limit` says otherwise, and at most 10,000.
         performance_impact:
           description: |
-            Performance impact depends entirely on the queries you configure and the
-            collection frequency (update_every).
+            The cost is the cost of your queries, and by default they run every second. Prefer statistics views and
+            indexed columns, and avoid scans of large tables.
 
-            Prefer indexed reads, avoid full table scans or heavy aggregations, and
-            consider using database views tailored for monitoring.
+            Raise `update_every` for a job with heavier queries. When several metric blocks need the same rows, define
+            the query once under `queries`: it then runs once for all of them.
       additional_permissions:
         description: ""
       supported_platforms:
@@ -105,322 +82,572 @@ modules:
         list:
           - title: Create a read-only database user
             description: |
-              Create a dedicated user for Netdata with read-only privileges on the
-              views/tables used in your monitoring queries.
+              Create a user for Netdata that can read what your queries need and nothing else. For example, in
+              PostgreSQL, for the statistics views and one table of your own:
 
-              For example, on a typical RDBMS you would:
+              ```sql
+              CREATE USER netdata WITH PASSWORD 'password';
+              GRANT pg_monitor TO netdata;
+              GRANT SELECT ON orders TO netdata;
+              ```
 
-              - Create a user.
-              - Grant SELECT on system metrics views or monitoring views.
-
-              After creating the user and updating the configuration, restart the
-              Netdata Agent with `sudo systemctl restart netdata`, or the appropriate
-              method for your system.
-          - title: Allow Netdata to connect to the database
+              To verify, connect as this user and run each query that you want to configure.
+          - title: Give a Microsoft Entra identity access to the Azure database
             description: |
-              Ensure the Netdata host can reach the database via the configured DSN,
-              either using:
-
-              - a local UNIX/TCP socket, or
-              - a network connection (hostname/IP and port).
-
-              If the database is remote, make sure any firewalls or security groups
-              allow connections from the Netdata node.
+              Only when `cloud_auth.provider` is `azure_ad`. Create a database user for the service principal or managed
+              identity that Netdata signs in with, and grant it the same read access. Follow Microsoft's guide for
+              [Azure SQL](https://learn.microsoft.com/en-us/azure/azure-sql/database/authentication-aad-configure) or
+              [Azure Database for PostgreSQL](https://learn.microsoft.com/en-us/azure/postgresql/flexible-server/how-to-manage-azure-ad-users).
       configuration:
         file:
           name: go.d/sql.conf
         options:
           description: |
-            **Full Configuration Structure**
-
-            ```yaml
-            # ---------- CONNECTION ----------
-            driver: <mysql|pgx|oracle|sqlserver|azuresql> # REQUIRED. SQL driver.
-            dsn: "<connection string>"                   # REQUIRED. Driver-specific DSN/URL.
-
-            # Optional connection settings
-            timeout: <seconds>                           # OPTIONAL. Query timeout.
-            cloud_auth:                                  # OPTIONAL. Cloud auth for pgx/sqlserver/azuresql.
-              provider: <none|azure_ad>                 # OPTIONAL. Default: none.
-              azure_ad:
-                mode: <service_principal|managed_identity|default>
-                mode_service_principal:                  # REQUIRED for service_principal
-                  tenant_id: "<tenant-id>"
-                  client_id: "<client-id>"
-                  client_secret: "<client-secret>"
-                mode_managed_identity:                   # OPTIONAL for managed_identity
-                  client_id: "<client-id>"               # Optional for user-assigned MI
-
-            # Optional static labels applied to all charts
-            static_labels:
-              <label_key1>: <label_value>
-              <label_key2>: <label_value>
-
-            # ---------- REUSABLE QUERIES ----------
-            # Optional. Define reusable SQL queries referenced later via query_ref.
-            queries:
-              - id: <query_id>
-                query: |
-                  SELECT ...
-
-            # ---------- METRICS ----------
-            # Each metric block runs one query and generates one or more charts.
-            metrics:
-              - id: <metric_block_id>                    # REQUIRED. Unique within this job.
-
-                # Choose ONE of these:
-                query_ref: <query_id>                    # Use a reusable query
-                # OR
-                # query: |                               # Inline SQL
-                #   SELECT ...
-
-                mode: <columns|kv>                       # REQUIRED. How to interpret result rows.
-
-                # KV mode settings (only when mode: kv)
-                kv_mode:
-                  name_col: <column_name>                # Column containing keys
-                  value_col: <column_name>               # Column containing numeric values
-
-                # Optional: derive labels from row columns (creates per-label charts)
-                labels_from_row:
-                  - source: <column_name>                # Column name from result set
-                    name: <label_key>                    # Label key exposed to Netdata
-                  - source: <column_name>
-                    name: <label_key>
-
-                # Charts produced by this metric block
-                charts:
-                  - title: "<Chart Title>"               # REQUIRED. Shown in dashboards.
-                    context: "<context.name>"            # REQUIRED. Netdata context.
-                    family: "<family>"                   # REQUIRED. Netdata chart family.
-                    units: "<units>"                     # REQUIRED. Unit string for the chart.
-                    type: <line|stacked|area>            # OPTIONAL. Default: line.
-                    algorithm: <absolute|incremental>    # OPTIONAL. Default: absolute.
-
-                    dims:
-                      # ---- COLUMNS MODE DIM ----
-                      # In mode: columns, `source` MUST be a numeric COLUMN name from the result set.
-                      - name: <dim_id>                   # REQUIRED. Dimension id (unique within this chart).
-                        source: <column_name>            # REQUIRED. Numeric column to chart.
-
-                      # ---- KV MODE DIM ----
-                      # In mode: kv, `source` MUST be a KEY name (NOT a column).
-                      # The collector finds the row where (row[kv_mode.name_col] == `source`)
-                      # and uses row[kv_mode.value_col].
-                      - name: <dim_id>
-                        source: <key_name>               # REQUIRED. Key name resolved via kv_mode.name_col.
-
-                      # ---- STATUS DIM (one-hot 1/0) ----
-                      # Works in BOTH modes. Evaluates `status_when` against the resolved value:
-                      #   * columns mode: the value in the specified column for the row
-                      #   * kv mode:      the value for the resolved key (row[kv_mode.value_col])
-                      - name: <dim_id>
-                        source: <column_name_or_key_name>  # Same interpretation as above, per mode.
-                        status_when: # Exactly ONE of the following:
-                          equals: <string|number|bool>    # Active (1) if value == this literal.
-                          # in: [ <v1>, <v2>, ... ]       # Active if value is in the list.
-                          # match: '^regex$'              # Active if value matches this regex.
-
-            # ---------- FUNCTIONS ----------
-            # Set function_only: true if this job only provides functions (no metrics).
-            function_only: <true|false>                    # OPTIONAL. Default: false.
-
-            # Expose SQL queries as interactive table views in Netdata's Live tab.
-            functions:
-              - id: <function_id>                          # REQUIRED. Unique identifier.
-                name: <display_name>                       # OPTIONAL. Derived from id if not set.
-                description: <help_text>                   # OPTIONAL. Shown in the UI.
-                query: |                                   # REQUIRED. SQL to execute.
-                  SELECT ...
-                timeout: <seconds>                         # OPTIONAL. Query timeout.
-                limit: <max_rows>                          # OPTIONAL. Default: 100.
-                default_sort: <column_name>                # OPTIONAL. Initial sort column.
-                default_sort_desc: <true|false>            # OPTIONAL. Default: true.
-                columns:                                   # OPTIONAL. Override column metadata.
-                  <column_name>:
-                    type: <string|integer|float|boolean|duration|timestamp>
-                    units: <unit_string>
-                    tooltip: <hover_text>
-                    visible: <true|false>
-                    sortable: <true|false>
-            ```
+            The following options can be defined globally: `update_every`, `autodetection_retry`.
           folding:
             title: Config options
             enabled: true
           list:
             - name: update_every
-              description: Data collection interval (seconds).
+              description: Data collection interval, in seconds.
               default_value: 1
               required: false
-              group: Collection
+              group: Base
             - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Not used for this collector. Set 0 to disable.
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
               default_value: 0
               required: false
-              group: Collection
-
+              group: Base
             - name: driver
-              description: >
-                SQL driver to use. Supported values: `mysql`, `pgx`, `oracle`, `sqlserver`, `azuresql`.
+              description: "Database to connect to: `mysql` for MySQL and MariaDB, `pgx` for PostgreSQL, `oracle` for Oracle Database, `sqlserver` for Microsoft SQL Server, `azuresql` for Azure SQL."
               default_value: mysql
               required: true
-              group: Target
+              group: Base
             - name: dsn
-              description: >
-                Database connection string (DSN). The format depends on the selected driver (
-                [MySQL](https://github.com/go-sql-driver/mysql#dsn-data-source-name),
-                [PostgreSQL](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-URIS),
-                [MS SQL Server](https://github.com/microsoft/go-mssqldb#connection-parameters-and-dsn)).
+              description: Connection string of the database, in the format of the selected driver.
               default_value: ""
               required: true
-              group: Target
-            - name: cloud_auth.provider
-              description: Cloud auth provider (`none` or `azure_ad`). Supported for `pgx`, `sqlserver`, and `azuresql`.
-              default_value: none
-              required: false
-              group: Cloud Auth
-            - name: cloud_auth.azure_ad.mode
-              description: Azure AD credential mode (`service_principal`, `managed_identity`, or `default`). Required when `cloud_auth.provider` is `azure_ad`.
-              default_value: ""
-              required: true
-              group: Cloud Auth/Azure
-            - name: cloud_auth.azure_ad.mode_service_principal.tenant_id
-              description: Azure tenant ID. Required for `service_principal` mode.
-              default_value: ""
-              required: false
-              group: Cloud Auth/Azure
-            - name: cloud_auth.azure_ad.mode_service_principal.client_id
-              description: Azure client ID. Required for `service_principal` mode.
-              default_value: ""
-              required: false
-              group: Cloud Auth/Azure
-            - name: cloud_auth.azure_ad.mode_service_principal.client_secret
-              description: Azure client secret for `service_principal` mode.
-              default_value: ""
-              required: false
-              group: Cloud Auth/Azure
-            - name: cloud_auth.azure_ad.mode_managed_identity.client_id
-              description: Optional client ID of a user-assigned managed identity (`managed_identity` mode).
-              default_value: ""
-              required: false
-              group: Cloud Auth/Azure
+              group: Base
+              detailed_description: |
+                | Driver | DSN | Format |
+                |:-------|:----|:-------|
+                | `mysql` | `netdata:password@tcp(127.0.0.1:3306)/` | [go-sql-driver/mysql](https://github.com/go-sql-driver/mysql#dsn-data-source-name) |
+                | `mysql`, local socket | `netdata:password@unix(/var/run/mysqld/mysqld.sock)/` | |
+                | `pgx` | `postgres://netdata:password@127.0.0.1:5432/postgres` | [PostgreSQL connection strings](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING) |
+                | `pgx`, local socket | `host=/var/run/postgresql dbname=postgres user=netdata` | |
+                | `oracle` | `oracle://netdata:password@127.0.0.1:1521/ORCLPDB1` | [go-ora](https://github.com/sijms/go-ora) |
+                | `sqlserver`, `azuresql` | `sqlserver://netdata:password@127.0.0.1:1433?database=master` | [go-mssqldb](https://github.com/microsoft/go-mssqldb#connection-parameters-and-dsn) |
 
+                In the URL formats, percent-encode reserved characters in the user name and password (`@` as `%40`). The
+                password can come from a secret instead of the file, for example `${env:DB_PASSWORD}`.
             - name: timeout
-              description: Query and connection check timeout (seconds).
+              description: Query timeout, in seconds.
               default_value: 5
               required: false
-              group: Connection
-
-            - name: static_labels
-              description: >
-                A map of static labels added to every chart created by this job.
-                Useful for tagging charts with environment, region, or role.
-              default_value: "{}"
-              required: false
-              group: Labels
-
-            - name: queries
-              description: >
-                A list of reusable queries. Metric blocks can reference these via `query_ref` to avoid repeating SQL. See [Configuration Structure](#configuration) for details.
-              default_value: "[]"
-              required: false
-              group: Queries & Metrics
-            - name: metrics
-              description: >
-                A list of metric blocks. Each block defines how a query is executed and how its result is transformed into one or more charts. See [Configuration Structure](#configuration) for details.
-              default_value: "[]"
-              required: false
-              group: Queries & Metrics
-
-            - name: functions
-              description: >
-                A list of SQL functions exposed as interactive table views in Netdata's Live tab.
-                Each function runs a SQL query and displays results in a filterable, sortable table.
-                See [Live Data](#live-data) for details.
-              default_value: "[]"
-              required: false
-              group: Functions
-            - name: functions[].id
-              description: Unique identifier for this function.
-              default_value: ""
-              required: true
-              group: Functions
-            - name: functions[].name
-              description: Display name shown in the UI. Auto-derived from ID if not set.
-              default_value: ""
-              required: false
-              group: Functions
-            - name: functions[].description
-              description: Help text shown in the UI.
-              default_value: ""
-              required: false
-              group: Functions
-            - name: functions[].query
-              description: SQL query to execute when this function is called.
-              default_value: ""
-              required: true
-              group: Functions
-            - name: functions[].timeout
-              description: Query timeout (seconds). Uses collector timeout if not set.
-              default_value: ""
-              required: false
-              group: Functions
-            - name: functions[].limit
-              description: Maximum rows to return.
-              default_value: 100
-              required: false
-              group: Functions
-            - name: functions[].default_sort
-              description: Column name for initial sort order.
-              default_value: ""
-              required: false
-              group: Functions
-            - name: functions[].default_sort_desc
-              description: Sort in descending order by default.
-              default_value: true
-              required: false
-              group: Functions
-            - name: functions[].columns
-              description: >
-                Override auto-detected column metadata. Map of column name to settings
-                (type, units, tooltip, visible, sortable).
-              default_value: "{}"
-              required: false
-              group: Functions
-            - name: function_only
-              description: >
-                Set to true if this job only provides functions (no metrics).
-                When enabled, metrics configuration is not required and no charts are created.
-              default_value: false
-              required: false
-              group: Functions
-
+              group: Base
+              detailed_description: |
+                Applies to the connection check and to each query separately. When one query times out, the job collects
+                nothing in that interval. Zero means no limit.
             - name: vnode
-              description: Associates this data collection job with a Virtual Node.
+              description: Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
               default_value: ""
               required: false
-              group: Virtual Node
+              group: Base
             - name: ha
               description: "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group."
               default_value: ""
               required: false
-              group: Virtual Node
+              group: Base
               detailed_description: |
                 A job is identified by its name: give it the same name on every Agent.
+
+            - name: cloud_auth.provider
+              description: Authentication provider. `none` uses the credentials in `dsn`; `azure_ad` signs in with a Microsoft Entra ID token and needs the `pgx`, `sqlserver`, or `azuresql` driver.
+              default_value: none
+              required: false
+              group: Cloud Auth
+              detailed_description: |
+                With `azure_ad`, leave the password out of `dsn`:
+
+                - `pgx`: keep the user name. It is the PostgreSQL role of the service principal or managed identity.
+                - `sqlserver`, `azuresql`: leave out the user name too, and use the `sqlserver://` format.
+            - name: cloud_auth.azure_ad.mode
+              description: How Netdata obtains the Microsoft Entra ID token. `service_principal` uses an app registration with a client secret, `managed_identity` the identity of the Azure resource running Netdata, and `default` the Azure SDK credential chain.
+              default_value: default
+              required: true
+              group: Cloud Auth
+              detailed_description: |
+                Required in the configuration file whenever `cloud_auth.provider` is `azure_ad`; the configuration form
+                preselects `default`. The `default` chain tries environment credentials, a managed identity, and local
+                developer sign-ins in turn, which suits development more than production.
+            - name: cloud_auth.azure_ad.mode_service_principal.tenant_id
+              description: Directory (tenant) ID of the Microsoft Entra tenant that holds the service principal. Required in `service_principal` mode.
+              default_value: ""
+              required: true
+              group: Cloud Auth
+            - name: cloud_auth.azure_ad.mode_service_principal.client_id
+              description: Application (client) ID of the service principal. Required in `service_principal` mode.
+              default_value: ""
+              required: true
+              group: Cloud Auth
+            - name: cloud_auth.azure_ad.mode_service_principal.client_secret
+              description: Client secret of the service principal. Required in `service_principal` mode.
+              default_value: ""
+              required: true
+              group: Cloud Auth
+            - name: cloud_auth.azure_ad.mode_managed_identity.client_id
+              description: Client ID of a user-assigned managed identity. Leave empty to use the system-assigned identity of the Azure resource.
+              default_value: ""
+              required: false
+              group: Cloud Auth
+
+            - name: queries
+              description: Queries that several metric blocks can share. Each one runs once per data collection, however many blocks use it.
+              default_value: ""
+              required: false
+              group: Reusable Queries
+              detailed_description: |
+                Use a reusable query when several blocks need the same rows, for example to chart each database and
+                their total. Every query on this list runs, even when no block uses it.
+            - name: queries[].id
+              description: Name of the query, unique in this job. Metric blocks refer to it in `query_ref`.
+              default_value: ""
+              required: true
+              group: Reusable Queries
+            - name: queries[].query
+              description: SQL statement that returns the rows to chart.
+              default_value: ""
+              required: true
+              group: Reusable Queries
+
+            - name: metrics
+              description: Charts to create. Each block reads the rows of one query and turns them into one or more charts.
+              default_value: ""
+              required: false
+              group: Metrics
+              detailed_description: |
+                Required unless `function_only` is set. A block turns the rows of its query into chart values:
+
+                | The query returns | The chart shows |
+                |:------------------|:----------------|
+                | A number with a fraction | The whole part: `0.97` becomes 0. Scale it in the query, as in `ratio * 100` |
+                | A boolean | 1 for true, 0 for false. The words `yes`, `on`, and `up` also count as true |
+                | `NULL` or other text | 0. Use `status_when` to chart a text state |
+                | Several rows with the same labels, or without labels | Their sum |
+                | No row, or no column or name that matches `source` | A gap |
+            - name: metrics[].id
+              description: Name of the block, unique in this job. It appears in errors and labels the timing chart of the block's own query.
+              default_value: ""
+              required: true
+              group: Metrics
+            - name: metrics[].query
+              description: SQL statement that returns the rows to chart. Set either this or `query_ref`.
+              default_value: ""
+              required: false
+              group: Metrics
+            - name: metrics[].query_ref
+              description: ID of the reusable query to read. Set either this or `query`.
+              default_value: ""
+              required: false
+              group: Metrics
+            - name: metrics[].mode
+              description: How to read the result. `columns` takes each dimension from its own column; `kv` takes names from one column and values from another.
+              default_value: columns
+              required: false
+              group: Metrics
+              detailed_description: |
+                | Mode | The query returns | Example |
+                |:-----|:------------------|:--------|
+                | `columns` | Each metric in its own column | `SELECT datname, numbackends, blks_hit FROM pg_stat_database` |
+                | `kv` | Each metric in its own row | `SELECT state, count(*) AS cnt FROM pg_stat_activity GROUP BY state` |
+
+                In `kv` mode, only the names that a dimension lists in `source` are charted. A new name in the result
+                needs a new dimension.
+            - name: metrics[].kv_mode.name_col
+              description: Result column with the names that dimensions refer to in `source`, such as `state`. Required in `kv` mode.
+              default_value: ""
+              required: true
+              group: Metrics
+            - name: metrics[].kv_mode.value_col
+              description: Result column with the value of each name, such as `cnt`. Required in `kv` mode.
+              default_value: ""
+              required: true
+              group: Metrics
+            - name: metrics[].labels_from_row
+              description: Columns that become chart labels. Every combination of label values gets its own charts. Leave empty to add up all rows.
+              default_value: ""
+              required: false
+              group: Metrics
+              detailed_description: |
+                Choose columns with few, stable values, such as a database or table name. The charts of a value stay
+                until the job restarts, even when the query no longer returns it.
+
+                Values that differ only in letter case, or in a space, `.`, or `_`, share one chart.
+            - name: metrics[].labels_from_row[].source
+              description: Name of the result column that holds the label value.
+              default_value: ""
+              required: true
+              group: Metrics
+            - name: metrics[].labels_from_row[].name
+              description: Name of the label on the charts, such as `db`.
+              default_value: ""
+              required: true
+              group: Metrics
+            - name: metrics[].charts
+              description: Charts to build from the result.
+              default_value: ""
+              required: true
+              group: Metrics
+            - name: metrics[].charts[].title
+              description: Chart title on the dashboard.
+              default_value: ""
+              required: true
+              group: Metrics
+            - name: metrics[].charts[].context
+              description: "Identifier of the chart on dashboards and in alerts. Netdata adds a prefix with the driver: `uptime` becomes `sql.pgx_uptime`."
+              default_value: ""
+              required: true
+              group: Metrics
+              detailed_description: |
+                Alert templates refer to the full name, for example `on: sql.pgx_uptime`. Give each chart of a block its
+                own context.
+            - name: metrics[].charts[].family
+              description: Dashboard section of the chart. Separate nested sections with `/`, as in `connections/states`.
+              default_value: ""
+              required: true
+              group: Metrics
+            - name: metrics[].charts[].units
+              description: Unit of the values, such as `connections`, `bytes`, or `queries/s`.
+              default_value: ""
+              required: true
+              group: Metrics
+            - name: metrics[].charts[].type
+              description: How the chart is drawn. `stacked` suits dimensions that are parts of a whole.
+              default_value: line
+              required: false
+              group: Metrics
+            - name: metrics[].charts[].algorithm
+              description: How the values are charted. `absolute` charts them as they are; `incremental` charts the change per second of a counter that only grows.
+              default_value: absolute
+              required: false
+              group: Metrics
+              detailed_description: |
+                Most statistics views return counters that only grow, such as `blks_read` in `pg_stat_database`. Chart
+                them with `incremental` and a unit per second.
+            - name: metrics[].charts[].dims
+              description: Values on the chart, one line each.
+              default_value: ""
+              required: true
+              group: Metrics
+            - name: metrics[].charts[].dims[].name
+              description: Name in the chart legend. Names in one chart must differ in more than letter case.
+              default_value: ""
+              required: true
+              group: Metrics
+            - name: metrics[].charts[].dims[].source
+              description: "Where the value comes from: the name of a result column in `columns` mode, or a name from the name column in `kv` mode."
+              default_value: ""
+              required: true
+              group: Metrics
+              detailed_description: |
+                Names are case-sensitive. PostgreSQL returns unquoted column names in lower case, Oracle in upper case.
+            - name: metrics[].charts[].dims[].status_when
+              description: Chart 1 when the value meets a condition and 0 when it does not, instead of the value itself. Set exactly one of `equals`, `in`, and `match`.
+              default_value: ""
+              required: false
+              group: Metrics
+              detailed_description: |
+                When several rows share the chart, one match is enough for 1.
+
+                Booleans arrive as `true` and `false` from PostgreSQL and SQL Server, and as `1` and `0` from MySQL and
+                MariaDB.
+            - name: metrics[].charts[].dims[].status_when.equals
+              description: Value that counts as a match. The comparison is exact and case-sensitive.
+              default_value: ""
+              required: false
+              group: Metrics
+            - name: metrics[].charts[].dims[].status_when.in
+              description: Values that count as a match. The comparison is exact and case-sensitive.
+              default_value: ""
+              required: false
+              group: Metrics
+            - name: metrics[].charts[].dims[].status_when.match
+              description: Regular expression ([RE2 syntax](https://github.com/google/re2/wiki/Syntax)) to look for in the value.
+              default_value: ""
+              required: false
+              group: Metrics
+              detailed_description: |
+                A match anywhere in the value counts. Use `^` and `$` to match the whole value.
+
+            - name: static_labels
+              description: Labels to add to every chart of this job, such as `env` with the value `production`.
+              default_value: ""
+              required: false
+              group: Static Labels
+              detailed_description: |
+                A row label with the same name replaces the static label.
+
+            - name: function_only
+              description: Provide only Functions and no charts. `metrics` must then be empty.
+              default_value: false
+              required: false
+              group: Functions
+            - name: functions
+              description: Queries to run on demand from the Live tab. Each one shows its result as a table.
+              default_value: ""
+              required: false
+              group: Functions
+            - name: functions[].id
+              description: Name of the Function, unique in this job. It cannot contain `:`.
+              default_value: ""
+              required: true
+              group: Functions
+            - name: functions[].name
+              description: "Name in the Live tab. Leave empty to derive it from `id`: `slow-queries` becomes `Slow Queries`."
+              default_value: ""
+              required: false
+              group: Functions
+            - name: functions[].description
+              description: What the table shows, for the person who opens it. Leave empty to show a generic text.
+              default_value: ""
+              required: false
+              group: Functions
+            - name: functions[].query
+              description: SQL statement that returns the rows of the table. It runs each time the table is opened or refreshed.
+              default_value: ""
+              required: true
+              group: Functions
+              detailed_description: |
+                When the query can return more rows than `limit`, sort it with `ORDER BY`, so that the rows that matter
+                come first.
+            - name: functions[].timeout
+              description: Query timeout of this Function, in seconds. Leave empty to use `timeout` of the job.
+              default_value: ""
+              required: false
+              group: Functions
+            - name: functions[].limit
+              description: Maximum number of rows in the table. Netdata does not read the rows after it.
+              default_value: 100
+              required: false
+              group: Functions
+            - name: functions[].default_sort
+              description: Result column that the table is sorted by when it opens.
+              default_value: ""
+              required: false
+              group: Functions
+            - name: functions[].default_sort_desc
+              description: Start with the highest values of `default_sort`.
+              default_value: true
+              required: false
+              group: Functions
+            - name: functions[].columns
+              description: How to show individual columns, by result column name. Columns without settings follow the type that the database reports.
+              default_value: ""
+              required: false
+              group: Functions
+              detailed_description: |
+                | Setting | Effect | Default |
+                |:--------|:-------|:--------|
+                | `type` | How values are formatted, filtered, and sorted: `string`, `integer`, `float`, `boolean`, `duration`, or `timestamp` | The type that the database reports |
+                | `units` | Unit of the values, such as `bytes` or `milliseconds` | None; seconds for `duration` |
+                | `tooltip` | Text shown over the column header | The column name |
+                | `visible` | Show the column when the table opens | `yes` |
+                | `sortable` | Let people sort the table by this column | `yes` |
+
+                A `duration` is a number. Convert an SQL interval first, for example with
+                `EXTRACT(EPOCH FROM now() - query_start)::float8` in PostgreSQL. A `timestamp` is a date and time
+                column, or a number of milliseconds since 1970.
         examples:
           folding:
             title: Config
             enabled: true
           list:
-            - name: Azure SQL with service principal (azuresql)
+            - name: Chart one value
               description: |
-                SQL Server query example against Azure SQL using Microsoft Entra service principal authentication.
+                The smallest job: one query, one chart, one value. It creates the chart `sql.pgx_uptime` with the uptime
+                of a PostgreSQL server.
               config: |
                 jobs:
-                  - name: azure_sql_connections
+                  - name: local
+                    driver: pgx
+                    dsn: postgres://netdata:password@127.0.0.1:5432/postgres
+                    metrics:
+                      - id: uptime
+                        query: SELECT EXTRACT(EPOCH FROM now() - pg_postmaster_start_time()) AS uptime
+                        charts:
+                          - title: PostgreSQL uptime
+                            context: uptime
+                            family: uptime
+                            units: seconds
+                            dims:
+                              - name: uptime
+                                source: uptime
+            - name: One chart per database
+              description: |
+                The query returns a row for each PostgreSQL database, and `labels_from_row` gives each row its own
+                charts. The second chart reads counters, so it uses `incremental` to show blocks per second.
+              config: |
+                jobs:
+                  - name: local
+                    driver: pgx
+                    dsn: postgres://netdata:password@127.0.0.1:5432/postgres
+                    metrics:
+                      - id: databases
+                        query: |
+                          SELECT datname, numbackends, blks_hit, blks_read
+                          FROM pg_stat_database
+                          WHERE datname IS NOT NULL
+                        labels_from_row:
+                          - source: datname
+                            name: database
+                        charts:
+                          - title: Database connections
+                            context: database_connections
+                            family: databases/connections
+                            units: connections
+                            dims:
+                              - name: connections
+                                source: numbackends
+                          - title: Database block reads
+                            context: database_block_reads
+                            family: databases/io
+                            units: blocks/s
+                            type: stacked
+                            algorithm: incremental
+                            dims:
+                              - name: cache
+                                source: blks_hit
+                              - name: disk
+                                source: blks_read
+            - name: Metrics in rows instead of columns
+              description: |
+                `SHOW GLOBAL STATUS` in MySQL and MariaDB returns one row per metric: a name and a value. `kv` mode
+                picks the rows by name.
+              config: |
+                jobs:
+                  - name: local
+                    driver: mysql
+                    dsn: netdata:password@tcp(127.0.0.1:3306)/
+                    metrics:
+                      - id: threads
+                        query: SHOW GLOBAL STATUS LIKE 'Threads_%'
+                        mode: kv
+                        kv_mode:
+                          name_col: Variable_name
+                          value_col: Value
+                        charts:
+                          - title: Threads
+                            context: threads
+                            family: threads
+                            units: threads
+                            dims:
+                              - name: connected
+                                source: Threads_connected
+                              - name: running
+                                source: Threads_running
+            - name: States as 0 and 1
+              description: |
+                `status_when` charts a text state as 0 or 1, which an alert can check. Each SQL Server database gets a
+                chart with 1 for its current state.
+              config: |
+                jobs:
+                  - name: local
+                    driver: sqlserver
+                    dsn: sqlserver://netdata:password@127.0.0.1:1433
+                    metrics:
+                      - id: database_state
+                        query: SELECT name, state_desc FROM sys.databases
+                        labels_from_row:
+                          - source: name
+                            name: database
+                        charts:
+                          - title: Database state
+                            context: database_state
+                            family: databases/state
+                            units: state
+                            dims:
+                              - name: online
+                                source: state_desc
+                                status_when:
+                                  equals: ONLINE
+                              - name: recovering
+                                source: state_desc
+                                status_when:
+                                  in: [RESTORING, RECOVERING]
+                              - name: unavailable
+                                source: state_desc
+                                status_when:
+                                  in: [OFFLINE, RECOVERY_PENDING, SUSPECT, EMERGENCY]
+            - name: One query for several blocks
+              description: |
+                The first block charts each database, the second their total. Both read the same rows, so the query runs
+                once per collection.
+              config: |
+                jobs:
+                  - name: local
+                    driver: pgx
+                    dsn: postgres://netdata:password@127.0.0.1:5432/postgres
+                    queries:
+                      - id: connections
+                        query: SELECT datname, numbackends FROM pg_stat_database WHERE datname IS NOT NULL
+                    metrics:
+                      - id: per_database
+                        query_ref: connections
+                        labels_from_row:
+                          - source: datname
+                            name: database
+                        charts:
+                          - title: Database connections
+                            context: database_connections
+                            family: connections
+                            units: connections
+                            dims:
+                              - name: connections
+                                source: numbackends
+                      - id: total
+                        query_ref: connections
+                        charts:
+                          - title: Connections in all databases
+                            context: connections
+                            family: connections
+                            units: connections
+                            dims:
+                              - name: connections
+                                source: numbackends
+            - name: Slow queries in the Live tab
+              description: |
+                A job without charts. Its Function lists the PostgreSQL queries with the most execution time, and needs
+                the `pg_stat_statements` extension.
+              config: |
+                jobs:
+                  - name: local
+                    driver: pgx
+                    dsn: postgres://netdata:password@127.0.0.1:5432/postgres
+                    function_only: yes
+                    functions:
+                      - id: slow-queries
+                        description: Queries with the most execution time since the last statistics reset.
+                        query: |
+                          SELECT LEFT(query, 200) AS query, calls, total_exec_time, mean_exec_time, rows
+                          FROM pg_stat_statements
+                          ORDER BY total_exec_time DESC
+                          LIMIT 100
+                        default_sort: total_exec_time
+                        columns:
+                          total_exec_time:
+                            type: duration
+                            units: milliseconds
+                          mean_exec_time:
+                            type: duration
+                            units: milliseconds
+            - name: Azure SQL with a service principal
+              description: |
+                Netdata signs in with an app registration. The DSN carries no user name or password.
+              config: |
+                jobs:
+                  - name: azure_sql
                     driver: azuresql
-                    dsn: "sqlserver://my-server.database.windows.net:1433?database=master"
-                    timeout: 5
+                    dsn: sqlserver://my-server.database.windows.net:1433?database=my-database
                     cloud_auth:
                       provider: azure_ad
                       azure_ad:
@@ -428,424 +655,183 @@ modules:
                         mode_service_principal:
                           tenant_id: "00000000-0000-0000-0000-000000000000"
                           client_id: "11111111-1111-1111-1111-111111111111"
-                          client_secret: "super-secret-value"
+                          client_secret: "${env:AZURE_CLIENT_SECRET}"
                     metrics:
-                      - id: user_connections
-                        mode: columns
-                        query: |
-                          SELECT COUNT(*) AS connections
-                          FROM sys.dm_exec_sessions
-                          WHERE is_user_process = 1;
+                      - id: sessions
+                        query: SELECT COUNT(*) AS sessions FROM sys.dm_exec_sessions WHERE is_user_process = 1
                         charts:
-                          - title: "Azure SQL user connections"
-                            context: sql.azure_sql_user_connections
-                            family: connections
+                          - title: User sessions
+                            context: user_sessions
+                            family: sessions
                             units: sessions
                             dims:
-                              - name: users
-                                source: connections
-
-            - name: Azure PostgreSQL with default credential (pgx)
+                              - name: sessions
+                                source: sessions
+            - name: Azure Database for PostgreSQL with a managed identity
               description: |
-                PostgreSQL query example against Azure Database for PostgreSQL using the default Azure credential chain.
+                Netdata runs on an Azure resource and signs in with its system-assigned managed identity. The user in
+                the DSN is the PostgreSQL role of that identity.
               config: |
                 jobs:
-                  - name: azure_pg_uptime
+                  - name: azure_postgres
                     driver: pgx
-                    dsn: 'postgresql://netdata@myserver.postgres.database.azure.com:5432/postgres?sslmode=require'
-                    timeout: 5
+                    dsn: postgres://netdata-vm@my-server.postgres.database.azure.com:5432/postgres?sslmode=require
                     cloud_auth:
                       provider: azure_ad
                       azure_ad:
-                        mode: default
-                    metrics:
-                      - id: uptime
-                        mode: columns
-                        query: |
-                          SELECT EXTRACT(EPOCH FROM (now() - pg_postmaster_start_time())) AS uptime_seconds;
-                        charts:
-                          - title: "Azure PostgreSQL uptime"
-                            context: sql.azure_pg_uptime
-                            family: uptime
-                            units: seconds
-                            dims:
-                              - name: uptime
-                                source: uptime_seconds
-
-            - name: Columns mode – per-database conflicts (with labels)
-              description: |
-                PostgreSQL example that collects database-level conflict counters from
-                `pg_stat_database_conflicts` and creates a separate chart instance per
-                database using `labels_from_row`.
-
-                The query:
-
-                ```sql
-                SELECT
-                  datname,
-                  confl_tablespace,
-                  confl_lock,
-                  confl_snapshot,
-                  confl_bufferpin,
-                  confl_deadlock
-                FROM pg_stat_database_conflicts;
-                ```
-
-                Example output:
-
-                | datname    | confl_tablespace | confl_lock | confl_snapshot | confl_bufferpin | confl_deadlock |
-                |------------|------------------|------------|----------------|-----------------|----------------|
-                | postgres   | 0                | 0          | 0              | 0               | 0              |
-                | production | 0                | 0          | 0              | 0               | 0              |
-
-                This configuration turns each row into a **chart instance** (one for
-                `db=postgres`, one for `db=production`) with five dimensions
-                (`confl_tablespace`, `confl_lock`, `confl_snapshot`, `confl_bufferpin`,
-                `confl_deadlock`).
-              config: |
-                jobs:
-                  - name: pg_conflicts_per_db
-                    driver: pgx
-                    dsn: 'postgresql://netdata:password@127.0.0.1:5432/postgres'
-                    timeout: 5
-
-                    metrics:
-                      - id: conflicts
-                        mode: columns
-                        query: |
-                          SELECT
-                            datname,
-                            confl_tablespace,
-                            confl_lock,
-                            confl_snapshot,
-                            confl_bufferpin,
-                            confl_deadlock
-                          FROM pg_stat_database_conflicts;
-                        labels_from_row:
-                          - source: datname
-                            name: db
-                        charts:
-                          - title: "PostgreSQL conflicts"
-                            context: sql.pg_conflicts
-                            family: conflicts
-                            units: conflicts
-                            type: line
-                            algorithm: absolute
-                            dims:
-                              - name: confl_tablespace
-                                source: confl_tablespace
-                              - name: confl_lock
-                                source: confl_lock
-                              - name: confl_snapshot
-                                source: confl_snapshot
-                              - name: confl_bufferpin
-                                source: confl_bufferpin
-                              - name: confl_deadlock
-                                source: confl_deadlock
-
-            - name: Columns mode – single numeric value (uptime)
-              description: |
-                PostgreSQL example that exposes a single numeric metric (server uptime in
-                seconds) as a one-dimension chart using columns mode.
-
-                The query:
-
-                ```sql
-                SELECT
-                  EXTRACT(
-                    EPOCH FROM (now() - pg_postmaster_start_time())
-                  ) AS uptime_seconds;
-                ```
-
-                Example output:
-
-                | uptime_seconds |
-                |----------------|
-                | 50.867359      |
-
-                This configuration maps the `uptime_seconds` column to a single
-                `uptime` dimension on the `sql.pg_uptime` chart.
-              config: |
-                jobs:
-                  - name: pg_uptime
-                    driver: pgx
-                    dsn: 'postgresql://netdata:password@127.0.0.1:5432/postgres'
-                    timeout: 5
-
-                    metrics:
-                      - id: uptime
-                        mode: columns
-                        query: |
-                          SELECT
-                            EXTRACT(
-                              EPOCH FROM (now() - pg_postmaster_start_time())
-                            ) AS uptime_seconds;
-                        charts:
-                          - title: "PostgreSQL uptime"
-                            context: sql.pg_uptime
-                            family: uptime
-                            units: seconds
-                            type: line
-                            algorithm: absolute
-                            dims:
-                              - name: uptime
-                                source: uptime_seconds
-
-            - name: KV mode – connection states as key/value pairs
-              description: |
-                PostgreSQL example that aggregates connection states from
-                `pg_stat_activity` and uses kv mode to map each state to a dimension.
-
-                The query:
-
-                ```sql
-                SELECT
-                  state,
-                  count(*) AS cnt
-                FROM pg_stat_activity
-                GROUP BY state;
-                ```
-
-                Example output:
-
-                | state                        | cnt |
-                |------------------------------|-----|
-                | active                       |   1 |
-                | idle                         |  14 |
-                | idle in transaction          |   7 |
-                | idle in transaction (aborted)|   1 |
-                | fastpath function call       |   1 |
-                | disabled                     |   1 |
-
-                With `mode: kv`, `state` becomes the **key** and `cnt` the **value**.
-                Each distinct `state` value is mapped to a chart dimension via `dims[*].source`.
-              config: |
-                jobs:
-                  - name: pg_activity_states
-                    driver: pgx
-                    dsn: 'postgresql://netdata:password@127.0.0.1:5432/postgres'
-                    timeout: 5
-
-                    metrics:
-                      - id: activity_states
-                        mode: kv
-                        query: |
-                          SELECT
-                            state,
-                            count(*) AS cnt
-                          FROM pg_stat_activity
-                          GROUP BY state;
-                        kv_mode:
-                          name_col: state
-                          value_col: cnt
-                        charts:
-                          - title: "PostgreSQL connection states"
-                            context: sql.pg_activity_states
-                            family: connections
-                            units: connections
-                            type: stacked
-                            algorithm: absolute
-                            dims:
-                              - name: active
-                                source: active
-                              - name: idle
-                                source: idle
-                              - name: idle_in_transaction
-                                source: "idle in transaction"
-                              - name: idle_in_transaction_aborted
-                                source: "idle in transaction (aborted)"
-                              - name: fastpath_function_call
-                                source: "fastpath function call"
-                              - name: disabled
-                                source: disabled
-
-            - name: Columns mode – map state values to a status metric
-              description: |
-                Simple PostgreSQL example that turns a boolean-like state into a 0/1
-                status metric using `status_when`.
-
-                The query:
-
-                ```sql
-                SELECT pg_is_in_recovery();
-                ```
-
-                Example output:
-
-                | pg_is_in_recovery |
-                |-------------------|
-                | f                 |
-
-                This configuration creates a single chart with two status dimensions:
-                  - `in_recovery` becomes **1 when the value is `"t"`** and **0 otherwise**.
-                  - `not_in_recovery` becomes **1 when the value is `"f"`** and **0 otherwise**.
-              config: |
-                jobs:
-                  - name: pg_recovery_status
-                    driver: pgx
-                    dsn: 'postgresql://netdata:password@127.0.0.1:5432/postgres'
-                    timeout: 5
-
-                    metrics:
-                      - id: recovery_status
-                        mode: columns
-                        query: |
-                          SELECT pg_is_in_recovery();
-                        charts:
-                          - title: "PostgreSQL recovery status"
-                            context: sql.pg_recovery_status
-                            family: state
-                            units: status
-                            type: line
-                            algorithm: absolute
-                            dims:
-                              - name: in_recovery
-                                source: pg_is_in_recovery
-                                status_when:
-                                  equals: "t"
-                              - name: not_in_recovery
-                                source: pg_is_in_recovery
-                                status_when:
-                                  equals: "f"
-
-            - name: Function-only mode – slow query analysis
-              description: |
-                PostgreSQL example that provides an interactive slow query analysis view
-                without collecting any time-series metrics.
-
-                This is useful for ad-hoc troubleshooting via the Netdata **Live** tab.
-                The function queries `pg_stat_statements` to show the slowest queries
-                sorted by total execution time.
-              config: |
-                jobs:
-                  - name: pg_slow_queries
-                    driver: pgx
-                    dsn: 'postgresql://netdata:password@127.0.0.1:5432/postgres'
-                    timeout: 10
-                    function_only: true
-
-                    functions:
-                      - id: slow-queries
-                        name: Slow Queries
-                        description: Top queries by total execution time from pg_stat_statements
-                        query: |
-                          SELECT
-                            queryid,
-                            LEFT(query, 100) AS query,
-                            calls,
-                            total_exec_time,
-                            mean_exec_time,
-                            rows
-                          FROM pg_stat_statements
-                          ORDER BY total_exec_time DESC
-                        limit: 100
-                        default_sort: total_exec_time
-                        default_sort_desc: true
-                        columns:
-                          total_exec_time:
-                            type: duration
-                            units: milliseconds
-                            tooltip: Total time spent executing this query
-                          mean_exec_time:
-                            type: duration
-                            units: milliseconds
-                            tooltip: Average execution time per call
-
-            - name: Combined metrics and functions
-              description: |
-                PostgreSQL example that collects time-series metrics AND provides
-                interactive function views in the same job.
-
-                - The `metrics` block creates charts for connection states.
-                - The `functions` block provides an interactive activity view.
-              config: |
-                jobs:
-                  - name: pg_combined
-                    driver: pgx
-                    dsn: 'postgresql://netdata:password@127.0.0.1:5432/postgres'
-                    timeout: 5
-
-                    # Time-series metrics
+                        mode: managed_identity
                     metrics:
                       - id: connections
-                        mode: kv
-                        query: |
-                          SELECT state, count(*) AS cnt
-                          FROM pg_stat_activity
-                          GROUP BY state
-                        kv_mode:
-                          name_col: state
-                          value_col: cnt
+                        query: SELECT count(*) AS connections FROM pg_stat_activity
                         charts:
-                          - title: "Connection states"
-                            context: sql.pg_connections
+                          - title: Connections
+                            context: connections
                             family: connections
                             units: connections
-                            type: stacked
                             dims:
-                              - name: active
-                                source: active
-                              - name: idle
-                                source: idle
-
-                    # Interactive functions
-                    functions:
-                      - id: active-sessions
-                        name: Active Sessions
-                        description: Currently running queries
-                        query: |
-                          SELECT
-                            pid,
-                            usename,
-                            datname,
-                            state,
-                            query_start,
-                            LEFT(query, 200) AS query
-                          FROM pg_stat_activity
-                          WHERE state = 'active'
-                        limit: 50
-                        columns:
-                          query_start:
-                            type: timestamp
+                              - name: connections
+                                source: connections
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "`dial tcp 127.0.0.1:5432: connect: connection refused`"
+            when: |
+              At job start, after `check failed: connect to <driver>`. The message has the address from `dsn`.
+            cause: |
+              Nothing accepts connections at the host and port in `dsn`: the database is stopped, listens on another
+              address, or is behind a firewall.
+            fix: |
+              Connect from the Netdata host with the client of the database, for example
+              `psql 'postgres://netdata@127.0.0.1:5432/postgres'`. Correct the address in `dsn`, or open the port.
+          - error: "`failed SASL auth: FATAL: password authentication failed for user \"netdata\" (SQLSTATE 28P01)`"
+            when: |
+              At job start, with PostgreSQL. MySQL and MariaDB report `Access denied for user`, SQL Server
+              `Login failed for user`.
+            cause: |
+              The user name or password in `dsn` is wrong.
+            fix: |
+              Correct the credentials. In the URL formats, percent-encode reserved characters in the password (`@` as
+              `%40`).
+          - error: "`open <driver> connection: the DSN is not a valid URL (special characters in the user name and password must be percent-encoded)`"
+            when: |
+              With `oracle`, `sqlserver`, or `azuresql`. `pgx` reports `cannot parse` and `failed to parse as URL`.
+            cause: |
+              `dsn` has a character that is not allowed in a URL, usually in the password.
+            fix: |
+              Percent-encode the character, for example `%` as `%25`, `/` as `%2F`, and `#` as `%23`.
+          - error: "`check failed: metrics[1] (\"orders\") query failed: ERROR: permission denied for table orders (SQLSTATE 42501)`"
+            when: |
+              The message names the metric block by position and `id`, or the reusable query by `id`. The rest comes
+              from the database.
+            cause: |
+              The database user cannot read a table or view in the query.
+            fix: |
+              Grant the access, in PostgreSQL for example:
+
+              ```sql
+              GRANT SELECT ON orders TO netdata;
+              ```
+          - error: "`check failed: metrics[1] (\"orders\") query failed: timeout: context deadline exceeded`"
+            cause: |
+              The query took longer than `timeout`.
+            fix: |
+              Make the query faster, with an index or a smaller range. If it has to take that long, raise `timeout` and
+              `update_every` of the job.
+          - error: "`init failed: metrics required (or set function_only: true)`"
+            cause: |
+              The job defines no metric block.
+            fix: |
+              Add a block under `metrics`, or set `function_only: yes` for a job that has only `functions`.
+          - error: "`init failed: cloud_auth.provider \"azure_ad\" is supported only for drivers pgx, sqlserver, azuresql`"
+            cause: |
+              `cloud_auth` is enabled for a driver that cannot sign in with a Microsoft Entra ID token.
+            fix: |
+              Set `driver` to `pgx`, `sqlserver`, or `azuresql`, or remove `cloud_auth` and use the credentials in
+              `dsn`.
+          - error: "A chart is empty or missing although the query returns rows"
+            cause: |
+              No column or name in the result equals the `source` of the dimension, or of the label in
+              `labels_from_row`. The comparison is case-sensitive, and Oracle returns unquoted column names in upper
+              case.
+            fix: |
+              Run the query with the client of the database and copy the names into `source`, and into `name_col`,
+              `value_col`, and `labels_from_row[].source` when you use them.
+          - error: "A chart shows 0 although the value is not 0"
+            cause: |
+              The value is a fraction below 1, or it is text. Netdata keeps the whole part of a number and reads text as
+              0.
+            fix: |
+              Scale fractions in the query, for example `ratio * 100` with the unit `%`. Chart text states with
+              `status_when`.
+          - error: "A Function shows `query timeout after 5s`"
+            cause: |
+              The query of the Function took longer than `functions[].timeout`, or `timeout` of the job when that is not
+              set.
+            fix: |
+              Raise `functions[].timeout`. It does not affect the metric queries of the job.
     functions:
       description: |
-        This collector supports user-defined SQL functions that expose query results as
-        interactive table views in Netdata's **Live** tab. Functions are configured per job
-        in the `functions` section of the job configuration. Since functions are entirely
-        user-defined, no predefined functions are listed here.
+        Every entry under `functions` becomes a table in the Live tab, under Databases, SQL, and the name of the job.
+        Opening it runs the query and shows the rows, which you can filter and sort.
 
-        In the Live tab, functions appear in a hierarchical menu:
-
-        ```
-        Databases
-        └── SQL
-            └── <job_name>
-                ├── <function_name_1>
-                └── <function_name_2>
-        ```
-
-        Each job creates its own group containing all functions defined for that job.
+        Functions need Netdata Cloud: connect the Agent and sign in with a role that can run them. Whoever can run a
+        Function sees everything its query returns, so leave out columns with personal or business data.
       list: []
     metrics:
       folding:
         title: Metrics
         enabled: false
       description: |
-        Metrics and charts are **defined by your SQL queries and metric blocks** at runtime. They differ by database engine, schema, and configuration, and may include, for example, connection counts, cache hit ratios, row throughput, lock statistics, or custom business KPIs. Use the **Metrics** tab on the job’s dashboard to see exactly what is collected for that job.
+        Your configuration defines the charts: titles, units, dimensions, and contexts, which start with the driver, as
+        in `sql.pgx_uptime`. Every chart has the `driver` label, the labels in `static_labels`, and the labels in
+        `labels_from_row`. The charts appear under the job's Virtual Node when `vnode` is set, otherwise under this
+        host.
 
-        :::tip
+        A value that the query did not return leaves a gap, not a zero.
 
-         To change what is collected, edit the `metrics` (and optionally `queries`) sections in `go.d/sql.conf` for the corresponding job. Each change is reflected in Netdata charts after the next data collection.
-
-        :::
-
+        The collector adds one chart of its own for each query, listed below.
       availability: []
       dynamic_context_prefixes:
         - prefix: sql.
           reason: >-
             Chart contexts come from the configured metric blocks and are generated at runtime as
             sql.<driver>_<context>.
-      scopes: []
+      scopes:
+        - name: query
+          description: A query of the job, with the context of the configured driver.
+          labels:
+            - name: driver
+              description: The `driver` of the job.
+            - name: query_id
+              description: The `id` of the reusable query, or of the metric block with its own query.
+          metrics:
+            - name: sql.mysql_query_time
+              description: SQL query execution time
+              unit: ms
+              chart_type: line
+              dimensions:
+                - name: duration
+            - name: sql.pgx_query_time
+              description: SQL query execution time
+              unit: ms
+              chart_type: line
+              dimensions:
+                - name: duration
+            - name: sql.oracle_query_time
+              description: SQL query execution time
+              unit: ms
+              chart_type: line
+              dimensions:
+                - name: duration
+            - name: sql.sqlserver_query_time
+              description: SQL query execution time
+              unit: ms
+              chart_type: line
+              dimensions:
+                - name: duration
+            - name: sql.azuresql_query_time
+              description: SQL query execution time
+              unit: ms
+              chart_type: line
+              dimensions:
+                - name: duration

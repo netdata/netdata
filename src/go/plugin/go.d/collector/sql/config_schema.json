@@ -6,522 +6,46 @@
     "properties": {
       "update_every": {
         "title": "Update every",
-        "description": "How often to collect metrics from the database, in seconds.",
+        "description": "Data collection interval, in seconds.",
         "type": "integer",
         "minimum": 1,
         "default": 1
       },
       "autodetection_retry": {
         "title": "Detection retry",
-        "description": "How often Netdata retries failed automatic detection jobs, in seconds. Set to 0 to disable retries.",
+        "description": "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.",
         "type": "integer",
         "minimum": 0,
         "default": 0
       },
       "driver": {
         "title": "Driver",
-        "description": "SQL driver / database engine to use. Supported values: `mysql` (MySQL/MariaDB), `pgx` (PostgreSQL), `oracle` (OracleDB), `sqlserver` (Microsoft SQL Server), `azuresql` (Microsoft SQL Server with Azure AD).",
+        "description": "Database to connect to: `mysql` for MySQL and MariaDB, `pgx` for PostgreSQL, `oracle` for Oracle Database, `sqlserver` for Microsoft SQL Server, `azuresql` for Azure SQL.",
         "type": "string",
         "enum": [
-          "azuresql",
           "mysql",
           "pgx",
           "oracle",
-          "sqlserver"
+          "sqlserver",
+          "azuresql"
         ],
         "default": "mysql"
       },
       "dsn": {
         "title": "DSN",
-        "description": "Database connection string (DSN). The format depends on the selected driver.",
+        "description": "Connection string of the database, in the format of the selected driver.",
         "type": "string"
       },
       "timeout": {
         "title": "Timeout",
-        "description": "Maximum time allowed for a single query and connection check, in seconds.",
+        "description": "Query timeout, in seconds.",
         "type": "number",
         "minimum": 0,
         "default": 5
       },
-      "cloud_auth": {
-        "title": "Cloud auth",
-        "description": "Optional cloud authentication settings. `azure_ad` is supported when driver is `pgx`, `sqlserver`, or `azuresql`.",
-        "type": "object",
-        "properties": {
-          "provider": {
-            "title": "Provider",
-            "description": "Cloud auth provider. Use `none` to disable cloud authentication.",
-            "type": "string",
-            "enum": [
-              "none",
-              "azure_ad"
-            ],
-            "default": "none"
-          }
-        },
-        "dependencies": {
-          "provider": {
-            "oneOf": [
-              {
-                "properties": {
-                  "provider": {
-                    "const": "none"
-                  }
-                }
-              },
-              {
-                "properties": {
-                  "provider": {
-                    "const": "azure_ad"
-                  },
-                  "azure_ad": {
-                    "title": "Azure AD",
-                    "description": "Microsoft Entra (Azure AD) settings used when provider is `azure_ad`.",
-                    "type": "object",
-                    "properties": {
-                      "mode": {
-                        "title": "Mode",
-                        "description": "Azure AD credential mode.",
-                        "type": "string",
-                        "enum": [
-                          "service_principal",
-                          "managed_identity",
-                          "default"
-                        ],
-                        "default": "default"
-                      }
-                    },
-                    "dependencies": {
-                      "mode": {
-                        "oneOf": [
-                          {
-                            "properties": {
-                              "mode": {
-                                "const": "service_principal"
-                              },
-                              "mode_service_principal": {
-                                "title": "Service Principal",
-                                "description": "Service principal settings used when mode is `service_principal`.",
-                                "type": "object",
-                                "properties": {
-                                  "tenant_id": {
-                                    "title": "Tenant ID",
-                                    "description": "Azure tenant ID.",
-                                    "type": "string"
-                                  },
-                                  "client_id": {
-                                    "title": "Client ID",
-                                    "description": "Service principal client ID.",
-                                    "type": "string"
-                                  },
-                                  "client_secret": {
-                                    "title": "Client Secret",
-                                    "description": "Service principal client secret.",
-                                    "type": "string"
-                                  }
-                                },
-                                "required": [
-                                  "tenant_id",
-                                  "client_id",
-                                  "client_secret"
-                                ]
-                              }
-                            },
-                            "required": [
-                              "mode_service_principal"
-                            ]
-                          },
-                          {
-                            "properties": {
-                              "mode": {
-                                "const": "managed_identity"
-                              },
-                              "mode_managed_identity": {
-                                "title": "Managed Identity",
-                                "description": "Managed identity settings used when mode is `managed_identity`.",
-                                "type": "object",
-                                "properties": {
-                                  "client_id": {
-                                    "title": "Client ID",
-                                    "description": "Optional client ID of a user-assigned managed identity.",
-                                    "type": "string"
-                                  }
-                                }
-                              }
-                            }
-                          },
-                          {
-                            "properties": {
-                              "mode": {
-                                "const": "default"
-                              }
-                            }
-                          }
-                        ]
-                      }
-                    },
-                    "required": [
-                      "mode"
-                    ]
-                  }
-                },
-                "required": [
-                  "azure_ad"
-                ]
-              }
-            ]
-          }
-        }
-      },
-      "static_labels": {
-        "title": "Static labels",
-        "description": "Key/value labels automatically added to every chart created by this job (for example `env=prod`, `region=eu-west`).",
-        "type": "object",
-        "additionalProperties": {
-          "type": "string"
-        }
-      },
-      "queries": {
-        "title": "Reusable queries",
-        "description": "Optional list of reusable SQL queries that metric blocks can reference via `query_ref` to avoid repeating SQL text.",
-        "type": "array",
-        "items": {
-          "title": "Query",
-          "type": "object",
-          "properties": {
-            "id": {
-              "title": "ID",
-              "description": "Unique query identifier referenced from metric blocks using `query_ref` within this job.",
-              "type": "string"
-            },
-            "query": {
-              "title": "Query",
-              "description": "SQL statement text executed when this query is referenced.",
-              "type": "string"
-            }
-          },
-          "required": ["id", "query"]
-        }
-      },
-      "metrics": {
-        "title": "Metric blocks",
-        "description": "List of metric blocks. Each block runs one query and maps its result set into one or more Netdata charts.",
-        "type": "array",
-        "items": {
-          "title": "Metric block",
-          "type": "object",
-          "properties": {
-            "id": {
-              "title": "ID",
-              "description": "Metric block identifier. Must be unique within this job.",
-              "type": "string"
-            },
-            "query_ref": {
-              "title": "Query ref",
-              "description": "Reference to a reusable query defined in `queries`. Exactly one of `query_ref` or `query` must be set.",
-              "type": "string"
-            },
-            "query": {
-              "title": "Inline query",
-              "description": "Inline SQL statement for this metric block. Exactly one of `query_ref` or `query` must be set.",
-              "type": "string"
-            },
-            "mode": {
-              "title": "Mode",
-              "description": "How to interpret the result rows. `columns` treats selected columns as metrics. `kv` treats one column as metric name (key) and another as its value.",
-              "type": "string",
-              "enum": [
-                "columns",
-                "kv"
-              ],
-              "default": "columns"
-            },
-            "labels_from_row": {
-              "title": "Labels from row",
-              "description": "Optional labels derived from result columns. Each unique combination of label values produces a separate chart instance.",
-              "type": "array",
-              "items": {
-                "title": "Label from row",
-                "type": "object",
-                "properties": {
-                  "source": {
-                    "title": "Source column",
-                    "description": "Name of the result column whose value will be used as the label value.",
-                    "type": "string"
-                  },
-                  "name": {
-                    "title": "Label key",
-                    "description": "Label key/name added to the chart (for example `db`, `schema`, `table`).",
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "source",
-                  "name"
-                ]
-              }
-            },
-            "charts": {
-              "title": "Charts",
-              "description": "One or more Netdata charts generated from this metric block.",
-              "type": "array",
-              "items": {
-                "title": "Chart",
-                "type": "object",
-                "properties": {
-                  "title": {
-                    "title": "Title",
-                    "description": "Human-friendly chart title shown in Netdata dashboards.",
-                    "type": "string"
-                  },
-                  "context": {
-                    "title": "Context",
-                    "description": "Base metric context name for the chart. The collector will prefix it as `sql.<driver>_<context>` to form the full Netdata context. Contexts define the metric namespace, control alert templates, and group charts across jobs and nodes.",
-                    "type": "string"
-                  },
-                  "family": {
-                    "title": "Family",
-                    "description": "Chart family used to organize charts in the Netdata UI. You can use '/' to create hierarchical grouping levels (e.g. `Database/Connections/Active`). Each level becomes a nested section in the dashboard.",
-                    "type": "string"
-                  },
-                  "type": {
-                    "title": "Type",
-                    "description": "Visual type of the chart.",
-                    "type": "string",
-                    "enum": [
-                      "line",
-                      "stacked",
-                      "area"
-                    ],
-                    "default": "line"
-                  },
-                  "units": {
-                    "title": "Units",
-                    "description": "Unit label for all dimensions in this chart (for example `queries/s`, `bytes`, `connections`).",
-                    "type": "string"
-                  },
-                  "algorithm": {
-                    "title": "Algorithm",
-                    "description": "How Netdata interprets values: `absolute` for values that are already final, `incremental` for monotonically increasing counters.",
-                    "type": "string",
-                    "enum": [
-                      "absolute",
-                      "incremental"
-                    ],
-                    "default": "absolute"
-                  },
-                  "dims": {
-                    "title": "Dimensions",
-                    "description": "Definitions of the metrics (dimensions) that belong to this chart.",
-                    "type": "array",
-                    "items": {
-                      "title": "Dimension",
-                      "type": "object",
-                      "properties": {
-                        "name": {
-                          "title": "Name",
-                          "description": "Dimension identifier, unique within this chart. Also used as the legend name.",
-                          "type": "string"
-                        },
-                        "source": {
-                          "title": "Source",
-                          "description": "In `columns` mode: the numeric result column to read. In `kv` mode: the key name that must match a value in `kv_mode.name_col`.",
-                          "type": "string"
-                        },
-                        "status_when": {
-                          "title": "Status when",
-                          "description": "Optional condition that turns this dimension into a boolean 0/1 status metric. The dimension is 1 if any row matches the condition, otherwise 0.",
-                          "type": "object",
-                          "properties": {
-                            "equals": {
-                              "title": "Equals",
-                              "description": "Use 1 when the value is exactly equal to this literal, otherwise 0. Only one of `equals`, `in`, or `match` may be set.",
-                              "type": "string"
-                            },
-                            "in": {
-                              "title": "In",
-                              "description": "Use 1 when the value is equal to any element in this list, otherwise 0. Only one of `equals`, `in`, or `match` may be set.",
-                              "type": "array",
-                              "items": {
-                                "type": "string"
-                              }
-                            },
-                            "match": {
-                              "title": "Match (regex)",
-                              "description": "Use 1 when the value matches this regular expression, otherwise 0. Only one of `equals`, `in`, or `match` may be set.",
-                              "type": "string"
-                            }
-                          }
-                        }
-                      },
-                      "required": [
-                        "name",
-                        "source"
-                      ]
-                    }
-                  }
-                },
-                "required": [
-                  "title",
-                  "context",
-                  "family",
-                  "units",
-                  "dims"
-                ]
-              }
-            }
-          },
-          "required": [
-            "id",
-            "mode",
-            "charts"
-          ],
-          "dependencies": {
-            "mode": {
-              "oneOf": [
-                {
-                  "properties": {
-                    "mode": {
-                      "const": "columns"
-                    }
-                  }
-                },
-                {
-                  "properties": {
-                    "mode": {
-                      "const": "kv"
-                    },
-                    "kv_mode": {
-                      "title": "KV mode",
-                      "description": "Configuration for `kv` mode that tells the collector which columns hold the key and value.",
-                      "type": "object",
-                      "properties": {
-                        "name_col": {
-                          "title": "Name column",
-                          "description": "Name of the result column that contains metric keys (for example `state`).",
-                          "type": "string"
-                        },
-                        "value_col": {
-                          "title": "Value column",
-                          "description": "Name of the result column that contains numeric metric values for each key.",
-                          "type": "string"
-                        }
-                      }
-                    }
-                  },
-                  "required": [
-                    "kv_mode"
-                  ]
-                }
-              ]
-            }
-          }
-        }
-      },
-      "function_only": {
-        "title": "Function Only",
-        "description": "Set to true if this job only provides functions (no metrics). When enabled, metrics configuration is ignored and no charts are created.",
-        "type": "boolean",
-        "default": false
-      },
-      "functions": {
-        "title": "Functions",
-        "description": "SQL functions that expose query results as table views in the Netdata UI.",
-        "type": "array",
-        "items": {
-          "title": "Function",
-          "type": "object",
-          "properties": {
-            "id": {
-              "title": "ID",
-              "description": "Unique identifier for this function.",
-              "type": "string"
-            },
-            "name": {
-              "title": "Name",
-              "description": "Display name shown in the UI. Auto-derived from ID if empty.",
-              "type": "string"
-            },
-            "description": {
-              "title": "Description",
-              "description": "Help text shown in the UI.",
-              "type": "string"
-            },
-            "query": {
-              "title": "Query",
-              "description": "SQL query to execute when this function is called.",
-              "type": "string"
-            },
-            "timeout": {
-              "title": "Timeout",
-              "description": "Query timeout in seconds. Uses collector default if not set.",
-              "type": "number",
-              "minimum": 0
-            },
-            "limit": {
-              "title": "Row Limit",
-              "description": "Maximum rows to return.",
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 10000,
-              "default": 100
-            },
-            "default_sort": {
-              "title": "Default Sort Column",
-              "description": "Column name for initial sort order.",
-              "type": "string"
-            },
-            "default_sort_desc": {
-              "title": "Sort Descending",
-              "description": "Sort in descending order by default.",
-              "type": "boolean",
-              "default": true
-            },
-            "columns": {
-              "title": "Column Overrides",
-              "description": "Override auto-detected column metadata.",
-              "type": "object",
-              "additionalProperties": {
-                "type": "object",
-                "properties": {
-                  "type": {
-                    "title": "Type",
-                    "description": "Column data type.",
-                    "type": "string",
-                    "enum": ["string", "integer", "float", "boolean", "duration", "timestamp"]
-                  },
-                  "units": {
-                    "title": "Units",
-                    "description": "Unit label for the column (e.g., milliseconds, bytes).",
-                    "type": "string"
-                  },
-                  "tooltip": {
-                    "title": "Tooltip",
-                    "description": "Hover text shown in the UI.",
-                    "type": "string"
-                  },
-                  "visible": {
-                    "title": "Visible",
-                    "description": "Show column by default.",
-                    "type": "boolean",
-                    "default": true
-                  },
-                  "sortable": {
-                    "title": "Sortable",
-                    "description": "Allow sorting by this column.",
-                    "type": "boolean",
-                    "default": true
-                  }
-                }
-              }
-            }
-          },
-          "required": ["id", "query"]
-        }
-      },
       "vnode": {
-        "title": "Vnode",
-        "description": "Name of the Virtual Node this job should send its metrics to. Leave empty to use the local node.",
+        "title": "Virtual node",
+        "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
         "type": "string"
       },
       "ha": {
@@ -564,6 +88,524 @@
             }
           }
         ]
+      },
+      "cloud_auth": {
+        "title": "Cloud authentication",
+        "description": "Sign in to an Azure database with a Microsoft Entra ID token instead of the credentials in `dsn`.",
+        "type": "object",
+        "properties": {
+          "provider": {
+            "title": "Provider",
+            "description": "Authentication provider. `none` uses the credentials in `dsn`; `azure_ad` signs in with a Microsoft Entra ID token and needs the `pgx`, `sqlserver`, or `azuresql` driver.",
+            "type": "string",
+            "enum": [
+              "none",
+              "azure_ad"
+            ],
+            "default": "none"
+          }
+        },
+        "dependencies": {
+          "provider": {
+            "oneOf": [
+              {
+                "properties": {
+                  "provider": {
+                    "const": "none"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "provider": {
+                    "const": "azure_ad"
+                  },
+                  "azure_ad": {
+                    "title": "Microsoft Entra ID",
+                    "description": "The Microsoft Entra ID (formerly Azure AD) identity Netdata signs in with.",
+                    "type": "object",
+                    "properties": {
+                      "mode": {
+                        "title": "Mode",
+                        "description": "How Netdata obtains the Microsoft Entra ID token. `service_principal` uses an app registration with a client secret, `managed_identity` the identity of the Azure resource running Netdata, and `default` the Azure SDK credential chain.",
+                        "type": "string",
+                        "enum": [
+                          "service_principal",
+                          "managed_identity",
+                          "default"
+                        ],
+                        "default": "default"
+                      }
+                    },
+                    "dependencies": {
+                      "mode": {
+                        "oneOf": [
+                          {
+                            "properties": {
+                              "mode": {
+                                "const": "service_principal"
+                              },
+                              "mode_service_principal": {
+                                "title": "Service principal",
+                                "description": "Credentials of the app registration Netdata signs in as.",
+                                "type": "object",
+                                "properties": {
+                                  "tenant_id": {
+                                    "title": "Tenant ID",
+                                    "description": "Directory (tenant) ID of the Microsoft Entra tenant that holds the service principal. Required in `service_principal` mode.",
+                                    "type": "string"
+                                  },
+                                  "client_id": {
+                                    "title": "Client ID",
+                                    "description": "Application (client) ID of the service principal. Required in `service_principal` mode.",
+                                    "type": "string"
+                                  },
+                                  "client_secret": {
+                                    "title": "Client secret",
+                                    "description": "Client secret of the service principal. Required in `service_principal` mode.",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "tenant_id",
+                                  "client_id",
+                                  "client_secret"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "mode_service_principal"
+                            ]
+                          },
+                          {
+                            "properties": {
+                              "mode": {
+                                "const": "managed_identity"
+                              },
+                              "mode_managed_identity": {
+                                "title": "Managed identity",
+                                "description": "Which identity of the Azure resource running Netdata to use.",
+                                "type": "object",
+                                "properties": {
+                                  "client_id": {
+                                    "title": "Client ID",
+                                    "description": "Client ID of a user-assigned managed identity. Leave empty to use the system-assigned identity of the Azure resource.",
+                                    "type": "string"
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          {
+                            "properties": {
+                              "mode": {
+                                "const": "default"
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "mode"
+                    ]
+                  }
+                },
+                "required": [
+                  "azure_ad"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "queries": {
+        "title": "Reusable queries",
+        "description": "Queries that several metric blocks can share. Each one runs once per data collection, however many blocks use it.",
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "title": "Query",
+          "type": "object",
+          "properties": {
+            "id": {
+              "title": "ID",
+              "description": "Name of the query, unique in this job. Metric blocks refer to it in `query_ref`.",
+              "type": "string"
+            },
+            "query": {
+              "title": "SQL",
+              "description": "SQL statement that returns the rows to chart.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "query"
+          ]
+        }
+      },
+      "metrics": {
+        "title": "Metric blocks",
+        "description": "Charts to create. Each block reads the rows of one query and turns them into one or more charts.",
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "title": "Metric block",
+          "type": "object",
+          "properties": {
+            "id": {
+              "title": "ID",
+              "description": "Name of the block, unique in this job. It appears in errors and labels the timing chart of the block's own query.",
+              "type": "string"
+            },
+            "query": {
+              "title": "SQL",
+              "description": "SQL statement that returns the rows to chart. Set either this or `query_ref`.",
+              "type": "string"
+            },
+            "query_ref": {
+              "title": "Reusable query",
+              "description": "ID of the reusable query to read. Set either this or `query`.",
+              "type": "string"
+            },
+            "mode": {
+              "title": "Mode",
+              "description": "How to read the result. `columns` takes each dimension from its own column; `kv` takes names from one column and values from another.",
+              "type": "string",
+              "enum": [
+                "columns",
+                "kv"
+              ],
+              "default": "columns"
+            },
+            "labels_from_row": {
+              "title": "Row labels",
+              "description": "Columns that become chart labels. Every combination of label values gets its own charts. Leave empty to add up all rows.",
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "title": "Row label",
+                "type": "object",
+                "properties": {
+                  "source": {
+                    "title": "Column",
+                    "description": "Name of the result column that holds the label value.",
+                    "type": "string"
+                  },
+                  "name": {
+                    "title": "Label name",
+                    "description": "Name of the label on the charts, such as `db`.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "source",
+                  "name"
+                ]
+              }
+            },
+            "charts": {
+              "title": "Charts",
+              "description": "Charts to build from the result.",
+              "type": "array",
+              "items": {
+                "title": "Chart",
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "title": "Title",
+                    "description": "Chart title on the dashboard.",
+                    "type": "string"
+                  },
+                  "context": {
+                    "title": "Context",
+                    "description": "Identifier of the chart on dashboards and in alerts. Netdata adds a prefix with the driver: `uptime` becomes `sql.pgx_uptime`.",
+                    "type": "string"
+                  },
+                  "family": {
+                    "title": "Family",
+                    "description": "Dashboard section of the chart. Separate nested sections with `/`, as in `connections/states`.",
+                    "type": "string"
+                  },
+                  "units": {
+                    "title": "Units",
+                    "description": "Unit of the values, such as `connections`, `bytes`, or `queries/s`.",
+                    "type": "string"
+                  },
+                  "type": {
+                    "title": "Type",
+                    "description": "How the chart is drawn. `stacked` suits dimensions that are parts of a whole.",
+                    "type": "string",
+                    "enum": [
+                      "line",
+                      "stacked",
+                      "area"
+                    ],
+                    "default": "line"
+                  },
+                  "algorithm": {
+                    "title": "Algorithm",
+                    "description": "How the values are charted. `absolute` charts them as they are; `incremental` charts the change per second of a counter that only grows.",
+                    "type": "string",
+                    "enum": [
+                      "absolute",
+                      "incremental"
+                    ],
+                    "default": "absolute"
+                  },
+                  "dims": {
+                    "title": "Dimensions",
+                    "description": "Values on the chart, one line each.",
+                    "type": "array",
+                    "items": {
+                      "title": "Dimension",
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "title": "Name",
+                          "description": "Name in the chart legend. Names in one chart must differ in more than letter case.",
+                          "type": "string"
+                        },
+                        "source": {
+                          "title": "Source",
+                          "description": "Where the value comes from: the name of a result column in `columns` mode, or a name from the name column in `kv` mode.",
+                          "type": "string"
+                        },
+                        "status_when": {
+                          "title": "Status condition",
+                          "description": "Chart 1 when the value meets a condition and 0 when it does not, instead of the value itself. Set exactly one of `equals`, `in`, and `match`.",
+                          "type": [
+                            "object",
+                            "null"
+                          ],
+                          "properties": {
+                            "equals": {
+                              "title": "Equals",
+                              "description": "Value that counts as a match. The comparison is exact and case-sensitive.",
+                              "type": "string"
+                            },
+                            "in": {
+                              "title": "In",
+                              "description": "Values that count as a match. The comparison is exact and case-sensitive.",
+                              "type": [
+                                "array",
+                                "null"
+                              ],
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "match": {
+                              "title": "Regular expression",
+                              "description": "Regular expression ([RE2 syntax](https://github.com/google/re2/wiki/Syntax)) to look for in the value.",
+                              "type": "string"
+                            }
+                          }
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "source"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "title",
+                  "context",
+                  "family",
+                  "units",
+                  "dims"
+                ]
+              }
+            }
+          },
+          "required": [
+            "id",
+            "charts"
+          ],
+          "dependencies": {
+            "mode": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "mode": {
+                      "const": "columns"
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "mode": {
+                      "const": "kv"
+                    },
+                    "kv_mode": {
+                      "title": "Name and value columns",
+                      "description": "Which result columns hold the names and the values.",
+                      "type": "object",
+                      "properties": {
+                        "name_col": {
+                          "title": "Name column",
+                          "description": "Result column with the names that dimensions refer to in `source`, such as `state`. Required in `kv` mode.",
+                          "type": "string"
+                        },
+                        "value_col": {
+                          "title": "Value column",
+                          "description": "Result column with the value of each name, such as `cnt`. Required in `kv` mode.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name_col",
+                        "value_col"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "kv_mode"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "static_labels": {
+        "title": "Static labels",
+        "description": "Labels to add to every chart of this job, such as `env` with the value `production`.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "additionalProperties": {
+          "type": "string"
+        }
+      },
+      "function_only": {
+        "title": "Functions only",
+        "description": "Provide only Functions and no charts. `metrics` must then be empty.",
+        "type": "boolean",
+        "default": false
+      },
+      "functions": {
+        "title": "Functions",
+        "description": "Queries to run on demand from the Live tab. Each one shows its result as a table.",
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "title": "Function",
+          "type": "object",
+          "properties": {
+            "id": {
+              "title": "ID",
+              "description": "Name of the Function, unique in this job. It cannot contain `:`.",
+              "type": "string"
+            },
+            "name": {
+              "title": "Name",
+              "description": "Name in the Live tab. Leave empty to derive it from `id`: `slow-queries` becomes `Slow Queries`.",
+              "type": "string"
+            },
+            "description": {
+              "title": "Description",
+              "description": "What the table shows, for the person who opens it. Leave empty to show a generic text.",
+              "type": "string"
+            },
+            "query": {
+              "title": "SQL",
+              "description": "SQL statement that returns the rows of the table. It runs each time the table is opened or refreshed.",
+              "type": "string"
+            },
+            "timeout": {
+              "title": "Timeout",
+              "description": "Query timeout of this Function, in seconds. Leave empty to use `timeout` of the job.",
+              "type": "number",
+              "minimum": 0
+            },
+            "limit": {
+              "title": "Row limit",
+              "description": "Maximum number of rows in the table. Netdata does not read the rows after it.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000,
+              "default": 100
+            },
+            "default_sort": {
+              "title": "Sort column",
+              "description": "Result column that the table is sorted by when it opens.",
+              "type": "string"
+            },
+            "default_sort_desc": {
+              "title": "Sort descending",
+              "description": "Start with the highest values of `default_sort`.",
+              "type": "boolean",
+              "default": true
+            },
+            "columns": {
+              "title": "Column settings",
+              "description": "How to show individual columns, by result column name. Columns without settings follow the type that the database reports.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": {
+                "title": "Column",
+                "description": "Settings of one result column.",
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "title": "Type",
+                    "description": "Type of the values, which decides how they are formatted, filtered, and sorted. Leave empty to use the type that the database reports.",
+                    "type": "string",
+                    "enum": [
+                      "string",
+                      "integer",
+                      "float",
+                      "boolean",
+                      "duration",
+                      "timestamp"
+                    ]
+                  },
+                  "units": {
+                    "title": "Units",
+                    "description": "Unit of the values, such as `bytes` or `milliseconds`. Leave empty in a `duration` column that holds seconds.",
+                    "type": "string"
+                  },
+                  "tooltip": {
+                    "title": "Tooltip",
+                    "description": "Text shown over the column header.",
+                    "type": "string"
+                  },
+                  "visible": {
+                    "title": "Visible",
+                    "description": "Show the column when the table opens. Hidden columns can be turned on in the table.",
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "sortable": {
+                    "title": "Sortable",
+                    "description": "Let people sort the table by this column.",
+                    "type": "boolean",
+                    "default": true
+                  }
+                }
+              }
+            }
+          },
+          "required": [
+            "id",
+            "query"
+          ]
+        }
       }
     },
     "required": [
@@ -616,15 +658,15 @@
           ]
         },
         {
-          "title": "Metrics",
-          "fields": [
-            "metrics"
-          ]
-        },
-        {
           "title": "Reusable Queries",
           "fields": [
             "queries"
+          ]
+        },
+        {
+          "title": "Metrics",
+          "fields": [
+            "metrics"
           ]
         },
         {
@@ -642,8 +684,31 @@
         }
       ]
     },
+    "driver": {
+      "ui:widget": "radio",
+      "ui:options": {
+        "inline": true,
+        "enumNames": [
+          "MySQL / MariaDB",
+          "PostgreSQL",
+          "Oracle",
+          "SQL Server",
+          "Azure SQL"
+        ]
+      },
+      "ui:help": "Azure SQL also works with `sqlserver`. Choose `azuresql` to sign in with a `fedauth` parameter in the DSN."
+    },
+    "dsn": {
+      "ui:widget": "password",
+      "ui:placeholder": "netdata:${env:DB_PASSWORD}@tcp(127.0.0.1:3306)/",
+      "ui:help": "- MySQL, MariaDB: `netdata:password@tcp(127.0.0.1:3306)/` ([format](https://github.com/go-sql-driver/mysql#dsn-data-source-name))\n- PostgreSQL: `postgres://netdata:password@127.0.0.1:5432/postgres` ([format](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING))\n- Oracle: `oracle://netdata:password@127.0.0.1:1521/ORCLPDB1` ([format](https://github.com/sijms/go-ora))\n- SQL Server, Azure SQL: `sqlserver://netdata:password@127.0.0.1:1433?database=master` ([format](https://github.com/microsoft/go-mssqldb#connection-parameters-and-dsn))\n\nIn the URL formats, percent-encode reserved characters in the user name and password (`@` as `%40`).\n\nThe password can come from a secret, such as `${env:DB_PASSWORD}`."
+    },
+    "timeout": {
+      "ui:help": "Applies to the connection check and to each query separately. When one query times out, the job collects nothing in that interval.\n\nZero means no limit."
+    },
     "vnode": {
-      "ui:placeholder": "To use this option, first create a Virtual Node and then reference its name here."
+      "ui:placeholder": "orders-db",
+      "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
     },
     "ha": {
       "ui:help": "If the job's `vnode` option names a virtual node, the job is shared through that node: set high availability on the virtual node and leave this section empty. Otherwise set it here, also for a job that creates its own node. How this collector identifies a job is on its integration page.",
@@ -656,21 +721,13 @@
         "ui:placeholder": "dc1"
       }
     },
-    "autodetection_retry": {
-      "ui:help": "This option determines how frequently (in seconds) Netdata will retry data collection jobs that failed initially; setting it to 0 disables this retry mechanism entirely."
-    },
-    "driver": {
-      "ui:widget": "radio",
-      "ui:options": {
-        "inline": true
-      }
-    },
     "cloud_auth": {
       "provider": {
         "ui:widget": "radio",
         "ui:options": {
           "inline": true
-        }
+        },
+        "ui:help": "With `azure_ad`, leave the password out of `dsn`:\n\n- `pgx`: keep the user name. It is the PostgreSQL role of the service principal or managed identity.\n- `sqlserver`, `azuresql`: leave out the user name too, and use the `sqlserver://` format."
       },
       "azure_ad": {
         "mode": {
@@ -678,7 +735,7 @@
           "ui:options": {
             "inline": true
           },
-          "ui:help": "Choose how Netdata gets Azure credentials.\n\n- `service_principal`: Use an Azure app / service principal. Requires `tenant_id`, `client_id`, and `client_secret` in `mode_service_principal`.\n- `managed_identity`: Use the managed identity attached to the Azure resource running Netdata. Set `mode_managed_identity.client_id` only for a user-assigned identity.\n- `default`: Use the Azure SDK `DefaultAzureCredential` chain. This automatically tries available Azure credential sources, such as environment-based credentials, managed identity, and local developer credentials.\n\nUse `service_principal` for explicit app credentials. Use `managed_identity` when Netdata runs on an Azure resource with an attached identity. Use `default` when you want Azure SDK auto-discovery or local development convenience."
+          "ui:help": "Choose `managed_identity` when Netdata runs on an Azure resource with an identity attached, and `service_principal` everywhere else.\n\n`default` tries environment credentials, a managed identity and local developer sign-ins in turn, which suits development more than production."
         },
         "mode_service_principal": {
           "client_secret": {
@@ -687,44 +744,127 @@
         }
       }
     },
-    "dsn": {
-      "ui:placeholder": "user:${env:DB_PASSWORD}@tcp(localhost:3306)/mydb",
-      "ui:help": "**DSN format depends on the selected driver.**\n\n### MySQL / MariaDB\nFormat: `user:password@tcp(host:port)/dbname?param1=value1&paramN=valueN`\n\nExample:\n```\nroot:pass@tcp(127.0.0.1:3306)/\n```\n[MySQL DSN documentation](https://github.com/go-sql-driver/mysql#dsn-data-source-name)\n\n### PostgreSQL\nFormats: `postgresql://user:password@host:5432/dbname?param1=value1&paramN=valueN`\n\nExample:\n```\npostgresql://user:pass@localhost:5432/mydb\n```\n[PostgreSQL DSN documentation](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-URIS)\n\n### Oracle\nFormat: `oracle://username:password@host:port/service?param1=value1&paramN=valueN`\n\nExample:\n```\noracle://scott:tiger@db.example.com:1521/ORCLPDB1?ssl=off\n```\n\n### SQL Server / Azure SQL\nFormat: `sqlserver://username:password@host:port?database=dbname&param=value`\n\nExample:\n```\nsqlserver://sa:myStrong(!)Password@localhost:1433?database=master&connection+timeout=30\n```\n[SQL Server driver DSN documentation](https://github.com/microsoft/go-mssqldb#connection-parameters-and-dsn)\n\nWhen `cloud_auth.provider` is `azure_ad` with SQL Server drivers, keep DSN host/database settings and configure authentication in `cloud_auth.azure_ad`.",
-      "ui:widget": "password"
-    },
     "queries": {
+      "ui:listFlavour": "list",
       "items": {
+        "id": {
+          "ui:placeholder": "database_stats"
+        },
         "query": {
-          "ui:widget": "textarea"
+          "ui:widget": "textarea",
+          "ui:options": {
+            "rows": 6
+          },
+          "ui:placeholder": "SELECT datname, numbackends, blks_hit, blks_read FROM pg_stat_database"
         }
       }
     },
     "metrics": {
+      "ui:listFlavour": "list",
       "items": {
         "ui:order": [
           "id",
-          "query_ref",
           "query",
+          "query_ref",
           "mode",
           "kv_mode",
           "labels_from_row",
           "charts"
         ],
+        "id": {
+          "ui:placeholder": "connections"
+        },
+        "query": {
+          "ui:widget": "textarea",
+          "ui:options": {
+            "rows": 6
+          },
+          "ui:placeholder": "SELECT datname, numbackends FROM pg_stat_database WHERE datname IS NOT NULL"
+        },
+        "query_ref": {
+          "ui:placeholder": "database_stats"
+        },
         "mode": {
           "ui:widget": "radio",
           "ui:options": {
             "inline": true
+          },
+          "ui:help": "- `columns`, when each metric is a column: `SELECT datname, numbackends, blks_hit FROM pg_stat_database`\n- `kv`, when each metric is a row: `SELECT state, count(*) AS cnt FROM pg_stat_activity GROUP BY state`"
+        },
+        "kv_mode": {
+          "name_col": {
+            "ui:placeholder": "state"
+          },
+          "value_col": {
+            "ui:placeholder": "cnt"
           }
         },
-        "query": {
-          "ui:widget": "textarea"
+        "labels_from_row": {
+          "ui:listFlavour": "list",
+          "ui:help": "Choose columns with few, stable values, such as a database name. The charts of a value stay until the job restarts, even when the query no longer returns it.",
+          "items": {
+            "source": {
+              "ui:placeholder": "datname"
+            },
+            "name": {
+              "ui:placeholder": "db"
+            }
+          }
         },
         "charts": {
+          "ui:listFlavour": "list",
           "items": {
+            "title": {
+              "ui:placeholder": "PostgreSQL connections"
+            },
+            "context": {
+              "ui:placeholder": "connections"
+            },
+            "family": {
+              "ui:placeholder": "connections"
+            },
+            "units": {
+              "ui:placeholder": "connections"
+            },
             "type": {
               "ui:widget": "radio",
               "ui:options": {
                 "inline": true
+              }
+            },
+            "algorithm": {
+              "ui:widget": "radio",
+              "ui:options": {
+                "inline": true
+              },
+              "ui:help": "Most statistics views return counters that only grow, such as `blks_read` in `pg_stat_database`: chart them with `incremental` and a unit per second."
+            },
+            "dims": {
+              "ui:listFlavour": "list",
+              "items": {
+                "name": {
+                  "ui:placeholder": "connections"
+                },
+                "source": {
+                  "ui:placeholder": "numbackends",
+                  "ui:help": "Values are charted as whole numbers: scale fractions in the query (`ratio * 100`). NULL and text count as 0: chart text states with a status condition.\n\nColumn names are case-sensitive. PostgreSQL returns unquoted names in lower case, Oracle in upper case."
+                },
+                "status_when": {
+                  "ui:collapsible": true,
+                  "ui:help": "Use it for states and flags. When several rows share the chart, one match is enough.\n\nBooleans arrive as `true` and `false` from PostgreSQL and SQL Server, and as `1` and `0` from MySQL.",
+                  "equals": {
+                    "ui:placeholder": "ONLINE"
+                  },
+                  "in": {
+                    "items": {
+                      "ui:placeholder": "ONLINE"
+                    }
+                  },
+                  "match": {
+                    "ui:placeholder": "^(ONLINE|RESTORING)$",
+                    "ui:help": "A match anywhere in the value counts. Use `^` and `$` to match the whole value."
+                  }
+                }
               }
             }
           }
@@ -732,20 +872,42 @@
       }
     },
     "functions": {
+      "ui:listFlavour": "list",
+      "ui:help": "A table can show whatever its query returns, including query texts with personal or business data.",
       "items": {
-        "ui:order": [
-          "id",
-          "name",
-          "description",
-          "query",
-          "timeout",
-          "limit",
-          "default_sort",
-          "default_sort_desc",
-          "columns"
-        ],
+        "id": {
+          "ui:placeholder": "active-sessions"
+        },
+        "name": {
+          "ui:placeholder": "Active Sessions"
+        },
+        "description": {
+          "ui:placeholder": "Sessions that are running a query now."
+        },
         "query": {
-          "ui:widget": "textarea"
+          "ui:widget": "textarea",
+          "ui:options": {
+            "rows": 6
+          },
+          "ui:placeholder": "SELECT pid, usename, query_start, query FROM pg_stat_activity WHERE state = 'active' ORDER BY query_start",
+          "ui:help": "When the query can return more rows than the limit, sort it with `ORDER BY`, so that the rows that matter come first."
+        },
+        "default_sort": {
+          "ui:placeholder": "query_start",
+          "ui:help": "This sorts the rows that Netdata has read. It does not change which rows the query returns."
+        },
+        "columns": {
+          "additionalProperties": {
+            "type": {
+              "ui:help": "A `duration` is a number shown as time, such as `1h 5m`. Convert an SQL interval first, for example with `EXTRACT(EPOCH FROM now() - query_start)::float8` in PostgreSQL.\n\nA `timestamp` is a date and time column, or a number of milliseconds since 1970."
+            },
+            "units": {
+              "ui:placeholder": "milliseconds"
+            },
+            "tooltip": {
+              "ui:placeholder": "When the current query started"
+            }
+          }
         }
       }
     }
