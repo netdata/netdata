@@ -87,8 +87,11 @@ func (h *handler) Handle(ctx context.Context, method string, _ funcapi.ResolvedP
 
 func (h *handler) runFunction(ctx context.Context, db *sql.DB, fn Config) *funcapi.FunctionResponse {
 	timeout := fn.timeout(h.timeout)
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 
 	rows, err := db.QueryContext(ctx, fn.Query)
 	if err != nil {

@@ -63,6 +63,7 @@ func TestHandler_Handle(t *testing.T) {
 
 	tests := map[string]struct {
 		function    Config // the job's only Function
+		noTimeout   bool   // neither the Function nor the job sets one
 		method      string // "job:test" when empty
 		noDB        bool
 		shutdown    context.Context
@@ -152,6 +153,12 @@ func TestHandler_Handle(t *testing.T) {
 			wantStatus:  504,
 			wantMessage: "query timeout after 10ms",
 		},
+		"no timeout": {
+			noTimeout:  true,
+			result:     func(q *sqlmock.ExpectedQuery) { q.WillReturnRows(numbers(1)) },
+			wantStatus: 200,
+			check:      func(t *testing.T, resp *funcapi.FunctionResponse) { assert.Len(t, resp.Data, 1) },
+		},
 	}
 
 	for name, tc := range tests {
@@ -179,7 +186,11 @@ func TestHandler_Handle(t *testing.T) {
 			}
 			tc.function.ID, tc.function.Query = "test", "SELECT data"
 
-			resp := New(deps, []Config{tc.function}, 5*time.Second).Handle(t.Context(), method, nil)
+			jobTimeout := 5 * time.Second
+			if tc.noTimeout {
+				jobTimeout = 0
+			}
+			resp := New(deps, []Config{tc.function}, jobTimeout).Handle(t.Context(), method, nil)
 
 			assert.Equal(t, tc.wantStatus, resp.Status)
 			assert.Contains(t, resp.Message, tc.wantMessage)
