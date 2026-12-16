@@ -684,16 +684,16 @@ The job failed, and it uses a secret reference such as `${env:HEALTH_PASSWORD}`.
 To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
 
 
-#### create HTTP request: first path segment in URL cannot contain colon
+#### create HTTP request: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded
 
 **Cause**
 
-The value of `url` has no scheme, for example `127.0.0.1:8080`.
+The value of `url` has no scheme, for example `127.0.0.1:8080`, its port is not a number, or the user name or password in it contains a special character such as `/` or `%`. The message does not quote `url`, because it can contain a password.
 
 
 **Fix**
 
-Start `url` with `http://` or `https://`: `http://127.0.0.1:8080`.
+Start `url` with `http://` or `https://`: `http://127.0.0.1:8080`. Replace special characters in the user name and password with their percent-encoded form, for example `%2F` for `/`, or set them in `username` and `password` instead.
 
 
 #### parse 'header_match': header '`name`', value '`pattern`': `reason`
