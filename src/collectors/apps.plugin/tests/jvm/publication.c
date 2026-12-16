@@ -568,7 +568,7 @@ static void stalled_rotation(void) {
     publish_cached(&p);
     CHECK(strstr(drain(true), "SET estimated = 999\n"));
     CHECK(p.report.discovery.view.rows[0].progress == JVM_PROGRESS_UNKNOWN);
-    reply = scan_owner(&p, 10, owner, path, JVM_SCAN_COMPLETE, 0, 2);
+    reply = scan_owner(&p, 10, owner, path, JVM_SCAN_COMPLETE, 0, 10);
     CHECK(jvm_cache_finish(cache, &reply, at(clock_us)));
     publish_cached(&p);
     CHECK(strstr(drain(true), "SET estimated = 1110\n"));
@@ -580,12 +580,20 @@ static void stalled_rotation(void) {
     drain(false);
     CHECK(p.report.discovery.view.rows[0].attempt == JVM_BAD_RESULT);
 
-    // An advancing timer on the first read after rotation must also be visible in Live.
-    scan_owner(&p, 13, other, path, JVM_SCAN_COMPLETE, 1, 0);
-    reply = scan_owner(&p, 14, owner, path, JVM_SCAN_COMPLETE, 1, 3);
+    // The slot sees 1 -> 2, but both readings are below the retained value of 10.
+    reply = scan_owner(&p, 13, owner, path, JVM_SCAN_COMPLETE, 1, 2);
     CHECK(jvm_cache_finish(cache, &reply, at(clock_us)));
     publish_cached(&p);
-    CHECK(strstr(drain(true), "SET estimated = 1554\n"));
+    drain(false);
+    CHECK(p.report.discovery.view.rows[0].attempt == JVM_BAD_RESULT);
+    check_live_sample(&p, "Unknown", false);
+
+    // An advancing timer on the first read after rotation must also be visible in Live.
+    scan_owner(&p, 14, other, path, JVM_SCAN_COMPLETE, 1, 0);
+    reply = scan_owner(&p, 15, owner, path, JVM_SCAN_COMPLETE, 1, 11);
+    CHECK(jvm_cache_finish(cache, &reply, at(clock_us)));
+    publish_cached(&p);
+    CHECK(strstr(drain(true), "SET estimated = 1665\n"));
     check_live_sample(&p, "Advancing", true);
     publish_cached(&p);
     drain(false);

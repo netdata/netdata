@@ -148,12 +148,14 @@ decoder's input to the cache. Neither endpoint can establish that a plausible nu
   departure by absence. Losing admission never proves exit.
 - Mark incomplete discovery as partial and record any known omissions in `omitted`. Omission forces
   partial authority. Known capacity losses still belong in `deferred` during a partial scan.
-  Partial and failed scans retain owners. Losing confirmation or the reader invalidates the sample
-  and cancels outstanding work. The same applies when the primary service or container key changes,
-  appears or disappears, even in a partial scan. Display label changes alone preserve pending reads.
-  The last completed attempt keeps its status. Reconfirmation requires a fresh read for publication.
-  A conflicting sighting cannot take over a PID. A complete empty inventory clears the cache.
-  A new owner starts with no sample or timer baseline.
+  Partial and failed scans retain owners. A conflicting sighting during a partial scan cannot take
+  over a PID. A complete scan can replace the owner of a reused PID. The new owner starts with
+  no sample or timer baseline. A complete empty inventory clears the cache.
+- Losing confirmation or the reader invalidates the sample. The same applies when the primary
+  service or container key changes, appears or disappears, even in a partial scan. Display label
+  changes alone preserve pending reads. Invalidation preserves the last attempt status if no read
+  is pending. Otherwise it cancels the pending read, records `JVM_CANCELLED` and clears any prior
+  decode error. Reconfirmation requires a fresh read for publication.
 - A nonzero `sequence` identifies the last successful read. Check `eligible` and each signal state,
   deduplicate per owner and producer, and recheck delayed output with `jvm_cache_current`.
   Completion order can differ from request order. An error keeps historical read details available

@@ -184,6 +184,8 @@ static void test_attempts(void) {
     r = begin(c, a, t + 7, 5);
     CHECK(!jvm_cache_reader(c, 2, JVM_READER_LOST));
     CHECK(jvm_cache_reader(c, 1, JVM_READER_LOST));
+    jvm_cache_view(c, t + 7, &v);
+    CHECK(!v.rows[0].pending && v.rows[0].attempt == JVM_CANCELLED && v.rows[0].failure == JVM_PERFDATA_OK);
     CHECK(!jvm_cache_reader(c, 1, JVM_READER_ONLINE));
     CHECK(jvm_cache_reader(c, 2, JVM_READER_ONLINE));
     JVM_REPLY next = begin(c, a, t + 8, 6);

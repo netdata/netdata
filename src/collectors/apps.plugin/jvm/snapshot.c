@@ -51,7 +51,7 @@ static void end_attempt(JVM_ROW *row, JVM_ATTEMPT reason) {
 }
 
 static void invalidate(SLOT *slot) {
-    // Reconfirmation alone cannot revive a previous sample or change a completed attempt.
+    // Reconfirmation alone cannot revive a sample. Preserve the last status unless a read is pending.
     if (slot->row.sequence)
         slot->row.sample_invalidated = true;
     if (slot->row.pending)
@@ -265,6 +265,7 @@ void jvm_row_restore_progress(JVM_ROW *row, JVM_TIMER *history, uint64_t lifetim
     // A readmitted slot has less evidence than the retained history of this same owner.
     if (row->timer.ticks < history->ticks) {
         row->attempt = JVM_BAD_RESULT;
+        row->progress = JVM_PROGRESS_UNKNOWN;
         row->eligible = false;
         return;
     }
