@@ -54,6 +54,7 @@ func TestHTTPClient_ProxyCredentials(t *testing.T) {
 		forceHTTP2    bool
 		username      string
 		password      string
+		header        string
 		want          proxyExchange
 	}{
 		"http endpoint, credentials in options": {
@@ -116,6 +117,40 @@ func TestHTTPClient_ProxyCredentials(t *testing.T) {
 				Endpoint: []string{""},
 			},
 		},
+		"http endpoint, the request's own header replaces the options": {
+			url:      proxiedHTTPURL,
+			username: "job",
+			password: "secret",
+			header:   "own:secret",
+			want: proxyExchange{
+				Status:   200,
+				Proxy:    []string{"GET own:secret"},
+				Endpoint: []string{""},
+			},
+		},
+		"http endpoint, the request's own header replaces the options and the proxy URL": {
+			url:           proxiedHTTPURL,
+			proxyUserinfo: "url:secret@",
+			username:      "job",
+			password:      "secret",
+			header:        "own:secret",
+			want: proxyExchange{
+				Status:   200,
+				Proxy:    []string{"GET own:secret"},
+				Endpoint: []string{""},
+			},
+		},
+		"https endpoint, the proxy cannot read the request's own header": {
+			url:      proxiedHTTPSURL,
+			username: "job",
+			password: "secret",
+			header:   "own:secret",
+			want: proxyExchange{
+				Status:   200,
+				Proxy:    []string{"CONNECT job:secret"},
+				Endpoint: []string{"own:secret"},
+			},
+		},
 		"redirect from http to https": {
 			url:      proxiedHTTPURL + "redirect",
 			username: "job",
@@ -176,6 +211,11 @@ func TestHTTPClient_ProxyCredentials(t *testing.T) {
 			cfg.ProxyUsername = test.username
 			cfg.ProxyPassword = test.password
 			cfg.ForceHTTP2 = test.forceHTTP2
+			if test.header != "" {
+				cfg.Headers = map[string]string{
+					"Proxy-Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte(test.header)),
+				}
+			}
 			if !test.noProxy {
 				cfg.ProxyURL = env.proxyURL(test.proxyUserinfo)
 			}

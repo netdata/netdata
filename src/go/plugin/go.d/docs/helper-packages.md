@@ -87,7 +87,8 @@ Why:
   behavior consistently, with a default 64 MiB response-body ceiling;
 - the client authenticates to the proxy: `proxy_username` and `proxy_password` are `ClientConfig` fields. When both are
   set they replace any credentials in `proxy_url` or the proxy environment variables, and never reach the endpoint.
-  `force_http2` requests use no proxy;
+  A `Proxy-Authorization` header from `headers` takes precedence for an `http://` endpoint. `force_http2` requests use
+  no proxy;
 - `web.NewHTTPRequest(ctx, c.RequestConfig)` and
   `web.NewHTTPRequestWithPath(ctx, c.RequestConfig, path)` apply user agent,
   authentication, headers, body, and safe path joining.

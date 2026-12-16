@@ -240,6 +240,7 @@ func TestHTTP2Transport_CloseIdleConnections(t *testing.T) {
 func TestProxyFunc(t *testing.T) {
 	tests := map[string]struct {
 		config ClientConfig
+		header string
 		want   string
 	}{
 		"proxy URL": {
@@ -276,6 +277,24 @@ func TestProxyFunc(t *testing.T) {
 			},
 			want: "http://job:secret@proxy:3128",
 		},
+		"an HTTP proxy reads the request's own header": {
+			config: ClientConfig{
+				ProxyURL:      "http://user:pass@proxy:3128",
+				ProxyUsername: "job",
+				ProxyPassword: "secret",
+			},
+			header: "Basic own",
+			want:   "http://proxy:3128",
+		},
+		"a SOCKS proxy does not read the request's own header": {
+			config: ClientConfig{
+				ProxyURL:      "socks5://proxy:1080",
+				ProxyUsername: "job",
+				ProxyPassword: "secret",
+			},
+			header: "Basic own",
+			want:   "socks5://job:secret@proxy:1080",
+		},
 		"username without password": {
 			config: ClientConfig{
 				ProxyURL:      "http://user:pass@proxy:3128",
@@ -297,7 +316,11 @@ func TestProxyFunc(t *testing.T) {
 			proxy, err := proxyFunc(test.config)
 			require.NoError(t, err)
 
-			proxyURL, err := proxy(httptest.NewRequest(http.MethodGet, "http://example.com", nil))
+			req := httptest.NewRequest(http.MethodGet, "http://example.com", nil)
+			if test.header != "" {
+				req.Header.Set("Proxy-Authorization", test.header)
+			}
+			proxyURL, err := proxy(req)
 			require.NoError(t, err)
 			assert.Equal(t, test.want, proxyURL.String())
 		})

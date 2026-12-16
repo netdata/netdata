@@ -42,6 +42,7 @@ type ClientConfig struct {
 
 	// ProxyUsername and ProxyPassword authenticate the client to the proxy, whether it comes from ProxyURL or from
 	// the environment. When both are set they replace the credentials in the proxy URL. Only the proxy receives them.
+	// A request for an http endpoint can replace them with its own Proxy-Authorization header.
 	ProxyUsername string `yaml:"proxy_username,omitempty" json:"proxy_username"`
 	ProxyPassword string `yaml:"proxy_password,omitempty" json:"proxy_password"`
 
@@ -188,8 +189,20 @@ func proxyFunc(cfg ClientConfig) (func(*http.Request) (*url.URL, error), error) 
 		}
 		authenticated := *proxyURL
 		authenticated.User = credentials
+		if proxyReadsRequestCredentials(req, proxyURL) {
+			// The transport would send a second header next to the one of the request.
+			authenticated.User = nil
+		}
 		return &authenticated, nil
 	}, nil
+}
+
+// proxyReadsRequestCredentials reports whether the proxy receives a Proxy-Authorization header set on the request. Only
+// an HTTP proxy does, and only for an http endpoint: for https it reads the CONNECT request, not the request inside the
+// tunnel. A SOCKS proxy does not read HTTP.
+func proxyReadsRequestCredentials(req *http.Request, proxyURL *url.URL) bool {
+	isHTTPProxy := proxyURL.Scheme == "http" || proxyURL.Scheme == "https"
+	return isHTTPProxy && req.URL.Scheme == "http" && req.Header.Get("Proxy-Authorization") != ""
 }
 
 func redirectFunc(notFollow bool) func(req *http.Request, via []*http.Request) error {
