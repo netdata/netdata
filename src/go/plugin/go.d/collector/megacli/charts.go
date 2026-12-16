@@ -3,194 +3,89 @@
 package megacli
 
 import (
-	"fmt"
+	"math"
+	"strings"
 
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-const (
-	prioAdapterHealthState = collectorapi.Priority + iota
-
-	prioPhysDriveMediaErrorsRate
-	prioPhysDrivePredictiveFailuresRate
-
-	prioBBURelativeCharge
-	prioBBURechargeCycles
-	prioBBUCapDegradationPerc
-	prioBBUTemperature
-)
-
-var adapterChartsTmpl = collectorapi.Charts{
-	adapterHealthStateChartTmpl.Copy(),
+// MegaCLI charts keep the labels and capabilities from first discovery for
+// the lifetime of the job. A device missing from a later poll reports gaps.
+type deviceCharts struct {
+	labels metrix.LabelSet
+	values []float64
 }
 
-var (
-	adapterHealthStateChartTmpl = collectorapi.Chart{
-		ID:       "adapter_%s_health_state",
-		Title:    "Adapter health state",
-		Units:    "state",
-		Fam:      "adapter health",
-		Ctx:      "megacli.adapter_health_state",
-		Type:     collectorapi.Line,
-		Priority: prioAdapterHealthState,
-		Dims: collectorapi.Dims{
-			{ID: "adapter_%s_health_state_optimal", Name: "optimal"},
-			{ID: "adapter_%s_health_state_degraded", Name: "degraded"},
-			{ID: "adapter_%s_health_state_partially_degraded", Name: "partially_degraded"},
-			{ID: "adapter_%s_health_state_failed", Name: "failed"},
-		},
-	}
-)
-
-var physDriveChartsTmpl = collectorapi.Charts{
-	physDriveMediaErrorsRateChartTmpl.Copy(),
-	physDrivePredictiveFailuresRateChartTmpl.Copy(),
-}
-
-var (
-	physDriveMediaErrorsRateChartTmpl = collectorapi.Chart{
-		ID:       "phys_drive_%s_media_errors_rate",
-		Title:    "Physical Drive media errors rate",
-		Units:    "errors/s",
-		Fam:      "phys drive errors",
-		Ctx:      "megacli.phys_drive_media_errors",
-		Type:     collectorapi.Line,
-		Priority: prioPhysDriveMediaErrorsRate,
-		Dims: collectorapi.Dims{
-			{ID: "phys_drive_%s_media_error_count", Name: "media_errors", Algo: collectorapi.Incremental},
-		},
-	}
-	physDrivePredictiveFailuresRateChartTmpl = collectorapi.Chart{
-		ID:       "phys_drive_%s_predictive_failures_rate",
-		Title:    "Physical Drive predictive failures rate",
-		Units:    "failures/s",
-		Fam:      "phys drive errors",
-		Ctx:      "megacli.phys_drive_predictive_failures",
-		Type:     collectorapi.Line,
-		Priority: prioPhysDrivePredictiveFailuresRate,
-		Dims: collectorapi.Dims{
-			{ID: "phys_drive_%s_predictive_failure_count", Name: "predictive_failures", Algo: collectorapi.Incremental},
-		},
-	}
-)
-
-var bbuChartsTmpl = collectorapi.Charts{
-	bbuRelativeChargeChartsTmpl.Copy(),
-	bbuRechargeCyclesChartsTmpl.Copy(),
-	bbuCapacityDegradationChartsTmpl.Copy(),
-	bbuTemperatureChartsTmpl.Copy(),
-}
-
-var (
-	bbuRelativeChargeChartsTmpl = collectorapi.Chart{
-		ID:       "bbu_adapter_%s_relative_charge",
-		Title:    "BBU relative charge",
-		Units:    "percentage",
-		Fam:      "bbu charge",
-		Ctx:      "megacli.bbu_charge",
-		Type:     collectorapi.Area,
-		Priority: prioBBURelativeCharge,
-		Dims: collectorapi.Dims{
-			{ID: "bbu_adapter_%s_relative_state_of_charge", Name: "charge"},
-		},
-	}
-	bbuRechargeCyclesChartsTmpl = collectorapi.Chart{
-		ID:       "bbu_adapter_%s_recharge_cycles",
-		Title:    "BBU recharge cycles",
-		Units:    "cycles",
-		Fam:      "bbu charge",
-		Ctx:      "megacli.bbu_recharge_cycles",
-		Type:     collectorapi.Line,
-		Priority: prioBBURechargeCycles,
-		Dims: collectorapi.Dims{
-			{ID: "bbu_adapter_%s_cycle_count", Name: "recharge"},
-		},
-	}
-	bbuCapacityDegradationChartsTmpl = collectorapi.Chart{
-		ID:       "bbu_adapter_%s_capacity_degradation",
-		Title:    "BBU capacity degradation",
-		Units:    "percent",
-		Fam:      "bbu charge",
-		Ctx:      "megacli.bbu_capacity_degradation",
-		Type:     collectorapi.Line,
-		Priority: prioBBUCapDegradationPerc,
-		Dims: collectorapi.Dims{
-			{ID: "bbu_adapter_%s_capacity_degradation_perc", Name: "cap_degradation"},
-		},
-	}
-	bbuTemperatureChartsTmpl = collectorapi.Chart{
-		ID:       "bbu_adapter_%s_temperature",
-		Title:    "BBU temperature",
-		Units:    "Celsius",
-		Fam:      "bbu temperature",
-		Ctx:      "megacli.bbu_temperature",
-		Type:     collectorapi.Line,
-		Priority: prioBBUTemperature,
-		Dims: collectorapi.Dims{
-			{ID: "bbu_adapter_%s_temperature", Name: "temperature"},
-		},
-	}
-)
-
-func (c *Collector) addAdapterCharts(ad *megaAdapter) {
-	charts := adapterChartsTmpl.Copy()
-
-	for _, chart := range *charts {
-		chart.ID = fmt.Sprintf(chart.ID, ad.number)
-		chart.Labels = []collectorapi.Label{
-			{Key: "adapter_number", Value: ad.number},
+func (m *metrics) readAdapter(ad *megaAdapter) {
+	ch := m.adapters[ad.number]
+	if ch == nil {
+		ch = &deviceCharts{
+			labels: m.meter.LabelSet(metrix.Label{Key: "adapter_number", Value: ad.number}),
+			values: make([]float64, len(adapterStates)),
 		}
-		for _, dim := range chart.Dims {
-			dim.ID = fmt.Sprintf(dim.ID, ad.number)
-		}
+		m.adapters[ad.number] = ch
 	}
 
-	if err := c.Charts().Add(*charts...); err != nil {
-		c.Warning(err)
+	// An unrecognized state leaves all the known states inactive.
+	state := strings.ReplaceAll(strings.ToLower(ad.state), " ", "_")
+	clear(ch.values)
+	for i, name := range adapterStates {
+		if state == name {
+			ch.values[i] = 1
+		}
 	}
 }
 
-func (c *Collector) addPhysDriveCharts(pd *megaPhysDrive) {
-	charts := physDriveChartsTmpl.Copy()
-
-	for _, chart := range *charts {
-		chart.ID = fmt.Sprintf(chart.ID, pd.wwn)
-		chart.Labels = []collectorapi.Label{
-			{Key: "adapter_number", Value: pd.adapterNumber},
-			{Key: "wwn", Value: pd.wwn},
-			{Key: "slot_number", Value: pd.slotNumber},
-			{Key: "drive_position", Value: pd.drivePosition},
-			{Key: "drive_type", Value: pd.pdType},
+func (m *metrics) readDrive(pd *megaPhysDrive) {
+	ch := m.drives[pd.wwn]
+	if ch == nil {
+		ch = &deviceCharts{
+			labels: m.meter.LabelSet(
+				metrix.Label{Key: "wwn", Value: pd.wwn},
+				metrix.Label{Key: "adapter_number", Value: pd.adapterNumber},
+				metrix.Label{Key: "slot_number", Value: pd.slotNumber},
+				metrix.Label{Key: "drive_position", Value: pd.drivePosition},
+				metrix.Label{Key: "drive_type", Value: pd.pdType},
+			),
+			values: make([]float64, 2),
 		}
-		for _, dim := range chart.Dims {
-			dim.ID = fmt.Sprintf(dim.ID, pd.wwn)
-		}
+		m.drives[pd.wwn] = ch
 	}
-
-	if err := c.Charts().Add(*charts...); err != nil {
-		c.Warning(err)
-	}
+	ch.values[0] = reading(pd.mediaErrorCount)
+	ch.values[1] = reading(pd.predictiveFailureCount)
 }
 
-func (c *Collector) addBBUCharts(bbu *megaBBU) {
-	charts := bbuChartsTmpl.Copy()
-
-	if _, ok := calcCapDegradationPerc(bbu); !ok {
-		_ = charts.Remove(bbuCapacityDegradationChartsTmpl.ID)
-	}
-
-	for _, chart := range *charts {
-		chart.ID = fmt.Sprintf(chart.ID, bbu.adapterNumber)
-		chart.Labels = []collectorapi.Label{
-			{Key: "adapter_number", Value: bbu.adapterNumber},
-			{Key: "battery_type", Value: bbu.batteryType},
+func (m *metrics) readBBU(bbu *megaBBU) bool {
+	degradation, hasCapacity := calcCapDegradationPerc(bbu)
+	ch := m.bbus[bbu.adapterNumber]
+	if ch == nil {
+		ch = &deviceCharts{
+			labels: m.meter.LabelSet(
+				metrix.Label{Key: "adapter_number", Value: bbu.adapterNumber},
+				metrix.Label{Key: "battery_type", Value: bbu.batteryType},
+			),
+			values: make([]float64, 3),
 		}
-		for _, dim := range chart.Dims {
-			dim.ID = fmt.Sprintf(dim.ID, bbu.adapterNumber)
+		m.bbus[bbu.adapterNumber] = ch
+		if hasCapacity {
+			m.capacity[bbu.adapterNumber] = &deviceCharts{
+				labels: ch.labels,
+				values: make([]float64, 1),
+			}
 		}
 	}
-
-	if err := c.Charts().Add(*charts...); err != nil {
-		c.Warning(err)
+	ch.values[0] = reading(bbu.rsoc)
+	ch.values[1] = reading(bbu.cycleCount)
+	ch.values[2] = reading(bbu.temperature)
+	if capChart := m.capacity[bbu.adapterNumber]; capChart != nil && hasCapacity {
+		capChart.values[0] = float64(degradation)
 	}
+
+	for _, value := range ch.values {
+		if !math.IsNaN(value) {
+			return true
+		}
+	}
+	// Absolute charge counts for detection, but only relative charge is charted.
+	return hasCapacity || !math.IsNaN(reading(bbu.asoc))
 }

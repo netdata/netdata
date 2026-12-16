@@ -142,7 +142,7 @@ modules:
               dimensions:
                 - name: charge
             - name: megacli.bbu_recharge_cycles
-              description: BBU relative charge
+              description: BBU recharge cycles
               unit: cycles
               chart_type: line
               dimensions:
@@ -150,11 +150,11 @@ modules:
             - name: megacli.bbu_capacity_degradation
               description: BBU capacity degradation
               unit: percent
-              chart_type: area
+              chart_type: line
               dimensions:
                 - name: cap_degradation
             - name: megacli.bbu_temperature
-              description: BBU bbu_temperature
+              description: BBU temperature
               unit: Celsius
               chart_type: line
               dimensions:

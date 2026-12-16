@@ -5,16 +5,19 @@ package megacli
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
-//go:embed "config_schema.json"
+//go:embed config_schema.json
 var configSchema string
+
+//go:embed charts.yaml
+var chartTemplateYAML string
 
 func init() {
 	collectorapi.Register("megacli", collectorapi.Creator{
@@ -22,21 +25,20 @@ func init() {
 		Defaults: collectorapi.Defaults{
 			UpdateEvery: 10,
 		},
-		Create: func() collectorapi.CollectorV1 { return New() },
-		Config: func() any { return &Config{} },
+		CreateV2: func() collectorapi.CollectorV2 { return New() },
+		Config:   func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
 		Config: Config{
-			Timeout: confopt.Duration(time.Second * 2),
+			Timeout: confopt.Duration(2 * time.Second),
 		},
-		charts:   &collectorapi.Charts{},
-		adapters: make(map[string]bool),
-		drives:   make(map[string]bool),
-		bbu:      make(map[string]bool),
-		doBBU:    true,
+		store:   store,
+		metrics: newMetrics(store),
+		doBBU:   true,
 	}
 }
 
@@ -49,14 +51,11 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts *collectorapi.Charts
+	exec  megaCli
+	doBBU bool
 
-	exec megaCli
-
-	adapters map[string]bool
-	drives   map[string]bool
-	bbu      map[string]bool
-	doBBU    bool
+	store   metrix.CollectorStore
+	metrics metrics
 }
 
 func (c *Collector) Configuration() any {
@@ -64,43 +63,32 @@ func (c *Collector) Configuration() any {
 }
 
 func (c *Collector) Init(context.Context) error {
-	lvmExec, err := c.initMegaCliExec()
+	exec, err := c.initMegaCliExec()
 	if err != nil {
-		return fmt.Errorf("init megacli exec: %v", err)
+		return fmt.Errorf("init megacli exec: %w", err)
 	}
-	c.exec = lvmExec
-
+	c.exec = exec
 	return nil
 }
 
-func (c *Collector) Check(context.Context) error {
-	mx, err := c.collect()
-	if err != nil {
+func (c *Collector) Check(ctx context.Context) error {
+	return c.poll(ctx)
+}
+
+func (c *Collector) Collect(ctx context.Context) error {
+	if err := c.poll(ctx); err != nil {
 		return err
 	}
-
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-	}
-
+	c.metrics.write()
 	return nil
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
+func (c *Collector) MetricStore() metrix.CollectorStore {
+	return c.store
 }
 
-func (c *Collector) Collect(context.Context) map[string]int64 {
-	mx, err := c.collect()
-	if err != nil {
-		c.Error(err)
-	}
-
-	if len(mx) == 0 {
-		return nil
-	}
-
-	return mx
+func (c *Collector) ChartTemplateYAML() string {
+	return chartTemplateYAML
 }
 
 func (c *Collector) Cleanup(context.Context) {}
