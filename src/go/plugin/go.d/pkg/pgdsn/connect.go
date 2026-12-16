@@ -83,6 +83,12 @@ func looksMisread(cfg *pgconn.Config) bool {
 			return true
 		}
 	}
+	// With a '?' in the password, the rest of the URL becomes a server parameter.
+	for name, value := range cfg.RuntimeParams {
+		if name != "application_name" && strings.Contains(name+value, "@") {
+			return true
+		}
+	}
 	return false
 }
 

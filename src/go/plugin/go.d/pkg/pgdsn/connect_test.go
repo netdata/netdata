@@ -62,6 +62,7 @@ func TestConnectors_ErrorsDoNotShowPassword(t *testing.T) {
 		"password in the host":     {dsn: "postgres://netdata:sentinel@sentinel@127.0.0.1:1/app", wantError: misread},
 		"password in a next host":  {dsn: "postgres://netdata:x@127.0.0.1:1,sentinel@127.0.0.1:1/app", wantError: misread},
 		"password in the database": {dsn: "postgres://127.0.0.1:1/sentinel@192.0.2.10:5432/app", wantError: misread},
+		"@ and ? in the password":  {dsn: "postgres://u:x@sentinel?x@127.0.0.1:1/app?sslmode=disable", wantError: misread},
 		"semicolons, host first":   {dsn: "host=127.0.0.1;user=netdata;password=sentinel", wantError: misread},
 		"semicolons, user last":    {dsn: "host=127.0.0.1 port=1 user=netdata;password=sentinel", wantError: misread},
 	}
