@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/araddon/dateparse"
@@ -29,7 +30,8 @@ func newWhoisClient(domain string, timeout time.Duration) *whoisClient {
 		Timeout: timeout,
 	}
 	return &whoisClient{
-		client: whois.NewClient().SetDialer(dialer).SetTimeout(timeout),
+		// Without the statistics, a record ends with what the server sent last. See query.
+		client: whois.NewClient().SetDialer(dialer).SetTimeout(timeout).SetDisableStats(true),
 		domain: domain,
 	}
 }
@@ -69,15 +71,24 @@ func (c *whoisClient) query(ctx context.Context, query string) (time.Time, error
 		return time.Time{}, ctxErr
 	}
 
-	date, parseErr := parseExpirationDate(record)
-	if parseErr == nil {
-		// Even with an error: it can come from the server of the registrar, after the registry has sent the date.
+	if err == nil {
+		return parseExpirationDate(record)
+	}
+
+	// The error can come from the server of the registrar, after the registry has sent the date. It can also come from
+	// the registry itself, in the middle of a line, and the first half of a date still parses as another date.
+	if date, parseErr := parseExpirationDate(withoutLastLine(record)); parseErr == nil {
 		return date, nil
 	}
-	if err != nil {
-		return time.Time{}, err
+	return time.Time{}, err
+}
+
+func withoutLastLine(record string) string {
+	end := strings.LastIndexByte(record, '\n')
+	if end == -1 {
+		return ""
 	}
-	return time.Time{}, parseErr
+	return record[:end]
 }
 
 func parseExpirationDate(record string) (time.Time, error) {

@@ -6,8 +6,10 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -34,6 +36,7 @@ func TestWhoisClient_ExpirationDate(t *testing.T) {
 	tests := map[string]struct {
 		replies     map[string]string
 		unreachable string
+		resets      string
 		want        time.Time
 		wantErr     string
 	}{
@@ -64,6 +67,22 @@ func TestWhoisClient_ExpirationDate(t *testing.T) {
 			},
 			unreachable: registrarServer,
 			wantErr:     errUnreachable.Error(),
+		},
+		"registry publishes the date, registrar breaks the connection": {
+			replies: map[string]string{
+				registryServer + " example.test": recordWithDate("2030-03-04T10:20:30Z") +
+					"Registrar WHOIS Server: " + registrarServer + "\n",
+				registrarServer + " example.test": recordWithoutDate + "Registrar Registration Expiration Date: 2030",
+			},
+			resets: registrarServer,
+			want:   date,
+		},
+		"registry breaks the connection in the middle of the date": {
+			replies: map[string]string{
+				registryServer + " example.test": recordWithoutDate + "Registry Expiry Date: 2030-03",
+			},
+			resets:  registryServer,
+			wantErr: syscall.ECONNRESET.Error(),
 		},
 		"only an extended query returns the date": {
 			replies: map[string]string{
@@ -117,6 +136,7 @@ func TestWhoisClient_ExpirationDate(t *testing.T) {
 			client.client.SetDialer(&fakeWhoisNetwork{
 				replies:     test.replies,
 				unreachable: test.unreachable,
+				resets:      test.resets,
 			})
 
 			got, err := client.expirationDate(t.Context())
@@ -197,6 +217,8 @@ type fakeWhoisNetwork struct {
 	replies map[string]string
 	// unreachable names a server that does not accept connections.
 	unreachable string
+	// resets names a server that resets the connection after its reply instead of closing it.
+	resets string
 	// queries holds what the other servers were asked, in order.
 	queries []string
 }
@@ -212,6 +234,9 @@ func (n *fakeWhoisNetwork) Dial(_, address string) (net.Conn, error) {
 
 	clientConn, serverConn := net.Pipe()
 	go n.serve(server, serverConn)
+	if server == n.resets {
+		return resetConn{Conn: clientConn}, nil
+	}
 	return clientConn, nil
 }
 
@@ -229,4 +254,16 @@ func (n *fakeWhoisNetwork) serve(server string, conn net.Conn) {
 	request := server + " " + strings.TrimSpace(query)
 	n.queries = append(n.queries, request)
 	_, _ = conn.Write([]byte(n.replies[request]))
+}
+
+type resetConn struct {
+	net.Conn
+}
+
+func (c resetConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if errors.Is(err, io.EOF) {
+		err = syscall.ECONNRESET
+	}
+	return n, err
 }
