@@ -84,7 +84,8 @@ func (c *Collector) prepareBlock(
 	m ConfigMetricBlock,
 ) (*metricBlock, charttpl.Group) {
 	block := &metricBlock{
-		meter: meter,
+		meter:  meter,
+		groups: make(map[string]*rowGroup),
 	}
 	if strings.EqualFold(strings.TrimSpace(m.Mode), "kv") {
 		block.kv = m.KVMode

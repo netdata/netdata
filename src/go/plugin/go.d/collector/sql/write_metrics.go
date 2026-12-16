@@ -18,11 +18,11 @@ type metricBlock struct {
 	kv        *ConfigKVMode
 	static    []metrix.Label
 	rowLabels []ConfigLabelFromRow
-	detected  map[string]metrix.LabelSet
 
-	// Reuse compiled labels and aggregation buffers for one poll. Missing
-	// groups drop out of this map when the next result replaces it.
-	previous map[string]*rowGroup
+	// SQL charts live until job cleanup. Retain the first label spelling
+	// and send explicit gaps for groups omitted by a successful poll.
+	groups  map[string]*rowGroup
+	newKeys []string
 }
 
 type rowGroup struct {
@@ -35,25 +35,19 @@ type fieldValue struct {
 	present bool
 }
 
-func (b *metricBlock) addRow(groups map[string]*rowGroup, row map[string]string, check bool) {
+func (b *metricBlock) addRow(row map[string]string, check bool) {
 	key, ok := b.groupKey(row)
 	if !ok {
 		return
 	}
-	group := groups[key]
+	group := b.groups[key]
 	if group == nil {
-		group = b.previous[key]
-		if group == nil {
-			group = &rowGroup{
-				labels: b.labels(row),
-			}
-			if !check {
-				group.fields = make([]fieldValue, len(b.dims))
-			}
-		} else {
-			clear(group.fields)
+		group = &rowGroup{
+			labels: b.labels(row),
+			fields: make([]fieldValue, len(b.dims)),
 		}
-		groups[key] = group
+		b.groups[key] = group
+		b.newKeys = append(b.newKeys, key)
 	}
 	if check {
 		return
@@ -145,13 +139,24 @@ func (sw *ConfigStatusWhen) matches(value string) bool {
 	}
 }
 
-func (b *metricBlock) write(groups map[string]*rowGroup) {
+// Do not publish instances discovered only by a failed query cycle.
+func (b *metricBlock) abort() {
+	for _, key := range b.newKeys {
+		delete(b.groups, key)
+	}
+	b.newKeys = nil
+	for _, group := range b.groups {
+		clear(group.fields)
+	}
+}
+
+func (b *metricBlock) write() {
 	// Use a complete point for each result group. Missing columns and KV keys
 	// create gaps even on the first observation. Algorithms are set per chart.
 	point := metrix.MeasureSetPoint{
 		Values: make([]float64, len(b.dims)),
 	}
-	for _, group := range groups {
+	for _, group := range b.groups {
 		for i, field := range group.fields {
 			if !field.present {
 				point.Values[i] = math.NaN()
@@ -165,6 +170,6 @@ func (b *metricBlock) write(groups map[string]*rowGroup) {
 		if b.values != nil {
 			b.values.ObservePoint(point, group.labels)
 		}
+		clear(group.fields)
 	}
-	b.previous = groups
 }

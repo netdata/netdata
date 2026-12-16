@@ -212,12 +212,12 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 		poll(rows().AddRow("ONE", 3), false),
 	)
 	for range 24 {
-		assert.Empty(t, poll(rows(), false))
+		require.Equal(t, []chartengine.UpdateDimensionValue{{Name: "count", IsEmpty: true}}, poll(rows(), false))
 	}
 	assert.Equal(
 		t,
 		[]chartengine.UpdateDimensionValue{{Name: "count", Int64: 2, Float64: 2}},
-		poll(rows().AddRow("one", 2), false),
+		poll(rows().AddRow("ONE", 2), false),
 	)
 }
 

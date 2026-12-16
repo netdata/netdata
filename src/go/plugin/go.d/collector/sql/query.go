@@ -17,49 +17,8 @@ type preparedQuery struct {
 	blocks      []*metricBlock
 }
 
-func (c *Collector) collectQuery(ctx context.Context, q *preparedQuery, check bool) error {
-	groups := make([]map[string]*rowGroup, len(q.blocks))
-	for i, block := range q.blocks {
-		groups[i] = make(map[string]*rowGroup, len(block.previous))
-		if !check {
-			for key, labels := range block.detected {
-				groups[i][key] = &rowGroup{
-					labels: labels,
-					fields: make([]fieldValue, len(block.dims)),
-				}
-			}
-		}
-	}
-
-	duration, err := c.runSQL(ctx, q.statement, func(row map[string]string) {
-		for i, block := range q.blocks {
-			block.addRow(groups[i], row, check)
-		}
-	})
-	if err != nil {
-		return err
-	}
-
-	if check {
-		// Preserve charts discovered by Check even if the first poll returns no rows.
-		for i, block := range q.blocks {
-			block.detected = make(map[string]metrix.LabelSet, len(groups[i]))
-			for key, group := range groups[i] {
-				block.detected[key] = group.labels
-			}
-		}
-		return nil
-	}
-
-	q.timing.Observe(float64(duration))
-	for i, block := range q.blocks {
-		block.write(groups[i])
-	}
-	return nil
-}
-
 // Duration measures QueryContext up to its return, excluding row iteration.
-func (c *Collector) runSQL(ctx context.Context, query string, consume func(map[string]string)) (int64, error) {
+func (c *Collector) runSQL(ctx context.Context, q *preparedQuery, check bool) (int64, error) {
 	qctx := ctx
 	cancel := func() {}
 	if d := c.Timeout.Duration(); d > 0 {
@@ -68,7 +27,7 @@ func (c *Collector) runSQL(ctx context.Context, query string, consume func(map[s
 	defer cancel()
 
 	start := time.Now()
-	rows, err := c.db.QueryContext(qctx, query)
+	rows, err := c.db.QueryContext(qctx, q.statement)
 	if err != nil {
 		return 0, err
 	}
@@ -91,7 +50,9 @@ func (c *Collector) runSQL(ctx context.Context, query string, consume func(map[s
 		for i := range columns {
 			row[columns[i]] = rawBytesToString(scan[i])
 		}
-		consume(row)
+		for _, block := range q.blocks {
+			block.addRow(row, check)
+		}
 	}
 
 	return duration, rows.Err()

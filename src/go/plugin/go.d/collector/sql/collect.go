@@ -23,24 +23,34 @@ func (c *Collector) poll(ctx context.Context, check bool) error {
 			return err
 		}
 	}
-	for i := range c.queries {
-		q := &c.queries[i]
-		if err := c.collectQuery(ctx, q, check); err != nil {
-			return fmt.Errorf("%s: %w", q.description, err)
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if !check {
-		// Once the first complete poll publishes them, chartengine owns these identities.
-		for _, q := range c.queries {
-			for _, block := range q.blocks {
-				block.detected = nil
+	err := c.collectQueries(ctx, check)
+	for _, q := range c.queries {
+		for _, block := range q.blocks {
+			if err != nil {
+				block.abort()
+				continue
+			}
+			block.newKeys = nil
+			if !check {
+				block.write()
 			}
 		}
 	}
-	return nil
+	return err
+}
+
+func (c *Collector) collectQueries(ctx context.Context, check bool) error {
+	for i := range c.queries {
+		q := &c.queries[i]
+		duration, err := c.runSQL(ctx, q, check)
+		if err != nil {
+			return fmt.Errorf("%s: %w", q.description, err)
+		}
+		if !check {
+			q.timing.Observe(float64(duration))
+		}
+	}
+	return ctx.Err()
 }
 
 func (c *Collector) openConnection(ctx context.Context) error {
