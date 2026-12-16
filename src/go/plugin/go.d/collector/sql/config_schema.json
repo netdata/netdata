@@ -536,7 +536,7 @@
             },
             "limit": {
               "title": "Row limit",
-              "description": "Maximum number of rows in the table. It does not make the query cheaper: put a `LIMIT` in the SQL as well.",
+              "description": "Maximum number of rows in the table. It does not make the query cheaper: limit the rows in the SQL as well.",
               "type": "integer",
               "minimum": 1,
               "maximum": 10000,

@@ -428,15 +428,22 @@ modules:
               required: true
               group: Functions
               detailed_description: |
-                End a query that can return many rows with `ORDER BY` and `LIMIT`. The table keeps the first rows up to
-                `limit`, but the database still returns all of them.
+                When a query can return many rows, sort them with `ORDER BY` and limit them in the SQL:
+
+                | Database | Row limit |
+                |:---------|:----------|
+                | PostgreSQL, MySQL, MariaDB | `LIMIT 100` at the end |
+                | Oracle | `FETCH FIRST 100 ROWS ONLY` at the end |
+                | SQL Server, Azure SQL | `SELECT TOP (100) ...` |
+
+                Without it, the table keeps the first rows up to `limit`, but the database still returns all of them.
             - name: functions[].timeout
               description: Query timeout of this Function, in seconds. Leave empty to use `timeout` of the job.
               default_value: ""
               required: false
               group: Functions
             - name: functions[].limit
-              description: "Maximum number of rows in the table. It does not make the query cheaper: put a `LIMIT` in the SQL as well."
+              description: "Maximum number of rows in the table. It does not make the query cheaper: limit the rows in the SQL as well."
               default_value: 100
               required: false
               group: Functions
