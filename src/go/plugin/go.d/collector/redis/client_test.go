@@ -3,7 +3,6 @@
 package redis
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -14,7 +13,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/tlscfg"
 )
 
-func TestCollector_initRedisClient(t *testing.T) {
+func TestCollector_newRedisClient(t *testing.T) {
 	type clientOptions struct {
 		username           string
 		password           string
@@ -103,11 +102,11 @@ func TestCollector_initRedisClient(t *testing.T) {
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
-			collr.Timeout = confopt.Duration(2 * time.Second)
+			c := New()
+			c.Config = test.config
+			c.Timeout = confopt.Duration(2 * time.Second)
 
-			rdb, err := collr.initRedisClient(context.Background())
+			rdb, err := c.newRedisClient(t.Context())
 			require.NoError(t, err)
 			defer func() { _ = rdb.Close() }()
 
@@ -128,16 +127,16 @@ func TestCollector_initRedisClient(t *testing.T) {
 	}
 }
 
-func TestCollector_InitErrorHidesAddressCredentials(t *testing.T) {
+func TestCollector_InitErrorHidesCredentials(t *testing.T) {
 	for name, address := range map[string]string{
 		"invalid port":   "redis://user:s3cret@localhost:63 79",
 		"invalid escape": "redis://user:s3cret@local%zzhost:6379",
 	} {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Address = address
+			c := New()
+			c.Address = address
 
-			err := collr.Init(context.Background())
+			err := c.Init(t.Context())
 
 			require.Error(t, err)
 			assert.NotContains(t, err.Error(), "s3cret")

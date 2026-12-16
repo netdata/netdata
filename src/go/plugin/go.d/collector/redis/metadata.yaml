@@ -7,11 +7,11 @@ modules:
       module_name: redis
       monitored_instance:
         name: Redis
-        link: https://redis.com/
+        link: https://redis.io/
         categories:
           - data-collection.databases
         icon_filename: redis.svg
-        description: 'Monitor Redis server health and performance, including CPU, memory, replication, command statistics, connections, and keyspace activity.'
+        description: 'Monitor Redis latency, throughput, clients, memory, keys, command statistics, persistence, and replication.'
       related_resources:
         integrations:
           list:
@@ -25,51 +25,95 @@ modules:
         description: ""
       keywords:
         - redis
-        - valkey
-        - dragonfly
-        - keydb
-        - kvrocks
-        - garnet
-        - databases
+        - redis-server
+        - key-value store
+        - in-memory database
+        - nosql
+        - cache
+        - slowlog
+        - slow commands
     overview: &overview
       data_collection: &data_collection
         metrics_description: |
-          Monitor Redis server health and performance, including CPU, memory, replication, command statistics, connections, and keyspace activity.
+          Monitor Redis servers: latency, throughput, clients, memory, keys, commands, persistence, and replication.
 
-          The same collector also monitors Redis-compatible servers: Valkey, Dragonfly, KeyDB, Kvrocks, and Garnet. Each is covered by its own integration page.
+          | Area | What you get |
+          |:---|:---|
+          | Performance | `PING` latency, processed commands, and the hit rate of key lookups. |
+          | Commands | Calls, CPU time, and average time per call of every command. |
+          | Clients | Connected, blocked, and tracking clients, accepted and rejected connections, and network traffic. |
+          | Memory and keys | Memory usage and fragmentation, evicted and expired keys, and the number of keys in every database. |
+          | Persistence | Result, duration, and age of RDB saves, unsaved changes, and the size of the append-only file (AOF). |
+          | Replication | Connected replicas and, on a replica, the state of the link to its master. |
+
+          The **Top Queries** Function lists the slowest recent commands from the slow log of the server.
+
+          Redis-compatible servers have their own pages: [Valkey](/src/go/plugin/go.d/collector/redis/integrations/valkey.md), [KeyDB](/src/go/plugin/go.d/collector/redis/integrations/keydb.md), [Dragonfly](/src/go/plugin/go.d/collector/redis/integrations/dragonfly.md), [Kvrocks](/src/go/plugin/go.d/collector/redis/integrations/kvrocks.md), and [Garnet](/src/go/plugin/go.d/collector/redis/integrations/garnet.md).
         method_description: |
-          It connects to the Redis instance via a TCP or UNIX socket and executes the following commands:
-          
-          - [INFO ALL](https://redis.io/commands/info)
-          - [PING](https://redis.io/commands/ping/)
-      default_behavior: &default_behavior
-        auto_detection:
-          description: |
-            By default, it detects instances running on localhost by attempting to connect using known Redis TCP and UNIX sockets:
+          Netdata connects to the server in `address` over TCP or a Unix socket, with or without TLS, and keeps one connection open. It runs these commands and changes nothing on the server:
 
-            - 127.0.0.1:6379
-            - /tmp/redis.sock
-            - /var/run/redis/redis.sock
-            - /var/lib/redis/redis.sock
-
-            The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) can also create jobs automatically:
-
-            - The `net_listeners` discoverer matches processes listening on TCP port 6379, or whose command name is `redis-server`, and creates a job with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
-            - The `docker` discoverer matches containers exposing port 6379 or using a `redis` image and creates a job with the discovered address. The rule lives in `go.d/sd/docker.conf`.
-        limits:
-          description: ""
-        performance_impact:
-          description: ""
-      additional_permissions:
-        description: ""
-      multi_instance: true
+          | Command | Used for | When |
+          |:---|:---|:---|
+          | [`INFO ALL`](https://redis.io/docs/latest/commands/info/) | Every chart except latency | Every data collection |
+          | [`PING`](https://redis.io/docs/latest/commands/ping/) | Latency | Five times every data collection, set by `ping_samples` |
+          | [`SLOWLOG GET`](https://redis.io/docs/latest/commands/slowlog-get/) | Top Queries | When you open the Function |
       supported_platforms:
         include: []
         exclude: []
+      multi_instance: true
+      additional_permissions:
+        description: |
+          A server without access control needs nothing. On a server with users, the user of the job needs permission to run these commands:
+
+          | Command | Needed for |
+          |:---|:---|
+          | `INFO` | Every chart except latency |
+          | `PING` | The latency chart |
+          | `SLOWLOG GET` | The Top Queries Function |
+      default_behavior: &default_behavior
+        auto_detection:
+          description: |
+            The stock configuration tries these Unix sockets:
+
+            - `/tmp/redis.sock`
+            - `/var/run/redis/redis.sock`
+            - `/var/lib/redis/redis.sock`
+
+            The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) also creates jobs automatically:
+
+            - The `net_listeners` discoverer matches processes listening on TCP port 6379, or whose command name is `redis-server`, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
+            - The `docker` discoverer matches containers exposing port 6379 or using a `redis` image, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
+
+            These jobs connect without credentials. If the server requires a password, they fail, and you need to add a job with credentials.
+        limits:
+          description: |
+            A job monitors only the server it connects to. To monitor every node of a cluster, or a master and its replicas, create one job per server.
+        performance_impact:
+          description: |
+            The cost is low: every data collection runs one `INFO ALL` and five `PING` commands. To reduce it, raise `update_every` or lower `ping_samples`.
     setup: &setup
       prerequisites:
-        list: []
-      configuration:
+        list:
+          - title: Create a monitoring user
+            description: |
+              Needed only when the server requires authentication. If it has one password for everyone (`requirepass`), skip this step and set only `password`.
+
+              Create a user that can run only the commands Netdata needs. Replace `my-password` with a strong password. Run it as a user that can manage the server: add `--user` and `--askpass` if needed, and `-h` and `-p` if the server is not at `127.0.0.1:6379`.
+
+              ```bash
+              redis-cli ACL SETUSER netdata on '>my-password' -@all +info +ping '+slowlog|get'
+              ```
+
+              Save the user, otherwise it is lost when the server restarts. Run `redis-cli ACL SAVE` if the server has an `aclfile`, or `redis-cli CONFIG REWRITE` if it does not.
+
+              From Redis 7.2 and in Valkey, each new connection also adds a denied `CLIENT SETINFO` to the `ACL LOG` of the server. It is harmless. To avoid it, add `'+client|setinfo'` to the command.
+
+              Check the user from the Netdata host. The command asks for the password and prints the server version:
+
+              ```bash
+              redis-cli -h 127.0.0.1 --user netdata --askpass INFO server
+              ```
+      configuration: &configuration
         file:
           name: go.d/redis.conf
         options:
@@ -80,17 +124,18 @@ modules:
             enabled: true
           list:
             - name: address
-              description: "Redis server address as a URL: `redis://` or `rediss://` (TLS) for TCP, `unix://` for a Unix socket."
+              description: "Server address as a URL: `redis://` for TCP, `rediss://` for TCP with TLS, or `unix://` for a Unix socket."
               default_value: redis://@localhost:6379
               required: true
               group: Target
               detailed_description: |
-                There are two connection types: TCP socket and Unix socket.
-                
-                - TCP: `redis://<user>:<password>@<host>:<port>/<db_number>` (`rediss://` for TLS)
-                - Unix: `unix://<user>:<password>@</path/to/redis.sock>?db=<db_number>`
+                | Connection | Example |
+                |:---|:---|
+                | TCP | `redis://127.0.0.1:6379` |
+                | TCP with TLS | `rediss://redis.example.com:6379` |
+                | Unix socket | `unix:///var/run/redis/redis.sock` |
 
-                Setting any TLS option also enables TLS for a `redis://` address.
+                The address can also hold the credentials. Percent-encode special characters in them: `p@ss` becomes `p%40ss`. For a password that comes from a [secret reference](/src/collectors/SECRETS.md#encoding-values-for-uris), `+urienc` does this for you: `redis://netdata:${env+urienc:REDIS_PASSWORD}@127.0.0.1:6379`.
             - name: timeout
               description: Connection and read/write timeout, in seconds.
               default_value: 1
@@ -98,7 +143,7 @@ modules:
               group: Target
 
             - name: username
-              description: Username for authentication. A username in the address takes precedence.
+              description: Username for authentication. Leave empty when the server has only a password. A username in the address takes precedence.
               default_value: ""
               required: false
               group: Auth
@@ -107,12 +152,16 @@ modules:
               default_value: ""
               required: false
               group: Auth
+              detailed_description: |
+                To keep the password out of the configuration file, use a [secret reference](/src/collectors/SECRETS.md), for example `${env:REDIS_PASSWORD}` or `${file:/run/secrets/redis_password}`.
 
             - name: tls_skip_verify
               description: Skip TLS certificate and hostname verification. Insecure.
               default_value: no
               required: false
               group: TLS
+              detailed_description: |
+                This option and the other TLS options also turn on TLS for a `redis://` address.
             - name: tls_ca
               description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
@@ -140,23 +189,23 @@ modules:
               required: false
               group: Collection
             - name: ping_samples
-              description: Number of PING commands sent each data collection interval to measure latency.
+              description: Number of `PING` commands sent in every data collection to measure latency.
               default_value: 5
               required: false
               group: Collection
 
             - name: functions.top_queries.disabled
-              description: Disable the Top Queries function.
-              default_value: false
+              description: Disable the Top Queries Function.
+              default_value: no
               required: false
               group: Functions
             - name: functions.top_queries.timeout
-              description: Query timeout, in seconds. Zero uses the collector timeout.
+              description: Timeout of a Top Queries request, in seconds. Zero uses the job's `timeout`.
               default_value: ""
               required: false
               group: Functions
             - name: functions.top_queries.limit
-              description: Maximum number of slow log entries to return. Zero uses the default (500).
+              description: Maximum number of slow commands to return. Zero uses the default (500).
               default_value: 500
               required: false
               group: Functions
@@ -173,119 +222,260 @@ modules:
               group: Virtual Node
               detailed_description: |
                 A job is identified by the host and port of the Redis URL in `address` (default port 6379).
-        examples:
+        examples: &examples
           folding:
             title: Config
             enabled: true
           list:
-            - name: TCP socket
-              description: An example configuration.
+            - name: Basic
+              description: A local server without a password.
               config: |
                 jobs:
                   - name: local
-                    address: 'redis://@127.0.0.1:6379'
+                    address: redis://127.0.0.1:6379
             - name: Unix socket
-              description: An example configuration.
+              description: A local server that listens on a Unix socket. The `netdata` user needs read and write access to the socket.
               config: |
                 jobs:
                   - name: local
-                    address: 'unix://@/tmp/redis.sock'
-            - name: TCP socket with password
-              description: An example configuration.
+                    address: unix:///var/run/redis/redis.sock
+            - name: Password
+              description: A server with one password for everyone. The password comes from the `REDIS_PASSWORD` environment variable of the Netdata service.
               config: |
                 jobs:
                   - name: local
-                    address: 'redis://:password@127.0.0.1:6379'
+                    address: redis://127.0.0.1:6379
+                    password: "${env:REDIS_PASSWORD}"
+            - name: User and password
+              description: A server with users, with the one from [Create a monitoring user](#create-a-monitoring-user).
+              config: |
+                jobs:
+                  - name: local
+                    address: redis://127.0.0.1:6379
+                    username: netdata
+                    password: "${env:REDIS_PASSWORD}"
+            - name: TLS with a private CA
+              description: The server requires TLS, and its certificate is signed by your own certificate authority.
+              config: |
+                jobs:
+                  - name: redis1
+                    address: rediss://redis1.example.com:6379
+                    tls_ca: /etc/ssl/redis-ca.pem
+            - name: TLS with a client certificate
+              description: The server also requires a client certificate.
+              config: |
+                jobs:
+                  - name: redis1
+                    address: rediss://redis1.example.com:6379
+                    tls_ca: /etc/ssl/redis-ca.pem
+                    tls_cert: /etc/ssl/netdata-client.pem
+                    tls_key: /etc/ssl/netdata-client.key
             - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
-
-                Local and remote instances.
+              description: A local and a remote server. Job names must be unique.
               config: |
                 jobs:
                   - name: local
-                    address: 'redis://:password@127.0.0.1:6379'
-                
+                    address: redis://127.0.0.1:6379
+
                   - name: remote
-                    address: 'redis://user:password@203.0.113.0:6379'
+                    address: redis://203.0.113.10:6379
+                    password: "${env:REDIS_REMOTE_PASSWORD}"
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - &error_refused
+            error: "INFO all: dial tcp `address`: connect: connection refused"
+            cause: Nothing accepts connections at that address. The server is stopped, or listens on another address or port.
+            fix: Check that the server is running and that `address` has its host and port. A remote server must listen on an address that Netdata can reach, which `bind` in its configuration sets.
+          - &error_no_socket
+            error: "INFO all: dial unix `path`: connect: no such file or directory"
+            cause: There is no Unix socket at that path. The server is stopped, or its socket has another path or is turned off.
+            fix: Set the path in `address` to the one in the `unixsocket` setting of the server. If that setting is empty, the server has no Unix socket, so use a `redis://` address.
+          - &error_socket_access
+            error: "INFO all: dial unix `path`: connect: permission denied"
+            cause: The `netdata` user has no access to the Unix socket.
+            fix: |
+              Let the group of the socket use it with `unixsocketperm 770` in the configuration of the server, and add `netdata` to that group. Then restart the server and Netdata. If the group is `redis`:
+
+              ```bash
+              sudo usermod -aG redis netdata
+              ```
+          - &error_noauth
+            error: "INFO all: NOAUTH Authentication required."
+            when: Often the first message for an automatically detected server, because detected jobs have no credentials.
+            cause: The server requires a password, and the job has none.
+            fix: Add a job with `password`, and with `username` if the server has users. To replace the detected job, give yours the same name, `local` or `docker_` followed by the container name.
+          - error: "INFO all: WRONGPASS invalid username-password pair or user is disabled."
+            cause: The username or password is wrong, or the user is turned off. Credentials in `address` take precedence over `username` and `password`.
+            fix: Check the credentials with `redis-cli --user netdata --askpass PING`. If the server has only a password, leave `username` empty.
+          - error: "INFO all: NOPERM User `user` has no permissions to run the 'info' command"
+            cause: The user of the job is not allowed to run `INFO`.
+            fix: "Give the user the permissions from [Create a monitoring user](#create-a-monitoring-user)."
+          - error: The ping latency chart is missing
+            when: All other charts work.
+            cause: Every `PING` fails. Most often, the user of the job is not allowed to run `PING`.
+            fix: "Give the user the permissions from [Create a monitoring user](#create-a-monitoring-user)."
+          - &error_closed
+            error: "INFO all: EOF"
+            when: "The error can also end with `connection reset by peer` or `broken pipe`."
+            cause: The server closed the connection without an answer. It expects TLS, has reached its limit of clients (`maxclients`), or is in protected mode, which refuses remote connections when the server has no password.
+            fix: |
+              - If the server expects TLS, use a `rediss://` address.
+              - If it is in protected mode, set a password on the server and in the job.
+              - If it has too many clients, raise `maxclients`, or find the clients that keep connections open with the `CLIENT LIST` command.
+          - &error_no_tls
+            error: "INFO all: context deadline exceeded"
+            when: "`address` starts with `rediss://`, or the job has TLS options."
+            cause: The job uses TLS, and the server does not answer the TLS handshake. Most often, the port does not use TLS.
+            fix: Use a `redis://` address and remove the TLS options, or set the TLS port of the server in `address`.
+          - &error_timeout
+            error: "INFO all: i/o timeout"
+            when: "If the server cannot be reached, the error is `INFO all: dial tcp address: i/o timeout`."
+            cause: The server did not answer within `timeout`, which is 1 second by default. It is overloaded or far away, or a firewall drops the connection.
+            fix: Check that the Netdata host can reach the port. If it can, raise `timeout`, for example to 5 seconds, and look for slow commands with Top Queries.
+          - &error_unknown_ca
+            error: "INFO all: tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: The Netdata host does not trust the certificate authority that signed the certificate of the server.
+            fix: |
+              Set `tls_ca` to the CA certificate. The `netdata` user must be able to read the file.
+
+              :::caution
+
+              `tls_skip_verify` also removes the error, but then any server can pose as yours and receive the credentials.
+
+              :::
+          - &error_client_cert
+            error: "INFO all: remote error: tls: certificate required"
+            cause: The server accepts only clients with a certificate. Most servers do this by default when TLS is enabled, and Dragonfly does it when it has a CA certificate.
+            fix: Set `tls_cert` and `tls_key` to a client certificate and its key, signed by an authority that the server trusts. To accept clients without a certificate, set `tls-auth-clients no` on the server, or `--client-certificate-required false` on Garnet.
+          - &error_scheme
+            error: "init redis client: redis: invalid URL scheme: `scheme`"
+            cause: "`address` does not start with `redis://`, `rediss://`, or `unix://`."
+            fix: "Write the address as a URL, for example `redis://127.0.0.1:6379`."
+          - &error_address
+            error: "init redis client: invalid 'address': `reason`"
+            cause: "`address` is not a valid URL. The usual reasons are a missing `redis://` and special characters in the password."
+            fix: Start `address` with `redis://`, and move the credentials to `username` and `password`, where they need no encoding.
+          - error: "identify the server: unsupported server '`name`' (supported: redis, kvrocks, garnet)"
+            cause: The server speaks the Redis protocol, but is not one that this collector supports.
+            fix: Remove the job. If Netdata has a collector for your server, use that one. For example, Pika has its own.
+          - &error_redacted
+            error: "check failed: job output: collector lifecycle failed; resolved configuration details redacted"
+            when: "The job has a secret reference, such as `${env:REDIS_PASSWORD}`."
+            cause: The job cannot start. Netdata hides the reason, because the error text can contain the secret.
+            fix: Connect from the Netdata host with the host, port, and credentials of the job, for example `redis-cli -h 127.0.0.1 -p 6379 --askpass INFO server`. Add `--user` if the job has a `username`. The output shows the reason, such as a wrong password or an unreachable server.
+          - error: "slowlog query failed: NOPERM User `user` has no permissions to run the 'slowlog|get' command"
+            when: You open Top Queries.
+            cause: The user of the job is not allowed to run `SLOWLOG GET`.
+            fix: "Give the user the permissions from [Create a monitoring user](#create-a-monitoring-user)."
+          - &error_no_slow_commands
+            error: No slow commands found. SLOWLOG may be empty or disabled.
+            when: You open Top Queries.
+            cause: The server has recorded no slow commands. No command took longer than the threshold, or the slow log is turned off.
+            fix: "[Check the slow log threshold](#check-the-slow-log-threshold), and lower it if you want to see faster commands."
     functions:
       description: |
-        This collector exposes real-time functions for interactive troubleshooting in the Live tab.
+        Find recent slow commands without leaving Netdata.
       list:
         - id: top-queries
           name: Top Queries
           description: |
-            Retrieves slow command entries from Redis [SLOWLOG](https://redis.io/docs/latest/commands/slowlog/).
+            Lists the slowest commands in the [slow log](https://redis.io/docs/latest/commands/slowlog/) of the server, with their arguments, duration, time, and client. Use it to find commands that block other clients, such as `KEYS` or a range over a large collection.
 
-            This function executes the `SLOWLOG GET` command to retrieve entries of commands that exceeded the configured execution time threshold (`slowlog-log-slower-than`). It provides command details, execution duration, and client information for each slow command.
-
-            Use cases:
-            - Identify slow commands that may need optimization
-            - Analyze command patterns to detect performance hotspots
-            - Investigate client sources of slow commands
-
-            Command text is truncated at 4096 characters for display purposes.
+            The slow log is a short history that the server keeps in memory: 128 commands by default on Redis. The time includes only the execution of the command, not the network. Command text is cut at 4096 characters.
           parameters:
+            - id: __job
+              name: Instance
+              type: select
+              description: Select the Redis collection job.
+              required: false
+              default: First available job
+              options: []
             - id: __sort
               name: Filter By
-              description: Select the primary sort column. Options include duration, timestamp, ID, and command name. Defaults to duration to focus on slowest commands.
+              description: The column that ranks the commands. Up to `functions.top_queries.limit` commands are returned.
               type: select
               required: true
               default: duration
-              options: []
+              options:
+                - {id: id, name: Top queries by ID}
+                - {id: timestamp, name: Top queries by Timestamp}
+                - {id: command_name, name: Top queries by Command Name}
+                - {id: duration, name: Top queries by Duration, default: true}
           returns:
-            description: Slowlog entries with command timing and client metadata, providing insight into Redis performance patterns. Each row represents a single slow command execution that exceeded the configured threshold.
+            description: One row per command in the slow log.
             columns:
-              - name: ID
+              - name: id
                 type: integer
                 unit: ""
                 visibility: hidden
-                description: Unique identifier for the slowlog entry. Allows tracking individual command executions.
-              - name: Timestamp
+                description: Number of the entry in the slow log. It grows with every recorded command.
+              - name: timestamp
                 type: timestamp
                 unit: ""
-                description: Date and time when the slow command was executed. Useful for correlating slow commands with application events or system changes.
-              - name: Command
+                description: When the command ran.
+              - name: command
                 type: string
                 unit: ""
-                description: Full command text including all arguments. May contain sensitive data (keys, values) depending on application implementation. Truncated to 4096 characters.
-              - name: Command Name
+                description: The command with its arguments. The server shortens long arguments and long argument lists.
+              - name: command_name
                 type: string
                 unit: ""
-                description: The Redis command name (e.g., SET, GET, HGETALL, ZADD). Useful for grouping and analyzing slow commands by type.
-              - name: Duration
+                description: Name of the command, for example `HGETALL`.
+              - name: duration
                 type: duration
                 unit: "milliseconds"
-                description: Execution time that exceeded the slowlog threshold. Higher values indicate slower commands that may need optimization or investigation.
-              - name: Client Address
+                description: Execution time of the command. Other clients wait while a command runs.
+              - name: client_addr
                 type: string
                 unit: ""
                 visibility: hidden
-                description: IP address of the client that executed the slow command. Useful for identifying problematic clients or network segments.
-              - name: Client Name
+                description: Address and port of the client that sent the command.
+              - name: client_name
                 type: string
                 unit: ""
                 visibility: hidden
-                description: Client identifier or name reported by Redis. Useful for identifying specific applications or services generating slow commands.
+                description: Name that the client set with `CLIENT SETNAME`. Empty when it set none.
           performance: |
-            Executes `SLOWLOG GET` command to retrieve entries from Redis memory:<br/>• Minimal overhead as SLOWLOG is stored in memory<br/>• Default limit of 500 entries balances completeness with performance<br/>• Large slowlogs with many entries may take slightly longer to transfer
+            Every request runs one `SLOWLOG GET`. It reads a short list from the memory of the server, so the cost is low.
           security: |
-            Command arguments may contain unmasked literal values including potentially sensitive data:<br/>• Redis keys and values in command arguments<br/>• Application-specific identifiers or session tokens<br/>• Access should be restricted to authorized personnel only
+            Command arguments can contain keys and values, including personal data. Restrict access to authorized people, or turn the Function off with `functions.top_queries.disabled`.
+          prerequisites:
+            list:
+              - title: Check the slow log threshold
+                description: |
+                  The server records the commands that take longer than `slowlog-log-slower-than`, in microseconds. Redis, Valkey, KeyDB, and Dragonfly record commands slower than 10 milliseconds by default, and Kvrocks commands slower than 100 milliseconds, so you can usually leave it as it is. Garnet records none until you [enable its slow log](/src/go/plugin/go.d/collector/redis/integrations/garnet.md#enable-the-slow-log).
+
+                  To see the current value, run this command. Run it as a user that can manage the server: add `--user` and `--askpass` if needed, and `-h` and `-p` if the server is not at `127.0.0.1:6379`.
+
+                  ```bash
+                  redis-cli CONFIG GET slowlog-log-slower-than
+                  ```
+
+                  The slow log is off when the value is negative, or 0 on Garnet. To record commands slower than 5 milliseconds, for example:
+
+                  ```bash
+                  redis-cli CONFIG SET slowlog-log-slower-than 5000
+                  ```
+
+                  To keep the value after a restart, set it in the configuration file of the server.
           availability: |
-            Available when:<br/>• The collector has successfully connected to Redis<br/>• SLOWLOG is enabled (`slowlog-log-slower-than` > 0)<br/>• Returns HTTP 503 if collector is still initializing<br/>• Returns HTTP 500 if the command fails<br/>• Returns HTTP 504 if the command times out
+            Needs a job that is connected to the server. The request returns HTTP 503 while the job starts, HTTP 500 when the server refuses the command, and HTTP 504 when the server does not answer in time.
           require_cloud: true
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        A chart appears only when the server reports its values:
+
+        - The AOF chart appears when the append-only file is enabled.
+        - The charts of the link to the master appear on replicas.
+        - A command appears after a client used it, and a database when it has keys. Both leave a gap when the server stops reporting them, for example after `CONFIG RESETSTAT`.
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: The server the job is connected to.
           labels: []
           metrics:
             - name: redis.connections
@@ -317,7 +507,7 @@ modules:
               unit: commands/s
               chart_type: line
               dimensions:
-                - name: processes
+                - name: processed
             - name: redis.keyspace_lookup_hit_rate
               description: Keys lookup hit rate
               unit: percentage
@@ -388,7 +578,7 @@ modules:
                 - name: base
             - name: redis.commands_calls
               description: Calls per command
-              unit: calls
+              unit: calls/s
               chart_type: stacked
               dimensions:
                 - name: a dimension per command
@@ -401,7 +591,7 @@ modules:
             - name: redis.commands_usec_per_sec
               description: Average CPU consumed per command execution
               unit: microseconds/s
-              chart_type: stacked
+              chart_type: line
               dimensions:
                 - name: a dimension per command
             - name: redis.key_expiration_events
@@ -413,13 +603,13 @@ modules:
             - name: redis.database_keys
               description: Keys per database
               unit: keys
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: a dimension per database
             - name: redis.database_expires_keys
               description: Keys with an expiration per database
               unit: keys
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: a dimension per database
             - name: redis.connected_replicas
@@ -453,6 +643,7 @@ modules:
               chart_type: line
               dimensions:
                 - name: uptime
+
   - <<: *module
     meta:
       <<: *meta
@@ -463,41 +654,33 @@ modules:
         categories:
           - data-collection.databases
         icon_filename: redis.svg
-        description: 'Monitor Valkey server health and performance, including CPU, memory, replication, command statistics, connections, and keyspace activity.'
+        description: 'Monitor Valkey latency, throughput, clients, memory, keys, command statistics, persistence, and replication.'
       keywords:
         - valkey
+        - valkey-server
         - redis
         - redis-compatible
-        - redis protocol
-        - databases
+        - key-value store
+        - in-memory database
+        - cache
+        - slowlog
     overview:
       <<: *overview
       data_collection:
         <<: *data_collection
         metrics_description: |
-          Monitor Valkey server health and performance, including CPU, memory, replication, command statistics, connections, and keyspace activity.
+          Monitor Valkey servers: latency, throughput, clients, memory, keys, commands, persistence, and replication.
 
-          Netdata monitors Valkey through the Redis protocol and reports the same areas as for Redis.
-        method_description: |
-          It connects to the Valkey instance via a TCP or UNIX socket and executes the following commands:
-          
-          - [INFO ALL](https://redis.io/commands/info)
-          - [PING](https://redis.io/commands/ping/)
-      default_behavior:
-        <<: *default_behavior
-        auto_detection: &auto_detection_compat
-          description: |
-            By default, it detects instances running on localhost by attempting to connect using known Redis-compatible TCP and UNIX sockets:
+          | Area | What you get |
+          |:---|:---|
+          | Performance | `PING` latency, processed commands, and the hit rate of key lookups. |
+          | Commands | Calls, CPU time, and average time per call of every command. |
+          | Clients | Connected, blocked, and tracking clients, accepted and rejected connections, and network traffic. |
+          | Memory and keys | Memory usage and fragmentation, evicted and expired keys, and the number of keys in every database. |
+          | Persistence | Result, duration, and age of RDB saves, unsaved changes, and the size of the append-only file (AOF). |
+          | Replication | Connected replicas and, on a replica, the state of the link to its master. |
 
-            - 127.0.0.1:6379
-            - /tmp/redis.sock
-            - /var/run/redis/redis.sock
-            - /var/lib/redis/redis.sock
-
-            The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) can also create jobs automatically:
-
-            - The `net_listeners` discoverer matches processes listening on TCP port 6379, or whose command name is `redis-server`, and creates a job with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
-            - The `docker` discoverer matches containers exposing port 6379 or using a `redis` image and creates a job with the discovered address. The rule lives in `go.d/sd/docker.conf`.
+          The **Top Queries** Function lists the slowest recent commands from the slow log of the server.
 
   - <<: *module
     meta:
@@ -509,38 +692,73 @@ modules:
         categories:
           - data-collection.databases
         icon_filename: redis.svg
-        description: 'Monitor Dragonfly server health and performance, including memory, connections, command statistics, keyspace activity, and persistence status.'
+        description: 'Monitor Dragonfly latency, throughput, clients, memory, keys, command statistics, save status, and replication.'
       keywords:
         - dragonfly
         - dragonflydb
         - redis
         - redis-compatible
-        - databases
+        - key-value store
+        - in-memory database
+        - cache
+        - slowlog
     overview:
       <<: *overview
       data_collection:
         <<: *data_collection
         metrics_description: |
-          Monitor Dragonfly server health and performance, including memory, connections, command statistics, keyspace activity, and persistence status.
+          Monitor Dragonfly servers: latency, throughput, clients, memory, keys, commands, save status, and replication.
 
-          Netdata monitors Dragonfly through the Redis protocol and reports the same core areas as for Redis.
-        method_description: |
-          It connects to the Dragonfly instance via a TCP or UNIX socket and executes the following commands:
-          
-          - [INFO ALL](https://redis.io/commands/info)
-          - [PING](https://redis.io/commands/ping/)
+          | Area | What you get |
+          |:---|:---|
+          | Performance | `PING` latency, processed commands, and the hit rate of key lookups. |
+          | Commands | Calls, CPU time, and average time per call of every command. |
+          | Clients | Connected and blocked clients, new connections, and network traffic. |
+          | Memory and keys | Memory usage, evicted and expired keys, and the number of keys in every database. |
+          | Persistence | Result of the last save. |
+          | Replication | Connected replicas and, on a replica, the state of the link to its master. |
+
+          The **Top Queries** Function lists the slowest recent commands from the slow log of the server.
       default_behavior:
         <<: *default_behavior
-        auto_detection: *auto_detection_compat
         limits:
           description: |
-            Dragonfly does not provide the Redis fields used for rejected connections, dataset and script memory, memory fragmentation, tracking and timeout-table clients, or RDB save duration, age, and changes-since-save charts.
+            A job monitors only the server it connects to. To monitor a master and its replicas, create one job per server.
 
-            Replica link status is available, but the duration of a down link is not. Of the stock Redis alerts, only background-save failure has the required measurements.
+            Dragonfly does not report everything that Redis does, so some charts, or some of their dimensions, are missing:
+
+            - Rejected connections, tracking clients, and the client timeout table.
+            - Memory of the dataset and of scripts, and memory fragmentation.
+            - Duration and age of saves, unsaved changes, and the append-only file.
+
+            The chart with the time since the link to the master went down does not show how long: it is 0 while the link is up, and has a gap while it is down. Use the chart with the state of the link instead.
+
+            Of the stock Redis alerts, only the one for a failed save works with Dragonfly.
     excluded_alerts:
       - redis_connections_rejected
       - redis_bgsave_slow
       - redis_master_link_down
+    setup:
+      <<: *setup
+      prerequisites:
+        list:
+          - title: Create a monitoring user
+            description: |
+              Needed only when the server requires authentication. If it has one password for everyone (`--requirepass`), skip this step and set only `password`.
+
+              Create a user that can run only the commands Netdata needs. Replace `my-password` with a strong password. Run it as a user that can manage the server: add `--user` and `--askpass` if needed, and `-h` and `-p` if the server is not at `127.0.0.1:6379`.
+
+              ```bash
+              redis-cli ACL SETUSER netdata ON '>my-password' -@ALL +INFO +PING +SLOWLOG
+              ```
+
+              The user is lost when the server restarts, unless you start Dragonfly with `--aclfile` and run `redis-cli ACL SAVE`.
+
+              Check the user from the Netdata host. The command asks for the password and prints the server version:
+
+              ```bash
+              redis-cli -h 127.0.0.1 --user netdata --askpass INFO server
+              ```
 
   - <<: *module
     meta:
@@ -548,33 +766,37 @@ modules:
       id: collector-go.d.plugin-keydb
       monitored_instance:
         name: KeyDB
-        link: https://docs.keydb.info/
+        link: https://docs.keydb.dev/
         categories:
           - data-collection.databases
         icon_filename: redis.svg
-        description: 'Monitor KeyDB server health and performance, including CPU, memory, replication, command statistics, connections, and keyspace activity.'
+        description: 'Monitor KeyDB latency, throughput, clients, memory, keys, command statistics, persistence, and replication.'
       keywords:
         - keydb
+        - keydb-server
         - redis
         - redis-compatible
-        - redis protocol
-        - databases
+        - key-value store
+        - in-memory database
+        - cache
+        - slowlog
     overview:
       <<: *overview
       data_collection:
         <<: *data_collection
         metrics_description: |
-          Monitor KeyDB server health and performance, including CPU, memory, replication, command statistics, connections, and keyspace activity.
+          Monitor KeyDB servers: latency, throughput, clients, memory, keys, commands, persistence, and replication.
 
-          Netdata monitors KeyDB through the Redis protocol and reports the same areas as for Redis.
-        method_description: |
-          It connects to the KeyDB instance via a TCP or UNIX socket and executes the following commands:
-          
-          - [INFO ALL](https://redis.io/commands/info)
-          - [PING](https://redis.io/commands/ping/)
-      default_behavior:
-        <<: *default_behavior
-        auto_detection: *auto_detection_compat
+          | Area | What you get |
+          |:---|:---|
+          | Performance | `PING` latency, processed commands, and the hit rate of key lookups. |
+          | Commands | Calls, CPU time, and average time per call of every command. |
+          | Clients | Connected, blocked, and tracking clients, accepted and rejected connections, and network traffic. |
+          | Memory and keys | Memory usage and fragmentation, evicted and expired keys, and the number of keys in every database. |
+          | Persistence | Result, duration, and age of RDB saves, unsaved changes, and the size of the append-only file (AOF). |
+          | Replication | Connected replicas and, on a replica, the state of the link to its master. |
+
+          The **Top Queries** Function lists the slowest recent commands from the slow log of the server.
 
   - <<: *module
     meta:
@@ -586,39 +808,126 @@ modules:
         categories:
           - data-collection.databases
         icon_filename: redis.svg
-        description: 'Monitor Kvrocks server health and performance, including clients, keyspace, command statistics, replication, and memory.'
+        description: 'Monitor Apache Kvrocks latency, throughput, clients, memory, keys, command statistics, and replication.'
       keywords:
         - kvrocks
+        - apache kvrocks
         - rocksdb
         - redis
         - redis-compatible
-        - databases
+        - key-value store
+        - nosql
+        - slowlog
     overview:
       <<: *overview
       data_collection:
         <<: *data_collection
         metrics_description: |
-          Monitor Kvrocks server health and performance, including clients, keyspace, command statistics, replication, and memory.
+          Monitor Kvrocks servers: latency, throughput, clients, memory, keys, commands, and replication.
 
-          Netdata monitors Kvrocks through the Redis protocol and reports the same core areas as for Redis.
-        method_description: |
-          It connects to the Kvrocks instance via a TCP or UNIX socket and executes the following commands:
-          
-          - [INFO ALL](https://redis.io/commands/info)
-          - [PING](https://redis.io/commands/ping/)
+          | Area | What you get |
+          |:---|:---|
+          | Performance | `PING` latency, processed commands, and the hit rate of key lookups. |
+          | Commands | Calls, CPU time, and average time per call of every command. |
+          | Clients | Connected and blocked clients, new connections, and network traffic. |
+          | Memory and keys | Memory of the process and of Lua, and the number of keys in every database. |
+          | Replication | Connected replicas and, on a replica, the state of the link to its master. |
+
+          The **Top Queries** Function lists the slowest recent commands from the slow log of the server.
+      additional_permissions:
+        description: |
+          Kvrocks has no permissions per command. If the server has a password (`requirepass`), the job needs that password.
       default_behavior:
         <<: *default_behavior
-        auto_detection: *auto_detection_compat
+        auto_detection:
+          description: |
+            Kvrocks is detected only when it uses port 6379. Its default port is 6666, so you usually need to add a job, for example with `address: redis://127.0.0.1:6666`.
+
+            On port 6379, the Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates a job automatically:
+
+            - The `net_listeners` discoverer matches processes listening on TCP port 6379, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
+            - The `docker` discoverer matches containers exposing port 6379, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
+
+            These jobs connect without credentials. If the server requires a password, they fail, and you need to add a job with the password.
         limits:
           description: |
-            Kvrocks does not provide the Redis fields used for rejected connections, key expiration and eviction events, allocator memory usage, memory fragmentation, tracking and timeout-table clients, or RDB save charts. RSS and Lua memory remain available.
+            A job monitors only the server it connects to. To monitor every node of a cluster, or a master and its replicas, create one job per server.
 
-            Replica link status is available, but the duration of a down link is not. None of the stock Redis alerts has the required measurements for Kvrocks.
+            Kvrocks counts keys only during a scan. The charts with the number of keys show the result of the last `DBSIZE SCAN`, and zero before the first one. To scan regularly, set `dbsize-scan-cron` in `kvrocks.conf`.
+
+            Kvrocks does not report everything that Redis does, so some charts, or some of their dimensions, are missing:
+
+            - Rejected connections, tracking clients, and the client timeout table.
+            - Expired and evicted keys.
+            - Memory usage other than the process and Lua, and memory fragmentation.
+            - RDB saves and the append-only file.
+
+            The chart with the time since the link to the master went down does not show how long: it is 0 while the link is up, and has a gap while it is down. Use the chart with the state of the link instead.
+
+            None of the stock Redis alerts works with Kvrocks, because they need values that Kvrocks does not report.
     excluded_alerts:
       - redis_connections_rejected
       - redis_bgsave_broken
       - redis_bgsave_slow
       - redis_master_link_down
+    setup:
+      <<: *setup
+      prerequisites:
+        list: []
+      configuration:
+        <<: *configuration
+        examples:
+          <<: *examples
+          list:
+            - name: Basic
+              description: A local server without a password.
+              config: |
+                jobs:
+                  - name: local
+                    address: redis://127.0.0.1:6666
+            - name: Password
+              description: A server with a password (`requirepass`). The password comes from the `KVROCKS_PASSWORD` environment variable of the Netdata service.
+              config: |
+                jobs:
+                  - name: local
+                    address: redis://127.0.0.1:6666
+                    password: "${env:KVROCKS_PASSWORD}"
+            - name: TLS with a private CA
+              description: The server has a TLS port (`tls-port`), and its certificate is signed by your own certificate authority.
+              config: |
+                jobs:
+                  - name: kvrocks1
+                    address: rediss://kvrocks1.example.com:6667
+                    tls_ca: /etc/ssl/kvrocks-ca.pem
+            - name: Multi-instance
+              description: A local and a remote server. Job names must be unique.
+              config: |
+                jobs:
+                  - name: local
+                    address: redis://127.0.0.1:6666
+
+                  - name: remote
+                    address: redis://203.0.113.10:6666
+                    password: "${env:KVROCKS_REMOTE_PASSWORD}"
+    troubleshooting:
+      errors:
+        list:
+          - *error_refused
+          - *error_no_socket
+          - *error_socket_access
+          - *error_noauth
+          - error: "INFO all: ERR Invalid password"
+            cause: The password of the job is not the one in `requirepass`.
+            fix: Set `password` to the value of `requirepass` in `kvrocks.conf`.
+          - *error_closed
+          - *error_no_tls
+          - *error_timeout
+          - *error_unknown_ca
+          - *error_client_cert
+          - *error_scheme
+          - *error_address
+          - *error_redacted
+          - *error_no_slow_commands
 
   - <<: *module
     meta:
@@ -630,48 +939,66 @@ modules:
         categories:
           - data-collection.databases
         icon_filename: redis.svg
-        description: 'Monitor Garnet server health and performance, including memory, connections, keyspace, replication, and persistence status.'
+        description: 'Monitor Microsoft Garnet latency, memory, keys, replication, save status, and, with sampling enabled, its workload.'
       keywords:
         - garnet
         - microsoft garnet
         - redis
         - redis-compatible
-        - databases
+        - key-value store
+        - in-memory database
+        - cache
+        - slowlog
     overview:
       <<: *overview
       data_collection:
         <<: *data_collection
         metrics_description: |
-          Monitor Garnet server health and performance, including memory, connections, keyspace, replication, and persistence status.
+          Monitor Garnet servers: latency, memory, keys, replication, save status, clients, and workload.
 
-          Netdata monitors Garnet through the Redis protocol and reports the Garnet INFO fields that match Redis semantics. Workload, connection, traffic, and lookup metrics require periodic sampling on the Garnet server. Per-command call counts require `--commandstats-monitor`.
+          Garnet measures most of its workload only when you turn that on:
+
+          | Garnet setting | What you get |
+          |:---|:---|
+          | Default | `PING` latency, memory of the process, the number of keys in every database, connected replicas, the state of the link to the master, the result of the last save, and uptime. |
+          | `--metrics-sampling-freq` | Processed commands, the hit rate of key lookups, connected clients, accepted and rejected connections, and network traffic. |
+          | `--commandstats-monitor` | Calls of every command. |
+
+          The **Top Queries** Function lists the slowest recent commands from the slow log of the server.
         method_description: |
-          It connects to the Garnet instance via a TCP or UNIX socket and executes the following commands:
-          
-          - [INFO ALL](https://redis.io/commands/info)
-          - [PING](https://redis.io/commands/ping/)
-          - [INFO KEYSPACE](https://redis.io/commands/info) — requested at most every 30 seconds; Garnet answers it with a full store scan
-          - [INFO COMMANDSTATS](https://redis.io/commands/info) — requested every cycle; populated only when the server runs with `--commandstats-monitor`
+          Netdata connects to the server in `address` over TCP or a Unix socket, with or without TLS, and keeps one connection open. It runs these commands and changes nothing on the server:
+
+          | Command | Used for | When |
+          |:---|:---|:---|
+          | [`INFO ALL`](https://redis.io/docs/latest/commands/info/) | Every chart except the ones below | Every data collection |
+          | [`INFO COMMANDSTATS`](https://redis.io/docs/latest/commands/info/) | Calls of every command | Every data collection |
+          | [`INFO KEYSPACE`](https://redis.io/docs/latest/commands/info/) | Number of keys | Every 30 seconds, because Garnet scans all keys to answer |
+          | [`PING`](https://redis.io/docs/latest/commands/ping/) | Latency | Five times every data collection, set by `ping_samples` |
+          | [`SLOWLOG GET`](https://redis.io/docs/latest/commands/slowlog-get/) | Top Queries | When you open the Function |
       default_behavior:
         <<: *default_behavior
-        auto_detection: *auto_detection_compat
         limits:
           description: |
-            The Garnet server does not expose some data the Redis protocol surfaces, so the following charts have no data for Garnet:
+            A job monitors only the server it connects to. To monitor every node of a cluster, or a master and its replicas, create one job per server.
 
-            - Process CPU usage and per-command CPU time
-            - Allocator memory: used, peak, max memory, dataset, Lua, scripts, and the memory fragmentation ratio
-            - Key evictions and key expirations
-            - The RDB save duration, the time since the last save, and the changes since the last save
-            - Blocked and tracking clients
-            - The duration of a down replica link; link status remains available
+            The number of keys can be up to 30 seconds old.
 
-            When Garnet reports `monitor_task:disabled`, workload, connection, traffic, and lookup charts stay empty because its counters are not sampled. Per-command call counts remain available with `--commandstats-monitor`; Garnet does not measure per-command CPU time.
+            Garnet does not report everything that Redis does, so some charts, or some of their dimensions, are missing, whatever you turn on:
 
-            The keyspace section requires a full store scan on the Garnet server, so the collector requests it at most every 30 seconds; key counts can be up to 30 seconds old.
+            - CPU time of commands.
+            - Blocked and tracking clients, and the client timeout table.
+            - Expired and evicted keys.
+            - Memory usage other than the process, and memory fragmentation.
+            - Duration and age of saves, unsaved changes, and the append-only file.
+
+            The chart with the time since the link to the master went down does not show how long: it is 0 while the link is up, and has a gap while it is down. Use the chart with the state of the link instead.
+
+            Two of the stock Redis alerts work with Garnet: the one for a failed save, and, with `--metrics-sampling-freq`, the one for rejected connections.
         performance_impact:
           description: |
-            Collection is lightweight for the Netdata Agent. The periodic `INFO KEYSPACE` request runs a full store scan on the Garnet server; on very large stores it may exceed the job timeout, in which case the keys and expires-keys charts stay empty until the `timeout` option is raised.
+            The cost for the Netdata Agent is low. On the server, counting the keys scans the whole store, every 30 seconds.
+
+            On a large store, the scan can take longer than `timeout`. Netdata then asks again, up to three more times, and each request starts a new scan. If the charts with the number of keys stay empty, raise `timeout` so that one scan is enough.
     excluded_alerts:
       - redis_bgsave_slow
       - redis_master_link_down
@@ -679,19 +1006,47 @@ modules:
       <<: *setup
       prerequisites:
         list:
-          - title: Enable periodic metrics sampling
+          - title: Enable metrics sampling
             description: |
-              Start Garnet with `--metrics-sampling-freq 1` to sample workload, connections, network traffic, and key lookups every second. Sampling is disabled by default.
+              Needed for the charts of processed commands, key lookups, clients, connections, and network traffic. Garnet does not measure them by default.
 
-              Verify that `redis-cli INFO SERVER` reports `monitor_task:enabled`. Enabling only `--commandstats-monitor` does not enable these general metrics.
-          - title: Enable per-command statistics
+              Start Garnet with `--metrics-sampling-freq 1` to measure them every second. Then check that the server reports `monitor_task:enabled`:
+
+              ```bash
+              redis-cli INFO SERVER | grep monitor_task
+              ```
+          - title: Enable command statistics
             description: |
-              The calls-per-command chart is populated only when the Garnet server tracks per-command usage. CPU timing charts remain empty.
+              Needed for the chart with the calls of every command.
 
-              Start the Garnet server with the `--commandstats-monitor` flag, then verify with `redis-cli`:
+              Start Garnet with `--commandstats-monitor`. Then check that the reply has lines that start with `cmdstat_`:
 
               ```bash
               redis-cli INFO COMMANDSTATS
               ```
+          - title: Enable the slow log
+            description: |
+              Needed for the Top Queries Function. Garnet does not record slow commands by default.
 
-              The reply contains `cmdstat_` entries when tracking is enabled.
+              Start Garnet with the threshold in microseconds. This example records commands slower than 10 milliseconds:
+
+              ```text
+              --slowlog-log-slower-than 10000
+              ```
+          - title: Create a monitoring user
+            description: |
+              Needed only when Garnet runs with users (`--auth Acl`). If it has one password for everyone (`--auth Password`), skip this step and set only `password`.
+
+              Create a user that can run only the commands Netdata needs. Replace `my-password` with a strong password. Run it as a user that can manage the server: add `--user` and `--askpass` if needed, and `-h` and `-p` if the server is not at `127.0.0.1:6379`.
+
+              ```bash
+              redis-cli ACL SETUSER netdata on '>my-password' -@all +info +ping '+slowlog|get'
+              ```
+
+              The user is lost when the server restarts, unless you start Garnet with `--acl-file` and run `redis-cli ACL SAVE`.
+
+              Check the user from the Netdata host. The command asks for the password and prints the server version:
+
+              ```bash
+              redis-cli -h 127.0.0.1 --user netdata --askpass INFO server
+              ```

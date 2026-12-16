@@ -3,72 +3,110 @@
 package redis
 
 import (
-	"context"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 )
 
-func TestCollector_GarnetInfoRequests(t *testing.T) {
-	mock := newGarnetMock(dataGarnetInfoCommandstats)
-	collr := newTestCollector(t, mock)
-	// Make the refresh interval longer than any test run so the "at most one
-	// request per interval" assertion does not depend on wall-clock time.
-	collr.garnetKeyspace.refreshEvery = time.Hour
+func TestCollector_GarnetSampling(t *testing.T) {
+	const info = "# Server\ngarnet_version:2.2.0\nmonitor_task:enabled\nuptime_in_seconds:60\n\n" +
+		"# Stats\ntotal_commands_processed:12\ntotal_found:3\ntotal_notfound:1\n\n" +
+		"# Clients\nconnected_clients:2\n" +
+		"# Memory\nproc_physical_memory_size:4096\n"
 
-	ctx := context.Background()
-	for range 3 {
-		assert.NotEmpty(t, collr.Collect(ctx))
+	tests := map[string]struct {
+		info string
+		want map[string]float64
+	}{
+		"enabled": {
+			info: info,
+			want: map[string]float64{
+				"uptime_in_seconds":        60,
+				"total_commands_processed": 12,
+				"keyspace_hit_rate":        75000,
+				"connected_clients":        2,
+				"used_memory_rss":          4096,
+			},
+		},
+		// Stats and Clients then hold placeholders.
+		"disabled": {
+			info: strings.ReplaceAll(info, "monitor_task:enabled", "monitor_task:disabled"),
+			want: map[string]float64{
+				"uptime_in_seconds": 60,
+				"used_memory_rss":   4096,
+			},
+		},
 	}
 
-	// keyspace is expensive on Garnet (full store scan): at most one request
-	// within the refresh interval; commandstats is requested every cycle.
-	assert.Equal(t, map[string]int{"all": 3, "keyspace": 1, "commandstats": 3}, mock.infoCalls)
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(newMockClient(test.info))
+			c.PingSamples = 0
+
+			assert.Equal(t, test.want, collectMetrics(t, c))
+		})
+	}
 }
 
-func TestCollector_appendGarnetInfoSections(t *testing.T) {
-	trim := func(data []byte) []byte { return []byte(strings.TrimRight(string(data), "\n")) }
-	collr := newTestCollector(t, &mockRedisClient{
-		info: map[string][]byte{
-			"all":          trim(dataGarnetInfoAll),
-			"keyspace":     trim(dataGarnetInfoKeyspace),
-			"commandstats": trim(dataGarnetInfoCommandstats),
-		},
+// Garnet scans its whole store for the keyspace section, so the section is requested less often than the others.
+func TestCollector_GarnetKeyspaceRequests(t *testing.T) {
+	const keys = `database_keys{db="db0"}`
+
+	synctest.Test(t, func(t *testing.T) {
+		client := newMockGarnet(t)
+		c := newTestCollector(client)
+		c.PingSamples = 0
+		collect := func() (calls []string, mx map[string]float64) {
+			client.calls = nil
+			mx = collectMetrics(t, c)
+			return client.calls, mx
+		}
+
+		calls, mx := collect()
+		assert.Equal(t, []string{"INFO all", "INFO keyspace", "INFO commandstats"}, calls)
+		assert.Equal(t, float64(6), mx[keys])
+
+		time.Sleep(garnetKeyspaceRefreshEvery - time.Second)
+		calls, mx = collect()
+		assert.Equal(t, []string{"INFO all", "INFO commandstats"}, calls)
+		assert.Equal(t, float64(6), mx[keys])
+
+		// After a failed request the old counts are not repeated, and the next request waits as usual.
+		reply := client.info["keyspace"]
+		delete(client.info, "keyspace")
+		time.Sleep(time.Second)
+		calls, mx = collect()
+		assert.Equal(t, []string{"INFO all", "INFO keyspace", "INFO commandstats"}, calls)
+		assert.NotContains(t, mx, keys)
+
+		client.info["keyspace"] = reply
+		time.Sleep(garnetKeyspaceRefreshEvery - time.Second)
+		calls, mx = collect()
+		assert.Equal(t, []string{"INFO all", "INFO commandstats"}, calls)
+		assert.NotContains(t, mx, keys)
+
+		time.Sleep(time.Second)
+		_, mx = collect()
+		assert.Equal(t, float64(6), mx[keys])
 	})
-	collr.server = "garnet"
-
-	// base INFO and extra sections without trailing newlines: the join must
-	// still put every section on its own lines (exactly one newline boundary,
-	// whatever line endings the sections use)
-	info := collr.appendGarnetInfoSections(context.Background(), string(trim(dataGarnetInfoAll)))
-	assert.Contains(t, info, "\n# Keyspace")
-	assert.NotContains(t, info, "\n\n# Keyspace")
-	assert.Contains(t, info, "\n# Commandstats")
-	assert.NotContains(t, info, "\n\n# Commandstats")
-
-	mx := make(map[string]int64)
-	collr.collectInfo(mx, info)
-	assert.Equal(t, int64(64), mx["arch_bits"])    // base section parsed
-	assert.Equal(t, int64(6), mx["db0_keys"])      // keyspace section parsed
-	assert.Equal(t, int64(1), mx["cmd_get_calls"]) // commandstats section parsed
 }
 
-func TestCollector_GarnetKeyspaceErrorClearsCache(t *testing.T) {
-	mock := newGarnetMock(dataGarnetInfoCommandstats)
-	collr := newTestCollector(t, mock)
-	// interval 0: refresh on every cycle, so the test does not depend on timing
-	collr.garnetKeyspace.refreshEvery = 0
+func TestCollector_GarnetCommandStatsFailure(t *testing.T) {
+	const calls = `command_calls{command="GET"}`
 
-	ctx := context.Background()
-	mx := collr.Collect(ctx)
-	assert.Equal(t, int64(6), mx["db0_keys"])
+	client := newMockGarnet(t)
+	c := newTestCollector(client)
+	assert.Contains(t, collectMetrics(t, c), calls)
 
-	delete(mock.info, "keyspace")
-	mx = collr.Collect(ctx)
-	assert.NotContains(t, mx, "db0_keys")
+	reply := client.info["commandstats"]
+	delete(client.info, "commandstats")
+	mx := collectMetrics(t, c)
+	assert.NotContains(t, mx, calls)
+	assert.Contains(t, mx, "uptime_in_seconds")
 
-	mx = collr.Collect(ctx)
-	assert.NotContains(t, mx, "db0_keys")
+	client.info["commandstats"] = reply
+	assert.Contains(t, collectMetrics(t, c), calls)
 }

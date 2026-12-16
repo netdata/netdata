@@ -13,14 +13,20 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/tlscfg"
 )
 
-func (c *Collector) validateConfig() error {
-	if c.Address == "" {
-		return errors.New("'address' not set")
-	}
-	return nil
+type redisClient interface {
+	Info(ctx context.Context, section ...string) *redis.StringCmd
+	Ping(ctx context.Context) *redis.StatusCmd
+	SlowLogGet(ctx context.Context, num int64) *redis.SlowLogCmd
+	Close() error
 }
 
-func (c *Collector) initRedisClient(ctx context.Context) (*redis.Client, error) {
+// noopLogger silences go-redis, which otherwise writes to stderr. The collector reports client errors itself.
+type noopLogger struct{}
+
+func (noopLogger) Printf(context.Context, string, ...any) {}
+
+// newRedisClient returns a client for the configured address. It connects on the first command.
+func (c *Collector) newRedisClient(ctx context.Context) (*redis.Client, error) {
 	opts, err := redis.ParseURL(c.Address)
 	if err != nil {
 		// url.Error repeats the raw address, which may embed credentials.
@@ -57,4 +63,34 @@ func (c *Collector) initRedisClient(ctx context.Context) (*redis.Client, error) 
 	opts.WriteTimeout = c.Timeout.Duration()
 
 	return redis.NewClient(opts), nil
+}
+
+// currentClient returns the client to callers that run concurrently with Init and Cleanup.
+func (c *Collector) currentClient() (redisClient, error) {
+	c.rdbMu.RLock()
+	defer c.rdbMu.RUnlock()
+
+	if c.rdb == nil {
+		return nil, errors.New("redis client is not ready")
+	}
+	return c.rdb, nil
+}
+
+func (c *Collector) setClient(rdb redisClient) {
+	c.rdbMu.Lock()
+	defer c.rdbMu.Unlock()
+
+	c.rdb = rdb
+}
+
+func (c *Collector) closeClient() error {
+	c.rdbMu.Lock()
+	rdb := c.rdb
+	c.rdb = nil
+	c.rdbMu.Unlock()
+
+	if rdb == nil {
+		return nil
+	}
+	return rdb.Close()
 }
