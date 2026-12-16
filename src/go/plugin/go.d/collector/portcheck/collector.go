@@ -36,34 +36,26 @@ func New() *Collector {
 		Config: Config{
 			Timeout: confopt.Duration(time.Second * 2),
 		},
-		store:      metrix.NewCollectorStore(),
-		dialTCP:    net.DialTimeout,
-		scanUDP:    scanUDPPort,
-		doUDPPorts: true,
-	}
-}
 
-type Config struct {
-	Vnode       string           `yaml:"vnode,omitempty" json:"vnode"`
-	UpdateEvery int              `yaml:"update_every,omitempty" json:"update_every"`
-	Host        string           `yaml:"host" json:"host"`
-	Ports       []int            `yaml:"ports" json:"ports"`
-	UDPPorts    []int            `yaml:"udp_ports,omitempty" json:"udp_ports"`
-	Timeout     confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
+		dialTCP: net.DialTimeout,
+		scanUDP: scanUDPPort,
+
+		store: metrix.NewCollectorStore(),
+	}
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
+	dialTCP func(network, address string, timeout time.Duration) (net.Conn, error)
+	scanUDP func(address string, timeout time.Duration) (open bool, err error)
+
 	store metrix.CollectorStore
 
-	dialTCP dialTCPFunc
-	scanUDP func(address string, timeout time.Duration) (bool, error)
-
-	tcpPorts   []*tcpPort
-	udpPorts   []*udpPort
-	doUDPPorts bool
+	tcpPorts    []*tcpPort
+	udpPorts    []*udpPort
+	udpDisabled bool // UDP checks are not permitted on this host
 }
 
 func (c *Collector) Configuration() any {
@@ -75,7 +67,7 @@ func (c *Collector) Init(context.Context) error {
 		return fmt.Errorf("config validation: %v", err)
 	}
 
-	c.tcpPorts, c.udpPorts = c.initPorts()
+	c.initPorts()
 
 	c.Debugf("using host: %s", c.Host)
 	c.Debugf("using ports: tcp %v udp %v", c.Ports, c.UDPPorts)
@@ -88,20 +80,18 @@ func (c *Collector) Check(ctx context.Context) error {
 	return c.checkPorts(ctx)
 }
 
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
+
 func (c *Collector) Collect(ctx context.Context) error {
 	if err := c.checkPorts(ctx); err != nil {
 		return err
 	}
+
 	c.writeMetrics(time.Now())
-	return ctx.Err()
+
+	return nil
 }
 
 func (c *Collector) Cleanup(context.Context) {}
-
-func (c *Collector) MetricStore() metrix.CollectorStore {
-	return c.store
-}
-
-func (c *Collector) ChartTemplateYAML() string {
-	return chartTemplateYAML
-}

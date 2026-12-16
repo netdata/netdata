@@ -4,6 +4,7 @@ groups:
   - chart_defaults:
       instances:
         by_labels: [port]
+      # Keeps the synthetic label of flattened series (measure_field) off the charts.
       label_promotion: [host]
     groups:
       - family: status
@@ -33,7 +34,7 @@ groups:
                 name: closed
       - family: status duration
         metrics:
-          - tcp_state_duration
+          - tcp_status_duration
           - udp_port_status_duration
         charts:
           - context: state_duration
@@ -41,7 +42,7 @@ groups:
             units: seconds
             priority: 70001
             dimensions:
-              - selector: tcp_state_duration
+              - selector: tcp_status_duration
                 name: time
           - context: udp_port_status_duration
             title: UDP Port Current Status Duration
