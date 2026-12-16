@@ -126,7 +126,7 @@ modules:
               required: false
             - name: ipv4 UDP errors
               group: plugin:macos:sysctl
-              description: Enable or disable monitoring of ipv4 UDP errors metrics (Recieved Buffer error, Input Errors, No Ports, IN Checksum Errors, Ignore Multi).
+              description: Enable or disable monitoring of ipv4 UDP errors metrics (Received Buffer error, Input Errors, No Ports, IN Checksum Errors, Ignore Multi).
               default_value: yes
               required: false
             - name: ipv4 icmp packets
