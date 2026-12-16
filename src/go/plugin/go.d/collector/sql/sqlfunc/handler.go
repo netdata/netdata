@@ -124,10 +124,11 @@ func (h *handler) runFunction(ctx context.Context, db *sql.DB, fn Config) *funca
 	}
 }
 
-// readRows reads up to limit rows. It skips a row that cannot be read.
+// readRows reads up to limit rows. It skips a row that cannot be read, and never asks for the
+// row after the limit: a failure or a delay there would cost the complete table.
 func (h *handler) readRows(rows *sql.Rows, columns, limit int) ([][]any, error) {
 	data := make([][]any, 0, limit)
-	for rows.Next() && len(data) < limit {
+	for len(data) < limit && rows.Next() {
 		row, err := readRow(rows, columns)
 		if err != nil {
 			h.deps.Warningf("scan row failed: %v", err)

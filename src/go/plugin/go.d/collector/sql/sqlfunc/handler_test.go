@@ -143,6 +143,16 @@ func TestHandler_Handle(t *testing.T) {
 			wantStatus:  500,
 			wantMessage: "row iteration failed: connection lost",
 		},
+		"a row after the limit fails": {
+			function: Config{
+				Limit: 1,
+			},
+			result: func(q *sqlmock.ExpectedQuery) {
+				q.WillReturnRows(numbers(3).RowError(1, errors.New("division by zero")))
+			},
+			wantStatus: 200,
+			check:      func(t *testing.T, resp *funcapi.FunctionResponse) { assert.Equal(t, [][]any{{int64(0)}}, resp.Data) },
+		},
 		"query exceeds the function timeout": {
 			function: Config{
 				Timeout: confopt.Duration(10 * time.Millisecond),
