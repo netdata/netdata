@@ -14,6 +14,7 @@ import (
 )
 
 func TestConfig_Validate(t *testing.T) {
+	const invalidID = " cannot contain spaces, colons, double quotes or backslashes"
 	allTypes := make(map[string]ColumnConfig)
 	for name := range columnTypes {
 		allTypes[name] = ColumnConfig{
@@ -47,7 +48,41 @@ func TestConfig_Validate(t *testing.T) {
 				ID:    "a:b",
 				Query: "SELECT 1",
 			},
-			wantErr: []string{`functions[2] id "a:b" cannot contain ':'`},
+			wantErr: []string{`functions[2] id "a:b"` + invalidID},
+		},
+		"space in the id": {
+			config: Config{
+				ID:    "slow queries",
+				Query: "SELECT 1",
+			},
+			wantErr: []string{`functions[2] id "slow queries"` + invalidID},
+		},
+		"quote in the id": {
+			config: Config{
+				ID:    `a"b`,
+				Query: "SELECT 1",
+			},
+			wantErr: []string{`functions[2] id "a\"b"` + invalidID},
+		},
+		"backslash in the id": {
+			config: Config{
+				ID:    `a\b`,
+				Query: "SELECT 1",
+			},
+			wantErr: []string{`functions[2] id "a\\b"` + invalidID},
+		},
+		"control character in the id": {
+			config: Config{
+				ID:    "a\x7fb",
+				Query: "SELECT 1",
+			},
+			wantErr: []string{`functions[2] id "a\x7fb"` + invalidID},
+		},
+		"letters of other languages in the id": {
+			config: Config{
+				ID:    "запросы",
+				Query: "SELECT 1",
+			},
 		},
 		"negative limit and timeout": {
 			config: Config{
@@ -110,6 +145,31 @@ func TestConfig_displayName(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, tc.want, tc.config.displayName())
+		})
+	}
+}
+
+func TestConfig_help(t *testing.T) {
+	tests := map[string]struct {
+		description string
+		want        string
+	}{
+		"plain":                      {description: "Slow queries, by time.", want: "Slow queries, by time."},
+		"missing":                    {want: "Execute SQL query: test"},
+		"blank":                      {description: " \n", want: "Execute SQL query: test"},
+		"several lines":              {description: "Slow queries.\n\nBy\ttime.\n", want: "Slow queries. By time."},
+		"quotes and backslashes":     {description: `The "top" of C:\data`, want: "The 'top' of C:/data"},
+		"other control characters":   {description: "a\x00b\x7fc", want: "a b c"},
+		"letters of other languages": {description: "Медленные запросы", want: "Медленные запросы"},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			config := Config{
+				ID:          "test",
+				Description: tc.description,
+			}
+			assert.Equal(t, tc.want, config.help())
 		})
 	}
 }

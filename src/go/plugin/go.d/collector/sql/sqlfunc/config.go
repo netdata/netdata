@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 )
@@ -46,8 +47,11 @@ func (c Config) Validate(at string) error {
 	if c.ID == "" {
 		errs = append(errs, fmt.Errorf("%s missing id", at))
 	}
-	if strings.Contains(c.ID, methodIDSeparator) {
-		errs = append(errs, fmt.Errorf("%s id %q cannot contain '%s'", at, c.ID, methodIDSeparator))
+	if strings.ContainsFunc(c.ID, isInvalidInID) {
+		errs = append(
+			errs,
+			fmt.Errorf("%s id %q cannot contain spaces, colons, double quotes or backslashes", at, c.ID),
+		)
 	}
 	if c.Query == "" {
 		errs = append(errs, fmt.Errorf("%s missing query", at))
@@ -70,6 +74,12 @@ func (c Config) Validate(at string) error {
 	return errors.Join(errs...)
 }
 
+// isInvalidInID reports the characters that a public Function name cannot have, and the one
+// that separates the ID from the job name.
+func isInvalidInID(r rune) bool {
+	return unicode.IsSpace(r) || unicode.IsControl(r) || strings.ContainsRune(`"\`+methodIDSeparator, r)
+}
+
 func (c Config) displayName() string {
 	if c.Name != "" {
 		return c.Name
@@ -77,9 +87,22 @@ func (c Config) displayName() string {
 	return nameFromID(c.ID)
 }
 
+// help returns the description on one line. The plugin protocol sends it in double quotes and
+// cannot escape characters.
 func (c Config) help() string {
-	if c.Description != "" {
-		return c.Description
+	text := strings.Map(func(r rune) rune {
+		switch {
+		case r == '"':
+			return '\''
+		case r == '\\':
+			return '/'
+		case unicode.IsControl(r):
+			return ' '
+		}
+		return r
+	}, c.Description)
+	if text = strings.Join(strings.Fields(text), " "); text != "" {
+		return text
 	}
 	return "Execute SQL query: " + c.ID
 }
