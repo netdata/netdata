@@ -22,10 +22,24 @@ func (c *Collector) validateDSN() error {
 	if _, err := goora.ParseConfig(c.DSN); err != nil {
 		return errInvalidDSN
 	}
-	// An '@' here is the one that follows the password. A '/' or '#' in the password ended the server part of the URL too
-	// early, so the driver takes a part of the password for the server, and its connection errors print it.
-	if u, err := url.Parse(c.DSN); err != nil || strings.Contains(u.EscapedPath()+u.EscapedFragment(), "@") {
+	if isMisreadURL(c.DSN) {
 		return errInvalidDSN
 	}
 	return nil
+}
+
+// isMisreadURL reports whether the '@' that follows the password comes after the server part of the URL. A '/', '?' or
+// '#' in the password ended that part too early, so the driver takes a part of the password for the server, and its
+// connection errors print it.
+func isMisreadURL(dsn string) bool {
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return true
+	}
+	if strings.Contains(u.EscapedPath()+u.EscapedFragment(), "@") {
+		return true
+	}
+	// The driver refuses options it does not know, but ignores those it cannot decode.
+	_, err = url.ParseQuery(u.RawQuery)
+	return err != nil && strings.Contains(u.RawQuery, "@")
 }

@@ -21,6 +21,7 @@ func TestCollector_InitErrorsDoNotShowPassword(t *testing.T) {
 		": and / in the password":          "oracle://netdata:sentinel:1/x@127.0.0.1:1521/XE",
 		"@, : and / in the password":       "oracle://netdata:abc@sentinel:/xyz@127.0.0.1:1521/XE",
 		"@, : and # in the password":       "oracle://netdata:abc@sentinel:1#xyz@127.0.0.1:1521/XE",
+		"@, :, /, ? and % in the password": "oracle://netdata:abc@sentinel:/x?y%@127.0.0.1:1521/XE",
 		"password that starts with a port": "oracle://netdata:1/sentinel@127.0.0.1:1521/XE",
 		"invalid port":                     "oracle://netdata:sentinel@127.0.0.1:port/XE",
 		"no port":                          "oracle://netdata:sentinel@127.0.0.1/XE",
