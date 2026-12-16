@@ -12,37 +12,95 @@ modules:
           - data-collection.hardware-and-sensors
       keywords:
         - nvidia
+        - nvidia gpu
+        - nvidia-smi
         - gpu
-        - hardware
+        - geforce
+        - rtx
+        - tesla
+        - graphics card
+        - multi-instance gpu
+        - mig
       related_resources:
         integrations:
           list:
             - plugin_name: go.d.plugin
               module_name: dcgm
       info_provided_to_referring_integrations:
-        description: ""
+        description: "collects GPU metrics with the `nvidia-smi` tool of the NVIDIA driver"
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors GPUs performance metrics using
-          the [nvidia-smi](https://developer.nvidia.com/nvidia-system-management-interface) CLI tool.
-        method_description: ""
+          Monitor NVIDIA GPUs: utilization, memory usage, temperature, power draw, clock frequencies, and PCI Express bandwidth.
+
+          Each GPU gets its own charts, labeled with its UUID, index, and product name:
+
+          - **Load**: GPU, memory, encoder, and decoder utilization, and clock frequencies.
+          - **Memory**: free, used, and reserved frame buffer memory (the memory of the GPU itself), and free and used BAR1 memory (the address space through which the CPU and other devices access it directly).
+          - **Health**: temperature, fan speed, power draw, voltage, and performance state (P0 is maximum performance).
+          - **PCI Express**: receive and transmit bandwidth, in bytes per second and as a percentage of the link capacity.
+          - **Multi-Instance GPU (MIG)**: whether MIG is enabled, the number of MIG devices, and the memory usage of each GPU instance.
+        method_description: |
+          The collector runs [`nvidia-smi`](https://docs.nvidia.com/deploy/nvidia-smi/index.html), the command-line tool of the NVIDIA driver, and reads every GPU of the host from its XML report (`nvidia-smi -q -x`). It never changes GPU settings.
+
+          By default, one `nvidia-smi` process keeps running and reads the GPUs every 5 seconds. On Windows, or when `loop_mode` is off, every collection starts `nvidia-smi` instead. On Linux and BSD, `nvidia-smi` runs as the Netdata service account (usually `netdata`), without root privileges.
       supported_platforms:
-        include: []
+        include: [Linux, BSD, Windows]
         exclude: []
-      multi_instance: true
+      multi_instance: false
       additional_permissions:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock configuration runs one `nvidia_smi` job that monitors every GPU `nvidia-smi` lists. It finds `nvidia-smi` in the `PATH` of Netdata and, on Windows, also in the directories the NVIDIA driver installs it to.
+
+            The job does not start when `nvidia-smi` is missing, returns an error, or lists no GPUs. After you install a missing `nvidia-smi`, restart Netdata. In the other cases, set `autodetection_retry` to have the job start on its own later.
         limits:
-          description: ""
+          description: |
+            - A GPU that does not report its fan speed, voltage, power draw, utilization, or MIG mode has no chart for that reading. For example, passively cooled GPUs have no fan speed chart. Netdata decides this when it first sees the GPU: if a reading becomes available later, restart Netdata to get its chart.
+            - A reading that becomes unavailable leaves a gap in its chart.
+            - NVIDIA does not report utilization for GPUs with MIG enabled. Only memory usage is available for each GPU instance.
+            - PCI Express bandwidth utilization is calculated for PCIe generations 1 to 5. Its chart is empty when the GPU and the host support a newer one.
+            - The charts of a GPU or a GPU instance are removed as soon as `nvidia-smi` no longer lists it.
         performance_impact:
-          description: ""
+          description: |
+            One `nvidia-smi` process keeps running and reads the GPUs at the data collection interval, but at least every 5 seconds: increasing `update_every` above 5 does not make it read them less often. To do that, turn `loop_mode` off and increase `update_every`.
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Install the NVIDIA driver
+            description: |
+              The collector needs the `nvidia-smi` tool, which is part of the [NVIDIA driver](https://www.nvidia.com/en-us/drivers/). Some Linux distributions ship it in a separate package.
+
+              On Linux, run it as the Netdata service account to check that Netdata can use it. It must list your GPUs:
+
+              ```bash
+              sudo -u netdata nvidia-smi -L
+              ```
+          - title: Give a containerized Agent access to the GPUs
+            description: |
+              Applies only to Agents running in a Docker container. Install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) on the host, then give the Netdata container access to the GPUs. The toolkit also makes `nvidia-smi` available in the container.
+
+              - `docker run`
+
+                ```bash
+                --gpus 'all,capabilities=utility'
+                ```
+
+              - `docker-compose.yml`
+
+                ```yaml
+                services:
+                  netdata:
+                    deploy:
+                      resources:
+                        reservations:
+                          devices:
+                            - driver: nvidia
+                              count: all
+                              capabilities: [gpu]
+                ```
       configuration:
         file:
           name: go.d/nvidia_smi.conf
@@ -54,45 +112,131 @@ modules:
             enabled: true
           list:
             - name: update_every
-              description: Data collection frequency.
-              default_value: 10
-              required: false
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-            - name: binary_path
-              description: Path to the `nvidia-smi` binary.
-              detailed_description: |
-                When it is empty or the file does not exist, the collector looks for `nvidia-smi` in the `PATH` directories and, on Windows, in the default NVIDIA install locations.
-              default_value: nvidia-smi
-              required: false
-            - name: timeout
-              description: Command execution timeout, in seconds. In loop mode, it limits the wait for each `nvidia-smi` sample instead.
-              detailed_description: |
-                In loop mode, the collector waits up to this timeout for the first sample after it starts. Afterwards, a sample that does not arrive within the loop interval plus this timeout leaves a gap in the charts, and `nvidia-smi` is restarted. On hosts with several GPUs, the first sample can take 5 to 10 seconds.
+              description: Data collection interval, in seconds.
               default_value: 10
               required: false
             - name: loop_mode
-              description: "Keep `nvidia-smi` running and reading GPU data on a fixed interval (the `-l` option) instead of starting it for every collection."
-              detailed_description: |
-                The loop interval is the data collection interval (`update_every`), at most 5 seconds. Loop mode is not available on Windows: there, each collection runs `nvidia-smi` once.
-              default_value: true
+              description: Keep one `nvidia-smi` process running that reads the GPUs at a fixed interval, instead of starting `nvidia-smi` for every collection.
+              default_value: "yes"
               required: false
+              detailed_description: |
+                The process runs `nvidia-smi -q -x -l N`, where `N` is `update_every` or 5, whichever is smaller. The charts show its latest sample.
+
+                On Windows this option has no effect: every collection starts `nvidia-smi`.
+            - name: timeout
+              description: Command execution timeout, in seconds. In loop mode, it limits the wait for each `nvidia-smi` sample instead.
+              default_value: 10
+              required: false
+              detailed_description: |
+                `nvidia-smi` can take 5 to 10 seconds to read all the GPUs of a host with several of them.
+
+                In loop mode, the job does not start if the first sample takes longer than this timeout. Later, when no sample arrives for the loop interval plus this timeout, the charts show a gap and `nvidia-smi` is restarted.
+            - name: binary_path
+              description: Path to the `nvidia-smi` executable. Leave empty to find it automatically.
+              default_value: ""
+              required: false
+              detailed_description: |
+                When the path is empty or does not exist, the collector looks for `nvidia-smi` in the `PATH` of Netdata and, on Windows, also in `%ProgramFiles%\NVIDIA Corporation\NVSMI` and `%SystemRoot%\System32`.
+
+                On Linux and BSD, the executable and all its parent directories must be owned by root and not writable by group or others.
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              detailed_description: |
+                The job retries when `nvidia-smi` returns an error, does not answer in time, or lists no GPUs. It does not retry when `nvidia-smi` is missing or its path is rejected.
         examples:
           folding:
             title: Config
             enabled: true
           list:
-            - name: Custom binary path
-              description: The executable is not in the directories specified in the PATH environment variable.
+            - name: Basic
+              description: The stock configuration. One job monitors every GPU on the host.
               config: |
                 jobs:
                   - name: nvidia_smi
-                    binary_path: /usr/local/sbin/nvidia_smi
+            - name: GPUs that become available after Netdata starts
+              description: Retries every 60 seconds while `nvidia-smi` returns an error or lists no GPUs, for example because the NVIDIA driver is loaded later than Netdata.
+              config: |
+                jobs:
+                  - name: nvidia_smi
+                    autodetection_retry: 60
+            - name: Host with many GPUs
+              description: Gives `nvidia-smi` more time when reading all the GPUs takes longer than the default 10 seconds.
+              config: |
+                jobs:
+                  - name: nvidia_smi
+                    timeout: 30
+            - name: nvidia-smi in a custom location
+              description: Use this when `nvidia-smi` is not in the `PATH` of Netdata.
+              config: |
+                jobs:
+                  - name: nvidia_smi
+                    binary_path: /opt/nvidia/bin/nvidia-smi
+            - name: No permanently running nvidia-smi
+              description: Starts `nvidia-smi` once a minute instead of keeping it running.
+              config: |
+                jobs:
+                  - name: nvidia_smi
+                    update_every: 60
+                    loop_mode: no
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "find nvidia-smi: executable not found in PATH (nvidia-smi) or default locations"
+            when: The job starts.
+            cause: "`nvidia-smi` is not installed, or it is in a directory that is not in the `PATH` of Netdata. This is expected on hosts without an NVIDIA GPU."
+            fix: |
+              Install the NVIDIA driver, or give a containerized Agent access to the GPUs, as described in Prerequisites, then restart Netdata. If `nvidia-smi` is installed in another directory, set `binary_path`.
+          - error: "binary at `path` must be owned by root (current uid: `uid`)"
+            when: The job starts on Linux or BSD.
+            cause: "For security, Netdata does not run an executable that a user other than root can replace. The same check applies to every parent directory and then reads: directory `path` must be owned by root."
+            fix: |
+              Change the owner of the file or directory in the message, for example `sudo chown root:root /opt/nvidia/bin/nvidia-smi`, or use the `nvidia-smi` that the NVIDIA driver package installed.
+          - error: "binary at `path` must not be writable by group/others (current permissions: `permissions`)"
+            when: The job starts on Linux or BSD.
+            cause: "For security, Netdata does not run an executable that a user other than root can change. The same check applies to every parent directory and then reads: directory `path` must not be writable by group/others."
+            fix: |
+              Remove the write permission from the file or directory in the message, for example `sudo chmod go-w /opt/nvidia/bin/nvidia-smi`.
+          - error: "nvidia-smi exited: exit status `code`"
+            when: Loop mode is on.
+            cause: |
+              `nvidia-smi` failed. Common exit codes are 4 (the Netdata service account has no permission to access the GPU), 6 (no GPU found), 9 (the NVIDIA driver is not loaded), 12 (the NVIDIA management library is missing), and 15 (the GPU is no longer accessible).
+            fix: |
+              Run `sudo -u netdata nvidia-smi -q -x` and follow the message it prints. In a container, run `nvidia-smi` inside the container and check the GPU access described in Prerequisites.
+          - error: "wait for the first nvidia-smi record: context deadline exceeded"
+            when: The job starts with loop mode on.
+            cause: "`nvidia-smi` did not finish reading the GPUs within `timeout`. This is common on hosts with many GPUs."
+            fix: |
+              Measure how long `time nvidia-smi -q -x > /dev/null` takes and set `timeout` to a higher value.
+          - error: "nvidia-smi source unavailable: `error`"
+            when: Loop mode is on and the job is already running.
+            cause: |
+              The running `nvidia-smi` process exited (`nvidia-smi exited: exit status ...`) or took too long to report (`nvidia-smi stopped producing records`). The charts show a gap until it reports again. Netdata restarts it, waiting at most 30 seconds between attempts.
+            fix: |
+              Nothing to do if the message does not repeat. Otherwise, run `sudo -u netdata nvidia-smi -q -x`: if it prints an error, fix that first; if it is slow, increase `timeout`.
+          - error: "query nvidia-smi: no fresh nvidia-smi sample"
+            when: Loop mode is on and the job is already running.
+            cause: The running `nvidia-smi` process has not reported in time, so there is nothing to chart.
+            fix: |
+              Look for the `nvidia-smi source unavailable` message in the log. It has the reason.
+          - error: "query nvidia-smi: `RunUnprivileged`: `command`: `error` (stderr: `message`)"
+            when: Every collection starts `nvidia-smi`, because `loop_mode` is off or the Agent runs on Windows (there the message has `RunDirect`).
+            cause: |
+              `nvidia-smi` failed (`exit status ...`) or did not finish within `timeout` (`context deadline exceeded`).
+            fix: |
+              For a timeout, increase `timeout`. Otherwise, run the command from the message and follow the message it prints.
+          - error: nvidia-smi lists no GPUs
+            when: The job starts.
+            cause: "`nvidia-smi` works, but its report has no GPU with a UUID."
+            fix: |
+              Check that `nvidia-smi -L` lists your GPUs. If they become available after Netdata starts, set `autodetection_retry`.
+          - error: A GPU has no chart for one of its readings
+            when: Other charts of the same GPU work.
+            cause: |
+              The GPU does not report the reading, or it reported `N/A` when Netdata first saw it.
+            fix: |
+              Run `nvidia-smi -q` and look for the reading. If it has a value there, restart Netdata to get its chart.
     metrics:
       folding:
         title: Metrics
@@ -101,14 +245,14 @@ modules:
       availability: []
       scopes:
         - name: gpu
-          description: These metrics refer to the GPU.
+          description: One NVIDIA GPU.
           labels:
             - name: uuid
-              description: GPU uuid (e.g. GPU-27b94a00-ed54-5c24-b1fd-1054085de32a)
+              description: GPU UUID, for example `GPU-27b94a00-ed54-5c24-b1fd-1054085de32a`.
             - name: index
-              description: GPU index (nvidia_smi typically orders GPUs by PCI bus ID)
+              description: Position of the GPU in the `nvidia-smi` output when Netdata first saw it, starting at 0.
             - name: product_name
-              description: GPU product name (e.g. NVIDIA A100-SXM4-40GB)
+              description: GPU product name, for example `NVIDIA A100-SXM4-40GB`.
           metrics:
             - name: nvidia_smi.gpu_pcie_bandwidth_usage
               description: PCI Express Bandwidth Usage
@@ -230,15 +374,15 @@ modules:
               chart_type: line
               dimensions:
                 - name: mig
-        - name: mig
-          description: These metrics refer to the Multi-Instance GPU (MIG).
+        - name: mig gpu instance
+          description: One GPU instance of a GPU with Multi-Instance GPU (MIG) enabled. The compute instances of a GPU instance share its memory and have no charts of their own.
           labels:
             - name: gpu_uuid
-              description: GPU uuid (e.g. GPU-27b94a00-ed54-5c24-b1fd-1054085de32a)
+              description: UUID of the GPU that has the instance, for example `GPU-27b94a00-ed54-5c24-b1fd-1054085de32a`.
             - name: gpu_product_name
-              description: GPU product name (e.g. NVIDIA A100-SXM4-40GB)
+              description: Product name of that GPU, for example `NVIDIA A100-SXM4-40GB`.
             - name: gpu_instance_id
-              description: GPU instance id (e.g. 1)
+              description: GPU instance ID that `nvidia-smi` reports, for example `1`.
           metrics:
             - name: nvidia_smi.gpu_mig_frame_buffer_memory_usage
               description: MIG Frame buffer memory usage
