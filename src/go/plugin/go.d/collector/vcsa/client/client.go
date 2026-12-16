@@ -174,7 +174,7 @@ func (c *Client) System(ctx context.Context) (string, error) {
 func (c *Client) do(ctx context.Context, req web.RequestConfig) (*http.Response, error) {
 	httpReq, err := web.NewHTTPRequest(ctx, req)
 	if err != nil {
-		return nil, fmt.Errorf("error on creating http request to %s : %v", req.URL, err)
+		return nil, fmt.Errorf("error on creating http request: %v", err)
 	}
 	return c.httpClient.Do(httpReq)
 }
@@ -186,7 +186,7 @@ func (c *Client) doOK(ctx context.Context, req web.RequestConfig) (*http.Respons
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return resp, fmt.Errorf("%s returned %d", req.URL, resp.StatusCode)
+		return resp, fmt.Errorf("%s returned %d", req.RedactedURL(), resp.StatusCode)
 	}
 	return resp, nil
 }
@@ -200,7 +200,7 @@ func (c *Client) doOKWithDecode(ctx context.Context, req web.RequestConfig, dst 
 
 	err = json.NewDecoder(resp.Body).Decode(dst)
 	if err != nil {
-		return fmt.Errorf("error on decoding response from %s : %v", req.URL, err)
+		return fmt.Errorf("error on decoding response from %s : %v", req.RedactedURL(), err)
 	}
 	return nil
 }

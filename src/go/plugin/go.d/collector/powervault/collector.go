@@ -125,7 +125,7 @@ func (c *Collector) Init(ctx context.Context) error {
 		c.volMatcher = m
 	}
 
-	c.Debugf("using URL %s", c.URL)
+	c.Debugf("using URL %s", c.RedactedURL())
 	c.Debugf("using timeout: %s", c.Timeout)
 	c.Debugf("using auth digest: %s", digest)
 

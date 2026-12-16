@@ -83,7 +83,7 @@ func (c *Collector) Init(ctx context.Context) error {
 	}
 	c.apiClient = client
 
-	c.Debugf("using URL %s", c.URL)
+	c.Debugf("using URL %s", c.RedactedURL())
 	c.Debugf("using timeout: %s", c.Timeout.Duration())
 
 	return nil

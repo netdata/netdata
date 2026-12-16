@@ -47,7 +47,7 @@ func (c *Collector) collectMaxScaleGlobal(ctx context.Context, mx map[string]int
 	}
 
 	if resp.Data == nil {
-		return fmt.Errorf("invalid response from '%s': missing expected MaxScale data", req.URL)
+		return fmt.Errorf("invalid response from '%s': missing expected MaxScale data", req.URL.Redacted())
 	}
 
 	mx["uptime"] = resp.Data.Attrs.Uptime

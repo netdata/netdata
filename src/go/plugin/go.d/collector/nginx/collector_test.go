@@ -3,13 +3,16 @@
 package nginx
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
@@ -215,4 +218,45 @@ func TestCollector_404(t *testing.T) {
 	collr.URL = ts.URL
 	require.NoError(t, collr.Init(context.Background()))
 	assert.Error(t, collr.Check(context.Background()))
+}
+
+func TestCollector_HidesURLPassword(t *testing.T) {
+	logger.Level.Set(slog.LevelDebug)
+	t.Cleanup(func() { logger.Level.Set(slog.LevelInfo) })
+
+	tests := map[string]struct {
+		url     string
+		wantLog string
+		wantErr string
+	}{
+		"endpoint is down": {
+			url:     "http://jdoe:x9k4@127.0.0.1:1/stub_status",
+			wantLog: "using URL http://jdoe:xxxxx@127.0.0.1:1/stub_status",
+			wantErr: "error on HTTP request to 'http://jdoe:xxxxx@127.0.0.1:1/stub_status'",
+		},
+		"URL cannot be parsed": {
+			url:     "http://jdoe:x9%k4@127.0.0.1/stub_status",
+			wantLog: "using URL <invalid URL>",
+			wantErr: "failed to create HTTP request: the URL cannot be parsed",
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			collr := New()
+			collr.Logger = logger.NewWithWriter(&logs)
+			collr.URL = test.url
+
+			require.NoError(t, collr.Init(t.Context()))
+			err := collr.Check(t.Context())
+
+			require.ErrorContains(t, err, test.wantErr)
+			assert.Contains(t, logs.String(), test.wantLog)
+			for _, part := range []string{"x9", "k4"} {
+				assert.NotContains(t, err.Error(), part)
+				assert.NotContains(t, logs.String(), part)
+			}
+		})
+	}
 }

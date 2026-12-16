@@ -6,7 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
+
+	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
 func (c *Collector) verifyConfig() error {
@@ -17,9 +18,9 @@ func (c *Collector) verifyConfig() error {
 }
 
 func (c *Collector) initSupervisorClient(ctx context.Context) (supervisorClient, error) {
-	u, err := url.Parse(c.URL)
+	u, err := web.ParseURL(c.URL)
 	if err != nil {
-		return nil, fmt.Errorf("parse 'url': %v (%s)", err, c.URL)
+		return nil, fmt.Errorf("parse 'url': %w", err)
 	}
 	return newSupervisorRPCClient(ctx, u, c.ClientConfig)
 }

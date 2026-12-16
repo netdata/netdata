@@ -32,6 +32,6 @@ func (c *Collector) initBindApiClient(httpClient *http.Client) (bindAPIClient, e
 	case strings.HasSuffix(c.URL, "/json/v1"): // BIND 9.10+
 		return newJSONClient(httpClient, c.RequestConfig), nil
 	default:
-		return nil, fmt.Errorf("URL %s is wrong, supported endpoints: `/xml/v3`, `/json/v1`", c.URL)
+		return nil, fmt.Errorf("URL %s is wrong, supported endpoints: `/xml/v3`, `/json/v1`", c.RedactedURL())
 	}
 }

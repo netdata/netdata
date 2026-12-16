@@ -31,7 +31,7 @@ func (c *Collector) initHTTPClient(ctx context.Context) (*httpClient, error) {
 		return nil, fmt.Errorf("create HTTP client: %v", err)
 	}
 
-	c.Debugf("using HTTP client: url='%s', timeout='%s'", c.URL, c.Timeout)
+	c.Debugf("using HTTP client: url='%s', timeout='%s'", c.RedactedURL(), c.Timeout)
 
 	return newHTTPClient(cli, c.RequestConfig)
 }

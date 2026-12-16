@@ -48,7 +48,7 @@ func newSupervisorRPCClient(ctx context.Context, serverURL *url.URL, cfg web.Cli
 		httpClient = web.NewHTTPClientWithTransport(cfg, t)
 		rpcURL = "http://unix/RPC2"
 	default:
-		return nil, fmt.Errorf("unexpected URL scheme: %s", serverURL)
+		return nil, fmt.Errorf("unexpected URL scheme: '%s'", serverURL.Scheme)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("create HTTP client: %w", err)

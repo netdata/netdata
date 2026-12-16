@@ -93,8 +93,10 @@ Why:
   `web.NewHTTPRequestWithPath(ctx, c.RequestConfig, path)` apply user agent,
   authentication, headers, body, and safe path joining;
 - `web` removes the password of `url` and `proxy_url` from its errors. The job log and the dynamic configuration reply
-  show a collector's error as it is, unless the job uses secret references. When a collector names the URL in its own
-  error or log line, print `req.URL.Redacted()`, not `req.URL` or the configured `url`.
+  show a collector's error as it is, unless the job uses secret references. In a collector's own errors and log lines:
+  - print `req.URL.Redacted()` for a request and `c.RedactedURL()` for the configured `url`, not `req.URL` or `c.URL`;
+  - parse the configured `url` with `web.ParseURL`. The error of `url.Parse` quotes the URL with its password;
+  - leave the URL out of the error when `web.NewHTTPRequest` fails. Its cause is enough.
 
 Pattern:
 

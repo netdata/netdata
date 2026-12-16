@@ -60,6 +60,18 @@ func (r RequestConfig) Copy() RequestConfig {
 	return r
 }
 
+// RedactedURL returns the configured URL without its password, for error messages and log lines. It hides a URL whose
+// user name and password cannot be told apart from the rest, such as one that cannot be parsed or has no scheme.
+func (r RequestConfig) RedactedURL() string {
+	if u, err := url.Parse(r.URL); err == nil && u.Host != "" {
+		return u.Redacted()
+	}
+	if strings.Contains(r.URL, "@") {
+		return "<invalid URL>"
+	}
+	return r.URL
+}
+
 var userAgent = fmt.Sprintf("Netdata %s.plugin/%s", executable.Name, buildinfo.Version)
 
 // NewHTTPRequest builds a request, reading a configured bearer file with reduced
@@ -165,6 +177,16 @@ func newHTTPRequestWithPath(
 	cfg.URL = v
 
 	return newHTTPRequest(ctx, cfg, readFile)
+}
+
+// ParseURL parses a configured URL. Unlike the error of url.Parse, its error does not quote a URL that can contain a
+// user name and password.
+func ParseURL(rawURL string) (*url.URL, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, withoutURLCredentials(err, rawURL)
+	}
+	return u, nil
 }
 
 // errUnparseableURL stands for the parse error of a URL that can contain credentials. The parse error repeats the URL,

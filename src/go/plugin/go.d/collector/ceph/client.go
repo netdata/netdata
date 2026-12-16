@@ -157,7 +157,7 @@ func parseDashboardBaseURL(rawURL string) (*url.URL, error) {
 	if rawURL == "" {
 		return nil, errors.New("URL is required but not set")
 	}
-	u, err := url.Parse(rawURL)
+	u, err := web.ParseURL(rawURL)
 	if err != nil {
 		return nil, fmt.Errorf("parse URL: %w", err)
 	}

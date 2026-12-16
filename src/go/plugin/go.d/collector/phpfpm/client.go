@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strconv"
 	"time"
 
@@ -60,7 +59,7 @@ type httpClient struct {
 }
 
 func newHTTPClient(c *http.Client, r web.RequestConfig) (*httpClient, error) {
-	u, err := url.Parse(r.URL)
+	u, err := web.ParseURL(r.URL)
 	if err != nil {
 		return nil, err
 	}

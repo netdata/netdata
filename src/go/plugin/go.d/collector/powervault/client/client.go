@@ -279,7 +279,7 @@ func (c *Client) newSessionRequest(urlPath string) web.RequestConfig {
 func (c *Client) doOK(ctx context.Context, req web.RequestConfig) (*http.Response, error) {
 	httpReq, err := web.NewHTTPRequest(ctx, req)
 	if err != nil {
-		return nil, fmt.Errorf("error creating request to %s: %v", req.URL, err)
+		return nil, fmt.Errorf("error creating request: %v", err)
 	}
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
@@ -288,7 +288,7 @@ func (c *Client) doOK(ctx context.Context, req web.RequestConfig) (*http.Respons
 	if resp.StatusCode < 200 || resp.StatusCode >= 400 {
 		web.CloseBody(resp)
 		// Return resp (body closed) so callers can inspect StatusCode.
-		return resp, fmt.Errorf("%s: HTTP %d", req.URL, resp.StatusCode)
+		return resp, fmt.Errorf("%s: HTTP %d", req.RedactedURL(), resp.StatusCode)
 	}
 	return resp, nil
 }

@@ -64,6 +64,40 @@ func TestCollector_Init(t *testing.T) {
 	}
 }
 
+func TestCollector_InitErrorHidesURLPassword(t *testing.T) {
+	tests := map[string]struct {
+		url     string
+		wantErr string
+	}{
+		"unexpected scheme": {
+			url:     "tcp://jdoe:x9k4@127.0.0.1:9001/RPC2",
+			wantErr: "unexpected URL scheme: 'tcp'",
+		},
+		"no scheme": {
+			url:     "jdoe:x9k4@127.0.0.1/RPC2",
+			wantErr: "unexpected URL scheme: 'jdoe'",
+		},
+		"cannot be parsed": {
+			url:     "http://jdoe:x9%k4@127.0.0.1:9001/RPC2",
+			wantErr: "parse 'url': the URL cannot be parsed",
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			collr := New()
+			collr.URL = test.url
+
+			err := collr.Init(t.Context())
+
+			require.ErrorContains(t, err, test.wantErr)
+			for _, part := range []string{"x9", "k4"} {
+				assert.NotContains(t, err.Error(), part)
+			}
+		})
+	}
+}
+
 func TestCollector_Check(t *testing.T) {
 	tests := map[string]struct {
 		prepare  func(t *testing.T) *Collector

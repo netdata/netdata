@@ -262,7 +262,7 @@ func (f *funcTopQueries) queryServiceURL() (string, error) {
 	if f.router.collector.QueryURL != "" {
 		return f.router.collector.QueryURL, nil
 	}
-	parsed, err := url.Parse(f.router.collector.URL)
+	parsed, err := web.ParseURL(f.router.collector.URL)
 	if err != nil {
 		return "", err
 	}
@@ -286,7 +286,7 @@ func (f *funcTopQueries) buildQueryRequest(ctx context.Context, statement string
 		return nil, err
 	}
 
-	u, err := url.Parse(queryURL)
+	u, err := web.ParseURL(queryURL)
 	if err != nil {
 		return nil, err
 	}

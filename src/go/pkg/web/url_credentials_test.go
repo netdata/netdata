@@ -134,3 +134,56 @@ func TestClient_RequestErrorHidesPassword(t *testing.T) {
 		})
 	}
 }
+
+func TestRequestConfig_RedactedURL(t *testing.T) {
+	tests := map[string]struct {
+		url  string
+		want string
+	}{
+		"no credentials":                       {url: "http://example.com:80/status?auto", want: "http://example.com:80/status?auto"},
+		"user name":                            {url: "http://jdoe@example.com/status", want: "http://jdoe@example.com/status"},
+		"user name and password":               {url: "http://jdoe:x9k4@example.com/status", want: "http://jdoe:xxxxx@example.com/status"},
+		"no host":                              {url: "unix:///run/app.sock", want: "unix:///run/app.sock"},
+		"no scheme":                            {url: "example.com/status", want: "example.com/status"},
+		"no scheme, with credentials":          {url: "jdoe:x9k4@example.com/status", want: "<invalid URL>"},
+		"cannot be parsed":                     {url: "http://example.com:80a", want: "http://example.com:80a"},
+		"cannot be parsed, password has a %":   {url: "http://jdoe:x9%k4@example.com", want: "<invalid URL>"},
+		"cannot be parsed, password has a '/'": {url: "http://jdoe:x9/k4@example.com", want: "<invalid URL>"},
+		"empty":                                {url: "", want: ""},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			cfg := HTTPConfig{
+				RequestConfig: RequestConfig{
+					URL: test.url,
+				},
+			}
+
+			assert.Equal(t, test.want, cfg.RedactedURL())
+			assert.Equal(t, test.url, cfg.URL)
+		})
+	}
+}
+
+func TestParseURL(t *testing.T) {
+	u, err := ParseURL("http://jdoe:x9k4@example.com/status")
+	require.NoError(t, err)
+	assert.Equal(t, "http://jdoe:x9k4@example.com/status", u.String())
+
+	for name, password := range unparseablePasswords {
+		t.Run(name, func(t *testing.T) {
+			u, err := ParseURL("http://jdoe:" + password + "@example.com")
+
+			require.ErrorContains(t, err, "URL cannot be parsed")
+			assert.Nil(t, u)
+			assertNoCredentials(t, err)
+		})
+	}
+
+	t.Run("no credentials", func(t *testing.T) {
+		_, err := ParseURL("http://example.com:80a")
+
+		assert.ErrorContains(t, err, `invalid port ":80a" after host`)
+	})
+}
