@@ -11,7 +11,7 @@
   "ping_latency_avg": 0,
   "ping_latency_max": 0,
   "ping_latency_min": 0,
-  "rdb_last_bgsave_status": 0,
+  "rdb_last_save_failed": 0,
   "total_commands_processed": 1,
   "total_connections_received": 2,
   "total_net_input_bytes": 0,

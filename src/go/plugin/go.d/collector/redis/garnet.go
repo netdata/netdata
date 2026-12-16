@@ -4,77 +4,70 @@ package redis
 
 import (
 	"context"
-	"strings"
 	"time"
 )
 
-// garnetFieldMap renames Garnet INFO fields to their Redis equivalents.
-// Only semantics-equivalent fields are mapped:
-//   - proc_physical_memory_size is Process.WorkingSet64 (Garnet SystemMetrics),
-//     the same "resident set size as seen by the OS" value Redis reports as
-//     used_memory_rss.
-//   - total_found/total_notfound are the store lookup hit/miss counters Garnet
-//     computes garnet_hit_rate from, equivalent to keyspace_hits/keyspace_misses.
-var garnetFieldMap = map[string]string{
+// garnetFieldNames maps Garnet fields to the Redis fields with the same meaning:
+//   - proc_physical_memory_size is the resident set size of the process;
+//   - total_found and total_notfound count the key lookups that found and did not find the key.
+var garnetFieldNames = map[string]string{
 	"proc_physical_memory_size": "used_memory_rss",
 	"total_found":               "keyspace_hits",
 	"total_notfound":            "keyspace_misses",
 }
 
-// garnetKeyspaceRefreshEvery is the minimum interval between INFO keyspace requests: Garnet populates the
-// keyspace section with a full per-database store scan (it has no O(1) key counter) and excludes it from
-// INFO all for that reason. Key counts change slowly, so a value up to one interval old is acceptable.
-const garnetKeyspaceRefreshEvery = 30 * time.Second
-
-// garnetKeyspaceCache holds the last INFO keyspace reply between refreshes.
-type garnetKeyspaceCache struct {
-	refreshEvery time.Duration // garnetKeyspaceRefreshEvery; a test seam, not a config option
-	refreshedAt  time.Time
-	info         string
+func (i *serverInfo) normalizeGarnet() {
+	for garnetName, redisName := range garnetFieldNames {
+		if value, ok := i.fields[garnetName]; ok {
+			i.fields[redisName] = value
+		}
+	}
+	// Garnet always reports execution times as 0.
+	for idx := range i.commands {
+		i.commands[idx].timed = false
+	}
 }
 
-// appendGarnetInfoSections appends the INFO sections Garnet excludes from "all":
-//   - keyspace: db/key counts, requested at most once per refresh interval
-//     (also on error, so a failed scan waits out the interval); a failed
-//     refresh clears the cached section so stale key counts are not reported;
-//   - commandstats: redis-format per-command stats, requested every cycle,
-//     populated only when the Garnet server runs with --commandstats-monitor;
-//     the disabled response contains no parseable fields.
-func (c *Collector) appendGarnetInfoSections(ctx context.Context, info string) string {
-	ks := &c.garnetKeyspace
-	if time.Since(ks.refreshedAt) >= ks.refreshEvery {
-		ks.refreshedAt = time.Now()
-		keyspace, err := c.rdb.Info(ctx, "keyspace").Result()
-		if err != nil {
-			c.Limit("redis:garnet-keyspace", 1, time.Hour).Warningf("garnet: error on INFO keyspace: %v", err)
-			keyspace = ""
-		}
-		ks.info = keyspace
-	}
-	info = appendInfoSection(info, ks.info)
+// garnetSamplingDisabled reports whether Stats and Clients hold placeholders instead of measurements. Garnet reports
+// monitor_task before these sections.
+func (i *serverInfo) garnetSamplingDisabled() bool {
+	return i.fields["monitor_task"] == "disabled"
+}
 
-	if ctx.Err() != nil {
-		return info
-	}
+// queryGarnetSections returns the sections that Garnet leaves out of INFO ALL. A failed section is empty.
+func (c *Collector) queryGarnetSections(ctx context.Context) (keyspace, commandstats string) {
+	keyspace = c.garnetKeyspace.get(func() string {
+		reply, err := c.rdb.Info(ctx, "keyspace").Result()
+		if err != nil {
+			c.Limit("redis:garnet-keyspace", 1, time.Hour).Warningf("garnet: INFO keyspace: %v", err)
+			return ""
+		}
+		return reply
+	})
+
 	commandstats, err := c.rdb.Info(ctx, "commandstats").Result()
 	if err != nil {
-		// Requested every cycle (unlike the throttled keyspace scan), so a
-		// persistent failure must not log a warning on every collection.
-		c.Debugf("garnet: error on INFO commandstats: %v", err)
-		return info
+		c.Debugf("garnet: INFO commandstats: %v", err)
+		return keyspace, ""
 	}
-	return appendInfoSection(info, commandstats)
+	return keyspace, commandstats
 }
 
-// appendInfoSection appends an INFO section to an INFO document, joining the
-// two with exactly one newline. INFO replies do not guarantee a trailing
-// newline, and the parser needs every field on its own line.
-func appendInfoSection(info, section string) string {
-	if section == "" {
-		return info
+// garnetKeyspaceRefreshEvery limits how often the keyspace section is requested: Garnet has no key counters, so it
+// scans the whole store to answer.
+const garnetKeyspaceRefreshEvery = 30 * time.Second
+
+// garnetKeyspaceCache keeps the last reply between requests. After a failed request there are no key counts until the
+// next one, because the old counts may be wrong.
+type garnetKeyspaceCache struct {
+	reply       string
+	requestedAt time.Time
+}
+
+func (k *garnetKeyspaceCache) get(request func() string) string {
+	if time.Since(k.requestedAt) >= garnetKeyspaceRefreshEvery {
+		k.requestedAt = time.Now()
+		k.reply = request()
 	}
-	if info != "" && !strings.HasSuffix(info, "\n") {
-		info += "\n"
-	}
-	return info + strings.TrimRight(section, "\n") + "\n"
+	return k.reply
 }

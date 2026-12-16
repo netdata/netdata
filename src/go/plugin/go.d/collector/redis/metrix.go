@@ -8,67 +8,62 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
+// gaugeFields and counterFields are the INFO fields charted as reported. They are also the metric names.
+var (
+	gaugeFields = []string{
+		"connected_clients",
+		"blocked_clients",
+		"tracking_clients",
+		"clients_in_timeout_table",
+		"maxmemory",
+		"used_memory",
+		"used_memory_rss",
+		"used_memory_peak",
+		"used_memory_dataset",
+		"used_memory_lua",
+		"used_memory_scripts",
+		"mem_fragmentation_ratio",
+		"connected_slaves",
+		"rdb_changes_since_last_save",
+		"rdb_current_bgsave_time_sec",
+		"uptime_in_seconds",
+	}
+	counterFields = []string{
+		"total_connections_received",
+		"rejected_connections",
+		"total_commands_processed",
+		"evicted_keys",
+		"expired_keys",
+		"total_net_input_bytes",
+		"total_net_output_bytes",
+	}
+)
+
+var masterLinkStates = []string{"up", "down"}
+
 type collectorMetrics struct {
-	// Numeric fields that map directly from INFO to a chart dimension.
-	gauges   map[string]metrix.SnapshotGauge
-	counters map[string]metrix.SnapshotCounter
+	meter metrix.SnapshotMeter
 
-	hitRate             metrix.SnapshotGauge
-	lastSaveAge         metrix.SnapshotGauge
-	lastSaveStatus      metrix.SnapshotGauge
-	lastIO              metrix.SnapshotGauge
-	masterLinkStatus    metrix.StateSetInstrument
-	masterLinkDownSince metrix.SnapshotGauge
-	aofCurrentSize      metrix.SnapshotGauge
-	aofBaseSize         metrix.SnapshotGauge
+	gauges   map[string]metrix.SnapshotGauge   // by gaugeFields
+	counters map[string]metrix.SnapshotCounter // by counterFields
 
-	meter     metrix.SnapshotMeter
-	commands  map[string]commandMetrics
-	databases map[string]databaseMetrics
+	keyspaceHitRate metrix.SnapshotGauge
 
 	pingMin metrix.SnapshotGauge
 	pingMax metrix.SnapshotGauge
 	pingAvg metrix.SnapshotGauge
-}
 
-var masterLinkStates = []string{"up", "down"}
+	masterLinkStatus    metrix.StateSetInstrument
+	masterLastIO        metrix.SnapshotGauge
+	masterLinkDownSince metrix.SnapshotGauge
 
-func newCollectorMetrics(store metrix.CollectorStore) *collectorMetrics {
-	meter := store.Write().SnapshotMeter("")
-	mx := &collectorMetrics{
-		gauges:              make(map[string]metrix.SnapshotGauge),
-		counters:            make(map[string]metrix.SnapshotCounter),
-		hitRate:             meter.Gauge("keyspace_hit_rate"),
-		lastSaveAge:         meter.Gauge("rdb_last_save_time"),
-		lastSaveStatus:      meter.Gauge("rdb_last_bgsave_status"),
-		lastIO:              meter.Gauge("master_last_io_seconds_ago"),
-		masterLinkStatus:    meter.StateSet("master_link_status", metrix.WithStateSetStates(masterLinkStates...)),
-		masterLinkDownSince: meter.Gauge("master_link_down_since_seconds"),
-		aofCurrentSize:      meter.Gauge("aof_current_size"),
-		aofBaseSize:         meter.Gauge("aof_base_size"),
-		meter:               meter,
-		commands:            make(map[string]commandMetrics),
-		databases:           make(map[string]databaseMetrics),
-		pingMin:             meter.Gauge("ping_latency_min"),
-		pingMax:             meter.Gauge("ping_latency_max"),
-		pingAvg:             meter.Gauge("ping_latency_avg"),
-	}
-	for _, name := range []string{
-		"connected_clients", "blocked_clients", "tracking_clients", "clients_in_timeout_table",
-		"maxmemory", "used_memory", "used_memory_rss", "used_memory_peak", "used_memory_dataset",
-		"used_memory_lua", "used_memory_scripts", "mem_fragmentation_ratio",
-		"connected_slaves", "rdb_changes_since_last_save",
-		"rdb_current_bgsave_time_sec", "uptime_in_seconds",
-	} {
-		mx.gauges[name] = meter.Gauge(name)
-	}
-	for _, name := range []string{
-		"total_connections_received", "rejected_connections", "total_commands_processed",
-		"evicted_keys", "total_net_input_bytes", "total_net_output_bytes", "expired_keys",
-	} {
-		mx.counters[name] = meter.Counter(name)
-	}
-	return mx
+	rdbLastSaveAge    metrix.SnapshotGauge
+	rdbLastSaveFailed metrix.SnapshotGauge
+	aofCurrentSize    metrix.SnapshotGauge
+	aofBaseSize       metrix.SnapshotGauge
+
+	commands  map[string]commandMetrics
+	databases map[string]databaseMetrics
 }
 
 type commandMetrics struct {
@@ -82,34 +77,80 @@ type databaseMetrics struct {
 	expires metrix.SnapshotGauge
 }
 
-// Bind each command's instruments together. The server command table and
-// configured databases supply the dimension identities, never user keys.
-func (mx *collectorMetrics) command(name string) commandMetrics {
-	if handles, ok := mx.commands[name]; ok {
-		return handles
+func newCollectorMetrics(store metrix.CollectorStore) *collectorMetrics {
+	meter := store.Write().SnapshotMeter("")
+
+	gauges := make(map[string]metrix.SnapshotGauge, len(gaugeFields))
+	for _, field := range gaugeFields {
+		gauges[field] = meter.Gauge(field)
 	}
-	// The field name is a substring of the entire INFO reply.
-	name = strings.Clone(name)
-	meter := mx.meter.WithLabels(metrix.Label{Key: "command", Value: strings.ToUpper(name)})
-	handles := commandMetrics{
+	counters := make(map[string]metrix.SnapshotCounter, len(counterFields))
+	for _, field := range counterFields {
+		counters[field] = meter.Counter(field)
+	}
+
+	return &collectorMetrics{
+		meter: meter,
+
+		gauges:   gauges,
+		counters: counters,
+
+		keyspaceHitRate: meter.Gauge("keyspace_hit_rate"),
+
+		pingMin: meter.Gauge("ping_latency_min"),
+		pingMax: meter.Gauge("ping_latency_max"),
+		pingAvg: meter.Gauge("ping_latency_avg"),
+
+		masterLinkStatus:    meter.StateSet("master_link_status", metrix.WithStateSetStates(masterLinkStates...)),
+		masterLastIO:        meter.Gauge("master_last_io_seconds_ago"),
+		masterLinkDownSince: meter.Gauge("master_link_down_since_seconds"),
+
+		rdbLastSaveAge:    meter.Gauge("rdb_last_save_age_seconds"),
+		rdbLastSaveFailed: meter.Gauge("rdb_last_save_failed"),
+		aofCurrentSize:    meter.Gauge("aof_current_size"),
+		aofBaseSize:       meter.Gauge("aof_base_size"),
+
+		commands:  make(map[string]commandMetrics),
+		databases: make(map[string]databaseMetrics),
+	}
+}
+
+// command returns the metrics of a command. They are created once, because creating them in every collection costs
+// several allocations per command.
+func (mx *collectorMetrics) command(name string) commandMetrics {
+	if cmd, ok := mx.commands[name]; ok {
+		return cmd
+	}
+
+	meter := mx.meter.WithLabels(metrix.Label{
+		Key:   "command",
+		Value: strings.ToUpper(name),
+	})
+	cmd := commandMetrics{
 		calls:       meter.Counter("command_calls"),
 		usec:        meter.Counter("command_usec"),
 		usecPerCall: meter.Gauge("command_usec_per_call"),
 	}
-	mx.commands[name] = handles
-	return handles
+	// The name is a part of the INFO reply. A copy lets the reply be freed.
+	mx.commands[strings.Clone(name)] = cmd
+	return cmd
 }
 
+// database returns the metrics of a database, created once like those of a command.
 func (mx *collectorMetrics) database(name string) databaseMetrics {
-	if handles, ok := mx.databases[name]; ok {
-		return handles
+	if db, ok := mx.databases[name]; ok {
+		return db
 	}
+
 	name = strings.Clone(name)
-	meter := mx.meter.WithLabels(metrix.Label{Key: "db", Value: name})
-	handles := databaseMetrics{
+	meter := mx.meter.WithLabels(metrix.Label{
+		Key:   "db",
+		Value: name,
+	})
+	db := databaseMetrics{
 		keys:    meter.Gauge("database_keys"),
 		expires: meter.Gauge("database_expires_keys"),
 	}
-	mx.databases[name] = handles
-	return handles
+	mx.databases[name] = db
+	return db
 }

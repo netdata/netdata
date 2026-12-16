@@ -5,7 +5,7 @@
   "ping_latency_avg": 0,
   "ping_latency_max": 0,
   "ping_latency_min": 0,
-  "rdb_last_bgsave_status": 0,
+  "rdb_last_save_failed": 0,
   "uptime_in_seconds": 0,
   "used_memory_rss": 78344192
 }

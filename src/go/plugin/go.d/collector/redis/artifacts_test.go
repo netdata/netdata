@@ -3,6 +3,7 @@
 package redis
 
 import (
+	"encoding/json"
 	"os"
 	"testing"
 
@@ -42,11 +43,16 @@ func TestArtifacts(t *testing.T) {
 		}
 	}
 	assert.NoError(t, collecttest.CheckHealthAlertsMatchMetadataMetrics(alerts, module.Metrics,
-		collecttest.HealthAlertsCheck{ChartTemplate: template}))
+		collecttest.HealthAlertsCheck{
+			ChartTemplate: template,
+		}))
 
 	creator, ok := collectorapi.DefaultRegistry.Lookup("redis")
 	require.True(t, ok)
-	c := newTestCollector(t, &mockRedisClient{})
+	c := New()
+	require.NoError(t, c.Init(t.Context()))
+	require.NoError(t, c.closeClient())
+	c.setClient(&mockClient{})
 	collecttest.AssertMetadataDocumentsFunctions(t, metadata, collecttest.MetadataFunctionsCheck{
 		ModuleID:      moduleID,
 		Module:        "redis",
@@ -54,4 +60,42 @@ func TestArtifacts(t *testing.T) {
 		Handler:       c.funcRouter,
 		JobSelectable: true,
 	})
+
+	collecttest.AssertConfigSchemaMatchesMetadata(t, "config_schema.json", "metadata.yaml")
+}
+
+// The form submits every schema default, so a default that differs from the constructor's would change the job.
+func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
+	var schema struct {
+		JSONSchema map[string]any `json:"jsonSchema"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(configSchema), &schema))
+	defaults := schemaDefaults(schema.JSONSchema)
+	require.Contains(t, defaults, "address")
+	// The form turns on retries for the jobs it creates. Jobs from files retry only when they ask for it.
+	delete(defaults, "autodetection_retry")
+	data, err := json.Marshal(defaults)
+	require.NoError(t, err)
+
+	var fromForm Config
+	require.NoError(t, json.Unmarshal(data, &fromForm))
+
+	want := New().Config
+	want.UpdateEvery = collectorapi.UpdateEvery
+	assert.Equal(t, want, fromForm)
+}
+
+// schemaDefaults returns the defaults of an object schema's properties, nested objects included.
+func schemaDefaults(object map[string]any) map[string]any {
+	defaults := map[string]any{}
+	properties, _ := object["properties"].(map[string]any)
+	for name, raw := range properties {
+		property, _ := raw.(map[string]any)
+		if value, ok := property["default"]; ok {
+			defaults[name] = value
+		} else if nested := schemaDefaults(property); len(nested) > 0 {
+			defaults[name] = nested
+		}
+	}
+	return defaults
 }

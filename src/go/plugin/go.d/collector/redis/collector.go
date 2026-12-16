@@ -14,7 +14,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/pkg/tlscfg"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/redis/redisfunc"
 )
@@ -26,7 +25,6 @@ var configSchema string
 var chartTemplateYAML string
 
 func init() {
-	// The collector reports client errors itself; go-redis must not write to stderr.
 	redis.SetLogger(noopLogger{})
 
 	collectorapi.Register("redis", collectorapi.Creator{
@@ -44,10 +42,6 @@ func init() {
 	})
 }
 
-type noopLogger struct{}
-
-func (noopLogger) Printf(context.Context, string, ...any) {}
-
 func New() *Collector {
 	store := metrix.NewCollectorStore()
 	return &Collector{
@@ -64,54 +58,31 @@ func New() *Collector {
 
 		store:   store,
 		metrics: newCollectorMetrics(store),
-		garnetKeyspace: garnetKeyspaceCache{
-			refreshEvery: garnetKeyspaceRefreshEvery,
-		},
 	}
 }
 
-type Config struct {
-	Vnode              string           `yaml:"vnode,omitempty"               json:"vnode"`
-	UpdateEvery        int              `yaml:"update_every,omitempty"        json:"update_every"`
-	AutoDetectionRetry int              `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	Address            string           `yaml:"address"                       json:"address"`
-	Timeout            confopt.Duration `yaml:"timeout,omitempty"             json:"timeout"`
-	Username           string           `yaml:"username,omitempty"            json:"username"`
-	Password           string           `yaml:"password,omitempty"            json:"password"`
-	tlscfg.TLSConfig   `yaml:",inline" json:""`
-	PingSamples        int                       `yaml:"ping_samples"                  json:"ping_samples"`
-	Functions          redisfunc.FunctionsConfig `yaml:"functions,omitempty"           json:"functions"`
+type Collector struct {
+	collectorapi.Base
+	Config `yaml:",inline" json:""`
+
+	store   metrix.CollectorStore
+	metrics *collectorMetrics
+
+	// Init and Cleanup replace rdb while Functions may be running, so they hold rdbMu and Functions read it through
+	// currentClient. Collection never overlaps Init or Cleanup and reads it directly.
+	rdbMu sync.RWMutex
+	rdb   redisClient
+
+	funcRouter funcapi.MethodHandler
+
+	server string // set from the first INFO reply, see identifyServer
+
+	// Set by noteFeatures and kept for the life of the job.
+	usedAOF    bool
+	wasReplica bool
+
+	garnetKeyspace garnetKeyspaceCache
 }
-
-type (
-	Collector struct {
-		collectorapi.Base
-		Config `yaml:",inline" json:""`
-
-		store   metrix.CollectorStore
-		metrics *collectorMetrics
-
-		// rdb is replaced by Init and Cleanup, which never overlap collection. Functions run
-		// concurrently and read it through currentClient, so replacements hold rdbMu.
-		rdbMu sync.RWMutex
-		rdb   redisClient
-
-		funcRouter funcapi.MethodHandler
-
-		server string // set from the first INFO response, see extractServerVersion
-
-		// Optional chart capabilities persist once observed, including during Check.
-		seenAOF        bool
-		seenReplica    bool
-		garnetKeyspace garnetKeyspaceCache
-	}
-	redisClient interface {
-		Info(ctx context.Context, section ...string) *redis.StringCmd
-		Ping(context.Context) *redis.StatusCmd
-		SlowLogGet(ctx context.Context, num int64) *redis.SlowLogCmd
-		Close() error
-	}
-)
 
 func (c *Collector) Configuration() any {
 	return c.Config
@@ -122,7 +93,7 @@ func (c *Collector) Init(ctx context.Context) error {
 		return fmt.Errorf("config validation: %v", err)
 	}
 
-	rdb, err := c.initRedisClient(ctx)
+	rdb, err := c.newRedisClient(ctx)
 	if err != nil {
 		return fmt.Errorf("init redis client: %v", err)
 	}
@@ -130,21 +101,17 @@ func (c *Collector) Init(ctx context.Context) error {
 
 	funcCfg := c.Functions
 	funcCfg.Timeout = c.Timeout
-	deps := funcDepsAdapter{
-		collector: c,
-	}
-	c.funcRouter = redisfunc.NewRouter(deps, funcCfg)
+	c.funcRouter = redisfunc.NewRouter(funcDeps{c}, funcCfg)
 
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	info, err := c.readInfo(ctx)
+	reply, err := c.queryInfo(ctx)
 	if err != nil {
 		return err
 	}
-	// Remember optional charts discovered before the first scheduled poll.
-	c.parseInfo(info, true)
+	c.noteFeatures(parseInfo(c.server, reply))
 	return nil
 }
 

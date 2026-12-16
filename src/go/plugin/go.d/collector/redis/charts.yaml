@@ -1,7 +1,8 @@
 version: v1
 context_namespace: redis
 
-# Preserve chart definitions across gaps in optional INFO sections and PING samples.
+# Every chart sets expire_after_cycles: 0, so it has a gap when the server stops reporting its values, for example after
+# a failover or a failed PING, instead of disappearing.
 groups:
   - family: connections
     metrics:
@@ -213,8 +214,8 @@ groups:
     metrics:
       - rdb_changes_since_last_save
       - rdb_current_bgsave_time_sec
-      - rdb_last_bgsave_status
-      - rdb_last_save_time
+      - rdb_last_save_failed
+      - rdb_last_save_age_seconds
       - aof_current_size
       - aof_base_size
     charts:
@@ -243,7 +244,7 @@ groups:
         lifecycle:
           expire_after_cycles: 0
         dimensions:
-          - selector: rdb_last_bgsave_status
+          - selector: rdb_last_save_failed
             name: last_bgsave
       - context: bgsave_last_rdb_save_since_time
         title: Time elapsed since the last successful RDB save
@@ -252,7 +253,7 @@ groups:
         lifecycle:
           expire_after_cycles: 0
         dimensions:
-          - selector: rdb_last_save_time
+          - selector: rdb_last_save_age_seconds
             name: last_bgsave_time
       - context: aof_file_size
         title: AOF file size
