@@ -334,14 +334,16 @@ static size_t log_forwarder_detach_deleted_unsafe(LOG_FORWARDER *lf, LOG_FORWARD
     return entries;
 }
 
-// Read what is available on one entry, log the complete lines.
+// Read what is available on one entry, log the complete lines. NUL bytes are dropped, and a line longer than
+// LOG_FORWARDER_MAX_LINE is logged in pieces of that size.
 // Returns the bytes read, 0 on EOF or a hard error, -1 when nothing is available now (EAGAIN).
 static ssize_t log_forwarder_read_entry(LOG_FORWARDER_ENTRY *entry) {
     BUFFER *wb = entry->wb;
 
     // the buffer never holds more than LOG_FORWARDER_MAX_LINE bytes: a full one is logged below and emptied
+    internal_fatal(wb->len >= LOG_FORWARDER_MAX_LINE, "Log forwarder: buffer of %zu bytes was not emptied", wb->len);
     size_t room = LOG_FORWARDER_MAX_LINE - wb->len;
-    buffer_need_bytes(wb, room);
+    buffer_need_bytes(wb, room + 1); // + 1: buffer_tostring() of a full buffer must not grow it
 
     ssize_t ret;
     do {
@@ -661,22 +663,29 @@ static void logfw_ut_runs(struct logfw_ut_capture *c, char ch, size_t *total, si
     spinlock_unlock(&c->spinlock);
 }
 
-// write all of it, retrying short writes and EINTR (the forwarder drains the pipe)
-static void logfw_ut_write(int out, int fd, const void *data, size_t len) {
+// write all of it while the forwarder drains the pipe; a forwarder that stops draining fails the write, not hangs it
+static bool logfw_ut_write(int out, int fd, const void *data, size_t len) {
+    if(sock_setnonblock(fd, true) != 1) {
+        dprintf(out, "logfw unittest: cannot set non-blocking mode\n");
+        return false;
+    }
+
     const char *p = data;
+    usec_t until = now_monotonic_usec() + 5 * USEC_PER_SEC;
     while(len) {
         ssize_t n = write(fd, p, len);
         if(n > 0) {
             p += n;
             len -= (size_t)n;
         }
-        else if(n == -1 && errno == EINTR)
-            continue;
+        else if(n == -1 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) && now_monotonic_usec() < until)
+            sleep_usec(1 * USEC_PER_MS);
         else {
             dprintf(out, "logfw unittest: write failed\n");
-            return;
+            return false;
         }
     }
+    return true;
 }
 
 static void logfw_ut_check(int out, int *errors, const char *what, bool ok) {
@@ -766,20 +775,20 @@ int log_forwarder_unittest(void) {
     if(t4 == LOG_FORWARDER_TOKEN_NONE)
         logfw_ut_abort(out, "cannot add the NUL test entry");
     static const char nul_line[] = "logfw-ut-nul-a\0b\n";
-    logfw_ut_write(out, c4[PIPE_WRITE], nul_line, sizeof(nul_line) - 1);
-    logfw_ut_wait_consumed(c4[PIPE_READ], 2 * USEC_PER_SEC);
+    logfw_ut_check(out, &errors, "line with a NUL byte read",
+                   logfw_ut_write(out, c4[PIPE_WRITE], nul_line, sizeof(nul_line) - 1) &&
+                   logfw_ut_wait_consumed(c4[PIPE_READ], 2 * USEC_PER_SEC));
 
-    // a read of only NULs is not EOF: the entry must survive a few worker loops
+    // a read of only NULs is not EOF: the entry must survive a few worker loops (a false EOF retires it in one)
     static const char zeros[16] = { 0 };
-    logfw_ut_write(out, c4[PIPE_WRITE], zeros, sizeof(zeros));
-    logfw_ut_wait_consumed(c4[PIPE_READ], 2 * USEC_PER_SEC);
-    sleep_usec(500 * USEC_PER_MS);
+    logfw_ut_check(out, &errors, "read of only NULs read",
+                   logfw_ut_write(out, c4[PIPE_WRITE], zeros, sizeof(zeros)) &&
+                   logfw_ut_wait_consumed(c4[PIPE_READ], 2 * USEC_PER_SEC));
+    sleep_usec(1 * USEC_PER_SEC);
     bool zeros_alive = fcntl(c4[PIPE_READ], F_GETFD) != -1;
     logfw_ut_check(out, &errors, "entry alive after a read of only NULs", zeros_alive);
-    if(zeros_alive) {
-        logfw_ut_write(out, c4[PIPE_WRITE], "logfw-ut-after-zeros\n", 21);
+    if(zeros_alive && logfw_ut_write(out, c4[PIPE_WRITE], "logfw-ut-after-zeros\n", 21))
         logfw_ut_wait_consumed(c4[PIPE_READ], 2 * USEC_PER_SEC);
-    }
     log_forwarder_del_and_close_token(lf, t4);
     logfw_ut_wait_closed(c4[PIPE_READ], 5 * USEC_PER_SEC);
 
@@ -789,8 +798,9 @@ int log_forwarder_unittest(void) {
         logfw_ut_abort(out, "cannot add the long line test entry");
     char long_line[20000];
     memset(long_line, 'Z', sizeof(long_line));
-    logfw_ut_write(out, c5[PIPE_WRITE], long_line, sizeof(long_line));
-    logfw_ut_wait_consumed(c5[PIPE_READ], 2 * USEC_PER_SEC);
+    logfw_ut_check(out, &errors, "long line read",
+                   logfw_ut_write(out, c5[PIPE_WRITE], long_line, sizeof(long_line)) &&
+                   logfw_ut_wait_consumed(c5[PIPE_READ], 2 * USEC_PER_SEC));
 
     size_t z_total, z_longest;
     usec_t z_until = now_monotonic_usec() + 5 * USEC_PER_SEC;
