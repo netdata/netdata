@@ -267,7 +267,11 @@ static void http_header_x_forwarded_for(struct web_client *w, const char *v, siz
 static void http_header_x_transaction_id(struct web_client *w, const char *v, size_t len) {
     char buffer[UUID_STR_LEN * 2];
     strncpyz(buffer, v, (len < sizeof(buffer) - 1 ? len : sizeof(buffer) - 1));
-    (void) uuid_parse_flexi(buffer, w->transaction); // will not alter w->transaction if it fails
+
+    // keep the generated transaction id if the header is invalid or null
+    nd_uuid_t transaction;
+    if(uuid_parse_flexi(buffer, transaction) == 0 && !uuid_is_null(transaction))
+        uuid_copy(w->transaction, transaction);
 }
 
 static void http_header_x_netdata_account_id(struct web_client *w, const char *v, size_t len) {
