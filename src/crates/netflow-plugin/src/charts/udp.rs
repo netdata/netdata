@@ -36,6 +36,7 @@ pub(crate) fn parse_udp_socket_drops(
 /// counter and across sockets that come and go.
 #[derive(Debug, Default)]
 pub(super) struct UdpKernelDrops {
+    #[cfg(any(target_os = "linux", test))]
     counters: HashMap<u64, u32>,
 }
 
