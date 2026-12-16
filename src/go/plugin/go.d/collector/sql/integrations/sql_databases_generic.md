@@ -884,11 +884,12 @@ Correct the credentials. In the URL formats, percent-encode reserved characters 
 `%40`).
 
 
-#### `the DSN is not valid (check its format; in a URL, percent-encode special characters in the user name and password)`
+#### `invalid DSN`
 
 **When**
 
-At job start. `sqlserver` and `azuresql` report `unable to parse connection string: invalid URL format`.
+At job start. `oracle` reports `invalid oracle DSN`, and `sqlserver` and `azuresql` report
+`unable to parse connection string: invalid URL format`.
 
 
 **Cause**
@@ -901,6 +902,26 @@ in the password.
 
 Compare `dsn` with the format of the driver in the options above. In a URL, percent-encode the character,
 for example `%` as `%25`, `/` as `%2F`, and `#` as `%23`.
+
+
+#### `the error is not shown because the DSN looks malformed`
+
+**When**
+
+At job start, with the `pgx`, `sqlserver`, or `azuresql` driver.
+
+
+**Cause**
+
+Netdata cannot connect, and a part of the password is probably in the place of the server or the database
+in `dsn`. Netdata hides the message of the driver, because it could contain the password.
+
+
+**Fix**
+
+In a URL, percent-encode special characters in the user name and password, for example `@` as `%40`, `/` as
+`%2F`, and `?` as `%3F`. Separate other SQL Server parameters with semicolons, and quote a PostgreSQL value
+that contains spaces.
 
 
 #### `job output: collector lifecycle failed; resolved configuration details redacted`
