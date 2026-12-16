@@ -69,22 +69,27 @@ func (c *whoisClient) query(ctx context.Context, query string) (time.Time, error
 	}
 
 	record, err := c.client.Whois(query)
+	date, parseErr := parseExpirationDate(record)
+	if parseErr == nil {
+		// Even with an error: it can come from the server of the registrar, after the registry has sent the date.
+		return date, nil
+	}
 	if err != nil {
 		return time.Time{}, err
 	}
+	return time.Time{}, parseErr
+}
+
+func parseExpirationDate(record string) (time.Time, error) {
 	info, err := whoisparser.Parse(record)
 	if err != nil {
 		return time.Time{}, err
 	}
-	return parseExpirationDate(info.Domain)
-}
-
-func parseExpirationDate(domain *whoisparser.Domain) (time.Time, error) {
-	if domain.ExpirationDateInTime != nil {
-		return *domain.ExpirationDateInTime, nil
+	if info.Domain.ExpirationDateInTime != nil {
+		return *info.Domain.ExpirationDateInTime, nil
 	}
-	if domain.ExpirationDate == "" {
+	if info.Domain.ExpirationDate == "" {
 		return time.Time{}, errNoExpirationDate
 	}
-	return dateparse.ParseAny(domain.ExpirationDate)
+	return dateparse.ParseAny(info.Domain.ExpirationDate)
 }

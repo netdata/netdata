@@ -5,6 +5,7 @@ package whoisquery
 import (
 	"bufio"
 	"context"
+	"errors"
 	"net"
 	"strings"
 	"testing"
@@ -14,6 +15,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+var errUnreachable = errors.New("server is unreachable")
 
 const (
 	testDomain = "example.test"
@@ -29,9 +32,10 @@ func TestWhoisClient_ExpirationDate(t *testing.T) {
 	date := time.Date(2030, time.March, 4, 10, 20, 30, 0, time.UTC)
 
 	tests := map[string]struct {
-		replies map[string]string
-		want    time.Time
-		wantErr string
+		replies     map[string]string
+		unreachable string
+		want        time.Time
+		wantErr     string
 	}{
 		"registry publishes the date": {
 			replies: map[string]string{
@@ -45,6 +49,21 @@ func TestWhoisClient_ExpirationDate(t *testing.T) {
 				registrarServer + " example.test": recordWithDate("2030-03-04T10:20:30Z"),
 			},
 			want: date,
+		},
+		"registry publishes the date, registrar is unreachable": {
+			replies: map[string]string{
+				registryServer + " example.test": recordWithDate("2030-03-04T10:20:30Z") +
+					"Registrar WHOIS Server: " + registrarServer + "\n",
+			},
+			unreachable: registrarServer,
+			want:        date,
+		},
+		"registry has no date, registrar is unreachable": {
+			replies: map[string]string{
+				registryServer + " example.test": recordWithoutDate + "Registrar WHOIS Server: " + registrarServer + "\n",
+			},
+			unreachable: registrarServer,
+			wantErr:     errUnreachable.Error(),
 		},
 		"only an extended query returns the date": {
 			replies: map[string]string{
@@ -95,7 +114,10 @@ func TestWhoisClient_ExpirationDate(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			client := newWhoisClient(testDomain, time.Second)
-			client.client.SetDialer(&fakeWhoisNetwork{replies: test.replies})
+			client.client.SetDialer(&fakeWhoisNetwork{
+				replies:     test.replies,
+				unreachable: test.unreachable,
+			})
 
 			got, err := client.expirationDate(t.Context())
 
@@ -171,6 +193,8 @@ func recordWithDate(date string) string {
 type fakeWhoisNetwork struct {
 	// replies holds what each server answers, by "<server> <query>". The root server always names the registry server.
 	replies map[string]string
+	// unreachable names a server that does not accept connections.
+	unreachable string
 	// queries holds what the other servers were asked, in order.
 	queries []string
 }
@@ -180,6 +204,10 @@ func (n *fakeWhoisNetwork) Dial(_, address string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	if server == n.unreachable {
+		return nil, errUnreachable
+	}
+
 	clientConn, serverConn := net.Pipe()
 	go n.serve(server, serverConn)
 	return clientConn, nil
