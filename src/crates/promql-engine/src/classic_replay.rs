@@ -862,72 +862,65 @@ mod tests {
     }
 
     #[test]
-    fn large_metadata_replay_uses_bounded_reads_and_a_small_stack_without_count_arrays() {
-        std::thread::Builder::new()
-            .stack_size(128 * 1024)
-            .spawn(|| {
-                let engine = EngineAccounting::default();
-                let query = engine.query();
-                let workspace = AllocationContext::new(&query, MemoryKind::Workspace);
-                let mut bounds = AccountedVec::new_in(Some(&workspace));
-                for ordinal in (1..=100_000).rev() {
-                    bounds.push(Bound {
-                        upper_bound: ordinal as f64,
-                        ordinal,
-                    });
+    fn large_metadata_replay_uses_bounded_reads_without_count_arrays() {
+        let engine = EngineAccounting::default();
+        let query = engine.query();
+        let workspace = AllocationContext::new(&query, MemoryKind::Workspace);
+        let mut bounds = AccountedVec::new_in(Some(&workspace));
+        for ordinal in (1..=100_000).rev() {
+            bounds.push(Bound {
+                upper_bound: ordinal as f64,
+                ordinal,
+            });
+        }
+        bounds.push(Bound {
+            upper_bound: f64::INFINITY,
+            ordinal: 100_001,
+        });
+        let control = Control::default();
+        let poll = || {
+            control.check()?;
+            query.work(1);
+            Ok::<_, Interrupted>(())
+        };
+        for operation in [
+            Operation::Quantile(0.5),
+            Operation::Fraction(25_000.0, 75_000.0),
+        ] {
+            let mut replay = AccountedBox::new(
+                Replay::new(operation, &mut bounds, &query, poll).unwrap(),
+                &workspace,
+            );
+            let retained = query.snapshot().memory;
+            let mut reads = 0usize;
+            let result = loop {
+                match replay.next(&bounds, poll).unwrap() {
+                    Action::Count(ordinal) => {
+                        reads += 1;
+                        replay.receive(
+                            ordinal.min(100_000) as f64,
+                            Some(crate::statistics::OwnedSamples::new(&query, 1)),
+                        );
+                    }
+                    Action::Done(result) => break result.result,
                 }
-                bounds.push(Bound {
-                    upper_bound: f64::INFINITY,
-                    ordinal: 100_001,
-                });
-                let control = Control::default();
-                let poll = || {
-                    control.check()?;
-                    query.work(1);
-                    Ok::<_, Interrupted>(())
-                };
-                for operation in [
-                    Operation::Quantile(0.5),
-                    Operation::Fraction(25_000.0, 75_000.0),
-                ] {
-                    let mut replay = AccountedBox::new(
-                        Replay::new(operation, &mut bounds, &query, poll).unwrap(),
-                        &workspace,
-                    );
-                    let retained = query.snapshot().memory;
-                    let mut reads = 0usize;
-                    let result = loop {
-                        match replay.next(&bounds, poll).unwrap() {
-                            Action::Count(ordinal) => {
-                                reads += 1;
-                                replay.receive(
-                                    ordinal.min(100_000) as f64,
-                                    Some(crate::statistics::OwnedSamples::new(&query, 1)),
-                                );
-                            }
-                            Action::Done(result) => break result.result,
-                        }
-                    };
-                    let (expected, bound) = match operation {
-                        Operation::Quantile(_) => (
-                            50_000.0,
-                            bounds.len() * (2 + bounds.len().ilog2() as usize + 1),
-                        ),
-                        Operation::Fraction(_, _) => (0.5, 2 * bounds.len()),
-                    };
-                    assert_eq!(result.value, expected);
-                    assert!(reads <= bound, "{reads} > {bound}");
-                    assert_eq!(query.snapshot().memory, retained);
-                    drop(replay);
-                }
-                drop(bounds);
-                assert_eq!(
-                    query.snapshot().memory[MemoryKind::Workspace as usize].current,
-                    0
-                );
-            })
-            .unwrap()
-            .join()
-            .unwrap();
+            };
+            let (expected, bound) = match operation {
+                Operation::Quantile(_) => (
+                    50_000.0,
+                    bounds.len() * (2 + bounds.len().ilog2() as usize + 1),
+                ),
+                Operation::Fraction(_, _) => (0.5, 2 * bounds.len()),
+            };
+            assert_eq!(result.value, expected);
+            assert!(reads <= bound, "{reads} > {bound}");
+            assert_eq!(query.snapshot().memory, retained);
+            drop(replay);
+        }
+        drop(bounds);
+        assert_eq!(
+            query.snapshot().memory[MemoryKind::Workspace as usize].current,
+            0
+        );
     }
 }

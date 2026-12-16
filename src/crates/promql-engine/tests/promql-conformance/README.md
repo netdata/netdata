@@ -616,8 +616,8 @@ The Rust frontend owns byte parsing, canonical syntax, simplification, capture n
 and Prometheus selector optimizations. It constructs a flat Go metadata program with explicit work stacks, then
 uses the public `regex-automata 0.4.16` Thompson Builder and PikeVM. `regex-syntax 0.8.11` supplies bounded UTF-8
 range encoding. The backend does not parse the expression or recursively compile its syntax tree. Release and
-release-min tests compile, execute and drop 999 nested captures and 1,500 noncapturing groups on a 128 KiB test stack.
-The test creates a thread to control stack size; the library creates no runtime or execution thread.
+release-min tests compile, execute and drop 999 nested captures and 1,500 noncapturing groups.
+The library creates no runtime or execution thread.
 
 Upstream has two syntax origins. Selectors first parse with `grafana/regexp/syntax` at
 `f7b3be9d18538c56fb03caa6088db55404e784e8`, serialize, then compile with Go 1.27.1 standard syntax. Label replacement
@@ -846,7 +846,7 @@ without a populated zero bucket, and start-value filtering after a whole target 
 fixture groups exercise 595 Go routes; both owned and borrowed Rust entry points are compared. Direct zero-bucket
 fixtures also verify special values and the custom-schema panic guard, including its effect in both All directions.
 A separate test
-skips 100,000 buckets on a 128 KiB caller stack. Iterators retain constant-sized state and borrow the payload;
+skips 100,000 buckets. Iterators retain constant-sized state and borrow the payload;
 only test transport materializes bucket arrays.
 Reset detection includes 42 original and 34 supplementary groups. It preserves hint shortcuts, schema reduction,
 missing populated buckets and custom-bound rollups without mapped count arrays. Twenty-two direct zero-threshold
@@ -949,7 +949,7 @@ remain historical; the standalone overview and source-bound core report state cu
 `Bucket.FractionBelow` and `FloatHistogram.TrimBuckets` follow the pinned source, including infinite-bound
 rules, one-sided zero buckets and the unchanged-total fast path. Trimming shares forward traversal's constant
 position state, mutates one existing bucket slot at a time, and compacts the same buffers after traversal.
-A 100,000-bucket ownership test runs with a 128KiB caller stack and verifies retained buffer addresses/capacities.
+A 100,000-bucket ownership test verifies retained buffer addresses/capacities.
 
 Separate additive histogram/promql test hooks run all three untouched original tests before instrumented copies.
 The complete AST bodies retain the seven fraction rows, 168 directional trims, zero-count witness, two known
@@ -983,7 +983,7 @@ slice-length zero-side checks and the quantile NaN continuation's final-bucket o
 uses the qualified Go byte quoting and original query byte positions; numeric scans allocate no message strings.
 Internal variants poll every visited bucket in the main and NaN-tail scans. Cancellation witnesses
 cover both phases, preserve borrowed inputs and confirm unchanged allocation observations.
-A 100,000-bucket custom histogram test exercises forward/reverse scans on a 128KiB caller stack and checks
+A 100,000-bucket custom histogram test exercises forward/reverse scans and checks
 the caller's retained buffers and values.
 
 Two additive test hooks execute untouched original QT and complete native-histogram DSL assertions first.
@@ -1025,7 +1025,7 @@ unchanged fields; Avg divides Sum by Count without a zero-count guard. Variance 
 iterator and retains only scalar state. It skips empty buckets, preserves custom midpoint overflow and
 left-associated Count-times-delta-times-delta, and finalizes compensated addition before dividing by Count.
 StdDev uses the qualified square root. These kernels allocate no bucket or result vector and emit no diagnostic.
-The existing 100,000-bucket, 128KiB-stack test also checks both variance scans and retained caller buffers.
+The existing 100,000-bucket test also checks both variance scans and retained caller buffers.
 
 An additive test hook executes the three complete original DSL files unchanged, then observes the registered
 function inputs while replaying each complete original expression. It preserves ancestor-dependent stats decoding
@@ -1056,8 +1056,8 @@ slice in place. The kernels preserve full backing tails after coalescing, quanti
 and Fraction's original cumulative counts. Go 1.27.1's comparator sort and binary-search visit order are ported
 explicitly: accepted NaN bounds and counts, duplicate buckets and zero signs make these choices observable.
 The pinned Go coalescing operand's NaN payload is retained locally without changing finite addition order.
-A 100,000-bucket test checks descending and permuted sorts, interpolation and retained caller storage on a
-128KiB stack. A group's aggregate slice may grow; this gate does not establish whole-query memory bounds.
+A 100,000-bucket test checks descending and permuted sorts, interpolation and retained caller
+storage. A group's aggregate slice may grow; this gate does not establish whole-query memory bounds.
 
 The additive capture executes untouched quantile and `almost.Equal` assertions before observing copies with
 the same assertions. It binds 29 source owners, all 1,654 Prometheus files and four Go support-source hashes.
@@ -1185,7 +1185,7 @@ duplicate bounds. Each original step uses its actual Go pre-call backing state, 
 The supplemental capture validates the complete original module digest, runtime profile, capture source,
 input identities and frozen file hashes. Read counts, panic behavior, reciprocal/boolean results and every
 quantile diagnostic are checked. Tests reject altered results, read bounds and identities. Cancellation
-covers every replay sweep; 100,000 buckets run on a 128KiB stack with unchanged accounted memory during
+covers every replay sweep; 100,000 buckets run with unchanged accounted memory during
 count reconstruction. This qualifies the private Q=1 continuation. Repeated plural calls use the separate
 mutation continuation described below, preserving the complete original-length backing between quantiles.
 
@@ -1300,7 +1300,7 @@ small special-value products, insertion/PDQ/Tukey boundaries, duplicates, signed
 pivot positions and four groups of 100,000 references. Both profiles match every complete permutation,
 comparator count and comparator trace digest. The trace is a constant-state checksum; complete bound bits and
 ordinals are compared directly. Seven interrupted sort phases preserve every item and memory observation;
-an expired deadline precedes comparisons, and a 100,000-reference pollable sort passes on a 128KiB stack.
+an expired deadline precedes comparisons, and a 100,000-reference pollable sort passes.
 The fixtures-only transport requires the common `borrowed` Boolean even though this mode holds no sample values.
 This gate qualifies metadata sorting; grouped histogram expression dispatch remains required.
 

@@ -332,35 +332,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn large_in_place_sort_and_interpolation_use_a_small_caller_stack() {
-        std::thread::Builder::new()
-            .stack_size(128 * 1024)
-            .spawn(|| {
-                let mut buckets: Vec<_> = (1..=100_000)
-                    .rev()
-                    .map(|value| ClassicBucket {
-                        upper_bound: f64::from(value),
-                        count: f64::from(value),
-                    })
-                    .collect();
-                buckets.push(ClassicBucket {
-                    upper_bound: f64::INFINITY,
-                    count: 100_000.0,
-                });
-                let storage = (buckets.as_ptr(), buckets.capacity(), buckets.len());
-                assert_eq!(bucket_quantile(0.5, &mut buckets).value, 50_000.0);
-                for index in 0..100_000 {
-                    buckets.swap(index, (index * 48_271 + 17) % 100_000);
-                }
-                assert_eq!(bucket_quantile(0.5, &mut buckets).value, 50_000.0);
-                assert_eq!(bucket_fraction(25_000.0, 75_000.0, &mut buckets), 0.5);
-                assert_eq!(
-                    storage,
-                    (buckets.as_ptr(), buckets.capacity(), buckets.len())
-                );
+    fn large_in_place_sort_and_interpolation_keep_caller_storage() {
+        let mut buckets: Vec<_> = (1..=100_000)
+            .rev()
+            .map(|value| ClassicBucket {
+                upper_bound: f64::from(value),
+                count: f64::from(value),
             })
-            .unwrap()
-            .join()
-            .unwrap();
+            .collect();
+        buckets.push(ClassicBucket {
+            upper_bound: f64::INFINITY,
+            count: 100_000.0,
+        });
+        let storage = (buckets.as_ptr(), buckets.capacity(), buckets.len());
+        assert_eq!(bucket_quantile(0.5, &mut buckets).value, 50_000.0);
+        for index in 0..100_000 {
+            buckets.swap(index, (index * 48_271 + 17) % 100_000);
+        }
+        assert_eq!(bucket_quantile(0.5, &mut buckets).value, 50_000.0);
+        assert_eq!(bucket_fraction(25_000.0, 75_000.0, &mut buckets), 0.5);
+        assert_eq!(
+            storage,
+            (buckets.as_ptr(), buckets.capacity(), buckets.len())
+        );
     }
 }

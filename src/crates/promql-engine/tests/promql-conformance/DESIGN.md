@@ -1690,9 +1690,9 @@ matched across both evaluators, two profiles and three page sizes. The
 focused reference suite passed 2,772 comparisons. The public C provider
 passed 1,728 checks with at most one streaming handle and zero final
 owned and pinned bytes. Both optimized suites passed 1,225 unit tests
-with two ignored. The frozen nested-binary test with a 128 KiB caller
-stack overflows in unoptimized builds on both the predecessor and the
-candidate. Both optimized builds pass it. It remains in the stage 7
+with two ignored. The frozen nested-binary test, which then used a 128 KiB caller
+stack, overflowed in unoptimized builds on both the predecessor and the
+candidate. Both optimized builds passed it. It remains in the stage 7
 inventory for the frozen evaluator.
 
 Netdata supplies zero source start times. With the optional profile

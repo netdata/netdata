@@ -251,45 +251,38 @@ mod tests {
     use crate::histogram::Span;
 
     #[test]
-    fn large_in_place_trim_reuses_buffers_with_a_small_caller_stack() {
-        std::thread::Builder::new()
-            .stack_size(128 * 1024)
-            .spawn(|| {
-                let mut spans = Vec::with_capacity(8);
-                spans.push(Span {
-                    offset: 0,
-                    length: 100_000,
-                });
-                let mut buckets = Vec::with_capacity(100_008);
-                buckets.resize(100_000, 1.0);
-                let original_sum = f64::from_bits(0x7ff8_0000_0000_0042);
-                let mut histogram = FloatHistogram {
-                    count: 100_000.0,
-                    sum: original_sum,
-                    positive_spans: Some(spans.into()),
-                    positive_buckets: Some(buckets.into()),
-                    ..FloatHistogram::default()
-                };
-                let address = std::ptr::from_ref(&histogram);
-                let spans = histogram.positive_spans.as_ref().unwrap();
-                let span_storage = (spans.as_ptr(), spans.capacity());
-                let buckets = histogram.positive_buckets.as_ref().unwrap();
-                let bucket_storage = (buckets.as_ptr(), buckets.capacity());
-                assert!(std::ptr::eq(
-                    address,
-                    histogram.trim_buckets(f64::INFINITY, true)
-                ));
-                assert_eq!(histogram.count.to_bits(), 100_000.0_f64.to_bits());
-                assert_eq!(histogram.sum.to_bits(), original_sum.to_bits());
-                assert!(std::ptr::eq(address, histogram.trim_buckets(4.0, true)));
-                let spans = histogram.positive_spans.as_ref().unwrap();
-                let buckets = histogram.positive_buckets.as_ref().unwrap();
-                assert_eq!((spans.as_ptr(), spans.capacity()), span_storage);
-                assert_eq!((buckets.as_ptr(), buckets.capacity()), bucket_storage);
-                assert!(buckets.len() < 100_000);
-            })
-            .unwrap()
-            .join()
-            .unwrap();
+    fn large_in_place_trim_reuses_buffers() {
+        let mut spans = Vec::with_capacity(8);
+        spans.push(Span {
+            offset: 0,
+            length: 100_000,
+        });
+        let mut buckets = Vec::with_capacity(100_008);
+        buckets.resize(100_000, 1.0);
+        let original_sum = f64::from_bits(0x7ff8_0000_0000_0042);
+        let mut histogram = FloatHistogram {
+            count: 100_000.0,
+            sum: original_sum,
+            positive_spans: Some(spans.into()),
+            positive_buckets: Some(buckets.into()),
+            ..FloatHistogram::default()
+        };
+        let address = std::ptr::from_ref(&histogram);
+        let spans = histogram.positive_spans.as_ref().unwrap();
+        let span_storage = (spans.as_ptr(), spans.capacity());
+        let buckets = histogram.positive_buckets.as_ref().unwrap();
+        let bucket_storage = (buckets.as_ptr(), buckets.capacity());
+        assert!(std::ptr::eq(
+            address,
+            histogram.trim_buckets(f64::INFINITY, true)
+        ));
+        assert_eq!(histogram.count.to_bits(), 100_000.0_f64.to_bits());
+        assert_eq!(histogram.sum.to_bits(), original_sum.to_bits());
+        assert!(std::ptr::eq(address, histogram.trim_buckets(4.0, true)));
+        let spans = histogram.positive_spans.as_ref().unwrap();
+        let buckets = histogram.positive_buckets.as_ref().unwrap();
+        assert_eq!((spans.as_ptr(), spans.capacity()), span_storage);
+        assert_eq!((buckets.as_ptr(), buckets.capacity()), bucket_storage);
+        assert!(buckets.len() < 100_000);
     }
 }

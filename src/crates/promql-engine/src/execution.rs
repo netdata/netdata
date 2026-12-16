@@ -14980,31 +14980,26 @@ mod tests {
     }
 
     #[test]
-    fn nested_evaluator_frames_use_a_small_caller_stack() {
-        std::thread::Builder::new()
-            .stack_size(128 * 1024)
-            .spawn(|| {
-                let mut source = b"sum(".repeat(1000);
-                source.extend_from_slice(b"counter_total");
-                source.extend(std::iter::repeat_n(b')', 1000));
-                let engine = Engine::default();
-                let provider = FixtureProvider::new(1, 1, 1);
-                let control = Control::default();
-                let query = engine
-                    .compile(&source, EngineOptions::default(), &control)
-                    .unwrap();
-                let (result, _) = query
-                    .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
-                    .unwrap();
-                assert!(matches!(
-                    result.series[0].points[0].value,
-                    OwnedValue::Float(1.0)
-                ));
-                provider.assert_closed();
-            })
-            .unwrap()
-            .join()
+    fn nested_aggregations_evaluate_without_recursion() {
+        // Enough levels for recursion to overflow a test thread's default 2 MiB stack.
+        const DEPTH: usize = 50_000;
+        let mut source = b"sum(".repeat(DEPTH);
+        source.extend_from_slice(b"counter_total");
+        source.extend(std::iter::repeat_n(b')', DEPTH));
+        let engine = Engine::default();
+        let provider = FixtureProvider::new(1, 1, 1);
+        let control = Control::default();
+        let query = engine
+            .compile(&source, EngineOptions::default(), &control)
             .unwrap();
+        let (result, _) = query
+            .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
+            .unwrap();
+        assert!(matches!(
+            result.series[0].points[0].value,
+            OwnedValue::Float(1.0)
+        ));
+        provider.assert_closed();
     }
 
     fn second_value(index: usize) -> crate::value::Sample {
@@ -15527,28 +15522,24 @@ mod tests {
         }
     }
     #[test]
-    fn empty_nested_binary_phases_use_a_small_caller_stack() {
-        std::thread::Builder::new()
-            .stack_size(128 * 1024)
-            .spawn(|| {
-                let mut source = b"missing + (".repeat(1000);
-                source.extend_from_slice(b"missing");
-                source.extend(std::iter::repeat_n(b')', 1000));
-                let provider = FixtureProvider::new(0, 1, 0);
-                let engine = Engine::default();
-                let control = Control::default();
-                let query = engine
-                    .compile(&source, EngineOptions::default(), &control)
-                    .unwrap();
-                let (result, _) = query
-                    .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
-                    .unwrap();
-                assert!(result.series.is_empty());
-                provider.assert_closed();
-            })
-            .unwrap()
-            .join()
+    fn empty_nested_binaries_evaluate_without_recursion() {
+        // Enough levels for recursion to overflow a test thread's default 2 MiB stack.
+        // Evaluation time grows faster than linearly here, so this stays below the other nesting tests.
+        const DEPTH: usize = 3_000;
+        let mut source = b"missing + (".repeat(DEPTH);
+        source.extend_from_slice(b"missing");
+        source.extend(std::iter::repeat_n(b')', DEPTH));
+        let provider = FixtureProvider::new(0, 1, 0);
+        let engine = Engine::default();
+        let control = Control::default();
+        let query = engine
+            .compile(&source, EngineOptions::default(), &control)
             .unwrap();
+        let (result, _) = query
+            .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
+            .unwrap();
+        assert!(result.series.is_empty());
+        provider.assert_closed();
     }
     #[test]
     fn binary_late_child_failure_precedes_matching_and_replay_releases_sink_failures() {

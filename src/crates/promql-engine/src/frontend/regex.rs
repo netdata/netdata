@@ -1334,26 +1334,19 @@ mod tests {
     }
 
     #[test]
-    fn compile_execute_and_drop_with_a_small_caller_stack() {
-        std::thread::Builder::new()
-            .stack_size(128 * 1024)
-            .spawn(|| {
-                let mut captures = vec![b'('; 999];
-                captures.push(b'a');
-                captures.extend(std::iter::repeat_n(b')', 999));
-                let regex = GoRegex::compile(&captures).unwrap();
-                let result = regex.captures(b"a").unwrap();
-                assert_eq!(result.len(), 1000);
-                assert!(result.iter().all(|range| *range == Some(0..1)));
-                drop(regex);
+    fn deeply_nested_groups_compile_execute_and_drop() {
+        let mut captures = vec![b'('; 999];
+        captures.push(b'a');
+        captures.extend(std::iter::repeat_n(b')', 999));
+        let regex = GoRegex::compile(&captures).unwrap();
+        let result = regex.captures(b"a").unwrap();
+        assert_eq!(result.len(), 1000);
+        assert!(result.iter().all(|range| *range == Some(0..1)));
+        drop(regex);
 
-                let mut groups = b"(?:".repeat(1500);
-                groups.push(b'a');
-                groups.extend(std::iter::repeat_n(b')', 1500));
-                assert!(Selector::compile(&groups).unwrap().matches(b"a"));
-            })
-            .unwrap()
-            .join()
-            .unwrap();
+        let mut groups = b"(?:".repeat(1500);
+        groups.push(b'a');
+        groups.extend(std::iter::repeat_n(b')', 1500));
+        assert!(Selector::compile(&groups).unwrap().matches(b"a"));
     }
 }

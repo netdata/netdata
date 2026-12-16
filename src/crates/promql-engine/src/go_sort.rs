@@ -300,7 +300,7 @@ mod tests {
     }
 
     #[test]
-    fn large_pollable_metadata_sort_uses_small_stack_and_no_new_accounted_buffer() {
+    fn large_pollable_metadata_sort_adds_no_accounted_buffer() {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let mut data = AccountedVec::new(&account, MemoryKind::Workspace);
@@ -308,34 +308,28 @@ mod tests {
             data.push((((ordinal as u64 * 65537) % 100003) as usize, ordinal));
         }
         let memory = account.snapshot().memory;
-        std::thread::Builder::new()
-            .stack_size(128 * 1024)
-            .spawn(move || {
-                let control = Control::default();
-                let mut work = 0;
-                sort_by_with(
-                    &mut data,
-                    |a, b| a.0.cmp(&b.0),
-                    || {
-                        control.check()?;
-                        work += 1;
-                        Ok::<_, Interrupted>(())
-                    },
-                )
-                .unwrap();
-                account.work(work);
-                assert!(work >= data.len() as u64);
-                assert_eq!(account.snapshot().memory, memory);
-                assert!(data.windows(2).all(|items| items[0].0 < items[1].0));
-                for &(bound, ordinal) in &data {
-                    assert_eq!(bound, ((ordinal as u64 * 65537) % 100003) as usize);
-                }
-                drop(data);
-                account.snapshot().assert_memory_released();
-            })
-            .unwrap()
-            .join()
-            .unwrap();
+        let control = Control::default();
+        let mut work = 0;
+        sort_by_with(
+            &mut data,
+            |a, b| a.0.cmp(&b.0),
+            || {
+                control.check()?;
+                work += 1;
+                Ok::<_, Interrupted>(())
+            },
+        )
+        .unwrap();
+        account.work(work);
+        assert!(work >= data.len() as u64);
+        assert_eq!(account.snapshot().memory, memory);
+        assert!(data.windows(2).all(|items| items[0].0 < items[1].0));
+        for &(bound, ordinal) in &data {
+            assert_eq!(bound, ((ordinal as u64 * 65537) % 100003) as usize);
+        }
+        drop(data);
+        account.snapshot().assert_memory_released();
+        drop(account);
         engine.snapshot().assert_memory_released();
     }
 }

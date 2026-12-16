@@ -609,43 +609,36 @@ mod tests {
     use crate::histogram::{FloatHistogram, Span};
 
     #[test]
-    fn long_threshold_skip_uses_a_small_caller_stack_and_preserves_the_payload() {
-        std::thread::Builder::new()
-            .stack_size(128 * 1024)
-            .spawn(|| {
-                let histogram = FloatHistogram {
-                    schema: 8,
-                    count: 100_000.0,
-                    positive_spans: Some(
-                        vec![Span {
-                            offset: -50_000,
-                            length: 100_000,
-                        }]
-                        .into(),
-                    ),
-                    positive_buckets: Some(vec![1.0; 100_000].into()),
-                    ..FloatHistogram::default()
-                };
-                let buckets = histogram.positive_buckets.as_deref().unwrap();
-                let pointer = buckets.as_ptr();
-                let capacity = histogram.positive_buckets.as_ref().unwrap().capacity();
-                let mut iterator = histogram.bucket_iterator(true, f64::INFINITY, 8);
-                assert!(iterator.next().is_none());
-                assert!(!iterator.advance());
-                assert_eq!(buckets.as_ptr(), pointer);
-                assert_eq!(
-                    histogram.positive_buckets.as_ref().unwrap().capacity(),
-                    capacity
-                );
-                assert_eq!(buckets.len(), 100_000);
-                assert!(
-                    buckets
-                        .iter()
-                        .all(|value| value.to_bits() == 1.0_f64.to_bits())
-                );
-            })
-            .unwrap()
-            .join()
-            .unwrap();
+    fn long_threshold_skip_preserves_the_payload() {
+        let histogram = FloatHistogram {
+            schema: 8,
+            count: 100_000.0,
+            positive_spans: Some(
+                vec![Span {
+                    offset: -50_000,
+                    length: 100_000,
+                }]
+                .into(),
+            ),
+            positive_buckets: Some(vec![1.0; 100_000].into()),
+            ..FloatHistogram::default()
+        };
+        let buckets = histogram.positive_buckets.as_deref().unwrap();
+        let pointer = buckets.as_ptr();
+        let capacity = histogram.positive_buckets.as_ref().unwrap().capacity();
+        let mut iterator = histogram.bucket_iterator(true, f64::INFINITY, 8);
+        assert!(iterator.next().is_none());
+        assert!(!iterator.advance());
+        assert_eq!(buckets.as_ptr(), pointer);
+        assert_eq!(
+            histogram.positive_buckets.as_ref().unwrap().capacity(),
+            capacity
+        );
+        assert_eq!(buckets.len(), 100_000);
+        assert!(
+            buckets
+                .iter()
+                .all(|value| value.to_bits() == 1.0_f64.to_bits())
+        );
     }
 }

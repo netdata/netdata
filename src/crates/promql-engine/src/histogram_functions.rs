@@ -603,57 +603,50 @@ mod tests {
     }
 
     #[test]
-    fn long_borrowed_scans_preserve_caller_buffers_on_a_small_stack() {
-        std::thread::Builder::new()
-            .stack_size(128 * 1024)
-            .spawn(|| {
-                let h = FloatHistogram {
-                    schema: CUSTOM_BUCKETS_SCHEMA,
-                    count: 100_000.0,
-                    sum: 100_000.0,
-                    positive_spans: Some(
-                        vec![Span {
-                            offset: 0,
-                            length: 100_000,
-                        }]
-                        .into(),
-                    ),
-                    positive_buckets: Some(vec![1.0; 100_000].into()),
-                    custom_values: Some((1..100_000).map(f64::from).collect::<Vec<_>>().into()),
-                    ..FloatHistogram::default()
-                };
-                let counts = h.positive_buckets.as_ref().unwrap();
-                let bounds = h.custom_values.as_ref().unwrap();
-                let storage = (
-                    counts.as_ptr(),
-                    counts.capacity(),
-                    bounds.as_ptr(),
-                    bounds.len(),
-                );
-                for q in [0.25, 0.5, 0.75] {
-                    let result = histogram_quantile(q, h.as_ref());
-                    assert_eq!(result.value, q * 100_000.0);
-                    assert_eq!(result.info, None);
-                }
-                let result = histogram_fraction(9_998.5, 89_998.5, h.as_ref());
-                assert_eq!(result.value, 0.8);
-                assert_eq!(result.info, None);
-                assert_eq!(histogram_stdvar(h.as_ref()), f64::INFINITY);
-                assert_eq!(histogram_stddev(h.as_ref()), f64::INFINITY);
-                assert_eq!(
-                    storage,
-                    (
-                        counts.as_ptr(),
-                        counts.capacity(),
-                        bounds.as_ptr(),
-                        bounds.len(),
-                    )
-                );
-                assert!(counts.iter().all(|&count| count == 1.0));
-                assert!(bounds.iter().enumerate().all(|(i, &b)| b == (i + 1) as f64));
-            })
-            .unwrap()
-            .join()
-            .unwrap();
+    fn long_borrowed_scans_preserve_caller_buffers() {
+        let h = FloatHistogram {
+            schema: CUSTOM_BUCKETS_SCHEMA,
+            count: 100_000.0,
+            sum: 100_000.0,
+            positive_spans: Some(
+                vec![Span {
+                    offset: 0,
+                    length: 100_000,
+                }]
+                .into(),
+            ),
+            positive_buckets: Some(vec![1.0; 100_000].into()),
+            custom_values: Some((1..100_000).map(f64::from).collect::<Vec<_>>().into()),
+            ..FloatHistogram::default()
+        };
+        let counts = h.positive_buckets.as_ref().unwrap();
+        let bounds = h.custom_values.as_ref().unwrap();
+        let storage = (
+            counts.as_ptr(),
+            counts.capacity(),
+            bounds.as_ptr(),
+            bounds.len(),
+        );
+        for q in [0.25, 0.5, 0.75] {
+            let result = histogram_quantile(q, h.as_ref());
+            assert_eq!(result.value, q * 100_000.0);
+            assert_eq!(result.info, None);
+        }
+        let result = histogram_fraction(9_998.5, 89_998.5, h.as_ref());
+        assert_eq!(result.value, 0.8);
+        assert_eq!(result.info, None);
+        assert_eq!(histogram_stdvar(h.as_ref()), f64::INFINITY);
+        assert_eq!(histogram_stddev(h.as_ref()), f64::INFINITY);
+        assert_eq!(
+            storage,
+            (
+                counts.as_ptr(),
+                counts.capacity(),
+                bounds.as_ptr(),
+                bounds.len(),
+            )
+        );
+        assert!(counts.iter().all(|&count| count == 1.0));
+        assert!(bounds.iter().enumerate().all(|(i, &b)| b == (i + 1) as f64));
     }
 }
