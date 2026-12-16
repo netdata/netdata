@@ -119,6 +119,7 @@ func (b *metricBlock) hasLabel(name string) bool {
 	return slices.Contains(b.staticLabelNames(), name) || slices.Contains(b.rowLabelNames(), name)
 }
 
+// staticLabelNames never returns nil, which would put every label of the series on the chart.
 func (b *metricBlock) staticLabelNames() []string {
 	names := make([]string, 0, len(b.staticLabels))
 	for _, label := range b.staticLabels {
@@ -280,7 +281,8 @@ func parseInt(s string) int64 {
 	if i, err := strconv.ParseInt(s, 10, 64); err == nil {
 		return i
 	}
-	if f, err := strconv.ParseFloat(s, 64); err == nil {
+	// PostgreSQL has NaN and infinite numbers. Converting them to int64 depends on the CPU.
+	if f, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
 		return int64(f)
 	}
 	switch strings.ToLower(strings.TrimSpace(s)) {

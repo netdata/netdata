@@ -37,10 +37,15 @@ var databaseTypes = map[string]funcapi.FieldType{
 	"varchar":   funcapi.FieldTypeString,
 
 	// MySQL
-	"datetime":  funcapi.FieldTypeTimestamp,
-	"double":    funcapi.FieldTypeFloat,
-	"mediumint": funcapi.FieldTypeInteger,
-	"tinyint":   funcapi.FieldTypeInteger,
+	"datetime":           funcapi.FieldTypeTimestamp,
+	"double":             funcapi.FieldTypeFloat,
+	"mediumint":          funcapi.FieldTypeInteger,
+	"tinyint":            funcapi.FieldTypeInteger,
+	"unsigned bigint":    funcapi.FieldTypeInteger,
+	"unsigned int":       funcapi.FieldTypeInteger,
+	"unsigned mediumint": funcapi.FieldTypeInteger,
+	"unsigned smallint":  funcapi.FieldTypeInteger,
+	"unsigned tinyint":   funcapi.FieldTypeInteger,
 
 	// PostgreSQL
 	"bool":        funcapi.FieldTypeBoolean,

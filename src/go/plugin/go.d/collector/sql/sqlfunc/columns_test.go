@@ -18,6 +18,7 @@ func TestFieldType(t *testing.T) {
 		want         funcapi.FieldType
 	}{
 		"MySQL name":            {databaseType: "DATETIME", want: funcapi.FieldTypeTimestamp},
+		"MySQL unsigned name":   {databaseType: "UNSIGNED BIGINT", want: funcapi.FieldTypeInteger},
 		"PostgreSQL name":       {databaseType: "timestamptz", want: funcapi.FieldTypeTimestamp},
 		"SQL Server name":       {databaseType: "BIT", want: funcapi.FieldTypeBoolean},
 		"Oracle name":           {databaseType: "NUMBER", want: funcapi.FieldTypeFloat},

@@ -120,12 +120,12 @@ func TestCollector_Collect(t *testing.T) {
 		},
 		"columns with values that are not numbers": {
 			block: MetricBlockConfig{
-				Charts: []ChartConfig{testChart("values", "null", "text", "true", "yes", "off")},
+				Charts: []ChartConfig{testChart("values", "null", "text", "nan", "infinity", "true", "yes", "off")},
 			},
-			rows: sqlmock.NewRows([]string{"null", "text", "true", "yes", "off"}).
-				AddRow(nil, "n/a", true, "YES", "off"),
+			rows: sqlmock.NewRows([]string{"null", "text", "nan", "infinity", "true", "yes", "off"}).
+				AddRow(nil, "n/a", "NaN", "-Infinity", true, "YES", "off"),
 			want: instances{
-				"": {"null": 0, "text": 0, "true": 1, "yes": 1, "off": 0},
+				"": {"null": 0, "text": 0, "nan": 0, "infinity": 0, "true": 1, "yes": 1, "off": 0},
 			},
 		},
 		"row labels make one instance each": {
