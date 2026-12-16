@@ -73,12 +73,12 @@ func loadCookieJar(
 			continue
 		}
 
-		cookie, err := parseCookie(line)
+		origin, cookie, err := parseCookie(line)
 		if err != nil {
 			return nil, fmt.Errorf("line %d: %w", lineNumber, err)
 		}
 		cookie.HttpOnly = httpOnly
-		addCookie(jar, cookie)
+		jar.SetCookies(origin, []*http.Cookie{cookie})
 	}
 	if err := sc.Err(); err != nil {
 		return nil, err
@@ -87,28 +87,42 @@ func loadCookieJar(
 	return jar, nil
 }
 
-// parseCookie reads the fields domain, include-subdomains flag, path, secure flag, expiry, name
-// and an optional value.
-func parseCookie(line string) (*http.Cookie, error) {
+// parseCookie reads the fields domain, subdomain flag, path, secure flag, expiry, name and an
+// optional value. It also returns the URL that the cookie belongs to.
+func parseCookie(line string) (*url.URL, *http.Cookie, error) {
 	fields := strings.Fields(line)
 	if len(fields) != 6 && len(fields) != 7 {
-		return nil, fmt.Errorf("got %d fields, want 6 or 7", len(fields))
+		return nil, nil, fmt.Errorf("got %d fields, want 6 or 7", len(fields))
 	}
 
+	subdomains, err := strconv.ParseBool(fields[1])
+	if err != nil {
+		return nil, nil, errors.New("invalid subdomain flag")
+	}
 	secure, err := strconv.ParseBool(fields[3])
 	if err != nil {
-		return nil, errors.New("invalid secure flag")
+		return nil, nil, errors.New("invalid secure flag")
 	}
 	expires, err := strconv.ParseInt(fields[4], 10, 64)
 	if err != nil {
-		return nil, errors.New("invalid expiry")
+		return nil, nil, errors.New("invalid expiry")
 	}
 
+	origin := &url.URL{
+		Scheme: "http",
+		Host:   strings.TrimPrefix(fields[0], "."), // the flag decides about subdomains, not the dot
+	}
 	cookie := &http.Cookie{
-		Domain: fields[0],
 		Path:   fields[2],
 		Secure: secure,
 		Name:   fields[5],
+	}
+	if secure {
+		origin.Scheme = "https"
+	}
+	if subdomains {
+		// The jar sends a cookie without a domain only to the exact host.
+		cookie.Domain = origin.Host
 	}
 	if expires > 0 {
 		cookie.Expires = time.Unix(expires, 0)
@@ -116,16 +130,5 @@ func parseCookie(line string) (*http.Cookie, error) {
 	if len(fields) == 7 {
 		cookie.Value = fields[6]
 	}
-	return cookie, nil
-}
-
-func addCookie(jar http.CookieJar, cookie *http.Cookie) {
-	cookieURL := &url.URL{
-		Scheme: "http",
-		Host:   cookie.Domain,
-	}
-	if cookie.Secure {
-		cookieURL.Scheme = "https"
-	}
-	jar.SetCookies(cookieURL, append(jar.Cookies(cookieURL), cookie))
+	return origin, cookie, nil
 }
