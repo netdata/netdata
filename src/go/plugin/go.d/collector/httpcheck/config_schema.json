@@ -348,7 +348,7 @@
       "ui:help": "Set the `Content-Type` header on this tab if the endpoint needs it. Netdata does not add one."
     },
     "force_http2": {
-      "ui:help": "These requests go directly to the endpoint, even if you set a proxy. Leave the proxy user name and password empty, because the endpoint would receive them."
+      "ui:help": "These requests go directly to the endpoint, even if you set a proxy."
     },
     "response_match": {
       "ui:placeholder": "\"status\":\\s*\"ok\"",
@@ -379,7 +379,7 @@
       "ui:placeholder": "http://proxy.example.com:3128"
     },
     "proxy_username": {
-      "ui:help": "Set the user name and password only for an `http://` endpoint behind a proxy. In all other cases, the endpoint receives them. For an `https://` endpoint, the integration page shows how to put them in the proxy URL."
+      "ui:help": "The user name and password replace any credentials in the proxy URL and in the proxy environment variables."
     },
     "proxy_password": {
       "ui:widget": "password"

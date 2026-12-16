@@ -141,7 +141,7 @@ modules:
               required: false
               group: Request
               detailed_description: |
-                By default, requests use HTTP/1.1. HTTP/2 requests always go directly to the endpoint, even if you set `proxy_url` or the proxy environment variables. Leave `proxy_username` and `proxy_password` empty, because the endpoint would receive them.
+                By default, requests use HTTP/1.1. HTTP/2 requests always go directly to the endpoint, even if you set `proxy_url` or the proxy environment variables.
 
             - name: status_accepted
               description: HTTP status codes of a healthy endpoint. Any other code is reported as `bad_status`.
@@ -255,7 +255,7 @@ modules:
               required: false
               group: Proxy
               detailed_description: |
-                Set `proxy_username` and `proxy_password` only for an `http://` endpoint behind a proxy. In all other cases, the endpoint receives them. For an `https://` endpoint, put them in the proxy URL instead: `http://netdata:${env+urienc:PROXY_PASSWORD}@proxy.example.com:3128`.
+                If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
             - name: proxy_username
               description: Username for proxy authentication.
               default_value: ""
