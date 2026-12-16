@@ -226,6 +226,8 @@ modules:
               detailed_description: |
                 Browser extensions and `curl --cookie-jar` can export this format. Every line is one cookie with the fields domain, subdomain flag, path, secure flag, expiry, name, and value.
 
+                With the subdomain flag `FALSE`, Netdata sends the cookie only to exactly that domain: a cookie for `example.com` does not go to `www.example.com`. Set the flag to `TRUE` to include all subdomains. A cookie with the secure flag `TRUE` goes only to `https://` addresses, and an expired cookie is not sent.
+
                 Netdata loads the file again when it changes. Until then, it also keeps the cookies that the endpoint sets and sends them with the next requests.
 
             - name: tls_skip_verify
