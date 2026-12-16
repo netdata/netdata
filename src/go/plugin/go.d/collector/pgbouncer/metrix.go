@@ -18,6 +18,8 @@ type metrics struct {
 	svUsed            metrix.SnapshotGauge
 	svTested          metrix.SnapshotGauge
 	svLogin           metrix.SnapshotGauge
+	svActiveCancel    metrix.SnapshotGauge
+	svBeingCanceled   metrix.SnapshotGauge
 	serverUtilization metrix.SnapshotGauge
 
 	totalWaitTime metrix.SnapshotCounter
@@ -51,6 +53,8 @@ func newMetrics(store metrix.CollectorStore) *metrics {
 		svUsed:            meter.Gauge("sv_used"),
 		svTested:          meter.Gauge("sv_tested"),
 		svLogin:           meter.Gauge("sv_login"),
+		svActiveCancel:    meter.Gauge("sv_active_cancel"),
+		svBeingCanceled:   meter.Gauge("sv_being_canceled"),
 		serverUtilization: meter.Gauge("server_connections_utilization"),
 
 		totalWaitTime: meter.Counter("total_wait_time"),

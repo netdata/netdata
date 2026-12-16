@@ -31,6 +31,12 @@ var (
 	dataVer1170Databases, _ = os.ReadFile("testdata/v1.17.0/databases.txt")
 	dataVer1170Pools, _     = os.ReadFile("testdata/v1.17.0/pools.txt")
 	dataVer1170Stats, _     = os.ReadFile("testdata/v1.17.0/stats.txt")
+
+	dataVer1241Version, _   = os.ReadFile("testdata/v1.24.1/version.txt")
+	dataVer1241Config, _    = os.ReadFile("testdata/v1.24.1/config.txt")
+	dataVer1241Databases, _ = os.ReadFile("testdata/v1.24.1/databases.txt")
+	dataVer1241Pools, _     = os.ReadFile("testdata/v1.24.1/pools.txt")
+	dataVer1241Stats, _     = os.ReadFile("testdata/v1.24.1/stats.txt")
 )
 
 func Test_testDataIsValid(t *testing.T) {
@@ -43,6 +49,11 @@ func Test_testDataIsValid(t *testing.T) {
 		"dataVer1170Databases": dataVer1170Databases,
 		"dataVer1170Pools":     dataVer1170Pools,
 		"dataVer1170Stats":     dataVer1170Stats,
+		"dataVer1241Version":   dataVer1241Version,
+		"dataVer1241Config":    dataVer1241Config,
+		"dataVer1241Databases": dataVer1241Databases,
+		"dataVer1241Pools":     dataVer1241Pools,
+		"dataVer1241Stats":     dataVer1241Stats,
 	} {
 		require.NotNil(t, data, name)
 	}
@@ -162,68 +173,156 @@ func TestCollector_Version(t *testing.T) {
 }
 
 func TestCollector_Collect(t *testing.T) {
-	c, mock := mockCollector(t)
-	mockExpect(t, mock, queryShowVersion, dataVer1170Version)
-	expectSnapshot(t, mock)
-	got, err := collecttest.CollectScalarSeries(c)
-	require.NoError(t, err)
-	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+	tests := map[string]struct {
+		version, config, databases, stats, pools []byte
 
-	// Each column is one database in the order of the PgBouncer 1.17 fixture.
-	databases := []string{"myprod1", "myprod2", "pgbouncer", "postgres"}
-	want := map[string]float64{"client_connections_utilization": 47}
-	for metric, values := range map[string][4]float64{
-		"cl_active":                      {15, 12, 2, 18},
-		"cl_waiting":                     {},
-		"cl_cancel_req":                  {},
-		"sv_active":                      {15, 11, 0, 18},
-		"sv_idle":                        {5, 9, 0, 2},
-		"sv_used":                        {},
-		"sv_tested":                      {},
-		"sv_login":                       {},
-		"server_connections_utilization": {},
-		"total_wait_time":                {1029555, 993313, 0, 50439622253},
-		"maxwait":                        {},
-		"total_xact_count":               {12683170, 12538544, 45, 25328823},
-		"total_xact_time":                {7223566620, 7144226450, 0, 72471882827},
-		"avg_xact_time":                  {575, 581, 0, 2790},
-		"total_query_count":              {12683170, 12538544, 45, 25328823},
-		"total_query_time":               {7223566620, 7144226450, 0, 72471882827},
-		"avg_query_time":                 {575, 581, 0, 2790},
-		"total_received":                 {809093651, 799867464, 0, 1615791619},
-		"total_sent":                     {1990971542, 1968267687, 0, 3976053858},
-	} {
-		for i, name := range databases {
-			want[fmt.Sprintf(`%s{database=%q,postgres_database=%q}`, metric, name, name)] = values[i]
-		}
+		wantClientUtilization float64
+		wantDatabases         []string
+		want                  map[string][]float64 // one value per database
+	}{
+		"1.17.0": {
+			version:               dataVer1170Version,
+			config:                dataVer1170Config,
+			databases:             dataVer1170Databases,
+			stats:                 dataVer1170Stats,
+			pools:                 dataVer1170Pools,
+			wantClientUtilization: 47,
+			wantDatabases:         []string{"myprod1", "myprod2", "pgbouncer", "postgres"},
+			want: map[string][]float64{
+				"cl_active":                      {15, 12, 2, 18},
+				"cl_waiting":                     {0, 0, 0, 0},
+				"cl_cancel_req":                  {0, 0, 0, 0},
+				"sv_active":                      {15, 11, 0, 18},
+				"sv_idle":                        {5, 9, 0, 2},
+				"sv_used":                        {0, 0, 0, 0},
+				"sv_tested":                      {0, 0, 0, 0},
+				"sv_login":                       {0, 0, 0, 0},
+				"server_connections_utilization": {0, 0, 0, 0},
+				"total_wait_time":                {1029555, 993313, 0, 50439622253},
+				"maxwait":                        {0, 0, 0, 0},
+				"total_xact_count":               {12683170, 12538544, 45, 25328823},
+				"total_xact_time":                {7223566620, 7144226450, 0, 72471882827},
+				"avg_xact_time":                  {575, 581, 0, 2790},
+				"total_query_count":              {12683170, 12538544, 45, 25328823},
+				"total_query_time":               {7223566620, 7144226450, 0, 72471882827},
+				"avg_query_time":                 {575, 581, 0, 2790},
+				"total_received":                 {809093651, 799867464, 0, 1615791619},
+				"total_sent":                     {1990971542, 1968267687, 0, 3976053858},
+			},
+		},
+		// Two users of one database, each with a waiting client, and cancel requests in flight.
+		// SHOW LISTS reported 8 used clients out of 50 at that moment.
+		"1.24.1": {
+			version:               dataVer1241Version,
+			config:                dataVer1241Config,
+			databases:             dataVer1241Databases,
+			stats:                 dataVer1241Stats,
+			pools:                 dataVer1241Pools,
+			wantClientUtilization: 16,
+			wantDatabases:         []string{"app", "pgbouncer"},
+			want: map[string][]float64{
+				"cl_active":                      {2, 1},
+				"cl_waiting":                     {2, 0},
+				"cl_cancel_req":                  {3, 0},
+				"sv_active":                      {2, 0},
+				"sv_active_cancel":               {1, 0},
+				"sv_being_canceled":              {0, 0},
+				"sv_idle":                        {0, 0},
+				"sv_used":                        {0, 0},
+				"sv_tested":                      {0, 0},
+				"sv_login":                       {0, 0},
+				"server_connections_utilization": {0, 0},
+				"total_wait_time":                {14346065, 0},
+				"maxwait":                        {9127514, 0},
+				"total_xact_count":               {1192, 9},
+				"total_xact_time":                {67802552, 0},
+				"avg_xact_time":                  {26680, 0},
+				"total_query_count":              {1192, 9},
+				"total_query_time":               {67802552, 0},
+				"avg_query_time":                 {26680, 0},
+				"total_received":                 {31745, 0},
+				"total_sent":                     {77116, 0},
+			},
+		},
 	}
-	assert.Equal(t, want, got)
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c, mock := mockCollector(t)
+			mockExpect(t, mock, queryShowVersion, test.version)
+			mockExpect(t, mock, queryShowConfig, test.config)
+			mockExpect(t, mock, queryShowDatabases, test.databases)
+			mockExpect(t, mock, queryShowStats, test.stats)
+			mockExpect(t, mock, queryShowPools, test.pools)
+
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+
+			want := map[string]float64{"client_connections_utilization": test.wantClientUtilization}
+			for metric, values := range test.want {
+				for i, database := range test.wantDatabases {
+					want[fmt.Sprintf(`%s{database=%q,postgres_database=%q}`, metric, database, database)] = values[i]
+				}
+			}
+			assert.Equal(t, want, got)
+		})
+	}
 }
 
 func TestCollector_MultipleUsers(t *testing.T) {
-	c, mock := mockCollector(t)
-	mockExpect(t, mock, queryShowVersion, dataVer1170Version)
-	mockExpect(t, mock, queryShowConfig, []byte("key | value\nmax_client_conn | 30"))
-	mockExpect(t, mock, queryShowDatabases, []byte(`name | database | max_connections | current_connections
-orders | backend | 12 | 5`))
-	mockExpect(t, mock, queryShowStats, []byte(`database | total_xact_count | total_query_count | total_received | total_sent | total_xact_time | total_query_time | total_wait_time | avg_xact_time | avg_query_time
-orders | 9 | 12 | 123456789 | 87654321 | 3534 | 4373 | 91 | 51 | 83`))
-	mockExpect(t, mock, queryShowPools, []byte(`database | user | cl_active | cl_waiting | cl_cancel_req | sv_active | sv_idle | sv_used | sv_tested | sv_login | maxwait | maxwait_us
+	tests := map[string]struct {
+		pools string
+		want  map[string]float64
+	}{
+		"before 1.18": {
+			pools: `database | user | cl_active | cl_waiting | cl_cancel_req | sv_active | sv_idle | sv_used | sv_tested | sv_login | maxwait | maxwait_us
 orders | a | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
-orders | b | 9 | 8 | 1 | 1 | 3 | 0 | 4 | 4 | 1 | 200`))
-	got, err := collecttest.CollectScalarSeries(c)
-	require.NoError(t, err)
-	want := map[string]float64{"client_connections_utilization": 80}
-	for key, value := range map[string]float64{
-		"cl_active": 10, "cl_waiting": 10, "cl_cancel_req": 4,
-		"sv_active": 5, "sv_idle": 8, "sv_used": 6, "sv_tested": 11, "sv_login": 12,
-		"server_connections_utilization": 41, "maxwait": 10000210, "total_wait_time": 91,
-		"total_xact_count": 9, "total_query_count": 12, "total_received": 123456789, "total_sent": 87654321,
-		"total_xact_time": 3534, "total_query_time": 4373, "avg_xact_time": 51, "avg_query_time": 83,
-	} {
-		want[key+`{database="orders",postgres_database="backend"}`] = value
+orders | b | 9 | 8 | 1 | 1 | 3 | 0 | 4 | 4 | 1 | 200`,
+			want: map[string]float64{
+				"cl_active": 10, "cl_waiting": 10, "cl_cancel_req": 4,
+				"sv_active": 5, "sv_idle": 8, "sv_used": 6, "sv_tested": 11, "sv_login": 12,
+				"maxwait": 9000010,
+			},
+		},
+		"1.18 or later": {
+			pools: `database | user | cl_active | cl_waiting | cl_active_cancel_req | cl_waiting_cancel_req | sv_active | sv_active_cancel | sv_being_canceled | sv_idle | sv_used | sv_tested | sv_login | maxwait | maxwait_us
+orders | a | 1 | 2 | 1 | 2 | 4 | 2 | 5 | 5 | 6 | 7 | 8 | 1 | 200
+orders | b | 9 | 8 | 1 | 0 | 1 | 1 | 2 | 3 | 0 | 4 | 4 | 9 | 10`,
+			want: map[string]float64{
+				"cl_active": 10, "cl_waiting": 10, "cl_cancel_req": 4,
+				"sv_active": 5, "sv_active_cancel": 3, "sv_being_canceled": 7,
+				"sv_idle": 8, "sv_used": 6, "sv_tested": 11, "sv_login": 12,
+				"maxwait": 9000010,
+			},
+		},
 	}
-	assert.Equal(t, want, got)
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c, mock := mockCollector(t)
+			mockExpect(t, mock, queryShowVersion, dataVer1170Version)
+			mockExpect(t, mock, queryShowConfig, []byte("key | value\nmax_client_conn | 30"))
+			mockExpect(t, mock, queryShowDatabases, []byte(`name | database | max_connections | current_connections
+orders | backend | 12 | 5`))
+			mockExpect(t, mock, queryShowStats, []byte(`database | total_xact_count | total_query_count | total_received | total_sent | total_xact_time | total_query_time | total_wait_time | avg_xact_time | avg_query_time
+orders | 9 | 12 | 123456789 | 87654321 | 3534 | 4373 | 91 | 51 | 83`))
+			mockExpect(t, mock, queryShowPools, []byte(test.pools))
+
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+
+			want := map[string]float64{"client_connections_utilization": 80}
+			for _, values := range []map[string]float64{test.want, {
+				"server_connections_utilization": 41, "total_wait_time": 91,
+				"total_xact_count": 9, "total_query_count": 12, "total_received": 123456789, "total_sent": 87654321,
+				"total_xact_time": 3534, "total_query_time": 4373, "avg_xact_time": 51, "avg_query_time": 83,
+			}} {
+				for metric, value := range values {
+					want[metric+`{database="orders",postgres_database="backend"}`] = value
+				}
+			}
+			assert.Equal(t, want, got)
+		})
+	}
 }
 
 func TestCollector_UnlistedDatabase(t *testing.T) {

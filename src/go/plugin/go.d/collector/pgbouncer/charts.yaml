@@ -48,6 +48,8 @@ groups:
           - sv_used
           - sv_tested
           - sv_login
+          - sv_active_cancel
+          - sv_being_canceled
         charts:
           - context: db_server_connections
             id: pgbouncer_db_server_connection_count
@@ -68,6 +70,10 @@ groups:
                 name: tested
               - selector: sv_login
                 name: login
+              - selector: sv_active_cancel
+                name: active_cancel
+              - selector: sv_being_canceled
+                name: being_canceled
 
       - family: server connections limit
         metrics:
@@ -156,8 +162,6 @@ groups:
             priority: 70008
             lifecycle:
               expire_after_cycles: 1
-            # The value is already an average. The chart has always been incremental.
-            algorithm: incremental
             dimensions:
               - selector: avg_xact_time
                 name: time
@@ -205,8 +209,6 @@ groups:
             priority: 70011
             lifecycle:
               expire_after_cycles: 1
-            # The value is already an average. The chart has always been incremental.
-            algorithm: incremental
             dimensions:
               - selector: avg_query_time
                 name: time
