@@ -6,14 +6,14 @@
     "properties": {
       "update_every": {
         "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
+        "description": "Data collection interval, in seconds.",
         "type": "integer",
         "minimum": 1,
         "default": 10
       },
       "timeout": {
         "title": "Timeout",
-        "description": "Timeout for executing the binary, specified in seconds.",
+        "description": "Command execution timeout, in seconds.",
         "type": "number",
         "minimum": 0.5,
         "default": 2
@@ -22,7 +22,7 @@
   },
   "uiSchema": {
     "timeout": {
-      "ui:help": "Accepts decimals for precise control (e.g., type 1.5 for 1.5 seconds)."
+      "ui:help": "Applies separately to each of the two `arcconf` commands a collection runs. Accepts decimals, for example `1.5`."
     }
   }
 }

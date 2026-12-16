@@ -9,52 +9,39 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 )
 
-type arcconfCli interface {
-	logicalDevicesInfo() ([]byte, error)
-	physicalDevicesInfo() ([]byte, error)
+// arcconfCLI returns the arcconf reports on the devices of the first controller.
+type arcconfCLI interface {
+	logicalDevices() ([]byte, error)
+	physicalDevices() ([]byte, error)
 }
 
-// ndsudoArcconfCliExec executes arcconf via ndsudo (Linux/BSD)
-type ndsudoArcconfCliExec struct {
+// ndsudoArcconfCLI runs arcconf as root through ndsudo, which holds the arcconf arguments (Linux, BSD).
+type ndsudoArcconfCLI struct {
 	*logger.Logger
+
 	timeout time.Duration
 }
 
-func newNdsudoArcconfCliExec(timeout time.Duration, log *logger.Logger) *ndsudoArcconfCliExec {
-	return &ndsudoArcconfCliExec{
-		Logger:  log,
-		timeout: timeout,
-	}
-}
-
-func (e *ndsudoArcconfCliExec) logicalDevicesInfo() ([]byte, error) {
+func (e *ndsudoArcconfCLI) logicalDevices() ([]byte, error) {
 	return ndexec.RunNDSudo(e.Logger, e.timeout, "arcconf-ld-info")
 }
 
-func (e *ndsudoArcconfCliExec) physicalDevicesInfo() ([]byte, error) {
+func (e *ndsudoArcconfCLI) physicalDevices() ([]byte, error) {
 	return ndexec.RunNDSudo(e.Logger, e.timeout, "arcconf-pd-info")
 }
 
-// directArcconfCliExec executes arcconf directly (Windows)
-type directArcconfCliExec struct {
+// directArcconfCLI runs the arcconf binary directly (Windows).
+type directArcconfCLI struct {
 	*logger.Logger
 
 	arcconfPath string
 	timeout     time.Duration
 }
 
-func newDirectArcconfCliExec(arcconfPath string, timeout time.Duration, log *logger.Logger) *directArcconfCliExec {
-	return &directArcconfCliExec{
-		Logger:      log,
-		arcconfPath: arcconfPath,
-		timeout:     timeout,
-	}
-}
-
-func (e *directArcconfCliExec) logicalDevicesInfo() ([]byte, error) {
+func (e *directArcconfCLI) logicalDevices() ([]byte, error) {
 	return ndexec.RunDirect(e.Logger, e.timeout, e.arcconfPath, "GETCONFIG", "1", "LD")
 }
 
-func (e *directArcconfCliExec) physicalDevicesInfo() ([]byte, error) {
+func (e *directArcconfCLI) physicalDevices() ([]byte, error) {
 	return ndexec.RunDirect(e.Logger, e.timeout, e.arcconfPath, "GETCONFIG", "1", "PD")
 }

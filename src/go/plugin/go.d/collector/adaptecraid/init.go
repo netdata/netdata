@@ -11,19 +11,14 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 )
 
-func (c *Collector) initArcconfCliExec() (arcconfCli, error) {
-	if runtime.GOOS == "windows" {
-		return c.initDirectArcconfCliExec()
+func (c *Collector) initArcconfCLI() (arcconfCLI, error) {
+	if runtime.GOOS != "windows" {
+		return &ndsudoArcconfCLI{
+			Logger:  c.Logger,
+			timeout: c.Timeout.Duration(),
+		}, nil
 	}
-	return c.initNdsudoArcconfCliExec()
-}
 
-func (c *Collector) initNdsudoArcconfCliExec() (arcconfCli, error) {
-	arcconfExec := newNdsudoArcconfCliExec(c.Timeout.Duration(), c.Logger)
-	return arcconfExec, nil
-}
-
-func (c *Collector) initDirectArcconfCliExec() (arcconfCli, error) {
 	path, err := ndexec.FindBinary(
 		[]string{"arcconf", "ARCCONF"},
 		[]string{
@@ -35,8 +30,11 @@ func (c *Collector) initDirectArcconfCliExec() (arcconfCli, error) {
 	if err != nil {
 		return nil, fmt.Errorf("arcconf: %w", err)
 	}
-
 	c.Debugf("found arcconf at: %s", path)
 
-	return newDirectArcconfCliExec(path, c.Timeout.Duration(), c.Logger), nil
+	return &directArcconfCLI{
+		Logger:      c.Logger,
+		arcconfPath: path,
+		timeout:     c.Timeout.Duration(),
+	}, nil
 }
