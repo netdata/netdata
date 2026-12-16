@@ -71,6 +71,10 @@ func NewHTTPRequest(ctx context.Context, cfg RequestConfig) (*http.Request, erro
 type readCredentialFile func(context.Context, string) ([]byte, error)
 
 func newHTTPRequest(ctx context.Context, cfg RequestConfig, readFile readCredentialFile) (*http.Request, error) {
+	if err := checkURLCredentials(cfg.URL); err != nil {
+		return nil, err
+	}
+
 	var body io.Reader
 	if cfg.Body != "" {
 		body = strings.NewReader(cfg.Body)
@@ -154,6 +158,11 @@ func newHTTPRequestWithPath(
 	urlPath string,
 	readFile readCredentialFile,
 ) (*http.Request, error) {
+	// Joining the paths drops repeated slashes, which tell a mistyped URL from a valid one.
+	if err := checkURLCredentials(cfg.URL); err != nil {
+		return nil, err
+	}
+
 	// Make a copy to avoid modifying the original config
 	cfg = cfg.Copy()
 
@@ -165,6 +174,42 @@ func newHTTPRequestWithPath(
 	cfg.URL = v
 
 	return newHTTPRequest(ctx, cfg, readFile)
+}
+
+// errUnparseableURL stands for the parse error of a URL that can contain credentials. The parse error repeats the URL,
+// and its cause can quote a part of the user name or password.
+var errUnparseableURL = errors.New(
+	"the URL cannot be parsed; if it contains a user name or password, percent-encode their special characters",
+)
+
+var errMistypedURL = errors.New(
+	"the URL must start with 'http://' or 'https://', written once and followed by the host or 'user:password@host'",
+)
+
+// checkURLCredentials refuses a URL whose user name and password would appear in errors: one that cannot be parsed, and
+// one in which net/url does not recognize them, so that neither net/http nor URL.Redacted hides the password. A URL with
+// a valid host and an "@" only in the path or query is accepted, although an unencoded "/" in the user name or password
+// can produce one.
+func checkURLCredentials(rawURL string) error {
+	if !strings.Contains(rawURL, "@") {
+		return nil
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return errUnparseableURL
+	}
+	if u.User == nil && (u.Host == "" || hasRepeatedScheme(u)) {
+		return errMistypedURL
+	}
+	return nil
+}
+
+// hasRepeatedScheme reports whether u was written as "http://http://host" or similar. The second scheme is then parsed
+// as the host, with an empty port or followed by two slashes. A host can also be named "http".
+func hasRepeatedScheme(u *url.URL) bool {
+	name := u.Hostname()
+	return (strings.EqualFold(name, "http") || strings.EqualFold(name, "https")) &&
+		(strings.HasSuffix(u.Host, ":") || strings.HasPrefix(u.Path, "//"))
 }
 
 // URLQuery creates a URL-encoded query string from a single key-value pair.

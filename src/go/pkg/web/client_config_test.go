@@ -88,7 +88,7 @@ func TestNewHTTPClient(t *testing.T) {
 				ProxyURL: "://invalid-url",
 			},
 			wantErr: true,
-			errMsg:  "error on parsing proxy URL",
+			errMsg:  "invalid 'proxy_url'",
 		},
 		"empty proxy URL uses environment": {
 			config: ClientConfig{
