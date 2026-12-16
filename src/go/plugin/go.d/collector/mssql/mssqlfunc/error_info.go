@@ -122,6 +122,7 @@ var errorInfoColumns = []errorInfoColumn{
 			Sortable:  false,
 			FullWidth: true,
 			Visible:   true,
+			Transform: funcapi.FieldTransformSQL,
 		},
 		Value: func(r *mssqlErrorRow) any { return r.Query },
 	},
