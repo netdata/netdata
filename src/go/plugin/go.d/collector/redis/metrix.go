@@ -22,7 +22,6 @@ var (
 		"used_memory_dataset",
 		"used_memory_lua",
 		"used_memory_scripts",
-		"mem_fragmentation_ratio",
 		"connected_slaves",
 		"rdb_changes_since_last_save",
 		"rdb_current_bgsave_time_sec",
@@ -47,7 +46,8 @@ type collectorMetrics struct {
 	gauges   map[string]metrix.SnapshotGauge   // by gaugeFields
 	counters map[string]metrix.SnapshotCounter // by counterFields
 
-	keyspaceHitRate metrix.SnapshotGauge
+	memFragmentationRatio metrix.SnapshotGauge
+	keyspaceHitRate       metrix.SnapshotGauge
 
 	pingMin metrix.SnapshotGauge
 	pingMax metrix.SnapshotGauge
@@ -95,7 +95,8 @@ func newCollectorMetrics(store metrix.CollectorStore) *collectorMetrics {
 		gauges:   gauges,
 		counters: counters,
 
-		keyspaceHitRate: meter.Gauge("keyspace_hit_rate"),
+		memFragmentationRatio: meter.Gauge("mem_fragmentation_ratio"),
+		keyspaceHitRate:       meter.Gauge("keyspace_hit_rate"),
 
 		pingMin: meter.Gauge("ping_latency_min"),
 		pingMax: meter.Gauge("ping_latency_max"),

@@ -37,6 +37,10 @@ func (i *serverInfo) garnetSamplingDisabled() bool {
 // queryGarnetSections returns the sections that Garnet leaves out of INFO ALL. A failed section is empty.
 func (c *Collector) queryGarnetSections(ctx context.Context) (keyspace, commandstats string) {
 	keyspace = c.garnetKeyspace.get(func() string {
+		// The client retries requests that time out, and each request starts another scan. After the deadline it doesn't.
+		ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
+		defer cancel()
+
 		reply, err := c.rdb.Info(ctx, "keyspace").Result()
 		if err != nil {
 			c.Limit("redis:garnet-keyspace", 1, time.Hour).Warningf("garnet: INFO keyspace: %v", err)

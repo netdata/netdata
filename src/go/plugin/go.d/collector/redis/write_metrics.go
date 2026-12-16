@@ -12,7 +12,7 @@ import (
 // writeMetrics publishes one collection. Values the server did not report are not written, which leaves gaps.
 func (c *Collector) writeMetrics(info *serverInfo, latencies []time.Duration, now time.Time) {
 	c.metrics.writeFields(info)
-	c.metrics.writeKeyspaceHitRate(info)
+	c.metrics.writeRatios(info)
 	c.metrics.writePingLatency(latencies)
 	c.metrics.writeLastSave(info, now)
 	if c.wasReplica {
@@ -38,7 +38,10 @@ func (mx *collectorMetrics) writeFields(info *serverInfo) {
 	}
 }
 
-func (mx *collectorMetrics) writeKeyspaceHitRate(info *serverInfo) {
+func (mx *collectorMetrics) writeRatios(info *serverInfo) {
+	if ratio, ok := info.decimal("mem_fragmentation_ratio"); ok {
+		mx.memFragmentationRatio.Observe(ratio)
+	}
 	if rate, ok := info.keyspaceHitRate(); ok {
 		mx.keyspaceHitRate.Observe(math.Trunc(rate * precision))
 	}
