@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#define NETDATA_APPS_JVM
 #include "../apps_os_linux.c"
 #include <sys/prctl.h>
 #include <sys/wait.h>
 
 bool debug_enabled = false;
+bool apps_jvm_enabled = false;
+size_t pagesize = 4096;
 bool enable_guest_charts = false;
 bool show_guest_time = false;
 proc_state proc_state_count[PROC_STATUS_END];
@@ -131,6 +134,88 @@ static bool test_reader(void) {
     return true;
 }
 
+static bool test_jvm_command(void) {
+    FILE *fp = tmpfile();
+    CHECK(fp);
+    char path[64], buf[256];
+    snprintf(path, sizeof(path), "/proc/self/fd/%d", fileno(fp));
+    struct pid_stat p = {.comm_orig = string_strdupz("java"), .cmdline_filename = path};
+
+    // These two invocations have identical flattened process text.
+    const char spaced[] = "java\0-jar\0orders.jar backup.jar";
+    const char separate[] = "java\0-jar\0orders.jar\0backup.jar";
+    apps_jvm_enabled = true;
+    CHECK(fwrite(spaced, 1, sizeof(spaced), fp) == sizeof(spaced) && fflush(fp) == 0);
+    CHECK(apps_os_get_pid_cmdline_linux(&p, buf, sizeof(buf)));
+    CHECK(!p.jvm_name && !strcmp(buf, "java -jar orders.jar backup.jar"));
+
+    rewind(fp);
+    CHECK(fwrite(separate, 1, sizeof(separate), fp) == sizeof(separate) && fflush(fp) == 0);
+    apps_jvm_enabled = false;
+    CHECK(apps_os_get_pid_cmdline_linux(&p, buf, sizeof(buf)) && !p.jvm_name);
+    apps_jvm_enabled = true;
+    CHECK(apps_os_get_pid_cmdline_linux(&p, buf, sizeof("java\0-jar\0orders.jar") + 1) && !p.jvm_name);
+    CHECK(apps_os_get_pid_cmdline_linux(&p, buf, sizeof(buf)));
+    CHECK(!strcmp(buf, "java -jar orders.jar backup.jar"));
+    CHECK(p.jvm_name_pending && !strcmp(string2str(p.jvm_name), "orders"));
+
+    // A preloaded process can disappear before enumeration confirms its pending name.
+    rewind(fp);
+    stat_fixture(buf, sizeof(buf), "java", 44);
+    CHECK(fputs(buf, fp) >= 0 && fflush(fp) == 0);
+    p.stat_filename = path;
+    p.pid = 123;
+    p.starttime = 10;
+    p.stat_collected_usec = 2 * USEC_PER_SEC;
+    p.last_stat_collected_usec = USEC_PER_SEC;
+    CHECK(apps_os_read_pid_stat_linux(&p, NULL));
+    CHECK(p.starttime == 21 && !p.jvm_name && !p.jvm_name_pending);
+
+    apps_jvm_enabled = false;
+    string_freez(p.comm_orig);
+    string_freez(p.jvm_name);
+    fclose(fp);
+    return true;
+}
+
+static bool test_jvm_rss(void) {
+    FILE *fp = tmpfile();
+    CHECK(fp);
+    char path[64], buf[4096];
+    snprintf(path, sizeof(path), "/proc/self/fd/%d", fileno(fp));
+    struct pid_stat p = {.pid = 123, .stat_filename = path, .stat_collected_usec = 2 * USEC_PER_SEC,
+                         .last_stat_collected_usec = USEC_PER_SEC};
+    apps_jvm_enabled = true;
+    stat_fixture(buf, sizeof(buf), "java", 44);
+    CHECK(fputs(buf, fp) >= 0 && fflush(fp) == 0);
+    CHECK(apps_os_read_pid_stat_linux(&p, NULL));
+    CHECK(p.starttime == 21 && p.jvm_rss_collected && p.jvm_rss_bytes == 23 * pagesize);
+    enable_guest_charts = true;
+    pagesize = 65536;
+    CHECK(apps_os_read_pid_stat_linux(&p, NULL));
+    CHECK(p.jvm_rss_collected && p.jvm_rss_bytes == 23 * pagesize);
+    enable_guest_charts = false;
+    pagesize = 4096;
+
+    // Missing or malformed optional RSS must not keep an old value or invalidate the process.
+    const char *suffixes[] = {" 22 0\n", "\n", " 22 -1\n", " 22 24x\n", " 22 18446744073709551615\n"};
+    for(size_t i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i++) {
+        rewind(fp);
+        CHECK(ftruncate(fileno(fp), 0) == 0);
+        stat_fixture(buf, sizeof(buf), "java", 22);
+        buf[strlen(buf) - 1] = '\0';
+        CHECK(fprintf(fp, "%s%s", buf, suffixes[i]) > 0 && fflush(fp) == 0);
+        CHECK(apps_os_read_pid_stat_linux(&p, NULL));
+        CHECK(p.starttime == 21 && p.jvm_rss_collected == (i == 0));
+        if(i == 0)
+            CHECK(p.jvm_rss_bytes == 0);
+    }
+    string_freez(p.comm_orig);
+    CHECK(fclose(fp) == 0);
+    apps_jvm_enabled = false;
+    return true;
+}
+
 static bool test_live_kernel_names(void) {
     char original[16];
     CHECK(prctl(PR_GET_NAME, original) == 0);
@@ -220,7 +305,8 @@ static bool test_live_scope_identity(void) {
 #endif
 
 int main(void) {
-    if(!test_names() || !test_invalid_records() || !test_reader() || !test_live_kernel_names())
+    if(!test_names() || !test_invalid_records() || !test_reader() || !test_jvm_command() ||
+       !test_jvm_rss() || !test_live_kernel_names())
         return 1;
 #if defined(ENABLE_PLUGIN_EBPF_DEV)
     if(!test_live_scope_identity())

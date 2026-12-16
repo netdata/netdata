@@ -52,6 +52,14 @@ if(OS_LINUX)
         target_link_options(apps-jvm-source-test PRIVATE
                 -Wl,--wrap=recv -Wl,--wrap=waitpid -Wl,--wrap=jvm_send_job -Wl,--wrap=recvmsg)
         add_dependencies(apps-jvm-source-test apps-jvm-reader)
+
+        foreach(jvm_test IN ITEMS discovery)
+            add_executable(apps-jvm-${jvm_test}-test EXCLUDE_FROM_ALL
+                    ${JVM_TEST_DIR}/${jvm_test}.c ${JVM_SNAPSHOT_SOURCES} ${JVM_DIR}/identity.c)
+            target_compile_definitions(apps-jvm-${jvm_test}-test PRIVATE NETDATA_APPS_JVM)
+            target_link_libraries(apps-jvm-${jvm_test}-test libnetdata)
+        endforeach()
+        target_sources(apps-jvm-discovery-test PRIVATE ${JVM_DIR}/launch.c)
     endif()
 
     foreach(apps_test IN ITEMS stat identity ebpfgo-fd)
@@ -63,6 +71,8 @@ if(OS_LINUX)
         # apps_plugin.c (included by the identity test) calls libcap when HAVE_CAPABILITY is set.
         target_link_libraries(apps-${apps_test}-test libnetdata "$<$<BOOL:${CAP_FOUND}>:PkgConfig::CAP>")
     endforeach()
+
+    target_sources(apps-stat-test PRIVATE ${JVM_DIR}/launch.c)
 
     add_executable(cgroup-name-config-test EXCLUDE_FROM_ALL
             src/collectors/cgroups.plugin/tests/test_cgroup_name_config.c
