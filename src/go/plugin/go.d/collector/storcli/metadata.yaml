@@ -58,12 +58,12 @@ modules:
             The job does not start when StorCLI is missing, fails, does not answer in time, or reports a controller driver that is not supported. It does not log the reason: to see it, run the collector in debug mode (see Diagnostics). After you fix the cause, for example by installing StorCLI, restart Netdata.
         limits:
           description: |
-            - Only controllers with the Linux driver `megaraid_sas` (MegaRAID) or `mpt3sas` (SAS HBA) are supported. The job does not start if StorCLI reports another `Driver Name` for the first controller, which can happen on other operating systems.
+            - Only controllers with the driver `megaraid_sas` (MegaRAID) or `mpt3sas` (SAS HBA) are supported. The job does not start if StorCLI reports another `Driver Name` for the first controller. On FreeBSD, MegaRAID controllers can have the `mrsas` driver, which is not supported.
             - The first controller decides how all of them are read. On a host with both MegaRAID controllers and HBAs, the controllers of the other kind show as unhealthy. If the first controller is an HBA or has no drives, the drives of the other controllers are not monitored.
             - A MegaRAID controller without a BBU can show its BBU as `unhealthy` and raise the `storcli_controller_bbu_status` alert. If StorCLI reports `BBU Status` as `NA` on your host, silence this alert.
             - The BBU temperature is collected only for batteries, not for CacheVault modules.
             - If StorCLI cannot read one of the controllers after the first, that controller has gaps and controller `0` shows as unhealthy.
-            - Drives without an enclosure number or a World Wide Name in the StorCLI output are not monitored.
+            - Drives without a World Wide Name in the StorCLI output are not monitored.
             - A drive connected to two controllers has one set of charts, from the first controller that reported it.
             - A drive or an HBA has a temperature chart only if it reported a temperature when Netdata first saw it.
             - A controller, drive, or BBU that StorCLI no longer reports keeps its charts, with gaps, until Netdata restarts. It also keeps its first labels until then, such as the slot of a drive.
@@ -74,7 +74,7 @@ modules:
         list:
           - title: Install StorCLI
             description: |
-              Netdata does not include StorCLI. Get it from [Broadcom](https://www.broadcom.com/support/download-search) or your server vendor. On FreeBSD, build the `sysutils/storcli` port, which installs `/usr/local/sbin/storcli`. If Netdata runs in a container, StorCLI must be installed in the container and have access to the controller.
+              Netdata does not include StorCLI. Get it from [Broadcom](https://www.broadcom.com/support/download-search) or your server vendor. If Netdata runs in a container, StorCLI must be installed in the container and have access to the controller.
 
               Netdata looks for an executable named `storcli` in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, and `/usr/local/sbin`.
 
@@ -138,18 +138,19 @@ modules:
             cause: StorCLI did not answer within `timeout`. Controllers with many drives, busy controllers, and failing drives can make it slow.
             fix: Raise `timeout`, for example to `10`. If StorCLI still does not answer, check the drives and the system log for controller errors.
           - error: "query controllers: RunNDSudo: `ndsudo` storcli-controllers-info: a previous run that timed out has not exited (stderr: )"
+            when: The message starts with `query physical drives` if the query of the drives is the one that still runs.
             cause: An earlier StorCLI command timed out and still runs. It runs as root, so Netdata cannot stop it, and it does not start another one until it exits. The charts show gaps until then.
             fix: Check the kernel log (`dmesg`) for controller errors. To stop the command, find it with `ps aux | grep -i storcli` and run `sudo kill` with its process ID. If StorCLI is only slow, raise `timeout`.
           - error: "query controllers: RunNDSudo: `ndsudo` storcli-controllers-info: exit status `code` (stderr: `message`)"
-            when: Without one of the messages above.
-            cause: StorCLI ran but could not read the controllers.
-            fix: Run `storcli /cALL show all nolog` as root and follow the message it prints.
+            when: Without one of the messages above. The message starts with `query physical drives` if the query of the drives failed.
+            cause: StorCLI ran but could not read the controllers or the drives.
+            fix: Run the query that failed as root, `storcli /cALL show all nolog` or `storcli /cALL/eALL/sALL show all nolog`, and follow the message it prints.
           - error: "query controllers: StorCLI reported status \"Failure\", description \"`description`\""
             when: The message starts with `query physical drives` if the query of the drives failed.
             cause: StorCLI works but could not answer for the first controller. The description tells why, for example that it found no controller. The host has none that StorCLI supports, or the driver of the controller is not loaded.
             fix: Run `storcli show nolog` as root to check that it lists the controller. If it does not, check that the operating system detects it, for example with `lspci | grep -iE 'raid|sas'` on Linux. For an older MegaRAID controller, use MegaCLI and the MegaCLI collector.
           - error: unsupported controller driver "`name`", expected megaraid_sas or mpt3sas
-            cause: StorCLI works, but the first controller uses a driver whose output the collector does not read.
+            cause: StorCLI works, but the first controller uses a driver whose output the collector does not read, for example `mrsas` on FreeBSD.
             fix: This collector cannot monitor the controllers of this host. To monitor their drives, use the S.M.A.R.T. collector.
           - error: "query physical drives: StorCLI output has no section \"`name`\""
             cause: StorCLI returned incomplete data for a drive, so this collection has no data for any controller.
