@@ -93,7 +93,7 @@ The following options can be defined globally: update_every, autodetection_retry
 |  | tls_cert | Path to client TLS certificate (for mTLS). |  | no |
 |  | tls_key | Path to client TLS private key (for mTLS). |  | no |
 | **Proxy** | proxy_url | HTTP proxy URL. |  | no |
-|  | proxy_username | Username for proxy Basic HTTP authentication. |  | no |
+|  | [proxy_username](#option-proxy-proxy-username) | Username for proxy Basic HTTP authentication. |  | no |
 |  | proxy_password | Password for proxy Basic HTTP authentication. |  | no |
 | **Request** | method | HTTP method to use. | GET | no |
 |  | body | Request body (e.g., for POST/PUT). |  | no |
@@ -102,6 +102,12 @@ The following options can be defined globally: update_every, autodetection_retry
 |  | force_http2 | Force HTTP/2 (including h2c over TCP). | no | no |
 | **Virtual Node** | vnode | Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes). |  | no |
 |  | [ha](#option-virtual-node-ha) | Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group. |  | no |
+
+<a id="option-proxy-proxy-username"></a>
+##### proxy_username
+
+With `proxy_url`, Netdata sends the username and password to that proxy. Without it, Netdata sends them to Squid: set them when Squid requires proxy authentication for its manager pages.
+
 
 <a id="option-virtual-node-ha"></a>
 ##### ha

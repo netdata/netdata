@@ -58,6 +58,7 @@ func (cs ColumnSet[T]) BuildColumns() map[string]any {
 			UniqueKey:             meta.UniqueKey,
 			TreeParent:            meta.TreeParent,
 			Visible:               meta.Visible,
+			Max:                   meta.Max,
 			ValueOptions: ValueOptions{
 				Transform:     meta.Transform,
 				DecimalPoints: meta.DecimalPoints,

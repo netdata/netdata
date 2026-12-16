@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package mongo
+package mongodb
 
 import (
 	"net"
@@ -76,7 +76,9 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 		if serviceName = strings.ToLower(serviceName); serviceName != "" && serviceName != defaultSRVServiceName {
 			input["srv_service"] = serviceName
 		}
-		return ownershipunit.TargetIdentity{Input: input}, nil
+		return ownershipunit.TargetIdentity{
+			Input: input,
+		}, nil
 	}
 
 	var hosts []string
@@ -107,7 +109,9 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 	if hosts = slices.Compact(hosts); len(hosts) == 1 {
 		return last, nil
 	}
-	return ownershipunit.TargetIdentity{Input: map[string]string{"hosts": strings.Join(hosts, ",")}}, nil
+	return ownershipunit.TargetIdentity{
+		Input: map[string]string{"hosts": strings.Join(hosts, ",")},
+	}, nil
 }
 
 // srvServiceName returns the srvServiceName option of the path and query of a

@@ -3,54 +3,44 @@
 package portcheck
 
 import (
+	"errors"
+	"net"
 	"time"
 )
 
 const (
-	tcpPortCheckStateSuccess = "success"
-	tcpPortCheckStateTimeout = "timeout"
-	tcpPortCheckStateFailed  = "failed"
+	tcpStatusSuccess = "success"
+	tcpStatusFailed  = "failed"
+	tcpStatusTimeout = "timeout"
 )
 
 type tcpPort struct {
-	number         int
-	status         string
-	statusChangeTs time.Time
-	latency        int
+	address string
+	metrics tcpMetrics
+
+	status  portStatus
+	latency time.Duration // of the last successful connection
 }
 
-func (c *Collector) checkTCPPort(port *tcpPort) {
+func (c *Collector) checkTCPPort(p *tcpPort) {
 	start := time.Now()
-
-	addr := c.address(port.number)
-	conn, err := c.dialTCP("tcp", addr, c.Timeout.Duration())
-
-	dur := time.Since(start)
-
-	defer func() {
-		if conn != nil {
-			_ = conn.Close()
-		}
-	}()
+	conn, err := c.dialTCP("tcp", p.address, c.Timeout.Duration())
+	elapsed := time.Since(start)
 
 	if err != nil {
-		if v, ok := err.(interface{ Timeout() bool }); ok && v.Timeout() {
-			c.setTcpPortCheckState(port, tcpPortCheckStateTimeout)
-		} else {
-			c.setTcpPortCheckState(port, tcpPortCheckStateFailed)
-		}
+		p.status.set(tcpErrorStatus(err))
 		return
 	}
+	_ = conn.Close()
 
-	c.setTcpPortCheckState(port, tcpPortCheckStateSuccess)
-	port.latency = durationToMs(dur)
+	p.status.set(tcpStatusSuccess)
+	p.latency = elapsed
 }
 
-func (c *Collector) setTcpPortCheckState(port *tcpPort, state string) {
-	if port.status != state {
-		port.status = state
-		port.statusChangeTs = time.Now()
-	} else if port.statusChangeTs.IsZero() {
-		port.statusChangeTs = time.Now()
+func tcpErrorStatus(err error) string {
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return tcpStatusTimeout
 	}
+	return tcpStatusFailed
 }

@@ -37,6 +37,7 @@ already owns the behavior.
 | IP range parsing | `src/go/plugin/go.d/pkg/iprange` |
 | Shared reverse-DNS lookup/cache | `src/go/plugin/go.d/pkg/reversedns` |
 | SQL query/scan helpers | `src/go/plugin/go.d/pkg/sqlquery` |
+| Database connections from a DSN | `src/go/plugin/go.d/pkg/mysqldsn`, `src/go/plugin/go.d/pkg/pgdsn`, `src/go/plugin/go.d/pkg/mssqldsn`, `src/go/plugin/go.d/pkg/oracledsn` |
 | Cloud auth config/credentials | `src/go/plugin/go.d/pkg/cloudauth` |
 | Profile-catalog loading (YAML profiles, stock/user dirs) | `src/go/plugin/go.d/pkg/profilecatalog` |
 | Ping probing | `src/go/plugin/go.d/pkg/pinger` |
@@ -85,9 +86,26 @@ Why:
 - `web.HTTPConfig` embeds `web.RequestConfig` and `web.ClientConfig` so HTTP collectors expose the same option surface;
 - `web.NewHTTPClient(ctx, c.ClientConfig)` applies timeout, TLS, proxy, redirect, and HTTP/2
   behavior consistently, with a default 64 MiB response-body ceiling;
+- the client authenticates to the proxy: `proxy_username` and `proxy_password` are `ClientConfig` fields. When both are
+  set they replace any credentials in `proxy_url` or the proxy environment variables, and never reach the endpoint.
+  A `Proxy-Authorization` header from `headers` takes precedence for an `http://` endpoint. `force_http2` requests use
+  no proxy;
 - `web.NewHTTPRequest(ctx, c.RequestConfig)` and
   `web.NewHTTPRequestWithPath(ctx, c.RequestConfig, path)` apply user agent,
-  authentication, headers, body, and safe path joining.
+  authentication, headers, body, and safe path joining;
+- `web` removes the password of `url` and `proxy_url` from its errors, and creates no request for a `url` in which a
+  user name and password cannot be recognized, such as one without `http://`. The job log and the dynamic configuration
+  reply show a collector's error as it is, unless the job uses secret references. In a collector's own errors and log
+  lines:
+  - print `req.URL.Redacted()` for a request and `c.RedactedURL()` for the configured `url`, not `req.URL` or `c.URL`;
+  - keep secrets in query parameters, such as `api_key`, out yourself. `Redacted()` and `RedactedURL()` hide only the
+    password in `user:password@host`;
+  - parse the configured `url` with `web.ParseURL` before changing it. The error of `url.Parse` quotes the URL with its
+    password;
+  - leave the URL out of the error when `web.NewHTTPRequest` fails. Its cause is enough;
+- special characters in the user name or password of `url` and `proxy_url` must be percent-encoded. `web` cannot
+  recognize every URL that breaks this rule: `http://user:12/x@host` is a valid URL for the host `user` and port 12.
+  Errors show such a `url` in full, and the part read as the host of such a `proxy_url`.
 
 Pattern:
 
@@ -540,7 +558,8 @@ it through a logs Function, such as received SNMP traps.
   preserve existing filename and eviction behavior.
 - Reading: `NewLogsHandler` answers one raw logs method over the namespace directory, with one source per owner.
   `LogsConfig.CompareColumns` declares column pairs that hold an earlier and a later version of one value, so the
-  dashboard can offer a comparison (`compare_with`). `LogsConfig.FieldNames` gives fields display names for their
+  dashboard can offer a comparison (`compare_with`). `LogsConfig.SQLColumns` declares columns that hold SQL text (the
+  `sql` transform), so the dashboard can highlight it. `LogsConfig.FieldNames` gives fields display names for their
   columns, facets and histograms; responses then set `show_ids` to false, and requests keep using the field keys.
   `LogsConfig.RowLinks` declares row links (`row_links`) on data responses that have the columns they read.
 - A Logs Function with live metadata can call `ReadWithLiveMetadata` around `HandleRawWithFiles`.
@@ -584,6 +603,26 @@ Why:
 - scan holders and null handling are centralized;
 - query duration measurement and row iteration behavior stay testable;
 - Function code can avoid custom one-off scanners.
+
+## DSN Helpers
+
+Use these packages under `src/go/plugin/go.d/pkg` when a collector connects with a configured DSN:
+
+| Driver | Helper |
+|---|---|
+| go-sql-driver/mysql | `mysqldsn.Parse` |
+| pgx | `pgdsn.OpenConnector`, or `pgdsn.ParseConfig` and `pgdsn.SafeConnector` to change the configuration first |
+| go-mssqldb, with or without cloud authentication | `mssqldsn.OpenConnector` |
+| go-ora | `oracledsn.Validate` before the driver opens the DSN |
+
+Why:
+
+- driver errors can show the password, above all when the DSN is malformed: a special character that is not escaped moves
+  a part of the password to the host, the network or the database name;
+- these helpers refuse such a DSN or hide its error, and keep other errors, for example a refused connection or a missing
+  certificate file.
+
+Do not add the DSN to errors or log lines. The driver error names the address and the job log names the job.
 
 ## Cloud Auth Helpers
 

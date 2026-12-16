@@ -6,12 +6,52 @@ static __thread size_t th_ignored_metrics = 0, th_ignored_instances = 0, th_zero
 static __thread size_t th_rowid_lookup_failures = 0;
 
 static void rrdinstance_load_clabel(SQL_CLABEL_DATA *sld, void *data) {
-    RRDINSTANCE *ri = data;
-    rrdlabels_add(ri->rrdlabels, sld->label_key, sld->label_value, sld->label_source);
+    RRDLABELS *labels = data;
+    rrdlabels_add(labels, sld->label_key, sld->label_value, sld->label_source);
 }
 
-void load_instance_labels_on_demand(nd_uuid_t *uuid, void *data) {
-    ctx_get_label_list(uuid, rrdinstance_load_clabel, data);
+// Load the own labels of an archived instance from SQLite, when it still needs them. They are read into a private
+// set and published in one step, under the instance spinlock, and only if the instance still needs the labels of the
+// uuid that was read, so readers of the instance's set never see a partial one. Concurrent callers may each read;
+// the first to finish publishes and the others discard theirs.
+// Returns false when the read failed: DEMAND_LABELS stays set, so a later call tries again.
+bool load_instance_labels_on_demand(RRDINSTANCE *ri) {
+    for(;;) {
+        spinlock_lock(&ri->spinlock);
+        if(!rrdinstance_needs_own_labels(ri)) {
+            spinlock_unlock(&ri->spinlock);
+            return true;
+        }
+        nd_uuid_t uuid;
+        bool have_uuid = uuidmap_uuid(ri->uuid, uuid);
+        uint32_t generation = ri->labels_generation;
+        spinlock_unlock(&ri->spinlock);
+
+        if(!have_uuid)
+            return false;
+
+        RRDLABELS *loaded = rrdlabels_create();
+        if(!ctx_get_label_list(&uuid, rrdinstance_load_clabel, loaded)) {
+            rrdlabels_destroy(loaded);
+            return false;
+        }
+
+        spinlock_lock(&ri->spinlock);
+        bool publish = rrdinstance_needs_own_labels(ri) && ri->labels_generation == generation;
+        if(publish) {
+            rrdlabels_replace(ri->rrdlabels, loaded);
+            rrd_flag_clear(ri, RRD_FLAG_DEMAND_LABELS);
+        }
+        spinlock_unlock(&ri->spinlock);
+
+        // the previous contents of the instance's set, or a read that is no longer current
+        rrdlabels_destroy(loaded);
+
+        if(publish) {
+            rrdinstance_trigger_updates(ri);
+            return true;
+        }
+    }
 }
 
 static void rrdinstance_load_dimension_callback(SQL_DIMENSION_DATA *sd, void *data) {

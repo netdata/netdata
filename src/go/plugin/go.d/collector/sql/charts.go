@@ -3,85 +3,93 @@
 package sql
 
 import (
-	"fmt"
+	"strings"
 
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 )
 
-const (
-	prioMetricChart = collectorapi.Priority + iota
-	prioQueryTimingChart
-)
+const queryDurationMetric = "query_duration"
 
-func (c *Collector) createMetricBlockChart(chartID string, m ConfigMetricBlock, ch ConfigChartConfig, row map[string]string) {
-	if c.seenCharts[chartID] {
-		return
-	}
-	c.seenCharts[chartID] = true
-
-	chart := &collectorapi.Chart{
-		ID:       chartID,
-		Title:    ch.Title,
-		Units:    ch.Units,
-		Type:     collectorapi.ChartType(ch.Type),
-		Ctx:      fmt.Sprintf("sql.%s_%s", c.Driver, ch.Context),
-		Fam:      ch.Family,
-		Priority: prioMetricChart,
-		Labels: []collectorapi.Label{
-			{Key: "driver", Value: c.Driver},
-		},
-	}
-
-	for k, v := range c.StaticLabels {
-		chart.Labels = append(chart.Labels, collectorapi.Label{Key: k, Value: v})
-	}
-
-	for _, lf := range m.LabelsFromRow {
-		if v, ok := row[lf.Source]; ok {
-			chart.Labels = append(chart.Labels, collectorapi.Label{Key: lf.Name, Value: v})
+// metricBlockCharts builds the charts of one metric block. The block counts its dimensions
+// over all charts in configuration order, and so does this function.
+func metricBlockCharts(driver string, block *metricBlock, cfg MetricBlockConfig) charttpl.Group {
+	var group charttpl.Group
+	for _, chartCfg := range cfg.Charts {
+		chart := charttpl.Chart{
+			ID:            metricChartID(driver, cfg.ID, chartCfg.Context),
+			Context:       driver + "_" + chartCfg.Context,
+			Title:         chartCfg.Title,
+			Family:        chartCfg.Family,
+			Units:         chartCfg.Units,
+			Type:          chartType(chartCfg.Type),
+			Algorithm:     chartAlgorithm(chartCfg.Algorithm),
+			LabelPromoted: block.staticLabelNames(),
+			// A missing SQL row does not establish that the instance is gone.
+			Lifecycle: &charttpl.Lifecycle{
+				ExpireAfterCycles: new(0),
+			},
 		}
+		if len(block.rowLabels) > 0 {
+			chart.Instances = &charttpl.Instances{
+				ByLabels: block.rowLabelNames(),
+			}
+		}
+		for _, dimCfg := range chartCfg.Dims {
+			metric := block.dims[len(group.Metrics)].metric
+			group.Metrics = append(group.Metrics, metric)
+			chart.Dimensions = append(chart.Dimensions, charttpl.Dimension{
+				Selector: metric,
+				Name:     dimCfg.Name,
+			})
+		}
+		group.Charts = append(group.Charts, chart)
 	}
+	return group
+}
 
-	for _, d := range ch.Dims {
-		chart.Dims = append(chart.Dims, &collectorapi.Dim{
-			ID:   buildDimID(chartID, d.Name),
-			Name: d.Name,
-			Algo: collectorapi.DimAlgo(ch.Algorithm),
-		})
-	}
-
-	if err := c.Charts().Add(chart); err != nil {
-		c.Warningf("failed to add chart %q: %v", chartID, err)
+func queryDurationCharts(driver string) charttpl.Group {
+	return charttpl.Group{
+		Family:  "Query/Timings",
+		Metrics: []string{queryDurationMetric},
+		Charts: []charttpl.Chart{{
+			ID:       driver + "_query_time",
+			Context:  driver + "_query_time",
+			Title:    "SQL query execution time",
+			Units:    "ms",
+			Priority: chartengine.Priority + 1,
+			Instances: &charttpl.Instances{
+				ByLabels: []string{"query_id"},
+			},
+			Dimensions: []charttpl.Dimension{{
+				Selector: queryDurationMetric,
+				Name:     "duration",
+			}},
+		}},
 	}
 }
 
-func (c *Collector) createQueryTimingChart(chartID, label string) {
-	if c.seenCharts[chartID] {
-		return
-	}
-	c.seenCharts[chartID] = true
+// An underscore separates the block, context and instance parts of a chart ID. Escaping it
+// inside the parts keeps two configured charts from sharing an ID.
+var chartIDEscaper = strings.NewReplacer("-", "--", "_", "-u", ".", "-d", " ", "-s", "'", "-q", "\\", "-b")
 
-	chart := &collectorapi.Chart{
-		ID:       chartID,
-		Title:    "SQL query execution time",
-		Units:    "ms",
-		Ctx:      fmt.Sprintf("sql.%s_query_time", c.Driver),
-		Fam:      "Query/Timings",
-		Priority: prioQueryTimingChart,
-		Labels: []collectorapi.Label{
-			{Key: "driver", Value: c.Driver},
-			{Key: "query_id", Value: label},
-		},
-		Dims: []*collectorapi.Dim{
-			{
-				ID:   buildDimID(chartID, "duration"),
-				Name: "duration",
-			},
-		},
-	}
+func metricChartID(driver, blockID, context string) string {
+	return driver + "_metric_" + chartIDEscaper.Replace(blockID) + "_" + chartIDEscaper.Replace(context)
+}
 
-	if err := c.Charts().Add(chart); err != nil {
-		c.Warningf("failed to add query timing chart %q: %v", chartID, err)
-		return
+// chartType returns an empty string, the line chart default, for any other type.
+func chartType(name string) string {
+	switch name {
+	case "area", "stacked", "heatmap":
+		return name
 	}
+	return ""
+}
+
+// chartAlgorithm returns an empty string, the absolute default, for any unknown algorithm.
+func chartAlgorithm(name string) string {
+	if chartengine.Algorithm(name).Valid() {
+		return name
+	}
+	return ""
 }

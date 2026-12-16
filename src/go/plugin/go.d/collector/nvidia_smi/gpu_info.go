@@ -2,122 +2,120 @@
 
 package nvidia_smi
 
-type gpusInfo struct {
-	GPUs []gpuInfo `xml:"gpu"`
+import (
+	"encoding/xml"
+	"math"
+	"strconv"
+	"strings"
+)
+
+// gpuInfo is one <gpu> element. Values are kept as nvidia-smi prints them, with units, because "N/A" and a missing
+// element mean that the GPU does not support a reading or cannot provide it now.
+type gpuInfo struct {
+	ProductName      string          `xml:"product_name"`
+	UUID             string          `xml:"uuid"`
+	FanSpeed         string          `xml:"fan_speed"`
+	PerformanceState string          `xml:"performance_state"`
+	MIGMode          string          `xml:"mig_mode>current_mig"`
+	MIGDevices       []migDeviceInfo `xml:"mig_devices>mig_device"`
+	TxUtil           string          `xml:"pci>tx_util"`
+	RxUtil           string          `xml:"pci>rx_util"`
+	MaxLinkGen       string          `xml:"pci>pci_gpu_link_info>pcie_gen>max_link_gen"`
+	MaxLinkWidth     string          `xml:"pci>pci_gpu_link_info>link_widths>max_link_width"`
+	GPUUtil          string          `xml:"utilization>gpu_util"`
+	MemoryUtil       string          `xml:"utilization>memory_util"`
+	EncoderUtil      string          `xml:"utilization>encoder_util"`
+	DecoderUtil      string          `xml:"utilization>decoder_util"`
+	FBMemory         memoryUsage     `xml:"fb_memory_usage"`
+	BAR1Memory       memoryUsage     `xml:"bar1_memory_usage"`
+	Temperature      string          `xml:"temperature>gpu_temp"`
+	GraphicsClock    string          `xml:"clocks>graphics_clock"`
+	SMClock          string          `xml:"clocks>sm_clock"`
+	MemoryClock      string          `xml:"clocks>mem_clock"`
+	VideoClock       string          `xml:"clocks>video_clock"`
+	PowerDraw        string          `xml:"power_readings>power_draw"`
+	GPUPowerDraw     string          `xml:"gpu_power_readings>power_draw"`
+	InstantPowerDraw string          `xml:"gpu_power_readings>instant_power_draw"`
+	AveragePowerDraw string          `xml:"gpu_power_readings>average_power_draw"`
+	Voltage          string          `xml:"voltage>graphics_volt"`
 }
 
-type (
-	gpuInfo struct {
-		ID                  string `xml:"id,attr"`
-		ProductName         string `xml:"product_name"`
-		ProductBrand        string `xml:"product_brand"`
-		ProductArchitecture string `xml:"product_architecture"`
-		UUID                string `xml:"uuid"`
-		FanSpeed            string `xml:"fan_speed"`
-		PerformanceState    string `xml:"performance_state"`
-		MIGMode             struct {
-			CurrentMIG string `xml:"current_mig"`
-		} `xml:"mig_mode"`
-		MIGDevices struct {
-			MIGDevice []gpuMIGDeviceInfo `xml:"mig_device"`
-		} `xml:"mig_devices"`
-		PCI struct {
-			TxUtil         string `xml:"tx_util"`
-			RxUtil         string `xml:"rx_util"`
-			PCIGPULinkInfo struct {
-				PCIEGen struct {
-					MaxLinkGen string `xml:"max_link_gen"`
-				} `xml:"pcie_gen"`
-				LinkWidths struct {
-					MaxLinkWidth string `xml:"max_link_width"`
-				} `xml:"link_widths"`
-			} `xml:"pci_gpu_link_info"`
-		} `xml:"pci"`
-		Utilization struct {
-			GpuUtil     string `xml:"gpu_util"`
-			MemoryUtil  string `xml:"memory_util"`
-			EncoderUtil string `xml:"encoder_util"`
-			DecoderUtil string `xml:"decoder_util"`
-		} `xml:"utilization"`
-		FBMemoryUsage struct {
-			Total    string `xml:"total"`
-			Reserved string `xml:"reserved"`
-			Used     string `xml:"used"`
-			Free     string `xml:"free"`
-		} `xml:"fb_memory_usage"`
-		Bar1MemoryUsage struct {
-			Total string `xml:"total"`
-			Used  string `xml:"used"`
-			Free  string `xml:"free"`
-		} `xml:"bar1_memory_usage"`
-		Temperature struct {
-			GpuTemp                string `xml:"gpu_temp"`
-			GpuTempMaxThreshold    string `xml:"gpu_temp_max_threshold"`
-			GpuTempSlowThreshold   string `xml:"gpu_temp_slow_threshold"`
-			GpuTempMaxGpuThreshold string `xml:"gpu_temp_max_gpu_threshold"`
-			GpuTargetTemperature   string `xml:"gpu_target_temperature"`
-			MemoryTemp             string `xml:"memory_temp"`
-			GpuTempMaxMemThreshold string `xml:"gpu_temp_max_mem_threshold"`
-		} `xml:"temperature"`
-		Clocks struct {
-			GraphicsClock string `xml:"graphics_clock"`
-			SmClock       string `xml:"sm_clock"`
-			MemClock      string `xml:"mem_clock"`
-			VideoClock    string `xml:"video_clock"`
-		} `xml:"clocks"`
-		PowerReadings    *gpuPowerReadings `xml:"power_readings"`
-		GPUPowerReadings *gpuPowerReadings `xml:"gpu_power_readings"`
-		Voltage          struct {
-			GraphicsVolt string `xml:"graphics_volt"`
-		} `xml:"voltage"`
-		Processes struct {
-			ProcessInfo []struct {
-				PID         string `xml:"pid"`
-				ProcessName string `xml:"process_name"`
-				UsedMemory  string `xml:"used_memory"`
-			} `sml:"process_info"`
-		} `xml:"processes"`
-	}
-	gpuPowerReadings struct {
-		//PowerState         string `xml:"power_state"`
-		//PowerManagement    string `xml:"power_management"`
-		PowerDraw        *string `xml:"power_draw"`
-		AveragePowerDraw *string `xml:"average_power_draw"`
-		InstantPowerDraw *string `xml:"instant_power_draw"`
-		//PowerLimit         string `xml:"power_limit"`
-		//DefaultPowerLimit  string `xml:"default_power_limit"`
-		//EnforcedPowerLimit string `xml:"enforced_power_limit"`
-		//MinPowerLimit      string `xml:"min_power_limit"`
-		//MaxPowerLimit      string `xml:"max_power_limit"`
-	}
+type migDeviceInfo struct {
+	GPUInstanceID string      `xml:"gpu_instance_id"`
+	FBMemory      memoryUsage `xml:"fb_memory_usage"`
+	BAR1Memory    memoryUsage `xml:"bar1_memory_usage"`
+}
 
-	gpuMIGDeviceInfo struct {
-		Index             string `xml:"index"`
-		GPUInstanceID     string `xml:"gpu_instance_id"`
-		ComputeInstanceID string `xml:"compute_instance_id"`
-		DeviceAttributes  struct {
-			Shared struct {
-				MultiprocessorCount string `xml:"multiprocessor_count"`
-				CopyEngineCount     string `xml:"copy_engine_count"`
-				EncoderCount        string `xml:"encoder_count"`
-				DecoderCount        string `xml:"decoder_count"`
-				OFACount            string `xml:"ofa_count"`
-				JPGCount            string `xml:"jpg_count"`
-			} `xml:"shared"`
-		} `xml:"device_attributes"`
-		ECCErrorCount struct {
-			VolatileCount struct {
-				SRAMUncorrectable string `xml:"sram_uncorrectable"`
-			} `xml:"volatile_count"`
-		} `xml:"ecc_error_count"`
-		FBMemoryUsage struct {
-			Free     string `xml:"free"`
-			Used     string `xml:"used"`
-			Reserved string `xml:"reserved"`
-		} `xml:"fb_memory_usage"`
-		BAR1MemoryUsage struct {
-			Free string `xml:"free"`
-			Used string `xml:"used"`
-		} `xml:"bar1_memory_usage"`
+type memoryUsage struct {
+	Free     string `xml:"free"`
+	Used     string `xml:"used"`
+	Reserved string `xml:"reserved"`
+}
+
+func parseGPUs(data []byte) ([]gpuInfo, error) {
+	var log struct {
+		XMLName xml.Name  `xml:"nvidia_smi_log"`
+		GPUs    []gpuInfo `xml:"gpu"`
 	}
-)
+	if err := xml.Unmarshal(data, &log); err != nil {
+		return nil, err
+	}
+	return log.GPUs, nil
+}
+
+// powerDraw returns the first power draw that is a number. Its location in the XML depends on the driver version.
+func (g *gpuInfo) powerDraw() string {
+	for _, value := range []string{g.PowerDraw, g.GPUPowerDraw, g.InstantPowerDraw, g.AveragePowerDraw} {
+		if !math.IsNaN(parseReading(value)) {
+			return value
+		}
+	}
+	return ""
+}
+
+// maxPCIeRate returns the maximum transfer rate of the PCIe link in bytes per second, NaN when it is unknown.
+func (g *gpuInfo) maxPCIeRate() float64 {
+	var speed, encoding float64 // GT/s per lane and the share of it lost to line encoding
+	switch g.MaxLinkGen {
+	case "1":
+		speed, encoding = 2.5, 1.0/5.0
+	case "2":
+		speed, encoding = 5, 1.0/5.0
+	case "3":
+		speed, encoding = 8, 2.0/130.0
+	case "4":
+		speed, encoding = 16, 2.0/130.0
+	case "5":
+		speed, encoding = 32, 2.0/130.0
+	default:
+		return math.NaN()
+	}
+	width := parseReading(strings.TrimSuffix(g.MaxLinkWidth, "x"))
+
+	// Maximum PCIe Bandwidth = SPEED * WIDTH * (1 - ENCODING) - 1Gb/s
+	// https://enterprise-support.nvidia.com/s/article/understanding-pcie-configuration-for-maximum-performance
+	gbps := speed*width*(1-encoding) - 1
+	if math.IsNaN(gbps) || gbps <= 0 {
+		return math.NaN()
+	}
+	return gbps * 1e9 / 8
+}
+
+// isValidValue reports whether nvidia-smi provided a value. The value can still be a message instead of a number.
+func isValidValue(v string) bool {
+	v = strings.TrimSpace(v)
+	return v != "" && v != "N/A" && v != "[N/A]"
+}
+
+// parseReading returns the number in a value such as "45 C", NaN when there is none.
+func parseReading(s string) float64 {
+	fields := strings.Fields(s)
+	if len(fields) == 0 {
+		return math.NaN()
+	}
+	v, err := strconv.ParseFloat(fields[0], 64)
+	if err != nil || math.IsInf(v, 0) {
+		return math.NaN()
+	}
+	return v
+}

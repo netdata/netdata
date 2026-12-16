@@ -321,7 +321,7 @@ The following rules apply when routing conflicts arise:
 
 Authored charts can set one reducer for all their dimensions. Supported values are `sum` (default), `min`, `max`, and
 `avg`. Reduction is scoped to one successful plan build and happens before multiplier/divisor and
-`absolute`/`incremental` chart processing. Autogen routes retain their existing sum behavior. See the chart-template
+Agent-side dimension processing. Autogen routes retain their existing sum behavior. See the chart-template
 format's [aggregation section](../charttpl/README.md#aggregation) for semantics and metric-type constraints.
 
 ### Chart Label Intersection
@@ -358,7 +358,8 @@ defaults preserve the same three states through inheritance.
   metadata.
 - After route lookup, the planner resolves the local route's dimension algorithm from the current `SeriesMeta.Kind`:
   counters use `incremental`; gauges and every other or unknown kind use `absolute`.
-- An explicit authored `absolute` or `incremental` value overrides the runtime kind for every dimension in that chart.
+- An explicit [chart algorithm](../charttpl/README.md#5-charts) overrides the runtime kind for every dimension.
+  Only explicit overrides select row percentages. The planner passes the raw values and algorithm to the Agent.
 - Authored and autogen routes use the same runtime resolver. Metric-name suffixes do not determine chart algorithms.
 - Flattened structured families use their emitted scalar `Kind`. `SourceKind` and `FlattenRole` still control chart shape
   and identity: histogram buckets/count/sum and summary count/sum are counters; summary quantiles and StateSet states are

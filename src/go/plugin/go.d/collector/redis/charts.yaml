@@ -1,0 +1,360 @@
+version: v1
+context_namespace: redis
+
+# Every chart sets expire_after_cycles: 0, so it has a gap when the server stops reporting its values, for example after
+# a failover or a failed PING, instead of disappearing.
+groups:
+  - family: connections
+    metrics:
+      - total_connections_received
+      - rejected_connections
+      - connected_clients
+      - blocked_clients
+      - tracking_clients
+      - clients_in_timeout_table
+    charts:
+      - context: connections
+        title: Accepted and rejected (maxclients limit) connections
+        units: connections/s
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: total_connections_received
+            name: accepted
+          - selector: rejected_connections
+            name: rejected
+      - context: clients
+        title: Clients
+        units: clients
+        priority: 70001
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: connected_clients
+            name: connected
+          - selector: blocked_clients
+            name: blocked
+          - selector: tracking_clients
+            name: tracking
+          - selector: clients_in_timeout_table
+            name: in_timeout_table
+
+  - family: performance
+    metrics:
+      - ping_latency_min
+      - ping_latency_max
+      - ping_latency_avg
+      - total_commands_processed
+      - keyspace_hit_rate
+    charts:
+      - context: ping_latency
+        title: Ping latency
+        units: seconds
+        type: area
+        priority: 70002
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ping_latency_min
+            name: min
+            options:
+              divisor: 1000000
+          - selector: ping_latency_max
+            name: max
+            options:
+              divisor: 1000000
+          - selector: ping_latency_avg
+            name: avg
+            options:
+              divisor: 1000000
+      - context: commands
+        title: Processed commands
+        units: commands/s
+        priority: 70003
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: total_commands_processed
+            name: processed
+      - context: keyspace_lookup_hit_rate
+        title: Keys lookup hit rate
+        units: percentage
+        priority: 70004
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: keyspace_hit_rate
+            name: lookup_hit_rate
+            options:
+              divisor: 1000
+
+  - family: memory
+    metrics:
+      - maxmemory
+      - used_memory
+      - used_memory_rss
+      - used_memory_peak
+      - used_memory_dataset
+      - used_memory_lua
+      - used_memory_scripts
+      - mem_fragmentation_ratio
+      - evicted_keys
+    charts:
+      - context: memory
+        title: Memory usage
+        units: bytes
+        type: area
+        priority: 70005
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: maxmemory
+            name: max
+          - selector: used_memory
+            name: used
+          - selector: used_memory_rss
+            name: rss
+          - selector: used_memory_peak
+            name: peak
+          - selector: used_memory_dataset
+            name: dataset
+          - selector: used_memory_lua
+            name: lua
+          - selector: used_memory_scripts
+            name: scripts
+      - context: mem_fragmentation_ratio
+        title: Ratio between used_memory_rss and used_memory
+        units: ratio
+        priority: 70006
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: mem_fragmentation_ratio
+            name: mem_fragmentation
+            options:
+              divisor: 1000
+      - context: key_eviction_events
+        title: Evicted keys due to maxmemory limit
+        units: keys/s
+        priority: 70007
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: evicted_keys
+            name: evicted
+
+  - family: network
+    metrics:
+      - total_net_input_bytes
+      - total_net_output_bytes
+    charts:
+      - context: net
+        title: Bandwidth
+        units: kilobits/s
+        type: area
+        priority: 70008
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: total_net_input_bytes
+            name: received
+            options:
+              multiplier: 8
+              divisor: 1024
+          - selector: total_net_output_bytes
+            name: sent
+            options:
+              multiplier: -8
+              divisor: 1024
+
+  - family: replication
+    metrics:
+      - connected_slaves
+      - master_link_status
+      - master_last_io_seconds_ago
+      - master_link_down_since_seconds
+    charts:
+      - context: connected_replicas
+        title: Connected replicas
+        units: replicas
+        priority: 70009
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: connected_slaves
+            name: connected
+      - context: master_link_status
+        title: Master link status
+        units: status
+        priority: 70010
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: master_link_status
+      - context: master_last_io_since_time
+        title: Time elapsed since the last interaction with master
+        units: seconds
+        priority: 70011
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: master_last_io_seconds_ago
+            name: time
+      - context: master_link_down_since_time
+        title: Time elapsed since the link between master and slave is down
+        units: seconds
+        priority: 70012
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: master_link_down_since_seconds
+            name: time
+
+  - family: persistence
+    metrics:
+      - rdb_changes_since_last_save
+      - rdb_current_bgsave_time_sec
+      - rdb_last_save_failed
+      - rdb_last_save_age_seconds
+      - aof_current_size
+      - aof_base_size
+    charts:
+      - context: rdb_changes
+        title: Operations that produced changes since the last SAVE or BGSAVE
+        units: operations
+        priority: 70013
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: rdb_changes_since_last_save
+            name: changes
+      - context: bgsave_now
+        title: Duration of the on-going RDB save operation if any
+        units: seconds
+        priority: 70014
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: rdb_current_bgsave_time_sec
+            name: current_bgsave_time
+      - context: bgsave_health
+        title: 'Status of the last RDB save operation (0: ok, 1: err)'
+        units: status
+        priority: 70015
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: rdb_last_save_failed
+            name: last_bgsave
+      - context: bgsave_last_rdb_save_since_time
+        title: Time elapsed since the last successful RDB save
+        units: seconds
+        priority: 70016
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: rdb_last_save_age_seconds
+            name: last_bgsave_time
+      - context: aof_file_size
+        title: AOF file size
+        units: bytes
+        priority: 70017
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: aof_current_size
+            name: current
+          - selector: aof_base_size
+            name: base
+
+  - family: commands
+    chart_defaults:
+      label_promotion: []
+    metrics:
+      - command_calls
+      - command_usec
+      - command_usec_per_call
+    charts:
+      - context: commands_calls
+        title: Calls per command
+        units: calls/s
+        type: stacked
+        priority: 70018
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: command_calls
+            name_from_label: command
+      - context: commands_usec
+        title: Total CPU time consumed by the commands
+        units: microseconds
+        type: stacked
+        priority: 70019
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: command_usec
+            name_from_label: command
+      - context: commands_usec_per_sec
+        title: Average CPU consumed per command execution
+        units: microseconds/s
+        priority: 70020
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: command_usec_per_call
+            name_from_label: command
+            options:
+              divisor: 1000
+
+  - family: keyspace
+    chart_defaults:
+      label_promotion: []
+    metrics:
+      - expired_keys
+      - database_keys
+      - database_expires_keys
+    charts:
+      - context: key_expiration_events
+        title: Expired keys
+        units: keys/s
+        priority: 70021
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: expired_keys
+            name: expired
+      - context: database_keys
+        title: Keys per database
+        units: keys
+        type: stacked
+        priority: 70022
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_keys
+            name_from_label: db
+      - context: database_expires_keys
+        title: Keys with an expiration per database
+        units: keys
+        type: stacked
+        priority: 70023
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_expires_keys
+            name_from_label: db
+
+  - family: uptime
+    metrics:
+      - uptime_in_seconds
+    charts:
+      - context: uptime
+        title: Uptime
+        units: seconds
+        priority: 70024
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: uptime_in_seconds
+            name: uptime

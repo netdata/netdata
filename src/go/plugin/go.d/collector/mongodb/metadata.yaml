@@ -13,7 +13,14 @@ modules:
           - data-collection.databases
       keywords:
         - mongodb
-        - databases
+        - mongod
+        - mongos
+        - nosql
+        - document database
+        - replica set
+        - sharding
+        - wiredtiger
+        - slow queries
       related_resources:
         integrations:
           list: []
@@ -22,54 +29,82 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors MongoDB servers.
+          Monitor MongoDB servers: operations, latency, connections, locks, transactions, memory, replication, and sharding.
 
-          Executed queries:
+          | Area | What you get |
+          |:---|:---|
+          | Server | Operations and their latency, scanned documents and indexes, connections, cursors, locks, transactions, network traffic, memory, and the WiredTiger cache. |
+          | Databases | Data, index, and storage size, and the number of collections, documents, indexes, and views of the databases you select. |
+          | Replica set | State, health, and replication lag of every member, and heartbeat and ping times between them. |
+          | Sharded cluster | Sharded databases and collections, and the number of chunks on every shard. |
 
-          - [serverStatus](https://docs.mongodb.com/manual/reference/command/serverStatus/)
-          - [dbStats](https://docs.mongodb.com/manual/reference/command/dbStats/)
-          - [replSetGetStatus](https://www.mongodb.com/docs/manual/reference/command/replSetGetStatus/)
-        method_description: ""
+          The **Top Queries** Function lists the slowest operations the MongoDB profiler recorded.
+        method_description: |
+          Netdata connects to the server in `uri` and reads the following every time it collects data. It changes nothing on the server.
+
+          | Data | Source | Collected from |
+          |:---|:---|:---|
+          | Server | [`serverStatus`](https://www.mongodb.com/docs/manual/reference/command/serverStatus/) | Every server |
+          | Databases | [`listDatabases`](https://www.mongodb.com/docs/manual/reference/command/listDatabases/) and [`dbStats`](https://www.mongodb.com/docs/manual/reference/command/dbStats/) | Every server, when `databases` is set |
+          | Replica set | [`replSetGetStatus`](https://www.mongodb.com/docs/manual/reference/command/replSetGetStatus/) | Replica set members |
+          | Sharded cluster | The `shards`, `databases`, `collections`, and `chunks` collections of the `config` database | [`mongos`](https://www.mongodb.com/docs/manual/reference/program/mongos/) |
+
+          :::info
+
+          With one host in `uri`, a job finds the replica set of that host and collects from its primary. To monitor each member, create one job per member and add `directConnection=true` to its `uri`.
+
+          :::
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          A server with access control needs a MongoDB user with the built-in [`clusterMonitor`](https://www.mongodb.com/docs/manual/reference/built-in-roles/) role. The role is read-only and covers every chart and the Top Queries Function.
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates them automatically:
+
+            - The `net_listeners` discoverer matches processes listening on TCP port 27017, or whose command name is `mongod`, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
+            - The `docker` discoverer matches containers exposing port 27017 or using a `mongo`, `mongodb`, or `mongodb-community-server` image, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
+
+            These jobs connect without credentials. If the server has access control, they fail, and you need to add a job with a user.
         limits:
-          description: ""
+          description: |
+            - MongoDB 4.4 or later is required.
+            - The TCMalloc chart shows the memory of per-CPU caches only for MongoDB 8.0 or later on Linux with an x86_64 or ARM64 processor. Other servers do not report it.
+            - Database statistics are not collected until you select databases with `databases`.
+            - Top Queries needs a job that connects to a `mongod`. A `mongos` does not record operations.
         performance_impact:
-          description: ""
+          description: |
+            The cost falls on the MongoDB server and is low with the defaults: every data collection runs one `serverStatus` command, and one `replSetGetStatus` command on a replica set member.
+
+            - Every database selected with `databases` adds one `dbStats` command to every data collection. With many databases, select the ones you need or raise `update_every`.
+            - On a `mongos`, every data collection counts all chunks of the cluster. With a large number of chunks, raise `update_every`.
     setup:
       prerequisites:
         list:
-          - title: Create a read-only user
+          - title: Create a monitoring user
             description: |
-              Create a read-only user for Netdata in the admin database.
+              Needed only when the MongoDB server has access control. In `mongosh`, as a user who can create users:
 
-              - Authenticate as the admin user:
+              ```javascript
+              use admin
+              db.createUser({
+                user: "netdata",
+                pwd: passwordPrompt(),
+                roles: [{ role: "clusterMonitor", db: "admin" }]
+              })
+              ```
 
-                ```bash
-                use admin
-                db.auth("admin", "<MONGODB_ADMIN_PASSWORD>")
-                ```
+              Check the new user from the Netdata host. The command asks for the password and prints `1`:
 
-              - Create a user:
+              ```bash
+              mongosh "mongodb://netdata@127.0.0.1:27017/admin" --quiet --eval "db.serverStatus().ok"
+              ```
 
-                ```bash
-                db.createUser({
-                "user":"netdata",
-                "pwd": "<UNIQUE_PASSWORD>",
-                "roles" : [
-                {role: 'read', db: 'admin' },
-                {role: 'clusterMonitor', db: 'admin'},
-                {role: 'read', db: 'local' }
-                ]
-                })
-                ```
+              In a sharded cluster, a user created through `mongos` cannot sign in to the shards. To monitor a shard, create the user on the primary of that shard too.
       configuration:
         file:
           name: go.d/mongodb.conf
@@ -80,68 +115,80 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 5
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: uri
-              description: "MongoDB connection string. See [URI syntax](https://www.mongodb.com/docs/manual/reference/connection-string/)."
+              description: "MongoDB [connection string](https://www.mongodb.com/docs/manual/reference/connection-string/), with the credentials and TLS options the server requires."
               default_value: mongodb://localhost:27017
               required: true
               group: Target
+              detailed_description: |
+                | Server | Example |
+                |:---|:---|
+                | One server, or the primary of its replica set | `mongodb://127.0.0.1:27017` |
+                | One member of a replica set | `mongodb://127.0.0.1:27017/?directConnection=true` |
+                | The primary of a replica set, whichever member it is | `mongodb://mongo1:27017,mongo2:27017/?replicaSet=rs0` |
+                | With a user | `mongodb://netdata:${env+urienc:MONGODB_PASSWORD}@127.0.0.1:27017` |
+                | TLS with a private CA | `mongodb://mongo1:27017/?tls=true&tlsCAFile=/etc/ssl/mongodb-ca.pem` |
+
+                Percent-encode the characters `$ : / ? # [ ] @ %` in a user name or password: `p@ss` becomes `p%40ss`. For a password that comes from a [secret reference](/src/collectors/SECRETS.md#encoding-values-for-uris), `+urienc` does this for you.
+
+                For a replica set, the Netdata host must resolve and reach the members by the host names in the replica set configuration, unless the URI has `directConnection=true`.
             - name: timeout
-              description: Query timeout (seconds).
+              description: Connection and query timeout, in seconds.
               default_value: 1
               required: false
               group: Target
 
             - name: databases
-              description: Database selector. Defines which databases to collect metrics from.
+              description: Databases to collect storage statistics for. Leave empty to collect none.
               default_value: ""
               required: false
-              group: Filters
+              group: Databases
               detailed_description: |
-                Metrics of databases matching the selector will be collected. When unset, no per-database metrics are collected.
+                A database is collected when it matches any pattern in `includes` and no pattern in `excludes`. Without `includes`, every database that is not excluded is collected.
 
-                - Logic: (pattern1 OR pattern2) AND !(pattern3 OR pattern4)
-                - Pattern syntax: [matcher](https://github.com/netdata/netdata/tree/master/src/go/pkg/matcher#supported-format).
-                - Syntax:
+                Patterns use the [matcher](https://github.com/netdata/netdata/tree/master/src/go/pkg/matcher#supported-format) syntax: `* *` matches every database, `* app_*` names that start with `app_`, and `= admin` the exact name.
 
-                  ```yaml
-                  databases:
-                    includes:
-                      - pattern1
-                      - pattern2
-                    excludes:
-                      - pattern3
-                      - pattern4
-                  ```
+                ```yaml
+                databases:
+                  includes:
+                    - "* *"
+                  excludes:
+                    - "= admin"
+                    - "= config"
+                    - "= local"
+                ```
+
+                Top Queries reads the same databases, or every database when `databases` is not set.
 
             - name: functions.top_queries.disabled
-              description: Disable the [top-queries](#top-queries) function.
-              default_value: false
+              description: Disable the Top Queries Function.
+              default_value: no
               required: false
               group: Functions
             - name: functions.top_queries.timeout
-              description: Query timeout (seconds). Uses collector timeout if not set.
-              default_value: ""
+              description: Timeout of a Top Queries request, in seconds. Zero uses the job's `timeout`.
+              default_value: 10
               required: false
               group: Functions
             - name: functions.top_queries.limit
-              description: Maximum number of queries to return.
+              description: Maximum number of operations to return. Zero uses the default (500).
               default_value: 500
               required: false
               group: Functions
 
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
               default_value: ""
               required: false
               group: Virtual Node
@@ -157,63 +204,146 @@ modules:
             title: Config
             enabled: true
           list:
-            - name: TCP socket
-              description: An example configuration.
+            - name: Basic
+              description: A local server without access control.
               config: |
                 jobs:
                   - name: local
-                    uri: mongodb://netdata:password@localhost:27017
-            - name: With databases metrics
-              description: An example configuration.
+                    uri: mongodb://127.0.0.1:27017
+            - name: User and password
+              description: A server with access control. The password comes from the `MONGODB_PASSWORD` environment variable of the Netdata service.
               config: |
                 jobs:
                   - name: local
-                    uri: mongodb://netdata:password@localhost:27017
+                    uri: mongodb://netdata:${env+urienc:MONGODB_PASSWORD}@127.0.0.1:27017
+            - name: Database statistics
+              description: Adds size and object counts of every database except the ones MongoDB uses itself.
+              config: |
+                jobs:
+                  - name: local
+                    uri: mongodb://127.0.0.1:27017
                     databases:
                       includes:
                         - "* *"
-            - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
+                      excludes:
+                        - "= admin"
+                        - "= config"
+                        - "= local"
+            - name: Every member of a replica set
+              description: One job per member. Without `directConnection=true`, all the jobs would collect from the primary.
+              config: |
+                jobs:
+                  - name: mongo1
+                    uri: mongodb://mongo1:27017/?directConnection=true
 
-                Local and remote instances.
+                  - name: mongo2
+                    uri: mongodb://mongo2:27017/?directConnection=true
+            - name: TLS with a private CA
+              description: The server requires TLS, and its certificate is signed by your own certificate authority.
+              config: |
+                jobs:
+                  - name: mongo1
+                    uri: mongodb://mongo1:27017/?tls=true&tlsCAFile=/etc/ssl/mongodb-ca.pem
+            - name: Multi-instance
+              description: A local and a remote server. Job names must be unique.
               config: |
                 jobs:
                   - name: local
-                    uri: mongodb://netdata:password@localhost:27017
+                    uri: mongodb://127.0.0.1:27017
 
                   - name: remote
-                    uri: mongodb://netdata:password@203.0.113.0:27017
+                    uri: mongodb://203.0.113.10:27017
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "init mongo conn: server selection error: context deadline exceeded, current topology: ... dial tcp `address`: connect: connection refused"
+            cause: Nothing accepts connections at that address. MongoDB is stopped, or listens on another address or port.
+            fix: Check that MongoDB is running and that `uri` has its address and port. A remote server must listen on an address that Netdata can reach, which `net.bindIp` in its `mongod.conf` sets.
+          - error: "init mongo conn: server selection error: context deadline exceeded, current topology: ... ReplicaSetNoPrimary ... lookup `host`: no such host"
+            when: The host in `uri` is a replica set member.
+            cause: Netdata connects to the members by the host names in the replica set configuration, and cannot resolve them. This is common with containers.
+            fix: Make the host names that `rs.conf()` lists resolvable on the Netdata host, or add `directConnection=true` to `uri` to collect from the host in `uri` only.
+          - error: "init mongo conn: server selection error: context deadline exceeded, current topology: ... connection closed unexpectedly by the other side: EOF"
+            cause: The server requires TLS, and `uri` does not turn it on.
+            fix: Add `tls=true` to the options of `uri`, for example `mongodb://mongo1:27017/?tls=true`.
+          - error: "init mongo conn: server selection error: context deadline exceeded, current topology: ... tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: The Netdata host does not trust the certificate authority that signed the certificate of the server.
+            fix: |
+              Add the CA certificate to `uri` with `tlsCAFile=/path/to/ca.pem`. The `netdata` user must be able to read the file.
+
+              :::caution
+
+              `tlsInsecure=true` also removes the error, but then any server can pose as your MongoDB server and receive the credentials.
+
+              :::
+          - error: "init mongo conn: connection() error occurred during connection handshake: auth error: ... (AuthenticationFailed) Authentication failed."
+            cause: The user name or password is wrong, or the user was created in another database, or through `mongos` while `uri` points at a shard.
+            fix: Check the credentials with `mongosh`. If the user was not created in the `admin` database, name its database in `uri` with `authSource`, for example `mongodb://mongo1:27017/?authSource=monitoring`. To monitor a shard, create the user on the primary of that shard.
+          - error: "init mongo conn: error parsing uri: ..."
+            cause: "`uri` is not a valid connection string. The usual reasons are a missing `mongodb://` and special characters in the password."
+            fix: Start `uri` with `mongodb://` or `mongodb+srv://`, and percent-encode special characters in the user name and password, for example `%40` for `@`.
+          - error: "check failed: job output: collector lifecycle failed; resolved configuration details redacted"
+            when: "`uri` contains a secret reference, such as `${env+urienc:MONGODB_PASSWORD}`."
+            cause: The job cannot start. Netdata hides the reason, because the error text can contain the secret.
+            fix: Run the check from [Create a monitoring user](#create-a-monitoring-user) on the Netdata host, with the user, host and options of `uri`. It shows the reason, for example a wrong password or an unreachable server.
+          - error: "serverStatus command failed: ... context deadline exceeded ..."
+            cause: The server did not answer within `timeout`, which is 1 second by default. It is overloaded or far away.
+            fix: Raise `timeout`, for example to 5 seconds. If the server is usually fast, check its load first.
+          - error: "partial collection: `command` command failed: ..."
+            when: The job runs, but some charts have gaps. The message is logged at most once per hour.
+            cause: A command failed after `serverStatus`. Netdata reads databases, then the replica set, then the sharded cluster, and stops at the first failure, so the later charts have gaps too.
+            fix: Act on the error at the end of the message. For a timeout, raise `timeout`, which applies to each command. For a permission error, grant the `clusterMonitor` role.
+          - error: "serverStatus command failed: (Unauthorized) command serverStatus requires authentication"
+            when: Often the first message for an automatically detected server, because detected jobs have no credentials.
+            cause: The server has access control, and `uri` has no user.
+            fix: Create a monitoring user and add a job with that user in `uri`. To replace the detected job, give yours the same name, `local` or `docker_` followed by the container name.
+          - error: "serverStatus command failed: (Unauthorized) not authorized on admin to execute command ..."
+            cause: The user in `uri` does not have the `clusterMonitor` role.
+            fix: |
+              Grant the role in `mongosh`, as a user who can manage roles:
+
+              ```javascript
+              use admin
+              db.grantRolesToUser("netdata", [{ role: "clusterMonitor", db: "admin" }])
+              ```
+          - error: "server at `address` reports wire version `version`, but this version of the Go driver requires at least 9 (MongoDB 4.4)"
+            cause: The server is older than MongoDB 4.4.
+            fix: Upgrade the server to MongoDB 4.4 or later.
+          - error: All members of a replica set show the same values
+            when: You have a job for each member, or Netdata runs on each member.
+            cause: Without `directConnection=true`, every job finds the replica set and collects from its primary.
+            fix: Add `directConnection=true` to the `uri` of each job, for example `mongodb://127.0.0.1:27017/?directConnection=true`.
+          - error: "Database profiling is disabled. Enable it with: db.setProfilingLevel(1, {slowms: 100}). Disabled databases: `databases`"
+            when: You open Top Queries.
+            cause: The profiler is off in every database that Top Queries reads. It is off by default, and the level set with `db.setProfilingLevel()` is lost when the server restarts. A `mongos` has no profiler.
+            fix: "[Enable the profiler](#top-queries) in the databases you want to see, on the server the job connects to. In a sharded cluster, create a job for each shard."
     functions:
       description: |
-        This collector exposes real-time functions for interactive troubleshooting in the Live tab.
+        Find recent slow operations without leaving Netdata.
       list:
         - id: top-queries
           name: Top Queries
           description: |
-            Retrieves profiled query statistics from MongoDB [system.profile](https://www.mongodb.com/docs/manual/reference/database-profiler/) collection.
+            Lists the slowest operations that the MongoDB [profiler](https://www.mongodb.com/docs/manual/tutorial/manage-the-database-profiler/) recorded, with their duration, query text, execution plan, and the number of documents and index keys they examined. Use it to find slow operations, collection scans (`COLLSCAN` in Plan Summary), and queries that examine many more documents than they return.
 
-            This function queries the `system.profile` collection across all user databases (excluding admin, local, config) to retrieve slow or sampled queries captured by the MongoDB profiler. It provides detailed execution metrics including timing, document counts, and execution plan information.
-
-            Use cases:
-            - Identify slow queries that exceed the profiling threshold
-            - Analyze query patterns by examining docs examined vs docs returned ratios
-            - Detect collection scans (COLLSCAN) that may need index optimization
-
-            Query text is truncated at 4096 characters for display purposes.
+            It reads the `system.profile` collection of the databases selected with `databases`, or of every database when the option is not set. The `admin`, `config`, and `local` databases are always left out. Query text is cut at 4096 characters.
           parameters:
+            - id: __job
+              name: Instance
+              type: select
+              description: Select the MongoDB collection job.
+              required: false
+              default: First available job
+              options: []
             - id: __sort
               name: Filter By
-              description: Select the primary sort column. Options include execution time, docs examined, keys examined, and more. Defaults to execution time to focus on slowest queries.
+              description: The column that ranks the operations, highest first. Up to `functions.top_queries.limit` operations are returned.
               type: select
               required: true
               default: execution_time
               options: []
           returns:
-            description: Profiled query statistics from `system.profile`. Each row represents a single profiled operation with execution metrics and plan details.
+            description: One row per recorded operation. A column appears when at least one of the returned operations has it, which depends on the type of operation and the MongoDB version.
             columns:
               - name: Timestamp
                 type: timestamp
@@ -317,12 +447,12 @@ modules:
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Hash of the query shape for identifying similar queries. Available in MongoDB 4.2+."
+                description: Hash of the query shape for identifying similar queries.
               - name: Plan Cache Key
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Key used for plan cache lookup. Available in MongoDB 4.2+."
+                description: Key used for plan cache lookup.
               - name: Planning Time
                 type: duration
                 unit: "seconds"
@@ -344,53 +474,31 @@ modules:
                 visibility: hidden
                 description: "Hash representing the query shape for grouping similar queries. Available in MongoDB 8.0+."
           performance: |
-            Reads from `system.profile` collection across all user databases:<br/>• Profiling itself adds overhead to MongoDB operations (typically 1-5%)<br/>• Default limit of 500 rows balances usefulness with performance
+            Every request sorts the recorded operations of each database, which is cheap with the default 1 MB size of `system.profile`. The profiler itself costs more: MongoDB writes a document for every operation it records.
           security: |
-            Query text may contain unmasked literal values including potentially sensitive data:<br/>• Document field values in query filters<br/>• Personal information in inserted/updated documents<br/>• Access should be restricted to authorized personnel only
+            Query text can contain literal values, such as personal data in filters and in inserted or updated documents. Restrict access to authorized people, or turn the Function off with `functions.top_queries.disabled`.
           prerequisites:
             list:
-              - title: Enable MongoDB profiling
+              - title: Enable the MongoDB profiler
                 description: |
-                  Database profiling must be enabled on each database you want to monitor, and the function must be enabled in the collector configuration.
+                  Run this in `mongosh` for each database you want to see. It records the operations that take longer than 100 milliseconds:
 
-                  1. Enable profiling on a database (profile slow queries > 100ms):
+                  ```javascript
+                  use my_database
+                  db.setProfilingLevel(1, { slowms: 100 })
+                  ```
 
-                     ```javascript
-                     use myDatabase
-                     db.setProfilingLevel(1, { slowms: 100 })
-                     ```
+                  Check the level with `db.getProfilingStatus()`: `was` is `1`.
 
-                  2. Or profile all operations (level 2, use with caution):
+                  The level applies to the server you are connected to, so repeat it on every member of a replica set that you monitor. It is lost when the server restarts. To keep it, set [`operationProfiling`](https://www.mongodb.com/docs/manual/reference/configuration-options/#operationprofiling-options) in `mongod.conf`.
 
-                     ```javascript
-                     db.setProfilingLevel(2)
-                     ```
+                  :::caution
 
-                  3. Verify profiling status:
-
-                     ```javascript
-                     db.getProfilingStatus()
-                     ```
-
-                  4. Enable the function in Netdata collector config:
-
-                     ```yaml
-                     jobs:
-                       - name: local
-                         uri: mongodb://localhost:27017
-                         top_queries_function_enabled: true
-                     ```
-
-                  :::info
-
-                  - Profiling level 0 = off, 1 = slow operations only, 2 = all operations
-                  - The `slowms` threshold determines which queries are captured at level 1
-                  - `system.profile` is a capped collection; old entries are automatically removed
-                  - System databases (admin, local, config) are excluded from profiling queries
+                  Level 2 records every operation and can slow down a busy server. Use it only for short investigations.
 
                   :::
           availability: |
-            Available when:<br/>• The collector has successfully connected to MongoDB<br/>• Profiling is enabled on at least one user database<br/>• Returns HTTP 503 if collector is still initializing or profiling is disabled on all databases<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out
+            Needs a job connected to a `mongod` and the profiler enabled in at least one of its databases. The request returns HTTP 503 when the profiler is off, HTTP 500 when the databases cannot be listed or read, and HTTP 504 when it takes longer than `functions.top_queries.timeout`.
           require_cloud: true
     metrics:
       folding:
@@ -398,13 +506,17 @@ modules:
         enabled: false
       availability: []
       description: |
-        - WireTiger metrics are available only if [WiredTiger](https://docs.mongodb.com/v6.0/core/wiredtiger/) is used as the
-        storage engine.
-        - Sharding metrics are available on shards only
-        for [mongos](https://www.mongodb.com/docs/manual/reference/program/mongos/).
+        A chart appears only when the server reports its values:
+
+        - Transaction commit and sharding charts need a job connected to [`mongos`](https://www.mongodb.com/docs/manual/reference/program/mongos/).
+        - Document operation, scan, and WiredTiger charts need a job connected to a `mongod`. A `mongos` does not report these values.
+        - Cursor lifespan, lock, client, and TCMalloc charts depend on the server type and version. A lock has a chart after the server takes it for the first time.
+        - Replica set charts need a job connected to a replica set member.
+
+        In the sharding charts, a database is partitioned when it has at least one sharded collection. The number of sharded collections includes `config.system.sessions`, which MongoDB shards on its own.
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: The MongoDB server the job is connected to. Sharding metrics describe the whole cluster.
           labels: []
           metrics:
             - name: mongodb.operations_rate
@@ -467,8 +579,8 @@ modules:
               unit: operations
               chart_type: line
               dimensions:
-                - name: reads
-                - name: writes
+                - name: readers
+                - name: writers
             - name: mongodb.cursors_open_count
               description: Open cursors
               unit: cursors
@@ -560,7 +672,7 @@ modules:
             - name: mongodb.network_traffic_rate
               description: Network traffic
               unit: bytes/s
-              chart_type: stacked
+              chart_type: area
               dimensions:
                 - name: in
                 - name: out
@@ -609,6 +721,7 @@ modules:
                 - name: central_cache_freelist
                 - name: transfer_cache_freelist
                 - name: thread_cache_freelists
+                - name: cpu_cache_freelists
                 - name: pageheap_freelist
                 - name: pageheap_unmapped
             - name: mongodb.wiredtiger_concurrent_read_transactions_usage
@@ -628,7 +741,7 @@ modules:
             - name: mongodb.wiredtiger_cache_usage
               description: Wired Tiger cache usage
               unit: bytes
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: used
             - name: mongodb.wiredtiger_cache_dirty_space_size
@@ -671,12 +784,11 @@ modules:
               chart_type: stacked
               dimensions:
                 - name: partitioned
-                - name: unpartitioned
         - name: lock type
-          description: These metrics refer to the lock type.
+          description: A type of lock on the server.
           labels:
             - name: lock_type
-              description: lock type (e.g. global, database, collection, mutex)
+              description: "Type of the lock: global, database, collection, mutex, metadata, or oplog"
           metrics:
             - name: mongodb.lock_acquisitions_rate
               description: Lock acquisitions
@@ -688,15 +800,15 @@ modules:
                 - name: intent_shared
                 - name: intent_exclusive
         - name: commit type
-          description: These metrics refer to the commit type.
+          description: A way in which `mongos` commits a transaction, depending on the shards that take part in it.
           labels:
             - name: commit_type
-              description: commit type (e.g. noShards, singleShard, singleWriteShard)
+              description: "Type of the commit: noShards, singleShard, singleWriteShard, readOnly, twoPhaseCommit, or recoverWithToken"
           metrics:
             - name: mongodb.transactions_commits_rate
               description: Transactions commits
               unit: commits/s
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: success
                 - name: fail
@@ -707,12 +819,12 @@ modules:
               dimensions:
                 - name: commits
         - name: database
-          description: These metrics refer to the database.
+          description: A database selected with `databases`.
           labels:
             - name: database
-              description: database name
+              description: Name of the database
           metrics:
-            - name: mongodb.database_collection_count
+            - name: mongodb.database_collections_count
               description: Database collections
               unit: collections
               chart_type: line
@@ -755,10 +867,10 @@ modules:
               dimensions:
                 - name: index_size
         - name: replica set member
-          description: These metrics refer to the replica set member.
+          description: A member of the replica set, as seen by the member the job is connected to.
           labels:
             - name: repl_set_member
-              description: replica set member name
+              description: Host name and port of the member in the replica set configuration
           metrics:
             - name: mongodb.repl_set_member_state
               description: Replica Set member state
@@ -807,10 +919,10 @@ modules:
               dimensions:
                 - name: uptime
         - name: shard
-          description: These metrics refer to the shard.
+          description: A shard of the cluster.
           labels:
             - name: shard_id
-              description: shard id
+              description: ID of the shard
           metrics:
             - name: mongodb.sharding_shard_chunks_count
               description: Shard chunks

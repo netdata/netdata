@@ -4,38 +4,13 @@ package oracledb
 
 import (
 	"errors"
-	"net/url"
-	"strings"
 
-	goora "github.com/sijms/go-ora/v2"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/oracledsn"
 )
 
-func (c *Collector) validateDSN() (string, error) {
+func (c *Collector) validateDSN() error {
 	if c.DSN == "" {
-		return "", errors.New("dsn required but not set")
+		return errors.New("invalid oracle DSN: dsn required but not set")
 	}
-	if _, err := goora.ParseConfig(c.DSN); err != nil {
-		return "", err
-	}
-
-	u, err := url.Parse(c.DSN)
-	if err != nil {
-		return "", err
-	}
-
-	if u.User == nil {
-		return u.String(), nil
-	}
-
-	var user, pass string
-	if user = u.User.Username(); user != "" {
-		user = strings.Repeat("x", len(user))
-	}
-	if pass, _ = u.User.Password(); pass != "" {
-		pass = strings.Repeat("x", len(pass))
-	}
-
-	u.User = url.UserPassword(user, pass)
-
-	return u.String(), nil
+	return oracledsn.Validate(c.DSN)
 }

@@ -4,6 +4,7 @@ package pgbouncer
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"regexp"
@@ -15,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/pgdsn"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/sqlquery"
 )
 
@@ -111,16 +113,17 @@ func (c *Collector) queryVersion(ctx context.Context) (*semver.Version, error) {
 }
 
 func (c *Collector) openConnection() error {
-	cfg, err := pgx.ParseConfig(c.DSN)
+	cfg, err := pgdsn.ParseConfig(c.DSN)
 	if err != nil {
-		return errors.New("invalid PgBouncer DSN")
+		return err
 	}
 
 	cfg.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
 
-	db := stdlib.OpenDB(*cfg, stdlib.OptionShouldPing(func(_ context.Context, _ stdlib.ShouldPingParams) bool {
+	connector := stdlib.GetConnector(*cfg, stdlib.OptionShouldPing(func(context.Context, stdlib.ShouldPingParams) bool {
 		return false
 	}))
+	db := sql.OpenDB(pgdsn.SafeConnector(connector))
 
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)

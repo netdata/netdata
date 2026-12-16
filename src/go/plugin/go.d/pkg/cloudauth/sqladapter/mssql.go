@@ -3,6 +3,7 @@
 package sqladapter
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -18,6 +19,10 @@ const (
 	mssqlFedAuthManagedIdentity  = "ActiveDirectoryManagedIdentity"
 	mssqlFedAuthServicePrincipal = "ActiveDirectoryServicePrincipal"
 )
+
+// errInvalidURL replaces the error of url.Parse, which quotes the whole DSN, with the password.
+var errInvalidURL = errors.New("the SQL Server DSN is not a valid URL " +
+	"(special characters in the user name and password must be percent-encoded)")
 
 func MSSQLDriver(cfg cloudauth.Config) string {
 	if cfg.IsProvider(cloudauth.ProviderAzureAD) {
@@ -41,7 +46,7 @@ func BuildMSSQLAzureADDSN(baseDSN string, cfg cloudauth.Config) (string, error) 
 
 	u, err := url.Parse(baseDSN)
 	if err != nil {
-		return "", fmt.Errorf("parsing SQL Server DSN: %w", err)
+		return "", errInvalidURL
 	}
 	if !strings.EqualFold(u.Scheme, "sqlserver") {
 		return "", fmt.Errorf("cloud_auth.provider %q requires URL DSN with sqlserver scheme, got %q", cloudauth.ProviderAzureAD, u.Scheme)

@@ -9,7 +9,6 @@ import (
 	"maps"
 	"math"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -203,7 +202,7 @@ type panosAPIURL struct {
 }
 
 func parseAPIURL(rawURL string) (panosAPIURL, error) {
-	u, err := url.Parse(rawURL)
+	u, err := web.ParseURL(rawURL)
 	if err != nil {
 		return panosAPIURL{}, fmt.Errorf("parse url: %w", err)
 	}

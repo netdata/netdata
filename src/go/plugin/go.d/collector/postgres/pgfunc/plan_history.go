@@ -152,6 +152,7 @@ func NewPlanHistoryHandler(root string) *eventjournal.LogsHandler {
 		VisibleColumns:   []string{fieldEvent},
 		// A changed event carries both plans; the dashboard offers to compare them in the expanded row.
 		CompareColumns: map[string]string{fieldPlan: fieldPreviousPlan},
+		SQLColumns:     []string{fieldStatement},
 		FieldNames:     planHistoryFieldNames,
 		RowLinks:       planHistoryRowLinks,
 		Subject:        "PostgreSQL plan history",

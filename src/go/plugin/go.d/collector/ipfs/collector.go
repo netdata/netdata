@@ -87,7 +87,7 @@ func (c *Collector) Init(ctx context.Context) error {
 		_ = c.Charts().Remove(repoObjChart.ID)
 	}
 
-	c.Debugf("using URL %s", c.URL)
+	c.Debugf("using URL %s", c.RedactedURL())
 	c.Debugf("using timeout: %s", c.Timeout)
 
 	return nil

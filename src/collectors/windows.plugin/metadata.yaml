@@ -4955,7 +4955,7 @@ modules:
               dimensions:
                 - name: requests
             - name: adfs.oauth_client_authentications
-              description: OAuth client credentials requests
+              description: OAuth client authentications
               unit: authentications/s
               chart_type: line
               dimensions:
@@ -4982,13 +4982,6 @@ modules:
               dimensions:
                 - name: success
                 - name: failure
-            - name: adfs.oauth_client_secret_basic_authentications
-              description: OAuth client secret basic authentications
-              unit: authentications/s
-              chart_type: line
-              dimensions:
-                - name: success
-                - name: failure
             - name: adfs.oauth_client_secret_post_authentications
               description: OAuth client secret post authentications
               unit: authentications/s
@@ -4998,7 +4991,7 @@ modules:
                 - name: failure
             - name: adfs.oauth_client_windows_authentications
               description: OAuth client windows integrated authentications
-              unit: requests/s
+              unit: authentications/s
               chart_type: line
               dimensions:
                 - name: success
@@ -5017,7 +5010,7 @@ modules:
               dimensions:
                 - name: success
                 - name: failure
-            - name: adfs.oauth_token_requests_success
+            - name: adfs.oauth_token_requests
               description: Successful RP token requests over OAuth protocol
               unit: requests/s
               chart_type: line

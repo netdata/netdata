@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/netdataapi"
 )
 
@@ -103,6 +104,66 @@ CHART 'collector.job.win_nic_traffic_eth0' '' 'NIC traffic' 'bytes/s' 'Net' 'nic
 DIMENSION 'received' 'received' 'incremental' '1' '1' 'obsolete type=float'
 CHART 'collector.job.win_nic_traffic_eth0' '' 'NIC traffic' 'bytes/s' 'Net' 'nic_traffic' 'line' '1' '5' 'obsolete' 'go.d.plugin' 'windows'
 `, out)
+}
+
+func TestPercentageAlgorithmsOnWire(t *testing.T) {
+	for _, algorithm := range []string{"percentage-of-absolute-row", "percentage-of-incremental-row"} {
+		t.Run(algorithm, func(t *testing.T) {
+			engine, err := chartengine.New()
+			require.NoError(t, err)
+			template := `version: v1
+groups:
+  - family: requests
+    metrics: [counts]
+    charts:
+      - title: Request mix
+        context: mix
+        units: percent
+        algorithm: ` + algorithm + `
+        lifecycle:
+          dimensions:
+            expire_after_cycles: 1
+        dimensions:
+          - selector: counts
+            name_from_label: method
+`
+			require.NoError(t, engine.LoadYAML([]byte(template), 1))
+			store := metrix.NewCollectorStore()
+			managed, ok := metrix.AsCycleManagedStore(store)
+			require.True(t, ok)
+			cycle := managed.CycleController()
+			counts := store.Write().SnapshotMeter("").Vec("method").Gauge("counts")
+			emit := func(includeWrite bool) string {
+				t.Helper()
+				cycle.BeginCycle()
+				counts.WithLabelValues("read").Observe(8)
+				if includeWrite {
+					counts.WithLabelValues("write").Observe(2)
+				}
+				require.NoError(t, cycle.CommitCycleSuccess())
+				attempt, err := engine.PreparePlan(store.Read(metrix.ReadFlatten()))
+				require.NoError(t, err)
+				var buf bytes.Buffer
+				require.NoError(t, ApplyPlan(netdataapi.New(&buf), attempt.Plan(), EmitEnv{
+					TypeID:      "test.job",
+					UpdateEvery: 1,
+					CollectedAt: testSample,
+				}))
+				require.NoError(t, attempt.Commit())
+				return buf.String()
+			}
+
+			// The Agent computes the shares from the raw values.
+			first := emit(true)
+			assert.Contains(t, first, "DIMENSION 'read' 'read' '"+algorithm+"'")
+			write := "DIMENSION 'write' 'write' '" + algorithm + "' '1' '1' '"
+			assert.Contains(t, first, write+"type=int'")
+			assert.Contains(t, first, "SET 'read' = 8")
+			assert.Contains(t, first, "SET 'write' = 2")
+			assert.Contains(t, emit(false), write+"obsolete type=int'")
+			assert.Contains(t, emit(true), write+"type=int'")
+		})
+	}
 }
 
 func TestApplyPlanAutogenChartCreateUpdateRemove(t *testing.T) {

@@ -43,6 +43,8 @@ type LogsConfig struct {
 	// CompareColumns maps a column to the column that holds an earlier version of its value. Data responses
 	// declare each pair whose columns are both present, so the dashboard can offer a comparison.
 	CompareColumns map[string]string
+	// SQLColumns are the columns that hold SQL text. Data responses declare them, so the dashboard can highlight it.
+	SQLColumns []string
 	// FieldNames maps journal fields to the names the dashboard shows for their columns, facets and histograms.
 	// Responses then ask the dashboard to show names instead of field keys; requests and selections keep using the
 	// keys. A field without a name shows its key.
@@ -129,6 +131,9 @@ func (h *LogsHandler) handleRaw(ctx context.Context, req funcapi.RawMethodReques
 	for key, earlier := range h.cfg.CompareColumns {
 		setColumnCompare(resp, key, earlier)
 	}
+	for _, key := range h.cfg.SQLColumns {
+		setColumnSQL(resp, key)
+	}
 	if len(h.cfg.FieldNames) > 0 {
 		setFieldNames(resp, h.cfg.FieldNames)
 	}
@@ -195,6 +200,16 @@ func setColumnCompare(resp map[string]any, key, earlier string) {
 	}
 	if _, ok := responseColumn(resp, earlier); ok {
 		column["compare_with"] = earlier
+	}
+}
+
+func setColumnSQL(resp map[string]any, key string) {
+	column, ok := responseColumn(resp, key)
+	if !ok {
+		return
+	}
+	if options, ok := column["value_options"].(map[string]any); ok {
+		options["transform"] = funcapi.FieldTransformSQL.String()
 	}
 }
 

@@ -89,6 +89,18 @@ func TestColumnSet_BuildColumns(t *testing.T) {
 	assert.Equal(t, "ms", durationCol["units"])
 }
 
+func TestColumnSet_BuildColumns_Max(t *testing.T) {
+	cs := testColumnSet(
+		testColumn{ColumnMeta: ColumnMeta{Name: "usage", Type: FieldTypeFloat, Visualization: FieldVisualBar, Max: new(100.0)}},
+		testColumn{ColumnMeta: ColumnMeta{Name: "duration", Type: FieldTypeDuration}},
+	)
+
+	result := cs.BuildColumns()
+
+	assert.Equal(t, 100.0, result["usage"].(map[string]any)["max"])
+	assert.NotContains(t, result["duration"].(map[string]any), "max")
+}
+
 func TestColumnSet_BuildColumns_TreeParent(t *testing.T) {
 	cs := testColumnSet(
 		testColumn{ColumnMeta: ColumnMeta{Name: "id", Type: FieldTypeInteger, UniqueKey: true}},

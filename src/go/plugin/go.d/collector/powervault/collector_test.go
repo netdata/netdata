@@ -4,6 +4,8 @@ package powervault
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -93,6 +95,39 @@ func TestCollector_Init(t *testing.T) {
 				assert.Error(t, collr.Init(context.Background()))
 			} else {
 				assert.NoError(t, collr.Init(context.Background()))
+			}
+		})
+	}
+}
+
+func TestCollector_InitFailsOnInvalidURL(t *testing.T) {
+	tests := map[string]struct {
+		url     string
+		wantErr string
+	}{
+		"cannot be parsed": {
+			url:     "https://jdoe:x9%k4@127.0.0.1",
+			wantErr: "parse 'url': the URL cannot be parsed",
+		},
+		// Joining an API path removes the double slash that shows the mistake, so it must be found before that.
+		"repeated scheme without a colon": {
+			url:     "http://https//jdoe:x9k4@127.0.0.1",
+			wantErr: "parse 'url': the URL must start with 'http://' or 'https://', written once",
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			collr := New()
+			collr.URL = test.url
+			collr.Username = "admin"
+			collr.Password = "password"
+
+			err := collr.Init(t.Context())
+
+			require.ErrorContains(t, err, test.wantErr)
+			for _, part := range []string{"jdoe", "x9", "k4"} {
+				assert.NotContains(t, err.Error(), part)
 			}
 		})
 	}
@@ -392,4 +427,46 @@ func writeTestData(w http.ResponseWriter, path string) {
 		return
 	}
 	_, _ = w.Write(data)
+}
+
+func TestCollector_LoginErrorHidesCredentials(t *testing.T) {
+	// The login path ends with this hash. The API accepts it in place of the user name and password.
+	loginHash := fmt.Sprintf("%x", sha256.Sum256([]byte("admin_password")))
+
+	tests := map[string]struct {
+		closed  bool
+		wantErr string
+	}{
+		"login rejected":   {wantErr: "/api/login/xxxxx: HTTP 401"},
+		"endpoint is down": {closed: true, wantErr: "/api/login/xxxxx"},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			var paths []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				paths = append(paths, r.URL.Path)
+				w.WriteHeader(http.StatusUnauthorized)
+			}))
+			defer srv.Close()
+			if test.closed {
+				srv.Close()
+			}
+
+			collr := New()
+			collr.URL = strings.Replace(srv.URL, "http://", "http://jdoe:x9k4@", 1)
+			collr.Username = "admin"
+			collr.Password = "password"
+			require.NoError(t, collr.Init(t.Context()))
+
+			err := collr.Check(t.Context())
+
+			require.ErrorContains(t, err, test.wantErr)
+			assert.NotContains(t, err.Error(), loginHash)
+			assert.NotContains(t, err.Error(), "x9k4")
+			if !test.closed {
+				assert.Equal(t, []string{"/api/login/" + loginHash}, paths)
+			}
+		})
+	}
 }

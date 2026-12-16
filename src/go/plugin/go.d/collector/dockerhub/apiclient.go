@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/url"
 	"path"
 
 	"github.com/netdata/netdata/go/plugins/pkg/web"
@@ -47,7 +46,7 @@ func (a apiClient) getRepository(ctx context.Context, repoName string) (*reposit
 func (a apiClient) createRequest(ctx context.Context, urlPath string) (*http.Request, error) {
 	req := a.request.Copy()
 
-	u, err := url.Parse(req.URL)
+	u, err := web.ParseURL(req.URL)
 	if err != nil {
 		return nil, err
 	}

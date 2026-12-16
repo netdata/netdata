@@ -122,6 +122,7 @@ var deadlockColumns = []deadlockColumn{
 			Name:      "query_text",
 			Tooltip:   "The SQL statement being executed",
 			Type:      funcapi.FieldTypeString,
+			Transform: funcapi.FieldTransformSQL,
 			Sort:      funcapi.FieldSortAscending,
 			Sortable:  false,
 			Sticky:    true,

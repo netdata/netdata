@@ -754,7 +754,7 @@ static const char mqtt_protocol_name_frag[] =
     { 0x00, 0x04, 'M', 'Q', 'T', 'T', MQTT_VERSION_5_0 };
 
 // see 1.5.5
-#define MQTT_VARSIZE_INT_BYTES(value) ( value > 2097152 ? 4 : ( value > 16384 ? 3 : ( value > 128 ? 2 : 1 ) ) )
+#define MQTT_VARSIZE_INT_BYTES(value) ( value >= 2097152 ? 4 : ( value >= 16384 ? 3 : ( value >= 128 ? 2 : 1 ) ) )
 
 static size_t mqtt_ng_connect_size(struct mqtt_auth_properties *auth,
                     struct mqtt_lwt_properties *lwt,
@@ -1095,6 +1095,7 @@ int mqtt_ng_connect(
     uint16_t keep_alive)
 {
     client->client_state = MQTT_STATE_RAW;
+    __atomic_store_n(&client->max_msg_size, 0, __ATOMIC_RELAXED);
     mqtt_ng_parser_reset(&client->parser);
 
     LOCK_HDR_BUFFER(&client->main_buffer);
@@ -1519,7 +1520,8 @@ int mqtt_ng_publish(struct mqtt_ng_client *client,
         }
     }
 
-    if (client->max_msg_size && PUBLISH_SP_SIZE + mqtt_ng_publish_size(topic_len, msg_len, topic_id) > client->max_msg_size) {
+    size_t max_msg_size = __atomic_load_n(&client->max_msg_size, __ATOMIC_RELAXED);
+    if (max_msg_size && PUBLISH_SP_SIZE + mqtt_ng_publish_size(topic_len, msg_len, topic_id) > max_msg_size) {
         nd_log(NDLS_DAEMON, NDLP_ERR, "Message too big for server: %zu", msg_len);
         return MQTT_NG_MSGGEN_MSG_TOO_BIG;
     }
@@ -2525,7 +2527,7 @@ int handle_incoming_traffic(struct mqtt_ng_client *client)
 
             if ((prop = get_property_by_id(client->parser.properties_parser.head, MQTT_PROP_MAX_PKT_SIZE)) != NULL) {
                 nd_log(NDLS_DAEMON, NDLP_INFO, "ACLK: MQTT server limits message size to %" PRIu32, prop->data.uint32);
-                client->max_msg_size = prop->data.uint32;
+                __atomic_store_n(&client->max_msg_size, prop->data.uint32, __ATOMIC_RELAXED);
             }
 
             if ((prop = get_property_by_id(client->parser.properties_parser.head, MQTT_PROP_RECEIVE_MAX)) != NULL) {
@@ -3646,6 +3648,52 @@ static int mqtt_ng_unittest_packet_id_wrap(void)
     return errors;
 }
 
+static int mqtt_ng_unittest_varsize_int_bytes(void)
+{
+    int errors = 0;
+    const uint32_t values[] = { 0, 127, 128, 16383, 16384, 2097151, 2097152, 268435455 };
+
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+        unsigned char buf[4]; // [MQTT-1.5.5] at most 4 bytes
+        int encoded = uint32_to_mqtt_vbi(values[i], buf);
+        if (MQTT_VARSIZE_INT_BYTES(values[i]) != encoded) {
+            fprintf(stderr, "FAILED: MQTT_VARSIZE_INT_BYTES(%" PRIu32 ") = %d, encoder writes %d\n",
+                    values[i], (int)MQTT_VARSIZE_INT_BYTES(values[i]), encoded);
+            errors++;
+        }
+    }
+
+    return errors;
+}
+
+static int mqtt_ng_unittest_max_msg_size_reset_on_connect(void)
+{
+    int errors = 0;
+    rbuf_t input = rbuf_create(128, 128);
+    struct mqtt_ng_init settings = { .data_in = input };
+    struct mqtt_ng_client *client = mqtt_ng_init(&settings);
+
+    MQTT_NG_TEST(client != NULL, "mqtt_ng_init succeeds");
+    if (!client) {
+        rbuf_free(input);
+        return errors;
+    }
+
+    // a limit announced by the server of the previous connection
+    __atomic_store_n(&client->max_msg_size, 19, __ATOMIC_RELAXED);
+
+    struct mqtt_auth_properties auth = {
+        .client_id = "unit-test",
+    };
+    MQTT_NG_TEST(mqtt_ng_connect(client, &auth, NULL, 60) == 0, "mqtt_ng_connect succeeds");
+    MQTT_NG_TEST(__atomic_load_n(&client->max_msg_size, __ATOMIC_RELAXED) == 0,
+                 "mqtt_ng_connect clears the previous server's max message size");
+
+    mqtt_ng_destroy(client);
+    rbuf_free(input);
+    return errors;
+}
+
 int mqtt_ng_unittest(void)
 {
     int errors = 0;
@@ -3665,6 +3713,8 @@ int mqtt_ng_unittest(void)
     errors += mqtt_ng_unittest_timeout_starts_when_the_message_is_fully_sent();
     errors += mqtt_ng_unittest_packet_on_the_wire_is_never_dropped();
     errors += mqtt_ng_unittest_packet_id_wrap();
+    errors += mqtt_ng_unittest_varsize_int_bytes();
+    errors += mqtt_ng_unittest_max_msg_size_reset_on_connect();
 
     if (errors)
         fprintf(stderr, "mqtt_ng unittest: %d ERROR(S)\n", errors);

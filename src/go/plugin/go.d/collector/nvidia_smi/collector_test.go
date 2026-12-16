@@ -5,10 +5,12 @@ package nvidia_smi
 import (
 	"context"
 	"errors"
-	"fmt"
+	"math"
 	"os"
+	"strings"
 	"testing"
 
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
@@ -24,8 +26,7 @@ var (
 	dataXMLRTXPRO6000Driver580, _ = os.ReadFile("testdata/rtx-pro-6000-driver-580.xml")
 	dataXMLRTX3060, _             = os.ReadFile("testdata/rtx-3060.xml")
 	dataXMLTeslaP100, _           = os.ReadFile("testdata/tesla-p100.xml")
-
-	dataXMLA100SXM4MIG, _ = os.ReadFile("testdata/a100-sxm4-mig.xml")
+	dataXMLA100SXM4MIG, _         = os.ReadFile("testdata/a100-sxm4-mig.xml")
 )
 
 func Test_testDataIsValid(t *testing.T) {
@@ -47,446 +48,425 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
 }
 
-func TestCollector_Init(t *testing.T) {
-	tests := map[string]struct {
-		prepare  func(*Collector)
-		wantFail bool
+func TestCollector_Check(t *testing.T) {
+	for name, tc := range map[string]struct {
+		smi     fakeSMI
+		wantErr string
 	}{
-		"fails if can't local nvidia-smi": {
-			wantFail: true,
-			prepare: func(collr *Collector) {
-				collr.binName += "!!!"
+		"GPU": {
+			smi: fakeSMI{
+				data: dataXMLRTX3060,
 			},
 		},
-	}
-
-	for name, test := range tests {
+		"GPU with MIG": {
+			smi: fakeSMI{
+				data: dataXMLA100SXM4MIG,
+			},
+		},
+		"no GPUs": {
+			smi: fakeSMI{
+				data: gpuListing(),
+			},
+			wantErr: "nvidia-smi lists no GPUs",
+		},
+		"GPU without a UUID": {
+			smi: fakeSMI{
+				data: gpuListing("<gpu><uuid>[N/A]</uuid></gpu>"),
+			},
+			wantErr: "nvidia-smi lists no GPUs",
+		},
+		"failed start": {
+			smi: fakeSMI{
+				startErr: errors.New("start failed"),
+			},
+			wantErr: "start failed",
+		},
+		"failed query": {
+			smi: fakeSMI{
+				queryErr: errors.New("query failed"),
+			},
+			wantErr: "query nvidia-smi: query failed",
+		},
+		"truncated XML": {
+			smi: fakeSMI{
+				data: []byte("<nvidia_smi_log><gpu>"),
+			},
+			wantErr: "decode nvidia-smi XML",
+		},
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-
-			test.prepare(collr)
-
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
-			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+			c := newTestCollector(&tc.smi)
+			err := c.Check(t.Context())
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
 			}
-		})
-	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
-}
-
-func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		prepare  func(*Collector)
-		wantFail bool
-	}{
-		"success A100-SXM4 MIG": {
-			wantFail: false,
-			prepare:  prepareCaseMIGA100,
-		},
-		"success RTX 3060": {
-			wantFail: false,
-			prepare:  prepareCaseRTX3060,
-		},
-		"success Tesla P100": {
-			wantFail: false,
-			prepare:  prepareCaseTeslaP100,
-		},
-		"success RTX 2080 Win": {
-			wantFail: false,
-			prepare:  prepareCaseRTX2080Win,
-		},
-		"success RTX PRO 6000 Driver 580": {
-			wantFail: false,
-			prepare:  prepareCaseRTXPRO6000Driver580,
-		},
-		"fail on queryGPUInfo error": {
-			wantFail: true,
-			prepare:  prepareCaseErrOnQueryGPUInfo,
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := New()
-
-			test.prepare(collr)
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
-			} else {
-				assert.NoError(t, collr.Check(context.Background()))
-			}
+			require.NoError(t, err)
 		})
 	}
 }
 
 func TestCollector_Collect(t *testing.T) {
-	type testCaseStep struct {
-		prepare func(*Collector)
-		check   func(*testing.T, *Collector)
-	}
-	tests := map[string][]testCaseStep{
-		"success A100-SXM4 MIG": {
-			{
-				prepare: prepareCaseMIGA100,
-				check: func(t *testing.T, collr *Collector) {
-					mx := collr.Collect(context.Background())
-
-					expected := map[string]int64{
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_bar1_memory_usage_free":                            68718428160,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_bar1_memory_usage_used":                            1048576,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_frame_buffer_memory_usage_free":                    42273341440,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_frame_buffer_memory_usage_reserved":                634388480,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_frame_buffer_memory_usage_used":                    39845888,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_graphics_clock":                                    1410,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_mem_clock":                                         1215,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_mig_current_mode_disabled":                         0,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_mig_current_mode_enabled":                          1,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_mig_devices_count":                                 2,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_pcie_bandwidth_usage_rx":                           0,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_pcie_bandwidth_usage_tx":                           0,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_pcie_bandwidth_utilization_rx":                     0,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_pcie_bandwidth_utilization_tx":                     0,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_performance_state_P0":                              1,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_performance_state_P1":                              0,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_performance_state_P10":                             0,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_performance_state_P11":                             0,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_performance_state_P12":                             0,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_performance_state_P13":                             0,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_performance_state_P14":                             0,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_performance_state_P15":                             0,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_performance_state_P2":                              0,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_performance_state_P3":                              0,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_performance_state_P4":                              0,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_performance_state_P5":                              0,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_performance_state_P6":                              0,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_performance_state_P7":                              0,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_performance_state_P8":                              0,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_performance_state_P9":                              0,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_power_draw":                                        66,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_sm_clock":                                          1410,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_temperature":                                       36,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_video_clock":                                       1275,
-						"gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_voltage":                                           881,
-						"mig_instance_1_gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_bar1_memory_usage_free":             34358689792,
-						"mig_instance_1_gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_bar1_memory_usage_used":             0,
-						"mig_instance_1_gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_ecc_error_sram_uncorrectable":       0,
-						"mig_instance_1_gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_frame_buffer_memory_usage_free":     20916994048,
-						"mig_instance_1_gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_frame_buffer_memory_usage_reserved": 0,
-						"mig_instance_1_gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_frame_buffer_memory_usage_used":     19922944,
-						"mig_instance_2_gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_bar1_memory_usage_free":             34358689792,
-						"mig_instance_2_gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_bar1_memory_usage_used":             0,
-						"mig_instance_2_gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_ecc_error_sram_uncorrectable":       0,
-						"mig_instance_2_gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_frame_buffer_memory_usage_free":     20916994048,
-						"mig_instance_2_gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_frame_buffer_memory_usage_reserved": 0,
-						"mig_instance_2_gpu_GPU-27b94a00-ed54-5c24-b1fd-1054085de32a_frame_buffer_memory_usage_used":     19922944,
-					}
-
-					assert.Equal(t, expected, mx)
-				},
+	for name, tc := range map[string]struct {
+		xml  []byte
+		want map[string]int64
+	}{
+		"A100 with MIG": {
+			xml: dataXMLA100SXM4MIG,
+			want: map[string]int64{
+				"gpu_pcie_rx":              0,
+				"gpu_pcie_tx":              0,
+				"gpu_pcie_rx_utilization":  0,
+				"gpu_pcie_tx_utilization":  0,
+				"gpu_clock_graphics":       1410,
+				"gpu_clock_video":          1275,
+				"gpu_clock_sm":             1410,
+				"gpu_clock_memory":         1215,
+				"gpu_memory_fb_free":       42273341440,
+				"gpu_memory_fb_used":       39845888,
+				"gpu_memory_fb_reserved":   634388480,
+				"gpu_memory_bar1_free":     68718428160,
+				"gpu_memory_bar1_used":     1048576,
+				"gpu_temperature_value":    36,
+				"gpu_voltage_value":        881,
+				"gpu_power_draw_value":     66,
+				"gpu_performance_state_P0": 1,
+				"gpu_mig_enabled":          1,
+				"gpu_mig_disabled":         0,
+				"gpu_mig_devices":          2,
+				"1/mig_memory_fb_free":     20916994048,
+				"1/mig_memory_fb_used":     19922944,
+				"1/mig_memory_fb_reserved": 0,
+				"1/mig_memory_bar1_free":   34358689792,
+				"1/mig_memory_bar1_used":   0,
+				"2/mig_memory_fb_free":     20916994048,
+				"2/mig_memory_fb_used":     19922944,
+				"2/mig_memory_fb_reserved": 0,
+				"2/mig_memory_bar1_free":   34358689792,
+				"2/mig_memory_bar1_used":   0,
 			},
 		},
-		"success RTX 4090 Driver 535": {
-			{
-				prepare: prepareCaseRTX4090Driver535,
-				check: func(t *testing.T, collr *Collector) {
-					mx := collr.Collect(context.Background())
-
-					expected := map[string]int64{
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_bar1_memory_usage_free":             267386880,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_bar1_memory_usage_used":             1048576,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_decoder_utilization":                0,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_encoder_utilization":                0,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_fan_speed_perc":                     0,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_frame_buffer_memory_usage_free":     25390219264,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_frame_buffer_memory_usage_reserved": 362807296,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_frame_buffer_memory_usage_used":     2097152,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_gpu_utilization":                    0,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_graphics_clock":                     210,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_mem_clock":                          405,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_mem_utilization":                    0,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_pcie_bandwidth_usage_rx":            0,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_pcie_bandwidth_usage_tx":            0,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_pcie_bandwidth_utilization_rx":      0,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_pcie_bandwidth_utilization_tx":      0,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_performance_state_P0":               0,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_performance_state_P1":               0,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_performance_state_P10":              0,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_performance_state_P11":              0,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_performance_state_P12":              0,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_performance_state_P13":              0,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_performance_state_P14":              0,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_performance_state_P15":              0,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_performance_state_P2":               0,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_performance_state_P3":               0,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_performance_state_P4":               0,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_performance_state_P5":               0,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_performance_state_P6":               0,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_performance_state_P7":               0,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_performance_state_P8":               1,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_performance_state_P9":               0,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_power_draw":                         26,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_sm_clock":                           210,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_temperature":                        40,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_video_clock":                        1185,
-						"gpu_GPU-71d1acc2-662d-2166-bf9f-65272d2fc437_voltage":                            880,
-					}
-
-					assert.Equal(t, expected, mx)
-				},
+		"RTX 2080 Windows": {
+			xml: dataXMLRTX2080Win,
+			want: map[string]int64{
+				"gpu_pcie_rx":                   93184000,
+				"gpu_pcie_tx":                   13312000,
+				"gpu_pcie_rx_utilization":       59,
+				"gpu_pcie_tx_utilization":       8,
+				"gpu_clock_graphics":            193,
+				"gpu_clock_video":               539,
+				"gpu_clock_sm":                  193,
+				"gpu_clock_memory":              403,
+				"gpu_memory_fb_free":            7494172672,
+				"gpu_memory_fb_used":            903872512,
+				"gpu_memory_fb_reserved":        190840832,
+				"gpu_memory_bar1_free":          266338304,
+				"gpu_memory_bar1_used":          2097152,
+				"gpu_temperature_value":         29,
+				"gpu_fan_speed_value":           37,
+				"gpu_power_draw_value":          14,
+				"gpu_performance_state_P8":      1,
+				"gpu_utilization_value":         2,
+				"gpu_memory_utilization_value":  7,
+				"gpu_decoder_utilization_value": 0,
+				"gpu_encoder_utilization_value": 0,
 			},
 		},
-		"success RTX 3060": {
-			{
-				prepare: prepareCaseRTX3060,
-				check: func(t *testing.T, collr *Collector) {
-					mx := collr.Collect(context.Background())
-
-					expected := map[string]int64{
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_bar1_memory_usage_free":             8586788864,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_bar1_memory_usage_used":             3145728,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_decoder_utilization":                0,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_encoder_utilization":                0,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_frame_buffer_memory_usage_free":     6228541440,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_frame_buffer_memory_usage_reserved": 206569472,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_frame_buffer_memory_usage_used":     5242880,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_gpu_utilization":                    0,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_graphics_clock":                     210,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_mem_clock":                          405,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_mem_utilization":                    0,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_pcie_bandwidth_usage_rx":            0,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_pcie_bandwidth_usage_tx":            0,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_pcie_bandwidth_utilization_rx":      0,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_pcie_bandwidth_utilization_tx":      0,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_performance_state_P0":               0,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_performance_state_P1":               0,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_performance_state_P10":              0,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_performance_state_P11":              0,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_performance_state_P12":              0,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_performance_state_P13":              0,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_performance_state_P14":              0,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_performance_state_P15":              0,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_performance_state_P2":               0,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_performance_state_P3":               0,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_performance_state_P4":               0,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_performance_state_P5":               0,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_performance_state_P6":               0,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_performance_state_P7":               0,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_performance_state_P8":               1,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_performance_state_P9":               0,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_power_draw":                         8,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_sm_clock":                           210,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_temperature":                        45,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_video_clock":                        555,
-						"gpu_GPU-473d8d0f-d462-185c-6b36-6fc23e23e571_voltage":                            631,
-					}
-
-					assert.Equal(t, expected, mx)
-				},
+		"RTX 3060": {
+			xml: dataXMLRTX3060,
+			want: map[string]int64{
+				"gpu_pcie_rx":                   0,
+				"gpu_pcie_tx":                   0,
+				"gpu_pcie_rx_utilization":       0,
+				"gpu_pcie_tx_utilization":       0,
+				"gpu_clock_graphics":            210,
+				"gpu_clock_video":               555,
+				"gpu_clock_sm":                  210,
+				"gpu_clock_memory":              405,
+				"gpu_memory_fb_free":            6228541440,
+				"gpu_memory_fb_used":            5242880,
+				"gpu_memory_fb_reserved":        206569472,
+				"gpu_memory_bar1_free":          8586788864,
+				"gpu_memory_bar1_used":          3145728,
+				"gpu_temperature_value":         45,
+				"gpu_voltage_value":             631,
+				"gpu_power_draw_value":          8,
+				"gpu_performance_state_P8":      1,
+				"gpu_utilization_value":         0,
+				"gpu_memory_utilization_value":  0,
+				"gpu_decoder_utilization_value": 0,
+				"gpu_encoder_utilization_value": 0,
 			},
 		},
-		"success Tesla P100": {
-			{
-				prepare: prepareCaseTeslaP100,
-				check: func(t *testing.T, collr *Collector) {
-					mx := collr.Collect(context.Background())
-
-					expected := map[string]int64{
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_bar1_memory_usage_free":             17177772032,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_bar1_memory_usage_used":             2097152,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_decoder_utilization":                0,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_encoder_utilization":                0,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_frame_buffer_memory_usage_free":     17070817280,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_frame_buffer_memory_usage_reserved": 108003328,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_frame_buffer_memory_usage_used":     0,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_gpu_utilization":                    0,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_graphics_clock":                     405,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_mem_clock":                          715,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_mem_utilization":                    0,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_pcie_bandwidth_usage_rx":            0,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_pcie_bandwidth_usage_tx":            0,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_pcie_bandwidth_utilization_rx":      0,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_pcie_bandwidth_utilization_tx":      0,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_performance_state_P0":               1,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_performance_state_P1":               0,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_performance_state_P10":              0,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_performance_state_P11":              0,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_performance_state_P12":              0,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_performance_state_P13":              0,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_performance_state_P14":              0,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_performance_state_P15":              0,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_performance_state_P2":               0,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_performance_state_P3":               0,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_performance_state_P4":               0,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_performance_state_P5":               0,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_performance_state_P6":               0,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_performance_state_P7":               0,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_performance_state_P8":               0,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_performance_state_P9":               0,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_power_draw":                         26,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_sm_clock":                           405,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_temperature":                        38,
-						"gpu_GPU-d3da8716-eaab-75db-efc1-60e88e1cd55e_video_clock":                        835,
-					}
-
-					assert.Equal(t, expected, mx)
-				},
+		"RTX 4090 driver 535": {
+			xml: dataXMLRTX4090Driver535,
+			want: map[string]int64{
+				"gpu_pcie_rx":                   0,
+				"gpu_pcie_tx":                   0,
+				"gpu_pcie_rx_utilization":       0,
+				"gpu_pcie_tx_utilization":       0,
+				"gpu_clock_graphics":            210,
+				"gpu_clock_video":               1185,
+				"gpu_clock_sm":                  210,
+				"gpu_clock_memory":              405,
+				"gpu_memory_fb_free":            25390219264,
+				"gpu_memory_fb_used":            2097152,
+				"gpu_memory_fb_reserved":        362807296,
+				"gpu_memory_bar1_free":          267386880,
+				"gpu_memory_bar1_used":          1048576,
+				"gpu_temperature_value":         40,
+				"gpu_voltage_value":             880,
+				"gpu_power_draw_value":          26,
+				"gpu_performance_state_P8":      1,
+				"gpu_fan_speed_value":           0,
+				"gpu_utilization_value":         0,
+				"gpu_memory_utilization_value":  0,
+				"gpu_decoder_utilization_value": 0,
+				"gpu_encoder_utilization_value": 0,
 			},
 		},
-		"success RTX 2080 Win": {
-			{
-				prepare: prepareCaseRTX2080Win,
-				check: func(t *testing.T, collr *Collector) {
-					mx := collr.Collect(context.Background())
-
-					expected := map[string]int64{
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_bar1_memory_usage_free":             266338304,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_bar1_memory_usage_used":             2097152,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_decoder_utilization":                0,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_encoder_utilization":                0,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_fan_speed_perc":                     37,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_frame_buffer_memory_usage_free":     7494172672,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_frame_buffer_memory_usage_reserved": 190840832,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_frame_buffer_memory_usage_used":     903872512,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_gpu_utilization":                    2,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_graphics_clock":                     193,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_mem_clock":                          403,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_mem_utilization":                    7,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_pcie_bandwidth_usage_rx":            93184000,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_pcie_bandwidth_usage_tx":            13312000,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_pcie_bandwidth_utilization_rx":      59,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_pcie_bandwidth_utilization_tx":      8,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_performance_state_P0":               0,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_performance_state_P1":               0,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_performance_state_P10":              0,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_performance_state_P11":              0,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_performance_state_P12":              0,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_performance_state_P13":              0,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_performance_state_P14":              0,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_performance_state_P15":              0,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_performance_state_P2":               0,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_performance_state_P3":               0,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_performance_state_P4":               0,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_performance_state_P5":               0,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_performance_state_P6":               0,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_performance_state_P7":               0,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_performance_state_P8":               1,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_performance_state_P9":               0,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_power_draw":                         14,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_sm_clock":                           193,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_temperature":                        29,
-						"gpu_GPU-fbd55ed4-1eec-4423-0a47-ad594b4333e3_video_clock":                        539,
-					}
-
-					assert.Equal(t, expected, mx)
-				},
+		"RTX PRO 6000 driver 580": {
+			xml: dataXMLRTXPRO6000Driver580,
+			want: map[string]int64{
+				"gpu_temperature_value":    37,
+				"gpu_fan_speed_value":      40,
+				"gpu_power_draw_value":     66,
+				"gpu_performance_state_P8": 1,
 			},
 		},
-		"success RTX PRO 6000 Driver 580": {
-			{
-				prepare: prepareCaseRTXPRO6000Driver580,
-				check: func(t *testing.T, collr *Collector) {
-					mx := collr.Collect(context.Background())
-
-					expected := map[string]int64{
-						"gpu_GPU-11111111-2222-3333-4444-555555555555_fan_speed_perc":        40,
-						"gpu_GPU-11111111-2222-3333-4444-555555555555_performance_state_P0":  0,
-						"gpu_GPU-11111111-2222-3333-4444-555555555555_performance_state_P1":  0,
-						"gpu_GPU-11111111-2222-3333-4444-555555555555_performance_state_P10": 0,
-						"gpu_GPU-11111111-2222-3333-4444-555555555555_performance_state_P11": 0,
-						"gpu_GPU-11111111-2222-3333-4444-555555555555_performance_state_P12": 0,
-						"gpu_GPU-11111111-2222-3333-4444-555555555555_performance_state_P13": 0,
-						"gpu_GPU-11111111-2222-3333-4444-555555555555_performance_state_P14": 0,
-						"gpu_GPU-11111111-2222-3333-4444-555555555555_performance_state_P15": 0,
-						"gpu_GPU-11111111-2222-3333-4444-555555555555_performance_state_P2":  0,
-						"gpu_GPU-11111111-2222-3333-4444-555555555555_performance_state_P3":  0,
-						"gpu_GPU-11111111-2222-3333-4444-555555555555_performance_state_P4":  0,
-						"gpu_GPU-11111111-2222-3333-4444-555555555555_performance_state_P5":  0,
-						"gpu_GPU-11111111-2222-3333-4444-555555555555_performance_state_P6":  0,
-						"gpu_GPU-11111111-2222-3333-4444-555555555555_performance_state_P7":  0,
-						"gpu_GPU-11111111-2222-3333-4444-555555555555_performance_state_P8":  1,
-						"gpu_GPU-11111111-2222-3333-4444-555555555555_performance_state_P9":  0,
-						"gpu_GPU-11111111-2222-3333-4444-555555555555_power_draw":            66,
-						"gpu_GPU-11111111-2222-3333-4444-555555555555_temperature":           37,
-					}
-
-					assert.Equal(t, expected, mx)
-				},
+		"Tesla P100": {
+			xml: dataXMLTeslaP100,
+			want: map[string]int64{
+				"gpu_pcie_rx":                   0,
+				"gpu_pcie_tx":                   0,
+				"gpu_pcie_rx_utilization":       0,
+				"gpu_pcie_tx_utilization":       0,
+				"gpu_clock_graphics":            405,
+				"gpu_clock_video":               835,
+				"gpu_clock_sm":                  405,
+				"gpu_clock_memory":              715,
+				"gpu_memory_fb_free":            17070817280,
+				"gpu_memory_fb_used":            0,
+				"gpu_memory_fb_reserved":        108003328,
+				"gpu_memory_bar1_free":          17177772032,
+				"gpu_memory_bar1_used":          2097152,
+				"gpu_temperature_value":         38,
+				"gpu_power_draw_value":          26,
+				"gpu_performance_state_P0":      1,
+				"gpu_utilization_value":         0,
+				"gpu_memory_utilization_value":  0,
+				"gpu_decoder_utilization_value": 0,
+				"gpu_encoder_utilization_value": 0,
 			},
 		},
-		"fails on queryGPUInfo error": {
-			{
-				prepare: prepareCaseErrOnQueryGPUInfo,
-				check: func(t *testing.T, collr *Collector) {
-					mx := collr.Collect(context.Background())
-
-					assert.Equal(t, map[string]int64(nil), mx)
-				},
+		"different value in every element": {
+			xml: gpuListing(`<gpu>
+				<uuid>GPU-A</uuid>
+				<performance_state>P3</performance_state>
+				<fan_speed>11 %</fan_speed>
+				<pci>
+					<pci_gpu_link_info>
+						<pcie_gen><max_link_gen>3</max_link_gen></pcie_gen>
+						<link_widths><max_link_width>16x</max_link_width></link_widths>
+					</pci_gpu_link_info>
+					<rx_util>1000000 KB/s</rx_util><tx_util>2000000 KB/s</tx_util>
+				</pci>
+				<utilization>
+					<gpu_util>12 %</gpu_util><memory_util>13 %</memory_util>
+					<encoder_util>14 %</encoder_util><decoder_util>15 %</decoder_util>
+				</utilization>
+				<fb_memory_usage><reserved>1 MiB</reserved><used>2 MiB</used><free>3 MiB</free></fb_memory_usage>
+				<bar1_memory_usage><used>4 MiB</used><free>5 MiB</free></bar1_memory_usage>
+				<temperature><gpu_temp>16 C</gpu_temp></temperature>
+				<clocks>
+					<graphics_clock>17 MHz</graphics_clock><sm_clock>18 MHz</sm_clock>
+					<mem_clock>19 MHz</mem_clock><video_clock>20 MHz</video_clock>
+				</clocks>
+				<power_readings><power_draw>21 W</power_draw></power_readings>
+				<voltage><graphics_volt>22 mV</graphics_volt></voltage>
+				<mig_mode><current_mig>Enabled</current_mig></mig_mode>
+				<mig_devices><mig_device>
+					<gpu_instance_id>7</gpu_instance_id>
+					<fb_memory_usage><reserved>6 MiB</reserved><used>7 MiB</used><free>8 MiB</free></fb_memory_usage>
+					<bar1_memory_usage><used>9 MiB</used><free>10 MiB</free></bar1_memory_usage>
+				</mig_device></mig_devices>
+			</gpu>`),
+			want: map[string]int64{
+				"gpu_pcie_rx":                   1_024_000_000,
+				"gpu_pcie_tx":                   2_048_000_000,
+				"gpu_pcie_rx_utilization":       655, // hundredths of a percent of 15.63 GB/s
+				"gpu_pcie_tx_utilization":       1310,
+				"gpu_clock_graphics":            17,
+				"gpu_clock_sm":                  18,
+				"gpu_clock_memory":              19,
+				"gpu_clock_video":               20,
+				"gpu_temperature_value":         16,
+				"gpu_memory_fb_reserved":        1 << 20,
+				"gpu_memory_fb_used":            2 << 20,
+				"gpu_memory_fb_free":            3 << 20,
+				"gpu_memory_bar1_used":          4 << 20,
+				"gpu_memory_bar1_free":          5 << 20,
+				"gpu_performance_state_P3":      1,
+				"gpu_fan_speed_value":           11,
+				"gpu_utilization_value":         12,
+				"gpu_memory_utilization_value":  13,
+				"gpu_encoder_utilization_value": 14,
+				"gpu_decoder_utilization_value": 15,
+				"gpu_power_draw_value":          21,
+				"gpu_voltage_value":             22,
+				"gpu_mig_enabled":               1,
+				"gpu_mig_disabled":              0,
+				"gpu_mig_devices":               1,
+				"7/mig_memory_fb_reserved":      6 << 20,
+				"7/mig_memory_fb_used":          7 << 20,
+				"7/mig_memory_fb_free":          8 << 20,
+				"7/mig_memory_bar1_used":        9 << 20,
+				"7/mig_memory_bar1_free":        10 << 20,
 			},
 		},
-	}
-
-	for name, test := range tests {
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
+			c := newTestCollector(&fakeSMI{
+				data: tc.xml,
+			})
+			require.NoError(t, c.Check(t.Context()))
 
-			for i, step := range test {
-				t.Run(fmt.Sprintf("step[%d]", i), func(t *testing.T) {
-					step.prepare(collr)
-					step.check(t, collr)
-				})
-			}
+			got, err := collectReadings(c)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
 }
 
-type mockNvidiaSmi struct {
-	gpuInfo           []byte
-	errOnQueryGPUInfo bool
-}
-
-func (m *mockNvidiaSmi) start(context.Context) error { return nil }
-
-func (m *mockNvidiaSmi) queryGPUInfo() ([]byte, error) {
-	if m.errOnQueryGPUInfo {
-		return nil, errors.New("error on mock.queryGPUInfo()")
+func TestCollector_Collect_PartialReadings(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body string
+		want map[string]int64
+	}{
+		"PCIe transfer direction without a reading is idle when the link capacity is known": {
+			body: `<pci>
+				<pci_gpu_link_info>
+					<pcie_gen><max_link_gen>3</max_link_gen></pcie_gen>
+					<link_widths><max_link_width>16x</max_link_width></link_widths>
+				</pci_gpu_link_info>
+				<tx_util>N/A</tx_util><rx_util>0 KB/s</rx_util>
+			</pci>`,
+			want: map[string]int64{
+				"gpu_pcie_rx":             0,
+				"gpu_pcie_rx_utilization": 0,
+				"gpu_pcie_tx_utilization": 0,
+			},
+		},
+		"compute instances share the memory of their GPU instance": {
+			body: `<mig_mode><current_mig>Enabled</current_mig></mig_mode>
+			<mig_devices>
+				<mig_device>
+					<gpu_instance_id>1</gpu_instance_id><compute_instance_id>0</compute_instance_id>
+					<fb_memory_usage><used>12 MiB</used><free>10 MiB</free></fb_memory_usage>
+				</mig_device>
+				<mig_device>
+					<gpu_instance_id>1</gpu_instance_id><compute_instance_id>1</compute_instance_id>
+					<fb_memory_usage><used>14 MiB</used><free>N/A</free></fb_memory_usage>
+				</mig_device>
+			</mig_devices>`,
+			want: map[string]int64{
+				"gpu_mig_enabled":      1,
+				"gpu_mig_disabled":     0,
+				"gpu_mig_devices":      2,
+				"1/mig_memory_fb_used": 14 * 1024 * 1024,
+				"1/mig_memory_fb_free": 10 * 1024 * 1024,
+			},
+		},
+		"MIG is disabled": {
+			body: "<mig_mode><current_mig>Disabled</current_mig></mig_mode>",
+			want: map[string]int64{
+				"gpu_mig_enabled":  0,
+				"gpu_mig_disabled": 1,
+				"gpu_mig_devices":  0,
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := collectReadings(newTestCollector(&fakeSMI{
+				data: gpuListing("<gpu><uuid>GPU-A</uuid>" + tc.body + "</gpu>"),
+			}))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
 	}
-	return m.gpuInfo, nil
 }
 
-func (m *mockNvidiaSmi) stop() error {
-	return nil
+func TestCollector_Collect_RecoversAfterFailure(t *testing.T) {
+	for name, failure := range map[string]fakeSMI{
+		"failed query":        {queryErr: errors.New("query failed")},
+		"truncated XML":       {data: []byte("<nvidia_smi_log><gpu>")},
+		"unexpected document": {data: []byte("<unexpected/>")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			smi := &fakeSMI{
+				data: dataXMLRTX3060,
+			}
+			c := newTestCollector(smi)
+			want, err := collectReadings(c)
+			require.NoError(t, err)
+
+			*smi = failure
+			_, err = collectReadings(c)
+			require.Error(t, err)
+
+			*smi = fakeSMI{
+				data: dataXMLRTX3060,
+			}
+			got, err := collectReadings(c)
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+		})
+	}
 }
 
-func prepareCaseMIGA100(collr *Collector) {
-	collr.exec = &mockNvidiaSmi{gpuInfo: dataXMLA100SXM4MIG}
+// fakeSMI answers every query with the same output or error.
+type fakeSMI struct {
+	data     []byte
+	startErr error
+	queryErr error
 }
 
-func prepareCaseRTX3060(collr *Collector) {
-	collr.exec = &mockNvidiaSmi{gpuInfo: dataXMLRTX3060}
+func (f *fakeSMI) start(context.Context) error           { return f.startErr }
+func (f *fakeSMI) query(context.Context) ([]byte, error) { return f.data, f.queryErr }
+func (f *fakeSMI) stop()                                 {}
+
+func newTestCollector(smi smiExec) *Collector {
+	c := New()
+	c.smi = smi
+	return c
 }
 
-func prepareCaseRTX4090Driver535(collr *Collector) {
-	collr.exec = &mockNvidiaSmi{gpuInfo: dataXMLRTX4090Driver535}
+func gpuListing(gpus ...string) []byte {
+	return []byte("<nvidia_smi_log>" + strings.Join(gpus, "") + "</nvidia_smi_log>")
 }
 
-func prepareCaseTeslaP100(collr *Collector) {
-	collr.exec = &mockNvidiaSmi{gpuInfo: dataXMLTeslaP100}
-}
-
-func prepareCaseRTX2080Win(collr *Collector) {
-	collr.exec = &mockNvidiaSmi{gpuInfo: dataXMLRTX2080Win}
-}
-
-func prepareCaseRTXPRO6000Driver580(collr *Collector) {
-	collr.exec = &mockNvidiaSmi{gpuInfo: dataXMLRTXPRO6000Driver580}
-}
-
-func prepareCaseErrOnQueryGPUInfo(collr *Collector) {
-	collr.exec = &mockNvidiaSmi{errOnQueryGPUInfo: true}
+// collectReadings runs one collection and returns the available readings as integers, the way the Agent gets them. It
+// is for listings with one GPU: the names have no GPU labels, only the GPU instance ID and the active performance state.
+func collectReadings(c *Collector) (map[string]int64, error) {
+	if _, err := collecttest.CollectScalarSeries(c); err != nil {
+		return nil, err
+	}
+	readings := make(map[string]int64)
+	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(name string, labels metrix.LabelView, value float64) {
+		if math.IsNaN(value) {
+			return
+		}
+		if state, ok := labels.Get("gpu_performance_state"); ok {
+			if value == 0 {
+				return
+			}
+			name += "_" + state
+		}
+		if id, ok := labels.Get("gpu_instance_id"); ok {
+			name = id + "/" + name
+		}
+		readings[name] = int64(value)
+	})
+	return readings, nil
 }

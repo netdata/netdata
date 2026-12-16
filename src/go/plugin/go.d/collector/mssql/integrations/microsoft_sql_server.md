@@ -34,15 +34,16 @@ so the job cannot start. Charts appear only for what the instance actually has a
 | Area | Charts appear |
 |:-----|:--------------|
 | Instance: connections, batch requests, compilations, SQL errors, buffer manager, memory, process and OS memory | Always |
-| Database: transactions, transaction log usage and growth, data and log file sizes, I/O stall, state | For every database |
+| Database: transactions, transaction log usage and growth, data and log file sizes, I/O stall, state | For every database; data file sizes and I/O stall need `VIEW ANY DEFINITION` |
 | Locks and waits | For every lock resource type and wait type observed |
 | SQL Server Agent jobs: enabled state, last execution result, duration, age, current run time | When the instance has SQL Server Agent (not on Express) and the login can read `msdb` |
 | Replication: publication status, warnings, latency, subscriptions | When the instance is a distributor and the login can read the `distribution` database |
-| Always On Availability Groups: group, replica, database replica, WSFC cluster health, automatic page repair | When Always On is enabled on the instance |
+| Always On Availability Groups: group, replica, database replica, WSFC cluster health, automatic page repair | When Always On is enabled on the instance; the group, replica and database replica charts need `VIEW ANY DEFINITION` |
 
-Three Functions add on-demand troubleshooting from the dashboard: `top-queries` lists the most expensive query
-patterns from Query Store or the plan cache, `deadlock-info` shows the most recent deadlock graph, and
-`error-info` lists recent SQL errors from an Extended Events session. See Live Data below.
+Four Functions add on-demand troubleshooting from the dashboard: `top-queries` lists the most expensive query
+patterns from Query Store or the plan cache, `query-history` lists the queries that ran in the timeframe you
+select, `deadlock-info` shows the most recent deadlock graph, and `error-info` lists recent SQL errors from an
+Extended Events session. See Live Data below.
 
 
 The collector connects to the instance over TCP with the Tabular Data Stream (TDS) protocol, using the `dsn`
@@ -71,16 +72,16 @@ This collector is supported on all platforms.
 This collector supports collecting metrics from multiple instances of this integration.
 
 The monitoring login needs these grants. `VIEW SERVER STATE` is the only mandatory one; without an optional
-grant the collector keeps running and omits the affected charts.
+grant the collector keeps running, and the charts it feeds are missing or stay empty.
 
 | Grant | Needed for |
 |:------|:-----------|
 | `VIEW SERVER STATE` | All metrics (dynamic management views and performance counters). On SQL Server 2022 and later the narrower `VIEW SERVER PERFORMANCE STATE` can be granted instead. |
-| `VIEW ANY DEFINITION` | Data file size and I/O stall values (read through `sys.master_files`; without it those charts exist but stay empty) and Always On Availability Group charts (availability group catalog views) |
+| `VIEW ANY DEFINITION` | Data file size and I/O stall charts (`sys.master_files`), and the Always On group, replica and database replica charts (availability group catalog views) |
 | `SELECT` on `msdb.dbo.sysjobs` | SQL Server Agent job status chart |
 | `SELECT` on `msdb.dbo.sysjobhistory` and `msdb.dbo.sysjobactivity` | SQL Server Agent job execution charts |
 | `SELECT` on `distribution.dbo.MSreplication_monitordata`, `MSpublications` and `MSsubscriptions` | Replication charts (distributor instances only) |
-| `VIEW DATABASE STATE` (SQL Server 2016 to 2019) or `VIEW DATABASE PERFORMANCE STATE` (2022 and later) in each user database | `top-queries` reading Query Store; see the Function's prerequisites under Live Data |
+| A database user for the login in each user database with Query Store on | Query Store history: required by `query-history`; without any, `top-queries` reads the plan cache |
 
 The login only reads. No `ALTER`, `EXECUTE`, or write permission is needed.
 
@@ -105,9 +106,14 @@ This integration doesn't support auto-detection.
   was cut short by an Agent service crash can show as running until Agent starts a new session.
 - A job that succeeded with failed intermediate steps is reported as `warning` only while that step history
   still exists; if the history is purged before collection, it is reported as `ok`.
+- Whether Always On is enabled is checked once, when the job starts. Restart the job after enabling it.
+- The redo rate of an availability database is SQL Server's average over the time it has spent redoing since
+  startup, not the rate right now.
 - `top-queries` returns at most `functions.top_queries.limit` query patterns (500) from the last
   `functions.top_queries.time_window_days` days (7), with query text cut at 4096 characters. `error-info`
   returns at most the same number of rows. `deadlock-info` returns only the most recent deadlock.
+- `query-history` shows totals per query, not single executions, and only what Query Store recorded and still
+  keeps (30 days by default). It returns at most `functions.query_history.limit` queries (500).
 
 
 #### Performance Impact
@@ -118,10 +124,11 @@ queries grow with the number of databases and replicas but typically finish in m
 `update_every` to lower the query rate.
 
 Functions are heavier and run only when requested: `top-queries` aggregates Query Store runtime statistics
-or scans the plan cache, and `error-info` and `deadlock-info` read Extended Events files, which for the
-built-in `system_health` session can hold about 1 GB. They use a separate connection but compete with your
-workload for SQL Server CPU and I/O. Lower `functions.top_queries.time_window_days`, or set
-`functions.<name>.disabled: yes` for Functions you do not need.
+or scans the plan cache, `query-history` aggregates Query Store over the selected timeframe, and `error-info`
+and `deadlock-info` read Extended Events files, which for the built-in `system_health` session can hold about
+1 GB. They use a separate connection but compete with your workload for SQL Server CPU and I/O. Lower
+`functions.top_queries.time_window_days`, or set `functions.<name>.disabled: yes` for Functions you do not
+need.
 
 
 ## Setup
@@ -252,24 +259,27 @@ The following options can be defined globally: `update_every`, `autodetection_re
 |  | timeout | Query timeout, in seconds. | 5 | no |
 |  | vnode | Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes). |  | no |
 |  | [ha](#option-base-ha) | Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group. |  | no |
-| **SQL Agent** | [collect_disabled_jobs](#option-sql-agent-collect-disabled-jobs) | Also create execution charts for disabled SQL Server Agent jobs. The enabled/disabled status chart always covers every job. | no | no |
 | **Cloud Auth** | cloud_auth.provider | Authentication provider for Azure SQL Managed Instance. `none` uses the credentials in `dsn`; `azure_ad` signs in with a Microsoft Entra ID token. | none | no |
 |  | [cloud_auth.azure_ad.mode](#option-cloud-auth-cloud-auth-azure-ad-mode) | How Netdata obtains the Microsoft Entra ID token. `service_principal` uses an app registration with a client secret, `managed_identity` the identity of the Azure resource running Netdata, and `default` the Azure SDK credential chain. | default | yes |
 |  | cloud_auth.azure_ad.mode_service_principal.tenant_id | Directory (tenant) ID of the Microsoft Entra tenant that holds the service principal. Required in `service_principal` mode. |  | no |
 |  | cloud_auth.azure_ad.mode_service_principal.client_id | Application (client) ID of the service principal. Required in `service_principal` mode. |  | no |
 |  | cloud_auth.azure_ad.mode_service_principal.client_secret | Client secret of the service principal. Required in `service_principal` mode. |  | no |
 |  | cloud_auth.azure_ad.mode_managed_identity.client_id | Client ID of a user-assigned managed identity. Leave empty to use the system-assigned identity of the Azure resource. |  | no |
-| **Functions** | functions.top_queries.disabled | Disable the top-queries Function. | no | no |
-|  | functions.top_queries.timeout | Query timeout for top-queries requests, in seconds, independent of the metrics `timeout`. Zero uses the built-in 30 seconds. | 30 | no |
-|  | [functions.top_queries.limit](#option-functions-functions-top-queries-limit) | Maximum number of query patterns top-queries returns. Zero uses the built-in 500. | 500 | no |
-|  | [functions.top_queries.time_window_days](#option-functions-functions-top-queries-time-window-days) | Days of query statistics top-queries covers. Zero uses the built-in 7 days; -1 covers all retained history. | 7 | no |
-|  | functions.deadlock_info.disabled | Disable the deadlock-info Function. | no | no |
-|  | functions.deadlock_info.timeout | Query timeout for deadlock-info requests, in seconds, independent of the metrics `timeout`. Zero uses the built-in 30 seconds. | 30 | no |
-|  | [functions.deadlock_info.use_ring_buffer](#option-functions-functions-deadlock-info-use-ring-buffer) | Read deadlock reports from the ring_buffer target of the built-in `system_health` session instead of its event_file target. | no | no |
-|  | functions.error_info.disabled | Disable the error-info Function. | no | no |
-|  | functions.error_info.timeout | Query timeout for error-info requests, in seconds, independent of the metrics `timeout`. Zero uses the built-in 30 seconds. | 30 | no |
+| **SQL Agent** | [collect_disabled_jobs](#option-sql-agent-collect-disabled-jobs) | Also create execution charts for disabled SQL Server Agent jobs. The enabled/disabled status chart always covers every job. | no | no |
+| **Functions** | functions.top_queries.disabled | Turns off the `top-queries` Function. | no | no |
+|  | functions.top_queries.timeout | Query timeout for `top-queries` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds. | 30 | no |
+|  | [functions.top_queries.limit](#option-functions-functions-top-queries-limit) | Maximum number of query patterns `top-queries` returns. Zero uses the built-in 500. | 500 | no |
+|  | [functions.top_queries.time_window_days](#option-functions-functions-top-queries-time-window-days) | How many days of query statistics `top-queries` covers. Zero uses the built-in 7 days; -1 covers all retained history. | 7 | no |
+|  | functions.query_history.disabled | Turns off the `query-history` Function. | no | no |
+|  | functions.query_history.timeout | Query timeout for `query-history` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds. | 30 | no |
+|  | [functions.query_history.limit](#option-functions-functions-query-history-limit) | Maximum number of queries `query-history` returns. Zero uses the built-in 500. | 500 | no |
+|  | functions.deadlock_info.disabled | Turns off the `deadlock-info` Function. | no | no |
+|  | functions.deadlock_info.timeout | Query timeout for `deadlock-info` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds. | 30 | no |
+|  | [functions.deadlock_info.use_ring_buffer](#option-functions-functions-deadlock-info-use-ring-buffer) | Read deadlocks from the in-memory `ring_buffer` target of the built-in `system_health` session instead of its event files. | no | no |
+|  | functions.error_info.disabled | Turns off the `error-info` Function. | no | no |
+|  | functions.error_info.timeout | Query timeout for `error-info` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds. | 30 | no |
 |  | [functions.error_info.session_name](#option-functions-functions-error-info-session-name) | Name of the server-scoped Extended Events session that captures `error_reported` events. | netdata_errors | no |
-|  | [functions.error_info.use_ring_buffer](#option-functions-functions-error-info-use-ring-buffer) | Read error events from the session's ring_buffer target instead of its event_file target. | no | no |
+|  | [functions.error_info.use_ring_buffer](#option-functions-functions-error-info-use-ring-buffer) | Read errors from the in-memory `ring_buffer` target of the session instead of its event files. | no | no |
 
 <a id="option-base-dsn"></a>
 ##### dsn
@@ -312,13 +322,6 @@ Agent, so do not share such a job. A collector that recognizes such a target ref
 set: set `name` only when that address reaches the same service on every Agent. For most collectors, a value that
 names no target, such as a secret reference, leaves the job identified by its name.
 
-<a id="option-sql-agent-collect-disabled-jobs"></a>
-##### collect_disabled_jobs
-
-Each disabled job then gets the same four execution charts as an enabled one: last execution status,
-duration, age, and current run time. The stock last-execution alerts still fire only for enabled jobs.
-
-
 <a id="option-cloud-auth-cloud-auth-azure-ad-mode"></a>
 ##### cloud_auth.azure_ad.mode
 
@@ -327,43 +330,54 @@ preselects `default`. The `default` chain tries environment credentials, a manag
 developer sign-ins in turn, which suits development more than production.
 
 
+<a id="option-sql-agent-collect-disabled-jobs"></a>
+##### collect_disabled_jobs
+
+Each disabled job then gets the same four execution charts as an enabled one: last execution status,
+duration, age, and current run time. The stock last-execution alerts still fire only for enabled jobs.
+
+
 <a id="option-functions-functions-top-queries-limit"></a>
 ##### functions.top_queries.limit
 
-The same limit caps the number of rows `error-info` returns.
+The same limit caps the rows `error-info` returns.
 
 
 <a id="option-functions-functions-top-queries-time-window-days"></a>
 ##### functions.top_queries.time_window_days
 
-With Query Store, the window selects the runtime statistics intervals to aggregate. On the plan-cache
-fallback it keeps only plans executed within the window, because the plan cache has no interval
-history. Shorter windows make the query cheaper on busy servers.
+Query Store adds up the statistics recorded in the window. The plan cache keeps no history, so there the
+window selects the plans that last ran within it. A shorter window makes the query cheaper on a busy
+server.
+
+
+<a id="option-functions-functions-query-history-limit"></a>
+##### functions.query_history.limit
+
+When more queries ran in the selected timeframe, the Function returns those that rank highest by the
+selected sort column.
 
 
 <a id="option-functions-functions-deadlock-info-use-ring-buffer"></a>
 ##### functions.deadlock_info.use_ring_buffer
 
-The ring buffer is volatile: its contents are lost on restart or failover and its capacity is small, so
-older deadlocks disappear sooner than from the event files, and parsing it costs more CPU on the server.
-Applies to SQL Server and Azure SQL Managed Instance. Azure SQL Database has no `system_health`
-session, so `deadlock-info` is unavailable there regardless of this option.
+The ring buffer is small and is emptied by a restart or failover, so older deadlocks disappear sooner
+than from the event files. Reading it also costs the server more CPU.
 
 
 <a id="option-functions-functions-error-info-session-name"></a>
 ##### functions.error_info.session_name
 
-Create the session as described under Live Data. When it is missing or its target is unavailable, SQL
-Server and Managed Instance fall back to the built-in `system_health` session, which records only
-selected errors.
+Create the session as described under Live Data. When it cannot be read, `error-info` falls back to the
+built-in `system_health` session, which records only some errors.
 
 
 <a id="option-functions-functions-error-info-use-ring-buffer"></a>
 ##### functions.error_info.use_ring_buffer
 
-Use it where event files cannot be stored, such as Managed Instance without configured Blob Storage. The session
-must be running; events are lost on restart or failover, capacity is limited, and XML parsing costs more
-CPU than reading event files.
+Use it where event files cannot be stored, such as a managed instance without Azure Blob Storage. The
+session must be running. Its events are lost on restart or failover, and reading them costs the server
+more CPU.
 
 
 
@@ -510,26 +524,6 @@ jobs:
 ```
 </details>
 
-###### Multi-instance
-
-> **Note**: When you define multiple jobs, their names must be unique.
-
-Several instances monitored by one Agent.
-
-
-<details open><summary>Config</summary>
-
-```yaml
-jobs:
-  - name: production
-    dsn: "sqlserver://netdata_user:password@prod-sql:1433"
-
-  - name: development
-    dsn: "sqlserver://netdata_user:password@dev-sql:1433"
-
-```
-</details>
-
 ###### Metrics only, no Functions
 
 The Functions return raw query text, which can contain personal or business data. Disable them where
@@ -544,6 +538,8 @@ jobs:
     dsn: "sqlserver://netdata_user:password@localhost:1433"
     functions:
       top_queries:
+        disabled: yes
+      query_history:
         disabled: yes
       deadlock_info:
         disabled: yes
@@ -569,6 +565,23 @@ jobs:
       error_info:
         session_name: app_errors
         use_ring_buffer: yes
+
+```
+</details>
+
+###### Multi-instance
+
+Monitor several instances from one Agent. Job names must be unique.
+
+<details open><summary>Config</summary>
+
+```yaml
+jobs:
+  - name: production
+    dsn: "sqlserver://netdata_user:password@prod-sql:1433"
+
+  - name: development
+    dsn: "sqlserver://netdata_user:password@dev-sql:1433"
 
 ```
 </details>
@@ -607,33 +620,33 @@ This scope has no labels.
 
 Metrics:
 
-| Metric | Description | Dimensions | Unit | SQL Server | Azure SQL Managed Instance |
-|:------|:------------|:----------|:----|:---:|:---:|
-| mssql.user_connections | User connections | user | connections | • | • |
-| mssql.session_connections | Session connections | user, internal | connections | • | • |
-| mssql.blocked_processes | Blocked processes | blocked | processes | • | • |
-| mssql.batch_requests | Batch requests | batch | requests/s | • | • |
-| mssql.compilations | SQL compilations | compilations | compilations/s | • | • |
-| mssql.recompilations | SQL re-compilations | recompilations | recompilations/s | • | • |
-| mssql.auto_param_attempts | Auto-parameterization attempts | total, safe, failed | attempts/s | • | • |
-| mssql.sql_errors | SQL errors | errors | errors/s | • | • |
-| mssql.buffer_cache_hit_ratio | Buffer cache hit ratio | hit_ratio | percentage | • | • |
-| mssql.buffer_page_life_expectancy | Buffer page life expectancy | life_expectancy | seconds | • | • |
-| mssql.buffer_page_iops | Buffer page I/O | read, written | pages/s | • | • |
-| mssql.buffer_checkpoint_pages | Buffer checkpoint pages flushed | flushed | pages/s | • | • |
-| mssql.buffer_page_lookups | Buffer page lookups | lookups | lookups/s | • | • |
-| mssql.buffer_lazy_writes | Buffer lazy writes | lazy_writes | writes/s | • | • |
-| mssql.memory_total | Total server memory | memory | bytes | • | • |
-| mssql.memory_connection | Connection memory | memory | bytes | • | • |
-| mssql.memory_pending_grants | Pending memory grants | pending | processes | • | • |
-| mssql.memory_external_benefit | External benefit of memory | benefit | benefit | • | • |
-| mssql.page_splits | Page splits | page | splits/s | • | • |
-| mssql.process_memory_resident | Process resident memory (working set) | resident | bytes | • | • |
-| mssql.process_memory_virtual | Process virtual memory committed | virtual | bytes | • | • |
-| mssql.process_memory_utilization | Process memory utilization | utilization | percentage | • | • |
-| mssql.process_page_faults | Process page faults | page_faults | faults | • | • |
-| mssql.os_memory | OS physical memory | used, available | bytes | • | • |
-| mssql.os_pagefile | OS page file | used, available | bytes | • | • |
+| Metric | Description | Dimensions | Unit |
+|:------|:------------|:----------|:----|
+| mssql.user_connections | User connections | user | connections |
+| mssql.session_connections | Session connections | user, internal | connections |
+| mssql.blocked_processes | Blocked processes | blocked | processes |
+| mssql.batch_requests | Batch requests | batch | requests/s |
+| mssql.compilations | SQL compilations | compilations | compilations/s |
+| mssql.recompilations | SQL re-compilations | recompilations | recompilations/s |
+| mssql.auto_param_attempts | Auto-parameterization attempts | total, safe, failed | attempts/s |
+| mssql.sql_errors | SQL errors | errors | errors/s |
+| mssql.buffer_cache_hit_ratio | Buffer cache hit ratio | hit_ratio | percentage |
+| mssql.buffer_page_life_expectancy | Buffer page life expectancy | life_expectancy | seconds |
+| mssql.buffer_page_iops | Buffer page I/O | read, written | pages/s |
+| mssql.buffer_checkpoint_pages | Buffer checkpoint pages flushed | flushed | pages/s |
+| mssql.buffer_page_lookups | Buffer page lookups | lookups | lookups/s |
+| mssql.buffer_lazy_writes | Buffer lazy writes | lazy_writes | writes/s |
+| mssql.memory_total | Total server memory | memory | bytes |
+| mssql.memory_connection | Connection memory | memory | bytes |
+| mssql.memory_pending_grants | Pending memory grants | pending | processes |
+| mssql.memory_external_benefit | External benefit of memory | benefit | benefit |
+| mssql.page_splits | Page splits | page | splits/s |
+| mssql.process_memory_resident | Process resident memory (working set) | resident | bytes |
+| mssql.process_memory_virtual | Process virtual memory committed | virtual | bytes |
+| mssql.process_memory_utilization | Process memory utilization | utilization | percentage |
+| mssql.process_page_faults | Process page faults | page_faults | faults |
+| mssql.os_memory | OS physical memory | used, available | bytes |
+| mssql.os_pagefile | OS page file | used, available | bytes |
 
 
 ### Per database
@@ -648,27 +661,27 @@ Labels:
 
 Metrics:
 
-| Metric | Description | Dimensions | Unit | SQL Server | Azure SQL Managed Instance |
-|:------|:------------|:----------|:----|:---:|:---:|
-| mssql.database_active_transactions | Active transactions | active | transactions | • | • |
-| mssql.database_transactions | Transactions | transactions | transactions/s | • | • |
-| mssql.database_write_transactions | Write transactions | write | transactions/s | • | • |
-| mssql.database_log_flushes | Log flushes | flushes | flushes/s | • | • |
-| mssql.database_log_flushed | Log bytes flushed | flushed | bytes/s | • | • |
-| mssql.database_log_growths | Database log growths | growths | growths | • | • |
-| mssql.database_log_file_size | Transaction log file size | used, free | bytes | • | • |
-| mssql.database_log_percent_used | Transaction log space utilization | used | percentage | • | • |
-| mssql.database_log_truncations_shrinks | Transaction log truncations and shrinks | truncations, shrinks | events/s | • | • |
-| mssql.database_io_stall | Database I/O stall time | read, write | ms | • | • |
-| mssql.database_data_file_size | Data file size | size | bytes | • | • |
-| mssql.database_backup_restore_throughput | Backup/Restore throughput | throughput | bytes/s | • | • |
-| mssql.database_state | Database state | online, restoring, recovering, pending, suspect, emergency, offline | state | • | • |
-| mssql.database_read_only | Database read-only status | read_only, read_write | status | • | • |
+| Metric | Description | Dimensions | Unit |
+|:------|:------------|:----------|:----|
+| mssql.database_active_transactions | Active transactions | active | transactions |
+| mssql.database_transactions | Transactions | transactions | transactions/s |
+| mssql.database_write_transactions | Write transactions | write | transactions/s |
+| mssql.database_log_flushes | Log flushes | flushes | flushes/s |
+| mssql.database_log_flushed | Log bytes flushed | flushed | bytes/s |
+| mssql.database_log_growths | Database log growths | growths | growths |
+| mssql.database_log_file_size | Transaction log file size | used, free | bytes |
+| mssql.database_log_percent_used | Transaction log space utilization | used | percentage |
+| mssql.database_log_truncations_shrinks | Transaction log truncations and shrinks | truncations, shrinks | events/s |
+| mssql.database_io_stall | Database I/O stall time | read, write | ms |
+| mssql.database_data_file_size | Data file size | size | bytes |
+| mssql.database_backup_restore_throughput | Backup/Restore throughput | throughput | bytes/s |
+| mssql.database_state | Database state | emergency, offline, online, pending, recovering, restoring, suspect | state |
+| mssql.database_read_only | Database read-only status | read_only, read_write | status |
 
 
-### Per lock stats
+### Per lock resource type
 
-One lock resource type, as reported by the Locks performance counters.
+One type of resource that SQL Server locks, such as a key, a page or a database.
 
 Labels:
 
@@ -678,29 +691,29 @@ Labels:
 
 Metrics:
 
-| Metric | Description | Dimensions | Unit | SQL Server | Azure SQL Managed Instance |
-|:------|:------------|:----------|:----|:---:|:---:|
-| mssql.lock_stats_deadlocks | Deadlocks by lock resource type | deadlocks | deadlocks/s | • | • |
-| mssql.lock_stats_waits | Lock waits by lock resource type | waits | waits/s | • | • |
-| mssql.lock_stats_timeouts | Lock timeouts by lock resource type | timeouts | timeouts/s | • | • |
-| mssql.lock_stats_requests | Lock requests by lock resource type | requests | requests/s | • | • |
+| Metric | Description | Dimensions | Unit |
+|:------|:------------|:----------|:----|
+| mssql.lock_stats_deadlocks | Deadlocks by lock resource type | deadlocks | deadlocks/s |
+| mssql.lock_stats_waits | Lock waits by lock resource type | waits | waits/s |
+| mssql.lock_stats_timeouts | Lock timeouts by lock resource type | timeouts | timeouts/s |
+| mssql.lock_stats_requests | Lock requests by lock resource type | requests | requests/s |
 
 
-### Per lock resource
+### Per locked resource type
 
-One lock resource type with locks currently granted or waiting, from `sys.dm_tran_locks`.
+One lock resource type that has locks granted or waited for right now in a user database.
 
 Labels:
 
 | Label      | Description     |
 |:-----------|:----------------|
-| resource | Lock resource type (Database, File, Object, Page, Key, etc.) |
+| resource | Lock resource type (DATABASE, FILE, OBJECT, PAGE, KEY, etc.) |
 
 Metrics:
 
-| Metric | Description | Dimensions | Unit | SQL Server | Azure SQL Managed Instance |
-|:------|:------------|:----------|:----|:---:|:---:|
-| mssql.locks_by_resource | Locks by resource type | locks | locks | • | • |
+| Metric | Description | Dimensions | Unit |
+|:------|:------------|:----------|:----|
+| mssql.locks_by_resource | Locks by resource type | locks | locks |
 
 
 ### Per wait type
@@ -716,18 +729,18 @@ Labels:
 
 Metrics:
 
-| Metric | Description | Dimensions | Unit | SQL Server | Azure SQL Managed Instance |
-|:------|:------------|:----------|:----|:---:|:---:|
-| mssql.wait_total_time | Total wait time | duration | ms | • | • |
-| mssql.wait_resource_time | Resource wait time | duration | ms | • | • |
-| mssql.wait_signal_time | Signal wait time | duration | ms | • | • |
-| mssql.wait_max_time | Maximum wait time | max_time | ms | • | • |
-| mssql.wait_count | Wait count | waits | waits/s | • | • |
+| Metric | Description | Dimensions | Unit |
+|:------|:------------|:----------|:----|
+| mssql.wait_total_time | Total wait time | duration | ms |
+| mssql.wait_resource_time | Resource wait time | duration | ms |
+| mssql.wait_signal_time | Signal wait time | duration | ms |
+| mssql.wait_max_time | Maximum wait time | max_time | ms |
+| mssql.wait_count | Wait count | waits | waits/s |
 
 
-### Per job
+### Per SQL Server Agent job
 
-One SQL Server Agent job. Execution charts exist for enabled jobs, and for disabled jobs only when `collect_disabled_jobs` is set. Not available on Azure SQL Database.
+One SQL Server Agent job; a disabled job has only the status chart unless `collect_disabled_jobs` is set.
 
 Labels:
 
@@ -737,16 +750,16 @@ Labels:
 
 Metrics:
 
-| Metric | Description | Dimensions | Unit | SQL Server | Azure SQL Managed Instance |
-|:------|:------------|:----------|:----|:---:|:---:|
-| mssql.job_status | Job status | enabled, disabled | status | • |   |
-| mssql.job_last_execution_status | Job last execution status | unknown, ok, warning, error, canceled | status | • |   |
-| mssql.job_last_execution_duration | Job last execution duration | duration | seconds | • |   |
-| mssql.job_last_execution_age | Job last execution age | age | seconds | • |   |
-| mssql.job_current_execution_time | Job current execution time | duration | seconds | • |   |
+| Metric | Description | Dimensions | Unit |
+|:------|:------------|:----------|:----|
+| mssql.job_status | Job status | enabled, disabled | status |
+| mssql.job_last_execution_status | Job last execution status | unknown, ok, warning, error, canceled | status |
+| mssql.job_last_execution_duration | Job last execution duration | duration | seconds |
+| mssql.job_last_execution_age | Job last execution age | age | seconds |
+| mssql.job_current_execution_time | Job current execution time | duration | seconds |
 
 
-### Per replication
+### Per publication
 
 One publication on a distributor instance.
 
@@ -759,17 +772,17 @@ Labels:
 
 Metrics:
 
-| Metric | Description | Dimensions | Unit | SQL Server | Azure SQL Managed Instance |
-|:------|:------------|:----------|:----|:---:|:---:|
-| mssql.replication_status | Replication status | started, succeeded, in_progress, idle, retrying, failed | status | • | • |
-| mssql.replication_warning | Replication warnings | expiration, latency, merge_expiration, merge_slow_duration, merge_fast_duration, merge_fast_speed, merge_slow_speed | flags | • | • |
-| mssql.replication_latency | Replication latency | average, best, worst | seconds | • | • |
-| mssql.replication_subscriptions | Replication subscriptions | total, agents_running | subscriptions | • | • |
+| Metric | Description | Dimensions | Unit |
+|:------|:------------|:----------|:----|
+| mssql.replication_status | Replication status | failed, idle, in_progress, retrying, started, succeeded | status |
+| mssql.replication_warning | Replication warnings | expiration, latency, merge_expiration, merge_fast_duration, merge_fast_speed, merge_slow_duration, merge_slow_speed | flags |
+| mssql.replication_latency | Replication latency | average, best, worst | seconds |
+| mssql.replication_subscriptions | Replication subscriptions | total, agents_running | subscriptions |
 
 
 ### Per availability group
 
-One Always On Availability Group the instance takes part in. The threads chart requires SQL Server 2019 or later.
+One Always On Availability Group the instance takes part in; the threads chart needs SQL Server 2019 or later.
 
 Labels:
 
@@ -779,16 +792,16 @@ Labels:
 
 Metrics:
 
-| Metric | Description | Dimensions | Unit | SQL Server | Azure SQL Managed Instance |
-|:------|:------------|:----------|:----|:---:|:---:|
-| mssql.ag_sync_health | Availability group synchronization health | not_healthy, partially_healthy, healthy | state | • | • |
-| mssql.ag_recovery_health | Availability group recovery health | primary_online, primary_in_progress, secondary_online, secondary_in_progress | state | • | • |
-| mssql.ag_threads | Availability group threads | capture, redo, parallel_redo | threads | • | • |
+| Metric | Description | Dimensions | Unit |
+|:------|:------------|:----------|:----|
+| mssql.ag_sync_health | Availability group synchronization health | healthy, not_healthy, partially_healthy | state |
+| mssql.ag_recovery_health | Availability group recovery health | primary_in_progress, primary_online, secondary_in_progress, secondary_online | state |
+| mssql.ag_threads | Availability group threads | capture, redo, parallel_redo | threads |
 
 
 ### Per availability group replica
 
-One replica of an availability group. On a secondary replica the state views describe only the local replica.
+One replica of an availability group; a secondary replica reports only itself.
 
 Labels:
 
@@ -801,16 +814,16 @@ Labels:
 
 Metrics:
 
-| Metric | Description | Dimensions | Unit | SQL Server | Azure SQL Managed Instance |
-|:------|:------------|:----------|:----|:---:|:---:|
-| mssql.ag_replica_role | Availability group replica role | primary, secondary, resolving, unknown | state | • | • |
-| mssql.ag_replica_connected_state | Availability group replica connected state | connected, disconnected, unknown | state | • | • |
-| mssql.ag_replica_sync_health | Availability group replica synchronization health | not_healthy, partially_healthy, healthy | state | • | • |
+| Metric | Description | Dimensions | Unit |
+|:------|:------------|:----------|:----|
+| mssql.ag_replica_role | Availability group replica role | primary, resolving, secondary, unknown | state |
+| mssql.ag_replica_connected_state | Availability group replica connected state | connected, disconnected, unknown | state |
+| mssql.ag_replica_sync_health | Availability group replica synchronization health | healthy, not_healthy, partially_healthy | state |
 
 
 ### Per availability group database replica
 
-One database within an availability group replica; secondary lag requires SQL Server 2016+, and redo rate averages bytes redone over active redo time since SQL Server startup.
+One database of an availability group replica; secondary lag needs SQL Server 2016 or later.
 
 Labels:
 
@@ -822,18 +835,18 @@ Labels:
 
 Metrics:
 
-| Metric | Description | Dimensions | Unit | SQL Server | Azure SQL Managed Instance |
-|:------|:------------|:----------|:----|:---:|:---:|
-| mssql.ag_db_sync_state | AG database synchronization state | not_synchronizing, synchronizing, synchronized, reverting, initializing | state | • | • |
-| mssql.ag_db_log_send_queue | AG database log send queue size | queue_size | bytes | • | • |
-| mssql.ag_db_log_send_rate | AG database log send rate | send_rate | bytes/s | • | • |
-| mssql.ag_db_redo_queue | AG database redo queue size | queue_size | bytes | • | • |
-| mssql.ag_db_redo_rate | AG database redo rate | redo_rate | bytes/s | • | • |
-| mssql.ag_db_filestream_send_rate | AG database filestream send rate | send_rate | bytes/s | • | • |
-| mssql.ag_db_secondary_lag | AG database secondary lag | lag | seconds | • | • |
-| mssql.ag_db_suspended | AG database data movement suspended state | active, suspended | state | • | • |
-| mssql.ag_db_failover_readiness | AG database failover readiness | ready, not_ready | state | • | • |
-| mssql.ag_db_joined_state | AG database joined state | joined, not_joined | state | • | • |
+| Metric | Description | Dimensions | Unit |
+|:------|:------------|:----------|:----|
+| mssql.ag_db_sync_state | AG database synchronization state | initializing, not_synchronizing, reverting, synchronized, synchronizing | state |
+| mssql.ag_db_log_send_queue | AG database log send queue size | queue_size | bytes |
+| mssql.ag_db_log_send_rate | AG database log send rate | send_rate | bytes/s |
+| mssql.ag_db_redo_queue | AG database redo queue size | queue_size | bytes |
+| mssql.ag_db_redo_rate | AG database redo rate | redo_rate | bytes/s |
+| mssql.ag_db_filestream_send_rate | AG database filestream send rate | send_rate | bytes/s |
+| mssql.ag_db_secondary_lag | AG database secondary lag | lag | seconds |
+| mssql.ag_db_suspended | AG database data movement suspended state | active, suspended | state |
+| mssql.ag_db_failover_readiness | AG database failover readiness | not_ready, ready | state |
+| mssql.ag_db_joined_state | AG database joined state | joined, not_joined | state |
 
 
 ### Per WSFC cluster
@@ -844,9 +857,9 @@ This scope has no labels.
 
 Metrics:
 
-| Metric | Description | Dimensions | Unit | SQL Server | Azure SQL Managed Instance |
-|:------|:------------|:----------|:----|:---:|:---:|
-| mssql.ag_cluster_quorum_state | WSFC cluster quorum state | normal, forced, unknown | state | • | • |
+| Metric | Description | Dimensions | Unit |
+|:------|:------------|:----------|:----|
+| mssql.ag_cluster_quorum_state | WSFC cluster quorum state | forced, normal, unknown | state |
 
 
 ### Per WSFC cluster member
@@ -861,15 +874,15 @@ Labels:
 
 Metrics:
 
-| Metric | Description | Dimensions | Unit | SQL Server | Azure SQL Managed Instance |
-|:------|:------------|:----------|:----|:---:|:---:|
-| mssql.ag_cluster_member_state | WSFC cluster member state | up, down | state | • | • |
-| mssql.ag_cluster_member_quorum_votes | WSFC cluster member quorum votes | votes | votes | • | • |
+| Metric | Description | Dimensions | Unit |
+|:------|:------------|:----------|:----|
+| mssql.ag_cluster_member_state | WSFC cluster member state | down, up | state |
+| mssql.ag_cluster_member_quorum_votes | WSFC cluster member quorum votes | votes | votes |
 
 
-### Per AG page repair
+### Per repaired database
 
-One database with automatic page repair events.
+One availability database in which SQL Server has tried to repair damaged pages from another replica.
 
 Labels:
 
@@ -879,114 +892,77 @@ Labels:
 
 Metrics:
 
-| Metric | Description | Dimensions | Unit | SQL Server | Azure SQL Managed Instance |
-|:------|:------------|:----------|:----|:---:|:---:|
-| mssql.ag_page_repair | AG automatic page repair events | successful, failed | repairs | • | • |
+| Metric | Description | Dimensions | Unit |
+|:------|:------------|:----------|:----|
+| mssql.ag_page_repair | AG automatic page repair events | successful, failed | repairs |
 
 
 
 ## Live Data
 
-Three Functions run diagnostic queries on demand from the dashboard's Live tab. They keep the metrics
-connection available, but share SQL Server CPU, I/O and locks. They return raw query text, so restrict
-access to people who may see it.
+Four Functions run diagnostic queries when you open them in the dashboard: [Top Queries](#top-queries) lists the
+most expensive queries, [Query History](#query-history) lists the queries that ran in a selected timeframe,
+[Deadlock Info](#deadlock-info) explains the latest deadlock, and [Error Info](#error-info) lists recent SQL
+errors.
 
 
 ### Top Queries
 
-Retrieves aggregated SQL query performance metrics from Microsoft SQL Server, preferring [Query Store](https://learn.microsoft.com/en-us/sql/relational-databases/performance/monitoring-performance-by-using-the-query-store) runtime statistics and falling back to the plan cache.
+Shows the query patterns that cost the server most, with their calls, time, CPU, I/O, parallelism, memory and
+rows. Use it to find the queries worth tuning first. Netdata reads Query Store when it can, otherwise the plan
+cache. The `Source` column is shown only when the rows come from the plan cache:
 
-With Query Store, this function queries `sys.query_store_runtime_stats` and related views across all databases with Query Store enabled, aggregating execution statistics by query hash. It provides comprehensive timing, I/O, memory, and parallelism metrics.
+| Source | One row is | What it covers |
+|:---|:---|:---|
+| [Query Store](https://learn.microsoft.com/en-us/sql/relational-databases/performance/monitoring-performance-by-using-the-query-store), SQL Server 2016 and later | One query in one database. | The last `functions.top_queries.time_window_days` days. Survives restarts. |
+| [Plan cache](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-query-stats-transact-sql), when no database has Query Store on or the login cannot read it | One query hash across the whole instance. `Database` is one of the databases that ran it, and is empty for ad hoc batches. | Plans cached right now that ran within the same window. Lost on restart, recompilation and memory pressure. |
 
-Query Store was introduced in SQL Server 2016 (13.x). When it is missing or turned off everywhere, the function falls back to [`sys.dm_exec_query_stats`](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-query-stats-transact-sql), the plan cache, and the `Source` column reports which store answered. The plan cache differs in important ways:
-
-- It only covers plans that are cached right now. Statistics are lost on restart, recompilation, memory pressure, or `DBCC FREEPROCCACHE`, so they are not query history.
-- Rows are aggregated by query hash across the whole instance, not per database. `Database` is selected from the cached statements (currently the minimum value), so it is not reliable per-database attribution when the same query hash occurs in multiple databases, and it is empty for ad-hoc or prepared batches that carry no database context.
-- Standard deviation, memory grant, log bytes, and tempdb usage metrics are unavailable on the plan-cache source, so their columns are omitted. Plan-shape columns (hash match joins, merge joins, nested loops, sorts) remain present with empty values.
-- `time_window_days` filters on last execution time instead of aggregating a period, because the plan cache keeps no interval history.
-
-Use cases:
-- Identify slow or resource-intensive queries consuming excessive CPU time or memory
-- Analyze I/O patterns (logical reads, physical reads, writes) to detect bottlenecks
-- Monitor parallelism (DOP) and tempdb usage for capacity planning
-
-Query text is truncated at 4096 characters. Columns that the active source or SQL Server release does not provide are omitted.
+The plan cache has no standard deviation, memory, log or tempdb columns, and leaves the join and sort columns
+empty. Columns also follow the SQL Server version. System databases are left out, and query text is cut at 4096
+characters. Query Store is not read from databases that are offline, held in single-user mode, or on an Always
+On secondary that the login cannot read.
 
 
 | Aspect | Description |
 |:-------|:------------|
 | Name | `Mssql:top-queries` |
 | Require Cloud | yes |
-| Performance | On SQL Server and Azure SQL Managed Instance, Query Store queries span enabled user databases; the plan-cache fallback reads cached statements across the instance.<br/>• Execution time depends on retained Query Store history or qualifying cached statements and their text<br/>• Aggregation and latest-execution selection process the matching input before the default 500-row result limit<br/>• Error attribution also reads the configured Extended Events target or the system_health fallback. On Standard/Enterprise editions, system_health can retain about 1 GB of event files, which are scanned before selecting recent errors<br/>• Functions keep the metrics connection available, but compete for SQL Server CPU, I/O and locks<br/>• Bounded by `functions.top_queries.timeout`, independent of the metrics timeout |
-| Security | Query text may contain unmasked literal values including potentially sensitive data:<br/>• Personal information in WHERE clauses or INSERT values<br/>• Business data and internal identifiers<br/>• Access should be restricted to authorized personnel only |
-| Availability | Available when:<br/>• The collector has successfully connected<br/>• `functions.top_queries.disabled` is false<br/>• Query Store answers when the engine exposes it (SQL Server 2016 (13.x) and later, or Azure SQL Managed Instance) and it is enabled on at least one user database<br/>• Otherwise the plan cache (`sys.dm_exec_query_stats`) answers, which requires `query_hash`, available since SQL Server 2008<br/>• Returns HTTP 403 when required permissions are missing<br/>• Returns HTTP 499 when the caller cancels the request<br/>• Returns HTTP 503 if the collector is still initializing, the function is disabled, or neither Query Store nor the plan cache can answer<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out |
+| Performance | One query per request over all user databases with Query Store on, or over the plan cache, plus reads of the error events and, with Query Store, of the stored plans. The server aggregates everything in the time window before it returns the top rows, so a shorter `functions.top_queries.time_window_days` costs less. Error events read from `system_health` can mean scanning about 1 GB of files; the [dedicated session](#create-an-extended-events-session-for-error-capture) avoids that. Limited by `functions.top_queries.timeout`. |
+| Security | Query text can hold literal values, such as personal data in conditions or inserted values. Restrict access to authorized people, or turn the Function off with `functions.top_queries.disabled`. |
+| Availability | Needs SQL Server 2008 or later, or Azure SQL Managed Instance. Returns HTTP 403 when a grant is missing, HTTP 503 when the Function is turned off, and HTTP 504 when the query exceeds `functions.top_queries.timeout`. |
 
 #### Prerequisites
 
-##### Grant plan-cache access
+##### Give access to Query Store history
 
-Query Store is optional. SQL Server 2008–2014, and newer instances without an enabled Query Store,
-use the plan cache automatically. Grant the monitoring login the server permission for its version:
+Optional. Without this step the Function reads the plan cache, which needs no more than the grants of the
+monitoring login.
 
-```sql
--- SQL Server 2008–2019
-GRANT VIEW SERVER STATE TO [netdata_user];
-
--- SQL Server 2022 and later
-GRANT VIEW SERVER PERFORMANCE STATE TO [netdata_user];
-```
-
-
-##### Enable Query Store for persistent history
-
-On SQL Server 2016 and later, enable Query Store on the databases whose persistent query history
-you want to inspect. SQL Server and Azure SQL Managed Instance query all enabled user databases.
-These steps are not required for the plan-cache fallback.
-
-1. Verify Query Store state:
+1. Check which databases have Query Store on. It is on by default in databases created on SQL Server
+   2022 and later:
 
    ```sql
-   -- SQL Server and Azure SQL Managed Instance
    SELECT name, is_query_store_on
    FROM sys.databases
    WHERE name NOT IN ('master', 'tempdb', 'model', 'msdb');
-
    ```
 
-2. Enable Query Store where it is disabled:
+2. Turn it on where you want query history:
 
    ```sql
    ALTER DATABASE [YourDatabaseName] SET QUERY_STORE = ON;
    ```
 
-3. Grant the monitoring account the permissions required by your engine:
-
-   Map the login to a database user in every queried user database before granting the database
-   permission.
+3. Create a user for the monitoring login in **every** user database that has Query Store on. The
+   server-level grant of the login covers the rest. With a user in only some of the databases, the
+   Function can fail with HTTP 403.
 
    ```sql
-   -- SQL Server 2022+ and Azure SQL Managed Instance 2022+
-   GRANT VIEW SERVER PERFORMANCE STATE TO [netdata_user];
    USE [YourDatabaseName];
-   CREATE USER [netdata_user] FOR LOGIN [netdata_user]; -- once per database
-   GRANT VIEW DATABASE PERFORMANCE STATE TO [netdata_user];
-
-   -- SQL Server 2016-2019 and corresponding Managed Instance versions
-   GRANT VIEW SERVER STATE TO [netdata_user];
-   USE [YourDatabaseName];
-   CREATE USER [netdata_user] FOR LOGIN [netdata_user]; -- once per database
-   GRANT VIEW DATABASE STATE TO [netdata_user];
-
+   CREATE USER [netdata_user] FOR LOGIN [netdata_user];
    ```
 
-:::info
-
-- Query Store is available in SQL Server 2016+ and Azure SQL Managed Instance
-- Requires ALTER DATABASE permission to enable Query Store
-- Query Store queries exclude system databases (master, tempdb, model, msdb). The plan cache excludes
-  statements identified as belonging to those databases, but can include statements with unknown database context
-
-:::
+To verify, open Top Queries: the `Source` column is hidden when Query Store answers.
 
 
 
@@ -994,105 +970,238 @@ These steps are not required for the plan-cache fallback.
 
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
-| Filter By | select | Select the primary sort column. The available options depend on your SQL Server version and include metrics like total execution time, number of calls, CPU time, logical I/O, memory grants, and more. Default is Total Time to focus on most resource-intensive queries. | yes | totalTime |  |
+| Filter By | select | The column that ranks the queries; the highest are returned, up to `functions.top_queries.limit`. The choices follow the statistics source and the SQL Server version. | yes | totalTime |  |
 
 #### Returns
 
-Aggregated query execution statistics from Query Store runtime views, or from the plan cache when Query Store is unavailable, providing performance analysis across all monitored databases. Each row represents a unique query pattern (normalized query hash) with cumulative metrics across all its executions.
+One row per query; what a row covers depends on the source, as described above.
 
 | Column | Type | Unit | Visibility | Description |
 |:-------|:-----|:-----|:-----------|:------------|
-| Source | string |  | hidden | Statistics store that produced the row: query-store or plan-cache. Hidden while Query Store answers; shown on the plan-cache fallback, where the numbers cover only currently cached plans. |
-| Query Hash | string |  | hidden | Unique hash identifier for the normalized query pattern. Queries with identical structure but different literal values share the same digest. |
-| Query | string |  |  | The SQL query text with literal values truncated at 4096 characters. Use this to identify the actual SQL being executed and spot parameterized queries or injection risks. |
-| Database | string |  |  | Database name where the query was executed. Essential for multi-database analysis to identify which database is experiencing query load. |
-| Calls | integer |  |  | Total number of times this query pattern has been executed. High values indicate frequently run queries that may impact server performance significantly. |
-| Error Attribution | string |  |  | Status of error detail attribution for this query. Values: enabled, no_data, not_enabled, not_supported. |
-| Error Number | integer |  |  | Most recent error number observed for this query (when error attribution is enabled). |
-| Error State | integer |  | hidden | SQL Server error state for the most recent error (when error attribution is enabled). |
-| Error Message | string |  |  | Most recent error message for this query (when error attribution is enabled). |
-| Hash Match Joins | integer |  |  | Count of Hash Match join operators across all stored plans for this query. |
-| Merge Joins | integer |  |  | Count of Merge Join operators across all stored plans for this query. |
-| Nested Loops | integer |  |  | Count of Nested Loops operators across all stored plans for this query. |
-| Sorts | integer |  |  | Count of Sort operators across all stored plans for this query. |
-| Total Time | duration | milliseconds |  | Cumulative execution time across all query executions. This is a key metric for identifying the most resource-intensive queries in terms of total server time consumption. |
-| Avg Time | duration | milliseconds |  | Average execution time per query run, calculated as weighted average when execution count is greater than zero. Compare with Total Time to determine if individual executions or high frequency drives resource usage. |
-| Last Time | duration | milliseconds | hidden | Execution time of the most recent execution for this query pattern. Useful for identifying recent performance changes or individual outlier executions. |
-| Min Time | duration | milliseconds | hidden | Minimum execution time observed. Helps identify variability in query performance and spot potential optimization opportunities for outliers. |
-| Max Time | duration | milliseconds | hidden | Maximum execution time observed. Large gaps between Min Time and Max Time may indicate performance instability due to parameter sniffing, data skew, or lock contention. |
-| StdDev Time | duration | milliseconds | hidden | Standard deviation of execution time. High values indicate inconsistent query performance, making capacity planning difficult and suggesting need for query optimization or consistent indexing. |
-| Avg CPU | duration | milliseconds |  | Average CPU time consumed per query execution. High values indicate CPU-intensive operations that may include complex calculations, string manipulations, or excessive function calls. Available in SQL Server 2016+. |
-| Last CPU | duration | milliseconds | hidden | CPU time of the most recent execution. Useful for identifying recent changes in query patterns and resource usage. |
-| Min CPU | duration | milliseconds | hidden | Minimum CPU time observed. Helps identify variability in CPU consumption and spot efficient vs. inefficient query executions. |
-| Max CPU | duration | milliseconds | hidden | Maximum CPU time observed. Spikes may indicate complex queries, large result sets, or parallelism issues. |
-| StdDev CPU | duration | milliseconds | hidden | Standard deviation of CPU time. High variability suggests inconsistent performance due to varying data volumes, plan cache hit rates, or changing execution contexts. |
-| Avg Logical Reads | float |  |  | Average number of logical read operations (8KB pages) per execution. High values indicate queries scanning large amounts of data through indexes or table scans. Monitor for I/O subsystem impact. |
-| Last Logical Reads | integer |  | hidden | Logical reads from the most recent execution. Useful for identifying immediate query patterns and recent performance changes. |
-| Min Logical Reads | integer |  | hidden | Minimum logical reads observed. Helps identify data access patterns and spot outliers. |
-| Max Logical Reads | integer |  | hidden | Maximum logical reads observed. Very high values may indicate full table scans, missing indexes, or inefficient join operations requiring excessive data access. |
-| StdDev Logical Reads | float |  | hidden | Standard deviation of logical reads. High variability suggests inconsistent access patterns, potentially indicating performance issues with certain queries or data volumes. |
-| Avg Logical Writes | float |  |  | Average number of logical write operations per execution. High values indicate heavy write workloads that may benefit from batching or optimization. |
-| Last Logical Writes | integer |  | hidden | Logical writes from the most recent execution. Helps track recent write activity and identify immediate performance impact. |
-| Min Logical Writes | integer |  | hidden | Minimum logical writes observed. Helps identify read-heavy vs. write-heavy query patterns and data access characteristics. |
-| Max Logical Writes | integer |  | hidden | Maximum logical writes observed. Spikes may indicate bulk insert/update operations, large transactions, or data migration activities. |
-| StdDev Logical Writes | float |  | hidden | Standard deviation of logical writes. High values indicate write performance variability, potentially suggesting inconsistent transaction sizes or periodic bulk operations. |
-| Avg Physical Reads | float |  |  | Average number of physical read operations from storage per execution. High values indicate queries requiring substantial disk I/O for data retrieval, potentially due to full table scans or missing covering indexes. |
-| Last Physical Reads | integer |  | hidden | Physical reads from the most recent execution. Useful for identifying immediate I/O patterns and recent storage subsystem pressure. |
-| Min Physical Reads | integer |  | hidden | Minimum physical reads observed. Helps baseline I/O patterns and identify read-intensive query scenarios. |
-| Max Physical Reads | integer |  | hidden | Maximum physical reads observed. Extremely high values may indicate storage subsystem bottlenecks, full table scans without covering indexes, or queries processing very large data volumes. |
-| StdDev Physical Reads | float |  | hidden | Standard deviation of physical reads. High variability suggests inconsistent disk access patterns, potentially indicating intermittent I/O performance issues or storage contention. |
-| Avg CLR Time | duration | milliseconds |  | Average CLR (Common Language Runtime) time per execution. High values indicate managed code (stored procedures, functions, triggers) with heavy computations, garbage collection pressure, or inefficient memory allocations. Available in SQL Server 2016+. |
-| Last CLR Time | duration | milliseconds | hidden | CLR time of the most recent execution. Useful for identifying recent managed code performance changes and detecting inefficient code deployments. |
-| Min CLR Time | duration | milliseconds | hidden | Minimum CLR time observed. Helps identify efficient managed code executions and spot expensive CLR operations. |
-| Max CLR Time | duration | milliseconds | hidden | Maximum CLR time observed. Spikes may indicate complex managed code operations, large object allocations, or expensive .NET framework method calls. |
-| StdDev CLR Time | duration | milliseconds | hidden | Standard deviation of CLR time. High variability suggests inconsistent managed code execution patterns, potentially varying by execution parameters, data volumes, or different code paths being taken. |
-| Avg DOP | float |  |  | Average Degree of Parallelism (DOP) per query. Higher values indicate queries utilizing more CPU cores through parallelism, potentially consuming significant server resources. Values above 1 indicate intra-query parallelism; values of 1 indicate serial execution. |
-| Last DOP | integer |  | hidden | DOP of the most recent execution. Helps track recent parallelism patterns and identify changes in query execution behavior. |
-| Min DOP | integer |  | hidden | Minimum DOP observed. Values of 0 may indicate serial execution; values above 1 suggest parallel query execution within individual queries. |
-| Max DOP | integer |  | hidden | Maximum DOP observed. Very high values (>4) may indicate aggressive parallelism consuming excessive resources and potentially affecting concurrent workloads. Available in SQL Server 2016+. |
-| StdDev DOP | float |  | hidden | Standard deviation of DOP. High variability suggests inconsistent parallelism patterns across executions, potentially indicating performance variability based on data characteristics or query complexity. |
-| Avg Memory (8KB pages) | float |  |  | Average memory grant (in 8KB pages) per execution. High values indicate memory-intensive queries that may benefit from index optimization, reduced result sets, or query tuning to reduce working memory usage. |
-| Last Memory (8KB pages) | integer |  | hidden | Memory grant from the most recent execution. Useful for identifying recent memory pressure and tracking immediate impact of resource-intensive queries. |
-| Min Memory (8KB pages) | integer |  | hidden | Minimum memory grant observed. Helps identify memory-efficient queries and baseline memory requirements for common operations. |
-| Max Memory (8KB pages) | integer |  | hidden | Maximum memory grant observed. Spikes may indicate queries with large sort operations, hash joins, temporary table creation, or excessive parameter lengths consuming working memory. |
-| StdDev Memory | float |  | hidden | Standard deviation of memory grants. High variability suggests inconsistent memory usage patterns, potentially varying by execution parameters, result set sizes, or different code paths being executed. |
-| Avg Rows | float |  |  | Average number of rows processed per query execution. High values indicate queries returning large result sets that may consume significant network bandwidth, memory for result buffers, and client application resources. |
-| Last Rows | integer |  | hidden | Row count from the most recent execution. Helps identify recent query patterns and track immediate data processing requirements. |
-| Min Rows | integer |  | hidden | Minimum rows observed. Helps identify data access patterns and spot outliers in result set sizes. |
-| Max Rows | integer |  | hidden | Maximum rows observed. Extremely high values may indicate full table scans without WHERE clauses, missing or inefficient filters, or data export operations. |
-| StdDev Rows | float |  | hidden | Standard deviation of rows processed. High variability suggests inconsistent result set sizes, potentially due to varying query filters, parameterized inputs, or different data distributions across executions. |
-| Avg Log Bytes | float |  |  | Average transaction log bytes written per query execution (SQL Server 2017+). High values indicate write-intensive operations (INSERT/UPDATE/DELETE), large transactions, or bulk modifications. This measures WAL activity, not diagnostic logging. |
-| Last Log Bytes | integer |  | hidden | Transaction log bytes from the most recent execution. Useful for tracking recent write activity. |
-| Min Log Bytes | integer |  | hidden | Minimum transaction log bytes observed. Helps identify write-efficient queries and baseline requirements. |
-| Max Log Bytes | integer |  | hidden | Maximum transaction log bytes observed. Spikes may indicate bulk operations, large transactions, or queries affecting many rows. |
-| StdDev Log Bytes | float |  | hidden | Standard deviation of transaction log bytes. High variability suggests inconsistent write patterns, potentially varying by the number of rows affected or transaction sizes. |
-| Avg TempDB (8KB pages) | float |  |  | Average tempdb space usage (in 8KB pages) per execution. High values indicate queries that create or use large temporary objects, work tables, sort operations, or have heavy tempdb spillage from disk. High tempdb usage can lead to disk I/O contention and overall performance degradation. |
-| Last TempDB (8KB pages) | integer |  | hidden | Tempdb space from the most recent execution. Useful for identifying recent tempdb pressure and tracking immediate disk I/O impact of resource-intensive queries. |
-| Min TempDB (8KB pages) | integer |  | hidden | Minimum tempdb space observed. Helps identify tempdb-efficient queries and baseline temporary object requirements for common operations. |
-| Max TempDB (8KB pages) | integer |  | hidden | Maximum tempdb space observed. Spikes may indicate queries with large sort operations, hash joins, index spool usage, or temporary table creation consuming substantial tempdb space. Can lead to tempdb autogrow and disk space issues. |
-| StdDev TempDB | float |  | hidden | Standard deviation of tempdb space usage. High variability suggests inconsistent temporary object usage patterns, potentially varying by query complexity, parameter types, or different data access patterns affecting temporary object creation. |
+| Source | string |  | hidden | Where the row comes from: query-store or plan-cache. Shown by default only for the plan cache. |
+| Query Hash | string |  | hidden | Hash of the query pattern. Queries that differ only in literal values share it. |
+| Query | string |  |  | Text of the query, cut at 4096 characters. It can contain literal values. |
+| Database | string |  |  | Database the query ran in. On the plan cache, one of the databases that ran it, or empty. |
+| Calls | integer |  |  | Number of executions. |
+| Error Attribution | string |  |  | Whether a recent error was matched to the query: enabled (matched), no_data (none found), not_enabled (the error session cannot be read), or not_supported (its events cannot be read on this server). |
+| Error Number | integer |  |  | Number of the most recent error matched to the query. |
+| Error State | integer |  | hidden | State of the most recent error matched to the query. |
+| Error Message | string |  |  | Text of the most recent error matched to the query. |
+| Hash Match Joins | integer |  |  | Hash Match operators in all stored plans of the query. Query Store only. |
+| Merge Joins | integer |  |  | Merge Join operators in all stored plans of the query. Query Store only. |
+| Nested Loops | integer |  |  | Nested Loops operators in all stored plans of the query. Query Store only. |
+| Sorts | integer |  |  | Sort operators in all stored plans of the query. Query Store only. |
+| Total Time | duration | milliseconds |  | Time spent in all executions together. The default ranking. |
+| Avg Time | duration | milliseconds |  | Execution time, average per execution. |
+| Last Time | duration | milliseconds | hidden | Execution time, in the most recent execution. |
+| Min Time | duration | milliseconds | hidden | Execution time, lowest of any execution. |
+| Max Time | duration | milliseconds | hidden | Execution time, highest of any execution. |
+| StdDev Time | duration | milliseconds | hidden | Standard deviation of the execution time. Query Store only. |
+| Avg CPU | duration | milliseconds |  | CPU time, average per execution. |
+| Last CPU | duration | milliseconds | hidden | CPU time, in the most recent execution. |
+| Min CPU | duration | milliseconds | hidden | CPU time, lowest of any execution. |
+| Max CPU | duration | milliseconds | hidden | CPU time, highest of any execution. |
+| StdDev CPU | duration | milliseconds | hidden | Standard deviation of the CPU time. Query Store only. |
+| Avg Logical Reads | float |  |  | Pages (8 KB) read from the buffer pool, average per execution. |
+| Last Logical Reads | integer |  | hidden | Pages (8 KB) read from the buffer pool, in the most recent execution. |
+| Min Logical Reads | integer |  | hidden | Pages (8 KB) read from the buffer pool, lowest of any execution. |
+| Max Logical Reads | integer |  | hidden | Pages (8 KB) read from the buffer pool, highest of any execution. |
+| StdDev Logical Reads | float |  | hidden | Standard deviation of the pages (8 KB) read from the buffer pool. Query Store only. |
+| Avg Logical Writes | float |  |  | Pages (8 KB) written in the buffer pool, average per execution. |
+| Last Logical Writes | integer |  | hidden | Pages (8 KB) written in the buffer pool, in the most recent execution. |
+| Min Logical Writes | integer |  | hidden | Pages (8 KB) written in the buffer pool, lowest of any execution. |
+| Max Logical Writes | integer |  | hidden | Pages (8 KB) written in the buffer pool, highest of any execution. |
+| StdDev Logical Writes | float |  | hidden | Standard deviation of the pages (8 KB) written in the buffer pool. Query Store only. |
+| Avg Physical Reads | float |  |  | Pages (8 KB) read from disk, average per execution. |
+| Last Physical Reads | integer |  | hidden | Pages (8 KB) read from disk, in the most recent execution. |
+| Min Physical Reads | integer |  | hidden | Pages (8 KB) read from disk, lowest of any execution. |
+| Max Physical Reads | integer |  | hidden | Pages (8 KB) read from disk, highest of any execution. |
+| StdDev Physical Reads | float |  | hidden | Standard deviation of the pages (8 KB) read from disk. Query Store only. |
+| Avg CLR Time | duration | milliseconds |  | Time spent in .NET (CLR) code, average per execution. |
+| Last CLR Time | duration | milliseconds | hidden | Time spent in .NET (CLR) code, in the most recent execution. |
+| Min CLR Time | duration | milliseconds | hidden | Time spent in .NET (CLR) code, lowest of any execution. |
+| Max CLR Time | duration | milliseconds | hidden | Time spent in .NET (CLR) code, highest of any execution. |
+| StdDev CLR Time | duration | milliseconds | hidden | Standard deviation of the time spent in .NET (CLR) code. Query Store only. |
+| Avg DOP | float |  |  | Degree of parallelism, average per execution. |
+| Last DOP | integer |  | hidden | Degree of parallelism, in the most recent execution. |
+| Min DOP | integer |  | hidden | Degree of parallelism, lowest of any execution. |
+| Max DOP | integer |  | hidden | Degree of parallelism, highest of any execution. |
+| StdDev DOP | float |  | hidden | Standard deviation of the degree of parallelism. Query Store only. |
+| Avg Memory (8KB pages) | float |  |  | Memory grant used, in 8 KB pages, average per execution. Query Store only. |
+| Last Memory (8KB pages) | integer |  | hidden | Memory grant used, in 8 KB pages, in the most recent execution. Query Store only. |
+| Min Memory (8KB pages) | integer |  | hidden | Memory grant used, in 8 KB pages, lowest of any execution. Query Store only. |
+| Max Memory (8KB pages) | integer |  | hidden | Memory grant used, in 8 KB pages, highest of any execution. Query Store only. |
+| StdDev Memory | float |  | hidden | Standard deviation of the memory grant used. Query Store only. |
+| Avg Rows | float |  |  | Rows returned or affected, average per execution. |
+| Last Rows | integer |  | hidden | Rows returned or affected, in the most recent execution. |
+| Min Rows | integer |  | hidden | Rows returned or affected, lowest of any execution. |
+| Max Rows | integer |  | hidden | Rows returned or affected, highest of any execution. |
+| StdDev Rows | float |  | hidden | Standard deviation of the rows returned or affected. Query Store only. |
+| Avg Log Bytes | float |  |  | Transaction log bytes written, average per execution. SQL Server 2017 and later, Query Store only. |
+| Last Log Bytes | integer |  | hidden | Transaction log bytes written, in the most recent execution. SQL Server 2017 and later, Query Store only. |
+| Min Log Bytes | integer |  | hidden | Transaction log bytes written, lowest of any execution. SQL Server 2017 and later, Query Store only. |
+| Max Log Bytes | integer |  | hidden | Transaction log bytes written, highest of any execution. SQL Server 2017 and later, Query Store only. |
+| StdDev Log Bytes | float |  | hidden | Standard deviation of the transaction log bytes written. SQL Server 2017 and later. |
+| Avg TempDB (8KB pages) | float |  |  | Tempdb space used, in 8 KB pages, average per execution. SQL Server 2017 and later, Query Store only. |
+| Last TempDB (8KB pages) | integer |  | hidden | Tempdb space used, in 8 KB pages, in the most recent execution. SQL Server 2017 and later, Query Store only. |
+| Min TempDB (8KB pages) | integer |  | hidden | Tempdb space used, in 8 KB pages, lowest of any execution. SQL Server 2017 and later, Query Store only. |
+| Max TempDB (8KB pages) | integer |  | hidden | Tempdb space used, in 8 KB pages, highest of any execution. SQL Server 2017 and later, Query Store only. |
+| StdDev TempDB | float |  | hidden | Standard deviation of the tempdb space used. SQL Server 2017 and later. |
+
+### Query History
+
+Lists the queries that finished in the timeframe selected in the dashboard, with when each one first and last
+finished, its calls, time, CPU, I/O, parallelism, memory and rows. Use it to see what the server was doing
+during an incident. The rows come from
+[Query Store](https://learn.microsoft.com/en-us/sql/relational-databases/performance/monitoring-performance-by-using-the-query-store)
+in every user database that has it on, except databases that are offline, held in single-user mode, or on an
+Always On secondary that the login cannot read.
+
+A query counts when it finishes. To catch slow queries that ran during an incident, end the timeframe after they
+finished.
+
+Query Store adds up the executions of a query in fixed intervals, 1 hour by default:
+
+- The numbers can cover whole intervals. With 1-hour intervals, 10:20 to 10:30 can show the calls and time of
+  the hour from 10:00 to 11:00.
+- Queries that only finished before or after the timeframe are left out, even in the same interval. A query that
+  finished both before and after it is listed, because Query Store does not tell whether it also did in between.
+- Single executions, their parameter values and the user who ran them are not recorded.
+
+System databases are left out, and query text is cut at 4096 characters. Columns follow the SQL Server version.
+
+
+| Aspect | Description |
+|:-------|:------------|
+| Name | `Mssql:query-history` |
+| Require Cloud | yes |
+| Performance | One query per request over all user databases with Query Store on. The server aggregates the intervals that the timeframe touches before it returns the top rows, so a shorter timeframe costs less. Limited by `functions.query_history.timeout`. |
+| Security | Query text can hold literal values, such as personal data in conditions or inserted values. Restrict access to authorized people, or turn the Function off with `functions.query_history.disabled`. |
+| Availability | Needs SQL Server 2016 or later, or Azure SQL Managed Instance, with Query Store on in at least one user database. Returns HTTP 403 when a grant or database user is missing, HTTP 503 when the Function or Query Store is turned off, and HTTP 504 when the query exceeds `functions.query_history.timeout`. |
+
+#### Prerequisites
+
+##### Turn on Query Store
+
+Follow [Give access to Query Store history](#give-access-to-query-store-history). Here the steps are
+required: Query History reads nothing but Query Store. History starts when Query Store is turned on.
+
+
+##### Record more detail
+
+Optional. Change these Query Store settings when rows are too coarse or queries are missing:
+
+- `INTERVAL_LENGTH_MINUTES` is the length of an interval: 1, 5, 10, 15, 30, 60 (the default) or 1440.
+  Shorter intervals make the numbers fit a short timeframe better. They apply to new data only.
+- `QUERY_CAPTURE_MODE = ALL` also records queries that run rarely and cost little.
+
+```sql
+ALTER DATABASE [YourDatabaseName] SET QUERY_STORE (
+  INTERVAL_LENGTH_MINUTES = 15,
+  QUERY_CAPTURE_MODE = ALL
+);
+```
+
+Both make Query Store grow faster, so on servers with many different queries it reaches its size limit
+sooner and keeps less history. Raise `MAX_STORAGE_SIZE_MB` if you need more.
+
+
+
+#### Parameters
+
+| Parameter | Type | Description | Required | Default | Options |
+|:---------|:-----|:------------|:--------:|:--------|:--------|
+| Filter By | select | The column that ranks the queries; the highest are returned, up to `functions.query_history.limit`. The choices follow the SQL Server version. | yes | totalTime |  |
+| After | integer | Start of the timeframe in Unix seconds. The dashboard sends the selected timeframe. A negative value is relative to the end of the timeframe. | no | 1 hour before the end |  |
+| Before | integer | End of the timeframe in Unix seconds. Zero or a negative value is relative to now. | no | Now |  |
+
+#### Returns
+
+One row per query and database.
+
+| Column | Type | Unit | Visibility | Description |
+|:-------|:-----|:-----|:-----------|:------------|
+| Query Hash | string |  | hidden | Hash of the query pattern. Queries that differ only in literal values share it. |
+| Query | string |  |  | Text of the query, cut at 4096 characters. It can contain literal values. |
+| Database | string |  |  | Database the query ran in. |
+| First Execution | timestamp |  |  | When the query first finished in the intervals that the timeframe touches. It can be earlier than the timeframe. |
+| Last Execution | timestamp |  |  | When the query last finished in the intervals that the timeframe touches. It can be later than the timeframe. |
+| Calls | integer |  |  | Number of executions. |
+| Total Time | duration | milliseconds |  | Time spent in all executions together. The default sort column. |
+| Avg Time | duration | milliseconds |  | Execution time, average per execution. |
+| Last Time | duration | milliseconds | hidden | Execution time, in the most recent execution. |
+| Min Time | duration | milliseconds | hidden | Execution time, lowest of any execution. |
+| Max Time | duration | milliseconds | hidden | Execution time, highest of any execution. |
+| StdDev Time | duration | milliseconds | hidden | Standard deviation of the execution time. |
+| Avg CPU | duration | milliseconds |  | CPU time, average per execution. |
+| Last CPU | duration | milliseconds | hidden | CPU time, in the most recent execution. |
+| Min CPU | duration | milliseconds | hidden | CPU time, lowest of any execution. |
+| Max CPU | duration | milliseconds | hidden | CPU time, highest of any execution. |
+| StdDev CPU | duration | milliseconds | hidden | Standard deviation of the CPU time. |
+| Avg Logical Reads | float |  |  | Pages (8 KB) read from the buffer pool, average per execution. |
+| Last Logical Reads | integer |  | hidden | Pages (8 KB) read from the buffer pool, in the most recent execution. |
+| Min Logical Reads | integer |  | hidden | Pages (8 KB) read from the buffer pool, lowest of any execution. |
+| Max Logical Reads | integer |  | hidden | Pages (8 KB) read from the buffer pool, highest of any execution. |
+| StdDev Logical Reads | float |  | hidden | Standard deviation of the pages (8 KB) read from the buffer pool. |
+| Avg Logical Writes | float |  |  | Pages (8 KB) written in the buffer pool, average per execution. |
+| Last Logical Writes | integer |  | hidden | Pages (8 KB) written in the buffer pool, in the most recent execution. |
+| Min Logical Writes | integer |  | hidden | Pages (8 KB) written in the buffer pool, lowest of any execution. |
+| Max Logical Writes | integer |  | hidden | Pages (8 KB) written in the buffer pool, highest of any execution. |
+| StdDev Logical Writes | float |  | hidden | Standard deviation of the pages (8 KB) written in the buffer pool. |
+| Avg Physical Reads | float |  |  | Pages (8 KB) read from disk, average per execution. |
+| Last Physical Reads | integer |  | hidden | Pages (8 KB) read from disk, in the most recent execution. |
+| Min Physical Reads | integer |  | hidden | Pages (8 KB) read from disk, lowest of any execution. |
+| Max Physical Reads | integer |  | hidden | Pages (8 KB) read from disk, highest of any execution. |
+| StdDev Physical Reads | float |  | hidden | Standard deviation of the pages (8 KB) read from disk. |
+| Avg CLR Time | duration | milliseconds |  | Time spent in .NET (CLR) code, average per execution. |
+| Last CLR Time | duration | milliseconds | hidden | Time spent in .NET (CLR) code, in the most recent execution. |
+| Min CLR Time | duration | milliseconds | hidden | Time spent in .NET (CLR) code, lowest of any execution. |
+| Max CLR Time | duration | milliseconds | hidden | Time spent in .NET (CLR) code, highest of any execution. |
+| StdDev CLR Time | duration | milliseconds | hidden | Standard deviation of the time spent in .NET (CLR) code. |
+| Avg DOP | float |  |  | Degree of parallelism, average per execution. |
+| Last DOP | integer |  | hidden | Degree of parallelism, in the most recent execution. |
+| Min DOP | integer |  | hidden | Degree of parallelism, lowest of any execution. |
+| Max DOP | integer |  | hidden | Degree of parallelism, highest of any execution. |
+| StdDev DOP | float |  | hidden | Standard deviation of the degree of parallelism. |
+| Avg Memory (8KB pages) | float |  |  | Memory grant used, in 8 KB pages, average per execution. |
+| Last Memory (8KB pages) | integer |  | hidden | Memory grant used, in 8 KB pages, in the most recent execution. |
+| Min Memory (8KB pages) | integer |  | hidden | Memory grant used, in 8 KB pages, lowest of any execution. |
+| Max Memory (8KB pages) | integer |  | hidden | Memory grant used, in 8 KB pages, highest of any execution. |
+| StdDev Memory | float |  | hidden | Standard deviation of the memory grant used. |
+| Avg Rows | float |  |  | Rows returned or affected, average per execution. |
+| Last Rows | integer |  | hidden | Rows returned or affected, in the most recent execution. |
+| Min Rows | integer |  | hidden | Rows returned or affected, lowest of any execution. |
+| Max Rows | integer |  | hidden | Rows returned or affected, highest of any execution. |
+| StdDev Rows | float |  | hidden | Standard deviation of the rows returned or affected. |
+| Avg Log Bytes | float |  |  | Transaction log bytes written, average per execution. SQL Server 2017 and later. |
+| Last Log Bytes | integer |  | hidden | Transaction log bytes written, in the most recent execution. SQL Server 2017 and later. |
+| Min Log Bytes | integer |  | hidden | Transaction log bytes written, lowest of any execution. SQL Server 2017 and later. |
+| Max Log Bytes | integer |  | hidden | Transaction log bytes written, highest of any execution. SQL Server 2017 and later. |
+| StdDev Log Bytes | float |  | hidden | Standard deviation of the transaction log bytes written. SQL Server 2017 and later. |
+| Avg TempDB (8KB pages) | float |  |  | Tempdb space used, in 8 KB pages, average per execution. SQL Server 2017 and later. |
+| Last TempDB (8KB pages) | integer |  | hidden | Tempdb space used, in 8 KB pages, in the most recent execution. SQL Server 2017 and later. |
+| Min TempDB (8KB pages) | integer |  | hidden | Tempdb space used, in 8 KB pages, lowest of any execution. SQL Server 2017 and later. |
+| Max TempDB (8KB pages) | integer |  | hidden | Tempdb space used, in 8 KB pages, highest of any execution. SQL Server 2017 and later. |
+| StdDev TempDB | float |  | hidden | Standard deviation of the tempdb space used. SQL Server 2017 and later. |
 
 ### Deadlock Info
 
-Retrieves the most recent deadlock event from SQL Server's `system_health` Extended Events session (`xml_deadlock_report`).
+Shows the most recent deadlock: the sessions that took part, the query each one ran, the lock it held or waited
+for, and which one SQL Server rolled back. Use it after a deadlock alert or an application error 1205 to see
+which queries collided.
 
-The deadlock graph XML is parsed to attribute the deadlock to the participating processes and their query text, lock mode, lock status, and wait resource.
-
-Use cases:
-- Identify which process was chosen as the deadlock victim
-- Inspect the waiting resource and lock mode involved in the deadlock
-- Correlate deadlocks with recent application changes or deployments
-
-Query text and wait resource strings are truncated at 4096 characters for display purposes.
+It reads the `system_health` Extended Events session, which SQL Server runs by default. Only the latest
+deadlock is shown, and old ones disappear as the session's files roll over. Query text and wait resources are
+cut at 4096 characters.
 
 
 | Aspect | Description |
 |:-------|:------------|
 | Name | `Mssql:deadlock-info` |
 | Require Cloud | yes |
-| Performance | Executes on-demand queries against the selected `system_health` event_file or ring_buffer target:<br/>• Not part of regular metric collection<br/>• Overhead is limited to function execution time and XML parsing |
-| Security | Query text and wait resource strings may include unmasked literal values including sensitive data (PII/secrets):<br/>• SQL literals such as emails, IDs, or tokens<br/>• Schema and table names that may be sensitive in some environments<br/>• Restrict dashboard access to authorized personnel only |
-| Availability | Available on SQL Server and Azure SQL Managed Instance when:<br/>• The collector has successfully connected<br/>• `functions.deadlock_info.disabled` is false<br/>• SQL Server 2022+ has `VIEW SERVER PERFORMANCE STATE`; older versions have `VIEW SERVER STATE`<br/>• Returns HTTP 200 with empty data when no deadlock is found<br/>• Returns HTTP 403 when permission is missing<br/>• Returns HTTP 499 when the caller cancels the request<br/>• Returns HTTP 500 if the query fails or the required ring-buffer target is unavailable<br/>• Returns HTTP 561 when the deadlock graph cannot be parsed<br/>• Returns HTTP 503 if the collector is still initializing or the function is disabled<br/>• Returns HTTP 504 if the query times out |
+| Performance | One read of the `system_health` events per request. On Standard and Enterprise editions its files can hold about 1 GB, and all of them are scanned to find the latest deadlock. Limited by `functions.deadlock_info.timeout`. |
+| Security | Query text and wait resources can hold literal values and object names. Restrict access to authorized people, or turn the Function off with `functions.deadlock_info.disabled`. |
+| Availability | Needs no more than the grants of the monitoring login. Returns HTTP 403 when `VIEW SERVER STATE` (`VIEW SERVER PERFORMANCE STATE` on SQL Server 2022 and later) is missing, HTTP 503 when the Function is turned off, and HTTP 504 when the query exceeds `functions.deadlock_info.timeout`. |
 
 #### Prerequisites
 
@@ -1104,61 +1213,48 @@ This function has no parameters.
 
 #### Returns
 
-Parsed deadlock participants from the latest detected deadlock event. Each row represents one process involved in the deadlock.
+One row per process in the latest deadlock. Empty when no deadlock is on record.
 
 | Column | Type | Unit | Visibility | Description |
 |:-------|:-----|:-----|:-----------|:------------|
-| Row ID | string |  | hidden | Unique row identifier composed of deadlock ID and process ID. |
-| Deadlock ID | string |  |  | Identifier for the deadlock event, derived from the deadlock timestamp to group participating processes. |
-| Timestamp | timestamp |  |  | Timestamp of the deadlock event from Extended Events when available; otherwise the function execution time. |
-| Process ID | string |  |  | Deadlock graph process identifier for the process involved in the deadlock. |
-| SPID | integer |  |  | SQL Server session ID (SPID) for the process when available. |
-| ECID | integer |  |  | Execution context ID (ECID) for parallel execution contexts when available. |
-| Victim | string |  |  | "true" when the process was chosen as the deadlock victim and rolled back; otherwise "false". |
-| Query | string |  |  | SQL query text for the process involved in the deadlock. Truncated to 4096 characters. |
-| Lock Mode | string |  |  | Lock mode reported for the process within the deadlock graph (for example X or S). |
-| Lock Status | string |  |  | Lock status for the process. WAITING indicates the process was waiting on a lock. |
-| Wait Resource | string |  |  | Lock resource identifier from the deadlock graph showing what the process was waiting on. |
-| Database | string |  |  | Database name mapped from the deadlock graph database ID when available. |
+| Row ID | string |  | hidden | Unique row identifier: the deadlock ID and the process ID. |
+| Deadlock ID | string |  |  | Identifier shared by the rows of one deadlock, derived from its time. |
+| Timestamp | timestamp |  |  | When the deadlock happened. |
+| Process ID | string |  |  | Identifier of the process in the deadlock graph. |
+| SPID | integer |  |  | SQL Server session ID of the process. |
+| ECID | integer |  |  | Execution context ID, which tells the threads of a parallel query apart. |
+| Victim | string |  |  | true for the process SQL Server rolled back to end the deadlock, otherwise false. |
+| Query | string |  |  | Text of the query the process ran, cut at 4096 characters. |
+| Lock Mode | string |  |  | Lock mode from the deadlock graph, such as X (exclusive) or S (shared). |
+| Lock Status | string |  |  | WAITING when the process was waiting for the lock. |
+| Wait Resource | string |  |  | Resource the process was waiting for, as SQL Server names it. |
+| Database | string |  |  | Database the process was using. |
 
 ### Error Info
 
-Retrieves recent SQL errors from a user-managed Extended Events session that captures `sqlserver.error_reported`
-with both the `sql_text` and `query_hash` actions.
+Lists the most recent SQL errors with their number, message and the query that raised them. Use it to find
+which query fails and why; [Top Queries](#top-queries) shows the same errors next to the query they belong to.
 
-When the configured session or target is unavailable, the function falls back to the built-in `system_health`
-session on SQL Server 2012+. The `Source` column identifies which source produced each row; `system_health`
-captures only selected errors and is not a complete replacement for a dedicated error session.
-
-The session should be created by an administrator and include either an `event_file` target (the default) or a
-`ring_buffer` target when `functions.error_info.use_ring_buffer` is enabled. If it is unavailable, Netdata uses
-the built-in `system_health` target as a reduced-coverage fallback. Netdata returns recent error events with
-error number, message, and SQL text. The `query_hash` action is required for reliable mapping into `top-queries`
-(query text fallback is best-effort).
-
-Use cases:
-- Identify recent query errors and their messages
-- Correlate errors to query text
-- Validate error rates seen in top-queries
+It reads an Extended Events session that an administrator creates once, as described in the prerequisites.
+Until then it falls back to the built-in `system_health` session, which records only some errors. The `Source`
+column shows which session answered.
 
 
 | Aspect | Description |
 |:-------|:------------|
 | Name | `Mssql:error-info` |
 | Require Cloud | yes |
-| Performance | Executes on-demand queries against the configured Extended Events target, falling back to `system_health` when unavailable:<br/>• Also used for error attribution by top-queries, but not by regular metric collection<br/>• event_file reads scan retained files and parse matching errors before returning the newest rows<br/>• On SQL Server, the dedicated-session settings of 6 MB per file and three rollover files keep the conservative filesystem scan envelope near 24 MB (current file plus rollovers)<br/>• The system_health fallback has separate retention settings: Standard/Enterprise editions can retain about 1 GB. A small response limit does not bound the files scanned<br/>• Existing sessions keep their own retention settings; the collector does not alter them<br/>• Keeps the metrics connection available, but shares SQL Server CPU, I/O and locks |
-| Security | Error messages and query text may include unmasked literal values including sensitive data (PII/secrets):<br/>• Restrict dashboard access to authorized personnel only |
-| Availability | Available on SQL Server 2012+ and Azure SQL Managed Instance when:<br/>• The collector has successfully connected<br/>• `functions.error_info.disabled` is false<br/>• The configured session is used when its selected target is available; otherwise SQL Server/Managed Instance falls back to the built-in `system_health` target<br/>• When `functions.error_info.use_ring_buffer` is false, the configured session has an event_file target. Its configured `filename` is resolved from catalog metadata, so it need not match the session name or be running<br/>• When `functions.error_info.use_ring_buffer` is true, the configured session is running and has a ring_buffer target<br/>• SQL Server 2022+/Managed Instance 2022+ has `VIEW SERVER PERFORMANCE STATE`; older SQL Server has `VIEW SERVER STATE`<br/>• Returns HTTP 200 with empty data when no errors are found<br/>• Returns HTTP 403 when permission is missing<br/>• Returns HTTP 499 when the caller cancels the request<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 503 if neither the selected target nor the applicable `system_health` fallback is available, or the function is disabled<br/>• Returns HTTP 504 if the query times out |
+| Performance | One read of the session's events per request. All retained event files are scanned before the newest rows are returned: about 24 MB with the session from the prerequisites, up to about 1 GB with `system_health` on Standard and Enterprise editions. Limited by `functions.error_info.timeout`. |
+| Security | Error messages and query text can hold literal values, such as personal data. Restrict access to authorized people, or turn the Function off with `functions.error_info.disabled`. |
+| Availability | Needs SQL Server 2012 or later, or Azure SQL Managed Instance. Returns HTTP 403 when `VIEW SERVER STATE` (`VIEW SERVER PERFORMANCE STATE` on SQL Server 2022 and later) is missing, HTTP 503 when the Function is turned off or neither session can be read, and HTTP 504 when the query exceeds `functions.error_info.timeout`. |
 
 #### Prerequisites
 
 ##### Create an Extended Events session for error capture
 
-Create an Extended Events session that captures `sqlserver.error_reported` with `sql_text` and
-`query_hash` actions. Choose the engine scope and target that match your deployment and
-`functions.error_info.use_ring_buffer` setting.
+Run one of these as an administrator. The monitoring login needs no further grant.
 
-**SQL Server — event_file (default):**
+**SQL Server, event files (default)**
 
 ```sql
 CREATE EVENT SESSION [netdata_errors] ON SERVER
@@ -1169,19 +1265,34 @@ ADD TARGET package0.event_file(
   SET filename=N'netdata_errors',
       max_file_size=6,
       max_rollover_files=3
-);
+)
+WITH (STARTUP_STATE = ON);
 GO
 
 ALTER EVENT SESSION [netdata_errors] ON SERVER STATE = START;
 GO
 ```
 
-Netdata resolves the configured filename from catalog metadata and can read retained event files
-after the session stops. The 6 MB file size and three rollover files preserve recent history while
-bounding the amount of retained XML that one request must scan. These settings affect only a session
-created from this example; Netdata does not modify existing sessions.
+The file size and the number of rollover files bound how much one request has to scan.
 
-**SQL Server and Azure SQL Managed Instance — ring_buffer:**
+**Azure SQL Managed Instance, event files in Azure Blob Storage**
+
+First create a server-scoped credential in `master` and give the Database Engine access to the storage
+container, as Microsoft's
+[event_file guide](https://learn.microsoft.com/en-us/azure/azure-sql/database/xevent-code-event-file)
+describes. Then use the statements above with a blob URL as the filename:
+
+```sql
+SET filename=N'https://<storage-account>.blob.core.windows.net/<container>/netdata_errors.xel',
+    max_file_size=6
+```
+
+A managed instance does not limit the number of files. Set an Azure Storage lifecycle policy to remove old
+ones.
+
+**SQL Server or Azure SQL Managed Instance, in memory**
+
+Use this where event files cannot be stored. A restart or failover clears the events.
 
 ```sql
 CREATE EVENT SESSION [netdata_errors] ON SERVER
@@ -1196,52 +1307,11 @@ ALTER EVENT SESSION [netdata_errors] ON SERVER STATE = START;
 GO
 ```
 
-Set `functions.error_info.use_ring_buffer: true`. The session starts automatically after restart or
-failover, but events previously held in memory are lost.
+Set `functions.error_info.use_ring_buffer: yes` in the job. If you named the session differently, also set
+`functions.error_info.session_name`.
 
-**Azure SQL Managed Instance — event_file (default):**
-
-Managed Instance requires Azure Blob Storage for event files. Create a server-scoped credential in
-`master` and grant the Database Engine access to the storage container first. See Microsoft's [event_file setup guide](https://learn.microsoft.com/en-us/azure/azure-sql/database/xevent-code-event-file).
-
-```sql
-CREATE EVENT SESSION [netdata_errors] ON SERVER
-ADD EVENT sqlserver.error_reported(
-  ACTION(sqlserver.sql_text, sqlserver.query_hash)
-)
-ADD TARGET package0.event_file(
-  SET filename=N'https://<storage-account>.blob.core.windows.net/<container>/netdata_errors.xel',
-      max_file_size=6
-);
-GO
-
-ALTER EVENT SESSION [netdata_errors] ON SERVER STATE = START;
-GO
-```
-
-On Managed Instance, `max_rollover_files` does not currently limit retained blobs. Configure an Azure
-Storage lifecycle policy to bound retention; `max_file_size` alone does not bound the total data scanned.
-Alternatively, use the server-scoped ring buffer example above.
-
-```sql
--- SQL Server 2022+ and Azure SQL Managed Instance 2022+
-GRANT VIEW SERVER PERFORMANCE STATE TO [netdata_user];
-
--- SQL Server 2019 and earlier
-GRANT VIEW SERVER STATE TO [netdata_user];
-
-```
-
-If you use a different session name, set it in the collector config:
-
-```yaml
-jobs:
-  - name: local
-    dsn: "sqlserver://user:pass@localhost:1433"
-    functions:
-      error_info:
-        session_name: your_session_name
-```
+To verify, run a query that fails, such as `SELECT 1/0`, and open Error Info after about 30 seconds: the
+error is listed with `configured-session` as its source.
 
 
 
@@ -1251,17 +1321,17 @@ This function has no parameters.
 
 #### Returns
 
-Recent error events from the configured Extended Events session or the system_health fallback.
+One row per error event, newest first, up to `functions.top_queries.limit` rows.
 
 | Column | Type | Unit | Visibility | Description |
 |:-------|:-----|:-----|:-----------|:------------|
-| Source | string |  |  | Event source: configured-session or system-health. The system-health fallback contains only selected errors. |
-| Timestamp | timestamp |  |  | Timestamp of the error event. |
+| Source | string |  |  | Session the row comes from: configured-session or system-health. |
+| Timestamp | timestamp |  |  | When the error was raised. |
 | Error Number | integer |  |  | SQL Server error number. |
-| Error State | integer |  |  | SQL Server error state. |
-| Error Message | string |  |  | Error message text. |
-| Query | string |  |  | SQL text captured with the error event. |
-| Query Hash | string |  | hidden | Query hash captured with the error event (used for mapping into top-queries). |
+| Error State | integer |  |  | SQL Server error state, which tells apart the places that raise the same error. |
+| Error Message | string |  |  | Text of the error. |
+| Query | string |  |  | Query that raised the error. |
+| Query Hash | string |  | hidden | Hash of the query, which links the error to its row in Top Queries. |
 
 
 
@@ -1436,7 +1506,7 @@ GRANT VIEW SERVER STATE TO netdata_user;
 On SQL Server 2022 and later, `GRANT VIEW SERVER PERFORMANCE STATE` is enough for the metrics.
 
 
-#### `SQL Server Agent jobs query failed; job metrics will be unavailable: mssql: The SELECT permission was denied on the object 'sysjobs', database 'msdb', schema 'dbo'. (229)`
+#### `job metrics will be unavailable: SQL Server Agent jobs query failed: mssql: The SELECT permission was denied on the object 'sysjobs', database 'msdb', schema 'dbo'. (229)`
 
 **Cause**
 
@@ -1455,27 +1525,34 @@ GRANT SELECT ON dbo.sysjobactivity TO netdata_user;
 ```
 
 
-#### Some SQL Server Agent jobs have only a status chart, or no charts at all
+#### SQL Server Agent jobs have no execution charts, or the execution charts stay empty
 
 **Cause**
 
-Disabled jobs get execution charts only when `collect_disabled_jobs` is set. On Express there is no SQL
-Server Agent, so no job charts exist at all. Missing `SELECT` on `msdb.dbo.sysjobhistory` or
-`msdb.dbo.sysjobactivity` removes the execution charts for every job.
+A disabled job gets execution charts only when `collect_disabled_jobs` is set. Charts that exist but stay
+empty mean that the login has no `SELECT` on `msdb.dbo.sysjobhistory` (last result, duration and age) or on
+`msdb.dbo.sysjobactivity` (current run time). Nothing is logged.
 
 
 **Fix**
 
-Set `collect_disabled_jobs: yes` for disabled jobs, or grant the two missing `msdb` permissions.
+Set `collect_disabled_jobs: yes` to chart disabled jobs. For empty charts:
+
+```sql
+USE msdb;
+GRANT SELECT ON dbo.sysjobhistory TO netdata_user;
+GRANT SELECT ON dbo.sysjobactivity TO netdata_user;
+```
 
 
-#### No Always On Availability Group charts appear although Always On is enabled
+#### No data file size, I/O stall or availability group charts
 
 **Cause**
 
-The availability group catalog views return rows only to logins with `VIEW ANY DEFINITION`; without it the
-queries succeed with no rows and nothing is logged. The same grant feeds the data file size and I/O stall
-charts through `sys.master_files`, so those exist but stay empty.
+SQL Server returns these rows only to logins with `VIEW ANY DEFINITION`. Without it the queries succeed with
+no rows, and nothing is logged. On Always On instances this affects the group, replica and database replica
+charts; the cluster charts still appear. All Always On charts are missing when it was enabled after the job
+started.
 
 
 **Fix**
@@ -1483,6 +1560,8 @@ charts through `sys.master_files`, so those exist but stay empty.
 ```sql
 GRANT VIEW ANY DEFINITION TO netdata_user;
 ```
+
+After enabling Always On, restart the job.
 
 
 #### `top-queries requires VIEW SERVER STATE for the plan cache, or VIEW DATABASE STATE in every queried user database for Query Store`
@@ -1495,14 +1574,103 @@ names `VIEW SERVER PERFORMANCE STATE` and `VIEW DATABASE PERFORMANCE STATE`.
 
 **Cause**
 
-The login can collect metrics but lacks the permission the query statistics source needs: Query Store is
-read per database, the plan cache at server level.
+Usually the login has a user in some of the databases with Query Store on, but not in all of them. Query
+Store is read from every one in a single query, and SQL Server rejects the whole query.
 
 
 **Fix**
 
-Grant the permission the message names, following the `top-queries` prerequisites under Live Data. For
-Query Store, the login needs a user and the database-level grant in every user database it should cover.
+Create the missing users. The [Top Queries prerequisites](#give-access-to-query-store-history) list the
+databases that need one:
+
+```sql
+USE [YourDatabaseName];
+CREATE USER [netdata_user] FOR LOGIN [netdata_user];
+```
+
+
+#### `query-history requires VIEW SERVER STATE, and a database user for the monitoring login in every user database with Query Store on`
+
+**When**
+
+Opening `query-history` in the dashboard; the response is HTTP 403. On SQL Server 2022 and later the message
+names `VIEW SERVER PERFORMANCE STATE`.
+
+
+**Cause**
+
+The login has no user in at least one database with Query Store on. Netdata reads Query Store from all of them
+in a single query, and SQL Server rejects the whole query.
+
+
+**Fix**
+
+Create the missing users. The [Top Queries prerequisites](#give-access-to-query-store-history) list the
+databases that need one:
+
+```sql
+USE [YourDatabaseName];
+CREATE USER [netdata_user] FOR LOGIN [netdata_user];
+```
+
+
+#### `Query Store is not enabled on any user database that the monitoring login can read. Turn it on with: ALTER DATABASE [YourDatabaseName] SET QUERY_STORE = ON;`
+
+**When**
+
+Opening `query-history` in the dashboard; the response is HTTP 503.
+
+
+**Cause**
+
+One of these:
+
+- Query Store is off in every user database. That is the default for databases created before SQL Server
+  2022.
+- The instance is an Always On secondary, and the replica does not accept reads or the login has no user in
+  its databases.
+
+
+**Fix**
+
+Run the statement from the message in each database whose queries you want to see. History starts at that
+moment; earlier queries cannot be recovered.
+
+For an availability group, open the Function on the primary, or make the secondary readable and check that
+the login has a user there.
+
+
+#### A query that ran is missing from Query History
+
+**Cause**
+
+One of these:
+
+- The query had not finished at the end of the timeframe. A query counts when it finishes, so one that ran
+  through the timeframe is listed under a later one.
+- With the `AUTO` capture mode, the default on SQL Server 2019 and later, Query Store skips queries that run
+  rarely and cost little.
+- Query Store deletes statistics older than its retention period, 30 days by default, and near its size
+  limit the oldest and cheapest queries. If it still reaches the limit, it turns read-only and stops
+  recording.
+- The query ranks below `functions.query_history.limit`.
+- The database is offline, held in single-user mode, or on an Always On secondary that the login cannot
+  read.
+
+
+**Fix**
+
+Select a timeframe that ends later. If the query is still missing, check the Query Store settings and state of
+the database:
+
+```sql
+USE [YourDatabaseName];
+SELECT actual_state_desc, query_capture_mode_desc, interval_length_minutes,
+       stale_query_threshold_days, current_storage_size_mb, max_storage_size_mb
+FROM sys.database_query_store_options;
+```
+
+Adjust them as described in [Record more detail](#record-more-detail).
 
 
 #### `deadlock-info requires VIEW SERVER STATE permission. Grant with: GRANT VIEW SERVER STATE TO [netdata_user];`
@@ -1579,9 +1747,10 @@ plan cache, or gigabytes of `system_health` event files to scan.
 
 **Fix**
 
-Raise `functions.<name>.timeout`, and for `top-queries` lower `functions.top_queries.time_window_days` or
-`functions.top_queries.limit`. For `error-info`, create the dedicated session from the prerequisites so
-the read stays within its small rollover files instead of the `system_health` history.
+Raise `functions.<name>.timeout`. For `top-queries`, lower `functions.top_queries.time_window_days` or
+`functions.top_queries.limit`. For `query-history`, select a shorter timeframe. For `error-info`, create
+the dedicated session from the prerequisites so the read stays within its small rollover files instead of
+the `system_health` history.
 
 
 #### `Deadline exceeded.`
@@ -1600,5 +1769,6 @@ sets, or after 60 seconds when the caller sets none, even when `functions.<name>
 **Fix**
 
 Make the query cheaper: for `top-queries` lower `functions.top_queries.time_window_days` or
-`functions.top_queries.limit`; for `error-info`, create the dedicated session from the prerequisites.
-Raising `functions.<name>.timeout` past the request's timeout does not help.
+`functions.top_queries.limit`; for `query-history` select a shorter timeframe; for `error-info`, create the
+dedicated session from the prerequisites. Raising `functions.<name>.timeout` past the request's timeout
+does not help.

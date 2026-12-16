@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/logger"
@@ -76,14 +75,7 @@ type router struct {
 	cfg  FunctionsConfig
 	log  *logger.Logger
 
-	// top-queries source discovery caches (per-instance to handle different SQL Server versions).
-	// Each probe has its own lock so they cannot block each other on the database round trip.
-	queryStoreColsMu      sync.RWMutex
-	queryStoreCols        map[string]bool
-	queryStoreSupportedMu sync.RWMutex
-	queryStoreSupported   *bool // nil until the capability probe has run
-	planCacheColsMu       sync.RWMutex
-	planCacheCols         map[string]bool
+	queryStore *queryStore
 
 	handlers map[string]funcapi.MethodHandler
 }
@@ -94,19 +86,21 @@ func NewRouter(deps Deps, log *logger.Logger, cfg FunctionsConfig) funcapi.Metho
 
 func newRouter(deps Deps, log *logger.Logger, cfg FunctionsConfig) *router {
 	r := &router{
-		deps:     deps,
-		log:      log,
-		cfg:      cfg,
-		handlers: make(map[string]funcapi.MethodHandler),
+		deps:       deps,
+		log:        log,
+		cfg:        cfg,
+		queryStore: newQueryStore(deps),
+		handlers:   make(map[string]funcapi.MethodHandler),
 	}
 	r.handlers[topQueriesMethodID] = newFuncTopQueries(r)
+	r.handlers[queryHistoryMethodID] = newFuncQueryHistory(r)
 	r.handlers[deadlockInfoMethodID] = newFuncDeadlockInfo(r)
 	r.handlers[errorInfoMethodID] = newFuncErrorInfo(r)
 	return r
 }
 
 // Compile-time interface check.
-var _ funcapi.MethodHandler = (*router)(nil)
+var _ funcapi.RawMethodHandler = (*router)(nil)
 
 func (r *router) MethodParams(ctx context.Context, method string) ([]funcapi.ParamConfig, error) {
 	if h, ok := r.handlers[method]; ok {
@@ -122,6 +116,14 @@ func (r *router) Handle(ctx context.Context, method string, params funcapi.Resol
 	return funcapi.NotFoundResponse(method)
 }
 
+// HandleRaw serves the methods that declare RawRequest.
+func (r *router) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
+	if h, ok := r.handlers[req.Method].(funcapi.RawMethodHandler); ok {
+		return h.HandleRaw(ctx, req)
+	}
+	return funcapi.NotFoundResponse(req.Method)
+}
+
 func (r *router) Cleanup(ctx context.Context) {
 	for _, h := range r.handlers {
 		h.Cleanup(ctx)
@@ -131,6 +133,7 @@ func (r *router) Cleanup(ctx context.Context) {
 func Methods() []funcapi.FunctionConfig {
 	return []funcapi.FunctionConfig{
 		topQueriesFunctionConfig(),
+		queryHistoryFunctionConfig(),
 		deadlockInfoFunctionConfig(),
 		errorInfoFunctionConfig(),
 	}

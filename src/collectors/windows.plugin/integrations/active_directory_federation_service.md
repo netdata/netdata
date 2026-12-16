@@ -134,16 +134,15 @@ Metrics:
 | adfs.federated_authentications | Authentications from Federated Sources | authentications | authentications/s |
 | adfs.federation_metadata_requests | Federation Metadata requests | requests | requests/s |
 | adfs.oauth_authorization_requests | Incoming requests to the OAuth Authorization endpoint | requests | requests/s |
-| adfs.oauth_client_authentications | OAuth client credentials requests | success, failure | authentications/s |
+| adfs.oauth_client_authentications | OAuth client authentications | success, failure | authentications/s |
 | adfs.oauth_client_credentials_requests | OAuth client credentials requests | success, failure | requests/s |
 | adfs.oauth_client_privkey_jwt_authentications | OAuth client private key JWT authentications | success, failure | authentications/s |
 | adfs.oauth_client_secret_basic_authentications | OAuth client secret basic authentications | success, failure | authentications/s |
-| adfs.oauth_client_secret_basic_authentications | OAuth client secret basic authentications | success, failure | authentications/s |
 | adfs.oauth_client_secret_post_authentications | OAuth client secret post authentications | success, failure | authentications/s |
-| adfs.oauth_client_windows_authentications | OAuth client windows integrated authentications | success, failure | requests/s |
+| adfs.oauth_client_windows_authentications | OAuth client windows integrated authentications | success, failure | authentications/s |
 | adfs.oauth_logon_certificate_requests | OAuth logon certificate requests | success, failure | requests/s |
 | adfs.oauth_password_grant_requests | OAuth password grant requests | success, failure | requests/s |
-| adfs.oauth_token_requests_success | Successful RP token requests over OAuth protocol | success | requests/s |
+| adfs.oauth_token_requests | Successful RP token requests over OAuth protocol | success | requests/s |
 | adfs.passive_requests | Passive requests | passive | requests/s |
 | adfs.passport_authentications | Microsoft Passport SSO authentications | passport | authentications/s |
 | adfs.password_change_requests | Password change requests | success, failure | requests/s |

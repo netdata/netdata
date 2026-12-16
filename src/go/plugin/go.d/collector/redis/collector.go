@@ -5,7 +5,6 @@ package redis
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -14,22 +13,23 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
-	"github.com/netdata/netdata/go/plugins/pkg/tlscfg"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/redis/redisfunc"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/oldmetrix"
 )
 
 //go:embed "config_schema.json"
 var configSchema string
 
+//go:embed "charts.yaml"
+var chartTemplateYAML string
+
 func init() {
-	// The collector reports client errors itself; go-redis must not write to stderr.
 	redis.SetLogger(noopLogger{})
 
 	collectorapi.Register("redis", collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
 		SharedFunctions: redisfunc.Methods,
 		MethodHandler: func(job collectorapi.RuntimeJob) funcapi.MethodHandler {
@@ -42,11 +42,8 @@ func init() {
 	})
 }
 
-type noopLogger struct{}
-
-func (noopLogger) Printf(context.Context, string, ...any) {}
-
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
 		Config: Config{
 			Address:     "redis://@localhost:6379",
@@ -59,57 +56,33 @@ func New() *Collector {
 			},
 		},
 
-		pingSummary:       oldmetrix.NewSummary(),
-		collectedCommands: make(map[string]bool),
-		collectedDBs:      make(map[string]bool),
-		garnetKeyspace: garnetKeyspaceCache{
-			refreshEvery: garnetKeyspaceRefreshEvery,
-		},
+		store:   store,
+		metrics: newCollectorMetrics(store),
 	}
 }
 
-type Config struct {
-	Vnode              string           `yaml:"vnode,omitempty"               json:"vnode"`
-	UpdateEvery        int              `yaml:"update_every,omitempty"        json:"update_every"`
-	AutoDetectionRetry int              `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	Address            string           `yaml:"address"                       json:"address"`
-	Timeout            confopt.Duration `yaml:"timeout,omitempty"             json:"timeout"`
-	Username           string           `yaml:"username,omitempty"            json:"username"`
-	Password           string           `yaml:"password,omitempty"            json:"password"`
-	tlscfg.TLSConfig   `yaml:",inline" json:""`
-	PingSamples        int                       `yaml:"ping_samples"                  json:"ping_samples"`
-	Functions          redisfunc.FunctionsConfig `yaml:"functions,omitempty"           json:"functions"`
+type Collector struct {
+	collectorapi.Base
+	Config `yaml:",inline" json:""`
+
+	store   metrix.CollectorStore
+	metrics *collectorMetrics
+
+	// Init and Cleanup replace rdb while Functions may be running, so they hold rdbMu and Functions read it through
+	// currentClient. Collection never overlaps Init or Cleanup and reads it directly.
+	rdbMu sync.RWMutex
+	rdb   redisClient
+
+	funcRouter funcapi.MethodHandler
+
+	server string // set from the first INFO reply, see identifyServer
+
+	// Set by noteFeatures and kept for the life of the job.
+	usedAOF    bool
+	wasReplica bool
+
+	garnetKeyspace garnetKeyspaceCache
 }
-
-type (
-	Collector struct {
-		collectorapi.Base
-		Config `yaml:",inline" json:""`
-
-		charts               *collectorapi.Charts
-		addAOFChartsOnce     sync.Once
-		addReplicaChartsOnce sync.Once
-
-		// rdb is replaced by Init and Cleanup, which never overlap collection. Functions run
-		// concurrently and read it through currentClient, so replacements hold rdbMu.
-		rdbMu sync.RWMutex
-		rdb   redisClient
-
-		funcRouter funcapi.MethodHandler
-
-		server            string // set from the first INFO response, see extractServerVersion
-		pingSummary       oldmetrix.Summary
-		collectedCommands map[string]bool
-		collectedDBs      map[string]bool
-		garnetKeyspace    garnetKeyspaceCache
-	}
-	redisClient interface {
-		Info(ctx context.Context, section ...string) *redis.StringCmd
-		Ping(context.Context) *redis.StatusCmd
-		SlowLogGet(ctx context.Context, num int64) *redis.SlowLogCmd
-		Close() error
-	}
-)
 
 func (c *Collector) Configuration() any {
 	return c.Config
@@ -120,48 +93,34 @@ func (c *Collector) Init(ctx context.Context) error {
 		return fmt.Errorf("config validation: %v", err)
 	}
 
-	rdb, err := c.initRedisClient(ctx)
+	rdb, err := c.newRedisClient(ctx)
 	if err != nil {
 		return fmt.Errorf("init redis client: %v", err)
 	}
 	c.setClient(rdb)
-	c.charts = redisCharts.Copy()
 
 	funcCfg := c.Functions
 	funcCfg.Timeout = c.Timeout
-	deps := funcDepsAdapter{
-		collector: c,
-	}
-	c.funcRouter = redisfunc.NewRouter(deps, funcCfg)
+	c.funcRouter = redisfunc.NewRouter(funcDeps{c}, funcCfg)
 
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	mx, err := c.collect(ctx)
+	reply, err := c.queryInfo(ctx)
 	if err != nil {
 		return err
 	}
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-	}
+	c.noteFeatures(parseInfo(c.server, reply))
 	return nil
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 
-func (c *Collector) Collect(ctx context.Context) map[string]int64 {
-	mx, err := c.collect(ctx)
-	if err != nil {
-		c.Error(err)
-	}
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
 
-	if len(mx) == 0 {
-		return nil
-	}
-	return mx
+func (c *Collector) Collect(ctx context.Context) error {
+	return c.collect(ctx)
 }
 
 func (c *Collector) Cleanup(ctx context.Context) {

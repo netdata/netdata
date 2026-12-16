@@ -254,6 +254,34 @@
               }
             }
           },
+          "query_history": {
+            "title": "Query history",
+            "description": "Lists the queries that Query Store recorded in the timeframe selected in the dashboard.",
+            "type": "object",
+            "properties": {
+              "disabled": {
+                "title": "Disabled",
+                "description": "Turns off the `query-history` Function.",
+                "type": "boolean",
+                "default": false
+              },
+              "timeout": {
+                "title": "Timeout",
+                "description": "Query timeout for `query-history` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds.",
+                "type": "number",
+                "minimum": 0,
+                "default": 30
+              },
+              "limit": {
+                "title": "Limit",
+                "description": "Maximum number of queries `query-history` returns. Zero uses the built-in 500.",
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 5000,
+                "default": 500
+              }
+            }
+          },
           "deadlock_info": {
             "title": "Deadlock info",
             "description": "Shows the most recent deadlock and the sessions that took part in it.",
@@ -403,6 +431,14 @@
         },
         "time_window_days": {
           "ui:help": "Query Store adds up the statistics recorded in the window. The plan cache keeps no history, so there the window selects the plans that last ran within it.\n\nA shorter window makes the query cheaper on a busy server."
+        }
+      },
+      "query_history": {
+        "disabled": {
+          "ui:help": "The Function returns raw query text, which can contain personal or business data. Turn it off where people who can open the dashboard must not see it."
+        },
+        "limit": {
+          "ui:help": "When more queries ran in the selected timeframe, the Function returns those that rank highest by the selected sort column."
         }
       },
       "deadlock_info": {

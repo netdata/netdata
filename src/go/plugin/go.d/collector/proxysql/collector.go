@@ -10,8 +10,6 @@ import (
 	"sync"
 	"time"
 
-	_ "github.com/go-sql-driver/mysql"
-
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
@@ -115,8 +113,6 @@ func (c *Collector) Init(context.Context) error {
 		return errors.New("dsn not set")
 	}
 
-	c.Debugf("using DSN [%s]", c.DSN)
-
 	return nil
 }
 
@@ -155,7 +151,7 @@ func (c *Collector) Cleanup(ctx context.Context) {
 		return
 	}
 	if err := c.db.Close(); err != nil {
-		c.Errorf("cleanup: error on closing the ProxySQL instance [%s]: %v", c.DSN, err)
+		c.Errorf("cleanup: error on closing the ProxySQL instance: %v", err)
 	}
 	c.db = nil
 }

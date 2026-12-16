@@ -60,7 +60,7 @@ type apiClient struct {
 func (a *apiClient) getQueues(ctx context.Context) (*queues, error) {
 	req, err := web.NewHTTPRequestWithPath(ctx, a.request, fmt.Sprintf(pathStats, a.webadmin, keyQueues))
 	if err != nil {
-		return nil, fmt.Errorf("failed to create HTTP request '%s': %v", a.request.URL, err)
+		return nil, fmt.Errorf("failed to create HTTP request: %v", err)
 	}
 
 	var queues queues
@@ -75,7 +75,7 @@ func (a *apiClient) getQueues(ctx context.Context) (*queues, error) {
 func (a *apiClient) getTopics(ctx context.Context) (*topics, error) {
 	req, err := web.NewHTTPRequestWithPath(ctx, a.request, fmt.Sprintf(pathStats, a.webadmin, keyTopics))
 	if err != nil {
-		return nil, fmt.Errorf("failed to create HTTP request '%s': %v", a.request.URL, err)
+		return nil, fmt.Errorf("failed to create HTTP request: %v", err)
 	}
 
 	var topics topics

@@ -4,7 +4,6 @@ package web
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -39,14 +38,6 @@ type RequestConfig struct {
 	// The token is read from the file and included in the Authorization header as "Bearer <token>".
 	BearerTokenFile string `yaml:"bearer_token_file,omitempty" json:"bearer_token_file"`
 
-	// ProxyUsername specifies the username for basic HTTPConfig authentication.
-	// It is used to authenticate a user agent to a proxy server.
-	ProxyUsername string `yaml:"proxy_username,omitempty" json:"proxy_username"`
-
-	// ProxyPassword specifies the password for basic HTTPConfig authentication.
-	// It is used to authenticate a user agent to a proxy server.
-	ProxyPassword string `yaml:"proxy_password,omitempty" json:"proxy_password"`
-
 	// Method specifies the HTTPConfig method (GET, POST, PUT, etc.). An empty string means GET.
 	Method string `yaml:"method,omitempty" json:"method"`
 
@@ -69,6 +60,18 @@ func (r RequestConfig) Copy() RequestConfig {
 	return r
 }
 
+// RedactedURL returns the URL for errors and log lines: without the password, or "<invalid URL>" if ParseURL refuses it.
+func (r RequestConfig) RedactedURL() string {
+	u, err := ParseURL(r.URL)
+	if err != nil {
+		return "<invalid URL>"
+	}
+	if u.User == nil {
+		return r.URL
+	}
+	return u.Redacted()
+}
+
 var userAgent = fmt.Sprintf("Netdata %s.plugin/%s", executable.Name, buildinfo.Version)
 
 // NewHTTPRequest builds a request, reading a configured bearer file with reduced
@@ -80,6 +83,10 @@ func NewHTTPRequest(ctx context.Context, cfg RequestConfig) (*http.Request, erro
 type readCredentialFile func(context.Context, string) ([]byte, error)
 
 func newHTTPRequest(ctx context.Context, cfg RequestConfig, readFile readCredentialFile) (*http.Request, error) {
+	if _, err := ParseURL(cfg.URL); err != nil {
+		return nil, err
+	}
+
 	var body io.Reader
 	if cfg.Body != "" {
 		body = strings.NewReader(cfg.Body)
@@ -99,11 +106,6 @@ func newHTTPRequest(ctx context.Context, cfg RequestConfig, readFile readCredent
 
 	if err := setAuthentication(req, cfg, readFile); err != nil {
 		return nil, err
-	}
-
-	if cfg.ProxyUsername != "" && cfg.ProxyPassword != "" {
-		basicAuth := base64.StdEncoding.EncodeToString([]byte(cfg.ProxyUsername + ":" + cfg.ProxyPassword))
-		req.Header.Set("Proxy-Authorization", "Basic "+basicAuth)
 	}
 
 	for k, v := range cfg.Headers {
@@ -168,6 +170,11 @@ func newHTTPRequestWithPath(
 	urlPath string,
 	readFile readCredentialFile,
 ) (*http.Request, error) {
+	// Joining the paths drops repeated slashes, which tell a mistyped URL from a valid one.
+	if _, err := ParseURL(cfg.URL); err != nil {
+		return nil, err
+	}
+
 	// Make a copy to avoid modifying the original config
 	cfg = cfg.Copy()
 
@@ -179,6 +186,42 @@ func newHTTPRequestWithPath(
 	cfg.URL = v
 
 	return newHTTPRequest(ctx, cfg, readFile)
+}
+
+// errUnparseableURL stands for the parse error of a URL. The parse error repeats the URL, and its cause can quote a part
+// of the user name or password. A mistyped URL can contain them without an "@", so no parse error is safe to show.
+var errUnparseableURL = errors.New(
+	"the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, " +
+		"and that special characters in a user name or password are percent-encoded",
+)
+
+var errMistypedURL = errors.New(
+	"the URL must start with 'http://' or 'https://', written once and followed by the host or 'user:password@host'",
+)
+
+// ParseURL parses a configured HTTP URL. It refuses a URL whose user name and password would appear in errors: one that
+// cannot be parsed, and one in which net/url does not recognize them, so that neither net/http nor URL.Redacted hides the
+// password. Its error never quotes the URL.
+//
+// It accepts what can also be a valid URL: a valid host with an "@" only in the path or query, which an unencoded "/" in
+// the user name or password can produce, and any URL without an "@" that net/url can parse.
+func ParseURL(rawURL string) (*url.URL, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, errUnparseableURL
+	}
+	if strings.Contains(rawURL, "@") && u.User == nil && (u.Host == "" || hasRepeatedScheme(u)) {
+		return nil, errMistypedURL
+	}
+	return u, nil
+}
+
+// hasRepeatedScheme reports whether u was written as "http://http://host" or similar. The second scheme is then parsed
+// as the host, with an empty port or followed by two slashes. A host can also be named "http".
+func hasRepeatedScheme(u *url.URL) bool {
+	name := u.Hostname()
+	return (strings.EqualFold(name, "http") || strings.EqualFold(name, "https")) &&
+		(strings.HasSuffix(u.Host, ":") || strings.HasPrefix(u.Path, "//"))
 }
 
 // URLQuery creates a URL-encoded query string from a single key-value pair.

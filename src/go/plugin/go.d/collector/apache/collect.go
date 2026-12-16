@@ -22,7 +22,7 @@ func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
 
 	mx := stm.ToMap(status)
 	if len(mx) == 0 {
-		return nil, fmt.Errorf("nothing was collected from %s", c.URL)
+		return nil, fmt.Errorf("nothing was collected from %s", c.RedactedURL())
 	}
 
 	c.once.Do(func() { c.charts = newCharts(status) })

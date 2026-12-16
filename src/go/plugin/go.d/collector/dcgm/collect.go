@@ -33,12 +33,12 @@ func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
 		return nil, nil
 	}
 	if c.checkMetrics && !hasDCGMMetricFamilies(mfs) {
-		return nil, fmt.Errorf("'%s' metrics have no DCGM prefix", c.URL)
+		return nil, fmt.Errorf("'%s' metrics have no DCGM prefix", c.RedactedURL())
 	}
 	c.checkMetrics = false
 	if c.MaxTS > 0 {
 		if n := calcDCGMMetricSeries(mfs); n > c.MaxTS {
-			return nil, fmt.Errorf("'%s' num of time series (%d) > limit (%d)", c.URL, n, c.MaxTS)
+			return nil, fmt.Errorf("'%s' num of time series (%d) > limit (%d)", c.RedactedURL(), n, c.MaxTS)
 		}
 	}
 	selected := make(map[metricKey]collectedValue)

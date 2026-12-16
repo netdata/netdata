@@ -21,7 +21,7 @@ func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
 	}
 
 	if !isDockerEngineMetrics(pms) {
-		return nil, fmt.Errorf("'%s' returned non docker engine metrics", c.URL)
+		return nil, fmt.Errorf("'%s' returned non docker engine metrics", c.RedactedURL())
 	}
 
 	mx := c.collectMetrics(pms)

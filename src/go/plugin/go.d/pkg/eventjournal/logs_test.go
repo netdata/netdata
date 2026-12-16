@@ -149,6 +149,28 @@ func TestLogsHandlerCompareColumns(t *testing.T) {
 	assert.Equal(t, map[string]any{"MESSAGE": "EVENT_KIND"}, compare, "only pairs whose columns are both present")
 }
 
+func TestLogsHandlerSQLColumns(t *testing.T) {
+	dir := t.TempDir()
+	writeTestStream(t, dir, "local", "local entry", "security")
+	cfg := testLogsConfig(dir)
+	cfg.SQLColumns = []string{"MESSAGE", "ABSENT"}
+	resp := NewLogsHandler(cfg).HandleRaw(context.Background(), rawRequest("logs", false, `{"last": 10, "direction": "backward"}`))
+	require.NotNil(t, resp.RawResponse)
+	columns, ok := resp.RawResponse["columns"].(map[string]any)
+	require.True(t, ok)
+	assert.NotContains(t, columns, "ABSENT")
+
+	transforms := make(map[string]any)
+	for _, key := range []string{"MESSAGE", "EVENT_KIND"} {
+		column, ok := columns[key].(map[string]any)
+		require.True(t, ok, key)
+		options, ok := column["value_options"].(map[string]any)
+		require.True(t, ok, key)
+		transforms[key] = options["transform"]
+	}
+	assert.Equal(t, map[string]any{"MESSAGE": "sql", "EVENT_KIND": "none"}, transforms)
+}
+
 func TestLogsHandlerFieldNames(t *testing.T) {
 	dir := t.TempDir()
 	writeTestStream(t, dir, "local", "local entry", "security")
