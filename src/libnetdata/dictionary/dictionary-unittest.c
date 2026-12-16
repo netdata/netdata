@@ -1908,6 +1908,107 @@ static int dictionary_nested_destroy_unittest(void) {
     return 0;
 }
 
+// A thread whose id is negative in a pid_t (macOS thread ids are 64-bit) must still recognise
+// itself as the writer: a nested lock under dictionary_write_lock() must not wait on itself.
+static void dict_negative_tid_child(pid_t tid) {
+    gettid_cached_set_for_tests(tid);
+
+    DICTIONARY *dict = dictionary_create(DICT_OPTION_NONE);
+
+    dictionary_write_lock(dict);
+    dictionary_set(dict, "a", "1", 2);          // nested write lock
+
+    size_t count = 0;
+    void *value;
+    dfe_start_read(dict, value) {               // nested read lock
+        (void)value;
+        count++;
+    }
+    dfe_done(value);
+
+    dictionary_write_unlock(dict);
+
+    if(count != 1)
+        _exit(3);
+
+    if(__atomic_load_n(&dict->items.writer_pid, __ATOMIC_RELAXED) != 0)
+        _exit(4);
+
+    dictionary_destroy(dict);
+}
+
+static int dictionary_negative_tid_unittest(void) {
+    const pid_t tids[] = { INT32_MIN, -1 };
+    int errors = 0;
+
+    for(size_t i = 0; i < sizeof(tids) / sizeof(tids[0]); i++) {
+        fprintf(stderr, "\nTesting nested dictionary locks for thread id %d...\n", (int)tids[i]);
+
+        fflush(stderr);
+        fflush(stdout);
+
+        pid_t pid = fork();
+        if(pid == 0) {
+            dict_negative_tid_child(tids[i]);
+            _exit(0);
+        }
+
+        if(pid < 0) {
+            fprintf(stderr, "negative thread id test: fork() failed: %s\n", strerror(errno));
+            return errors + 1;
+        }
+
+        // a self-deadlock never returns: give it a few seconds, then kill it
+        int status = 0;
+        bool reaped = false;
+        for(int elapsed = 0; elapsed < 10 * 10; elapsed++) {
+            pid_t rc = waitpid(pid, &status, WNOHANG);
+            if(rc > 0) { reaped = true; break; }
+            if(rc < 0 && errno != EINTR) {
+                fprintf(stderr, "negative thread id test: waitpid() failed: %s\n", strerror(errno));
+                return errors + 1;
+            }
+            sleep_usec(100 * USEC_PER_MS);
+        }
+
+        // the child may have exited during the last sleep
+        if(!reaped) {
+            pid_t rc;
+            while((rc = waitpid(pid, &status, WNOHANG)) < 0 && errno == EINTR) ;
+            if(rc > 0)
+                reaped = true;
+        }
+
+        if(!reaped) {
+            kill(pid, SIGKILL);
+            while(waitpid(pid, &status, 0) < 0 && errno == EINTR) ;
+            fprintf(stderr, "negative thread id test: FAILED - deadlocked "
+                            "(the writer did not recognise itself and waited on its own lock)\n");
+            errors++;
+            continue;
+        }
+
+        if(WIFSIGNALED(status)) {
+            fprintf(stderr, "negative thread id test: FAILED - child killed by signal %d (%s)\n",
+                    WTERMSIG(status), strsignal(WTERMSIG(status)));
+            errors++;
+            continue;
+        }
+
+        if(!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+            fprintf(stderr, "negative thread id test: FAILED - child status %d "
+                            "(3: wrong item count, 4: writer not cleared)\n",
+                    WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+            errors++;
+            continue;
+        }
+
+        fprintf(stderr, "negative thread id test: OK\n");
+    }
+
+    return errors;
+}
+
 #else
 
 static int dictionary_nested_destroy_unittest(void) {
@@ -1920,6 +2021,13 @@ static int dictionary_nested_destroy_unittest(void) {
 static int dictionary_destroy_race_unittest(void) {
     fprintf(stderr,
             "\nTesting dictionary_destroy() TOCTOU race: SKIPPED "
+            "(fork-based test is unsupported on this platform)\n");
+    return 0;
+}
+
+static int dictionary_negative_tid_unittest(void) {
+    fprintf(stderr,
+            "\nTesting nested dictionary locks for negative thread ids: SKIPPED "
             "(fork-based test is unsupported on this platform)\n");
     return 0;
 }
@@ -2563,6 +2671,7 @@ int dictionary_unittest(size_t entries) {
 
     errors += dictionary_destroy_race_unittest();
     errors += dictionary_nested_destroy_unittest();
+    errors += dictionary_negative_tid_unittest();
 
     cleanup_destroyed_dictionaries(false);
 
