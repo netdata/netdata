@@ -218,7 +218,9 @@ func (f *funcTopQueries) Handle(
 
 	entries, err := client.SlowLogGet(ctx, -1).Result()
 	if err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		// The connection can time out just before the context does, and its error does not name the context. The clock
+		// tells in every case.
+		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
 			return funcapi.ErrorResponse(504, "query timed out")
 		}
 		return funcapi.InternalErrorResponse("slowlog query failed: %v", err)

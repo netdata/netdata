@@ -20,11 +20,9 @@ func TestCollector_newRedisClient(t *testing.T) {
 		tls                bool
 		serverName         string
 		insecureSkipVerify bool
-		poolSize           int
 		timeouts           [3]time.Duration // dial, read, write
 	}
 	defaults := func(o clientOptions) clientOptions {
-		o.poolSize = 1
 		o.timeouts = [3]time.Duration{2 * time.Second, 2 * time.Second, 2 * time.Second}
 		return o
 	}
@@ -115,7 +113,6 @@ func TestCollector_newRedisClient(t *testing.T) {
 				username: opts.Username,
 				password: opts.Password,
 				tls:      opts.TLSConfig != nil,
-				poolSize: opts.PoolSize,
 				timeouts: [3]time.Duration{opts.DialTimeout, opts.ReadTimeout, opts.WriteTimeout},
 			}
 			if opts.TLSConfig != nil {
