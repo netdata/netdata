@@ -60,7 +60,7 @@ func (c *Collector) collectMetrics(ctx context.Context, mx map[string]int64) err
 	}
 
 	if resp.Took == nil {
-		return fmt.Errorf("unexpected response from %s", req.URL)
+		return fmt.Errorf("unexpected response from %s", req.URL.Redacted())
 	}
 
 	maps.Copy(mx, stm.ToMap(resp))

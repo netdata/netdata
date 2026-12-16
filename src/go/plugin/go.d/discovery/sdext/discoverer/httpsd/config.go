@@ -5,7 +5,6 @@ package httpsd
 import (
 	"errors"
 	"fmt"
-	"net/url"
 	"strings"
 	"time"
 
@@ -38,7 +37,7 @@ func (c Config) validate() error {
 		return errors.New("url is required")
 	}
 
-	u, err := url.Parse(c.URL)
+	u, err := web.ParseURL(c.URL)
 	if err != nil {
 		return fmt.Errorf("invalid url: %w", err)
 	}

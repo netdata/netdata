@@ -32,6 +32,17 @@ func TestNew(t *testing.T) {
 	assert.True(t, v)
 }
 
+func TestNewSoapClient_InvalidURLHidesCredentials(t *testing.T) {
+	_, err := newSoapClient(t.Context(), Config{
+		URL: "https://jdoe:x9%k4@vcenter.example.com",
+	})
+
+	require.ErrorContains(t, err, "invalid URL")
+	for _, part := range []string{"jdoe", "x9", "k4"} {
+		assert.NotContains(t, err.Error(), part)
+	}
+}
+
 func TestClient_Version(t *testing.T) {
 	client, teardown := prepareClient(t)
 	defer teardown()

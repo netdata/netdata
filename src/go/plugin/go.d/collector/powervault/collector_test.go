@@ -4,6 +4,8 @@ package powervault
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -392,4 +394,46 @@ func writeTestData(w http.ResponseWriter, path string) {
 		return
 	}
 	_, _ = w.Write(data)
+}
+
+func TestCollector_LoginErrorHidesCredentials(t *testing.T) {
+	// The login path ends with this hash. The API accepts it in place of the user name and password.
+	loginHash := fmt.Sprintf("%x", sha256.Sum256([]byte("admin_password")))
+
+	tests := map[string]struct {
+		closed  bool
+		wantErr string
+	}{
+		"login rejected":   {wantErr: "/api/login/xxxxx: HTTP 401"},
+		"endpoint is down": {closed: true, wantErr: "/api/login/xxxxx"},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			var paths []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				paths = append(paths, r.URL.Path)
+				w.WriteHeader(http.StatusUnauthorized)
+			}))
+			defer srv.Close()
+			if test.closed {
+				srv.Close()
+			}
+
+			collr := New()
+			collr.URL = strings.Replace(srv.URL, "http://", "http://jdoe:x9k4@", 1)
+			collr.Username = "admin"
+			collr.Password = "password"
+			require.NoError(t, collr.Init(t.Context()))
+
+			err := collr.Check(t.Context())
+
+			require.ErrorContains(t, err, test.wantErr)
+			assert.NotContains(t, err.Error(), loginHash)
+			assert.NotContains(t, err.Error(), "x9k4")
+			if !test.closed {
+				assert.Equal(t, []string{"/api/login/" + loginHash}, paths)
+			}
+		})
+	}
 }

@@ -15,10 +15,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Passwords that make a URL invalid. The cause of each parse error quotes a part of the password.
-var unparseablePasswords = map[string]string{
-	"password with a percent sign": "x9%k4",
-	"password with a slash":        "x9/k4",
+// The parse error of each URL quotes the URL, and its cause quotes a part of the password or host.
+var unparseableURLs = map[string]string{
+	"password with a percent sign":     "http://jdoe:x9%k4@example.com/x",
+	"password with a slash":            "http://jdoe:x9/k4@example.com/x",
+	"encoded '@' before the host":      "http://jdoe:x9k4%40example.com/x",
+	"encoded '@' in password and host": "http://jdoe:x9%40k4%40example.com/x",
+	"no '@' before the host":           "http://jdoe:x9k4.example.com/x",
+	"no credentials, invalid port":     "http://example.com:80a/x",
+	"no credentials, no scheme":        "127.0.0.1:8080/x",
 }
 
 func assertNoCredentials(t *testing.T, err error) {
@@ -30,10 +35,10 @@ func assertNoCredentials(t *testing.T, err error) {
 }
 
 func TestNewHTTPClient_InvalidProxyURLHidesCredentials(t *testing.T) {
-	for name, password := range unparseablePasswords {
+	for name, rawURL := range unparseableURLs {
 		t.Run(name, func(t *testing.T) {
 			client, err := NewHTTPClient(t.Context(), ClientConfig{
-				ProxyURL: "http://jdoe:" + password + "@proxy.example.com:3128",
+				ProxyURL: rawURL,
 			})
 
 			require.Error(t, err)
@@ -59,9 +64,9 @@ var requestConstructors = map[string]func(t *testing.T, rawURL string) (*http.Re
 
 func TestNewHTTPRequest_InvalidURLHidesCredentials(t *testing.T) {
 	for constructor, create := range requestConstructors {
-		for name, password := range unparseablePasswords {
+		for name, rawURL := range unparseableURLs {
 			t.Run(constructor+", "+name, func(t *testing.T) {
-				req, err := create(t, "http://jdoe:"+password+"@example.com")
+				req, err := create(t, rawURL)
 
 				require.Error(t, err)
 				assert.Nil(t, req)
@@ -69,35 +74,29 @@ func TestNewHTTPRequest_InvalidURLHidesCredentials(t *testing.T) {
 				assertNoCredentials(t, err)
 			})
 		}
-
-		t.Run(constructor+", no credentials", func(t *testing.T) {
-			_, err := create(t, "http://example.com:80a")
-
-			assert.ErrorContains(t, err, `invalid port ":80a" after host`)
-		})
 	}
 }
 
 // net/url parses these URLs but does not recognize the user name and password, so nothing would redact them later.
-func TestNewHTTPRequest_RefusesUnrecognizedCredentials(t *testing.T) {
-	tests := map[string]string{
-		"no scheme":                             "jdoe:x9k4@example.com/x",
-		"no slashes":                            "http:jdoe:x9k4@example.com/x",
-		"backslashes":                           `http:\\jdoe:x9k4@example.com/x`,
-		"one slash":                             "http:/jdoe:x9k4@example.com/x",
-		"three slashes":                         "http:///jdoe:x9k4@example.com/x",
-		"no colon":                              "http//jdoe:x9k4@example.com/x",
-		"unknown scheme, one slash":             "htp:/jdoe:x9k4@example.com/x",
-		"repeated scheme":                       "http://http://jdoe:x9k4@example.com/x",
-		"repeated scheme, upper case":           "http://HTTP://jdoe:x9k4@example.com/x",
-		"repeated scheme, one slash":            "https://http:/jdoe:x9k4@example.com/x",
-		"repeated scheme, no colon":             "http://https//jdoe:x9k4@example.com/x",
-		"no scheme, encoded '@' in password":    "jdoe:x9%40k4@example.com/x",
-		"three slashes, no path after the host": "http:///jdoe:x9k4@example.com",
-	}
+var unrecognizedCredentials = map[string]string{
+	"no scheme":                             "jdoe:x9k4@example.com/x",
+	"no slashes":                            "http:jdoe:x9k4@example.com/x",
+	"backslashes":                           `http:\\jdoe:x9k4@example.com/x`,
+	"one slash":                             "http:/jdoe:x9k4@example.com/x",
+	"three slashes":                         "http:///jdoe:x9k4@example.com/x",
+	"no colon":                              "http//jdoe:x9k4@example.com/x",
+	"unknown scheme, one slash":             "htp:/jdoe:x9k4@example.com/x",
+	"repeated scheme":                       "http://http://jdoe:x9k4@example.com/x",
+	"repeated scheme, upper case":           "http://HTTP://jdoe:x9k4@example.com/x",
+	"repeated scheme, one slash":            "https://http:/jdoe:x9k4@example.com/x",
+	"repeated scheme, no colon":             "http://https//jdoe:x9k4@example.com/x",
+	"no scheme, encoded '@' in password":    "jdoe:x9%40k4@example.com/x",
+	"three slashes, no path after the host": "http:///jdoe:x9k4@example.com",
+}
 
+func TestNewHTTPRequest_RefusesUnrecognizedCredentials(t *testing.T) {
 	for constructor, create := range requestConstructors {
-		for name, rawURL := range tests {
+		for name, rawURL := range unrecognizedCredentials {
 			t.Run(constructor+", "+name, func(t *testing.T) {
 				req, err := create(t, rawURL)
 
@@ -210,6 +209,67 @@ func TestClient_RequestErrorHidesPassword(t *testing.T) {
 			require.ErrorContains(t, err, test.wantErr)
 			assert.Contains(t, err.Error(), endpoint.Host)
 			assert.NotContains(t, err.Error(), "x9k4")
+		})
+	}
+}
+
+func TestRequestConfig_RedactedURL(t *testing.T) {
+	tests := map[string]struct {
+		url  string
+		want string
+	}{
+		"no credentials":             {url: "http://example.com:80/status?auto", want: "http://example.com:80/status?auto"},
+		"user name":                  {url: "http://jdoe@example.com/status", want: "http://jdoe@example.com/status"},
+		"user name and password":     {url: "http://jdoe:x9k4@example.com/status", want: "http://jdoe:xxxxx@example.com/status"},
+		"credentials without a host": {url: "http://jdoe:x9k4@/status", want: "http://jdoe:xxxxx@/status"},
+		"'@' in the path":            {url: "http://example.com/a@b", want: "http://example.com/a@b"},
+		"no credentials, no host":    {url: "unix:///run/app.sock", want: "unix:///run/app.sock"},
+		"no credentials, no scheme":  {url: "example.com/status", want: "example.com/status"},
+		"empty":                      {url: "", want: ""},
+	}
+	for name, rawURL := range unparseableURLs {
+		tests["unparseable, "+name] = struct{ url, want string }{url: rawURL, want: "<invalid URL>"}
+	}
+	for name, rawURL := range unrecognizedCredentials {
+		tests["unrecognized, "+name] = struct{ url, want string }{url: rawURL, want: "<invalid URL>"}
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			cfg := HTTPConfig{
+				RequestConfig: RequestConfig{
+					URL: test.url,
+				},
+			}
+
+			assert.Equal(t, test.want, cfg.RedactedURL())
+			assert.Equal(t, test.url, cfg.URL)
+		})
+	}
+}
+
+func TestParseURL(t *testing.T) {
+	u, err := ParseURL("http://jdoe:x9k4@example.com/status")
+	require.NoError(t, err)
+	assert.Equal(t, "http://jdoe:x9k4@example.com/status", u.String())
+
+	for name, rawURL := range unparseableURLs {
+		t.Run(name, func(t *testing.T) {
+			u, err := ParseURL(rawURL)
+
+			require.ErrorContains(t, err, "URL cannot be parsed")
+			assert.Nil(t, u)
+			assertNoCredentials(t, err)
+		})
+	}
+
+	for name, rawURL := range unrecognizedCredentials {
+		t.Run(name, func(t *testing.T) {
+			u, err := ParseURL(rawURL)
+
+			require.ErrorContains(t, err, "must start with 'http://' or 'https://'")
+			assert.Nil(t, u)
+			assertNoCredentials(t, err)
 		})
 	}
 }

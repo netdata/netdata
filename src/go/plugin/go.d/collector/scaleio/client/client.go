@@ -213,7 +213,7 @@ func (c *Client) createInstancesRequest() web.RequestConfig {
 func (c *Client) do(ctx context.Context, req web.RequestConfig) (*http.Response, error) {
 	httpReq, err := web.NewHTTPRequest(ctx, req)
 	if err != nil {
-		return nil, fmt.Errorf("error on creating http request to %s: %v", req.URL, err)
+		return nil, fmt.Errorf("error on creating http request: %v", err)
 	}
 	return c.httpClient.Do(httpReq)
 }
@@ -224,7 +224,7 @@ func (c *Client) doOK(ctx context.Context, req web.RequestConfig) (*http.Respons
 		return nil, err
 	}
 	if err = checkStatusCode(resp); err != nil {
-		err = fmt.Errorf("%s returned %v", req.URL, err)
+		err = fmt.Errorf("%s returned %v", req.RedactedURL(), err)
 	}
 	return resp, err
 }
@@ -242,7 +242,7 @@ func (c *Client) doOKWithRetry(ctx context.Context, req web.RequestConfig) (*htt
 		return c.doOK(ctx, req)
 	}
 	if err = checkStatusCode(resp); err != nil {
-		err = fmt.Errorf("%s returned %v", req.URL, err)
+		err = fmt.Errorf("%s returned %v", req.RedactedURL(), err)
 	}
 	return resp, err
 }

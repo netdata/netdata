@@ -84,7 +84,7 @@ func (c *Collector) collectCounters(ctx context.Context, mx map[string]int64) er
 		}
 
 		if len(mx) == 0 {
-			return fmt.Errorf("unexpected response from '%s': no metrics found", req.URL)
+			return fmt.Errorf("unexpected response from '%s': no metrics found", req.URL.Redacted())
 		}
 		return nil
 	})

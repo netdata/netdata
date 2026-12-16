@@ -67,7 +67,8 @@ type Client struct {
 func newSoapClient(ctx context.Context, config Config) (*soap.Client, error) {
 	soapURL, err := soap.ParseURL(config.URL)
 	if err != nil {
-		return nil, fmt.Errorf("parse config option url for vSphere SOAP endpoint: %w", err)
+		// The cause quotes the URL, which can contain credentials.
+		return nil, errors.New("parse config option url for vSphere SOAP endpoint: invalid URL")
 	}
 	if soapURL == nil {
 		return nil, errors.New("parse config option url for vSphere SOAP endpoint: empty SOAP URL")

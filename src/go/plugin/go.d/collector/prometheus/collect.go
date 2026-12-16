@@ -62,7 +62,7 @@ func (c *Collector) check(ctx context.Context) error {
 		writable = c.writer.countWritable(mfs)
 	}
 	if writable == 0 {
-		return fmt.Errorf("endpoint '%s' exposes no usable metrics", c.URL)
+		return fmt.Errorf("endpoint '%s' exposes no usable metrics", c.RedactedURL())
 	}
 	tmpl, err := buildMergedChartTemplate(c.resolveApp(candidate.profiles), c.CounterRawCharts, candidate.profiles)
 	if err != nil {
@@ -198,14 +198,14 @@ func (c *Collector) scrape(ctx context.Context, checking bool) (prometheus.Metri
 
 func (c *Collector) validateNonEmpty(mfs prometheus.MetricFamilies) error {
 	if mfs.Len() == 0 {
-		return fmt.Errorf("endpoint '%s' returned 0 metric families", c.URL)
+		return fmt.Errorf("endpoint '%s' returned 0 metric families", c.RedactedURL())
 	}
 	return nil
 }
 
 func (c *Collector) validateExpectedPrefix(mfs prometheus.MetricFamilies) error {
 	if c.ExpectedPrefix != "" && !hasPrefix(mfs, c.ExpectedPrefix) {
-		return fmt.Errorf("'%s' metrics have no expected prefix (%s)", c.URL, c.ExpectedPrefix)
+		return fmt.Errorf("'%s' metrics have no expected prefix (%s)", c.RedactedURL(), c.ExpectedPrefix)
 	}
 	return nil
 }

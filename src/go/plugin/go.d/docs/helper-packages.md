@@ -94,8 +94,17 @@ Why:
   authentication, headers, body, and safe path joining;
 - `web` removes the password of `url` and `proxy_url` from its errors, and creates no request for a `url` in which a
   user name and password cannot be recognized, such as one without `http://`. The job log and the dynamic configuration
-  reply show a collector's error as it is, unless the job uses secret references. When a collector names the URL in its
-  own error or log line, print `req.URL.Redacted()`, not `req.URL` or the configured `url`.
+  reply show a collector's error as it is, unless the job uses secret references. In a collector's own errors and log
+  lines:
+  - print `req.URL.Redacted()` for a request and `c.RedactedURL()` for the configured `url`, not `req.URL` or `c.URL`;
+  - keep secrets in query parameters, such as `api_key`, out yourself. `Redacted()` and `RedactedURL()` hide only the
+    password in `user:password@host`;
+  - parse the configured `url` with `web.ParseURL` before changing it. The error of `url.Parse` quotes the URL with its
+    password;
+  - leave the URL out of the error when `web.NewHTTPRequest` fails. Its cause is enough;
+- special characters in the user name or password of `url` and `proxy_url` must be percent-encoded. `web` cannot
+  recognize every URL that breaks this rule: `http://user:12/x@host` is a valid URL for the host `user` and port 12.
+  Errors show such a `url` in full, and the part read as the host of such a `proxy_url`.
 
 Pattern:
 

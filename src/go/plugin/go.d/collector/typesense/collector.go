@@ -83,7 +83,7 @@ func (c *Collector) Init(ctx context.Context) error {
 	if c.APIKey == "" {
 		c.Warning("API key not set in configuration. Only health status will be collected.")
 	}
-	c.Debugf("using URL %s", c.URL)
+	c.Debugf("using URL %s", c.RedactedURL())
 	c.Debugf("using timeout: %s", c.Timeout)
 
 	return nil
