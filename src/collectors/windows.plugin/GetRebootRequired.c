@@ -49,9 +49,13 @@ int do_GetRebootRequired(int update_every, usec_t dt __maybe_unused)
             required = true;
         } else if (ret != ERROR_FILE_NOT_FOUND && ret != ERROR_PATH_NOT_FOUND) {
             // For example access denied, when the service account cannot read the key: not the same as absent.
-            // One limiter per key, so a failure on one key does not hide a failure on the other.
-            static ERROR_LIMIT erl[_countof(reboot_required_keys)];
-            erl[i].log_every = 3600;
+            // One limiter per key, so a failure on one key does not hide a failure on the other. last_logged starts
+            // one interval back, so the first failure is logged even in the first hour after boot.
+            static ERROR_LIMIT erl[] = {
+                {.spinlock = SPINLOCK_INITIALIZER, .log_every = 3600, .last_logged = -3600},
+                {.spinlock = SPINLOCK_INITIALIZER, .log_every = 3600, .last_logged = -3600},
+            };
+            _Static_assert(_countof(erl) == _countof(reboot_required_keys), "one limiter per key");
             nd_log_limit(
                 &erl[i],
                 NDLS_COLLECTORS,
