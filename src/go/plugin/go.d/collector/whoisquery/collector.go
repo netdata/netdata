@@ -42,20 +42,12 @@ func New() *Collector {
 	}
 }
 
-type Config struct {
-	Vnode         string           `yaml:"vnode,omitempty" json:"vnode"`
-	UpdateEvery   int              `yaml:"update_every,omitempty" json:"update_every"`
-	Source        string           `yaml:"source" json:"source"`
-	Timeout       confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	DaysUntilWarn int64            `yaml:"days_until_expiration_warning,omitempty" json:"days_until_expiration_warning"`
-	DaysUntilCrit int64            `yaml:"days_until_expiration_critical,omitempty" json:"days_until_expiration_critical"`
-}
-
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	prov    provider
+	whois *whoisClient
+
 	store   metrix.CollectorStore
 	metrics collectorMetrics
 }
@@ -69,18 +61,14 @@ func (c *Collector) Init(context.Context) error {
 		return fmt.Errorf("config validation: %w", err)
 	}
 
-	prov, err := newProvider(c.Config)
-	if err != nil {
-		return fmt.Errorf("init whois provider: %w", err)
-	}
-	c.prov = prov
+	c.whois = newWhoisClient(c.Source, c.Timeout.Duration())
 	c.metrics = newCollectorMetrics(c.store, c.Source)
 
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.remainingTime(ctx)
+	_, err := c.lookUpExpirationDate(ctx)
 	return err
 }
 

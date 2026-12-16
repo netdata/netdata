@@ -5,33 +5,27 @@ package whoisquery
 import (
 	"context"
 	"fmt"
-	"math"
+	"time"
 )
 
 func (c *Collector) collect(ctx context.Context) error {
-	remaining, err := c.remainingTime(ctx)
+	expiration, err := c.lookUpExpirationDate(ctx)
 	if err != nil {
 		return err
 	}
 
-	c.metrics.expiry.Observe(math.Trunc(remaining))
+	// Whole seconds, truncated toward zero. Negative once the domain has expired.
+	c.metrics.expiry.Observe(time.Until(expiration).Truncate(time.Second).Seconds())
 	c.metrics.daysUntilWarn.Observe(float64(c.DaysUntilWarn))
 	c.metrics.daysUntilCrit.Observe(float64(c.DaysUntilCrit))
+
 	return nil
 }
 
-func (c *Collector) remainingTime(ctx context.Context) (float64, error) {
-	if err := ctx.Err(); err != nil {
-		return 0, err
-	}
-
-	// The WHOIS client supports a timeout but does not accept a context.
-	remaining, err := c.prov.remainingTime()
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return 0, ctxErr
-	}
+func (c *Collector) lookUpExpirationDate(ctx context.Context) (time.Time, error) {
+	expiration, err := c.whois.expirationDate(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("%w (source: %s)", err, c.Source)
+		return time.Time{}, fmt.Errorf("%w (source: %s)", err, c.Source)
 	}
-	return remaining, nil
+	return expiration, nil
 }

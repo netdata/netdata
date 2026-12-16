@@ -2,18 +2,7 @@
 
 package whoisquery
 
-import (
-	"errors"
-
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-)
-
-func (c *Collector) validateConfig() error {
-	if c.Source == "" {
-		return errors.New("source is not set")
-	}
-	return nil
-}
+import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
 type collectorMetrics struct {
 	expiry        metrix.SnapshotGauge
@@ -22,7 +11,10 @@ type collectorMetrics struct {
 }
 
 func newCollectorMetrics(store metrix.CollectorStore, domain string) collectorMetrics {
-	meter := store.Write().SnapshotMeter("").WithLabels(metrix.Label{Key: "domain", Value: domain})
+	meter := store.Write().SnapshotMeter("").WithLabels(metrix.Label{
+		Key:   "domain",
+		Value: domain,
+	})
 	return collectorMetrics{
 		expiry:        meter.Gauge("expiry"),
 		daysUntilWarn: meter.Gauge("days_until_expiration_warning"),
