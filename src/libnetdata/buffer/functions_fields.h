@@ -55,6 +55,7 @@ typedef enum __attribute__((packed)) {
     RRDF_FIELD_TRANSFORM_DATETIME_MS,  // UNIX epoch timestamp in ms
     RRDF_FIELD_TRANSFORM_DATETIME_USEC,  // UNIX epoch timestamp in usec
     RRDF_FIELD_TRANSFORM_XML,   // format the field with an XML prettifier
+    RRDF_FIELD_TRANSFORM_SQL,   // SQL text, the UI may highlight it
 } RRDF_FIELD_TRANSFORM;
 
 ENUM_STR_DEFINE_FUNCTIONS_EXTERN(RRDF_FIELD_TRANSFORM)

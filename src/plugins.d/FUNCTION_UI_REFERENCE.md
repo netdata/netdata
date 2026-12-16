@@ -867,6 +867,7 @@ To add aggregated count support to a function:
 | `datetime` | Epoch ms | Localized date/time | |
 | `datetime_usec` | Epoch μs | Localized date/time | For logs |
 | `xml` | XML string | Formatted XML | No specialized UI |
+| `sql` | SQL text | Unchanged text, syntax highlighted | A dashboard without this transform shows plain text |
 | `text` | Any | Unchanged | UI falls back to default |
 
 ### Conditional Patterns and Dependencies
@@ -880,7 +881,8 @@ Not all `transform` values are compatible with all `type` values. The backend en
 | `timestamp` | `datetime_ms`, `datetime_usec` |
 | `duration` | `duration_s` |
 | `integer`, `bar-with-integer` | `number` |
-| `string`, `boolean`, `array` | `none`, `xml` |
+| `string` | `none`, `xml`, `sql` |
+| `boolean`, `array` | `none`, `xml` |
 
 Using an incompatible transform will result in unexpected behavior or errors.
 

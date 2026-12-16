@@ -540,7 +540,8 @@ it through a logs Function, such as received SNMP traps.
   preserve existing filename and eviction behavior.
 - Reading: `NewLogsHandler` answers one raw logs method over the namespace directory, with one source per owner.
   `LogsConfig.CompareColumns` declares column pairs that hold an earlier and a later version of one value, so the
-  dashboard can offer a comparison (`compare_with`). `LogsConfig.FieldNames` gives fields display names for their
+  dashboard can offer a comparison (`compare_with`). `LogsConfig.SQLColumns` declares columns that hold SQL text (the
+  `sql` transform), so the dashboard can highlight it. `LogsConfig.FieldNames` gives fields display names for their
   columns, facets and histograms; responses then set `show_ids` to false, and requests keep using the field keys.
   `LogsConfig.RowLinks` declares row links (`row_links`) on data responses that have the columns they read.
 - A Logs Function with live metadata can call `ReadWithLiveMetadata` around `HandleRawWithFiles`.

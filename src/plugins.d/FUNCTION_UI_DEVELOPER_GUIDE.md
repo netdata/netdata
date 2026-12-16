@@ -593,6 +593,19 @@ This section documents every field type, option, and behavior for quick referenc
 }
 ```
 
+```json
+{
+  "type": "string",
+  "value_options": {
+    "transform": "sql"        // SQL text: the dashboard highlights its syntax
+  }
+}
+```
+
+Declare `sql` only on columns that hold SQL text, whole or cut off at a length limit. Send the text as the database
+reports it: the dashboard colors it without changing it, and filtering, grouping and copying use the sent text.
+Dashboards that do not know the transform show plain text.
+
 ### Numbers and Metrics
 
 ```json
