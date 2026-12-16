@@ -1,0 +1,322 @@
+version: v1
+context_namespace: nvidia_smi
+# Each listed device reports its supported readings, including gaps. A missing instance
+# therefore means the device left the inventory on this successful poll.
+groups:
+  - chart_defaults:
+      instances:
+        by_labels: [uuid]
+      label_promotion: [index, product_name]
+    groups:
+      - family: pcie bandwidth
+        metrics:
+          - gpu_pcie_rx
+          - gpu_pcie_tx
+          - gpu_pcie_rx_utilization
+          - gpu_pcie_tx_utilization
+        charts:
+          - context: gpu_pcie_bandwidth_usage
+            title: PCI Express Bandwidth Usage
+            units: B/s
+            type: area
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: gpu_pcie_rx
+                name: rx
+              - selector: gpu_pcie_tx
+                name: tx
+                options:
+                  multiplier: -1
+          - context: gpu_pcie_bandwidth_utilization
+            title: PCI Express Bandwidth Utilization
+            units: percentage
+            priority: 70001
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: gpu_pcie_rx_utilization
+                name: rx
+                options:
+                  divisor: 100
+              - selector: gpu_pcie_tx_utilization
+                name: tx
+                options:
+                  divisor: 100
+      - family: fan speed
+        metrics:
+          - gpu_fan_speed_value
+        charts:
+          - context: gpu_fan_speed_perc
+            title: Fan speed
+            units: '%'
+            priority: 70002
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: gpu_fan_speed_value
+                name: fan_speed
+      - family: gpu utilization
+        metrics:
+          - gpu_utilization_value
+        charts:
+          - context: gpu_utilization
+            title: GPU utilization
+            units: '%'
+            priority: 70003
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: gpu_utilization_value
+                name: gpu
+      - family: mem utilization
+        metrics:
+          - gpu_memory_utilization_value
+        charts:
+          - context: gpu_memory_utilization
+            title: Memory utilization
+            units: '%'
+            priority: 70004
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: gpu_memory_utilization_value
+                name: memory
+      - family: dec utilization
+        metrics:
+          - gpu_decoder_utilization_value
+        charts:
+          - context: gpu_decoder_utilization
+            title: Decoder utilization
+            units: '%'
+            priority: 70005
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: gpu_decoder_utilization_value
+                name: decoder
+      - family: enc utilization
+        metrics:
+          - gpu_encoder_utilization_value
+        charts:
+          - context: gpu_encoder_utilization
+            title: Encoder utilization
+            units: '%'
+            priority: 70006
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: gpu_encoder_utilization_value
+                name: encoder
+      - family: mig
+        metrics:
+          - gpu_mig_enabled
+          - gpu_mig_disabled
+          - gpu_mig_devices
+        charts:
+          - context: gpu_mig_mode_current_status
+            title: MIG current mode
+            units: status
+            priority: 70007
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: gpu_mig_enabled
+                name: enabled
+              - selector: gpu_mig_disabled
+                name: disabled
+          - context: gpu_mig_devices_count
+            title: MIG devices
+            units: devices
+            priority: 70008
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: gpu_mig_devices
+                name: mig
+      - family: fb mem usage
+        metrics:
+          - gpu_memory_fb_free
+          - gpu_memory_fb_used
+          - gpu_memory_fb_reserved
+        charts:
+          - context: gpu_frame_buffer_memory_usage
+            title: Frame buffer memory usage
+            units: B
+            type: stacked
+            priority: 70009
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: gpu_memory_fb_free
+                name: free
+              - selector: gpu_memory_fb_used
+                name: used
+              - selector: gpu_memory_fb_reserved
+                name: reserved
+      - family: bar1 mem usage
+        metrics:
+          - gpu_memory_bar1_free
+          - gpu_memory_bar1_used
+        charts:
+          - context: gpu_bar1_memory_usage
+            title: BAR1 memory usage
+            units: B
+            type: stacked
+            priority: 70011
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: gpu_memory_bar1_free
+                name: free
+              - selector: gpu_memory_bar1_used
+                name: used
+      - family: temperature
+        metrics:
+          - gpu_temperature
+        charts:
+          - context: gpu_temperature
+            title: Temperature
+            units: Celsius
+            priority: 70013
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: gpu_temperature
+                name: temperature
+      - family: voltage
+        metrics:
+          - gpu_voltage_value
+        charts:
+          - context: gpu_voltage
+            title: Voltage
+            units: V
+            priority: 70014
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: gpu_voltage_value
+                name: voltage
+                options:
+                  divisor: 1000
+      - family: clocks
+        metrics:
+          - gpu_graphics_clock
+          - gpu_video_clock
+          - gpu_sm_clock
+          - gpu_memory_clock
+        charts:
+          - context: gpu_clock_freq
+            title: Clock current frequency
+            units: MHz
+            priority: 70015
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: gpu_graphics_clock
+                name: graphics
+              - selector: gpu_video_clock
+                name: video
+              - selector: gpu_sm_clock
+                name: sm
+              - selector: gpu_memory_clock
+                name: mem
+      - family: power draw
+        metrics:
+          - gpu_power_draw_value
+        charts:
+          - context: gpu_power_draw
+            title: Power draw
+            units: Watts
+            priority: 70016
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: gpu_power_draw_value
+                name: power_draw
+      - family: performance state
+        metrics:
+          - gpu_performance_state
+        charts:
+          - context: gpu_performance_state
+            title: Performance state
+            units: state
+            priority: 70017
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              # Keep the numeric P-state order instead of sorting P10 before P2.
+              - selector: 'gpu_performance_state{gpu_performance_state="P0"}'
+                name: P0
+              - selector: 'gpu_performance_state{gpu_performance_state="P1"}'
+                name: P1
+              - selector: 'gpu_performance_state{gpu_performance_state="P2"}'
+                name: P2
+              - selector: 'gpu_performance_state{gpu_performance_state="P3"}'
+                name: P3
+              - selector: 'gpu_performance_state{gpu_performance_state="P4"}'
+                name: P4
+              - selector: 'gpu_performance_state{gpu_performance_state="P5"}'
+                name: P5
+              - selector: 'gpu_performance_state{gpu_performance_state="P6"}'
+                name: P6
+              - selector: 'gpu_performance_state{gpu_performance_state="P7"}'
+                name: P7
+              - selector: 'gpu_performance_state{gpu_performance_state="P8"}'
+                name: P8
+              - selector: 'gpu_performance_state{gpu_performance_state="P9"}'
+                name: P9
+              - selector: 'gpu_performance_state{gpu_performance_state="P10"}'
+                name: P10
+              - selector: 'gpu_performance_state{gpu_performance_state="P11"}'
+                name: P11
+              - selector: 'gpu_performance_state{gpu_performance_state="P12"}'
+                name: P12
+              - selector: 'gpu_performance_state{gpu_performance_state="P13"}'
+                name: P13
+              - selector: 'gpu_performance_state{gpu_performance_state="P14"}'
+                name: P14
+              - selector: 'gpu_performance_state{gpu_performance_state="P15"}'
+                name: P15
+  - chart_defaults:
+      instances:
+        by_labels: [gpu_uuid, gpu_instance_id]
+      label_promotion: [gpu_product_name]
+    groups:
+      - family: fb mem usage
+        metrics:
+          - mig_memory_fb_free
+          - mig_memory_fb_used
+          - mig_memory_fb_reserved
+        charts:
+          - context: gpu_mig_frame_buffer_memory_usage
+            title: MIG Frame buffer memory usage
+            units: B
+            type: stacked
+            priority: 70010
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: mig_memory_fb_free
+                name: free
+              - selector: mig_memory_fb_used
+                name: used
+              - selector: mig_memory_fb_reserved
+                name: reserved
+      - family: bar1 mem usage
+        metrics:
+          - mig_memory_bar1_free
+          - mig_memory_bar1_used
+        charts:
+          - context: gpu_mig_bar1_memory_usage
+            title: MIG BAR1 memory usage
+            units: B
+            type: stacked
+            priority: 70012
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: mig_memory_bar1_free
+                name: free
+              - selector: mig_memory_bar1_used
+                name: used

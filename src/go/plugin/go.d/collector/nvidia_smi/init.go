@@ -14,9 +14,10 @@ import (
 )
 
 func (c *Collector) initNvidiaSmiExec() (nvidiaSmiBinary, error) {
+	const binName = "nvidia-smi"
 	binPath := c.BinaryPath
 	if binPath == "" || !fileExists(binPath) {
-		path, err := exec.LookPath(c.binName)
+		path, err := exec.LookPath(binName)
 		if err != nil {
 			if runtime.GOOS == "windows" {
 				path, err = ndexec.FindBinary(
@@ -28,7 +29,7 @@ func (c *Collector) initNvidiaSmiExec() (nvidiaSmiBinary, error) {
 				)
 			}
 			if err != nil {
-				return nil, fmt.Errorf("error on lookup '%s': %v", c.binName, err)
+				return nil, fmt.Errorf("error on lookup '%s': %v", binName, err)
 			}
 		}
 		binPath = path

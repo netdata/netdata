@@ -5,11 +5,11 @@ package nvidia_smi
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"runtime"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
@@ -22,46 +22,43 @@ func init() {
 		Defaults: collectorapi.Defaults{
 			UpdateEvery: 10,
 		},
-		Create: func() collectorapi.CollectorV1 { return New() },
-		Config: func() any { return &Config{} },
+		CreateV2: func() collectorapi.CollectorV2 { return New() },
+		Config:   func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
 		Config: Config{
 			Timeout: confopt.Duration(time.Second * 10),
 			// Disable loop mode on Windows due to go.d.plugin's non-graceful exit
-			// which can leave `nvidia_smi` processes running indefinitely.
-			LoopMode: !(runtime.GOOS == "windows"),
+			// which can leave `nvidia-smi` processes running indefinitely.
+			LoopMode: runtime.GOOS != "windows",
 		},
-		binName: "nvidia-smi",
-		charts:  &collectorapi.Charts{},
-		gpus:    make(map[string]bool),
-		migs:    make(map[string]bool),
+		store:   store,
+		metrics: newGPUMetrics(store),
 	}
-
 }
 
 type Config struct {
-	UpdateEvery        int              `yaml:"update_every,omitempty" json:"update_every"`
+	UpdateEvery        int              `yaml:"update_every,omitempty"        json:"update_every"`
 	AutoDetectionRetry int              `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	Timeout            confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	BinaryPath         string           `yaml:"binary_path" json:"binary_path"`
-	LoopMode           bool             `yaml:"loop_mode,omitempty" json:"loop_mode"`
+	Timeout            confopt.Duration `yaml:"timeout,omitempty"             json:"timeout"`
+	BinaryPath         string           `yaml:"binary_path"                   json:"binary_path"`
+	LoopMode           bool             `yaml:"loop_mode,omitempty"           json:"loop_mode"`
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts *collectorapi.Charts
+	store   metrix.CollectorStore
+	metrics gpuMetrics
+	gpus    map[string]*gpuCharts
+	migs    map[migKey]metrix.LabelSet
 
-	exec    nvidiaSmiBinary
-	binName string
-
-	gpus map[string]bool
-	migs map[string]bool
+	exec nvidiaSmiBinary
 }
 
 func (c *Collector) Configuration() any {
@@ -84,35 +81,15 @@ func (c *Collector) Init(context.Context) error {
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	if c.exec != nil {
-		if err := c.exec.start(ctx); err != nil {
-			return err
-		}
-	}
-	mx, err := c.collect()
-	if err != nil {
-		return err
-	}
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-	}
-	return nil
+	return c.poll(ctx, true)
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
+func (c *Collector) MetricStore() metrix.CollectorStore {
+	return c.store
 }
 
-func (c *Collector) Collect(context.Context) map[string]int64 {
-	mx, err := c.collect()
-	if err != nil {
-		c.Error(err)
-	}
-
-	if len(mx) == 0 {
-		return nil
-	}
-	return mx
+func (c *Collector) Collect(ctx context.Context) error {
+	return c.poll(ctx, false)
 }
 
 func (c *Collector) Cleanup(context.Context) {
@@ -122,4 +99,6 @@ func (c *Collector) Cleanup(context.Context) {
 		}
 		c.exec = nil
 	}
+	c.gpus = nil
+	c.migs = nil
 }

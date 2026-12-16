@@ -46,13 +46,13 @@ func goCheck(collr *Collector) <-chan error {
 	return done
 }
 
-func waitCheck(t *testing.T, done <-chan error) error {
+func waitResult(t *testing.T, done <-chan error) error {
 	t.Helper()
 	select {
 	case err := <-done:
 		return err
 	case <-time.After(5 * time.Second):
-		t.Fatal("Check did not return")
+		t.Fatal("operation did not return")
 		return nil
 	}
 }
@@ -64,15 +64,41 @@ func sendSample(t *testing.T, conn *streamexectest.Conn, data []byte) {
 }
 
 // collectFromMock returns what a collector reading data through the mock exec collects.
-func collectFromMock(t *testing.T, data []byte) map[string]int64 {
+func collectFromMock(t *testing.T, data []byte) map[string]float64 {
 	t.Helper()
-	collr := New()
-	collr.exec = &mockNvidiaSmi{
+	c := New()
+	c.exec = &mockNvidiaSmi{
 		gpuInfo: data,
 	}
-	mx := collr.Collect(context.Background())
-	require.NotEmpty(t, mx)
-	return mx
+	require.NoError(t, collectCycle(t.Context(), c))
+	return measuredValues(c)
+}
+
+func TestOneShotCollectAndCancel(t *testing.T) {
+	fake := streamexectest.NewFake(t)
+	c := New()
+	c.LoopMode = false
+	exec, err := newNvidiaSmiBinary(fake.Binary, c.Config, nil)
+	require.NoError(t, err)
+	c.exec = exec
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+
+	done := goCheck(c)
+	conn := fake.Accept(t)
+	assert.Equal(t, []string{"-q", "-x"}, conn.Args)
+	sendSample(t, conn, dataXMLRTX3060)
+	conn.Exit(t, 0)
+	require.NoError(t, waitResult(t, done))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- collectCycle(ctx, c) }()
+	conn = fake.Accept(t)
+	cancel()
+	require.ErrorIs(t, waitResult(t, result), context.Canceled)
+	conn.WaitExited(t)
+	assert.Empty(t, measuredValues(c))
 }
 
 func TestLoopModeCollects(t *testing.T) {
@@ -82,8 +108,9 @@ func TestLoopModeCollects(t *testing.T) {
 	assert.Equal(t, []string{"-q", "-x", "-l", "5"}, conn.Args)
 
 	sendSample(t, conn, dataXMLRTX3060) // the XML header and doctype precede the sample document
-	require.NoError(t, waitCheck(t, done))
-	assert.Equal(t, collectFromMock(t, dataXMLRTX3060), collr.Collect(context.Background()))
+	require.NoError(t, waitResult(t, done))
+	require.NoError(t, collectCycle(t.Context(), collr))
+	assert.Equal(t, collectFromMock(t, dataXMLRTX3060), measuredValues(collr))
 
 	collr.Cleanup(context.Background())
 	conn.RequireExited(t) // nvidia-smi is gone once Cleanup returns
@@ -117,7 +144,7 @@ func TestLoopModeCheckFailures(t *testing.T) {
 			done := goCheck(collr)
 			tc.act(t, fake.Accept(t))
 
-			require.EqualError(t, waitCheck(t, done), tc.wantErr)
+			require.EqualError(t, waitResult(t, done), tc.wantErr)
 			elapsed := time.Since(began)
 			assert.GreaterOrEqual(t, elapsed, tc.minWait)
 			assert.Less(t, elapsed, tc.maxWait, "a failure waits for nothing else")
@@ -133,19 +160,20 @@ func TestLoopModeLateSampleIsAGapAndRestarts(t *testing.T) {
 	conn := fake.Accept(t)
 	assert.Equal(t, []string{"-q", "-x", "-l", "1"}, conn.Args)
 	sendSample(t, conn, dataXMLRTX3060)
-	require.NoError(t, waitCheck(t, done))
-	require.NotEmpty(t, collr.Collect(context.Background()))
+	require.NoError(t, waitResult(t, done))
+	require.NoError(t, collectCycle(t.Context(), collr))
 
 	// nvidia-smi keeps running but sends nothing more: the sample is not republished, and nvidia-smi is replaced.
-	require.Eventually(t, func() bool { return collr.Collect(context.Background()) == nil }, 3*time.Second,
+	require.Eventually(t, func() bool { return collectCycle(t.Context(), collr) != nil }, 3*time.Second,
 		20*time.Millisecond)
 	replacement := fake.Accept(t)
 	conn.RequireExited(t)
 
 	sendSample(t, replacement, dataXMLTeslaP100)
-	require.Eventually(t, func() bool { return collr.Collect(context.Background()) != nil }, 3*time.Second,
+	require.Eventually(t, func() bool { return collectCycle(t.Context(), collr) == nil }, 3*time.Second,
 		20*time.Millisecond)
-	assert.Equal(t, collectFromMock(t, dataXMLTeslaP100), collr.Collect(context.Background()))
+	require.NoError(t, collectCycle(t.Context(), collr))
+	assert.Equal(t, collectFromMock(t, dataXMLTeslaP100), measuredValues(collr))
 }
 
 func TestLoopModeSlowSampleStaysCurrent(t *testing.T) {
@@ -155,12 +183,12 @@ func TestLoopModeSlowSampleStaysCurrent(t *testing.T) {
 	done := goCheck(collr)
 	conn := fake.Accept(t)
 	sendSample(t, conn, dataXMLRTX3060)
-	require.NoError(t, waitCheck(t, done))
+	require.NoError(t, waitResult(t, done))
 
 	for range 2 {
 		deadline := time.Now().Add(1500 * time.Millisecond)
 		for time.Now().Before(deadline) {
-			require.NotNil(t, collr.Collect(context.Background()), "a slow but timely sample left a gap")
+			require.NoError(t, collectCycle(t.Context(), collr), "a slow but timely sample left a gap")
 			time.Sleep(50 * time.Millisecond)
 		}
 		sendSample(t, conn, dataXMLRTX3060)

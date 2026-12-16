@@ -113,13 +113,13 @@ modules:
             - name: nvidia_smi.gpu_pcie_bandwidth_usage
               description: PCI Express Bandwidth Usage
               unit: B/s
-              chart_type: line
+              chart_type: area
               dimensions:
                 - name: rx
                 - name: tx
             - name: nvidia_smi.gpu_pcie_bandwidth_utilization
               description: PCI Express Bandwidth Utilization
-              unit: '%'
+              unit: percentage
               chart_type: line
               dimensions:
                 - name: rx
@@ -201,7 +201,22 @@ modules:
               unit: state
               chart_type: line
               dimensions:
-                - name: P0-P15
+                - name: P0
+                - name: P1
+                - name: P2
+                - name: P3
+                - name: P4
+                - name: P5
+                - name: P6
+                - name: P7
+                - name: P8
+                - name: P9
+                - name: P10
+                - name: P11
+                - name: P12
+                - name: P13
+                - name: P14
+                - name: P15
             - name: nvidia_smi.gpu_mig_mode_current_status
               description: MIG current mode
               unit: status
@@ -218,15 +233,15 @@ modules:
         - name: mig
           description: These metrics refer to the Multi-Instance GPU (MIG).
           labels:
-            - name: uuid
+            - name: gpu_uuid
               description: GPU uuid (e.g. GPU-27b94a00-ed54-5c24-b1fd-1054085de32a)
-            - name: product_name
+            - name: gpu_product_name
               description: GPU product name (e.g. NVIDIA A100-SXM4-40GB)
             - name: gpu_instance_id
               description: GPU instance id (e.g. 1)
           metrics:
             - name: nvidia_smi.gpu_mig_frame_buffer_memory_usage
-              description: Frame buffer memory usage
+              description: MIG Frame buffer memory usage
               unit: B
               chart_type: stacked
               dimensions:
@@ -234,7 +249,7 @@ modules:
                 - name: used
                 - name: reserved
             - name: nvidia_smi.gpu_mig_bar1_memory_usage
-              description: BAR1 memory usage
+              description: MIG BAR1 memory usage
               unit: B
               chart_type: stacked
               dimensions:
