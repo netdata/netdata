@@ -35,6 +35,10 @@ if(OS_LINUX)
         add_dependencies(ebpf-reader-cleanup-test ebpf-dev-plugin)
     endif()
 
+    set(JVM_TEST_DIR src/collectors/apps.plugin/tests/jvm)
+    add_executable(apps-jvm-perfdata-test EXCLUDE_FROM_ALL
+            ${JVM_TEST_DIR}/perfdata.c ${JVM_DIR}/perfdata.c)
+
     foreach(apps_test IN ITEMS stat identity ebpfgo-fd)
         string(REPLACE "-" "_" apps_source "${apps_test}")
         add_executable(apps-${apps_test}-test EXCLUDE_FROM_ALL

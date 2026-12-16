@@ -9,6 +9,11 @@
 
 include_guard()
 
+# The decoder tests also build with apps.plugin disabled.
+if(OS_LINUX)
+    set(JVM_DIR src/collectors/apps.plugin/jvm)
+endif()
+
 if(ENABLE_PLUGIN_APPS)
     set(APPS_PLUGIN_FILES
             src/collectors/apps.plugin/apps_plugin.c
