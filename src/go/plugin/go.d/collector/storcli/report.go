@@ -3,6 +3,7 @@
 package storcli
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -72,15 +73,15 @@ func parseReplies[T any](output []byte) ([]controllerReply[T], error) {
 	return response.Controllers, nil
 }
 
-// rawValue is the JSON text of a field that holds a number, or a quoted string such as "N/A".
-type rawValue string
+// textValue is the text of a field that holds a number, or a string such as "N/A".
+type textValue string
 
-func (v *rawValue) UnmarshalJSON(data []byte) error {
-	*v = rawValue(data)
+func (v *textValue) UnmarshalJSON(data []byte) error {
+	*v = textValue(bytes.Trim(data, `"`))
 	return nil
 }
 
-func (v rawValue) reading() float64 {
+func (v textValue) reading() float64 {
 	return parseReading(string(v))
 }
 
