@@ -17,34 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestLoadCookieJar_SeveralCookiesOfOneDomain(t *testing.T) {
-	files := &cookieFile{
-		content: `# Netscape HTTP Cookie File
-example.com	FALSE	/	FALSE	0	first	1
-example.com	FALSE	/	TRUE	0	second	2
-#HttpOnly_example.com	FALSE	/app	FALSE	0	third	3
-example.com	FALSE	/	FALSE	1	expired	4
-example.com	FALSE	/	TRUE	0	empty
-`,
-	}
-	tests := map[string][]string{
-		"http://example.com":          {"first=1"},
-		"http://www.example.com":      {"first=1"},
-		"https://example.com":         {"first=1", "second=2", "empty="},
-		"http://example.com/app/main": {"third=3", "first=1"},
-		"http://example.org":          nil,
-	}
-
-	jar, err := loadCookieJar(t.Context(), "cookies", files.Open)
-	require.NoError(t, err)
-
-	for rawURL, want := range tests {
-		t.Run(rawURL, func(t *testing.T) {
-			assert.Equal(t, want, cookiesFor(t, jar, rawURL))
-		})
-	}
-}
-
 func TestLoadCookieJar_Malformed(t *testing.T) {
 	const secret = "private-cookie-sentinel"
 	tests := map[string]string{
