@@ -2,44 +2,61 @@
 
 package storcli
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+)
 
 const (
 	driverNameMegaraid = "megaraid_sas"
 	driverNameSas      = "mpt3sas"
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
-	cntrlResp, err := c.queryControllersInfo()
+type sample struct {
+	driver      string
+	controllers map[int]*controllerInfo
+	drives      map[driveID]physicalDrive
+}
+
+// Check and Collect validate the same commands. Only a successful poll can
+// establish the labels and sensor capabilities of a newly seen device.
+func (c *Collector) poll(ctx context.Context) (*sample, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	resp, err := c.queryControllersInfo()
 	if err != nil {
+		return nil, fmt.Errorf("query controllers: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
-	mx := make(map[string]int64)
-
-	driver := cntrlResp.Controllers[0].ResponseData.Version.DriverName
-
-	switch driver {
+	first := &resp.Controllers[0].ResponseData
+	s := &sample{
+		driver:      first.Version.DriverName,
+		controllers: make(map[int]*controllerInfo, len(resp.Controllers)),
+	}
+	switch s.driver {
 	case driverNameMegaraid:
-		if err := c.collectMegaraidControllersInfo(mx, cntrlResp); err != nil {
-			return nil, fmt.Errorf("failed to collect megaraid controller info: %s", err)
-		}
-		if len(cntrlResp.Controllers[0].ResponseData.PDList) > 0 {
-			drivesResp, err := c.queryDrivesInfo()
+		if len(first.PDList) > 0 {
+			s.drives, err = c.queryDrivesInfo()
 			if err != nil {
-				return nil, fmt.Errorf("failed to collect megaraid drive info: %s", err)
-			}
-			if err := c.collectMegaRaidDrives(mx, drivesResp); err != nil {
-				return nil, err
+				return nil, fmt.Errorf("query MegaRAID drives: %w", err)
 			}
 		}
 	case driverNameSas:
-		if err := c.collectMpt3sasControllersInfo(mx, cntrlResp); err != nil {
-			return nil, fmt.Errorf("failed to collect mpt3sas controller info: %s", err)
-		}
+		// SAS controllers need no separate physical drive query.
 	default:
-		return nil, fmt.Errorf("unknown driver: %s", driver)
+		return nil, fmt.Errorf("unknown driver: %s", s.driver)
 	}
-
-	return mx, nil
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	for i := range resp.Controllers {
+		info := &resp.Controllers[i].ResponseData
+		s.controllers[info.Basics.Controller] = info
+	}
+	c.updateCharts(s)
+	return s, nil
 }

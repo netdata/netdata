@@ -58,11 +58,11 @@ modules:
             enabled: true
           list:
             - name: update_every
-              description: Data collection frequency.
+              description: Data collection interval, measured in seconds.
               default_value: 10
               required: false
             - name: timeout
-              description: storcli binary execution timeout.
+              description: Timeout for executing the binary, specified in seconds.
               default_value: 2
               required: false
         examples:
@@ -127,7 +127,7 @@ modules:
               dimensions:
                 - name: temperature
         - name: physical drive
-          description: These metrics refer to the Physical Drive.
+          description: Each physical drive with a World Wide Name (WWN) is monitored separately on its controller.
           labels:
             - name: controller_number
               description: Controller number (index)
@@ -135,7 +135,9 @@ modules:
               description: Enclosure number (index)
             - name: slot_number
               description: Slot number (index)
-            - name: media type
+            - name: wwn
+              description: World Wide Name of the physical drive
+            - name: media_type
               description: Media type (e.g. HDD)
           metrics:
             - name: storcli.phys_drive_errors
