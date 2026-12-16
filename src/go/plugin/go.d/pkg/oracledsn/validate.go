@@ -4,6 +4,8 @@ package oracledsn
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
 	"net/url"
 	"strings"
 
@@ -18,7 +20,14 @@ var errInvalidDSN = errors.New("invalid oracle DSN: expected oracle://user:passw
 // Validate checks a DSN before the go-ora driver connects with it. Its error does not show the password. The driver does
 // not show it either in the connection errors of a DSN that passes.
 func Validate(dsn string) error {
-	if _, err := goora.ParseConfig(dsn); err != nil || isMisreadURL(dsn) {
+	if isMisreadURL(dsn) {
+		return errInvalidDSN
+	}
+	if _, err := goora.ParseConfig(dsn); err != nil {
+		// A wallet file that cannot be read is also a parse error.
+		if fileErr, ok := errors.AsType[*fs.PathError](err); ok && !strings.ContainsAny(fileErr.Path, "@=") {
+			return fmt.Errorf("invalid oracle DSN: %w", fileErr)
+		}
 		return errInvalidDSN
 	}
 	return nil

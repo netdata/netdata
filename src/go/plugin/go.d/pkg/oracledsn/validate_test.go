@@ -3,9 +3,12 @@
 package oracledsn
 
 import (
+	"io/fs"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestValidate(t *testing.T) {
@@ -23,6 +26,16 @@ func TestValidate(t *testing.T) {
 	}
 }
 
+func TestValidate_KeepsFileErrors(t *testing.T) {
+	wallet := filepath.Join(t.TempDir(), "wallet")
+
+	err := Validate("oracle://netdata:sentinel@127.0.0.1:1521/XE?WALLET=" + wallet)
+
+	require.ErrorIs(t, err, fs.ErrNotExist)
+	assert.ErrorContains(t, err, wallet)
+	assert.NotContains(t, err.Error(), "sentinel")
+}
+
 func TestValidate_ErrorsDoNotShowPassword(t *testing.T) {
 	for name, dsn := range map[string]string{
 		"% in the password":                "oracle://netdata:sentinel%sentinel@127.0.0.1:1521/XE",
@@ -36,6 +49,8 @@ func TestValidate_ErrorsDoNotShowPassword(t *testing.T) {
 		"password that starts with a port": "oracle://netdata:1/sentinel@127.0.0.1:1521/XE",
 		"invalid port":                     "oracle://netdata:sentinel@127.0.0.1:port/XE",
 		"no port":                          "oracle://netdata:sentinel@127.0.0.1/XE",
+		"password in the wallet path":      "oracle://netdata:1?WALLET=sentinel@127.0.0.1:1521/XE",
+		"space before the wallet password": "oracle://netdata:sentinel@127.0.0.1:1521/XE?WALLET=/w WALLET PASSWORD=sentinel",
 		"wallet password with &":           "oracle://netdata:sentinel@127.0.0.1:1521/XE?WALLET PASSWORD=abc&sentinel",
 	} {
 		t.Run(name, func(t *testing.T) {
