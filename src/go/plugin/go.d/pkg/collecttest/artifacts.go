@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -27,7 +28,9 @@ import (
 // ChartTemplateCharts decodes a chart template and returns its charts keyed by
 // the fully composed context (group namespaces and chart context joined with
 // dots), the same composition chartengine applies. Defaults are applied, so an
-// omitted chart type reads as "line".
+// omitted chart type reads as "line". A group may repeat a chart with another
+// instance identity, for instances that different labels identify. The result
+// has the first of them. Any other repeated context is an error.
 func ChartTemplateCharts(templateYAML string) (map[string]charttpl.Chart, error) {
 	spec, err := charttpl.DecodeYAML([]byte(templateYAML))
 	if err != nil {
@@ -38,11 +41,14 @@ func ChartTemplateCharts(templateYAML string) (map[string]charttpl.Chart, error)
 	visit = func(groups []charttpl.Group, parent []string) error {
 		for _, group := range groups {
 			scope := append(append([]string(nil), parent...), normalizeOptionalContextPart(group.ContextNamespace)...)
-			for _, chart := range group.Charts {
+			for i, chart := range group.Charts {
 				parts := append(append([]string(nil), scope...), strings.TrimSpace(chart.Context))
 				context := strings.Join(filterEmptyString(parts), ".")
 				if _, dup := out[context]; dup {
-					return fmt.Errorf("duplicate chart context %q", context)
+					if !repeatsWithOtherInstances(group.Charts[:i], chart) {
+						return fmt.Errorf("duplicate chart context %q", context)
+					}
+					continue
 				}
 				out[context] = chart
 			}
@@ -56,6 +62,26 @@ func ChartTemplateCharts(templateYAML string) (map[string]charttpl.Chart, error)
 		return nil, err
 	}
 	return out, nil
+}
+
+// repeatsWithOtherInstances returns whether chart repeats one of charts, and
+// differs from each of its repetitions only in the instance identity and ID.
+func repeatsWithOtherInstances(charts []charttpl.Chart, chart charttpl.Chart) bool {
+	repeats := false
+	for _, other := range charts {
+		if strings.TrimSpace(other.Context) != strings.TrimSpace(chart.Context) {
+			continue
+		}
+		if reflect.DeepEqual(other.Instances, chart.Instances) {
+			return false
+		}
+		other.ID, other.Instances = chart.ID, chart.Instances
+		if !reflect.DeepEqual(other, chart) {
+			return false
+		}
+		repeats = true
+	}
+	return repeats
 }
 
 // V1ChartsByContext converts framework V1 charts (static lists or the
