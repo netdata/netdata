@@ -29,7 +29,7 @@ static inline void log_message_to_stderr(BUFFER *msg, const char *scope) {
 }
 
 static inline buffered_reader_ret_t get_next_line(struct buffered_reader *reader, BUFFER *line, int timeout_ms) {
-    // set once the input has ended after a partial last line, so we do not poll stdin again
+    // set once the input has ended, so we do not poll stdin again (e.g. a terminal after Ctrl-D)
     static buffered_reader_ret_t input_ended = BUFFERED_READER_READ_OK;
     if(unlikely(input_ended != BUFFERED_READER_READ_OK))
         return input_ended;
@@ -38,10 +38,12 @@ static inline buffered_reader_ret_t get_next_line(struct buffered_reader *reader
         if(unlikely(!buffered_reader_next_line(reader, line))) {
             buffered_reader_ret_t ret = buffered_reader_read_timeout(reader, STDIN_FILENO, timeout_ms, verbose);
             if(unlikely(ret != BUFFERED_READER_READ_OK)) {
-                // the input ended without a final newline: return the partial last line first
-                if((ret == BUFFERED_READER_READ_EOF || ret == BUFFERED_READER_READ_POLLHUP) && line->len) {
+                if(ret == BUFFERED_READER_READ_EOF || ret == BUFFERED_READER_READ_POLLHUP) {
                     input_ended = ret;
-                    break;
+
+                    // the input ended without a final newline: return the partial last line first
+                    if(line->len)
+                        break;
                 }
 
                 return ret;
@@ -545,7 +547,8 @@ static int help(void) {
             "\n"
             "      --keep-trying\n"
             "        Keep reading input after a failed send, instead of exiting. Messages\n"
-            "        not yet sent are dropped, and the exit status is 1.\n"
+            "        not yet sent and input already read are dropped, so the next message\n"
+            "        sent may be incomplete. The exit status is 1.\n"
             "\n"
             "    NEWLINES PROCESSING\n"
             "    systemd-journal logs entries may have newlines in them. However the\n"

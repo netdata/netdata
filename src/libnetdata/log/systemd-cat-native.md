@@ -187,7 +187,8 @@ The program has the following modes of logging:
 
       --keep-trying
         Keep reading input after a failed send, instead of exiting. Messages
-        not yet sent are dropped, and the exit status is 1.
+        not yet sent and input already read are dropped, so the next message
+        sent may be incomplete. The exit status is 1.
 
     NEWLINES PROCESSING
     systemd-journal logs entries may have newlines in them. However the
