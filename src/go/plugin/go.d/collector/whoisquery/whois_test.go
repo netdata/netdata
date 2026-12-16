@@ -131,6 +131,25 @@ func TestWhoisClient_ExpirationDateRemembersExtendedQuery(t *testing.T) {
 	}, network.queries)
 }
 
+func TestWhoisClient_ExpirationDateForgetsFailedExtendedQuery(t *testing.T) {
+	network := &fakeWhoisNetwork{
+		replies: map[string]string{
+			registryServer + " example.test":   recordWithoutDate,
+			registryServer + " = example.test": "Malformed request\n",
+		},
+	}
+	client := newWhoisClient(testDomain, time.Second)
+	client.client.SetDialer(network)
+
+	_, err := client.expirationDate(t.Context())
+	require.ErrorIs(t, err, errNoExpirationDate)
+	require.ErrorIs(t, err, whoisparser.ErrDomainDataInvalid)
+
+	network.replies[registryServer+" example.test"] = recordWithDate("2030-03-04T10:20:30Z")
+	_, err = client.expirationDate(t.Context())
+	require.NoError(t, err)
+}
+
 func TestWhoisClient_ExpirationDateCanceled(t *testing.T) {
 	network := &fakeWhoisNetwork{}
 	client := newWhoisClient(testDomain, time.Second)
