@@ -60,14 +60,13 @@ func (r RequestConfig) Copy() RequestConfig {
 	return r
 }
 
-// RedactedURL returns the URL for errors and log lines: without the password, and "<invalid URL>" if the URL is one that
-// NewHTTPRequest refuses because its user name and password cannot be recognized.
+// RedactedURL returns the URL for errors and log lines: without the password, or "<invalid URL>" if ParseURL refuses it.
 func (r RequestConfig) RedactedURL() string {
-	if checkURLCredentials(r.URL) != nil {
+	u, err := ParseURL(r.URL)
+	if err != nil {
 		return "<invalid URL>"
 	}
-	u, err := url.Parse(r.URL)
-	if err != nil || u.User == nil {
+	if u.User == nil {
 		return r.URL
 	}
 	return u.Redacted()
@@ -84,7 +83,7 @@ func NewHTTPRequest(ctx context.Context, cfg RequestConfig) (*http.Request, erro
 type readCredentialFile func(context.Context, string) ([]byte, error)
 
 func newHTTPRequest(ctx context.Context, cfg RequestConfig, readFile readCredentialFile) (*http.Request, error) {
-	if err := checkURLCredentials(cfg.URL); err != nil {
+	if _, err := ParseURL(cfg.URL); err != nil {
 		return nil, err
 	}
 
@@ -172,7 +171,7 @@ func newHTTPRequestWithPath(
 	readFile readCredentialFile,
 ) (*http.Request, error) {
 	// Joining the paths drops repeated slashes, which tell a mistyped URL from a valid one.
-	if err := checkURLCredentials(cfg.URL); err != nil {
+	if _, err := ParseURL(cfg.URL); err != nil {
 		return nil, err
 	}
 
@@ -189,41 +188,32 @@ func newHTTPRequestWithPath(
 	return newHTTPRequest(ctx, cfg, readFile)
 }
 
-// ParseURL parses a configured HTTP URL. It refuses the same URLs as NewHTTPRequest, so URL.Redacted hides the password of
-// the result. Unlike the error of url.Parse, its error does not quote a URL that can contain a user name and password.
-func ParseURL(rawURL string) (*url.URL, error) {
-	if err := checkURLCredentials(rawURL); err != nil {
-		return nil, err
-	}
-	return url.Parse(rawURL)
-}
-
-// errUnparseableURL stands for the parse error of a URL that can contain credentials. The parse error repeats the URL,
-// and its cause can quote a part of the user name or password.
+// errUnparseableURL stands for the parse error of a URL. The parse error repeats the URL, and its cause can quote a part
+// of the user name or password. A mistyped URL can contain them without an "@", so no parse error is safe to show.
 var errUnparseableURL = errors.New(
-	"the URL cannot be parsed; if it contains a user name or password, percent-encode their special characters",
+	"the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, " +
+		"and that special characters in a user name or password are percent-encoded",
 )
 
 var errMistypedURL = errors.New(
 	"the URL must start with 'http://' or 'https://', written once and followed by the host or 'user:password@host'",
 )
 
-// checkURLCredentials refuses a URL whose user name and password would appear in errors: one that cannot be parsed, and
-// one in which net/url does not recognize them, so that neither net/http nor URL.Redacted hides the password. A URL with
-// a valid host and an "@" only in the path or query is accepted, although an unencoded "/" in the user name or password
-// can produce one.
-func checkURLCredentials(rawURL string) error {
-	if !strings.Contains(rawURL, "@") {
-		return nil
-	}
+// ParseURL parses a configured HTTP URL. It refuses a URL whose user name and password would appear in errors: one that
+// cannot be parsed, and one in which net/url does not recognize them, so that neither net/http nor URL.Redacted hides the
+// password. Its error never quotes the URL.
+//
+// It accepts what can also be a valid URL: a valid host with an "@" only in the path or query, which an unencoded "/" in
+// the user name or password can produce, and any URL without an "@" that net/url can parse.
+func ParseURL(rawURL string) (*url.URL, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return errUnparseableURL
+		return nil, errUnparseableURL
 	}
-	if u.User == nil && (u.Host == "" || hasRepeatedScheme(u)) {
-		return errMistypedURL
+	if strings.Contains(rawURL, "@") && u.User == nil && (u.Host == "" || hasRepeatedScheme(u)) {
+		return nil, errMistypedURL
 	}
-	return nil
+	return u, nil
 }
 
 // hasRepeatedScheme reports whether u was written as "http://http://host" or similar. The second scheme is then parsed
