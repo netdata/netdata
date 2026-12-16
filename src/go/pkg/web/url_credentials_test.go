@@ -44,21 +44,21 @@ func TestNewHTTPClient_InvalidProxyURLHidesCredentials(t *testing.T) {
 	}
 }
 
-func TestNewHTTPRequest_InvalidURLHidesCredentials(t *testing.T) {
-	newRequest := map[string]func(t *testing.T, rawURL string) (*http.Request, error){
-		"request": func(t *testing.T, rawURL string) (*http.Request, error) {
-			return NewHTTPRequest(t.Context(), RequestConfig{
-				URL: rawURL,
-			})
-		},
-		"request with path": func(t *testing.T, rawURL string) (*http.Request, error) {
-			return NewHTTPRequestWithPath(t.Context(), RequestConfig{
-				URL: rawURL,
-			}, "/status")
-		},
-	}
+var requestConstructors = map[string]func(t *testing.T, rawURL string) (*http.Request, error){
+	"request": func(t *testing.T, rawURL string) (*http.Request, error) {
+		return NewHTTPRequest(t.Context(), RequestConfig{
+			URL: rawURL,
+		})
+	},
+	"request with path": func(t *testing.T, rawURL string) (*http.Request, error) {
+		return NewHTTPRequestWithPath(t.Context(), RequestConfig{
+			URL: rawURL,
+		}, "/status")
+	},
+}
 
-	for constructor, create := range newRequest {
+func TestNewHTTPRequest_InvalidURLHidesCredentials(t *testing.T) {
+	for constructor, create := range requestConstructors {
 		for name, password := range unparseablePasswords {
 			t.Run(constructor+", "+name, func(t *testing.T) {
 				req, err := create(t, "http://jdoe:"+password+"@example.com")
@@ -74,6 +74,85 @@ func TestNewHTTPRequest_InvalidURLHidesCredentials(t *testing.T) {
 			_, err := create(t, "http://example.com:80a")
 
 			assert.ErrorContains(t, err, `invalid port ":80a" after host`)
+		})
+	}
+}
+
+// net/url parses these URLs but does not recognize the user name and password, so nothing would redact them later.
+func TestNewHTTPRequest_RefusesUnrecognizedCredentials(t *testing.T) {
+	tests := map[string]string{
+		"no scheme":                             "jdoe:x9k4@example.com/x",
+		"no slashes":                            "http:jdoe:x9k4@example.com/x",
+		"backslashes":                           `http:\\jdoe:x9k4@example.com/x`,
+		"one slash":                             "http:/jdoe:x9k4@example.com/x",
+		"three slashes":                         "http:///jdoe:x9k4@example.com/x",
+		"no colon":                              "http//jdoe:x9k4@example.com/x",
+		"unknown scheme, one slash":             "htp:/jdoe:x9k4@example.com/x",
+		"repeated scheme":                       "http://http://jdoe:x9k4@example.com/x",
+		"repeated scheme, upper case":           "http://HTTP://jdoe:x9k4@example.com/x",
+		"repeated scheme, one slash":            "https://http:/jdoe:x9k4@example.com/x",
+		"repeated scheme, no colon":             "http://https//jdoe:x9k4@example.com/x",
+		"no scheme, encoded '@' in password":    "jdoe:x9%40k4@example.com/x",
+		"three slashes, no path after the host": "http:///jdoe:x9k4@example.com",
+	}
+
+	for constructor, create := range requestConstructors {
+		for name, rawURL := range tests {
+			t.Run(constructor+", "+name, func(t *testing.T) {
+				req, err := create(t, rawURL)
+
+				require.Error(t, err)
+				assert.Nil(t, req)
+				assert.Contains(t, err.Error(), "must start with 'http://' or 'https://'")
+				assertNoCredentials(t, err)
+			})
+		}
+	}
+}
+
+func TestNewHTTPRequest_AcceptsAtSign(t *testing.T) {
+	tests := map[string]struct {
+		url      string
+		wantPath string
+	}{
+		"credentials": {
+			url:      "http://jdoe:x9k4@example.com",
+			wantPath: "http://jdoe:x9k4@example.com/status",
+		},
+		"encoded password": {
+			url:      "http://jdoe:x9%40k4@example.com",
+			wantPath: "http://jdoe:x9%40k4@example.com/status",
+		},
+		"user name only": {
+			url:      "https://jdoe@example.com/x",
+			wantPath: "https://jdoe@example.com/x/status",
+		},
+		"credentials for a host named http": {
+			url:      "http://jdoe:x9k4@http:80/x",
+			wantPath: "http://jdoe:x9k4@http:80/x/status",
+		},
+		"path": {
+			url:      "http://example.com:80/a:b@c",
+			wantPath: "http://example.com:80/a:b@c/status",
+		},
+		"path of a host named http":        {url: "http://http/a@b", wantPath: "http://http/a@b/status"},
+		"path of a host named https, port": {url: "http://https:443/a@b", wantPath: "http://https:443/a@b/status"},
+		"query": {
+			url:      "http://example.com?mail=a@b",
+			wantPath: "http://example.com/status?mail=a@b",
+		},
+		"IPv6 host": {url: "http://[::1]:80/a@b", wantPath: "http://[::1]:80/a@b/status"},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			req, err := requestConstructors["request"](t, test.url)
+			require.NoError(t, err)
+			assert.Equal(t, test.url, req.URL.String())
+
+			req, err = requestConstructors["request with path"](t, test.url)
+			require.NoError(t, err)
+			assert.Equal(t, test.wantPath, req.URL.String())
 		})
 	}
 }
