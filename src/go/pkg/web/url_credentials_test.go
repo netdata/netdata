@@ -70,6 +70,17 @@ func TestNewHTTPRequest_InvalidURLHidesCredentials(t *testing.T) {
 			})
 		}
 
+		// Without a scheme, net/url reads the user name as the scheme and does not see a password.
+		for _, rawURL := range []string{"jdoe:x9k4@example.com/status", "http:/jdoe:x9k4@example.com/status"} {
+			t.Run(constructor+", no host in "+rawURL, func(t *testing.T) {
+				req, err := create(t, rawURL)
+
+				require.ErrorContains(t, err, "the URL has no host")
+				assert.Nil(t, req)
+				assertNoCredentials(t, err)
+			})
+		}
+
 		t.Run(constructor+", no credentials", func(t *testing.T) {
 			_, err := create(t, "http://example.com:80a")
 

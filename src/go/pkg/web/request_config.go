@@ -97,6 +97,10 @@ func newHTTPRequest(ctx context.Context, cfg RequestConfig, readFile readCredent
 	if err != nil {
 		return nil, withoutURLCredentials(err, cfg.URL)
 	}
+	if req.URL.Host == "" && strings.Contains(cfg.URL, "@") {
+		// Such a request always fails, and the error of net/http would quote the user name and password.
+		return nil, errors.New("the URL has no host; check that it starts with http:// or https://")
+	}
 
 	req.Header.Set("User-Agent", userAgent)
 
