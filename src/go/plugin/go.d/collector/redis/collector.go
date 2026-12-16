@@ -5,7 +5,6 @@ package redis
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -14,14 +13,17 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/tlscfg"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/redis/redisfunc"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/oldmetrix"
 )
 
 //go:embed "config_schema.json"
 var configSchema string
+
+//go:embed "charts.yaml"
+var chartTemplateYAML string
 
 func init() {
 	// The collector reports client errors itself; go-redis must not write to stderr.
@@ -29,7 +31,7 @@ func init() {
 
 	collectorapi.Register("redis", collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
 		SharedFunctions: redisfunc.Methods,
 		MethodHandler: func(job collectorapi.RuntimeJob) funcapi.MethodHandler {
@@ -47,6 +49,7 @@ type noopLogger struct{}
 func (noopLogger) Printf(context.Context, string, ...any) {}
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
 		Config: Config{
 			Address:     "redis://@localhost:6379",
@@ -59,9 +62,8 @@ func New() *Collector {
 			},
 		},
 
-		pingSummary:       oldmetrix.NewSummary(),
-		collectedCommands: make(map[string]bool),
-		collectedDBs:      make(map[string]bool),
+		store:   store,
+		metrics: newCollectorMetrics(store),
 		garnetKeyspace: garnetKeyspaceCache{
 			refreshEvery: garnetKeyspaceRefreshEvery,
 		},
@@ -86,9 +88,8 @@ type (
 		collectorapi.Base
 		Config `yaml:",inline" json:""`
 
-		charts               *collectorapi.Charts
-		addAOFChartsOnce     sync.Once
-		addReplicaChartsOnce sync.Once
+		store   metrix.CollectorStore
+		metrics *collectorMetrics
 
 		// rdb is replaced by Init and Cleanup, which never overlap collection. Functions run
 		// concurrently and read it through currentClient, so replacements hold rdbMu.
@@ -97,11 +98,12 @@ type (
 
 		funcRouter funcapi.MethodHandler
 
-		server            string // set from the first INFO response, see extractServerVersion
-		pingSummary       oldmetrix.Summary
-		collectedCommands map[string]bool
-		collectedDBs      map[string]bool
-		garnetKeyspace    garnetKeyspaceCache
+		server string // set from the first INFO response, see extractServerVersion
+
+		// Optional chart capabilities persist once observed, including during Check.
+		seenAOF        bool
+		seenReplica    bool
+		garnetKeyspace garnetKeyspaceCache
 	}
 	redisClient interface {
 		Info(ctx context.Context, section ...string) *redis.StringCmd
@@ -125,7 +127,6 @@ func (c *Collector) Init(ctx context.Context) error {
 		return fmt.Errorf("init redis client: %v", err)
 	}
 	c.setClient(rdb)
-	c.charts = redisCharts.Copy()
 
 	funcCfg := c.Functions
 	funcCfg.Timeout = c.Timeout
@@ -138,30 +139,21 @@ func (c *Collector) Init(ctx context.Context) error {
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	mx, err := c.collect(ctx)
+	info, err := c.readInfo(ctx)
 	if err != nil {
 		return err
 	}
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-	}
+	// Remember optional charts discovered before the first scheduled poll.
+	c.parseInfo(info, true)
 	return nil
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 
-func (c *Collector) Collect(ctx context.Context) map[string]int64 {
-	mx, err := c.collect(ctx)
-	if err != nil {
-		c.Error(err)
-	}
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
 
-	if len(mx) == 0 {
-		return nil
-	}
-	return mx
+func (c *Collector) Collect(ctx context.Context) error {
+	return c.collect(ctx)
 }
 
 func (c *Collector) Cleanup(ctx context.Context) {

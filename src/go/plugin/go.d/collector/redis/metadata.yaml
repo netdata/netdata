@@ -229,43 +229,54 @@ modules:
 
             Command text is truncated at 4096 characters for display purposes.
           parameters:
+            - id: __job
+              name: Instance
+              type: select
+              description: Select the Redis collection job.
+              required: false
+              default: First available job
+              options: []
             - id: __sort
               name: Filter By
               description: Select the primary sort column. Options include duration, timestamp, ID, and command name. Defaults to duration to focus on slowest commands.
               type: select
               required: true
               default: duration
-              options: []
+              options:
+                - {id: id, name: Top queries by ID}
+                - {id: timestamp, name: Top queries by Timestamp}
+                - {id: command_name, name: Top queries by Command Name}
+                - {id: duration, name: Top queries by Duration, default: true}
           returns:
             description: Slowlog entries with command timing and client metadata, providing insight into Redis performance patterns. Each row represents a single slow command execution that exceeded the configured threshold.
             columns:
-              - name: ID
+              - name: id
                 type: integer
                 unit: ""
                 visibility: hidden
                 description: Unique identifier for the slowlog entry. Allows tracking individual command executions.
-              - name: Timestamp
+              - name: timestamp
                 type: timestamp
                 unit: ""
                 description: Date and time when the slow command was executed. Useful for correlating slow commands with application events or system changes.
-              - name: Command
+              - name: command
                 type: string
                 unit: ""
                 description: Full command text including all arguments. May contain sensitive data (keys, values) depending on application implementation. Truncated to 4096 characters.
-              - name: Command Name
+              - name: command_name
                 type: string
                 unit: ""
                 description: The Redis command name (e.g., SET, GET, HGETALL, ZADD). Useful for grouping and analyzing slow commands by type.
-              - name: Duration
+              - name: duration
                 type: duration
                 unit: "milliseconds"
                 description: Execution time that exceeded the slowlog threshold. Higher values indicate slower commands that may need optimization or investigation.
-              - name: Client Address
+              - name: client_addr
                 type: string
                 unit: ""
                 visibility: hidden
                 description: IP address of the client that executed the slow command. Useful for identifying problematic clients or network segments.
-              - name: Client Name
+              - name: client_name
                 type: string
                 unit: ""
                 visibility: hidden
@@ -317,7 +328,7 @@ modules:
               unit: commands/s
               chart_type: line
               dimensions:
-                - name: processes
+                - name: processed
             - name: redis.keyspace_lookup_hit_rate
               description: Keys lookup hit rate
               unit: percentage
@@ -388,7 +399,7 @@ modules:
                 - name: base
             - name: redis.commands_calls
               description: Calls per command
-              unit: calls
+              unit: calls/s
               chart_type: stacked
               dimensions:
                 - name: a dimension per command
@@ -401,7 +412,7 @@ modules:
             - name: redis.commands_usec_per_sec
               description: Average CPU consumed per command execution
               unit: microseconds/s
-              chart_type: stacked
+              chart_type: line
               dimensions:
                 - name: a dimension per command
             - name: redis.key_expiration_events
@@ -413,13 +424,13 @@ modules:
             - name: redis.database_keys
               description: Keys per database
               unit: keys
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: a dimension per database
             - name: redis.database_expires_keys
               description: Keys with an expiration per database
               unit: keys
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: a dimension per database
             - name: redis.connected_replicas

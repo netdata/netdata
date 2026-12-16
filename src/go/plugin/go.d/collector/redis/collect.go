@@ -16,35 +16,49 @@ const precision = 1000 // float values multiplier and dimensions divisor
 // supportedServers are the server apps extractServerVersion can report that the collector accepts.
 var supportedServers = []string{"redis", "kvrocks", "garnet"}
 
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
+func (c *Collector) collect(ctx context.Context) error {
+	info, err := c.readInfo(ctx)
+	if err != nil {
+		return err
+	}
+	if c.server == "garnet" {
+		info = c.appendGarnetInfoSections(ctx, info)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.parseInfo(info, false)
+	return c.collectPingLatency(ctx)
+}
+
+func (c *Collector) readInfo(ctx context.Context) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	info, err := c.rdb.Info(ctx, "all").Result()
 	if err != nil {
-		return nil, err
+		return "", fmt.Errorf("INFO all: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 
 	if c.server == "" {
 		server, version, err := extractServerVersion(info)
 		if err != nil {
-			return nil, fmt.Errorf("can not extract server app and version: %v", err)
+			return "", fmt.Errorf("can not extract server app and version: %w", err)
+		}
+		if !slices.Contains(supportedServers, server) {
+			return "", fmt.Errorf(
+				"unsupported server app, want one of: %s, got=%s",
+				strings.Join(supportedServers, ", "),
+				server,
+			)
 		}
 		c.server = server
 		c.Debugf(`server="%s",version="%s"`, server, version)
 	}
-
-	if !slices.Contains(supportedServers, c.server) {
-		return nil, fmt.Errorf("unsupported server app, want one of: %s, got=%s",
-			strings.Join(supportedServers, ", "), c.server)
-	}
-
-	if c.server == "garnet" {
-		info = c.appendGarnetInfoSections(ctx, info)
-	}
-
-	mx := make(map[string]int64)
-	c.collectInfo(mx, info)
-	c.collectPingLatency(ctx, mx)
-
-	return mx, nil
+	return info, nil
 }
 
 // ownVersionFields are emitted by servers that also report a redis_version compatibility value. Each

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCollector_GarnetInfoRequests(t *testing.T) {
@@ -18,9 +19,8 @@ func TestCollector_GarnetInfoRequests(t *testing.T) {
 	// request per interval" assertion does not depend on wall-clock time.
 	collr.garnetKeyspace.refreshEvery = time.Hour
 
-	ctx := context.Background()
 	for range 3 {
-		assert.NotEmpty(t, collr.Collect(ctx))
+		assert.NotEmpty(t, collectMetrics(t, collr))
 	}
 
 	// keyspace is expensive on Garnet (full store scan): at most one request
@@ -37,7 +37,6 @@ func TestCollector_appendGarnetInfoSections(t *testing.T) {
 			"commandstats": trim(dataGarnetInfoCommandstats),
 		},
 	})
-	collr.server = "garnet"
 
 	// base INFO and extra sections without trailing newlines: the join must
 	// still put every section on its own lines (exactly one newline boundary,
@@ -48,11 +47,10 @@ func TestCollector_appendGarnetInfoSections(t *testing.T) {
 	assert.Contains(t, info, "\n# Commandstats")
 	assert.NotContains(t, info, "\n\n# Commandstats")
 
-	mx := make(map[string]int64)
-	collr.collectInfo(mx, info)
-	assert.Equal(t, int64(64), mx["arch_bits"])    // base section parsed
-	assert.Equal(t, int64(6), mx["db0_keys"])      // keyspace section parsed
-	assert.Equal(t, int64(1), mx["cmd_get_calls"]) // commandstats section parsed
+	mx := collectMetrics(t, collr)
+	assert.Equal(t, float64(78344192), mx["used_memory_rss"])       // base section parsed
+	assert.Equal(t, float64(6), mx[`database_keys{db="db0"}`])      // keyspace section parsed
+	assert.Equal(t, float64(1), mx[`command_calls{command="GET"}`]) // commandstats section parsed
 }
 
 func TestCollector_GarnetKeyspaceErrorClearsCache(t *testing.T) {
@@ -61,14 +59,26 @@ func TestCollector_GarnetKeyspaceErrorClearsCache(t *testing.T) {
 	// interval 0: refresh on every cycle, so the test does not depend on timing
 	collr.garnetKeyspace.refreshEvery = 0
 
-	ctx := context.Background()
-	mx := collr.Collect(ctx)
-	assert.Equal(t, int64(6), mx["db0_keys"])
+	mx := collectMetrics(t, collr)
+	assert.Equal(t, float64(6), mx[`database_keys{db="db0"}`])
 
 	delete(mock.info, "keyspace")
-	mx = collr.Collect(ctx)
-	assert.NotContains(t, mx, "db0_keys")
+	mx = collectMetrics(t, collr)
+	assert.NotContains(t, mx, `database_keys{db="db0"}`)
 
-	mx = collr.Collect(ctx)
-	assert.NotContains(t, mx, "db0_keys")
+	mx = collectMetrics(t, collr)
+	assert.NotContains(t, mx, `database_keys{db="db0"}`)
+}
+
+func TestCollector_GarnetCommandstatsError(t *testing.T) {
+	mock := newGarnetMock(dataGarnetInfoCommandstats)
+	c := newTestCollector(t, mock)
+	require.Contains(t, collectMetrics(t, c), `command_calls{command="GET"}`)
+	delete(mock.info, "commandstats")
+	mx := collectMetrics(t, c)
+	want := garnetWantCollected(t, false)
+	copyTimeRelatedMetrics(mx, want)
+	assert.Equal(t, want, mx)
+	mock.info["commandstats"] = dataGarnetInfoCommandstats
+	assert.Contains(t, collectMetrics(t, c), `command_calls{command="GET"}`)
 }

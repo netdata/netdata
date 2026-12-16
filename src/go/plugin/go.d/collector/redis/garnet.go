@@ -46,13 +46,16 @@ func (c *Collector) appendGarnetInfoSections(ctx context.Context, info string) s
 		ks.refreshedAt = time.Now()
 		keyspace, err := c.rdb.Info(ctx, "keyspace").Result()
 		if err != nil {
-			c.Warningf("garnet: error on INFO keyspace: %v", err)
+			c.Limit("redis:garnet-keyspace", 1, time.Hour).Warningf("garnet: error on INFO keyspace: %v", err)
 			keyspace = ""
 		}
 		ks.info = keyspace
 	}
 	info = appendInfoSection(info, ks.info)
 
+	if ctx.Err() != nil {
+		return info
+	}
 	commandstats, err := c.rdb.Info(ctx, "commandstats").Result()
 	if err != nil {
 		// Requested every cycle (unlike the throttled keyspace scan), so a

@@ -10,28 +10,40 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
 func TestCollector_CommandTimingAvailability(t *testing.T) {
 	for name, test := range map[string]struct {
 		server string
 		stats  string
-		want   map[string]int64
+		want   map[string]float64
 	}{
 		"garnet placeholders": {
 			server: "garnet",
 			stats:  "calls=3,usec=0,usec_per_call=0.00",
-			want:   map[string]int64{"cmd_get_calls": 3},
+			want: map[string]float64{
+				`command_calls{command="GET"}`: 3,
+			},
 		},
 		"redis measured zero": {
 			server: "redis",
 			stats:  "calls=3,usec=0,usec_per_call=0.00",
-			want:   map[string]int64{"cmd_get_calls": 3, "cmd_get_usec": 0, "cmd_get_usec_per_call": 0},
+			want: map[string]float64{
+				`command_calls{command="GET"}`:         3,
+				`command_usec{command="GET"}`:          0,
+				`command_usec_per_call{command="GET"}`: 0,
+			},
 		},
 		"kvrocks measured duration": {
 			server: "kvrocks",
 			stats:  "calls=3,usec=6,usec_per_call=2.00",
-			want:   map[string]int64{"cmd_get_calls": 3, "cmd_get_usec": 6, "cmd_get_usec_per_call": 2000},
+			want: map[string]float64{
+				`command_calls{command="GET"}`:         3,
+				`command_usec{command="GET"}`:          6,
+				`command_usec_per_call{command="GET"}`: 2000,
+			},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -41,17 +53,7 @@ func TestCollector_CommandTimingAvailability(t *testing.T) {
 				test.stats,
 			)
 			c := newInfoOnlyCollector(t, map[string][]byte{"all": []byte(info), "keyspace": {}, "commandstats": {}})
-			test.want["ping_latency_count"] = 0
-			test.want["ping_latency_sum"] = 0
-			assert.Equal(t, test.want, c.Collect(context.Background()))
-			assert.Len(t, c.Charts().Get(chartCommandsCalls.ID).Dims, 1)
-			for _, id := range []string{chartCommandsUsec.ID, chartCommandsUsecPerSec.ID} {
-				if test.server == "garnet" {
-					assert.Empty(t, c.Charts().Get(id).Dims)
-				} else {
-					assert.Len(t, c.Charts().Get(id).Dims, 1)
-				}
-			}
+			assert.Equal(t, test.want, collectMetrics(t, c))
 		})
 	}
 }
@@ -59,16 +61,16 @@ func TestCollector_CommandTimingAvailability(t *testing.T) {
 func TestCollector_GarnetSamplingAvailability(t *testing.T) {
 	for name, test := range map[string]struct {
 		monitor string
-		want    map[string]int64
+		want    map[string]float64
 	}{
-		"disabled": {monitor: "disabled", want: map[string]int64{}},
+		"disabled": {monitor: "disabled", want: map[string]float64{}},
 		"enabled": {
 			monitor: "enabled",
-			want: map[string]int64{
+			want: map[string]float64{
 				"connected_clients": 2, "total_commands_processed": 12,
 				"total_connections_received": 3, "total_net_input_bytes": 128,
 				"total_net_output_bytes": 256, "rejected_connections": 0,
-				"keyspace_hits": 3, "keyspace_misses": 1, "keyspace_hit_rate": 75000,
+				"keyspace_hit_rate": 75000,
 			},
 		},
 	} {
@@ -82,14 +84,17 @@ func TestCollector_GarnetSamplingAvailability(t *testing.T) {
 				"all": []byte(info), "keyspace": []byte("# Keyspace\ndb0:keys=6,expires=1\n"),
 				"commandstats": []byte("# Commandstats\ncmdstat_get:calls=3,usec=0,usec_per_call=0.00\n"),
 			})
-			for k, v := range map[string]int64{
-				"uptime_in_seconds": 60, "used_memory_rss": 4096, "rdb_last_bgsave_status": 0,
-				"db0_keys": 6, "db0_expires_keys": 1, "cmd_get_calls": 3,
-				"ping_latency_count": 0, "ping_latency_sum": 0,
+			for k, v := range map[string]float64{
+				"uptime_in_seconds":               60,
+				"used_memory_rss":                 4096,
+				"rdb_last_bgsave_status":          0,
+				`database_keys{db="db0"}`:         6,
+				`database_expires_keys{db="db0"}`: 1,
+				`command_calls{command="GET"}`:    3,
 			} {
 				test.want[k] = v
 			}
-			assert.Equal(t, test.want, c.Collect(context.Background()))
+			assert.Equal(t, test.want, collectMetrics(t, c))
 		})
 	}
 }
@@ -98,19 +103,24 @@ func TestCollector_ReplicationDowntimeAvailability(t *testing.T) {
 	for name, test := range map[string]struct {
 		status   string
 		duration string
-		want     map[string]int64
+		want     map[string]float64
 	}{
-		"up without duration": {status: "up", want: map[string]int64{
-			"master_link_status_up": 1, "master_link_status_down": 0, "master_link_down_since_seconds": 0,
+		"up without duration": {status: "up", want: map[string]float64{
+			`master_link_status{master_link_status="up"}`:   1,
+			`master_link_status{master_link_status="down"}`: 0,
+			"master_link_down_since_seconds":                0,
 		}},
-		"down without duration": {status: "down", want: map[string]int64{
-			"master_link_status_up": 0, "master_link_status_down": 1,
+		"down without duration": {status: "down", want: map[string]float64{
+			`master_link_status{master_link_status="up"}`:   0,
+			`master_link_status{master_link_status="down"}`: 1,
 		}},
 		"down with measured duration": {
 			status:   "down",
 			duration: "master_link_down_since_seconds:15\n",
-			want: map[string]int64{
-				"master_link_status_up": 0, "master_link_status_down": 1, "master_link_down_since_seconds": 15,
+			want: map[string]float64{
+				`master_link_status{master_link_status="up"}`:   0,
+				`master_link_status{master_link_status="down"}`: 1,
+				"master_link_down_since_seconds":                15,
 			},
 		},
 	} {
@@ -120,9 +130,7 @@ func TestCollector_ReplicationDowntimeAvailability(t *testing.T) {
 					"master_link_status:" + test.status + "\nmaster_last_io_seconds_ago:20\n" + test.duration),
 			})
 			test.want["master_last_io_seconds_ago"] = 20
-			test.want["ping_latency_count"] = 0
-			test.want["ping_latency_sum"] = 0
-			assert.Equal(t, test.want, c.Collect(context.Background()))
+			assert.Equal(t, test.want, collectMetrics(t, c))
 		})
 	}
 }
@@ -130,29 +138,40 @@ func TestCollector_ReplicationDowntimeAvailability(t *testing.T) {
 func TestCollector_RejectedConnectionsAvailability(t *testing.T) {
 	for name, test := range map[string]struct {
 		value string
-		want  map[string]int64
+		want  map[string]float64
 	}{
-		"unsupported sentinel": {value: "-1", want: map[string]int64{}},
-		"measured zero":        {value: "0", want: map[string]int64{"rejected_connections": 0}},
-		"measured rejections":  {value: "3", want: map[string]int64{"rejected_connections": 3}},
+		"unsupported sentinel": {value: "-1", want: map[string]float64{}},
+		"measured zero":        {value: "0", want: map[string]float64{"rejected_connections": 0}},
+		"measured rejections":  {value: "3", want: map[string]float64{"rejected_connections": 3}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newInfoOnlyCollector(t, map[string][]byte{
 				"all": []byte("# Server\nredis_version:7.4.0\n\n# Stats\nrejected_connections:" + test.value + "\n"),
 			})
-			test.want["ping_latency_count"] = 0
-			test.want["ping_latency_sum"] = 0
-			assert.Equal(t, test.want, c.Collect(context.Background()))
+			assert.Equal(t, test.want, collectMetrics(t, c))
 		})
 	}
 }
 
-func TestCollector_InvalidLastSaveTime(t *testing.T) {
+func TestCollector_MalformedInfoProperties(t *testing.T) {
+	info := "redis_version:7.4.0\n# Stats\nkeyspace_misses:2\nkeyspace_hits:1\n" +
+		"# Commandstats\ncmdstat_del:calls=1,usec=2,usec_per_call=bad\ncmdstat_get:calls=3,usec=xyz,usec_per_call=4.5\n" +
+		"# Keyspace\ndb0:keys=4,expires=bad\ndb1:keys=1,expires=0\n"
+	c := newInfoOnlyCollector(t, map[string][]byte{"all": []byte(info)})
+	assert.Equal(t, map[string]float64{
+		"keyspace_hit_rate":               33333,
+		`database_keys{db="db1"}`:         1,
+		`database_expires_keys{db="db1"}`: 0,
+	}, collectMetrics(t, c))
+}
+
+func TestCollector_InvalidNumbers(t *testing.T) {
 	c := newInfoOnlyCollector(t, map[string][]byte{
-		"all": []byte("# Server\nredis_version:7.4.0\n\n# Persistence\nrdb_last_save_time:never\n"),
+		"all": []byte("# Server\nredis_version:7.4.0\n\n# Persistence\nrdb_last_save_time:never\n" +
+			"used_memory:NaN\nmem_fragmentation_ratio:1.0e307\ntotal_commands_processed:Inf\nkeyspace_hits:4\n"),
 	})
 
-	assert.Equal(t, map[string]int64{"ping_latency_count": 0, "ping_latency_sum": 0}, c.Collect(context.Background()))
+	assert.Equal(t, map[string]float64{}, collectMetrics(t, c))
 }
 
 // newInfoOnlyCollector returns an initialized collector that serves the given INFO sections and sends no PINGs.
@@ -165,7 +184,7 @@ func newInfoOnlyCollector(t *testing.T, info map[string][]byte) *Collector {
 	return c
 }
 
-// The parser is O(INFO bytes + metrics). Repeated cycles reuse discovered dimensions.
+// Parsing and publishing are linear in INFO bytes and series. Warm the instrument handles before timing.
 func BenchmarkCollectorCollectInfo(b *testing.B) {
 	garnetEnabled := strings.ReplaceAll(string(dataGarnetInfoAll), "monitor_task:disabled", "monitor_task:enabled")
 	for name, test := range map[string]struct{ server, info string }{
@@ -178,11 +197,21 @@ func BenchmarkCollectorCollectInfo(b *testing.B) {
 			c := New()
 			require.NoError(b, c.Init(context.Background()))
 			c.server = test.server
-			c.collectInfo(make(map[string]int64), test.info)
+			b.Cleanup(func() { c.Cleanup(context.Background()) })
+			store, ok := metrix.AsCycleManagedStore(c.MetricStore())
+			require.True(b, ok)
+			cc := store.CycleController()
+			publish := func() {
+				cc.BeginCycle()
+				c.parseInfo(test.info, false)
+				if err := cc.CommitCycleSuccess(); err != nil {
+					b.Fatal(err)
+				}
+			}
+			publish()
 			b.ReportAllocs()
-			b.ResetTimer()
 			for b.Loop() {
-				c.collectInfo(make(map[string]int64), test.info)
+				publish()
 			}
 		})
 	}

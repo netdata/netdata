@@ -7,21 +7,30 @@ import (
 	"time"
 )
 
-func (c *Collector) collectPingLatency(ctx context.Context, mx map[string]int64) {
-	c.pingSummary.Reset()
-
+func (c *Collector) collectPingLatency(ctx context.Context) error {
+	var low, high, sum, count int64
 	for range c.PingSamples {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		start := time.Now()
 		err := c.rdb.Ping(ctx).Err()
-		elapsed := time.Since(start)
-
+		elapsed := time.Since(start).Microseconds()
 		if err != nil {
 			c.Debug(err)
 			continue
 		}
-
-		c.pingSummary.Observe(float64(elapsed.Microseconds()))
+		if count == 0 || elapsed < low {
+			low = elapsed
+		}
+		high = max(high, elapsed)
+		sum += elapsed
+		count++
 	}
-
-	c.pingSummary.WriteTo(mx, "ping_latency", 1, 1)
+	if count > 0 {
+		c.metrics.pingMin.Observe(float64(low))
+		c.metrics.pingMax.Observe(float64(high))
+		c.metrics.pingAvg.Observe(float64(sum / count))
+	}
+	return ctx.Err()
 }
