@@ -5,7 +5,9 @@ package mssql
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"regexp"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/cloudauth/sqladapter"
@@ -44,7 +46,7 @@ func (c *Collector) openConnection(ctx context.Context) (*sql.DB, error) {
 
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("error pinging database: %w", err)
+		return nil, fmt.Errorf("error pinging database: %w", hidePassword(err))
 	}
 	return db, nil
 }
@@ -59,7 +61,7 @@ func (c *Collector) newConnectionPool() (*sql.DB, error) {
 
 	db, err := sql.Open(driverName, dsn)
 	if err != nil {
-		return nil, fmt.Errorf("error opening connection: %w", err)
+		return nil, fmt.Errorf("error opening connection: %w", hidePassword(err))
 	}
 
 	db.SetMaxOpenConns(1)
@@ -67,6 +69,21 @@ func (c *Collector) newConnectionPool() (*sql.DB, error) {
 	db.SetConnMaxLifetime(10 * time.Minute)
 
 	return db, nil
+}
+
+var (
+	errMalformedDSN = errors.New("malformed DSN: separate the parameters with semicolons")
+
+	rePasswordParam = regexp.MustCompile(`(?i)(password|pwd)\s*=`)
+)
+
+// hidePassword replaces an error that shows the password parameter. When the parameters are separated with spaces, the
+// driver takes all of them for the server or the port and prints them.
+func hidePassword(err error) error {
+	if rePasswordParam.MatchString(err.Error()) {
+		return errMalformedDSN
+	}
+	return err
 }
 
 // driverAndDSN returns the driver to open and the DSN it takes. Cloud authentication uses

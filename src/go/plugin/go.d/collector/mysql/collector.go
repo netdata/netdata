@@ -13,13 +13,13 @@ import (
 	"time"
 
 	"github.com/blang/semver/v4"
-	"github.com/go-sql-driver/mysql"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mysql/mysqlfunc"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/mysqldsn"
 )
 
 //go:embed "config_schema.json"
@@ -138,7 +138,7 @@ func (c *Collector) Init(context.Context) error {
 		return errors.New("config: dsn not set")
 	}
 
-	cfg, err := mysql.ParseDSN(c.DSN)
+	cfg, err := mysqldsn.Parse(c.DSN)
 	if err != nil {
 		if c.MyCNF != "" {
 			return errors.New("error on parsing DSN derived from MySQL configuration: invalid DSN")
