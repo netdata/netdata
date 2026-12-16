@@ -874,6 +874,7 @@ int netdata_main(int argc, char **argv) {
                         }
                         else if(strcmp(optarg, "ctxtest") == 0) {
                             unittest_running = true;
+                            rrdlabels_aral_init(true);
                             return ctx_unittest();
                         }
                         else if(strcmp(optarg, "metatest") == 0) {
