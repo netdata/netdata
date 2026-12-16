@@ -245,8 +245,8 @@ static CURLcode journal_remote_send_buffer(CURL* curl, BUFFER *msg) {
 
     // systemd-journal-remote replies 202 when it accepts the upload
     long http_code = 0;
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
-    if(http_code < 200 || http_code > 299)
+    if(curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code) != CURLE_OK ||
+       http_code < 200 || http_code > 299)
         return CURLE_HTTP_RETURNED_ERROR;
 
     return CURLE_OK;
@@ -257,6 +257,7 @@ typedef enum {
     LOG_TO_JOURNAL_REMOTE_BAD_PARAMS = -1,
     LOG_TO_JOURNAL_REMOTE_CANNOT_INITIALIZE = -2,
     LOG_TO_JOURNAL_REMOTE_CANNOT_SEND = -3,
+    LOG_TO_JOURNAL_REMOTE_CANNOT_READ = -4,
 } log_to_journal_remote_ret_t;
 
 static log_to_journal_remote_ret_t log_input_to_journal_remote(const char *url, const char *key, const char *cert, const char *trust, const char *newline, int timeout_ms) {
@@ -398,7 +399,11 @@ static log_to_journal_remote_ret_t log_input_to_journal_remote(const char *url, 
             buffer_flush(line);
         }
         else {
-            // end of input (or a read error): send what we have, like the local journal mode
+            // EOF and a closed pipe end the input; anything else is a read error
+            if(rc != BUFFERED_READER_READ_EOF && rc != BUFFERED_READER_READ_POLLHUP) {
+                fprintf(stderr, "cannot read input data, failed with code %d\n", rc);
+                ret = LOG_TO_JOURNAL_REMOTE_CANNOT_READ;
+            }
             break;
         }
     }
@@ -522,7 +527,8 @@ static int help(void) {
             "        Set the namespace of the messages sent.\n"
             "\n"
             "      --keep-trying\n"
-            "        Keep trying to send the message, if the remote journal is not there.\n"
+            "        Keep reading input after a failed send, instead of exiting. Messages\n"
+            "        not yet sent are dropped, and the exit status is 1.\n"
             "\n"
             "    NEWLINES PROCESSING\n"
             "    systemd-journal logs entries may have newlines in them. However the\n"

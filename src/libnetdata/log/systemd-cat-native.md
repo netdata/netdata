@@ -186,7 +186,8 @@ The program has the following modes of logging:
         Set the namespace of the messages sent.
 
       --keep-trying
-        Keep trying to send the message, if the remote journal is not there.
+        Keep reading input after a failed send, instead of exiting. Messages
+        not yet sent are dropped, and the exit status is 1.
 
     NEWLINES PROCESSING
     systemd-journal logs entries may have newlines in them. However the
