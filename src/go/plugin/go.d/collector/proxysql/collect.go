@@ -10,6 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
+
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/mysqldsn"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/oldmetrix"
 )
 
@@ -244,10 +247,15 @@ func (c *Collector) updateCharts() {
 }
 
 func (c *Collector) openConnection() error {
-	db, err := sql.Open("mysql", c.DSN)
+	cfg, err := mysqldsn.Parse(c.DSN)
 	if err != nil {
-		return fmt.Errorf("error on opening a connection with the proxysql instance [%s]: %v", c.DSN, err)
+		return fmt.Errorf("error on opening a connection with the proxysql instance: %v", err)
 	}
+	connector, err := mysql.NewConnector(cfg)
+	if err != nil {
+		return fmt.Errorf("error on opening a connection with the proxysql instance: %v", err)
+	}
+	db := sql.OpenDB(connector)
 
 	db.SetConnMaxLifetime(10 * time.Minute)
 
@@ -256,7 +264,7 @@ func (c *Collector) openConnection() error {
 
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
-		return fmt.Errorf("error on pinging the proxysql instance [%s]: %v", c.DSN, err)
+		return fmt.Errorf("error on pinging the proxysql instance: %v", err)
 	}
 
 	c.db = db

@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package pgdsn
+
+import (
+	"context"
+	"database/sql/driver"
+	"errors"
+	"fmt"
+	"io/fs"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/stdlib"
+)
+
+const formatHint = "percent-encode special characters in a URL, quote a keyword value that contains spaces"
+
+var errInvalidDSN = errors.New("invalid DSN: " + formatHint)
+
+// ParseConfig is pgx.ParseConfig with errors that do not show the password.
+func ParseConfig(dsn string) (*pgx.ConnConfig, error) {
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return nil, safeError(err)
+	}
+	return cfg, nil
+}
+
+// OpenConnector returns a connector for a DSN, or for a connection config registered with stdlib, whose errors do not
+// show the password. It does not dial. Every connection parses the DSN again, so it uses the current password file.
+func OpenConnector(dsn string) (driver.Connector, error) {
+	connector, err := stdlib.GetDefaultDriver().(driver.DriverContext).OpenConnector(dsn)
+	if err != nil {
+		return nil, safeError(err)
+	}
+	return SafeConnector(connector), nil
+}
+
+// SafeConnector returns a pgx connector whose errors do not show the password of its DSN.
+func SafeConnector(connector driver.Connector) driver.Connector {
+	return safeConnector{connector}
+}
+
+type safeConnector struct {
+	driver.Connector
+}
+
+func (c safeConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.Connector.Connect(ctx)
+	if err != nil {
+		return nil, safeError(err)
+	}
+	return conn, nil
+}
+
+// safeError replaces the pgx errors that can show the password. pgx quotes a DSN it cannot parse and masks only the
+// passwords it recognizes. When it can parse a malformed DSN, the password can become a part of the host, the database
+// or the user name, which a connection error prints.
+func safeError(err error) error {
+	if _, ok := errors.AsType[*pgconn.ParseConfigError](err); ok {
+		// A certificate or key file that cannot be read is also a parse error.
+		if fileErr, ok := errors.AsType[*fs.PathError](err); ok && !strings.ContainsAny(fileErr.Path, "@=") {
+			return fmt.Errorf("invalid DSN: %w", fileErr)
+		}
+		return errInvalidDSN
+	}
+	if connectErr, ok := errors.AsType[*pgconn.ConnectError](err); ok && looksMisread(connectErr.Config) {
+		return misreadError{err}
+	}
+	return err
+}
+
+// looksMisread reports whether a name holds a character that separates the parts of a DSN. A database can have such a
+// name, so this must not refuse a connection, only hide its error. A user name with '@' is common in the cloud.
+func looksMisread(cfg *pgconn.Config) bool {
+	if strings.ContainsAny(cfg.Host+cfg.Database, "@=") || strings.Contains(cfg.User, "=") {
+		return true
+	}
+	for _, fallback := range cfg.Fallbacks {
+		if strings.ContainsAny(fallback.Host, "@=") {
+			return true
+		}
+	}
+	return false
+}
+
+// misreadError keeps the cause for errors.As, which callers use to classify connection failures.
+type misreadError struct {
+	cause error
+}
+
+func (misreadError) Error() string {
+	return "cannot connect; the error is not shown because the DSN looks malformed: " + formatHint
+}
+
+func (e misreadError) Unwrap() error { return e.cause }

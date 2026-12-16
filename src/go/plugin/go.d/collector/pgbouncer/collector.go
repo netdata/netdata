@@ -111,7 +111,7 @@ func (c *Collector) Cleanup(context.Context) {
 		return
 	}
 	if err := c.db.Close(); err != nil {
-		c.Warningf("cleanup: error on closing the PgBouncer database [%s]: %v", c.DSN, err)
+		c.Warningf("cleanup: error on closing the PgBouncer database: %v", err)
 	}
 	c.db = nil
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package mysqldsn reads the server a MySQL driver DSN names, for target
-// identities.
+// Package mysqldsn parses a MySQL driver DSN without showing its password in
+// errors, and reads the server it names for target identities.
 package mysqldsn
 
 import (

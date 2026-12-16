@@ -37,6 +37,7 @@ already owns the behavior.
 | IP range parsing | `src/go/plugin/go.d/pkg/iprange` |
 | Shared reverse-DNS lookup/cache | `src/go/plugin/go.d/pkg/reversedns` |
 | SQL query/scan helpers | `src/go/plugin/go.d/pkg/sqlquery` |
+| MySQL and PostgreSQL connections from a DSN | `src/go/plugin/go.d/pkg/mysqldsn`, `src/go/plugin/go.d/pkg/pgdsn` |
 | Cloud auth config/credentials | `src/go/plugin/go.d/pkg/cloudauth` |
 | Profile-catalog loading (YAML profiles, stock/user dirs) | `src/go/plugin/go.d/pkg/profilecatalog` |
 | Ping probing | `src/go/plugin/go.d/pkg/pinger` |
@@ -589,6 +590,19 @@ Why:
 - scan holders and null handling are centralized;
 - query duration measurement and row iteration behavior stay testable;
 - Function code can avoid custom one-off scanners.
+
+## DSN Helpers
+
+Use `mysqldsn.Parse` for go-sql-driver/mysql and `pgdsn.ParseConfig`, `pgdsn.OpenConnector` or `pgdsn.SafeConnector` for
+pgx when a collector connects with a configured DSN. Both packages are under `src/go/plugin/go.d/pkg`.
+
+Why:
+
+- driver errors can show the password, above all when the DSN is malformed: a special character that is not escaped moves
+  a part of the password to the host, the network or the database name;
+- these helpers hide such an error and keep the others, for example a refused connection or a missing certificate file.
+
+Do not add the DSN to errors or log lines. The driver error names the address and the job log names the job.
 
 ## Cloud Auth Helpers
 

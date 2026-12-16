@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package pgdsn reads the server a PostgreSQL connection string names, as
+// Package pgdsn opens a PostgreSQL connection string without showing its
+// password in errors, and reads the server it names for target identities, as
 // libpq and pgx read it, without the I/O of a full parse: pgconn.ParseConfig
 // reads service and password files and the environment.
 package pgdsn
