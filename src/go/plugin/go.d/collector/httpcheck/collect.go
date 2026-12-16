@@ -7,29 +7,29 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/logger"
-	"github.com/netdata/netdata/go/plugins/pkg/stm"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
-type reqErrCode int
-
-const (
-	codeTimeout reqErrCode = iota
-	codeRedirect
-	codeNoConnection
-)
+type probeResult struct {
+	status         string
+	responseTime   int64
+	responseLength int
+}
 
 func (c *Collector) prepareRequest(ctx context.Context) (*http.Request, error) {
 	req, err := web.NewHTTPRequest(ctx, c.RequestConfig)
 	if err != nil {
-		return nil, fmt.Errorf("error on creating HTTP requests to %s : %v", c.RequestConfig.URL, err)
+		// url.Error includes the full URL, which may contain credentials.
+		if urlErr, ok := errors.AsType[*url.Error](err); ok {
+			err = urlErr.Err
+		}
+		return nil, fmt.Errorf("creating HTTP request: %w", err)
 	}
 
 	if err := c.readCookieFile(ctx); err != nil {
@@ -38,97 +38,60 @@ func (c *Collector) prepareRequest(ctx context.Context) (*http.Request, error) {
 	return req, nil
 }
 
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
+func (c *Collector) probe(ctx context.Context) (probeResult, error) {
 	req, err := c.prepareRequest(ctx)
 	if err != nil {
-		return nil, err
+		return probeResult{}, err
 	}
 
 	start := time.Now()
 	resp, err := c.httpClient.Do(req)
-	dur := time.Since(start)
+	elapsed := time.Since(start)
 
-	defer web.CloseBody(resp)
-
-	var mx metrics
-
-	if c.isError(err, resp) {
-		c.Debug(err)
-		c.collectErrResponse(&mx, err)
+	// A blocked redirect can itself be the expected response.
+	acceptedRedirect := errors.Is(err, web.ErrRedirectAttempted) && resp != nil && c.acceptedStatuses[resp.StatusCode]
+	var result probeResult
+	if err == nil || acceptedRedirect {
+		result.responseTime = elapsed.Milliseconds()
+		result.status, result.responseLength = c.checkResponse(resp)
 	} else {
-		mx.ResponseTime = durationToMs(dur)
-		c.collectOKResponse(&mx, resp)
+		result.status = requestErrorStatus(err)
+		c.Debugf("HTTP request failed: %s", result.status)
 	}
-
-	if c.metrics.Status != mx.Status {
-		mx.InState = c.UpdateEvery
-	} else {
-		mx.InState = c.metrics.InState + c.UpdateEvery
-	}
-	c.metrics = mx
-
-	return stm.ToMap(mx), nil
+	web.CloseBody(resp)
+	return result, ctx.Err()
 }
 
-func (c *Collector) isError(err error, resp *http.Response) bool {
-	return err != nil && !(errors.Is(err, web.ErrRedirectAttempted) && c.acceptedStatuses[resp.StatusCode])
-}
-
-func (c *Collector) collectErrResponse(mx *metrics, err error) {
-	switch code := decodeReqError(err); code {
-	case codeNoConnection:
-		mx.Status.NoConnection = true
-	case codeTimeout:
-		mx.Status.Timeout = true
-	case codeRedirect:
-		mx.Status.Redirect = true
-	default:
-		panic(fmt.Sprintf("unknown request error code : %d", code))
+func requestErrorStatus(err error) string {
+	if errors.Is(err, web.ErrRedirectAttempted) {
+		return statusRedirect
 	}
+	if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
+		return statusTimeout
+	}
+	return statusNoConnection
 }
 
-func (c *Collector) collectOKResponse(mx *metrics, resp *http.Response) {
-	c.Debugf("endpoint '%s' returned %d (%s) HTTP status code", c.URL, resp.StatusCode, resp.Status)
-
+func (c *Collector) checkResponse(resp *http.Response) (status string, length int) {
+	c.Debugf("received HTTP status %d", resp.StatusCode)
 	if !c.acceptedStatuses[resp.StatusCode] {
-		mx.Status.BadStatusCode = true
-		return
+		return statusBadStatus, 0
 	}
 
-	bs, err := io.ReadAll(resp.Body)
-	// golang net/http closes body on redirect
+	body, err := io.ReadAll(resp.Body)
+	// net/http closes the body when the redirect policy stops a request.
 	if err != nil && !errors.Is(err, io.EOF) && !strings.Contains(err.Error(), "read on closed response body") {
-		c.Warningf("error on reading body : %v", err)
-		mx.Status.BadContent = true
-		return
+		c.Limit("httpcheck:read-body", 1, time.Hour).Warningf("error on reading body : %v", err)
+		return statusBadContent, 0
 	}
 
-	mx.ResponseLength = len(bs)
-
-	if c.reResponse != nil {
-		matched := c.reResponse.Match(bs)
-
-		if logger.Level.Enabled(slog.LevelDebug) {
-			c.Debugf("response validation: pattern=%s, matched=%v, bodySize=%d", c.reResponse, matched, len(bs))
-			if len(bs) <= 1024 {
-				c.Debugf("response body: %s", string(bs))
-			} else {
-				c.Debugf("response body (first 1024 bytes): %s...", string(bs[:1024]))
-			}
-		}
-
-		if !matched {
-			mx.Status.BadContent = true
-			return
-		}
+	if c.reResponse != nil && !c.reResponse.Match(body) {
+		return statusBadContent, len(body)
 	}
-
-	if ok := c.checkHeader(resp); !ok {
-		mx.Status.BadHeader = true
-		return
+	if !c.checkHeader(resp) {
+		return statusBadHeader, len(body)
 	}
-
-	mx.Status.Success = true
+	return statusSuccess, len(body)
 }
 
 func (c *Collector) checkHeader(resp *http.Response) bool {
@@ -146,27 +109,12 @@ func (c *Collector) checkHeader(resp *http.Response) bool {
 		}
 
 		if !ok {
-			c.Debugf("header match: bad header: exlude '%v' key '%s' value '%s'", m.exclude, m.key, value)
+			c.Debugf("header check failed for %q (exclude=%v)", m.key, m.exclude)
 			return false
 		}
 	}
 
 	return true
-}
-
-func decodeReqError(err error) reqErrCode {
-	if err == nil {
-		panic("nil error")
-	}
-
-	if errors.Is(err, web.ErrRedirectAttempted) {
-		return codeRedirect
-	}
-	var v net.Error
-	if errors.As(err, &v) && v.Timeout() {
-		return codeTimeout
-	}
-	return codeNoConnection
 }
 
 func (c *Collector) readCookieFile(ctx context.Context) error {
@@ -195,8 +143,4 @@ func (c *Collector) readCookieFile(ctx context.Context) error {
 	c.cookieFileModTime = modTime
 
 	return nil
-}
-
-func durationToMs(duration time.Duration) int {
-	return int(duration) / (int(time.Millisecond) / int(time.Nanosecond))
 }

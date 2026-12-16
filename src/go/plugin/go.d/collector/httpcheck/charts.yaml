@@ -1,0 +1,59 @@
+version: v1
+context_namespace: httpcheck
+
+# Keep the published chart IDs, priorities and status order.
+groups:
+  - family: response
+    metrics:
+      - response_time
+      - response_length
+    charts:
+      - id: response_time
+        context: response_time
+        title: HTTP Response Time
+        units: ms
+        dimensions:
+          - selector: response_time
+            name: time
+      - id: response_length
+        context: response_length
+        title: HTTP Response Body Length
+        units: characters
+        priority: 70001
+        dimensions:
+          - selector: response_length
+            name: length
+
+  - family: status
+    metrics:
+      - status
+      - in_state
+    charts:
+      - id: request_status
+        context: status
+        title: HTTP Check Status
+        units: boolean
+        priority: 70002
+        dimensions:
+          - selector: status{status="success"}
+            name: success
+          - selector: status{status="no_connection"}
+            name: no_connection
+          - selector: status{status="timeout"}
+            name: timeout
+          - selector: status{status="redirect"}
+            name: redirect
+          - selector: status{status="bad_content"}
+            name: bad_content
+          - selector: status{status="bad_status"}
+            name: bad_status
+          - selector: status{status="bad_header"}
+            name: bad_header
+      - id: current_state_duration
+        context: in_state
+        title: HTTP Current State Duration
+        units: seconds
+        priority: 70003
+        dimensions:
+          - selector: in_state
+            name: time

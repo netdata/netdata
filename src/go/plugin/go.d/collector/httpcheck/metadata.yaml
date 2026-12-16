@@ -366,15 +366,15 @@ modules:
               chart_type: line
               dimensions:
                 - name: success
+                - name: no_connection
                 - name: timeout
                 - name: redirect
-                - name: no_connection
                 - name: bad_content
-                - name: bad_header
                 - name: bad_status
+                - name: bad_header
             - name: httpcheck.in_state
               description: HTTP Current State Duration
-              unit: boolean
+              unit: seconds
               chart_type: line
               dimensions:
                 - name: time

@@ -5,7 +5,6 @@ package httpcheck
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/credentialfile"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
@@ -27,8 +27,8 @@ func init() {
 		Defaults: collectorapi.Defaults{
 			UpdateEvery: 5,
 		},
-		Create: func() collectorapi.CollectorV1 { return New() },
-		Config: func() any { return &Config{} },
+		CreateV2: func() collectorapi.CollectorV2 { return New() },
+		Config:   func() any { return &Config{} },
 	})
 }
 
@@ -43,6 +43,7 @@ func New() *Collector {
 			AcceptedStatuses: []int{200},
 		},
 
+		store:            metrix.NewCollectorStore(),
 		acceptedStatuses: make(map[int]bool),
 		statCookieFile:   credentialfile.Stat,
 		openCookieFile:   credentialfile.Open,
@@ -70,8 +71,6 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts *collectorapi.Charts
-
 	httpClient *http.Client
 
 	acceptedStatuses  map[int]bool
@@ -81,7 +80,10 @@ type Collector struct {
 	statCookieFile    func(context.Context, string) (time.Time, error)
 	openCookieFile    func(context.Context, string) (io.ReadCloser, error)
 
-	metrics metrics
+	store      metrix.CollectorStore
+	metrics    collectorMetrics
+	lastStatus string
+	inState    int
 }
 
 func (c *Collector) Configuration() any {
@@ -92,8 +94,6 @@ func (c *Collector) Init(ctx context.Context) error {
 	if err := c.validateConfig(); err != nil {
 		return fmt.Errorf("config validation: %v", err)
 	}
-
-	c.charts = c.initCharts()
 
 	httpClient, err := c.initHTTPClient(ctx)
 	if err != nil {
@@ -117,7 +117,8 @@ func (c *Collector) Init(ctx context.Context) error {
 		c.acceptedStatuses[v] = true
 	}
 
-	c.Debugf("using URL %s", c.URL)
+	c.metrics = newCollectorMetrics(c.store, c.URL)
+
 	c.Debugf("using HTTP timeout %s", c.Timeout.Duration())
 	c.Debugf("using accepted HTTPConfig statuses %v", c.AcceptedStatuses)
 	if c.reResponse != nil {
@@ -133,30 +134,32 @@ func (c *Collector) Check(ctx context.Context) error {
 }
 
 func (c *Collector) Test(ctx context.Context) error {
-	mx, err := c.collect(ctx)
+	// DynCfg runs a probe outside the scheduled metric cycle.
+	_, err := c.probe(ctx)
+	return err
+}
+
+func (c *Collector) MetricStore() metrix.CollectorStore {
+	return c.store
+}
+
+func (c *Collector) Collect(ctx context.Context) error {
+	result, err := c.probe(ctx)
 	if err != nil {
 		return err
 	}
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
+
+	if result.status != c.lastStatus {
+		c.lastStatus = result.status
+		c.inState = 0
 	}
+	c.inState += c.UpdateEvery
+
+	c.metrics.status.Enable(result.status)
+	c.metrics.inState.Observe(float64(c.inState))
+	c.metrics.responseTime.Observe(float64(result.responseTime))
+	c.metrics.responseLength.Observe(float64(result.responseLength))
 	return nil
-}
-
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
-
-func (c *Collector) Collect(ctx context.Context) map[string]int64 {
-	mx, err := c.collect(ctx)
-	if err != nil {
-		c.Error(err)
-	}
-
-	if len(mx) == 0 {
-		return nil
-	}
-	return mx
 }
 
 func (c *Collector) Cleanup(context.Context) {

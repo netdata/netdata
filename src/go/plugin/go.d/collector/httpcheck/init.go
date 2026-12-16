@@ -11,7 +11,6 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/matcher"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
 type headerMatch struct {
@@ -71,16 +70,4 @@ func (c *Collector) initHeaderMatch() ([]headerMatch, error) {
 	}
 
 	return hms, nil
-}
-
-func (c *Collector) initCharts() *collectorapi.Charts {
-	charts := httpCheckCharts.Copy()
-
-	for _, chart := range *charts {
-		chart.Labels = []collectorapi.Label{
-			{Key: "url", Value: c.URL},
-		}
-	}
-
-	return charts
 }
