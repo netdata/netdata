@@ -3,8 +3,8 @@
 package portcheck
 
 import (
+	"context"
 	"errors"
-	"fmt"
 	"net"
 	"strconv"
 	"strings"
@@ -12,70 +12,56 @@ import (
 	"time"
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
-	wg := &sync.WaitGroup{}
+func (c *Collector) checkPorts(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
+	var wg sync.WaitGroup
 	for _, port := range c.tcpPorts {
 		wg.Add(1)
-		port := port
-		go func() { defer wg.Done(); c.checkTCPPort(port) }()
+		go func() {
+			defer wg.Done()
+			c.checkTCPPort(port)
+		}()
 	}
-
-	if c.doUdpPorts {
+	if c.doUDPPorts {
 		for _, port := range c.udpPorts {
 			wg.Add(1)
-			port := port
-			go func() { defer wg.Done(); c.checkUDPPort(port) }()
+			go func() {
+				defer wg.Done()
+				c.checkUDPPort(port)
+			}()
 		}
 	}
-
 	wg.Wait()
-
-	mx := make(map[string]int64)
-
-	now := time.Now()
-
-	for _, p := range c.tcpPorts {
-		if !c.seenTcpPorts[p.number] {
-			c.seenTcpPorts[p.number] = true
-			c.addTCPPortCharts(p)
-		}
-
-		px := fmt.Sprintf("tcp_port_%d_", p.number)
-
-		mx[px+"current_state_duration"] = int64(now.Sub(p.statusChangeTs).Seconds())
-		mx[px+"latency"] = int64(p.latency)
-		mx[px+tcpPortCheckStateSuccess] = 0
-		mx[px+tcpPortCheckStateTimeout] = 0
-		mx[px+tcpPortCheckStateFailed] = 0
-		mx[px+p.status] = 1
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
-	if c.doUdpPorts {
-		for _, p := range c.udpPorts {
-			if p.err != nil {
-				if isListenOpNotPermittedError(p.err) {
-					c.doUdpPorts = false
-					break
-				}
-				continue
-			}
-
-			if !c.seenUdpPorts[p.number] {
-				c.seenUdpPorts[p.number] = true
-				c.addUDPPortCharts(p)
-			}
-
-			px := fmt.Sprintf("udp_port_%d_", p.number)
-
-			mx[px+"current_status_duration"] = int64(now.Sub(p.statusChangeTs).Seconds())
-			mx[px+udpPortCheckStateOpenFiltered] = 0
-			mx[px+udpPortCheckStateClosed] = 0
-			mx[px+p.status] = 1
+	hasData := len(c.tcpPorts) > 0
+	for _, port := range c.udpPorts {
+		port.measured = c.doUDPPorts && port.err == nil
+		if port.measured {
+			port.seen = true
+			hasData = true
+			continue
 		}
+		if !c.doUDPPorts {
+			continue
+		}
+		// Stop accepting results in configuration order, including for the rest of this batch.
+		if isListenOpNotPermittedError(port.err) {
+			c.doUDPPorts = false
+			c.Warningf("disabling UDP checks for %s: %v", c.Host, port.err)
+			continue
+		}
+		c.Limit("portcheck:udp", 1, time.Hour).Warningf("UDP port check failed for '%s': %v", c.address(port.number), port.err)
 	}
-
-	return mx, nil
+	if !hasData {
+		return errors.New("no metrics collected")
+	}
+	return nil
 }
 
 func (c *Collector) address(port int) string {

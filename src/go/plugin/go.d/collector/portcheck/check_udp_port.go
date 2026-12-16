@@ -8,6 +8,8 @@ import (
 	"net"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+
 	"golang.org/x/net/icmp"
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"
@@ -19,11 +21,14 @@ const (
 )
 
 type udpPort struct {
+	metrics        metrix.SnapshotMeasureSetGauge
 	number         int
 	status         string
 	statusChangeTs time.Time
 
-	err error
+	err      error
+	seen     bool
+	measured bool
 }
 
 func (c *Collector) checkUDPPort(port *udpPort) {
@@ -34,7 +39,6 @@ func (c *Collector) checkUDPPort(port *udpPort) {
 
 	open, err := c.scanUDP(addr, timeout)
 	if err != nil {
-		c.Warningf("UDP port check failed for '%s': %v", addr, err)
 		port.err = err
 		return
 	}

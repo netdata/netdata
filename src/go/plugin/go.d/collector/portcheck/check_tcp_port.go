@@ -2,9 +2,7 @@
 
 package portcheck
 
-import (
-	"time"
-)
+import "time"
 
 const (
 	tcpPortCheckStateSuccess = "success"
@@ -13,6 +11,7 @@ const (
 )
 
 type tcpPort struct {
+	metrics        tcpMetrics
 	number         int
 	status         string
 	statusChangeTs time.Time
