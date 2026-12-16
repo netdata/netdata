@@ -60,7 +60,7 @@ var queryColumns = []queryColumn{
 		Tooltip:   "Query",
 		Type:      funcapi.FieldTypeString,
 		Visible:   true,
-		Transform: funcapi.FieldTransformNone,
+		Transform: funcapi.FieldTransformSQL,
 		Sort:      funcapi.FieldSortAscending,
 		Summary:   funcapi.FieldSummaryCount,
 		Filter:    funcapi.FieldFilterMultiselect,

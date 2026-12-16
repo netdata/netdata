@@ -117,6 +117,7 @@ var deadlockColumns = []deadlockColumn{
 			FullWidth: true,
 			Wrap:      true,
 			Visible:   true,
+			Transform: funcapi.FieldTransformSQL,
 		},
 		Value: func(r *deadlockRowData) any { return r.queryText },
 	},
