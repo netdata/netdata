@@ -960,15 +960,17 @@ void OS_FUNCTION(apps_os_init)(void);
 bool OS_FUNCTION(apps_os_collect_all_pids)(void);
 
 bool OS_FUNCTION(apps_os_read_pid_status)(struct pid_stat *p, void *ptr);
+// On Linux, a new process instance drops the PID's cgroup metadata link: REQUIRES apps_pids_mutex.
 bool OS_FUNCTION(apps_os_read_pid_stat)(struct pid_stat *p, void *ptr);
 bool OS_FUNCTION(apps_os_read_pid_io)(struct pid_stat *p, void *ptr);
 
 #if defined(OS_LINUX)
 bool apps_os_read_pid_cgroup_linux(struct pid_stat *p, void *ptr);
 
-// /proc/PID/cgroup feeds Functions and APPS_LOOKUP, not charts. It is read on every iteration while unknown, on the
-// first APPS_PID_CGROUP_BURST_READS iterations after a new process instance or comm change, and otherwise about every
-// APPS_PID_CGROUP_REFRESH_SECONDS, spread over the PIDs.
+// /proc/PID/cgroup feeds Functions and APPS_LOOKUP, not charts. It is read on every iteration while unknown, for
+// APPS_PID_CGROUP_BURST_READS iterations starting with the one that sees a new process instance or comm change, and
+// otherwise at least every APPS_PID_CGROUP_REFRESH_SECONDS (every iteration when update_every is longer), spread over
+// the PIDs.
 #define APPS_PID_CGROUP_BURST_READS 3
 #define APPS_PID_CGROUP_REFRESH_SECONDS 30
 #endif
