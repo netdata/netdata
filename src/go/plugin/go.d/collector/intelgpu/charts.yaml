@@ -1,0 +1,51 @@
+version: v1
+context_namespace: intelgpu
+groups:
+  - family: frequency
+    metrics:
+      - frequency_actual
+    charts:
+      - context: frequency
+        title: Intel GPU frequency
+        units: MHz
+        dimensions:
+          - selector: frequency_actual
+            name: frequency
+            options:
+              divisor: 100
+  - family: power
+    chart_defaults:
+      priority: 70001
+    metrics:
+      - power_gpu
+      - power_package
+    charts:
+      - context: power
+        title: Intel GPU power
+        units: Watts
+        dimensions:
+          - selector: power_gpu
+            name: gpu
+            options:
+              divisor: 100
+          - selector: power_package
+            name: package
+            options:
+              divisor: 100
+  - family: engines
+    chart_defaults:
+      priority: 70002
+      instances:
+        by_labels: [engine_instance]
+      label_promotion: [engine_class]
+    metrics:
+      - engine_busy
+    charts:
+      - context: engine_busy_perc
+        title: Intel GPU engine busy time percentage
+        units: percentage
+        dimensions:
+          - selector: engine_busy
+            name: busy
+            options:
+              divisor: 100

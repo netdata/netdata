@@ -6,21 +6,33 @@
     "properties": {
       "update_every": {
         "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
+        "description": "Data collection interval, in seconds.",
         "type": "integer",
         "minimum": 1,
         "default": 1
       },
       "device": {
-        "title": "Device selector",
-        "description": "Select Intel GPU ([supported filters](https://manpages.debian.org/testing/intel-gpu-tools/intel_gpu_top.1.en.html#DEVICE_SELECTION)). Use `intel_gpu_top -L` for listing devices. If not set, defaults to first.",
+        "title": "GPU",
+        "description": "The GPU to monitor, as an `intel_gpu_top` [device filter](https://manpages.debian.org/testing/intel-gpu-tools/intel_gpu_top.1.en.html#DEVICE_SELECTION). Leave empty to monitor the first discrete GPU that uses the `i915` driver, or the integrated GPU when there is none.",
         "type": "string"
+      },
+      "autodetection_retry": {
+        "title": "Detection retry",
+        "description": "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
       }
-    }
+    },
+    "required": []
   },
   "uiSchema": {
     "device": {
-      "ui:placeholder": "For systems with multiple GPUs, create separate data collection jobs and specify the device for each job."
+      "ui:placeholder": "pci:vendor=8086,device=56A0,card=0",
+      "ui:help": "To list the GPUs of the host, run `sudo intel_gpu_top -L` and copy the part that starts with `pci:`.\n\nA job monitors one GPU. If the host has several Intel GPUs, create a job for each of them."
+    },
+    "autodetection_retry": {
+      "ui:help": "The job fails to start when `intel_gpu_top` is not installed or finds no GPU it supports, for example before the GPU driver is loaded. Set a retry interval to have the job start on its own later."
     }
   }
 }

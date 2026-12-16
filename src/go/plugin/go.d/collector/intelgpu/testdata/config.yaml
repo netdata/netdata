@@ -1,2 +1,3 @@
 update_every: 123
+autodetection_retry: 123
 device: "ok"

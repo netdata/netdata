@@ -12,8 +12,15 @@ modules:
           - data-collection.hardware-and-sensors
       keywords:
         - intel
+        - intel gpu
+        - intel graphics
+        - intel arc
+        - integrated graphics
+        - igpu
+        - i915
+        - intel_gpu_top
+        - quick sync
         - gpu
-        - hardware
       related_resources:
         integrations:
           list: []
@@ -22,92 +29,194 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector gathers performance metrics for Intel integrated GPUs.
+          Monitor Intel GPUs: engine load, frequency, and power draw.
+
+          The collector covers integrated and discrete GPUs that use the `i915` kernel driver:
+
+          - **Engines**: how busy each engine is. Engines are the units of the GPU that work independently: 3D rendering (Render/3D), memory copies (Blitter), video encoding and decoding (Video), video post-processing (VideoEnhance), and compute.
+          - **Frequency**: the actual frequency of the GPU.
+          - **Power**: the power draw of an integrated GPU, and of the processor package it is part of.
         method_description: |
-          The collector runs the [`intel_gpu_top`](https://manpages.debian.org/testing/intel-gpu-tools/intel_gpu_top.1.en.html) CLI tool through `ndsudo`, a Netdata helper that runs a fixed set of privileged commands, so `intel_gpu_top` needs no CAP_PERFMON capability grant.
-          Each job keeps `intel_gpu_top` running as root, sampling the GPU every 0.9 to 2.5 seconds depending on `update_every`, and charts its latest sample.
+          The collector runs [`intel_gpu_top`](https://manpages.debian.org/testing/intel-gpu-tools/intel_gpu_top.1.en.html), a tool from the Intel GPU Tools package. One `intel_gpu_top` process runs for as long as the job runs, and the charts show its latest sample. It only reads performance counters: it never changes GPU settings.
+
+          `intel_gpu_top` runs as root. Netdata starts it through `ndsudo`, a Netdata helper that runs a fixed set of privileged commands, so no `sudo` setup is needed.
       supported_platforms:
-        include: []
+        include: [Linux]
         exclude: []
       multi_instance: true
       additional_permissions:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock configuration runs one `intelgpu` job that monitors one GPU: the first discrete GPU that uses the `i915` driver, or the integrated GPU when there is none. To monitor another GPU or several GPUs, add a job for each of them and set its `device`.
+
+            The job does not start when `intel_gpu_top` is not installed or finds no GPU it supports. Set `autodetection_retry` to have Netdata try again on its own.
+
+            The stock job does not log why it did not start. To see the reason, run the collector in debug mode (see Diagnostics).
         limits:
           description: |
-            - If `intel_gpu_top` exits or stops printing samples, the charts show a gap after two sampling intervals instead of repeating the last values, and the collector restarts it.
-            - Netdata runs unprivileged and cannot stop an `intel_gpu_top` that hangs without printing anything. The gap then lasts until that process ends (see Troubleshooting).
+            - GPUs that use the `xe` kernel driver are not supported, because `intel_gpu_top` does not support them.
+            - The power chart of a discrete GPU always shows 0 W: `intel_gpu_top` reads the power draw of integrated GPUs only.
+            - `intel_gpu_top` 1.28 and later report one value for all engines of the same class: their average. Older versions report each engine separately.
+            - Every value is an average over one reading interval of `intel_gpu_top`, at most 2.5 seconds (see Performance Impact). The charts do not show what the GPU did in the rest of the data collection interval.
+            - If `intel_gpu_top` exits or stops reporting, the charts show a gap until Netdata has restarted it. Netdata cannot stop an `intel_gpu_top` that hangs: the gap then lasts until that process ends (see Troubleshooting).
         performance_impact:
-          description: ""
+          description: |
+            Each job keeps one `intel_gpu_top` process running. How often it reads the GPU depends on `update_every`:
+
+            | `update_every` | `intel_gpu_top` reads the GPU every |
+            |:---------------|:------------------------------------|
+            | 1              | 0.9 seconds                         |
+            | 2              | 1.5 seconds                         |
+            | 3 or more      | 2.5 seconds                         |
+
+            When the kernel reports GPU usage per process, `intel_gpu_top` also scans the open files of all processes with every reading, so its CPU usage grows with the number of open files on the host. Set `update_every` to 3 to reduce it. Higher values do not reduce it further.
     setup:
       prerequisites:
         list:
-          - title: Install intel-gpu-tools
-            description: Install `intel-gpu-tools` using your distribution's package manager.
+          - title: Install intel_gpu_top
+            description: |
+              Install the `intel-gpu-tools` package (`igt-gpu-tools` on Fedora) with your distribution's package manager.
+
+              Then run `intel_gpu_top` to check that it supports your GPU. It must show the load of the GPU engines (press `q` to quit):
+
+              ```bash
+              sudo intel_gpu_top
+              ```
+          - title: Add intel_gpu_top to the Netdata container
+            description: |
+              Applies only to Agents running in a Docker container. The Netdata image does not include `intel_gpu_top`. Set [`NETDATA_EXTRA_DEB_PACKAGES`](/packaging/docker/README.md#netdata_extra_deb_packages) to install it every time the container starts:
+
+              ```bash
+              -e NETDATA_EXTRA_DEB_PACKAGES=intel-gpu-tools
+              ```
+
+              The container also needs the `SYS_ADMIN` capability to read the performance counters of the GPU. The commands in the [Netdata Docker guide](/packaging/docker/README.md) add it.
+
+              Then check that `intel_gpu_top` supports your GPU from inside the container:
+
+              ```bash
+              docker exec -it netdata intel_gpu_top
+              ```
       configuration:
         file:
           name: go.d/intelgpu.conf
         options:
           description: |
-            The following options can be defined globally: update_every.
+            The following options can be defined globally: update_every, autodetection_retry.
           folding:
             title: Config options
             enabled: true
           list:
             - name: update_every
-              description: Data collection frequency.
+              description: Data collection interval, in seconds.
               default_value: 1
               required: false
             - name: device
-              description: 'Select a specific GPU using [supported filter](https://manpages.debian.org/testing/intel-gpu-tools/intel_gpu_top.1.en.html#DESCRIPTION).'
+              description: The GPU to monitor, as an `intel_gpu_top` [device filter](https://manpages.debian.org/testing/intel-gpu-tools/intel_gpu_top.1.en.html#DEVICE_SELECTION). Leave empty to monitor the first discrete GPU that uses the `i915` driver, or the integrated GPU when there is none.
               default_value: ""
+              required: false
+              detailed_description: |
+                `sudo intel_gpu_top -L` lists the GPUs of the host with a filter for each of them:
+
+                ```text
+                card0                    Intel Alderlake_s (Gen12)         pci:vendor=8086,device=4680,card=0
+                └─renderD128
+                card1                    Intel Dg2 (Gen12)                 pci:vendor=8086,device=56A0,card=0
+                └─renderD129
+                ```
+
+                Prefer these `pci:` filters. A filter such as `drm:/dev/dri/card1` can select another GPU after a restart of the host, because the order of the `/dev/dri` devices can change.
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
               required: false
         examples:
           folding:
             title: Config
             enabled: true
           list:
-            - name: Custom update_every
-              description: Allows you to override the default data collection interval.
+            - name: Basic
+              description: The stock configuration. The job monitors the first discrete GPU that uses the `i915` driver, or the integrated GPU when there is none.
               config: |
                 jobs:
                   - name: intelgpu
-                    update_every: 5  # Collect Intel iGPU metrics every 5 seconds
+            - name: Several Intel GPUs
+              description: One job for each GPU. This host has an integrated and a discrete GPU.
+              config: |
+                jobs:
+                  - name: integrated
+                    device: pci:vendor=8086,device=4680,card=0
+
+                  - name: discrete
+                    device: pci:vendor=8086,device=56A0,card=0
+            - name: GPU that becomes available after Netdata starts
+              description: Retries every 60 seconds until `intel_gpu_top` is installed and finds a GPU it supports, for example because the GPU driver is loaded later than Netdata.
+              config: |
+                jobs:
+                  - name: intelgpu
+                    autodetection_retry: 60
     troubleshooting:
       errors:
         list:
           - error: "intel_gpu_top exited: exit status 4"
-            cause: "`ndsudo` did not find `intel_gpu_top` in its fixed search path (`/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`): `intel-gpu-tools` is not installed, or is installed elsewhere."
-            fix: Install `intel-gpu-tools` with your distribution's package manager, as described in Prerequisites.
-          - error: "intel_gpu_top exited: exit status 1"
-            cause: "`intel_gpu_top` itself failed: the host has no Intel GPU it supports (it does not support Xe GPUs), the `device` filter matched no GPU, or the kernel does not provide the GPU's performance counters."
+            when: The job starts.
+            cause: "`ndsudo` did not find `intel_gpu_top` in its fixed search path (`/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`): it is not installed, or is installed elsewhere."
             fix: |
-              Run `sudo intel_gpu_top -L` to list the GPUs and compare them with `device`, then run `sudo intel_gpu_top -J -s 1000` (add `-d` and the `device` value if set) and read its error message.
+              Install `intel_gpu_top` as described in Prerequisites, then restart Netdata.
+          - error: "intel_gpu_top exited: exit status 1"
+            cause: "`intel_gpu_top` itself failed. The host has no Intel GPU it supports, the GPU uses the `xe` driver, `device` matches no GPU, the kernel does not provide the performance counters of the GPU, or the Netdata container lacks the `SYS_ADMIN` capability."
+            fix: |
+              Run `sudo intel_gpu_top -J -s 1000` (add `-d` and the value of `device` if it is set) and follow the message it prints. `sudo intel_gpu_top -L` lists the GPUs to compare with `device`. For a containerized Agent, run both inside the container.
           - error: "intel_gpu_top exited: exit status 2"
-            cause: "The `device` value contains characters that `ndsudo` rejects. It accepts letters, digits, spaces, and `_ - / . , : =`."
-            fix: Correct the `device` value. Filters such as `pci:vendor=8086,card=0` or `drm:/dev/dri/card0` are accepted.
+            when: "`device` is set."
+            cause: "`device` contains characters that `ndsudo` rejects. It accepts letters, digits, spaces, and `_ - / . , : =`."
+            fix: |
+              Copy the filter from `sudo intel_gpu_top -L`, for example `pci:vendor=8086,device=56A0,card=0`.
           - error: "intel_gpu_top exited: exit status 5"
-            cause: "The `device` value starts with `-`, which `ndsudo` rejects."
-            fix: Correct the `device` value. Filters such as `pci:vendor=8086,card=0` or `drm:/dev/dri/card0` are accepted.
+            when: "`device` is set."
+            cause: "`device` starts with `-`, which `ndsudo` rejects."
+            fix: |
+              Set `device` to the filter only, without the `-d` option: for example `pci:vendor=8086,device=56A0,card=0`.
           - error: "intel_gpu_top exited: exit status 7"
             cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
             fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service.
           - error: "start intel_gpu_top: `error`"
-            cause: Netdata could not start its privileged command helper, `ndsudo`.
-            fix: Read the error text. If `ndsudo` is missing or cannot be executed, repair or reinstall Netdata.
+            cause: Netdata could not start `ndsudo`, its helper for privileged commands.
+            fix: |
+              Read the error text. If `ndsudo` is missing or cannot be executed, repair or reinstall Netdata.
+          - error: intel_gpu_top stopped producing records
+            cause: "`intel_gpu_top` runs, but printed no complete sample for 3.7 to 8.5 seconds, depending on `update_every`."
+            fix: |
+              Run `sudo intel_gpu_top -J -s 1000` (add `-d` and the value of `device` if it is set). It must print a new sample every second.
+          - error: intel_gpu_top reported no engines
+            cause: "`intel_gpu_top` works, but its sample lists no GPU engines, so there is no load to chart."
+            fix: |
+              Run `sudo intel_gpu_top -J -s 1000` and look for the `engines` section. If it is missing or empty, update `intel_gpu_top` to a version that supports your GPU.
+          - error: "decode intel_gpu_top sample: `error`"
+            cause: The output of `intel_gpu_top` is not valid JSON.
+            fix: |
+              Run `sudo intel_gpu_top -J -s 1000` to see the output, and update `intel_gpu_top` to the latest version your distribution provides.
           - error: "intel_gpu_top source unavailable: `error`"
-            cause: The running `intel_gpu_top` exited or stopped printing samples. Netdata keeps restarting it, at most 30 seconds apart.
+            when: The job is already running.
+            cause: |
+              The running `intel_gpu_top` exited or stopped printing samples. The charts show a gap until it reports again. Netdata restarts it, waiting at most 30 seconds between attempts.
             fix: |
-              Compare the error text with the entries above. `intel_gpu_top stopped producing records` means it kept running without printing complete samples; run `sudo intel_gpu_top -J -s 1000` to see its output.
+              Nothing to do if the message does not repeat. Otherwise, find the entry on this page for the error text that follows `source unavailable`.
           - error: "intel_gpu_top has not exited `duration` after termination; no replacement starts until it does"
-            cause: "`intel_gpu_top` hangs without printing anything. It runs as root, so Netdata cannot stop it, and the collector starts no new `intel_gpu_top` while it runs. The charts show a gap until then."
+            cause: "`intel_gpu_top` hangs without printing anything. It runs as root, so Netdata cannot stop it. A running job does not start another one until it ends, and its charts show a gap until then."
             fix: |
-              Stop the hung process as root; the collector then starts a new one. Find it with `pgrep -a intel_gpu_top` (the collector's runs with `-J -s`) and run `sudo kill` with its process ID.
+              Find the hung process with `pgrep -a intel_gpu_top` (the ones Netdata started have the `-J -s` options) and run `sudo kill` with its process ID. A running job then starts a new one. If the job never started and `autodetection_retry` is set, every retry can leave another hung process: stop all of them.
           - error: no fresh intel_gpu_top sample
-            cause: Netdata has not received a complete `intel_gpu_top` sample within the last two sampling intervals, usually because `intel_gpu_top` is starting, has stopped, or is being restarted.
-            fix: If the error persists, look for `intel_gpu_top source unavailable` or `has not exited` messages in the collector log (see Diagnostics).
+            when: The job is already running.
+            cause: "`intel_gpu_top` has not reported in time, so there is nothing to chart. It is being restarted, or it hangs."
+            fix: |
+              Look for the `intel_gpu_top source unavailable` or `has not exited` message in the log. It has the reason.
+          - error: The power chart shows 0 W
+            cause: The job monitors a discrete GPU, or the host does not provide the power counters of the processor, as is common in virtual machines. `intel_gpu_top` reports no power draw in either case.
+            fix: |
+              No setting changes this. For an integrated GPU, check that the host has the `/sys/devices/power/events/energy-gpu` file: without it, `intel_gpu_top` cannot read the power draw of the GPU.
     metrics:
       folding:
         title: Metrics
@@ -116,7 +225,7 @@ modules:
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the Intel GPU.
+          description: The monitored GPU.
           labels: []
           metrics:
             - name: intelgpu.frequency
@@ -133,12 +242,12 @@ modules:
                 - name: gpu
                 - name: package
         - name: engine
-          description: These metrics refer to the GPU hardware engine.
+          description: One engine of the GPU, or all engines of one class with `intel_gpu_top` 1.28 and later.
           labels:
             - name: engine_class
-              description: Engine class (Render/3D, Blitter, VideoEnhance, Video, Compute).
+              description: Engine class. One of `Render/3D`, `Blitter`, `Video`, `VideoEnhance`, `Compute`, or `unknown`.
             - name: engine_instance
-              description: Engine instance (e.g. Render/3D/0, Video/0, Video/1).
+              description: Name `intel_gpu_top` reports, for example `Video`, or `Video/0` and `Video/1` before version 1.28.
           metrics:
             - name: intelgpu.engine_busy_perc
               description: Intel GPU engine busy time percentage
