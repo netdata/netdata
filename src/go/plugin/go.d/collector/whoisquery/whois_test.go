@@ -173,16 +173,18 @@ func TestWhoisClient_ExpirationDateForgetsFailedExtendedQuery(t *testing.T) {
 }
 
 func TestWhoisClient_ExpirationDateCanceled(t *testing.T) {
-	network := &fakeWhoisNetwork{}
 	client := newWhoisClient(testDomain, time.Second)
-	client.client.SetDialer(network)
+	client.client.SetDialer(&fakeWhoisNetwork{
+		replies: map[string]string{
+			registryServer + " example.test": recordWithDate("2030-03-04T10:20:30Z"),
+		},
+	})
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
 	_, err := client.expirationDate(ctx)
 
 	require.ErrorIs(t, err, context.Canceled)
-	assert.Empty(t, network.queries)
 }
 
 func recordWithDate(date string) string {

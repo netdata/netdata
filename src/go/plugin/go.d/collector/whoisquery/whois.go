@@ -63,12 +63,12 @@ func (c *whoisClient) queryExtended(ctx context.Context) (time.Time, error) {
 }
 
 func (c *whoisClient) query(ctx context.Context, query string) (time.Time, error) {
-	// The library does not accept a context: a query in progress ends on its own timeout.
-	if err := ctx.Err(); err != nil {
-		return time.Time{}, err
+	record, err := c.client.Whois(query)
+	// The library does not accept a context, so a canceled query still runs to its end.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return time.Time{}, ctxErr
 	}
 
-	record, err := c.client.Whois(query)
 	date, parseErr := parseExpirationDate(record)
 	if parseErr == nil {
 		// Even with an error: it can come from the server of the registrar, after the registry has sent the date.
