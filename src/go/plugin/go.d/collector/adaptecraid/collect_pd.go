@@ -3,10 +3,9 @@
 package adaptecraid
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
-	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -17,53 +16,16 @@ type physicalDevice struct {
 	location      string
 	vendor        string
 	model         string
-	smart         string
-	smartWarnings string
-	powerState    string
-	temperature   string
+	smartWarnings float64
+	temperature   float64
 }
 
-func (c *Collector) collectPhysicalDevices(mx map[string]int64) error {
+func (c *Collector) collectPhysicalDevices() (map[string]*physicalDevice, error) {
 	bs, err := c.exec.physicalDevicesInfo()
 	if err != nil {
-		return err
+		return nil, err
 	}
-
-	devices, err := parsePhysDevInfo(bs)
-	if err != nil {
-		return err
-	}
-
-	if len(devices) == 0 {
-		return errors.New("no physical devices found")
-	}
-
-	for _, pd := range devices {
-		if !c.pds[pd.number] {
-			c.pds[pd.number] = true
-			c.addPhysicalDeviceCharts(pd)
-		}
-
-		px := fmt.Sprintf("pd_%s_", pd.number)
-
-		// Unfortunately, all available states are unknown.
-		mx[px+"health_state_ok"] = 0
-		mx[px+"health_state_critical"] = 0
-		if isOkPDState(pd) {
-			mx[px+"health_state_ok"] = 1
-		} else {
-			mx[px+"health_state_critical"] = 1
-		}
-
-		if v, err := strconv.ParseInt(pd.smartWarnings, 10, 64); err == nil {
-			mx[px+"smart_warnings"] = v
-		}
-		if v, err := strconv.ParseInt(pd.temperature, 10, 64); err == nil {
-			mx[px+"temperature"] = v
-		}
-	}
-
-	return nil
+	return parsePhysDevInfo(bs)
 }
 
 func isOkPDState(pd *physicalDevice) bool {
@@ -87,14 +49,16 @@ func parsePhysDevInfo(bs []byte) (map[string]*physicalDevice, error) {
 
 	var pd *physicalDevice
 
-	sc := bufio.NewScanner(bytes.NewReader(bs))
+	for line := range bytes.Lines(bs) {
+		line = bytes.TrimSpace(line)
 
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-
-		if after, ok := strings.CutPrefix(line, "Device #"); ok {
-			num := after
-			pd = &physicalDevice{number: num}
+		if after, ok := bytes.CutPrefix(line, []byte("Device #")); ok {
+			num := string(after)
+			pd = &physicalDevice{
+				number:        num,
+				smartWarnings: math.NaN(),
+				temperature:   math.NaN(),
+			}
 			devices[num] = pd
 			continue
 		}
@@ -104,31 +68,40 @@ func parsePhysDevInfo(bs []byte) (map[string]*physicalDevice, error) {
 		}
 
 		switch {
-		case strings.HasPrefix(line, "Device is"):
+		case bytes.HasPrefix(line, []byte("Device is")):
 			// Skip non-disk entries such as "Device is an Enclosure Services Device".
-			if line != "Device is a Hard drive" {
+			if string(line) != "Device is a Hard drive" {
 				delete(devices, pd.number)
 				pd = nil
 			}
-		case strings.HasPrefix(line, "State"):
+		case bytes.HasPrefix(line, []byte("State")):
 			pd.state = getColonSepValue(line)
-		case strings.HasPrefix(line, "Reported Location"):
+		case bytes.HasPrefix(line, []byte("Reported Location")):
 			pd.location = getColonSepValue(line)
-		case strings.HasPrefix(line, "Vendor"):
+		case bytes.HasPrefix(line, []byte("Vendor")):
 			pd.vendor = getColonSepValue(line)
-		case strings.HasPrefix(line, "Model"):
+		case bytes.HasPrefix(line, []byte("Model")):
 			pd.model = getColonSepValue(line)
-		case strings.HasPrefix(line, "S.M.A.R.T. warnings"):
-			pd.smartWarnings = getColonSepValue(line)
-		case strings.HasPrefix(line, "S.M.A.R.T."):
-			pd.smart = getColonSepValue(line)
-		case strings.HasPrefix(line, "Power State"):
-			pd.powerState = getColonSepValue(line)
-		case strings.HasPrefix(line, "Temperature"):
-			v := getColonSepValue(line) // '42 C/ 107 F' or 'Not Supported'
-			pd.temperature = strings.Fields(v)[0]
+		case bytes.HasPrefix(line, []byte("S.M.A.R.T. warnings")):
+			pd.smartWarnings = integerReading(getColonSepValue(line))
+		case bytes.HasPrefix(line, []byte("Temperature")):
+			// "42 C/ 107 F", "Not Supported" or a blank reading.
+			if fields := strings.Fields(getColonSepValue(line)); len(fields) > 0 {
+				pd.temperature = integerReading(fields[0])
+			}
 		}
 	}
 
+	if len(devices) == 0 {
+		return nil, errors.New("no physical devices found")
+	}
 	return devices, nil
+}
+
+func integerReading(s string) float64 {
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return math.NaN()
+	}
+	return float64(v)
 }

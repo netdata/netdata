@@ -3,55 +3,23 @@
 package adaptecraid
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
-	"fmt"
 	"strings"
 )
 
 type logicalDevice struct {
-	number        string
-	name          string
-	raidLevel     string
-	status        string
-	failedStripes string
+	name      string
+	raidLevel string
+	status    string
 }
 
-func (c *Collector) collectLogicalDevices(mx map[string]int64) error {
+func (c *Collector) collectLogicalDevices() (map[string]*logicalDevice, error) {
 	bs, err := c.exec.logicalDevicesInfo()
 	if err != nil {
-		return err
+		return nil, err
 	}
-
-	devices, err := parseLogicDevInfo(bs)
-	if err != nil {
-		return err
-	}
-
-	if len(devices) == 0 {
-		return errors.New("no logical devices found")
-	}
-
-	for _, ld := range devices {
-		if !c.lds[ld.number] {
-			c.lds[ld.number] = true
-			c.addLogicalDeviceCharts(ld)
-		}
-
-		px := fmt.Sprintf("ld_%s_", ld.number)
-
-		// Unfortunately, all available states are unknown.
-		mx[px+"health_state_ok"] = 0
-		mx[px+"health_state_critical"] = 0
-		if isOkLDStatus(ld) {
-			mx[px+"health_state_ok"] = 1
-		} else {
-			mx[px+"health_state_critical"] = 1
-		}
-	}
-
-	return nil
+	return parseLogicDevInfo(bs)
 }
 
 func isOkLDStatus(ld *logicalDevice) bool {
@@ -64,16 +32,14 @@ func parseLogicDevInfo(bs []byte) (map[string]*logicalDevice, error) {
 
 	var ld *logicalDevice
 
-	sc := bufio.NewScanner(bytes.NewReader(bs))
+	for line := range bytes.Lines(bs) {
+		line = bytes.TrimSpace(line)
 
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-
-		if strings.HasPrefix(line, "Logical device number") ||
-			strings.HasPrefix(line, "Logical Device number") {
-			parts := strings.Fields(line)
+		if bytes.HasPrefix(line, []byte("Logical device number")) ||
+			bytes.HasPrefix(line, []byte("Logical Device number")) {
+			parts := strings.Fields(string(line))
 			num := parts[len(parts)-1]
-			ld = &logicalDevice{number: num}
+			ld = &logicalDevice{}
 			devices[num] = ld
 			continue
 		}
@@ -83,18 +49,19 @@ func parseLogicDevInfo(bs []byte) (map[string]*logicalDevice, error) {
 		}
 
 		switch {
-		case strings.HasPrefix(line, "Logical device name"),
-			strings.HasPrefix(line, "Logical Device name"):
+		case bytes.HasPrefix(line, []byte("Logical device name")),
+			bytes.HasPrefix(line, []byte("Logical Device name")):
 			ld.name = getColonSepValue(line)
-		case strings.HasPrefix(line, "RAID level"):
+		case bytes.HasPrefix(line, []byte("RAID level")):
 			ld.raidLevel = getColonSepValue(line)
-		case strings.HasPrefix(line, "Status of logical device"),
-			strings.HasPrefix(line, "Status of Logical Device"):
+		case bytes.HasPrefix(line, []byte("Status of logical device")),
+			bytes.HasPrefix(line, []byte("Status of Logical Device")):
 			ld.status = getColonSepValue(line)
-		case strings.HasPrefix(line, "Failed stripes"):
-			ld.failedStripes = getColonSepValue(line)
 		}
 	}
 
+	if len(devices) == 0 {
+		return nil, errors.New("no logical devices found")
+	}
 	return devices, nil
 }

@@ -1,0 +1,64 @@
+version: v1
+context_namespace: adaptecraid
+groups:
+  - family: ld health
+    chart_defaults:
+      instances:
+        by_labels: [ld_number]
+      label_promotion: [ld_name, raid_level]
+    metrics:
+      - logical_device_ok
+      - logical_device_critical
+    charts:
+      - context: logical_device_status
+        title: Logical Device status
+        units: status
+        dimensions:
+          - selector: logical_device_ok
+            name: ok
+          - selector: logical_device_critical
+            name: critical
+  - chart_defaults:
+      instances:
+        by_labels: [pd_number]
+      label_promotion: [location, vendor, model]
+    groups:
+      - family: pd health
+        chart_defaults:
+          priority: 70001
+        metrics:
+          - physical_device_ok
+          - physical_device_critical
+        charts:
+          - context: physical_device_state
+            title: Physical Device state
+            units: state
+            dimensions:
+              - selector: physical_device_ok
+                name: ok
+              - selector: physical_device_critical
+                name: critical
+      - family: pd smart
+        chart_defaults:
+          priority: 70002
+        metrics:
+          - physical_device_smart_warnings
+        charts:
+          - context: physical_device_smart_warnings
+            title: Physical Device SMART warnings
+            units: warnings
+            dimensions:
+              - selector: physical_device_smart_warnings
+                name: smart
+      - family: pd temperature
+        chart_defaults:
+          priority: 70003
+        metrics:
+          - physical_device_temperature_celsius
+        charts:
+          - context: physical_device_temperature
+            title: Physical Device temperature
+            units: Celsius
+            dimensions:
+              - selector: physical_device_temperature_celsius
+                name: temperature

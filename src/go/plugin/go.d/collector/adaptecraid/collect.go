@@ -3,26 +3,46 @@
 package adaptecraid
 
 import (
-	"strings"
+	"bytes"
+	"context"
+	"fmt"
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
-	mx := make(map[string]int64)
-
-	if err := c.collectLogicalDevices(mx); err != nil {
-		return nil, err
-	}
-	if err := c.collectPhysicalDevices(mx); err != nil {
-		return nil, err
-	}
-
-	return mx, nil
+type deviceSnapshot struct {
+	logical  map[string]*logicalDevice
+	physical map[string]*physicalDevice
 }
 
-func getColonSepValue(line string) string {
-	_, after, ok := strings.Cut(line, ":")
-	if !ok {
-		return ""
+func (c *Collector) collectDevices(ctx context.Context) (deviceSnapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return deviceSnapshot{}, err
 	}
-	return strings.TrimSpace(after)
+
+	ld, err := c.collectLogicalDevices()
+	if err != nil {
+		return deviceSnapshot{}, fmt.Errorf("arcconf logical devices: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return deviceSnapshot{}, err
+	}
+
+	pd, err := c.collectPhysicalDevices()
+	if err != nil {
+		return deviceSnapshot{}, fmt.Errorf("arcconf physical devices: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return deviceSnapshot{}, err
+	}
+
+	devices := deviceSnapshot{
+		logical:  ld,
+		physical: pd,
+	}
+	c.rememberDevices(devices)
+	return devices, nil
+}
+
+func getColonSepValue(line []byte) string {
+	_, after, _ := bytes.Cut(line, []byte(":"))
+	return string(bytes.TrimSpace(after))
 }

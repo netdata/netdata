@@ -3,127 +3,63 @@
 package adaptecraid
 
 import (
-	"fmt"
-	"strconv"
+	"math"
 
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-const (
-	prioLDStatus = collectorapi.Priority + iota
-
-	prioPDState
-	prioPDSmartWarnings
-	prioPDSmartTemperature
-)
-
-var ldChartsTmpl = collectorapi.Charts{
-	ldStatusChartTmpl.Copy(),
+type physicalDeviceCharts struct {
+	labels      metrix.LabelSet
+	temperature bool
 }
 
-var (
-	ldStatusChartTmpl = collectorapi.Chart{
-		ID:       "logical_device_%s_status",
-		Title:    "Logical Device status",
-		Units:    "status",
-		Fam:      "ld health",
-		Ctx:      "adaptecraid.logical_device_status",
-		Type:     collectorapi.Line,
-		Priority: prioLDStatus,
-		Dims: collectorapi.Dims{
-			{ID: "ld_%s_health_state_ok", Name: "ok"},
-			{ID: "ld_%s_health_state_critical", Name: "critical"},
-		},
-	}
-)
-
-var pdChartsTmpl = collectorapi.Charts{
-	pdStateChartTmpl.Copy(),
-	pdSmartWarningChartTmpl.Copy(),
-	pdTemperatureChartTmpl.Copy(),
-}
-
-var (
-	pdStateChartTmpl = collectorapi.Chart{
-		ID:       "physical_device_%s_state",
-		Title:    "Physical Device state",
-		Units:    "state",
-		Fam:      "pd health",
-		Ctx:      "adaptecraid.physical_device_state",
-		Type:     collectorapi.Line,
-		Priority: prioPDState,
-		Dims: collectorapi.Dims{
-			{ID: "pd_%s_health_state_ok", Name: "ok"},
-			{ID: "pd_%s_health_state_critical", Name: "critical"},
-		},
-	}
-	pdSmartWarningChartTmpl = collectorapi.Chart{
-		ID:       "physical_device_%s_smart_warnings",
-		Title:    "Physical Device SMART warnings",
-		Units:    "warnings",
-		Fam:      "pd smart",
-		Ctx:      "adaptecraid.physical_device_smart_warnings",
-		Type:     collectorapi.Line,
-		Priority: prioPDSmartWarnings,
-		Dims: collectorapi.Dims{
-			{ID: "pd_%s_smart_warnings", Name: "smart"},
-		},
-	}
-	pdTemperatureChartTmpl = collectorapi.Chart{
-		ID:       "physical_device_%s_temperature",
-		Title:    "Physical Device temperature",
-		Units:    "Celsius",
-		Fam:      "pd temperature",
-		Ctx:      "adaptecraid.physical_device_temperature",
-		Type:     collectorapi.Line,
-		Priority: prioPDSmartTemperature,
-		Dims: collectorapi.Dims{
-			{ID: "pd_%s_temperature", Name: "temperature"},
-		},
-	}
-)
-
-func (c *Collector) addLogicalDeviceCharts(ld *logicalDevice) {
-	charts := ldChartsTmpl.Copy()
-
-	for _, chart := range *charts {
-		chart.ID = fmt.Sprintf(chart.ID, ld.number)
-		chart.Labels = []collectorapi.Label{
-			{Key: "ld_number", Value: ld.number},
-			{Key: "ld_name", Value: ld.name},
-			{Key: "raid_level", Value: ld.raidLevel},
+// The first report for each device number fixes its labels and temperature support
+// for the life of the job. That report can come from Check before the first poll.
+func (c *Collector) rememberDevices(devices deviceSnapshot) {
+	for number, ld := range devices.logical {
+		if _, ok := c.logical[number]; ok {
+			continue
 		}
-		for _, dim := range chart.Dims {
-			dim.ID = fmt.Sprintf(dim.ID, ld.number)
+		c.logical[number] = c.metrics.meter.LabelSet(
+			metrix.Label{
+				Key:   "ld_number",
+				Value: number,
+			},
+			metrix.Label{
+				Key:   "ld_name",
+				Value: ld.name,
+			},
+			metrix.Label{
+				Key:   "raid_level",
+				Value: ld.raidLevel,
+			},
+		)
+	}
+
+	for number, pd := range devices.physical {
+		if _, ok := c.physical[number]; ok {
+			continue
 		}
-	}
-
-	if err := c.Charts().Add(*charts...); err != nil {
-		c.Warning(err)
-	}
-}
-
-func (c *Collector) addPhysicalDeviceCharts(pd *physicalDevice) {
-	charts := pdChartsTmpl.Copy()
-
-	if _, err := strconv.ParseInt(pd.temperature, 10, 64); err != nil {
-		_ = charts.Remove(pdTemperatureChartTmpl.ID)
-	}
-
-	for _, chart := range *charts {
-		chart.ID = fmt.Sprintf(chart.ID, pd.number)
-		chart.Labels = []collectorapi.Label{
-			{Key: "pd_number", Value: pd.number},
-			{Key: "location", Value: pd.location},
-			{Key: "vendor", Value: pd.vendor},
-			{Key: "model", Value: pd.model},
+		c.physical[number] = physicalDeviceCharts{
+			labels: c.metrics.meter.LabelSet(
+				metrix.Label{
+					Key:   "pd_number",
+					Value: number,
+				},
+				metrix.Label{
+					Key:   "location",
+					Value: pd.location,
+				},
+				metrix.Label{
+					Key:   "vendor",
+					Value: pd.vendor,
+				},
+				metrix.Label{
+					Key:   "model",
+					Value: pd.model,
+				},
+			),
+			temperature: !math.IsNaN(pd.temperature),
 		}
-		for _, dim := range chart.Dims {
-			dim.ID = fmt.Sprintf(dim.ID, pd.number)
-		}
-	}
-
-	if err := c.Charts().Add(*charts...); err != nil {
-		c.Warning(err)
 	}
 }

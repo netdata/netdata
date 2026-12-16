@@ -6,341 +6,234 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strconv"
 	"testing"
 
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-
-	dataLogicalDevicesOld, _            = os.ReadFile("testdata/getconfig-ld-old.txt")
-	dataPhysicalDevicesOld, _           = os.ReadFile("testdata/getconfig-pd-old.txt")
-	dataLogicalDevicesCurrent, _        = os.ReadFile("testdata/getconfig-ld-current.txt")
-	dataPhysicalDevicesCurrent, _       = os.ReadFile("testdata/getconfig-pd-current.txt")
-	dataPhysicalDevicesWithEnclosure, _ = os.ReadFile("testdata/getconfig-pd-with-enclosure.txt")
-)
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON": dataConfigJSON,
-		"dataConfigYAML": dataConfigYAML,
-
-		"dataLogicalDevicesOld":            dataLogicalDevicesOld,
-		"dataPhysicalDevicesOld":           dataPhysicalDevicesOld,
-		"dataLogicalDevicesCurrent":        dataLogicalDevicesCurrent,
-		"dataPhysicalDevicesCurrent":       dataPhysicalDevicesCurrent,
-		"dataPhysicalDevicesWithEnclosure": dataPhysicalDevicesWithEnclosure,
-	} {
-		require.NotNil(t, data, name)
-	}
-}
-
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+	collecttest.TestConfigurationSerialize(
+		t,
+		New(),
+		readFile(t, "testdata/config.json"),
+		readFile(t, "testdata/config.yaml"),
+	)
 }
 
 func TestCollector_Init(t *testing.T) {
-	tests := map[string]struct {
-		config   Config
-		prepare  func(t *testing.T)
-		wantFail bool
-	}{
-		"success with default config": {
-			wantFail: false,
-			config:   New().Config,
-			// Init on Windows resolves the arcconf binary; elsewhere arcconf runs through ndsudo.
-			prepare: func(t *testing.T) { collecttest.InstallFakeExecutable(t, "arcconf") },
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			if test.prepare != nil {
-				test.prepare(t)
-			}
-			collr := New()
-			collr.Config = test.config
-
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
-			} else {
-				assert.NoError(t, collr.Init(context.Background()))
-			}
-		})
-	}
+	// Windows resolves arcconf directly. Other platforms run it through ndsudo.
+	collecttest.InstallFakeExecutable(t, "arcconf")
+	c := New()
+	require.NoError(t, c.Init(t.Context()))
+	assert.NotNil(t, c.exec)
 }
 
 func TestCollector_Cleanup(t *testing.T) {
-	tests := map[string]struct {
-		prepare func() *Collector
-	}{
-		"not initialized exec": {
-			prepare: func() *Collector {
-				return New()
-			},
-		},
-		"after check": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.exec = prepareMockOkCurrent()
-				_ = collr.Check(context.Background())
-				return collr
-			},
-		},
-		"after collect": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.exec = prepareMockOkCurrent()
-				_ = collr.Collect(context.Background())
-				return collr
-			},
-		},
-	}
+	New().Cleanup(t.Context())
 
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := test.prepare()
+	c := New()
+	c.exec = fixtureExec(t, "current", "current")
+	require.NoError(t, c.Check(t.Context()))
+	c.Cleanup(t.Context())
 
-			assert.NotPanics(t, func() { collr.Cleanup(context.Background()) })
-		})
-	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
-}
-
-func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		prepareMock func() *mockArcconfExec
-		wantFail    bool
-	}{
-		"success case old data": {
-			wantFail:    false,
-			prepareMock: prepareMockOkOld,
-		},
-		"success case current data": {
-			wantFail:    false,
-			prepareMock: prepareMockOkCurrent,
-		},
-		"success case with enclosure data": {
-			wantFail:    false,
-			prepareMock: prepareMockOkWithEnclosure,
-		},
-		"err on exec": {
-			wantFail:    true,
-			prepareMock: prepareMockErr,
-		},
-		"unexpected response": {
-			wantFail:    true,
-			prepareMock: prepareMockUnexpectedResponse,
-		},
-		"empty response": {
-			wantFail:    true,
-			prepareMock: prepareMockEmptyResponse,
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := New()
-			mock := test.prepareMock()
-			collr.exec = mock
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
-			} else {
-				assert.NoError(t, collr.Check(context.Background()))
-			}
-		})
-	}
+	c = New()
+	c.exec = fixtureExec(t, "current", "current")
+	require.NoError(t, collectCycle(t.Context(), c))
+	c.Cleanup(t.Context())
+	c.Cleanup(t.Context())
 }
 
 func TestCollector_Collect(t *testing.T) {
-	tests := map[string]struct {
-		prepareMock func() *mockArcconfExec
-		wantMetrics map[string]int64
-		wantCharts  int
+	for name, test := range map[string]struct {
+		ld, pd string
+		disks  int
 	}{
-		"success case old data": {
-			prepareMock: prepareMockOkOld,
-			wantCharts:  len(ldChartsTmpl)*1 + (len(pdChartsTmpl)-1)*4,
-			wantMetrics: map[string]int64{
-				"ld_0_health_state_critical": 0,
-				"ld_0_health_state_ok":       1,
-				"pd_0_health_state_critical": 0,
-				"pd_0_health_state_ok":       1,
-				"pd_0_smart_warnings":        0,
-				"pd_1_health_state_critical": 0,
-				"pd_1_health_state_ok":       1,
-				"pd_1_smart_warnings":        0,
-				"pd_2_health_state_critical": 0,
-				"pd_2_health_state_ok":       1,
-				"pd_2_smart_warnings":        0,
-				"pd_3_health_state_critical": 0,
-				"pd_3_health_state_ok":       1,
-				"pd_3_smart_warnings":        0,
-			},
-		},
-		"success case current data": {
-			prepareMock: prepareMockOkCurrent,
-			wantCharts:  len(ldChartsTmpl)*1 + (len(pdChartsTmpl)-1)*6,
-			wantMetrics: map[string]int64{
-				"ld_0_health_state_critical": 0,
-				"ld_0_health_state_ok":       1,
-				"pd_0_health_state_critical": 0,
-				"pd_0_health_state_ok":       1,
-				"pd_0_smart_warnings":        0,
-				"pd_1_health_state_critical": 0,
-				"pd_1_health_state_ok":       1,
-				"pd_1_smart_warnings":        0,
-				"pd_2_health_state_critical": 0,
-				"pd_2_health_state_ok":       1,
-				"pd_2_smart_warnings":        0,
-				"pd_3_health_state_critical": 0,
-				"pd_3_health_state_ok":       1,
-				"pd_3_smart_warnings":        0,
-				"pd_4_health_state_critical": 0,
-				"pd_4_health_state_ok":       1,
-				"pd_4_smart_warnings":        0,
-				"pd_5_health_state_critical": 0,
-				"pd_5_health_state_ok":       1,
-				"pd_5_smart_warnings":        0,
-			},
-		},
-		"success case with enclosure data": {
-			prepareMock: prepareMockOkWithEnclosure,
-			wantCharts:  len(ldChartsTmpl)*1 + (len(pdChartsTmpl)-1)*12,
-			wantMetrics: map[string]int64{
-				"ld_0_health_state_critical":  0,
-				"ld_0_health_state_ok":        1,
-				"pd_0_health_state_critical":  0,
-				"pd_0_health_state_ok":        1,
-				"pd_0_smart_warnings":         0,
-				"pd_1_health_state_critical":  0,
-				"pd_1_health_state_ok":        1,
-				"pd_1_smart_warnings":         0,
-				"pd_10_health_state_critical": 0,
-				"pd_10_health_state_ok":       1,
-				"pd_10_smart_warnings":        0,
-				"pd_11_health_state_critical": 0,
-				"pd_11_health_state_ok":       1,
-				"pd_11_smart_warnings":        0,
-				"pd_2_health_state_critical":  0,
-				"pd_2_health_state_ok":        1,
-				"pd_2_smart_warnings":         0,
-				"pd_3_health_state_critical":  0,
-				"pd_3_health_state_ok":        1,
-				"pd_3_smart_warnings":         0,
-				"pd_4_health_state_critical":  0,
-				"pd_4_health_state_ok":        1,
-				"pd_4_smart_warnings":         0,
-				"pd_5_health_state_critical":  0,
-				"pd_5_health_state_ok":        1,
-				"pd_5_smart_warnings":         0,
-				"pd_6_health_state_critical":  0,
-				"pd_6_health_state_ok":        1,
-				"pd_6_smart_warnings":         0,
-				"pd_7_health_state_critical":  0,
-				"pd_7_health_state_ok":        1,
-				"pd_7_smart_warnings":         0,
-				"pd_8_health_state_critical":  0,
-				"pd_8_health_state_ok":        1,
-				"pd_8_smart_warnings":         0,
-				"pd_9_health_state_critical":  0,
-				"pd_9_health_state_ok":        1,
-				"pd_9_smart_warnings":         0,
-			},
-		},
-		"err on exec": {
-			prepareMock: prepareMockErr,
-		},
-		"unexpected response": {
-			prepareMock: prepareMockUnexpectedResponse,
-		},
-		"empty response": {
-			prepareMock: prepareMockUnexpectedResponse,
-		},
-	}
-
-	for name, test := range tests {
+		"old":                {"old", "old", 4},
+		"current":            {"current", "current", 6},
+		"enclosure excluded": {"current", "with-enclosure", 12},
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			mock := test.prepareMock()
-			collr.exec = mock
+			c := New()
+			c.exec = fixtureExec(t, test.ld, test.pd)
+			require.NoError(t, c.Check(t.Context()))
+			assert.Empty(t, readings(t, c))
+			require.NoError(t, collectCycle(t.Context(), c))
 
-			mx := collr.Collect(context.Background())
-
-			assert.Equal(t, test.wantMetrics, mx)
-			assert.Len(t, *collr.Charts(), test.wantCharts)
+			want := map[string]float64{
+				"logical_device_ok/0":       1,
+				"logical_device_critical/0": 0,
+			}
+			for i := range test.disks {
+				number := strconv.Itoa(i)
+				want["physical_device_ok/"+number] = 1
+				want["physical_device_critical/"+number] = 0
+				want["physical_device_smart_warnings/"+number] = 0
+			}
+			assert.Equal(t, want, readings(t, c))
+			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
 }
 
-func prepareMockOkOld() *mockArcconfExec {
-	return &mockArcconfExec{
-		ldData: dataLogicalDevicesOld,
-		pdData: dataPhysicalDevicesOld,
+func TestCollector_HealthAndReadings(t *testing.T) {
+	c := New()
+	c.exec = &mockArcconfExec{
+		ldData: []byte("Logical Device number 2\nStatus of Logical Device : Degraded"),
+		pdData: []byte(`Device #2
+Device is a Hard drive
+State : Failed
+S.M.A.R.T. warnings : 7
+Temperature : 42 C/ 107 F
+Device #5
+Device is a Hard drive
+State : Raw (Pass Through)
+S.M.A.R.T. warnings : 0
+Temperature : Not Supported`),
+	}
+	require.NoError(t, collectCycle(t.Context(), c))
+	assert.Equal(t, map[string]float64{
+		"logical_device_ok/2":                   0,
+		"logical_device_critical/2":             1,
+		"physical_device_ok/2":                  0,
+		"physical_device_critical/2":            1,
+		"physical_device_smart_warnings/2":      7,
+		"physical_device_temperature_celsius/2": 42,
+		"physical_device_ok/5":                  1,
+		"physical_device_critical/5":            0,
+		"physical_device_smart_warnings/5":      0,
+	}, readings(t, c))
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+}
+
+func TestCollector_CheckAndCollectErrors(t *testing.T) {
+	good := fixtureExec(t, "current", "current")
+	failure := errors.New("command failed")
+	for name, test := range map[string]struct {
+		exec mockArcconfExec
+		want string
+	}{
+		"logical command": {mockArcconfExec{
+			ldErr: failure,
+		}, "logical devices"},
+		"physical command": {mockArcconfExec{
+			ldData: good.ldData,
+			pdErr:  failure,
+		}, "physical devices"},
+		"empty logical": {mockArcconfExec{}, "no logical devices"},
+		"unexpected logical": {mockArcconfExec{
+			ldData: []byte("invalid"),
+		}, "no logical devices"},
+		"empty physical": {mockArcconfExec{
+			ldData: good.ldData,
+		}, "no physical devices"},
+		"unexpected physical": {mockArcconfExec{
+			ldData: good.ldData,
+			pdData: []byte("invalid"),
+		}, "no physical devices"},
+		"only enclosure": {
+			mockArcconfExec{
+				ldData: good.ldData,
+				pdData: []byte("Device #0\nDevice is an Enclosure Services Device"),
+			},
+			"no physical devices",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := New()
+			c.exec = &test.exec
+			require.ErrorContains(t, c.Check(t.Context()), test.want)
+			require.ErrorContains(t, collectCycle(t.Context(), c), test.want)
+			assert.Empty(t, readings(t, c))
+		})
 	}
 }
 
-func prepareMockOkCurrent() *mockArcconfExec {
-	return &mockArcconfExec{
-		ldData: dataLogicalDevicesCurrent,
-		pdData: dataPhysicalDevicesCurrent,
-	}
+func TestCollector_AbortAndRetry(t *testing.T) {
+	c := New()
+	exec := fixtureExec(t, "current", "current")
+	c.exec = exec
+	require.NoError(t, collectCycle(t.Context(), c))
+	before := readings(t, c)
+	seq := c.MetricStore().Read().CollectMeta().LastSuccessSeq
+
+	exec.ldData = []byte("Logical Device number 0\nStatus of Logical Device : Failed")
+	exec.pdErr = errors.New("failed to read disks")
+	require.ErrorIs(t, collectCycle(t.Context(), c), exec.pdErr)
+	assert.Equal(t, before, readings(t, c))
+	assert.Equal(t, seq, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+
+	exec.pdErr = nil
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, collectCycle(ctx, c), context.Canceled)
+	assert.Equal(t, before, readings(t, c))
+	assert.Equal(t, seq, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+
+	require.NoError(t, collectCycle(t.Context(), c))
+	before["logical_device_ok/0"] = 0
+	before["logical_device_critical/0"] = 1
+	assert.Equal(t, before, readings(t, c))
 }
 
-func prepareMockOkWithEnclosure() *mockArcconfExec {
-	return &mockArcconfExec{
-		ldData: dataLogicalDevicesCurrent,
-		pdData: dataPhysicalDevicesWithEnclosure,
+func collectCycle(ctx context.Context, c *Collector) error {
+	store, _ := metrix.AsCycleManagedStore(c.MetricStore())
+	cycle := store.CycleController()
+	cycle.BeginCycle()
+	if err := c.Collect(ctx); err != nil {
+		cycle.AbortCycle()
+		return err
 	}
+	return cycle.CommitCycleSuccess()
 }
 
-func prepareMockErr() *mockArcconfExec {
-	return &mockArcconfExec{
-		errOnInfo: true,
-	}
+func readings(t *testing.T, c *Collector) map[string]float64 {
+	t.Helper()
+	got := make(map[string]float64)
+	// ReadRaw also exposes the last committed snapshot after an aborted cycle.
+	reader := c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten())
+	reader.ForEachSeries(func(name string, labels metrix.LabelView, value float64) {
+		number, ok := labels.Get("ld_number")
+		if !ok {
+			number, ok = labels.Get("pd_number")
+		}
+		require.True(t, ok)
+		key := name + "/" + number
+		require.NotContains(t, got, key)
+		got[key] = value
+	})
+	return got
 }
 
-func prepareMockUnexpectedResponse() *mockArcconfExec {
-	resp := []byte(`
-Lorem ipsum dolor sit amet, consectetur adipiscing elit.
-Nulla malesuada erat id magna mattis, eu viverra tellus rhoncus.
-Fusce et felis pulvinar, posuere sem non, porttitor eros.
-`)
-	return &mockArcconfExec{
-		ldData: resp,
-		pdData: resp,
-	}
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NotEmpty(t, data)
+	return data
 }
 
-func prepareMockEmptyResponse() *mockArcconfExec {
-	return &mockArcconfExec{}
+func fixtureExec(t *testing.T, ld, pd string) *mockArcconfExec {
+	t.Helper()
+	return &mockArcconfExec{
+		ldData: readFile(t, "testdata/getconfig-ld-"+ld+".txt"),
+		pdData: readFile(t, "testdata/getconfig-pd-"+pd+".txt"),
+	}
 }
 
 type mockArcconfExec struct {
-	errOnInfo bool
-	ldData    []byte
-	pdData    []byte
+	ldData, pdData []byte
+	ldErr, pdErr   error
 }
 
 func (m *mockArcconfExec) logicalDevicesInfo() ([]byte, error) {
-	if m.errOnInfo {
-		return nil, errors.New("mock.logicalDevicesInfo() error")
-	}
-	return m.ldData, nil
+	return m.ldData, m.ldErr
 }
 
 func (m *mockArcconfExec) physicalDevicesInfo() ([]byte, error) {
-	if m.errOnInfo {
-		return nil, errors.New("mock.physicalDevicesInfo() error")
-	}
-	return m.pdData, nil
+	return m.pdData, m.pdErr
 }

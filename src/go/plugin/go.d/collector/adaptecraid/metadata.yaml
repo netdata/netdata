@@ -117,7 +117,7 @@ modules:
           metrics:
             - name: adaptecraid.physical_device_state
               description: Physical Device state
-              unit: status
+              unit: state
               chart_type: line
               dimensions:
                 - name: ok
