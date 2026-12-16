@@ -58,6 +58,7 @@ modules:
         limits:
           description: |
             - Only physical drives that belong to a virtual drive are monitored. Hot spares and unconfigured drives are not.
+            - On an adapter with several virtual drives, or with a virtual drive that has several spans (RAID 10, 50, or 60), some physical drives can be missing, and the adapter state is the state of the last virtual drive MegaCLI lists. A degraded virtual drive can go unnoticed: also check such adapters with `megacli -LDInfo -Lall -aAll`.
             - If the BBU query fails once, for example because the adapter has no BBU, the job does not query BBUs again until Netdata restarts. Adapters and drives are still monitored.
             - A BBU has a capacity degradation chart only if it reported both its full charge capacity and its design capacity when Netdata first saw it.
             - An adapter, drive, or BBU that MegaCLI no longer reports keeps its charts, with gaps, until Netdata restarts. A drive also keeps its first slot and position labels until then.
@@ -68,7 +69,7 @@ modules:
         list:
           - title: Install MegaCLI
             description: |
-              Netdata does not include MegaCLI. Get it from [Broadcom](https://www.broadcom.com/support/download-search) or your server vendor. On FreeBSD, install the `megacli` package.
+              Netdata does not include MegaCLI. Get it from [Broadcom](https://www.broadcom.com/support/download-search) or your server vendor. On FreeBSD, build the `sysutils/megacli` port, which installs `/usr/local/sbin/MegaCli`. If Netdata runs in a container, MegaCLI must be installed in the container and have access to the adapter.
 
               Netdata looks for it in these places:
 
@@ -129,7 +130,7 @@ modules:
         list:
           - error: "query adapters and physical drives: RunNDSudo: `ndsudo` megacli-disk-info: exit status 4 (stderr: megacli MegaCli MegaCli64 : not available in PATH.)"
             when: On Linux or BSD.
-            cause: MegaCLI is not installed, or it is in a directory where Netdata does not look, such as `/opt/MegaRAID/MegaCli`.
+            cause: MegaCLI is not installed, or it is in a directory where Netdata does not look, such as `/opt/MegaRAID/MegaCli`. If Netdata runs in a container, MegaCLI is missing in the container.
             fix: Install MegaCLI or add a link to it as described in Prerequisites, then restart Netdata.
           - error: "find the MegaCLI binary: executable not found in PATH (megacli, MegaCli, MegaCli64, megacli64) or default locations"
             when: On Windows.
@@ -150,17 +151,18 @@ modules:
           - error: "query adapters and physical drives: RunNDSudo: `ndsudo` megacli-disk-info: exit status `code` (stderr: `message`)"
             when: On Linux or BSD, without one of the messages above. On Windows, the message has the MegaCLI command instead of `RunNDSudo`.
             cause: MegaCLI ran but could not read the adapters.
-            fix: Run `sudo megacli -LDPDInfo -aAll -NoLog` and follow the message it prints.
+            fix: Run `megacli -LDPDInfo -aAll -NoLog` as root, or as Administrator on Windows, and follow the message it prints.
           - error: MegaCLI reported no adapters
             cause: MegaCLI works but finds no MegaRAID adapter. The host has none, MegaCLI does not support it, or its driver is not loaded.
             fix: |
-              Check that `sudo megacli -AdpAllInfo -aAll` lists the adapter. If it does not, check that the operating system detects it, for example with `lspci | grep -i raid`. For a newer adapter, use StorCLI and the StorCLI collector.
+              Run `megacli -AdpAllInfo -aAll` as root, or as Administrator on Windows, to check that it lists the adapter. If it does not, check that the operating system detects it, for example with `lspci | grep -i raid` on Linux. For a newer adapter, use StorCLI and the StorCLI collector.
           - error: MegaCLI reported no physical drives and no BBU readings
             cause: The adapter has no virtual drive, so MegaCLI lists no physical drives for it, and it reports no BBU either.
-            fix: Create a virtual drive. For drives that the adapter passes through to the operating system, use the [S.M.A.R.T. collector](/src/go/plugin/go.d/collector/smartctl/integrations/s.m.a.r.t..md) instead.
+            fix: If you do not use the adapter for RAID, nothing to do. Do not create a virtual drive only for monitoring, because that can erase the drives it uses. For drives that the adapter passes through to the operating system, use the [S.M.A.R.T. collector](/src/go/plugin/go.d/collector/smartctl/integrations/s.m.a.r.t..md) instead.
           - error: "BBU query failed, BBUs are not monitored until the job restarts: `error`"
+            when: The stock job does not log it when the query fails at startup. Run the collector in debug mode to see it.
             cause: MegaCLI could not read the BBUs. This is expected when an adapter has no BBU. The rest of the message has the same causes as the entries above.
-            fix: If the adapter has no BBU, nothing to do. Otherwise, run `sudo megacli -AdpBbuCmd -aAll -NoLog`, fix the error it prints, and restart Netdata.
+            fix: If the adapter has no BBU, nothing to do. Otherwise, run `megacli -AdpBbuCmd -aAll -NoLog` as root, or as Administrator on Windows, fix the error it prints, and restart Netdata.
     metrics:
       folding:
         title: Metrics

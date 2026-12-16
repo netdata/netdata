@@ -60,6 +60,29 @@ func TestCollector_RateCharts(t *testing.T) {
 	}
 }
 
+// A chart with one dimension shows the metric that its context is named after.
+func TestCollector_SingleDimensionCharts(t *testing.T) {
+	c := newTestCollector(&fakeMegaCLI{
+		adapters: adapterReport(1),
+		bbus:     bbuReport(1),
+	})
+	want, got := make(map[string]float64), make(map[string]float64) // by metric
+	for chartContext, values := range chartValues(collectPlan(t, c, newTestEngine(t, c))) {
+		if len(values) == 1 {
+			metric := strings.TrimPrefix(chartContext, "megacli.")
+			got[metric] = slices.Collect(maps.Values(values))[0]
+		}
+	}
+	for _, readings := range deviceReadings(c) {
+		for metric, value := range readings {
+			if !strings.HasPrefix(metric, "adapter_health_") {
+				want[metric] = value
+			}
+		}
+	}
+	assert.Equal(t, want, got)
+}
+
 // Hardware keeps its charts until the job stops, with gaps while MegaCLI does not report it.
 func TestCollector_ChartLifecycle(t *testing.T) {
 	cli := &fakeMegaCLI{}
@@ -119,6 +142,32 @@ func updatedCharts(t *testing.T, plan chartengine.Plan) map[string]bool {
 		}
 	}
 	return gaps
+}
+
+// chartValues returns the values of new charts by context and dimension.
+func chartValues(plan chartengine.Plan) map[string]map[string]float64 {
+	contexts := make(map[string]string) // by chart ID
+	values := make(map[string]map[string]float64)
+	for _, action := range plan.Actions {
+		switch a := action.(type) {
+		case chartengine.CreateChartAction:
+			contexts[a.ChartID] = a.Meta.Context
+		case chartengine.UpdateChartAction:
+			dimensions := make(map[string]float64)
+			for _, value := range a.Values {
+				switch {
+				case value.IsEmpty:
+					dimensions[value.Name] = gap
+				case value.IsFloat:
+					dimensions[value.Name] = value.Float64
+				default:
+					dimensions[value.Name] = float64(value.Int64)
+				}
+			}
+			values[contexts[a.ChartID]] = dimensions
+		}
+	}
+	return values
 }
 
 func newTestEngine(t *testing.T, c *Collector) *chartengine.Engine {

@@ -202,31 +202,42 @@ func TestCollector_Collect(t *testing.T) {
 func TestCollector_AdapterState(t *testing.T) {
 	for name, tc := range map[string]struct {
 		line string
-		want string
+		want []string // dimensions with a value other than zero
 	}{
-		"optimal":            {line: "State               : Optimal", want: "adapter_health_optimal"},
-		"degraded":           {line: "State               : Degraded", want: "adapter_health_degraded"},
-		"partially degraded": {line: "State               : Partially Degraded", want: "adapter_health_partially_degraded"},
-		"failed":             {line: "State               : Failed", want: "adapter_health_failed"},
-		"unknown state":      {line: "State               : Offline"},
-		"no state":           {},
+		"optimal": {
+			line: "State               : Optimal",
+			want: []string{"optimal"},
+		},
+		"degraded": {
+			line: "State               : Degraded",
+			want: []string{"degraded"},
+		},
+		"partially degraded": {
+			line: "State               : Partially Degraded",
+			want: []string{"partially_degraded"},
+		},
+		"failed": {
+			line: "State               : Failed",
+			want: []string{"failed"},
+		},
+		"unknown state": {
+			line: "State               : Offline",
+		},
+		"no state": {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newTestCollector(&fakeMegaCLI{
 				adapters: []byte("Adapter #1\n" + tc.line + "\nPD: 0 Information\nWWN: disk1\n"),
 			})
-			require.NoError(t, collectCycle(t.Context(), t, c))
-
-			want := map[string]float64{
-				"adapter_health_optimal":            0,
-				"adapter_health_degraded":           0,
-				"adapter_health_partially_degraded": 0,
-				"adapter_health_failed":             0,
+			states := chartValues(collectPlan(t, c, newTestEngine(t, c)))["megacli.adapter_health_state"]
+			require.NotEmpty(t, states)
+			var active []string
+			for state, value := range states {
+				if value != 0 {
+					active = append(active, state)
+				}
 			}
-			if tc.want != "" {
-				want[tc.want] = 1
-			}
-			assert.Equal(t, want, deviceReadings(c)["1"])
+			assert.Equal(t, tc.want, active)
 		})
 	}
 }
@@ -316,21 +327,55 @@ func TestCollector_FailedAdapterQuery(t *testing.T) {
 	assert.Equal(t, 100.0, deviceReadings(c)["0"]["bbu_charge"])
 }
 
-// A cancelled BBU query is not a failed one: the next collection repeats it.
-func TestCollector_CancelledBBUQuery(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	cli := &fakeMegaCLI{
-		adapters:   dataAdapters,
-		bbusErr:    context.Canceled,
-		onBBUQuery: cancel,
-	}
-	c := newTestCollector(cli)
-	require.ErrorIs(t, collectCycle(ctx, t, c), context.Canceled)
+func TestCollector_Cancellation(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cancelOn       string
+		queryErr       error
+		wantBBUQueries int
+	}{
+		"before the queries": {
+			cancelOn: "start",
+		},
+		"during the adapter query": {
+			cancelOn: "adapters",
+		},
+		"during the BBU query": {
+			cancelOn:       "bbus",
+			wantBBUQueries: 1,
+		},
+		// It must not count as a failed query, which would end the BBU queries.
+		"during the BBU query, which fails": {
+			cancelOn:       "bbus",
+			queryErr:       context.Canceled,
+			wantBBUQueries: 1,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			cli := &fakeMegaCLI{
+				adapters: dataAdapters,
+				bbus:     dataBBURecent,
+				bbusErr:  tc.queryErr,
+			}
+			switch tc.cancelOn {
+			case "start":
+				cancel()
+			case "adapters":
+				cli.onAdapterQuery = cancel
+			case "bbus":
+				cli.onBBUQuery = cancel
+			}
+			c := newTestCollector(cli)
+			require.ErrorIs(t, collectCycle(ctx, t, c), context.Canceled)
+			assert.Equal(t, tc.wantBBUQueries, cli.bbuQueries)
+			assert.Equal(t, tc.cancelOn != "start", cli.adapterQueries == 1)
 
-	cli.bbus, cli.bbusErr = dataBBURecent, nil
-	require.NoError(t, collectCycle(t.Context(), t, c))
-	assert.Equal(t, 71.0, deviceReadings(c)["0"]["bbu_charge"])
+			cli.bbusErr = nil
+			require.NoError(t, collectCycle(t.Context(), t, c))
+			assert.Equal(t, 71.0, deviceReadings(c)["0"]["bbu_charge"])
+		})
+	}
 }
 
 func newTestCollector(cli *fakeMegaCLI) *Collector {
@@ -377,13 +422,17 @@ func deviceReadings(c *Collector) map[string]map[string]float64 {
 }
 
 type fakeMegaCLI struct {
-	adapters, bbus       []byte
-	adaptersErr, bbusErr error
-	onBBUQuery           func()
-	bbuQueries           int
+	adapters, bbus             []byte
+	adaptersErr, bbusErr       error
+	onAdapterQuery, onBBUQuery func()
+	adapterQueries, bbuQueries int
 }
 
 func (f *fakeMegaCLI) listAdapters() ([]byte, error) {
+	f.adapterQueries++
+	if f.onAdapterQuery != nil {
+		f.onAdapterQuery()
+	}
 	return f.adapters, f.adaptersErr
 }
 

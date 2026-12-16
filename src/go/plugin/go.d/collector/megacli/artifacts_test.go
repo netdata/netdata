@@ -32,8 +32,9 @@ func TestArtifacts(t *testing.T) {
 			Defaults: true,
 		})
 
-	// An alert shows its lookup result: a share of healthy samples, a sum of errors. The check
-	// compares the units of its source chart.
+	// The check compares the units of an alert with its source chart. These alerts show the result
+	// of their lookup instead: a share of healthy samples or a sum of errors. "percent" is only
+	// another spelling.
 	alerts := collecttest.ParseHealthAlerts(health)
 	for i := range alerts {
 		switch alerts[i].Units {
