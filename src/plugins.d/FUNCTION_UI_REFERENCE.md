@@ -318,7 +318,7 @@ Row 3: message="error info", category="testing"
         "decimal_points": 2,
         "default_value": ""
       },
-      "max": 100,                 // For bar types
+      "max": 100,                 // Value that fills a bar; omit it to use the highest returned value
       "pointer_to": "col_id",     // Optional reference target
       "sort": "descending",       // Default sort
       "sortable": true,           // User can sort
@@ -827,7 +827,7 @@ To add aggregated count support to a function:
 |------|--------------|----------|-------|
 | `string` | ValueCell | Text, names, categories | Left-aligned |
 | `integer` | ValueCell | Numbers, counts, IDs | Right-aligned |
-| `bar-with-integer` | BarCell | Percentages, metrics | Requires `max` |
+| `bar-with-integer` | BarCell | Percentages, metrics | Fills relative to `max`, or to the highest returned value without it |
 | `duration` | BarCell | Time intervals | Auto-formats seconds |
 | `timestamp` | DatetimeCell* | Date/time points | *UI maps to datetime |
 | `feedTemplate` | FeedTemplateCell | Rich content | Auto full_width |
@@ -1070,7 +1070,7 @@ buffer_json_object_close(wb);
 
 ### For Numeric Data
 - Use `bar-with-integer` for percentages
-- Set appropriate `max` value
+- Set `max` when the scale is fixed (100 for a share of a whole); without it, bars are relative to the highest returned value
 - Include `units` for clarity
 - Use `range` filter
 
@@ -1266,7 +1266,8 @@ if (usec) {
   - OR logic between selections
 - **Range**: Numeric filters with min/max sliders
   - Requires numeric field type
-  - Auto-detects min/max from data
+  - Covers the returned rows: from 0 to the highest value, or from the lowest value for timestamps and negative values
+  - A declared `max` extends the range
   - Inclusive filtering
 - **Facet**: Advanced filtering for log explorer
   - Shows counts next to each option

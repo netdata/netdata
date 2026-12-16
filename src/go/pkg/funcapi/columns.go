@@ -47,7 +47,7 @@ type Column struct {
 	Visible bool
 	// ValueOptions controls value formatting (transform, decimals, defaults).
 	ValueOptions ValueOptions
-	// Max sets the upper bound for bar-with-integer visuals.
+	// Max is the value that fills a bar; nil lets the UI use the highest returned value.
 	Max *float64
 	// PointerTo includes a pointer target identifier in the UI response.
 	PointerTo string

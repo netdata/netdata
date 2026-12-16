@@ -262,7 +262,10 @@
         "units": { "type": ["string", "null"] },
         "visualization": { "$ref": "#/definitions/field_visual" },
         "value_options": { "$ref": "#/definitions/value_options" },
-        "max": { "type": "number" },
+        "max": {
+          "type": "number",
+          "description": "Value that fills a bar. Declare it when the scale is fixed; without it a client uses the highest value of the returned rows. Presentation only."
+        },
         "pointer_to": { "type": ["string", "null"] },
         "sort": { "$ref": "#/definitions/field_sort" },
         "sortable": { "type": "boolean" },
