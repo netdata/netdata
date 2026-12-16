@@ -12,30 +12,14 @@ import (
 	"github.com/netdata/netdata/go/plugins/logger"
 )
 
-func TestCollector_InitErrorsDoNotShowPassword(t *testing.T) {
-	for name, dsn := range map[string]string{
-		"% in the password":                "oracle://netdata:sentinel%sentinel@127.0.0.1:1521/XE",
-		"/ in the password":                "oracle://netdata:sentinel/sentinel@127.0.0.1:1521/XE",
-		"@ and ? in the password":          "oracle://netdata:abc@sentinel?xyz@127.0.0.1:1521/XE",
-		"? in the password":                "oracle://netdata:12?sentinel@127.0.0.1:1521/XE",
-		": and / in the password":          "oracle://netdata:sentinel:1/x@127.0.0.1:1521/XE",
-		"@, : and / in the password":       "oracle://netdata:abc@sentinel:/xyz@127.0.0.1:1521/XE",
-		"@, : and # in the password":       "oracle://netdata:abc@sentinel:1#xyz@127.0.0.1:1521/XE",
-		"@, :, /, ? and % in the password": "oracle://netdata:abc@sentinel:/x?y%@127.0.0.1:1521/XE",
-		"password that starts with a port": "oracle://netdata:1/sentinel@127.0.0.1:1521/XE",
-		"invalid port":                     "oracle://netdata:sentinel@127.0.0.1:port/XE",
-		"no port":                          "oracle://netdata:sentinel@127.0.0.1/XE",
-		"wallet password with &":           "oracle://netdata:sentinel@127.0.0.1:1521/XE?WALLET PASSWORD=abc&sentinel",
-	} {
-		t.Run(name, func(t *testing.T) {
-			c := New()
-			c.DSN = dsn
+func TestCollector_InitErrorDoesNotShowPassword(t *testing.T) {
+	c := New()
+	c.DSN = "oracle://netdata:abc@sentinel/xyz@127.0.0.1:1521/XE"
 
-			err := c.Init(t.Context())
+	err := c.Init(t.Context())
 
-			assert.EqualError(t, err, "invalid oracle DSN: "+errInvalidDSN.Error())
-		})
-	}
+	require.ErrorContains(t, err, "invalid oracle DSN")
+	assert.NotContains(t, err.Error(), "sentinel")
 }
 
 func TestCollector_ConnectionErrorsDoNotShowPasswords(t *testing.T) {

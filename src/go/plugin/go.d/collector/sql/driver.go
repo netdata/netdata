@@ -3,11 +3,7 @@
 package sql
 
 import (
-	_ "github.com/go-sql-driver/mysql"
-	_ "github.com/jackc/pgx/v5/stdlib"
-	_ "github.com/microsoft/go-mssqldb"
-	_ "github.com/microsoft/go-mssqldb/azuread"
-	_ "github.com/sijms/go-ora/v2"
+	_ "github.com/sijms/go-ora/v2" // openOracle opens it by name
 )
 
 // The driver option takes the names under which the drivers register with database/sql.

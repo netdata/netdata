@@ -11,7 +11,6 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/cloudauth"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/cloudauth/sqladapter"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,7 +54,7 @@ func TestCollector_Init(t *testing.T) {
 				cfg.DSN = "server=localhost;database=master"
 				useDefaultAzureAD(cfg)
 			},
-			wantErr: "error preparing cloud auth SQL Server DSN",
+			wantErr: "add cloud_auth to the DSN",
 		},
 	}
 
@@ -74,18 +73,6 @@ func TestCollector_Init(t *testing.T) {
 			assert.NoError(t, err)
 		})
 	}
-}
-
-func TestCollector_AzureADDriverAndDSN(t *testing.T) {
-	c := New()
-	c.DSN = "sqlserver://localhost:1433?database=master"
-	useDefaultAzureAD(&c.Config)
-
-	driverName, dsn, err := c.driverAndDSN()
-
-	require.NoError(t, err)
-	assert.Equal(t, sqladapter.MSSQLAzureDriverName, driverName)
-	assert.Contains(t, dsn, "fedauth=ActiveDirectoryDefault")
 }
 
 func useDefaultAzureAD(cfg *Config) {

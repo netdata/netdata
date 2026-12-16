@@ -120,7 +120,7 @@ func (c *Collector) Configuration() any {
 
 func (c *Collector) Init(context.Context) error {
 	if err := c.validateDSN(); err != nil {
-		return fmt.Errorf("invalid oracle DSN: %w", err)
+		return err
 	}
 
 	c.funcRouter = newFuncRouter(c)
