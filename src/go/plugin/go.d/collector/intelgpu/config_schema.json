@@ -13,7 +13,7 @@
       },
       "device": {
         "title": "GPU",
-        "description": "The GPU to monitor, as an `intel_gpu_top` [device filter](https://manpages.debian.org/testing/intel-gpu-tools/intel_gpu_top.1.en.html#DEVICE_SELECTION). Leave empty to monitor the first discrete GPU, or the integrated GPU when there is none.",
+        "description": "The GPU to monitor, as an `intel_gpu_top` [device filter](https://manpages.debian.org/testing/intel-gpu-tools/intel_gpu_top.1.en.html#DEVICE_SELECTION). Leave empty to monitor the first discrete GPU that uses the `i915` driver, or the integrated GPU when there is none.",
         "type": "string"
       },
       "autodetection_retry": {

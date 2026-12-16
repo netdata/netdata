@@ -9,12 +9,12 @@ import (
 	"fmt"
 )
 
-// gpuSample holds the charted values of one intel_gpu_top sample: averages over the sampling interval.
+// gpuSample holds the charted values of one intel_gpu_top sample: averages since the previous sample.
 type gpuSample struct {
 	Frequency struct {
 		Actual float64 `json:"actual"`
 	} `json:"frequency"`
-	// Power is zero when intel_gpu_top reports none, as for a discrete GPU.
+	// Power is zero when intel_gpu_top reports none: for a discrete GPU, or without the power counters of the processor.
 	Power struct {
 		GPU     float64 `json:"GPU"`
 		Package float64 `json:"Package"`
