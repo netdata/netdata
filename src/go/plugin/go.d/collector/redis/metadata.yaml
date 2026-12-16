@@ -98,7 +98,7 @@ modules:
             description: |
               Needed only when the server requires authentication. If it has one password for everyone (`requirepass`), skip this step and set only `password`.
 
-              Create a user that can run only the commands Netdata needs. Replace `my-password` with a strong password:
+              Create a user that can run only the commands Netdata needs. Replace `my-password` with a strong password. Run it as a user that can manage the server: add `--user` and `--askpass` if needed, and `-h` and `-p` if the server is not at `127.0.0.1:6379`.
 
               ```bash
               redis-cli ACL SETUSER netdata on '>my-password' -@all +info +ping '+slowlog|get'
@@ -240,7 +240,7 @@ modules:
                   - name: local
                     address: unix:///var/run/redis/redis.sock
             - name: Password
-              description: A server with one password for everyone (`requirepass`). The password comes from the `REDIS_PASSWORD` environment variable of the Netdata service.
+              description: A server with one password for everyone. The password comes from the `REDIS_PASSWORD` environment variable of the Netdata service.
               config: |
                 jobs:
                   - name: local
@@ -262,7 +262,7 @@ modules:
                     address: rediss://redis1.example.com:6379
                     tls_ca: /etc/ssl/redis-ca.pem
             - name: TLS with a client certificate
-              description: The server also requires a client certificate, which is the default when TLS is enabled.
+              description: The server also requires a client certificate.
               config: |
                 jobs:
                   - name: redis1
@@ -290,7 +290,7 @@ modules:
           - &error_no_socket
             error: "INFO all: dial unix `path`: connect: no such file or directory"
             cause: There is no Unix socket at that path. The server is stopped, or its socket has another path or is turned off.
-            fix: Set the path in `address` to the one that `redis-cli CONFIG GET unixsocket` prints. If it prints an empty value, the server has no Unix socket, so use a `redis://` address.
+            fix: Set the path in `address` to the one in the `unixsocket` setting of the server. If that setting is empty, the server has no Unix socket, so use a `redis://` address.
           - &error_socket_access
             error: "INFO all: dial unix `path`: connect: permission denied"
             cause: The `netdata` user has no access to the Unix socket.
@@ -322,7 +322,7 @@ modules:
             fix: |
               - If the server expects TLS, use a `rediss://` address.
               - If it is in protected mode, set a password on the server and in the job.
-              - If it has too many clients, raise `maxclients`, or find the clients that keep connections open with `redis-cli CLIENT LIST`.
+              - If it has too many clients, raise `maxclients`, or find the clients that keep connections open with the `CLIENT LIST` command.
           - &error_no_tls
             error: "INFO all: context deadline exceeded"
             when: "`address` starts with `rediss://`, or the job has TLS options."
@@ -346,8 +346,8 @@ modules:
               :::
           - &error_client_cert
             error: "INFO all: remote error: tls: certificate required"
-            cause: The server accepts only clients with a certificate. This is the default when TLS is enabled.
-            fix: Set `tls_cert` and `tls_key` to a client certificate and its key, signed by an authority that the server trusts. To accept clients without a certificate, set `tls-auth-clients no` on the server.
+            cause: The server accepts only clients with a certificate. Most servers do this by default when TLS is enabled, and Dragonfly does it when it has a CA certificate.
+            fix: Set `tls_cert` and `tls_key` to a client certificate and its key, signed by an authority that the server trusts. To accept clients without a certificate, set `tls-auth-clients no` on the server, or `--client-certificate-required false` on Garnet.
           - &error_scheme
             error: "init redis client: redis: invalid URL scheme: `scheme`"
             cause: "`address` does not start with `redis://`, `rediss://`, or `unix://`."
@@ -446,13 +446,13 @@ modules:
                 description: |
                   The server records the commands that take longer than `slowlog-log-slower-than`, in microseconds. Redis, Valkey, KeyDB, and Dragonfly record commands slower than 10 milliseconds by default, and Kvrocks commands slower than 100 milliseconds, so you can usually leave it as it is. Garnet records none until you [enable its slow log](/src/go/plugin/go.d/collector/redis/integrations/garnet.md#enable-the-slow-log).
 
-                  To see the current value:
+                  To see the current value, run this command. Run it as a user that can manage the server: add `--user` and `--askpass` if needed, and `-h` and `-p` if the server is not at `127.0.0.1:6379`.
 
                   ```bash
                   redis-cli CONFIG GET slowlog-log-slower-than
                   ```
 
-                  A negative value means that the slow log is off. To record commands slower than 5 milliseconds, for example:
+                  The slow log is off when the value is negative, or 0 on Garnet. To record commands slower than 5 milliseconds, for example:
 
                   ```bash
                   redis-cli CONFIG SET slowlog-log-slower-than 5000
@@ -460,7 +460,7 @@ modules:
 
                   To keep the value after a restart, set it in the configuration file of the server.
           availability: |
-            Needs a job that is connected to the server. The request returns HTTP 503 while the job starts, HTTP 500 when the server refuses the command, and HTTP 504 when it takes longer than `functions.top_queries.timeout`.
+            Needs a job that is connected to the server. The request returns HTTP 503 while the job starts, HTTP 500 when the server refuses the command, and HTTP 504 when the server does not answer in time.
           require_cloud: true
     metrics:
       folding:
@@ -725,12 +725,13 @@ modules:
           description: |
             A job monitors only the server it connects to. To monitor a master and its replicas, create one job per server.
 
-            Dragonfly does not report everything that Redis does, so some charts and alerts are missing:
+            Dragonfly does not report everything that Redis does, so some charts, or some of their dimensions, are missing:
 
             - Rejected connections, tracking clients, and the client timeout table.
             - Memory of the dataset and of scripts, and memory fragmentation.
             - Duration and age of saves, unsaved changes, and the append-only file.
-            - How long the link to the master has been down. The state of the link is available.
+
+            The chart with the time since the link to the master went down does not show how long: it is 0 while the link is up, and has a gap while it is down. Use the chart with the state of the link instead.
 
             Of the stock Redis alerts, only the one for a failed save works with Dragonfly.
     excluded_alerts:
@@ -745,7 +746,7 @@ modules:
             description: |
               Needed only when the server requires authentication. If it has one password for everyone (`--requirepass`), skip this step and set only `password`.
 
-              Create a user that can run only the commands Netdata needs. Replace `my-password` with a strong password:
+              Create a user that can run only the commands Netdata needs. Replace `my-password` with a strong password. Run it as a user that can manage the server: add `--user` and `--askpass` if needed, and `-h` and `-p` if the server is not at `127.0.0.1:6379`.
 
               ```bash
               redis-cli ACL SETUSER netdata ON '>my-password' -@ALL +INFO +PING +SLOWLOG
@@ -854,15 +855,16 @@ modules:
 
             Kvrocks counts keys only during a scan. The charts with the number of keys show the result of the last `DBSIZE SCAN`, and zero before the first one. To scan regularly, set `dbsize-scan-cron` in `kvrocks.conf`.
 
-            Kvrocks does not report everything that Redis does, so some charts are missing:
+            Kvrocks does not report everything that Redis does, so some charts, or some of their dimensions, are missing:
 
             - Rejected connections, tracking clients, and the client timeout table.
             - Expired and evicted keys.
             - Memory usage other than the process and Lua, and memory fragmentation.
             - RDB saves and the append-only file.
-            - How long the link to the master has been down. The state of the link is available.
 
-            The stock Redis alerts use these values, so none of them works with Kvrocks.
+            The chart with the time since the link to the master went down does not show how long: it is 0 while the link is up, and has a gap while it is down. Use the chart with the state of the link instead.
+
+            None of the stock Redis alerts works with Kvrocks, because they need values that Kvrocks does not report.
     excluded_alerts:
       - redis_connections_rejected
       - redis_bgsave_broken
@@ -970,7 +972,7 @@ modules:
           |:---|:---|:---|
           | [`INFO ALL`](https://redis.io/docs/latest/commands/info/) | Every chart except the ones below | Every data collection |
           | [`INFO COMMANDSTATS`](https://redis.io/docs/latest/commands/info/) | Calls of every command | Every data collection |
-          | [`INFO KEYSPACE`](https://redis.io/docs/latest/commands/info/) | Number of keys | Every 30 seconds at most, because Garnet scans all keys to answer |
+          | [`INFO KEYSPACE`](https://redis.io/docs/latest/commands/info/) | Number of keys | Every 30 seconds, because Garnet scans all keys to answer |
           | [`PING`](https://redis.io/docs/latest/commands/ping/) | Latency | Five times every data collection, set by `ping_samples` |
           | [`SLOWLOG GET`](https://redis.io/docs/latest/commands/slowlog-get/) | Top Queries | When you open the Function |
       default_behavior:
@@ -981,21 +983,22 @@ modules:
 
             The number of keys can be up to 30 seconds old.
 
-            Garnet does not report everything that Redis does, so some charts are missing, whatever you turn on:
+            Garnet does not report everything that Redis does, so some charts, or some of their dimensions, are missing, whatever you turn on:
 
             - CPU time of commands.
             - Blocked and tracking clients, and the client timeout table.
             - Expired and evicted keys.
             - Memory usage other than the process, and memory fragmentation.
             - Duration and age of saves, unsaved changes, and the append-only file.
-            - How long the link to the master has been down. The state of the link is available.
+
+            The chart with the time since the link to the master went down does not show how long: it is 0 while the link is up, and has a gap while it is down. Use the chart with the state of the link instead.
 
             Two of the stock Redis alerts work with Garnet: the one for a failed save, and, with `--metrics-sampling-freq`, the one for rejected connections.
         performance_impact:
           description: |
-            The cost for the Netdata Agent is low. On the server, counting the keys scans the whole store, every 30 seconds at most.
+            The cost for the Netdata Agent is low. On the server, counting the keys scans the whole store, every 30 seconds.
 
-            On a large store, the scan can take longer than `timeout`. The charts with the number of keys then stay empty until you raise `timeout`.
+            On a large store, the scan can take longer than `timeout`. Netdata then asks again, up to three more times, and each request starts a new scan. If the charts with the number of keys stay empty, raise `timeout` so that one scan is enough.
     excluded_alerts:
       - redis_bgsave_slow
       - redis_master_link_down
@@ -1034,7 +1037,7 @@ modules:
             description: |
               Needed only when Garnet runs with users (`--auth Acl`). If it has one password for everyone (`--auth Password`), skip this step and set only `password`.
 
-              Create a user that can run only the commands Netdata needs. Replace `my-password` with a strong password:
+              Create a user that can run only the commands Netdata needs. Replace `my-password` with a strong password. Run it as a user that can manage the server: add `--user` and `--askpass` if needed, and `-h` and `-p` if the server is not at `127.0.0.1:6379`.
 
               ```bash
               redis-cli ACL SETUSER netdata on '>my-password' -@all +info +ping '+slowlog|get'
