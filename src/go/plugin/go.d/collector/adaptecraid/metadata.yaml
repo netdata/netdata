@@ -11,9 +11,13 @@ modules:
         categories:
           - data-collection.storage
       keywords:
-        - storage
-        - raid-controller
-        - manage-disks
+        - adaptec
+        - adaptec raid
+        - arcconf
+        - hardware raid
+        - raid controller
+        - microchip
+        - microsemi
       related_resources:
         integrations:
           list: []
@@ -22,31 +26,61 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          Monitors the health of Adaptec Hardware RAID by tracking the status of logical and physical devices in your storage system.
-          It relies on the `arcconf` CLI tool but avoids directly executing the binary.
-          Instead, it utilizes `ndsudo`, a Netdata helper specifically designed to run privileged commands securely within the Netdata environment.
-          This approach eliminates the need to use `sudo`, improving security and potentially simplifying permission management.
+          Monitor the health of an Adaptec RAID controller: the status of its logical devices, and the state, SMART warnings, and temperature of its drives.
 
-          Executed commands:
-          -  `arcconf GETCONFIG 1 LD`
-          -  `arcconf GETCONFIG 1 PD`
-        method_description: ""
+          Each logical device and each drive gets its own charts. The status and state charts show whether the device is `ok` or `critical`.
+        method_description: |
+          On every collection, the collector runs two commands of `arcconf`, the vendor's command-line tool for these controllers:
+
+          - `arcconf GETCONFIG 1 LD` reports the logical devices.
+          - `arcconf GETCONFIG 1 PD` reports the drives.
+
+          On Linux and BSD, the commands run as root through `ndsudo`, a Netdata helper that runs a fixed set of privileged commands, so no `sudo` setup is needed. On Windows, Netdata runs `arcconf` directly.
+
+          The collector only reads these reports. It never changes the configuration of the controller, its logical devices, or its drives.
       supported_platforms:
-        include: [Linux, BSD]
+        include: [Linux, BSD, Windows]
         exclude: []
       multi_instance: false
       additional_permissions:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock configuration runs one `adaptec_raid` job. It starts when `arcconf` is installed and reports at least one logical device and one drive.
+
+            If the job does not start, for example because `arcconf` was installed after Netdata, fix the cause and restart Netdata. To see why it did not start, run the collector in debug mode (see Diagnostics).
         limits:
-          description: ""
+          description: |
+            - Only the controller with ID `1` is monitored. `arcconf LIST` shows the controllers of the host.
+            - A controller without logical devices is not monitored, and neither are its drives.
+            - Enclosures are not monitored.
+            - A drive gets a temperature chart only if it reports a temperature when Netdata first sees it.
+            - After you replace a drive or recreate a logical device, restart Netdata. Until then, a new device that reuses the number of an old one keeps the old labels, such as the drive model.
+            - A removed device keeps its charts, with gaps, until Netdata restarts.
         performance_impact:
-          description: ""
+          description: |
+            Each collection runs `arcconf` twice, every 10 seconds by default. Raise `update_every` to run it less often.
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Install ARCCONF
+            description: |
+              Download the ARCCONF package for your controller from the [Adaptec downloads page](https://www.microchip.com/en-us/adaptec) and extract it. The Netdata container image does not include `arcconf`.
+
+              Netdata looks for `arcconf` in these places:
+
+              - Linux and BSD: `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, and `/usr/local/sbin`.
+              - Windows: `PATH`, then `%ProgramFiles%\Adaptec\ARCCONF`, `%ProgramFiles%\Microsemi\ARCCONF`, and `%ProgramFiles(x86)%\Adaptec\ARCCONF`.
+
+              On Linux and BSD, make the file executable. If you keep it in another directory, such as `/opt/arcconf`, link it from one of the directories above:
+
+              ```bash
+              sudo chmod +x /opt/arcconf/arcconf
+              sudo ln -s /opt/arcconf/arcconf /usr/local/sbin/arcconf
+              ```
+
+              Then check that `sudo arcconf GETCONFIG 1 LD` (without `sudo` on Windows) shows your logical devices.
       configuration:
         file:
           name: go.d/adaptec_raid.conf
@@ -58,11 +92,11 @@ modules:
             enabled: true
           list:
             - name: update_every
-              description: Data collection frequency.
+              description: Data collection interval, in seconds.
               default_value: 10
               required: false
             - name: timeout
-              description: arcconf binary execution timeout.
+              description: Command execution timeout, in seconds.
               default_value: 2
               required: false
         examples:
@@ -70,31 +104,72 @@ modules:
             title: Config
             enabled: true
           list:
-            - name: Custom update_every
-              description: Allows you to override the default data collection interval.
+            - name: Basic
+              description: The stock configuration. One job monitors the controller with ID `1`.
               config: |
                 jobs:
                   - name: adaptec_raid
-                    update_every: 5  # Collect Adaptec Hardware RAID statistics every 5 seconds
+            - name: Slow controller
+              description: Gives each `arcconf` command up to 5 seconds, for a controller that needs more than the default to answer.
+              config: |
+                jobs:
+                  - name: adaptec_raid
+                    timeout: 5
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "read logical devices: RunNDSudo: `ndsudo` arcconf-ld-info: exit status 4 (stderr: arcconf : not available in PATH.)"
+            when: Linux and BSD.
+            cause: "`arcconf` is not installed, is not executable, or is in a directory that `ndsudo` does not search."
+            fix: Install `arcconf`, or link it from a directory that `ndsudo` searches, as described in Prerequisites. Then restart Netdata.
+          - error: "arcconf: executable not found in PATH (arcconf, ARCCONF) or default locations"
+            when: Windows.
+            cause: "`arcconf.exe` is neither in `PATH` nor in the directories listed in Prerequisites."
+            fix: Install `arcconf` in one of those directories, or add its directory to the system `PATH`. Then restart Netdata.
+          - error: "read logical devices: RunNDSudo: `ndsudo` arcconf-ld-info: exit status 7 (stderr: ndsudo: failed to acquire root privileges (is the binary setuid-root?): `error`)"
+            when: Linux and BSD.
+            cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
+            fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service.
+          - error: "read logical devices: RunNDSudo: `ndsudo` arcconf-ld-info: exit status 6 (stderr: )"
+            cause: "`arcconf` found no controller with ID `1`: the host has no supported controller, or its driver is not loaded."
+            fix: Run `sudo arcconf LIST` to see the controllers `arcconf` finds. If the list is empty, check the driver of the controller and that the `arcconf` version supports it.
+          - error: "read logical devices: no logical devices found"
+            cause: The controller has no logical devices. The collector needs at least one.
+            fix: Run `sudo arcconf GETCONFIG 1 LD` to see what the controller reports. The collector cannot monitor a controller that only passes drives through to the operating system.
+          - error: "read physical devices: no physical devices found"
+            cause: The controller reports no hard drives or SSDs.
+            fix: Run `sudo arcconf GETCONFIG 1 PD` and check that it lists the drives, each with the line `Device is a Hard drive`.
+          - error: "read logical devices: RunNDSudo: `ndsudo` arcconf-ld-info: context deadline exceeded (stderr: `message`)"
+            cause: "`arcconf` did not finish within `timeout`. The same message for `read physical devices` and `arcconf-pd-info` means the drive report timed out."
+            fix: Run `time sudo arcconf GETCONFIG 1 LD` and set `timeout` above the time it takes.
+          - error: "read logical devices: RunNDSudo: `ndsudo` arcconf-ld-info: a previous run that timed out has not exited (stderr: )"
+            when: Linux and BSD.
+            cause: An earlier `arcconf` command timed out and still runs. It runs as root, so Netdata cannot stop it, and it does not start another one until it exits. The charts show gaps until then.
+            fix: Check the kernel log (`dmesg`) for errors of the controller. To stop the hung command, find it with `pgrep -a arcconf` and run `sudo kill` with its process ID.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        On the status and state charts, `ok` is 1 for a healthy device and `critical` is 1 for any other:
+
+        | Device | Reported as `ok` | Reported as `critical` |
+        |--------|------------------|------------------------|
+        | Logical device | `Optimal` | Any other status, for example `Recovering`, `Interim Recovery`, or `Failed` |
+        | Drive | `Online`, `Online (JBOD)`, `Ready`, `Raw (Pass Through)`, and the hot spare states | Any other state, for example `Rebuilding` or `Failed` |
+
+        A SMART warning count or temperature that `arcconf` does not report leaves a gap, not a zero.
       availability: []
       scopes:
         - name: logical device
-          description: These metrics refer to the Logical Device (LD).
+          description: One logical device (RAID volume) of the controller.
           labels:
             - name: ld_number
-              description: Logical device index number
+              description: Number of the logical device, for example `0`.
             - name: ld_name
-              description: Logical device name
+              description: Name of the logical device.
             - name: raid_level
-              description: RAID level
+              description: RAID level of the logical device, for example `10`.
           metrics:
             - name: adaptecraid.logical_device_status
               description: Logical Device status
@@ -104,16 +179,16 @@ modules:
                 - name: ok
                 - name: critical
         - name: physical device
-          description: These metrics refer to the Physical Device (PD).
+          description: One drive attached to the controller.
           labels:
             - name: pd_number
-              description: Physical device index number
+              description: Number of the drive, for example `0`.
             - name: location
-              description: Physical device location (e.g. Connector 0, Device 1)
+              description: Location the controller reports for the drive, for example `Connector 0, Device 1`.
             - name: vendor
-              description: Physical device vendor
+              description: Vendor the controller reports for the drive, `ATA` for SATA drives.
             - name: model
-              description: Physical device model
+              description: Model of the drive.
           metrics:
             - name: adaptecraid.physical_device_state
               description: Physical Device state
