@@ -173,7 +173,7 @@ groups:
                 name: used
       - family: temperature
         metrics:
-          - gpu_temperature
+          - gpu_temperature_value
         charts:
           - context: gpu_temperature
             title: Temperature
@@ -182,7 +182,7 @@ groups:
             lifecycle:
               expire_after_cycles: 1
             dimensions:
-              - selector: gpu_temperature
+              - selector: gpu_temperature_value
                 name: temperature
       - family: voltage
         metrics:
@@ -201,10 +201,10 @@ groups:
                   divisor: 1000
       - family: clocks
         metrics:
-          - gpu_graphics_clock
-          - gpu_video_clock
-          - gpu_sm_clock
-          - gpu_memory_clock
+          - gpu_clock_graphics
+          - gpu_clock_video
+          - gpu_clock_sm
+          - gpu_clock_memory
         charts:
           - context: gpu_clock_freq
             title: Clock current frequency
@@ -213,13 +213,13 @@ groups:
             lifecycle:
               expire_after_cycles: 1
             dimensions:
-              - selector: gpu_graphics_clock
+              - selector: gpu_clock_graphics
                 name: graphics
-              - selector: gpu_video_clock
+              - selector: gpu_clock_video
                 name: video
-              - selector: gpu_sm_clock
+              - selector: gpu_clock_sm
                 name: sm
-              - selector: gpu_memory_clock
+              - selector: gpu_clock_memory
                 name: mem
       - family: power draw
         metrics:

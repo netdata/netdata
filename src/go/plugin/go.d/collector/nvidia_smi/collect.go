@@ -4,136 +4,56 @@ package nvidia_smi
 
 import (
 	"context"
-	"encoding/xml"
 	"errors"
 	"fmt"
-	"math"
-	"strconv"
-	"strings"
-
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-// Check discovers the same chart capabilities as a poll, outside a metric-store cycle.
-func (c *Collector) poll(ctx context.Context, checkOnly bool) error {
-	if c.exec == nil {
-		return errors.New("nvidia-smi exec is not initialized")
-	}
-	if err := ctx.Err(); err != nil {
+// check tracks the GPUs it finds, so a reading that is available only now still has its chart on the first collection.
+func (c *Collector) check(ctx context.Context) error {
+	if err := c.smi.start(ctx); err != nil {
 		return err
 	}
 
-	if checkOnly {
-		if err := c.exec.start(ctx); err != nil {
-			return err
-		}
-	}
-	data, err := c.exec.queryGPUInfo(ctx)
+	gpus, err := c.queryGPUs(ctx)
 	if err != nil {
-		return fmt.Errorf("query nvidia-smi GPU info: %w", err)
-	}
-
-	var info gpusInfo
-	if err := xml.Unmarshal(data, &info); err != nil {
-		return fmt.Errorf("decode nvidia-smi XML: %w", err)
-	}
-	if err := ctx.Err(); err != nil {
 		return err
 	}
 
-	gpus := make(map[string]*gpuCharts, len(info.GPUs))
-	migs := make(map[migKey]metrix.LabelSet)
-	for i := range info.GPUs {
-		gpu := &info.GPUs[i]
-		if !isValidValue(gpu.UUID) {
-			continue
-		}
-		charts := c.gpus[gpu.UUID]
-		if charts == nil {
-			charts = c.newGPUCharts(gpu, i)
-		}
-		gpus[gpu.UUID] = charts
-		for _, device := range gpu.MIGDevices {
-			if isValidValue(device.GPUInstanceID) {
-				key := migKey{
-					uuid:       gpu.UUID,
-					instanceID: device.GPUInstanceID,
-				}
-				migs[key] = c.migLabels(key, gpu.ProductName)
-			}
-		}
-		if !checkOnly {
-			c.metrics.writeGPU(gpu, charts)
-			c.metrics.writeMIGDevices(gpu, migs)
-		}
+	c.trackGPUs(gpus)
+	if len(c.gpus) == 0 {
+		return errors.New("nvidia-smi lists no GPUs")
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	// An empty inventory fails detection but lets a running job retire the last GPU.
-	if checkOnly && len(gpus) == 0 {
-		return errors.New("no metrics collected")
-	}
-	c.gpus, c.migs = gpus, migs
+
 	return nil
 }
 
-// The power field moved between driver versions. Prefer the legacy reading when both exist.
-func (gpu *gpuInfo) powerDraw() string {
-	for _, value := range []string{gpu.PowerDraw, gpu.GPUPowerDraw, gpu.InstantPowerDraw, gpu.AveragePowerDraw} {
-		if isValidValue(value) {
-			return value
+// collect succeeds without GPUs, so the charts of the last GPU are removed when it leaves the listing.
+func (c *Collector) collect(ctx context.Context) error {
+	gpus, err := c.queryGPUs(ctx)
+	if err != nil {
+		return err
+	}
+
+	c.trackGPUs(gpus)
+	for i := range gpus {
+		if tracked, ok := c.gpus[gpus[i].UUID]; ok {
+			c.mx.writeGPU(tracked, &gpus[i])
 		}
 	}
-	return ""
+
+	return nil
 }
 
-func calcMaxPCIEBandwidth(gpu *gpuInfo) float64 {
-	gen := gpu.MaxLinkGen
-	width := strings.TrimSuffix(gpu.MaxLinkWidth, "x")
-
-	if !isValidValue(gen) || !isValidValue(width) {
-		return 0
+func (c *Collector) queryGPUs(ctx context.Context) ([]gpuInfo, error) {
+	data, err := c.smi.query(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("query nvidia-smi: %w", err)
 	}
 
-	// https://enterprise-support.nvidia.com/s/article/understanding-pcie-configuration-for-maximum-performance
-	var speed, enc float64
-	switch gen {
-	case "1":
-		speed, enc = 2.5, 1.0/5.0
-	case "2":
-		speed, enc = 5, 1.0/5.0
-	case "3":
-		speed, enc = 8, 2.0/130.0
-	case "4":
-		speed, enc = 16, 2.0/130.0
-	case "5":
-		speed, enc = 32, 2.0/130.0
-	default:
-		return 0
+	gpus, err := parseGPUs(data)
+	if err != nil {
+		return nil, fmt.Errorf("decode nvidia-smi XML: %w", err)
 	}
 
-	// Maximum PCIe Bandwidth = SPEED * WIDTH * (1 - ENCODING) - 1Gb/s
-	return (speed*parseReading(width)*(1-enc) - 1) * 1e9 / 8 // Gb/s => bytes
-}
-
-func isValidValue(v string) bool {
-	v = strings.TrimSpace(v)
-	return v != "" && v != "N/A" && v != "[N/A]"
-}
-
-// Snapshot MeasureSets use NaN to keep a dimension with a gap.
-func parseReading(s string) float64 {
-	if !isValidValue(s) {
-		return math.NaN()
-	}
-	s = strings.TrimSpace(s)
-	if i := strings.IndexAny(s, " \t\r\n"); i != -1 {
-		s = s[:i]
-	}
-	v, err := strconv.ParseFloat(s, 64)
-	if err != nil || math.IsInf(v, 0) {
-		return math.NaN()
-	}
-	return v
+	return gpus, nil
 }

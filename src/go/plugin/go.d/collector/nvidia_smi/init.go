@@ -3,9 +3,10 @@
 package nvidia_smi
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 
@@ -13,37 +14,35 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/pathvalidate"
 )
 
-func (c *Collector) initNvidiaSmiExec() (nvidiaSmiBinary, error) {
-	const binName = "nvidia-smi"
-	binPath := c.BinaryPath
-	if binPath == "" || !fileExists(binPath) {
-		path, err := exec.LookPath(binName)
-		if err != nil {
-			if runtime.GOOS == "windows" {
-				path, err = ndexec.FindBinary(
-					nil,
-					[]string{
-						filepath.Join(os.Getenv("ProgramFiles"), "NVIDIA Corporation", "NVSMI", "nvidia-smi.exe"),
-						filepath.Join(os.Getenv("SystemRoot"), "System32", "nvidia-smi.exe"),
-					},
-				)
-			}
-			if err != nil {
-				return nil, fmt.Errorf("error on lookup '%s': %v", binName, err)
-			}
-		}
-		binPath = path
+func (c *Collector) initSMIExec() (smiExec, error) {
+	path, err := findNvidiaSMI(c.BinaryPath)
+	if err != nil {
+		return nil, fmt.Errorf("find nvidia-smi: %w", err)
 	}
 
-	validatedPath, err := pathvalidate.ValidateBinaryPath(binPath)
+	path, err = pathvalidate.ValidateBinaryPath(path)
 	if err != nil {
 		return nil, err
 	}
 
-	return newNvidiaSmiBinary(validatedPath, c.Config, c.Logger)
+	return newSMIExec(path, c.Config, c.Logger)
 }
 
-func fileExists(path string) bool {
-	_, err := os.Stat(path)
-	return !os.IsNotExist(err)
+// findNvidiaSMI returns the configured path if it exists. Otherwise, it searches PATH and, on Windows, the directories
+// the NVIDIA driver installs nvidia-smi to.
+func findNvidiaSMI(configuredPath string) (string, error) {
+	if configuredPath != "" {
+		if _, err := os.Stat(configuredPath); !errors.Is(err, fs.ErrNotExist) {
+			return configuredPath, nil
+		}
+	}
+
+	var installPaths []string
+	if runtime.GOOS == "windows" {
+		installPaths = []string{
+			filepath.Join(os.Getenv("ProgramFiles"), "NVIDIA Corporation", "NVSMI", "nvidia-smi.exe"),
+			filepath.Join(os.Getenv("SystemRoot"), "System32", "nvidia-smi.exe"),
+		}
+	}
+	return ndexec.FindBinary([]string{"nvidia-smi"}, installPaths)
 }

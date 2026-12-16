@@ -10,128 +10,128 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-func (m *gpuMetrics) writeGPU(gpu *gpuInfo, charts *gpuCharts) {
-	labels := charts.labels
-	rx, tx := parseReading(gpu.RxUtil)*1024, parseReading(gpu.TxUtil)*1024
-	maxBW := calcMaxPCIEBandwidth(gpu)
-	m.readings.ObserveFields(map[string]float64{
-		"pcie_rx":             math.Trunc(rx),
-		"pcie_tx":             math.Trunc(tx),
-		"pcie_rx_utilization": pcieUtilization(rx, maxBW),
-		"pcie_tx_utilization": pcieUtilization(tx, maxBW),
-		"temperature":         math.Trunc(parseReading(gpu.Temperature)),
-		"graphics_clock":      math.Trunc(parseReading(gpu.GraphicsClock)),
-		"video_clock":         math.Trunc(parseReading(gpu.VideoClock)),
-		"sm_clock":            math.Trunc(parseReading(gpu.SMClock)),
-		"memory_clock":        math.Trunc(parseReading(gpu.MemoryClock)),
-	}, labels)
-	m.memory.ObserveFields(memoryReadings(gpu.FBMemory, gpu.BAR1Memory), labels)
-
-	// Unknown performance states leave all P-state flags clear.
-	var state metrix.StateSetPoint
-	if slices.Contains(performanceStates, gpu.PerformanceState) {
-		state.States = map[string]bool{gpu.PerformanceState: true}
+func (m *gpuMetrics) writeGPU(gpu *trackedGPU, info *gpuInfo) {
+	m.writePCIe(gpu, info)
+	m.writeClocks(gpu, info)
+	writeReading(m.temperature, info.Temperature, gpu.labels)
+	m.memory.ObserveFields(memoryReadings(info.FBMemory, info.BAR1Memory), gpu.labels)
+	m.writePerformanceState(gpu, info)
+	for _, reading := range gpu.readings {
+		writeReading(reading.metric, reading.value(info), gpu.labels)
 	}
-	m.performance.ObserveStateSet(state, labels)
-
-	write := func(metric metrix.SnapshotMeasureSetGauge, value string) {
-		metric.ObservePoint(metrix.MeasureSetPoint{
-			Values: []float64{math.Trunc(parseReading(value))},
-		}, labels)
+	if gpu.hasMIGMode {
+		m.writeMIGMode(gpu, info)
 	}
-	if charts.fan {
-		write(m.fan, gpu.FanSpeed)
-	}
-	if charts.utilization {
-		write(m.utilization, gpu.GPUUtil)
-	}
-	if charts.memoryUtilization {
-		write(m.memoryUtilization, gpu.MemoryUtil)
-	}
-	if charts.decoder {
-		write(m.decoder, gpu.DecoderUtil)
-	}
-	if charts.encoder {
-		write(m.encoder, gpu.EncoderUtil)
-	}
-	if charts.voltage {
-		write(m.voltage, gpu.Voltage)
-	}
-	if charts.power {
-		write(m.power, gpu.powerDraw())
-	}
-	if charts.mig {
-		m.writeMIGMode(gpu, labels)
-	}
+	m.writeMIGMemory(gpu, info)
 }
 
-// A missing mode makes both flags and the count unavailable. A StateSet cannot represent those gaps.
-func (m *gpuMetrics) writeMIGMode(gpu *gpuInfo, labels metrix.LabelSet) {
-	var enabled, disabled, count float64
-	if isValidValue(gpu.MIGMode) {
-		switch strings.ToLower(gpu.MIGMode) {
+func (m *gpuMetrics) writePCIe(gpu *trackedGPU, info *gpuInfo) {
+	const kib = 1024
+	rx, tx := parseReading(info.RxUtil)*kib, parseReading(info.TxUtil)*kib
+	maxRate := info.maxPCIeRate()
+	m.pcie.ObserveFields(map[string]metrix.SampleValue{
+		"rx":             rx,
+		"tx":             tx,
+		"rx_utilization": pcieUtilization(rx, maxRate),
+		"tx_utilization": pcieUtilization(tx, maxRate),
+	}, gpu.labels)
+}
+
+// pcieUtilization returns hundredths of a percent; the chart divides them by 100. A transfer direction without a
+// reading counts as idle when the link capacity is known.
+func pcieUtilization(rate, maxRate float64) float64 {
+	if math.IsNaN(rate) {
+		rate = 0
+	}
+	return rate * 100 / maxRate * 100
+}
+
+func (m *gpuMetrics) writeClocks(gpu *trackedGPU, info *gpuInfo) {
+	m.clock.ObserveFields(map[string]metrix.SampleValue{
+		"graphics": parseReading(info.GraphicsClock),
+		"video":    parseReading(info.VideoClock),
+		"sm":       parseReading(info.SMClock),
+		"memory":   parseReading(info.MemoryClock),
+	}, gpu.labels)
+}
+
+// writePerformanceState clears every state when the GPU reports none or an unknown one.
+func (m *gpuMetrics) writePerformanceState(gpu *trackedGPU, info *gpuInfo) {
+	var point metrix.StateSetPoint
+	if slices.Contains(performanceStates, info.PerformanceState) {
+		point.States = map[string]bool{info.PerformanceState: true}
+	}
+	m.performanceState.ObserveStateSet(point, gpu.labels)
+}
+
+// writeMIGMode uses a measure set for the mode because a state set cannot represent an unavailable mode.
+func (m *gpuMetrics) writeMIGMode(gpu *trackedGPU, info *gpuInfo) {
+	enabled, disabled, devices := math.NaN(), math.NaN(), math.NaN()
+	if isValidValue(info.MIGMode) {
+		enabled, disabled, devices = 0, 0, float64(len(info.MIGDevices))
+		switch strings.ToLower(info.MIGMode) {
 		case "enabled":
 			enabled = 1
 		case "disabled":
 			disabled = 1
 		}
-		count = float64(len(gpu.MIGDevices))
-	} else {
-		enabled, disabled, count = math.NaN(), math.NaN(), math.NaN()
 	}
-	m.mig.ObserveFields(map[string]float64{
+	m.migMode.ObserveFields(map[string]metrix.SampleValue{
 		"enabled":  enabled,
 		"disabled": disabled,
-		"devices":  count,
-	}, labels)
+		"devices":  devices,
+	}, gpu.labels)
 }
 
-// Preserve the existing PCIe convention. With a known link capacity an unavailable
-// transfer direction has zero utilization, while its byte rate remains a gap.
-func pcieUtilization(rate, maxBW float64) float64 {
-	if maxBW <= 0 || math.IsNaN(maxBW) {
-		return math.NaN()
-	}
-	if math.IsNaN(rate) {
-		return 0
-	}
-	return math.Trunc(rate * 100 / maxBW * 100)
-}
-
-// Several compute instances can share a GPU instance. The charts identify the GPU
-// instance, so keep the last valid reading of each field within this sample.
-func (m *gpuMetrics) writeMIGDevices(gpu *gpuInfo, labels map[migKey]metrix.LabelSet) {
-	instances := make(map[migKey]map[string]float64)
-	for _, device := range gpu.MIGDevices {
-		key := migKey{
-			uuid:       gpu.UUID,
-			instanceID: device.GPUInstanceID,
-		}
-		if _, ok := labels[key]; !ok {
+// writeMIGMemory writes one point per GPU instance. The compute instances of a GPU instance share its memory but are
+// listed as separate devices, so the last available value of each field wins.
+func (m *gpuMetrics) writeMIGMemory(gpu *trackedGPU, info *gpuInfo) {
+	instances := make(map[string]map[string]metrix.SampleValue)
+	for _, device := range info.MIGDevices {
+		id := device.GPUInstanceID
+		if !isValidValue(id) {
 			continue
 		}
-		values := memoryReadings(device.FBMemory, device.BAR1Memory)
-		if previous := instances[key]; previous != nil {
-			for field, v := range values {
-				if math.IsNaN(v) {
-					values[field] = previous[field]
-				}
+		readings := memoryReadings(device.FBMemory, device.BAR1Memory)
+		for field, previous := range instances[id] {
+			if math.IsNaN(readings[field]) {
+				readings[field] = previous
 			}
 		}
-		instances[key] = values
+		instances[id] = readings
 	}
-	for key, values := range instances {
-		m.migMemory.ObserveFields(values, labels[key])
+
+	for id, readings := range instances {
+		m.migMemory.ObserveFields(readings, m.meter.LabelSet(
+			metrix.Label{
+				Key:   "gpu_uuid",
+				Value: gpu.uuid,
+			},
+			metrix.Label{
+				Key:   "gpu_product_name",
+				Value: gpu.productName,
+			},
+			metrix.Label{
+				Key:   "gpu_instance_id",
+				Value: id,
+			},
+		))
 	}
 }
 
-func memoryReadings(fb, bar1 memoryUsage) map[string]float64 {
+func memoryReadings(fb, bar1 memoryUsage) map[string]metrix.SampleValue {
 	const mib = 1024 * 1024
-	return map[string]float64{
-		"fb_free":     math.Trunc(parseReading(fb.Free) * mib),
-		"fb_used":     math.Trunc(parseReading(fb.Used) * mib),
-		"fb_reserved": math.Trunc(parseReading(fb.Reserved) * mib),
-		"bar1_free":   math.Trunc(parseReading(bar1.Free) * mib),
-		"bar1_used":   math.Trunc(parseReading(bar1.Used) * mib),
+	return map[string]metrix.SampleValue{
+		"fb_free":     parseReading(fb.Free) * mib,
+		"fb_used":     parseReading(fb.Used) * mib,
+		"fb_reserved": parseReading(fb.Reserved) * mib,
+		"bar1_free":   parseReading(bar1.Free) * mib,
+		"bar1_used":   parseReading(bar1.Used) * mib,
 	}
+}
+
+func writeReading(metric metrix.SnapshotMeasureSetGauge, value string, labels metrix.LabelSet) {
+	metric.ObservePoint(metrix.MeasureSetPoint{
+		Values: []metrix.SampleValue{parseReading(value)},
+	}, labels)
 }

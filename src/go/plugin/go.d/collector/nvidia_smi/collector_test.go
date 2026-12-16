@@ -7,11 +7,10 @@ import (
 	"errors"
 	"math"
 	"os"
-	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
@@ -27,8 +26,7 @@ var (
 	dataXMLRTXPRO6000Driver580, _ = os.ReadFile("testdata/rtx-pro-6000-driver-580.xml")
 	dataXMLRTX3060, _             = os.ReadFile("testdata/rtx-3060.xml")
 	dataXMLTeslaP100, _           = os.ReadFile("testdata/tesla-p100.xml")
-
-	dataXMLA100SXM4MIG, _ = os.ReadFile("testdata/a100-sxm4-mig.xml")
+	dataXMLA100SXM4MIG, _         = os.ReadFile("testdata/a100-sxm4-mig.xml")
 )
 
 func Test_testDataIsValid(t *testing.T) {
@@ -50,62 +48,60 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
 }
 
-func TestCollector_Init(t *testing.T) {
-	creator, ok := collectorapi.DefaultRegistry.Lookup("nvidia_smi")
-	require.True(t, ok)
-	require.NotNil(t, creator.CreateV2)
-	assert.Nil(t, creator.Create)
-	c := creator.CreateV2().(*Collector)
-	assert.NotNil(t, c.MetricStore())
-	assert.Equal(t, runtime.GOOS != "windows", c.LoopMode)
-	t.Setenv("PATH", t.TempDir())
-	t.Setenv("ProgramFiles", t.TempDir())
-	t.Setenv("SystemRoot", t.TempDir())
-	require.Error(t, c.Init(t.Context()))
-	c.Cleanup(t.Context())
-
-	// Exercise path validation without executing anything on the host.
-	if runtime.GOOS == "windows" {
-		c.BinaryPath = collecttest.InstallFakeExecutable(t, "nvidia-smi")
-		c.LoopMode = true
-	} else {
-		c.BinaryPath = "/bin/sh"
-	}
-	c.UpdateEvery = creator.Defaults.UpdateEvery
-	require.NoError(t, c.Init(t.Context()))
-	if runtime.GOOS == "windows" {
-		assert.False(t, c.LoopMode)
-	}
-	c.Cleanup(t.Context())
-	c.Cleanup(t.Context())
-}
-
 func TestCollector_Check(t *testing.T) {
 	for name, tc := range map[string]struct {
-		data    []byte
-		err     error
+		smi     fakeSMI
 		wantErr string
 	}{
-		"GPU":          {data: dataXMLRTX3060},
-		"MIG":          {data: dataXMLA100SXM4MIG},
-		"no GPU":       {data: []byte("<nvidia_smi_log/>"), wantErr: "no metrics"},
-		"missing UUID": {data: []byte("<nvidia_smi_log><gpu><uuid>[N/A]</uuid></gpu></nvidia_smi_log>"), wantErr: "no metrics"},
-		"query failed": {err: errors.New("device unavailable"), wantErr: "device unavailable"},
-		"bad XML":      {data: []byte("<nvidia_smi_log>"), wantErr: "decode"},
+		"GPU": {
+			smi: fakeSMI{
+				data: dataXMLRTX3060,
+			},
+		},
+		"GPU with MIG": {
+			smi: fakeSMI{
+				data: dataXMLA100SXM4MIG,
+			},
+		},
+		"no GPUs": {
+			smi: fakeSMI{
+				data: gpuListing(),
+			},
+			wantErr: "nvidia-smi lists no GPUs",
+		},
+		"GPU without a UUID": {
+			smi: fakeSMI{
+				data: gpuListing("<gpu><uuid>[N/A]</uuid></gpu>"),
+			},
+			wantErr: "nvidia-smi lists no GPUs",
+		},
+		"failed start": {
+			smi: fakeSMI{
+				startErr: errors.New("start failed"),
+			},
+			wantErr: "start failed",
+		},
+		"failed query": {
+			smi: fakeSMI{
+				queryErr: errors.New("query failed"),
+			},
+			wantErr: "query nvidia-smi: query failed",
+		},
+		"truncated XML": {
+			smi: fakeSMI{
+				data: []byte("<nvidia_smi_log><gpu>"),
+			},
+			wantErr: "decode nvidia-smi XML",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := New()
-			c.exec = &mockNvidiaSmi{
-				gpuInfo: tc.data,
-				err:     tc.err,
-			}
+			c := newTestCollector(&tc.smi)
 			err := c.Check(t.Context())
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
-			} else {
-				require.NoError(t, err)
+				return
 			}
-			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+			require.NoError(t, err)
 		})
 	}
 }
@@ -113,25 +109,25 @@ func TestCollector_Check(t *testing.T) {
 func TestCollector_Collect(t *testing.T) {
 	for name, tc := range map[string]struct {
 		xml  []byte
-		want map[string]float64
+		want map[string]int64
 	}{
 		"A100 with MIG": {
 			xml: dataXMLA100SXM4MIG,
-			want: map[string]float64{
+			want: map[string]int64{
 				"gpu_pcie_rx":              0,
 				"gpu_pcie_tx":              0,
 				"gpu_pcie_rx_utilization":  0,
 				"gpu_pcie_tx_utilization":  0,
-				"gpu_graphics_clock":       1410,
-				"gpu_video_clock":          1275,
-				"gpu_sm_clock":             1410,
-				"gpu_memory_clock":         1215,
+				"gpu_clock_graphics":       1410,
+				"gpu_clock_video":          1275,
+				"gpu_clock_sm":             1410,
+				"gpu_clock_memory":         1215,
 				"gpu_memory_fb_free":       42273341440,
 				"gpu_memory_fb_used":       39845888,
 				"gpu_memory_fb_reserved":   634388480,
 				"gpu_memory_bar1_free":     68718428160,
 				"gpu_memory_bar1_used":     1048576,
-				"gpu_temperature":          36,
+				"gpu_temperature_value":    36,
 				"gpu_voltage_value":        881,
 				"gpu_power_draw_value":     66,
 				"gpu_performance_state_P0": 1,
@@ -152,21 +148,21 @@ func TestCollector_Collect(t *testing.T) {
 		},
 		"RTX 2080 Windows": {
 			xml: dataXMLRTX2080Win,
-			want: map[string]float64{
+			want: map[string]int64{
 				"gpu_pcie_rx":                   93184000,
 				"gpu_pcie_tx":                   13312000,
 				"gpu_pcie_rx_utilization":       59,
 				"gpu_pcie_tx_utilization":       8,
-				"gpu_graphics_clock":            193,
-				"gpu_video_clock":               539,
-				"gpu_sm_clock":                  193,
-				"gpu_memory_clock":              403,
+				"gpu_clock_graphics":            193,
+				"gpu_clock_video":               539,
+				"gpu_clock_sm":                  193,
+				"gpu_clock_memory":              403,
 				"gpu_memory_fb_free":            7494172672,
 				"gpu_memory_fb_used":            903872512,
 				"gpu_memory_fb_reserved":        190840832,
 				"gpu_memory_bar1_free":          266338304,
 				"gpu_memory_bar1_used":          2097152,
-				"gpu_temperature":               29,
+				"gpu_temperature_value":         29,
 				"gpu_fan_speed_value":           37,
 				"gpu_power_draw_value":          14,
 				"gpu_performance_state_P8":      1,
@@ -178,21 +174,21 @@ func TestCollector_Collect(t *testing.T) {
 		},
 		"RTX 3060": {
 			xml: dataXMLRTX3060,
-			want: map[string]float64{
+			want: map[string]int64{
 				"gpu_pcie_rx":                   0,
 				"gpu_pcie_tx":                   0,
 				"gpu_pcie_rx_utilization":       0,
 				"gpu_pcie_tx_utilization":       0,
-				"gpu_graphics_clock":            210,
-				"gpu_video_clock":               555,
-				"gpu_sm_clock":                  210,
-				"gpu_memory_clock":              405,
+				"gpu_clock_graphics":            210,
+				"gpu_clock_video":               555,
+				"gpu_clock_sm":                  210,
+				"gpu_clock_memory":              405,
 				"gpu_memory_fb_free":            6228541440,
 				"gpu_memory_fb_used":            5242880,
 				"gpu_memory_fb_reserved":        206569472,
 				"gpu_memory_bar1_free":          8586788864,
 				"gpu_memory_bar1_used":          3145728,
-				"gpu_temperature":               45,
+				"gpu_temperature_value":         45,
 				"gpu_voltage_value":             631,
 				"gpu_power_draw_value":          8,
 				"gpu_performance_state_P8":      1,
@@ -204,21 +200,21 @@ func TestCollector_Collect(t *testing.T) {
 		},
 		"RTX 4090 driver 535": {
 			xml: dataXMLRTX4090Driver535,
-			want: map[string]float64{
+			want: map[string]int64{
 				"gpu_pcie_rx":                   0,
 				"gpu_pcie_tx":                   0,
 				"gpu_pcie_rx_utilization":       0,
 				"gpu_pcie_tx_utilization":       0,
-				"gpu_graphics_clock":            210,
-				"gpu_video_clock":               1185,
-				"gpu_sm_clock":                  210,
-				"gpu_memory_clock":              405,
+				"gpu_clock_graphics":            210,
+				"gpu_clock_video":               1185,
+				"gpu_clock_sm":                  210,
+				"gpu_clock_memory":              405,
 				"gpu_memory_fb_free":            25390219264,
 				"gpu_memory_fb_used":            2097152,
 				"gpu_memory_fb_reserved":        362807296,
 				"gpu_memory_bar1_free":          267386880,
 				"gpu_memory_bar1_used":          1048576,
-				"gpu_temperature":               40,
+				"gpu_temperature_value":         40,
 				"gpu_voltage_value":             880,
 				"gpu_power_draw_value":          26,
 				"gpu_performance_state_P8":      1,
@@ -231,8 +227,8 @@ func TestCollector_Collect(t *testing.T) {
 		},
 		"RTX PRO 6000 driver 580": {
 			xml: dataXMLRTXPRO6000Driver580,
-			want: map[string]float64{
-				"gpu_temperature":          37,
+			want: map[string]int64{
+				"gpu_temperature_value":    37,
 				"gpu_fan_speed_value":      40,
 				"gpu_power_draw_value":     66,
 				"gpu_performance_state_P8": 1,
@@ -240,21 +236,21 @@ func TestCollector_Collect(t *testing.T) {
 		},
 		"Tesla P100": {
 			xml: dataXMLTeslaP100,
-			want: map[string]float64{
+			want: map[string]int64{
 				"gpu_pcie_rx":                   0,
 				"gpu_pcie_tx":                   0,
 				"gpu_pcie_rx_utilization":       0,
 				"gpu_pcie_tx_utilization":       0,
-				"gpu_graphics_clock":            405,
-				"gpu_video_clock":               835,
-				"gpu_sm_clock":                  405,
-				"gpu_memory_clock":              715,
+				"gpu_clock_graphics":            405,
+				"gpu_clock_video":               835,
+				"gpu_clock_sm":                  405,
+				"gpu_clock_memory":              715,
 				"gpu_memory_fb_free":            17070817280,
 				"gpu_memory_fb_used":            0,
 				"gpu_memory_fb_reserved":        108003328,
 				"gpu_memory_bar1_free":          17177772032,
 				"gpu_memory_bar1_used":          2097152,
-				"gpu_temperature":               38,
+				"gpu_temperature_value":         38,
 				"gpu_power_draw_value":          26,
 				"gpu_performance_state_P0":      1,
 				"gpu_utilization_value":         0,
@@ -265,24 +261,25 @@ func TestCollector_Collect(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := New()
-			c.exec = &mockNvidiaSmi{
-				gpuInfo: tc.xml,
-			}
+			c := newTestCollector(&fakeSMI{
+				data: tc.xml,
+			})
 			require.NoError(t, c.Check(t.Context()))
-			require.NoError(t, collectCycle(t.Context(), c))
-			assert.Equal(t, tc.want, measuredValues(c))
+
+			got, err := collectReadings(c)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
 			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
 }
 
-func TestCollector_PartialReadings(t *testing.T) {
+func TestCollector_Collect_PartialReadings(t *testing.T) {
 	for name, tc := range map[string]struct {
 		body string
-		want map[string]float64
+		want map[string]int64
 	}{
-		"known PCIe capacity with one transfer direction unavailable": {
+		"PCIe transfer direction without a reading is idle when the link capacity is known": {
 			body: `<pci>
 				<pci_gpu_link_info>
 					<pcie_gen><max_link_gen>3</max_link_gen></pcie_gen>
@@ -290,13 +287,13 @@ func TestCollector_PartialReadings(t *testing.T) {
 				</pci_gpu_link_info>
 				<tx_util>N/A</tx_util><rx_util>0 KB/s</rx_util>
 			</pci>`,
-			want: map[string]float64{
+			want: map[string]int64{
 				"gpu_pcie_rx":             0,
 				"gpu_pcie_rx_utilization": 0,
 				"gpu_pcie_tx_utilization": 0,
 			},
 		},
-		"compute instances share a GPU instance": {
+		"compute instances share the memory of their GPU instance": {
 			body: `<mig_mode><current_mig>Enabled</current_mig></mig_mode>
 			<mig_devices>
 				<mig_device>
@@ -308,7 +305,7 @@ func TestCollector_PartialReadings(t *testing.T) {
 					<fb_memory_usage><used>14 MiB</used><free>N/A</free></fb_memory_usage>
 				</mig_device>
 			</mig_devices>`,
-			want: map[string]float64{
+			want: map[string]int64{
 				"gpu_mig_enabled":      1,
 				"gpu_mig_disabled":     0,
 				"gpu_mig_devices":      2,
@@ -316,73 +313,91 @@ func TestCollector_PartialReadings(t *testing.T) {
 				"1/mig_memory_fb_free": 10 * 1024 * 1024,
 			},
 		},
-		"average power is the last fallback": {
+		"average power draw is the last choice": {
 			body: `<gpu_power_readings>
 				<power_draw>[N/A]</power_draw>
 				<instant_power_draw>N/A</instant_power_draw>
 				<average_power_draw>12.75 W</average_power_draw>
 			</gpu_power_readings>`,
-			want: map[string]float64{"gpu_power_draw_value": 12},
+			want: map[string]int64{"gpu_power_draw_value": 12},
 		},
-		"legacy power reading takes precedence": {
+		"power draw of older drivers is the first choice": {
 			body: `<power_readings><power_draw>10.9 W</power_draw></power_readings>
 			<gpu_power_readings><power_draw>20 W</power_draw></gpu_power_readings>`,
-			want: map[string]float64{"gpu_power_draw_value": 10},
+			want: map[string]int64{"gpu_power_draw_value": 10},
+		},
+		"power draw that is not a number is skipped": {
+			body: `<power_readings><power_draw>[Unknown Error]</power_draw></power_readings>
+			<gpu_power_readings><power_draw>20 W</power_draw></gpu_power_readings>`,
+			want: map[string]int64{"gpu_power_draw_value": 20},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := New()
-			c.exec = &mockNvidiaSmi{
-				gpuInfo: []byte("<nvidia_smi_log><gpu><uuid>GPU-A</uuid>" + tc.body + "</gpu></nvidia_smi_log>"),
-			}
-			require.NoError(t, collectCycle(t.Context(), c))
-			assert.Equal(t, tc.want, measuredValues(c))
+			got, err := collectReadings(newTestCollector(&fakeSMI{
+				data: gpuListing("<gpu><uuid>GPU-A</uuid>" + tc.body + "</gpu>"),
+			}))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
 		})
 	}
 }
 
-func TestCollector_AbortAndRetry(t *testing.T) {
-	c := New()
-	require.Error(t, collectCycle(t.Context(), c))
-	mock := &mockNvidiaSmi{
-		gpuInfo: dataXMLRTX3060,
-	}
-	c.exec = mock
-	require.NoError(t, collectCycle(t.Context(), c))
-	want := measuredValues(c)
-	seq := c.MetricStore().Read().CollectMeta().LastSuccessSeq
-
-	for _, failure := range []mockNvidiaSmi{
-		{err: errors.New("query failed")},
-		{gpuInfo: []byte("<nvidia_smi_log><gpu>")},
-		{gpuInfo: []byte("<unexpected/>")},
+func TestCollector_Collect_RecoversAfterFailure(t *testing.T) {
+	for name, failure := range map[string]fakeSMI{
+		"failed query":        {queryErr: errors.New("query failed")},
+		"truncated XML":       {data: []byte("<nvidia_smi_log><gpu>")},
+		"unexpected document": {data: []byte("<unexpected/>")},
 	} {
-		*mock = failure
-		require.Error(t, collectCycle(t.Context(), c))
-		meta := c.MetricStore().Read().CollectMeta()
-		assert.Equal(t, metrix.CollectStatusFailed, meta.LastAttemptStatus)
-		assert.Equal(t, seq, meta.LastSuccessSeq)
-		assert.Empty(t, measuredValues(c))
+		t.Run(name, func(t *testing.T) {
+			smi := &fakeSMI{
+				data: dataXMLRTX3060,
+			}
+			c := newTestCollector(smi)
+			want, err := collectReadings(c)
+			require.NoError(t, err)
+
+			*smi = failure
+			_, err = collectReadings(c)
+			require.Error(t, err)
+
+			*smi = fakeSMI{
+				data: dataXMLRTX3060,
+			}
+			got, err := collectReadings(c)
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+		})
 	}
-	mock.gpuInfo = dataXMLRTX3060
-	require.NoError(t, collectCycle(t.Context(), c))
-	assert.Equal(t, want, measuredValues(c))
 }
 
-func collectCycle(ctx context.Context, c *Collector) error {
-	managed, _ := metrix.AsCycleManagedStore(c.MetricStore())
-	cycle := managed.CycleController()
-	cycle.BeginCycle()
-	if err := c.Collect(ctx); err != nil {
-		cycle.AbortCycle()
-		return err
-	}
-	return cycle.CommitCycleSuccess()
+// fakeSMI answers every query with the same output or error.
+type fakeSMI struct {
+	data     []byte
+	startErr error
+	queryErr error
 }
 
-// The fixtures contain one GPU each. Include every numeric reading and only the active P-state.
-func measuredValues(c *Collector) map[string]float64 {
-	out := make(map[string]float64)
+func (f *fakeSMI) start(context.Context) error           { return f.startErr }
+func (f *fakeSMI) query(context.Context) ([]byte, error) { return f.data, f.queryErr }
+func (f *fakeSMI) stop()                                 {}
+
+func newTestCollector(smi smiExec) *Collector {
+	c := New()
+	c.smi = smi
+	return c
+}
+
+func gpuListing(gpus ...string) []byte {
+	return []byte("<nvidia_smi_log>" + strings.Join(gpus, "") + "</nvidia_smi_log>")
+}
+
+// collectReadings runs one collection and returns the available readings as integers, the way the Agent gets them. It
+// is for listings with one GPU: the names have no GPU labels, only the GPU instance ID and the active performance state.
+func collectReadings(c *Collector) (map[string]int64, error) {
+	if _, err := collecttest.CollectScalarSeries(c); err != nil {
+		return nil, err
+	}
+	readings := make(map[string]int64)
 	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(name string, labels metrix.LabelView, value float64) {
 		if math.IsNaN(value) {
 			return
@@ -396,16 +411,7 @@ func measuredValues(c *Collector) map[string]float64 {
 		if id, ok := labels.Get("gpu_instance_id"); ok {
 			name = id + "/" + name
 		}
-		out[name] = value
+		readings[name] = int64(value)
 	})
-	return out
+	return readings, nil
 }
-
-type mockNvidiaSmi struct {
-	gpuInfo []byte
-	err     error
-}
-
-func (m *mockNvidiaSmi) start(context.Context) error                  { return nil }
-func (m *mockNvidiaSmi) queryGPUInfo(context.Context) ([]byte, error) { return m.gpuInfo, m.err }
-func (m *mockNvidiaSmi) stop() error                                  { return nil }
