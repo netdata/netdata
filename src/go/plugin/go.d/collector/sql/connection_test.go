@@ -26,10 +26,18 @@ func TestCollector_ConnectionErrorsHideCredentials(t *testing.T) {
 		driver    string
 		dsn       string
 		cloudAuth cloudauth.Config
+		wantErr   string // checked when set
 	}{
-		"mysql":                 {driver: driverMySQL, dsn: "netdata:" + secret + "@tcp(127.0.0.1:1)/"},
-		"mysql without a slash": {driver: driverMySQL, dsn: "netdata:" + secret + "@tcp(127.0.0.1:1)"},
-		"pgx url":               {driver: driverPostgres, dsn: "postgres://netdata:" + secret + "@127.0.0.1:1/db"},
+		"mysql":                    {driver: driverMySQL, dsn: "netdata:" + secret + "@tcp(127.0.0.1:1)/"},
+		"mysql without a slash":    {driver: driverMySQL, dsn: "netdata:" + secret + "@tcp(127.0.0.1:1)"},
+		"mysql without an at sign": {driver: driverMySQL, dsn: "netdata:" + secret + "tcp(127.0.0.1:1)/"},
+		"mysql without a protocol": {driver: driverMySQL, dsn: "netdata:" + secret + "/db"},
+		"mysql with a pgx dsn": {
+			driver: driverMySQL,
+			dsn:    "user=netdata password=" + secret + " host=/var/run/postgresql",
+		},
+		"mysql slash in password": {driver: driverMySQL, dsn: "netdata:" + secret + "/x@tcp(127.0.0.1:1)"},
+		"pgx url":                 {driver: driverPostgres, dsn: "postgres://netdata:" + secret + "@127.0.0.1:1/db"},
 		"pgx url parameter": {
 			driver: driverPostgres,
 			dsn:    "postgres://127.0.0.1:1/db?user=netdata&password=" + secret,
@@ -42,6 +50,12 @@ func TestCollector_ConnectionErrorsHideCredentials(t *testing.T) {
 			driver: driverPostgres,
 			dsn:    "host=127.0.0.1 port=1 user=netdata password=" + secret,
 		},
+		"pgx spaced keywords": {
+			driver:  driverPostgres,
+			dsn:     "host = 127.0.0.1 port = 1 password = " + secret + " sslmode=verify-full sslrootcert=/missing.pem",
+			wantErr: "connect to pgx: open /missing.pem:",
+		},
+		"pgx space in password":    {driver: driverPostgres, dsn: "host=127.0.0.1 port=1 password=a " + secret},
 		"pgx invalid keywords":     {driver: driverPostgres, dsn: "host=127.0.0.1 port=bad password=" + secret},
 		"oracle":                   {driver: driverOracle, dsn: "oracle://netdata:" + secret + "@127.0.0.1:1/db"},
 		"oracle invalid url":       {driver: driverOracle, dsn: "oracle://netdata:" + secret + "%zz@127.0.0.1:1/db"},
@@ -83,6 +97,7 @@ func TestCollector_ConnectionErrorsHideCredentials(t *testing.T) {
 
 			require.Error(t, err)
 			assert.NotContains(t, err.Error(), secret)
+			assert.ErrorContains(t, err, tc.wantErr)
 			assert.Nil(t, c.db)
 		})
 	}
