@@ -187,7 +187,7 @@ modules:
             fix: |
               Read the error text. If `ndsudo` is missing or cannot be executed, repair or reinstall Netdata.
           - error: intel_gpu_top stopped producing records
-            cause: "`intel_gpu_top` runs, but printed no complete sample for three times its sampling interval (2.7 to 7.5 seconds, depending on `update_every`)."
+            cause: "`intel_gpu_top` runs, but printed no complete sample for 3.7 to 8.5 seconds, depending on `update_every`."
             fix: |
               Run `sudo intel_gpu_top -J -s 1000` (add `-d` and the value of `device` if it is set). It must print a new sample every second.
           - error: intel_gpu_top reported no engines

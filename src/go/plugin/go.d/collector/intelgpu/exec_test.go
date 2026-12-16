@@ -58,6 +58,16 @@ func waitCheck(t *testing.T, done <-chan error) error {
 	}
 }
 
+// sendFirstSamples makes the fake print the sample of its start, which covers almost no time, and then a complete one.
+func sendFirstSamples(t *testing.T, conn *streamexectest.Conn) {
+	t.Helper()
+	sendSample(t, conn, []byte(`{
+	"frequency": {"actual": 999999},
+	"engines": {"Startup": {"busy": 100}}
+}`))
+	sendSample(t, conn, dataSampleJSON)
+}
+
 // sendSample makes the fake print a sample as intel_gpu_top does once the next one starts: its object, with "," after
 // the closing brace.
 func sendSample(t *testing.T, conn *streamexectest.Conn, data []byte) {
@@ -88,12 +98,12 @@ func TestGPUTopProcess_Arguments(t *testing.T) {
 }
 
 func TestGPUTopProcess_Collects(t *testing.T) {
-	// The first sample may take the stall timeout (7.5s at this interval), which leaves room for a slow fake start.
+	// The first sample may take the stall timeout (8.5s at this interval), which leaves room for a slow fake start.
 	c, fake := newProcessCollector(t, 3, "")
 	done := goCheck(c)
 	conn := fake.Accept(t)
 	conn.Raw(t, "[\n\n") // intel_gpu_top opens its JSON array before the first sample
-	sendSample(t, conn, dataSampleJSON)
+	sendFirstSamples(t, conn)
 	require.NoError(t, waitCheck(t, done))
 	assertSampleReadings(t, c)
 
@@ -125,7 +135,7 @@ func TestGPUTopProcess_CheckFailures(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			// The stall timeout at this interval (7.5s) leaves room for a slow fake start before the failure.
+			// The stall timeout at this interval (8.5s) leaves room for a slow fake start before the failure.
 			c, fake := newProcessCollector(t, 3, "")
 			if tc.prepare != nil {
 				tc.prepare(t)
@@ -143,11 +153,11 @@ func TestGPUTopProcess_CheckFailures(t *testing.T) {
 }
 
 func TestGPUTopProcess_RestartsWithoutSamples(t *testing.T) {
-	// A sample stays current for two sampling intervals (3s); intel_gpu_top is replaced after three (4.5s) without one.
+	// A sample stays current for two sampling intervals (3s); intel_gpu_top is replaced after 5.5s without one.
 	c, fake := newProcessCollector(t, 2, "")
 	done := goCheck(c)
 	conn := fake.Accept(t)
-	sendSample(t, conn, dataSampleJSON)
+	sendFirstSamples(t, conn)
 	require.NoError(t, waitCheck(t, done))
 	assertSampleReadings(t, c)
 
@@ -161,7 +171,7 @@ func TestGPUTopProcess_RestartsWithoutSamples(t *testing.T) {
 	replacement := fake.Accept(t)
 	conn.RequireExited(t)
 
-	sendSample(t, replacement, dataSampleJSON)
+	sendFirstSamples(t, replacement)
 	require.Eventually(t, func() bool { return collectOnce(c) == nil }, 3*time.Second, 20*time.Millisecond)
 	assertSampleReadings(t, c)
 }
@@ -170,7 +180,7 @@ func TestGPUTopProcess_CleanupIsBounded(t *testing.T) {
 	c, fake := newProcessCollector(t, 2, "")
 	done := goCheck(c)
 	conn := fake.Accept(t)
-	sendSample(t, conn, dataSampleJSON)
+	sendFirstSamples(t, conn)
 	require.NoError(t, waitCheck(t, done))
 
 	// An intel_gpu_top that stops writing cannot be ended: Cleanup waits for it at most the stall timeout.
@@ -196,6 +206,8 @@ func TestSamplingInterval(t *testing.T) {
 		// A sample arrives every interval; one missed sample is neither a gap nor a stall.
 		require.Greater(t, timing.MaxSampleAge, interval, "update_every %d", updateEvery)
 		require.Greater(t, timing.StallTimeout, timing.MaxSampleAge, "update_every %d", updateEvery)
+		// The first sample takes two intervals and the time intel_gpu_top needs to start.
+		require.Greater(t, timing.StallTimeout, 2*interval+time.Second, "update_every %d", updateEvery)
 		// Cleanup waits up to the stall timeout for an intel_gpu_top that cannot be signaled.
 		require.Less(t, timing.StallTimeout, lifecycle.DefaultShutdownTimeout, "update_every %d", updateEvery)
 	}

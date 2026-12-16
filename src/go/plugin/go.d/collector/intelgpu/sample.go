@@ -40,8 +40,11 @@ func parseSample(data []byte) (*gpuSample, error) {
 // sampleDecoder assembles each top-level JSON object of the intel_gpu_top output into one sample, from a "{" line to
 // a line starting with "}"; lines outside an object are skipped. intel_gpu_top ends a sample's closing line with ","
 // when it starts the next one; the comma is dropped.
+//
+// The first sample is skipped: intel_gpu_top measures it while it starts, over almost no time.
 type sampleDecoder struct {
-	buf bytes.Buffer
+	buf          bytes.Buffer
+	firstSkipped bool
 }
 
 func (d *sampleDecoder) Decode(line []byte) ([]byte, bool) {
@@ -58,5 +61,9 @@ func (d *sampleDecoder) Decode(line []byte) ([]byte, bool) {
 	}
 	sample := bytes.Clone(d.buf.Bytes())
 	d.buf.Reset()
+	if !d.firstSkipped {
+		d.firstSkipped = true
+		return nil, false
+	}
 	return sample, true
 }

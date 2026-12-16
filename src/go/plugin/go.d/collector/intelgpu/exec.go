@@ -96,14 +96,15 @@ func samplingInterval(updateEvery int) time.Duration {
 	return 900 * time.Millisecond
 }
 
-// sampleTiming keeps a sample current for two sampling intervals and replaces intel_gpu_top after three without one.
-// intel_gpu_top completes a sample only when it starts the next one, so the first sample takes one interval. The
-// stall timeout also bounds Check's wait for the first sample and Cleanup's wait for intel_gpu_top, which go.d.plugin
-// cannot signal, to exit.
+// sampleTiming keeps a sample current for two sampling intervals and replaces intel_gpu_top after three intervals and
+// one second without a sample. The first sample takes two intervals: the decoder skips one, and intel_gpu_top completes
+// a sample only when it starts the next one. The extra second leaves time for intel_gpu_top to start. The stall timeout
+// also bounds Check's wait for the first sample and Cleanup's wait for intel_gpu_top, which go.d.plugin cannot signal,
+// to exit.
 func sampleTiming(interval time.Duration) streamexec.Timing {
 	return streamexec.Timing{
 		MaxSampleAge:    2 * interval,
-		StallTimeout:    3 * interval,
+		StallTimeout:    3*interval + time.Second,
 		RestartDelayMin: time.Second,
 		RestartDelayMax: 30 * time.Second,
 	}

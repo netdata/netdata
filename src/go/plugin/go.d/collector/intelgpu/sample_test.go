@@ -14,6 +14,10 @@ func TestSampleDecoder(t *testing.T) {
 	for _, line := range []string{
 		"[",
 		"",
+		"{", // the first sample is skipped
+		"\t\"engines\": {",
+		"\t}",
+		"},",
 		"{",
 		"\t\"period\": {",
 		"\t\t\"duration\": 900.1,",
