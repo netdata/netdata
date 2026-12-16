@@ -420,6 +420,8 @@ int stream_sender_commit_unittest(void) {
 
     // 4. the upstream session ends while the receiver has the host buffer checked out:
     //    the buffer stays valid until it is released, and then it is dropped, not sent
+    //    (undo the replication flag of case 3 first, or a later commit decrements the global counter of full senders)
+    stream_sender_replication_buffer_full_set(s, false);
     sender_commit_unittest_reset(s);
     sender_commit_unittest_stage(host, "BEGIN2 e\nEND2\n");
     wb = sender_host_buffer(host);
