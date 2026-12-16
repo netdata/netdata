@@ -1,7 +1,7 @@
 version: v1
 context_namespace: pgbouncer
 
-# Preserve the original chart order and retire databases after one successful absence.
+# The charts of a database go away at the first successful poll that does not report it.
 groups:
   - family: client connections
     metrics:
@@ -14,8 +14,8 @@ groups:
           - selector: client_connections_utilization
             name: used
 
-  # The database suffix can start with "time_" or "utilization_". The explicit IDs
-  # keep one chart's base ID from being a prefix of another's.
+  # A chart ID ends with the database name. The explicit IDs keep a name such as
+  # "time_app" from making the ID of another chart.
   - chart_defaults:
       instances:
         by_labels: [database]
@@ -156,7 +156,7 @@ groups:
             priority: 70008
             lifecycle:
               expire_after_cycles: 1
-            # The source reports an average, but the published chart uses incremental.
+            # The value is already an average. The chart has always been incremental.
             algorithm: incremental
             dimensions:
               - selector: avg_xact_time
@@ -205,7 +205,7 @@ groups:
             priority: 70011
             lifecycle:
               expire_after_cycles: 1
-            # The source reports an average, but the published chart uses incremental.
+            # The value is already an average. The chart has always been incremental.
             algorithm: incremental
             dimensions:
               - selector: avg_query_time

@@ -5,7 +5,8 @@ package pgbouncer
 import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
 type metrics struct {
-	meter             metrix.SnapshotMeter
+	meter metrix.SnapshotMeter
+
 	clientUtilization metrix.SnapshotGauge
 
 	clActive    metrix.SnapshotGauge
@@ -37,7 +38,8 @@ type metrics struct {
 func newMetrics(store metrix.CollectorStore) *metrics {
 	meter := store.Write().SnapshotMeter("")
 	return &metrics{
-		meter:             meter,
+		meter: meter,
+
 		clientUtilization: meter.Gauge("client_connections_utilization"),
 
 		clActive:    meter.Gauge("cl_active"),
@@ -65,48 +67,4 @@ func newMetrics(store metrix.CollectorStore) *metrics {
 		totalReceived: meter.Counter("total_received"),
 		totalSent:     meter.Counter("total_sent"),
 	}
-}
-
-func (m *metrics) write(s *snapshot) {
-	var clientConns int64
-	for name, db := range s.dbs {
-		labels := []metrix.LabelSet{m.meter.LabelSet(
-			metrix.Label{Key: "database", Value: name},
-			metrix.Label{Key: "postgres_database", Value: s.postgresNames[name]},
-		)}
-
-		m.clActive.Observe(float64(db.clActive), labels...)
-		m.clWaiting.Observe(float64(db.clWaiting), labels...)
-		m.clCancelReq.Observe(float64(db.clCancelReq), labels...)
-
-		m.svActive.Observe(float64(db.svActive), labels...)
-		m.svIdle.Observe(float64(db.svIdle), labels...)
-		m.svUsed.Observe(float64(db.svUsed), labels...)
-		m.svTested.Observe(float64(db.svTested), labels...)
-		m.svLogin.Observe(float64(db.svLogin), labels...)
-		m.serverUtilization.Observe(float64(calcPercentage(db.currentConnections, db.maxConnections)), labels...)
-
-		m.totalWaitTime.ObserveTotal(float64(db.totalWaitTime), labels...)
-		m.maxWait.Observe(float64(db.maxWait*1e6+db.maxWaitUS), labels...)
-
-		m.totalXactCount.ObserveTotal(float64(db.totalXactCount), labels...)
-		m.totalXactTime.ObserveTotal(float64(db.totalXactTime), labels...)
-		m.avgXactTime.Observe(float64(db.avgXactTime), labels...)
-
-		m.totalQueryCount.ObserveTotal(float64(db.totalQueryCount), labels...)
-		m.totalQueryTime.ObserveTotal(float64(db.totalQueryTime), labels...)
-		m.avgQueryTime.Observe(float64(db.avgQueryTime), labels...)
-
-		m.totalReceived.ObserveTotal(float64(db.totalReceived), labels...)
-		m.totalSent.ObserveTotal(float64(db.totalSent), labels...)
-		clientConns += db.clActive + db.clWaiting + db.clCancelReq
-	}
-	m.clientUtilization.Observe(float64(calcPercentage(clientConns, s.maxClientConn)))
-}
-
-func calcPercentage(value, total int64) int64 {
-	if total == 0 {
-		return 0
-	}
-	return value * 100 / total
 }

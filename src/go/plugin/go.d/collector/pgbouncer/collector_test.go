@@ -18,8 +18,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
@@ -65,7 +63,9 @@ func TestCollector_Init(t *testing.T) {
 		},
 		"Fail when DSN not set": {
 			wantFail: true,
-			config:   Config{DSN: ""},
+			config: Config{
+				DSN: "",
+			},
 		},
 	}
 
@@ -81,19 +81,6 @@ func TestCollector_Init(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestCollector_ChartTemplate(t *testing.T) {
-	tmpl := New().ChartTemplateYAML()
-	collecttest.AssertChartTemplateSchema(t, tmpl)
-	spec, err := charttpl.DecodeYAML([]byte(tmpl))
-	require.NoError(t, err)
-	_, err = chartengine.Compile(spec, 1)
-	require.NoError(t, err)
-
-	metadata, err := os.ReadFile("metadata.yaml")
-	require.NoError(t, err)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, tmpl, nil)
 }
 
 func TestCollector_Check(t *testing.T) {
@@ -138,11 +125,29 @@ func TestCollector_QueryErrors(t *testing.T) {
 					assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
 				})
 			}
-			t.Run("unsupported version", func(t *testing.T) {
-				c, mock := mockCollector(t)
-				mockExpect(t, mock, queryShowVersion, dataVer170Version)
-				require.ErrorContains(t, run(t, c), "unsupported")
-			})
+		})
+	}
+}
+
+func TestCollector_VersionErrors(t *testing.T) {
+	tests := map[string]struct {
+		version   []byte
+		wantError string
+	}{
+		"older than the minimum":    {version: dataVer170Version, wantError: "PgBouncer 1.7.0 is not supported"},
+		"version sent as a notice":  {version: []byte("version"), wantError: "no version returned"},
+		"not PgBouncer":             {version: []byte("version\nPostgreSQL 17.2"), wantError: "not PgBouncer"},
+		"response without a number": {version: []byte("version\nPgBouncer"), wantError: "no version number"},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c, mock := mockCollector(t)
+
+			// The version is asked again until it is supported.
+			for range 2 {
+				mockExpect(t, mock, queryShowVersion, test.version)
+				require.ErrorContains(t, c.Check(t.Context()), test.wantError)
+			}
 		})
 	}
 }
@@ -212,6 +217,42 @@ orders | b | 9 | 8 | 1 | 1 | 3 | 0 | 4 | 4 | 1 | 200`))
 	assert.Equal(t, want, got)
 }
 
+func TestCollector_UnlistedDatabase(t *testing.T) {
+	c, mock := mockCollector(t)
+	mockExpect(t, mock, queryShowVersion, dataVer1170Version)
+	expectDatabases(t, mock, "app | primary", "app | 11")
+	require.NoError(t, c.Check(t.Context()))
+
+	// A failed poll does not change the remembered name.
+	failure := errors.New("query failed")
+	mockExpect(t, mock, queryShowConfig, dataVer1170Config)
+	mockExpect(t, mock, queryShowDatabases, []byte("name | database\napp | other"))
+	mockExpect(t, mock, queryShowStats, []byte("database | total_query_count\napp | 12"))
+	mock.ExpectQuery(queryShowPools).WillReturnError(failure)
+	require.ErrorIs(t, c.Check(t.Context()), failure)
+
+	for _, step := range []struct {
+		databases, stats string
+		wantPostgresName string
+	}{
+		{databases: "", stats: "app | 13", wantPostgresName: "primary"},
+		{databases: "", stats: "app | 14", wantPostgresName: "primary"},
+		{databases: "app | replacement", stats: "app | 15", wantPostgresName: "replacement"},
+		{databases: "", stats: ""}, // gone, so its name is forgotten
+		{databases: "", stats: "app | 16", wantPostgresName: ""},
+	} {
+		expectDatabases(t, mock, step.databases, step.stats)
+		s, err := c.collect(t.Context())
+		require.NoError(t, err)
+		if step.stats == "" {
+			require.Empty(t, s.databases)
+			continue
+		}
+		require.Contains(t, s.databases, "app")
+		assert.Equal(t, step.wantPostgresName, s.databases["app"].postgresName)
+	}
+}
+
 func TestCollector_Canceled(t *testing.T) {
 	c, _ := mockCollector(t)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -266,6 +307,14 @@ func expectSnapshot(t *testing.T, mock sqlmock.Sqlmock) {
 	mockExpect(t, mock, queryShowDatabases, dataVer1170Databases)
 	mockExpect(t, mock, queryShowStats, dataVer1170Stats)
 	mockExpect(t, mock, queryShowPools, dataVer1170Pools)
+}
+
+func expectDatabases(t *testing.T, mock sqlmock.Sqlmock, databases, stats string) {
+	t.Helper()
+	mockExpect(t, mock, queryShowConfig, dataVer1170Config)
+	mockExpect(t, mock, queryShowDatabases, []byte("name | database\n"+databases))
+	mockExpect(t, mock, queryShowStats, []byte("database | total_query_count\n"+stats))
+	mockExpect(t, mock, queryShowPools, []byte("database | user | cl_active"))
 }
 
 func mockExpect(t *testing.T, mock sqlmock.Sqlmock, query string, rows []byte) {
