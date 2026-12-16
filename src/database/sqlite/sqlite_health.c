@@ -2019,6 +2019,19 @@ int sql_alert_config_unittest(void)
         }
     }
 
+    // a key that is not a UUID is skipped, after a valid one as well
+    DICTIONARY *mixed = dictionary_create(DICT_OPTION_SINGLE_THREADED | DICT_OPTION_DONT_OVERWRITE_VALUE);
+    dictionary_set(mixed, uuid_str, NULL, 0);
+    dictionary_set(mixed, "zzz", NULL, 0);
+
+    struct alert_config_readback rb_mixed = { 0 };
+    added = sql_get_alert_configuration(mixed, alert_config_readback_cb, &rb_mixed, false);
+    if (added != 1) {
+        fprintf(stderr, "FAILED [a config hash ID that is not a UUID is skipped]: %d rows returned, want 1\n", added);
+        failed++;
+    }
+    dictionary_destroy(mixed);
+
     failed += alert_config_export_roundtrip(configs, "==gap", "percentage-of-time(==gap) -24h",
                                            RRDR_GROUPING_PERCENTAGE_OF_TIME, ALERT_LOOKUP_TIME_GROUP_CONDITION_EQUAL, NAN);
 
