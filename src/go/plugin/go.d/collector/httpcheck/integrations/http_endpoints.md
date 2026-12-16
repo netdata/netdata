@@ -693,7 +693,7 @@ The value of `url` has no scheme, for example `127.0.0.1:8080`, its port is not 
 
 **Fix**
 
-Start `url` with `http://` or `https://`: `http://127.0.0.1:8080`. Replace special characters in the user name and password with their percent-encoded form, for example `%2F` for `/`, or set them in `username` and `password` instead.
+Start `url` with `http://` or `https://`: `http://127.0.0.1:8080`. If `url` contains a user name and password, remove them and set the `username` and `password` options instead, because the URL appears in the `url` label of every chart.
 
 
 #### parse 'header_match': header '`name`', value '`pattern`': `reason`
