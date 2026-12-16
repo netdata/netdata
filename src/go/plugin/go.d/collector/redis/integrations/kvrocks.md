@@ -35,7 +35,7 @@ Monitor Kvrocks servers: latency, throughput, clients, memory, keys, commands, a
 The **Top Queries** Function lists the slowest recent commands from the slow log of the server.
 
 
-Netdata connects to the server in `address` over TCP or a Unix socket, with or without TLS, and keeps one connection open. It runs these commands and changes nothing on the server:
+Netdata connects to the server in `address` over TCP or a Unix socket, with or without TLS, and keeps one connection open. Each Top Queries request opens another one and closes it at the end. Netdata runs these commands and changes nothing on the server:
 
 | Command | Used for | When |
 |:---|:---|:---|
@@ -373,7 +373,7 @@ The slow log is a short history that the server keeps in memory: 128 commands by
 | Require Cloud | yes |
 | Performance | Every request runs one `SLOWLOG GET`. It reads a short list from the memory of the server, so the cost is low. |
 | Security | Command arguments can contain keys and values, including personal data. Restrict access to authorized people, or turn the Function off with `functions.top_queries.disabled`. |
-| Availability | Needs a job that is connected to the server. The request returns HTTP 503 while the job starts, HTTP 500 when the server refuses the command, and HTTP 504 when the server does not answer in time. |
+| Availability | Needs a job that is connected to the server. The request returns HTTP 503 while the job starts, HTTP 500 when the server refuses the command, and HTTP 504 when it takes longer than `functions.top_queries.timeout`. |
 
 #### Prerequisites
 
