@@ -120,7 +120,7 @@
   "uiSchema": {
     "source": {
       "ui:placeholder": "example.com",
-      "ui:help": "Write an international domain name in Punycode: `xn--bcher-kva.com`, not `bücher.com`.\n\nThe registry must publish the expiration date over WHOIS. Some do not, for example those of `.de`, `.eu`, `.dev` and `.uk`."
+      "ui:help": "Write an international domain name in Punycode: `xn--bcher-kva.com`, not `bücher.com`.\n\nThe registry or the registrar must publish the expiration date over WHOIS. This is not the case for some top-level domains, for example `.de`, `.eu`, `.dev` and `.uk`."
     },
     "timeout": {
       "ui:help": "A lookup asks up to three servers, one after another, and waits this long for each. Accepts decimals, for example `1.5`."

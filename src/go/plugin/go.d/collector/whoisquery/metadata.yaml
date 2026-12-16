@@ -57,9 +57,9 @@ modules:
     setup:
       prerequisites:
         list:
-          - title: Check that the registry publishes the expiration date
+          - title: Check that WHOIS provides the expiration date
             description: |
-              Netdata can monitor a domain only when the registry of its top-level domain has a WHOIS server and publishes the expiration date there. This works for `.com`, `.net`, and `.org`, among others, but not for every top-level domain:
+              Netdata can monitor a domain only when the registry of its top-level domain has a WHOIS server, and the registry or the registrar publishes the expiration date over WHOIS. This works for `.com`, `.net`, and `.org`, among others, but not for every top-level domain:
 
               | Top-level domain | Why it does not work |
               |:---|:---|
@@ -72,6 +72,8 @@ modules:
               whois -h whois.iana.org com | grep '^whois:'
               whois -h whois.verisign-grs.com example.com | grep -i expir
               ```
+
+              If the record has no date but names a `Registrar WHOIS Server`, look for the date there too.
           - title: Allow connections to WHOIS servers
             description: |
               If a firewall limits outgoing connections of the Agent host, allow TCP port 43. The WHOIS servers depend on the domain, so do not limit the rule to fixed addresses. To check the connection:
@@ -179,11 +181,11 @@ modules:
             cause: The registry does not know this domain. It is misspelled, not registered, or not a registered domain by itself, such as a subdomain or a URL.
             fix: Set `source` to the registered domain only, for example `example.com` instead of `www.example.com` or `https://example.com`.
           - error: "no expiration date in the WHOIS record"
-            cause: The registry does not publish the expiration date, as for `.de` and `.eu`, or the domain name contains letters such as `ü`.
+            cause: Neither the registry nor the registrar publishes the expiration date, as for `.de` and `.eu`, or the domain name contains letters such as `ü`.
             fix: |
               Write an international domain name in Punycode, for example `xn--bcher-kva.com` for `bücher.com`.
 
-              If the registry does not publish the date, this integration cannot monitor the domain.
+              If the date is not published, this integration cannot monitor the domain.
           - error: "whois: no whois server found for domain: `domain`"
             cause: The registry of the top-level domain has no WHOIS server, as for `.dev` and `.uk`, or the top-level domain is misspelled.
             fix: |
