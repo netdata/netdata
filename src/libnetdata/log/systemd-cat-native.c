@@ -32,22 +32,28 @@ static inline buffered_reader_ret_t get_next_line(struct buffered_reader *reader
     while(true) {
         if(unlikely(!buffered_reader_next_line(reader, line))) {
             buffered_reader_ret_t ret = buffered_reader_read_timeout(reader, STDIN_FILENO, timeout_ms, verbose);
-            if(unlikely(ret != BUFFERED_READER_READ_OK))
+            if(unlikely(ret != BUFFERED_READER_READ_OK)) {
+                // the input ended without a final newline: return the partial last line first
+                if((ret == BUFFERED_READER_READ_EOF || ret == BUFFERED_READER_READ_POLLHUP) && line->len)
+                    break;
+
                 return ret;
+            }
 
             continue;
         }
-        else {
-            // make sure the buffer is NULL terminated
-            line->buffer[line->len] = '\0';
-
-            // remove the trailing newlines
-            while(line->len && line->buffer[line->len - 1] == '\n')
-                line->buffer[--line->len] = '\0';
-
-            return BUFFERED_READER_READ_OK;
-        }
+        else
+            break;
     }
+
+    // make sure the buffer is NULL terminated
+    line->buffer[line->len] = '\0';
+
+    // remove the trailing newlines
+    while(line->len && line->buffer[line->len - 1] == '\n')
+        line->buffer[--line->len] = '\0';
+
+    return BUFFERED_READER_READ_OK;
 }
 
 static inline size_t copy_replacing_newlines(char *dst, size_t dst_len, const char *src, size_t src_len, const char *newline) {
