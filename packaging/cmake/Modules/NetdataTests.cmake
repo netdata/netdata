@@ -43,6 +43,17 @@ if(OS_LINUX)
             ${JVM_TEST_DIR}/snapshot.c ${JVM_SNAPSHOT_SOURCES} ${JVM_DIR}/perfdata.c)
     target_link_libraries(apps-jvm-snapshot-test PRIVATE pthread)
 
+    if(TARGET apps.plugin)
+        add_executable(apps-jvm-source-test EXCLUDE_FROM_ALL
+                ${JVM_TEST_DIR}/source.c ${JVM_ACQUISITION_SOURCES})
+        target_link_libraries(apps-jvm-source-test PRIVATE pthread)
+        # Exercise the real call boundaries even when the rest of the build uses LTO.
+        set_target_properties(apps-jvm-source-test PROPERTIES INTERPROCEDURAL_OPTIMIZATION FALSE)
+        target_link_options(apps-jvm-source-test PRIVATE
+                -Wl,--wrap=recv -Wl,--wrap=waitpid -Wl,--wrap=jvm_send_job -Wl,--wrap=recvmsg)
+        add_dependencies(apps-jvm-source-test apps-jvm-reader)
+    endif()
+
     foreach(apps_test IN ITEMS stat identity ebpfgo-fd)
         string(REPLACE "-" "_" apps_source "${apps_test}")
         add_executable(apps-${apps_test}-test EXCLUDE_FROM_ALL

@@ -60,6 +60,17 @@ if(ENABLE_PLUGIN_APPS)
 
     add_executable(apps.plugin ${APPS_PLUGIN_FILES})
 
+    if(OS_LINUX)
+        add_executable(apps-jvm-reader
+                ${JVM_DIR}/reader.c ${JVM_DIR}/protocol.c ${JVM_DIR}/perfdata.c)
+        target_compile_definitions(apps-jvm-reader PRIVATE NETDATA_JVM_READER)
+        set(JVM_ACQUISITION_SOURCES
+                ${JVM_SNAPSHOT_SOURCES}
+                ${JVM_DIR}/supervisor.c
+                ${JVM_DIR}/broker.c
+                ${JVM_DIR}/source.c)
+    endif()
+
     target_link_libraries(apps.plugin libnetdata
             "$<$<BOOL:${CAP_FOUND}>:PkgConfig::CAP>"
             "$<$<BOOL:${OS_WINDOWS}>:Version;ntdll>")
