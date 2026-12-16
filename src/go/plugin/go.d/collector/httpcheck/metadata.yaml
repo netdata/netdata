@@ -86,7 +86,7 @@ modules:
               detailed_description: |
                 The URL appears in the `url` label of every chart and in alert notifications, so do not put passwords or tokens in it. Use the options of the Auth group or `headers` for them.
 
-                When you add a job in the UI, **Test** checks the settings and sends one request. It succeeds even if the endpoint is down. The status chart shows the result of the check.
+                When you add a job in the UI, **Test** checks the settings and sends one request. It succeeds even if the endpoint is down, and it does not show the result of the check. To see whether the endpoint is up, submit the job and look at its status chart.
             - name: timeout
               description: HTTP request timeout, in seconds.
               default_value: 1
@@ -117,6 +117,8 @@ modules:
                 ```
 
                 `Host` replaces the host name that the request asks for, for example to reach one virtual host behind a shared address. See [secrets](/src/collectors/SECRETS.md) for the other ways to refer to a secret.
+
+                If you set `Accept-Encoding`, Netdata does not unpack a compressed response. `response_match`, the response length, and the size limit then apply to the compressed body.
             - name: body
               description: Body of the request, for methods such as `POST` and `PUT`.
               default_value: ""
@@ -139,7 +141,7 @@ modules:
               required: false
               group: Request
               detailed_description: |
-                By default, requests use HTTP/1.1. HTTP/2 requests always go directly to the endpoint: the proxy options and the proxy environment variables do not apply to them.
+                By default, requests use HTTP/1.1. HTTP/2 requests always go directly to the endpoint, even if you set `proxy_url` or the proxy environment variables. Leave `proxy_username` and `proxy_password` empty, because the endpoint would receive them.
 
             - name: status_accepted
               description: HTTP status codes of a healthy endpoint. Any other code is reported as `bad_status`.
@@ -172,7 +174,7 @@ modules:
                 | Not set | `yes` | The header is absent. |
                 | Set | `yes` | The header is absent, or its value does not match. |
 
-                A header with an empty value counts as absent. If the response repeats a header, Netdata checks its first value. Netdata unpacks gzip responses and drops their `Content-Encoding` header, so a rule cannot find it.
+                A header with an empty value counts as absent. If the response repeats a header, Netdata checks its first value. By default, Netdata unpacks gzip responses and drops their `Content-Encoding` header. To check that header, set `Accept-Encoding: gzip` in `headers`.
             - name: header_match[].key
               description: Name of the response header to check.
               default_value: ""
@@ -253,7 +255,7 @@ modules:
               required: false
               group: Proxy
               detailed_description: |
-                For an `https://` endpoint, leave `proxy_username` and `proxy_password` empty: Netdata sends them to the endpoint, not to the proxy. Put them in the proxy URL instead: `http://netdata:${env+urienc:PROXY_PASSWORD}@proxy.example.com:3128`.
+                Set `proxy_username` and `proxy_password` only for an `http://` endpoint behind a proxy. In all other cases, the endpoint receives them. For an `https://` endpoint, put them in the proxy URL instead: `http://netdata:${env+urienc:PROXY_PASSWORD}@proxy.example.com:3128`.
             - name: proxy_username
               description: Username for proxy authentication.
               default_value: ""
