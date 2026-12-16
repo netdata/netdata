@@ -77,6 +77,13 @@ if(ENABLE_PLUGIN_APPS)
                 ${JVM_DIR}/identity.c
                 ${JVM_DIR}/publisher.c
                 ${JVM_DIR}/function.c)
+        target_sources(apps.plugin PRIVATE ${JVM_PLUGIN_SOURCES})
+        target_compile_definitions(apps.plugin PRIVATE NETDATA_APPS_JVM NETDATA_JVM_INSTALLED)
+        add_dependencies(apps.plugin apps-jvm-reader)
+        install(TARGETS apps-jvm-reader
+                RUNTIME DESTINATION ${PLUGINS_DEST}
+                PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE
+                COMPONENT plugin-apps)
     endif()
 
     target_link_libraries(apps.plugin libnetdata

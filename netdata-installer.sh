@@ -1014,6 +1014,11 @@ if [ "$(id -u)" -eq 0 ]; then
   run find "${NETDATA_PREFIX}/usr/libexec/netdata" -type f -a -name \*plugin -exec chmod 0750 {} \;
   run find "${NETDATA_PREFIX}/usr/libexec/netdata" -type f -a -name \*.sh -exec chmod 0755 {} \;
 
+  if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/apps-jvm-reader" ]; then
+    run chown "root:${NETDATA_GROUP}" "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/apps-jvm-reader" || exit 1
+    run chmod 0750 "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/apps-jvm-reader" || exit 1
+  fi
+
   if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/apps.plugin" ]; then
     run chown "root:${NETDATA_GROUP}" "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/apps.plugin"
     capabilities=0

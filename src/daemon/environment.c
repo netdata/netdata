@@ -71,6 +71,11 @@ void set_environment_for_plugins_and_scripts(void) {
     nd_setenv("NETDATA_VERSION", NETDATA_VERSION, 1);
     nd_setenv("NETDATA_HOSTNAME", netdata_configured_hostname, 1);
     nd_setenv("NETDATA_HOST_PREFIX", netdata_configured_host_prefix, 1);
+#ifdef OS_LINUX
+    // Older apps.plugin versions reject unknown command options during a rolling upgrade.
+    nd_setenv("NETDATA_APPS_JVM", inicfg_get_boolean(&netdata_config, "plugin:apps", "jvm", CONFIG_BOOLEAN_NO) ?
+              "yes" : "no", 1);
+#endif
 
     verify_required_directory("NETDATA_CONFIG_DIR", netdata_configured_user_config_dir, false, 0);
     verify_required_directory("NETDATA_USER_CONFIG_DIR", netdata_configured_user_config_dir, false, 0);
