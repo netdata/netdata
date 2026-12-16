@@ -56,8 +56,6 @@ type Config struct {
 
 	charts *collectorapi.Charts
 
-	publicDSN string // with hidden username/password
-
 	seenTablespaces map[string]bool
 	seenWaitClasses map[string]bool
 }
@@ -121,12 +119,9 @@ func (c *Collector) Configuration() any {
 }
 
 func (c *Collector) Init(context.Context) error {
-	dsn, err := c.validateDSN()
-	if err != nil {
+	if err := c.validateDSN(); err != nil {
 		return fmt.Errorf("invalid oracle DSN: %w", err)
 	}
-
-	c.publicDSN = dsn
 
 	c.funcRouter = newFuncRouter(c)
 
@@ -136,7 +131,7 @@ func (c *Collector) Init(context.Context) error {
 func (c *Collector) Check(context.Context) error {
 	mx, err := c.collect()
 	if err != nil {
-		return fmt.Errorf("failed to collect metrics [%s]: %w", c.publicDSN, err)
+		return fmt.Errorf("failed to collect metrics: %w", err)
 	}
 	if len(mx) == 0 {
 		return errors.New("no metrics collected")
@@ -152,7 +147,7 @@ func (c *Collector) Charts() *collectorapi.Charts {
 func (c *Collector) Collect(context.Context) map[string]int64 {
 	mx, err := c.collect()
 	if err != nil {
-		c.Error(fmt.Sprintf("failed to collect metrics [%s]: %s", c.publicDSN, err))
+		c.Errorf("failed to collect metrics: %v", err)
 	}
 
 	if len(mx) == 0 {
@@ -168,7 +163,7 @@ func (c *Collector) Cleanup(ctx context.Context) {
 	}
 	if c.db != nil {
 		if err := c.db.Close(); err != nil {
-			c.Errorf("cleanup: error on closing connection [%s]: %v", c.publicDSN, err)
+			c.Errorf("cleanup: error on closing connection: %v", err)
 		}
 		c.db = nil
 	}

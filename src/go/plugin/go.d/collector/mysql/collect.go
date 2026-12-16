@@ -123,7 +123,7 @@ func (c *Collector) openConnection(ctx context.Context) error {
 
 	db, err := sql.Open("mysql", c.DSN)
 	if err != nil {
-		return fmt.Errorf("error on opening a connection with the mysql database [%s]: %v", c.safeDSN, err)
+		return fmt.Errorf("error on opening a connection with the mysql database: %v", err)
 	}
 
 	db.SetConnMaxLifetime(10 * time.Minute)
@@ -133,7 +133,7 @@ func (c *Collector) openConnection(ctx context.Context) error {
 
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
-		return fmt.Errorf("error on pinging the mysql database [%s]: %v", c.safeDSN, err)
+		return fmt.Errorf("error on pinging the mysql database: %v", err)
 	}
 
 	c.setDB(db)

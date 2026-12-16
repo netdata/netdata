@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/pgdsn"
 )
 
 func (c *Collector) openPrimaryConnection() (*sql.DB, error) {
@@ -29,7 +31,7 @@ func (c *Collector) openPrimaryConnection() (*sql.DB, error) {
 // Metrics ping it under the metrics timeout; Functions connect under their request contexts.
 func (c *Collector) newConnectionPool() (*sql.DB, error) {
 	if c.CloudAuth.IsEnabled() {
-		cfg, err := pgx.ParseConfig(c.DSN)
+		cfg, err := pgdsn.ParseConfig(c.DSN)
 		if err != nil {
 			return nil, fmt.Errorf("error on parsing DSN: %v", err)
 		}
@@ -37,10 +39,10 @@ func (c *Collector) newConnectionPool() (*sql.DB, error) {
 		if err != nil {
 			return nil, err
 		}
-		return c.newDSNPool(connector), nil
+		return c.newDSNPool(pgdsn.SafeConnector(connector)), nil
 	}
 
-	connector, err := dsnConnector(c.DSN)
+	connector, err := pgdsn.OpenConnector(c.DSN)
 	if err != nil {
 		return nil, fmt.Errorf("error on opening a connection with the Postgres database: %v", err)
 	}
@@ -78,11 +80,6 @@ func (c *Collector) openSecondaryConnection(dbname string) (*sql.DB, error) {
 		return nil, fmt.Errorf("error on pinging the %s: %w", target, err)
 	}
 	return db, nil
-}
-
-// dsnConnector returns a connector for a DSN or a registered connection config, without dialing.
-func dsnConnector(dsn string) (driver.Connector, error) {
-	return stdlib.GetDefaultDriver().(driver.DriverContext).OpenConnector(dsn)
 }
 
 // azureADConnector returns a connector that authenticates with an Azure AD token, without dialing.

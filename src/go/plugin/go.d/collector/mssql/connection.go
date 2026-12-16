@@ -9,9 +9,6 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/cloudauth/sqladapter"
-
-	_ "github.com/microsoft/go-mssqldb"
-	_ "github.com/microsoft/go-mssqldb/azuread"
 )
 
 // ensureConnection connects the metrics pool and reads the server properties once.
@@ -57,11 +54,13 @@ func (c *Collector) newConnectionPool() (*sql.DB, error) {
 		return nil, err
 	}
 
-	db, err := sql.Open(driverName, dsn)
+	// The configured DSN, because cloud authentication percent-encodes the one it builds.
+	connector, err := newSafeConnector(driverName, dsn, isMisreadURL(c.DSN))
 	if err != nil {
 		return nil, fmt.Errorf("error opening connection: %w", err)
 	}
 
+	db := sql.OpenDB(connector)
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(10 * time.Minute)

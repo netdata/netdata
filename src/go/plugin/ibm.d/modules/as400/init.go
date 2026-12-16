@@ -93,8 +93,8 @@ func (c *Collector) Init(ctx context.Context) error {
 	c.SetImpl(c)
 
 	// Prepare DSN from individual parameters if necessary
-	c.Debugf("initial config: DSN=%q hostname=%q username=%q password_set=%t port=%d driver=%q",
-		c.DSN, c.Hostname, c.Username, c.Password != "", c.Port, c.ODBCDriver)
+	c.Debugf("initial config: dsn_set=%t hostname=%q username=%q password_set=%t port=%d driver=%q",
+		c.DSN != "", c.Hostname, c.Username, c.Password != "", c.Port, c.ODBCDriver)
 	if err := c.buildDSNIfNeeded(ctx); err != nil {
 		return err
 	}
