@@ -19,8 +19,8 @@ type commandStats struct {
 	name        string
 	calls       float64
 	usec        float64
-	usecPerCall float64
-	timed       bool // whether the server measures execution times
+	usecPerCall float64 // multiplied by precision
+	timed       bool    // whether the server measures execution times
 }
 
 type databaseStats struct {
@@ -94,8 +94,14 @@ func (i *serverInfo) normalize(server string) {
 	}
 }
 
+// number returns the value of a field with whole numbers.
 func (i *serverInfo) number(field string) (float64, bool) {
-	return parseNumber(i.fields[field])
+	return parseNumber(i.fields[field], 1)
+}
+
+// decimal returns the value of a field with decimal numbers, multiplied by precision.
+func (i *serverInfo) decimal(field string) (float64, bool) {
+	return parseNumber(i.fields[field], precision)
 }
 
 // keyspaceHitRate returns the percentage of key lookups that found the key.
@@ -133,7 +139,7 @@ func parseCommandStats(field, value string) (commandStats, bool) {
 		return commandStats{}, false
 	}
 	value, _, _ = strings.Cut(value, ",")
-	usecPerCall, ok := parseNumber(value)
+	usecPerCall, ok := parseNumber(value, precision)
 	if !ok {
 		return commandStats{}, false
 	}
@@ -177,14 +183,13 @@ func cutCount(properties, prefix string) (count float64, rest string, ok bool) {
 // precision is the divisor that the charts of decimal values use.
 const precision = 1000
 
-// parseNumber returns whole numbers as they are and numbers with a decimal point multiplied by precision.
-func parseNumber(value string) (float64, bool) {
+// parseNumber returns the value multiplied by scale, without the decimals that remain. The text can't tell whether a
+// value is decimal: Dragonfly and Kvrocks print a decimal value that happens to be whole without a decimal point.
+func parseNumber(value string, scale float64) (float64, bool) {
 	v, err := strconv.ParseFloat(value, 64)
 	if err != nil {
 		return 0, false
 	}
-	if strings.Contains(value, ".") {
-		v *= precision
-	}
+	v *= scale
 	return math.Trunc(v), !math.IsNaN(v) && !math.IsInf(v, 0)
 }

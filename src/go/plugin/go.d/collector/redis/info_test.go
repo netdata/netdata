@@ -20,6 +20,20 @@ func TestCollector_InfoValues(t *testing.T) {
 				"mem_fragmentation_ratio": 1250,
 			},
 		},
+		"decimal numbers without a decimal point": {
+			info: "mem_fragmentation_ratio:2\n# Commandstats\n" +
+				"cmdstat_info:calls=2,usec=1100,usec_per_call=550\n" +
+				"cmdstat_keys:calls=1,usec=1000000,usec_per_call=1e+06\n",
+			want: map[string]float64{
+				"mem_fragmentation_ratio":               2000,
+				`command_calls{command="INFO"}`:         2,
+				`command_usec{command="INFO"}`:          1100,
+				`command_usec_per_call{command="INFO"}`: 550000,
+				`command_calls{command="KEYS"}`:         1,
+				`command_usec{command="KEYS"}`:          1000000,
+				`command_usec_per_call{command="KEYS"}`: 1000000000,
+			},
+		},
 		"not usable numbers": {
 			info: "used_memory:NaN\nmem_fragmentation_ratio:1.0e307\ntotal_commands_processed:Inf\n" +
 				"rdb_last_save_time:never\nuptime_in_seconds:\n",
