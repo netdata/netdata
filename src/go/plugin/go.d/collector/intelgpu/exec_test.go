@@ -65,18 +65,6 @@ func sendSample(t *testing.T, conn *streamexectest.Conn, data []byte) {
 	conn.Raw(t, strings.TrimRight(string(data), "\n")+",\n")
 }
 
-// collectFromMock returns what a collector reading data through the mock exec collects.
-func collectFromMock(t *testing.T, data []byte) map[string]int64 {
-	t.Helper()
-	collr := New()
-	collr.exec = &mockIntelGpuTop{
-		gpuSummaryJson: data,
-	}
-	mx := collr.Collect(context.Background())
-	require.NotEmpty(t, mx)
-	return mx
-}
-
 func TestTopArgs(t *testing.T) {
 	for name, tc := range map[string]struct {
 		updateEvery int
@@ -107,7 +95,7 @@ func TestTopCollects(t *testing.T) {
 	conn.Raw(t, "[\n\n") // intel_gpu_top opens its JSON array before the first sample
 	sendSample(t, conn, dataIntelTopGpuJSON)
 	require.NoError(t, waitCheck(t, done))
-	assert.Equal(t, collectFromMock(t, dataIntelTopGpuJSON), collr.Collect(context.Background()))
+	assertTopSample(t, collr)
 
 	// intel_gpu_top keeps writing, so its next write after Cleanup closes its output ends it.
 	conn.Noise(t, "noise")
@@ -161,23 +149,23 @@ func TestTopStaleSampleIsAGapAndRestarts(t *testing.T) {
 	conn := fake.Accept(t)
 	sendSample(t, conn, dataIntelTopGpuJSON)
 	require.NoError(t, waitCheck(t, done))
-	require.NotEmpty(t, collr.Collect(context.Background()))
+	assertTopSample(t, collr)
 
 	// intel_gpu_top keeps running and writing, but completes no sample: the sample ages out before the stall timeout
 	// withdraws it, and intel_gpu_top is replaced.
 	conn.Noise(t, "noise")
 	stallTimeout := sampleTiming(calcInterval(2)).StallTimeout
 	began := time.Now()
-	require.Eventually(t, func() bool { return collr.Collect(context.Background()) == nil }, stallTimeout,
+	require.Eventually(t, func() bool { return collectCycle(t.Context(), collr) != nil }, stallTimeout,
 		20*time.Millisecond)
 	assert.Less(t, time.Since(began), stallTimeout-500*time.Millisecond, "the sample did not age out before the stall")
 	replacement := fake.Accept(t)
 	conn.RequireExited(t)
 
 	sendSample(t, replacement, dataIntelTopGpuJSON)
-	require.Eventually(t, func() bool { return collr.Collect(context.Background()) != nil }, 3*time.Second,
+	require.Eventually(t, func() bool { return collectCycle(t.Context(), collr) == nil }, 3*time.Second,
 		20*time.Millisecond)
-	assert.Equal(t, collectFromMock(t, dataIntelTopGpuJSON), collr.Collect(context.Background()))
+	assertTopSample(t, collr)
 }
 
 func TestTopCleanupIsBoundedForSilentTop(t *testing.T) {
