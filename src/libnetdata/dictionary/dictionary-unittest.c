@@ -1971,11 +1971,26 @@ static int dictionary_negative_tid_unittest(void) {
             sleep_usec(100 * USEC_PER_MS);
         }
 
+        // the child may have exited during the last sleep
+        if(!reaped) {
+            pid_t rc;
+            while((rc = waitpid(pid, &status, WNOHANG)) < 0 && errno == EINTR) ;
+            if(rc > 0)
+                reaped = true;
+        }
+
         if(!reaped) {
             kill(pid, SIGKILL);
             while(waitpid(pid, &status, 0) < 0 && errno == EINTR) ;
             fprintf(stderr, "negative thread id test: FAILED - deadlocked "
                             "(the writer did not recognise itself and waited on its own lock)\n");
+            errors++;
+            continue;
+        }
+
+        if(WIFSIGNALED(status)) {
+            fprintf(stderr, "negative thread id test: FAILED - child killed by signal %d (%s)\n",
+                    WTERMSIG(status), strsignal(WTERMSIG(status)));
             errors++;
             continue;
         }
