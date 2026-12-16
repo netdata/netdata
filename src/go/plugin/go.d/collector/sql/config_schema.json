@@ -352,11 +352,13 @@
                   },
                   "algorithm": {
                     "title": "Algorithm",
-                    "description": "How the values are charted. `absolute` charts them as they are; `incremental` charts the change per second of a counter that only grows.",
+                    "description": "How the values are charted: as they are, as a change per second, or as the share of each dimension in the chart total.",
                     "type": "string",
                     "enum": [
                       "absolute",
-                      "incremental"
+                      "incremental",
+                      "percentage-of-absolute-row",
+                      "percentage-of-incremental-row"
                     ],
                     "default": "absolute"
                   },
@@ -838,7 +840,7 @@
               "ui:options": {
                 "inline": true
               },
-              "ui:help": "Most statistics views return counters that only grow, such as `blks_read` in `pg_stat_database`: chart them with `incremental` and a unit per second."
+              "ui:help": "- `absolute`: the values as they are.\n- `incremental`: the change per second of a counter that only grows. Most statistics views return such counters, for example `blks_read` in `pg_stat_database`. Use a unit per second.\n- `percentage-of-absolute-row`: the share of each value in the sum of all values on the chart. Use the unit `percentage`.\n- `percentage-of-incremental-row`: the same share for counters, based on their growth since the previous collection. Cache hits and disk reads give a cache hit ratio. Use the unit `percentage`."
             },
             "dims": {
               "ui:listFlavour": "list",

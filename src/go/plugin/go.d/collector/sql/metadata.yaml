@@ -329,13 +329,23 @@ modules:
               required: false
               group: Metrics
             - name: metrics[].charts[].algorithm
-              description: How the values are charted. `absolute` charts them as they are; `incremental` charts the change per second of a counter that only grows.
+              description: "How the values are charted: as they are, as a change per second, or as the share of each dimension in the chart total."
               default_value: absolute
               required: false
               group: Metrics
               detailed_description: |
-                Most statistics views return counters that only grow, such as `blks_read` in `pg_stat_database`. Chart
-                them with `incremental` and a unit per second.
+                | Algorithm | Chart shows | Use for | Unit |
+                |:----------|:------------|:--------|:-----|
+                | `absolute` | The values as they are. | Current values, such as open connections. | Unit of the value |
+                | `incremental` | The change per second. | Counters that only grow, such as `blks_read` in `pg_stat_database`. | A unit per second |
+                | `percentage-of-absolute-row` | The share of each value in the sum of all values on the chart. | Current values that are parts of one total, such as connections by state. | `percentage` |
+                | `percentage-of-incremental-row` | The same share, based on the growth since the previous collection. | Counters that are parts of one total, such as cache hits and disk reads. | `percentage` |
+
+                Most statistics views return counters that only grow: chart those with one of the two incremental
+                algorithms.
+
+                The Agent calculates the percentages, so the query returns the plain values. When no counter has grown
+                since the previous collection, `percentage-of-incremental-row` shows 0 for every dimension.
             - name: metrics[].charts[].dims
               description: Values on the chart, one line each.
               default_value: ""
@@ -486,7 +496,8 @@ modules:
             - name: One chart per database
               description: |
                 The query returns a row for each PostgreSQL database, and `labels_from_row` gives each row its own
-                charts. The second chart reads counters, so it uses `incremental` to show blocks per second.
+                charts. The last two charts read counters: `incremental` shows blocks per second, and
+                `percentage-of-incremental-row` shows the cache hit ratio.
               config: |
                 jobs:
                   - name: local
@@ -519,6 +530,17 @@ modules:
                               - name: cache
                                 source: blks_hit
                               - name: disk
+                                source: blks_read
+                          - title: Database cache hit ratio
+                            context: database_cache_hit_ratio
+                            family: databases/io
+                            units: percentage
+                            type: stacked
+                            algorithm: percentage-of-incremental-row
+                            dims:
+                              - name: hits
+                                source: blks_hit
+                              - name: misses
                                 source: blks_read
             - name: Metrics in rows instead of columns
               description: |
