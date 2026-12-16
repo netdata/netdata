@@ -125,12 +125,14 @@ Usage:
 
 The program has the following modes of logging:
 
-  * Log to a local systemd-journald or stderr
+  * Log to a local systemd-journald
 
-    This is the default mode. If systemd-journald is available, logs will be
-    sent to systemd, otherwise logs will be printed on stderr, using logfmt
-    formatting. Options --socket and --namespace are available to configure
-    the journal destination:
+    This is the default mode. Logs are sent to the local systemd-journald.
+    If its UNIX socket cannot be opened, the program exits with an error
+    before reading its input. On systems without systemd-journald, use
+    --url to send logs to a remote systemd-journal-remote instead.
+    Options --socket and --namespace are available to configure the
+    journal destination:
 
       --socket=PATH
         The path of a systemd-journald UNIX socket.
