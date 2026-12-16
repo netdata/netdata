@@ -85,6 +85,9 @@ Why:
 - `web.HTTPConfig` embeds `web.RequestConfig` and `web.ClientConfig` so HTTP collectors expose the same option surface;
 - `web.NewHTTPClient(ctx, c.ClientConfig)` applies timeout, TLS, proxy, redirect, and HTTP/2
   behavior consistently, with a default 64 MiB response-body ceiling;
+- the client authenticates to the proxy: `proxy_username` and `proxy_password` are `ClientConfig` fields, replace any
+  credentials in `proxy_url` or the proxy environment variables, and never reach the endpoint. `force_http2` requests
+  use no proxy;
 - `web.NewHTTPRequest(ctx, c.RequestConfig)` and
   `web.NewHTTPRequestWithPath(ctx, c.RequestConfig, path)` apply user agent,
   authentication, headers, body, and safe path joining.

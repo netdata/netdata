@@ -67,7 +67,13 @@ func (c *Collector) Init(ctx context.Context) error {
 		return errors.New("config: url not set")
 	}
 
-	client, err := web.NewHTTPClient(ctx, c.ClientConfig)
+	clientConfig := c.ClientConfig
+	if c.authenticatesToSquid() {
+		// collectCounters sends them to Squid.
+		clientConfig.ProxyUsername, clientConfig.ProxyPassword = "", ""
+	}
+
+	client, err := web.NewHTTPClient(ctx, clientConfig)
 	if err != nil {
 		return fmt.Errorf("init http client: %w", err)
 	}

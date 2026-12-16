@@ -224,6 +224,9 @@
     "password": {
       "ui:widget": "password"
     },
+    "proxy_username": {
+      "ui:help": "If the proxy URL is empty, Netdata sends the username and password to Squid: set them when Squid requires proxy authentication for its manager pages."
+    },
     "proxy_password": {
       "ui:widget": "password"
     },

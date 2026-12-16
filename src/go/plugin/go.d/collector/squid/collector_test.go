@@ -160,6 +160,54 @@ func TestCollector_Collect(t *testing.T) {
 	}
 }
 
+func TestCollector_Collect_ProxyCredentials(t *testing.T) {
+	const jobCredentials = "Basic am9iOnNlY3JldA==" // job:secret
+
+	tests := map[string]struct {
+		viaProxy bool
+		password string
+		want     []string
+	}{
+		"without proxy URL they are sent to Squid": {
+			password: "secret",
+			want:     []string{jobCredentials},
+		},
+		"with proxy URL they are sent to the proxy": {
+			viaProxy: true,
+			password: "secret",
+			want:     []string{jobCredentials},
+		},
+		"without password they are not sent": {},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			var got []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// A proxy receives the absolute URL of the endpoint.
+				assert.Equal(t, test.viaProxy, r.URL.IsAbs())
+				got = r.Header.Values("Proxy-Authorization")
+				_, _ = w.Write(dataCounters)
+			}))
+			defer srv.Close()
+
+			collr := New()
+			collr.URL = srv.URL
+			if test.viaProxy {
+				collr.URL = "http://squid.test:3128"
+				collr.ProxyURL = srv.URL
+			}
+			collr.ProxyUsername = "job"
+			collr.ProxyPassword = test.password
+			require.NoError(t, collr.Init(t.Context()))
+			defer collr.Cleanup(t.Context())
+
+			require.NotEmpty(t, collr.Collect(t.Context()))
+			assert.Equal(t, test.want, got)
+		})
+	}
+}
+
 func prepareCaseSuccess(t *testing.T) (*Collector, func()) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(
