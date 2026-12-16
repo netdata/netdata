@@ -141,12 +141,10 @@ shape. Older V2 collectors can supply local patterns, but check for stale style 
   chartengine maps `metrix` counters to `incremental` dimensions and gauges or
   other kinds to `absolute`, including dynamically built `charttpl.Chart`
   values. Metric names and suffixes do not determine the algorithm.
-- A chart MAY set `algorithm` to intentionally override runtime kind for every
-  dimension in that chart. This is also REQUIRED when differently typed series
-  are deliberately aggregated into the same rendered dimension; otherwise,
-  contributors to one rendered dimension MUST have the same runtime kind.
-  Chartengine does not diagnose violations at runtime, so real-path collector
-  tests MUST enforce this authoring rule.
+- A chart MAY override every dimension's algorithm. For row percentages, use the explicit algorithm and send
+  raw values as described in `src/go/plugin/framework/charttpl/README.md#5-charts`.
+- Contributors to one rendered dimension MUST have the same runtime kind unless the chart sets an explicit
+  algorithm. Real-path collector tests MUST enforce this rule because chartengine does not diagnose violations.
 - Mixed counter and gauge dimensions MAY share one authored chart when they
   render as distinct dimensions; each omitted algorithm is resolved from that
   dimension's matched series kind.

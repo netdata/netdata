@@ -17,7 +17,20 @@ const (
 	AlgorithmAbsolute Algorithm = "absolute"
 	// AlgorithmIncremental sends monotonic totals (Netdata computes rates/deltas).
 	AlgorithmIncremental Algorithm = "incremental"
+	// AlgorithmPercentOfAbsolute uses each dimension's share of the row total.
+	AlgorithmPercentOfAbsolute Algorithm = "percentage-of-absolute-row"
+	// AlgorithmPercentOfIncremental uses each dimension's share of the row's total increase.
+	AlgorithmPercentOfIncremental Algorithm = "percentage-of-incremental-row"
 )
+
+// Valid reports whether the algorithm can be used as a chart policy.
+func (a Algorithm) Valid() bool {
+	switch a {
+	case AlgorithmAuto, AlgorithmAbsolute, AlgorithmIncremental, AlgorithmPercentOfAbsolute, AlgorithmPercentOfIncremental:
+		return true
+	}
+	return false
+}
 
 // ChartType controls chart visualization.
 type ChartType string
@@ -98,9 +111,7 @@ func validateChart(chart Chart) error {
 	if chart.Meta.Units == "" {
 		errs = append(errs, fmt.Errorf("units is required"))
 	}
-	if chart.Meta.Algorithm != AlgorithmAuto &&
-		chart.Meta.Algorithm != AlgorithmAbsolute &&
-		chart.Meta.Algorithm != AlgorithmIncremental {
+	if !chart.Meta.Algorithm.Valid() {
 		errs = append(errs, fmt.Errorf("invalid algorithm %q", chart.Meta.Algorithm))
 	}
 	switch chart.Meta.Type {
