@@ -76,12 +76,18 @@ Relationships:
 
 // New creates new ScaleIO client.
 func New(ctx context.Context, client web.ClientConfig, request web.RequestConfig) (*Client, error) {
+	baseURL, err := web.ParseURL(request.URL)
+	if err != nil {
+		return nil, fmt.Errorf("parse 'url': %w", err)
+	}
+
 	httpClient, err := web.NewHTTPClient(ctx, client)
 	if err != nil {
 		return nil, err
 	}
 	return &Client{
-		Request:    request,
+		request:    request,
+		baseURL:    baseURL,
 		httpClient: httpClient,
 		token:      newToken(),
 	}, nil
@@ -89,7 +95,8 @@ func New(ctx context.Context, client web.ClientConfig, request web.RequestConfig
 
 // Client represents ScaleIO client.
 type Client struct {
-	Request    web.RequestConfig
+	request    web.RequestConfig
+	baseURL    *url.URL // parsed request.URL
 	httpClient *http.Client
 	token      *token
 }
@@ -161,37 +168,32 @@ func (c *Client) Instances(ctx context.Context) (Instances, error) {
 	return instances, err
 }
 
-func (c *Client) createLoginRequest() web.RequestConfig {
-	req := c.Request.Copy()
-	u, _ := url.Parse(req.URL)
-	u.Path = path.Join(u.Path, "/api/login")
+func (c *Client) createRequest(urlPath string) web.RequestConfig {
+	req := c.request.Copy()
+	u := *c.baseURL
+	u.Path = path.Join(u.Path, urlPath)
 	req.URL = u.String()
 	return req
 }
 
+func (c *Client) createLoginRequest() web.RequestConfig {
+	return c.createRequest("/api/login")
+}
+
 func (c *Client) createLogoutRequest() web.RequestConfig {
-	req := c.Request.Copy()
-	u, _ := url.Parse(req.URL)
-	u.Path = path.Join(u.Path, "/api/logout")
-	req.URL = u.String()
+	req := c.createRequest("/api/logout")
 	req.Password = c.token.get()
 	return req
 }
 
 func (c *Client) createAPIVersionRequest() web.RequestConfig {
-	req := c.Request.Copy()
-	u, _ := url.Parse(req.URL)
-	u.Path = path.Join(u.Path, "/api/version")
-	req.URL = u.String()
+	req := c.createRequest("/api/version")
 	req.Password = c.token.get()
 	return req
 }
 
 func (c *Client) createSelectedStatisticsRequest(query []byte) web.RequestConfig {
-	req := c.Request.Copy()
-	u, _ := url.Parse(req.URL)
-	u.Path = path.Join(u.Path, "/api/instances/querySelectedStatistics")
-	req.URL = u.String()
+	req := c.createRequest("/api/instances/querySelectedStatistics")
 	req.Password = c.token.get()
 	req.Method = http.MethodPost
 	req.Headers = map[string]string{
@@ -202,10 +204,7 @@ func (c *Client) createSelectedStatisticsRequest(query []byte) web.RequestConfig
 }
 
 func (c *Client) createInstancesRequest() web.RequestConfig {
-	req := c.Request.Copy()
-	u, _ := url.Parse(req.URL)
-	u.Path = path.Join(u.Path, "/api/instances")
-	req.URL = u.String()
+	req := c.createRequest("/api/instances")
 	req.Password = c.token.get()
 	return req
 }

@@ -100,6 +100,20 @@ func TestCollector_Init(t *testing.T) {
 	}
 }
 
+func TestCollector_InitFailsOnUnparseableURL(t *testing.T) {
+	collr := New()
+	collr.URL = "https://jdoe:x9%k4@127.0.0.1"
+	collr.Username = "admin"
+	collr.Password = "password"
+
+	err := collr.Init(t.Context())
+
+	require.ErrorContains(t, err, "parse 'url': the URL cannot be parsed")
+	for _, part := range []string{"x9", "k4"} {
+		assert.NotContains(t, err.Error(), part)
+	}
+}
+
 func TestCollector_Check(t *testing.T) {
 	srv := newMockPowerVaultServer()
 	defer srv.Close()

@@ -59,6 +59,20 @@ func TestCollector_Init_ErrorOnCreatingClientWrongTLSCA(t *testing.T) {
 	assert.Error(t, collr.Init(context.Background()))
 }
 
+func TestCollector_InitFailsOnUnparseableURL(t *testing.T) {
+	collr := New()
+	collr.URL = "https://jdoe:x9%k4@127.0.0.1"
+	collr.Username = "admin"
+	collr.Password = "password"
+
+	err := collr.Init(t.Context())
+
+	require.ErrorContains(t, err, "parse 'url': the URL cannot be parsed")
+	for _, part := range []string{"x9", "k4"} {
+		assert.NotContains(t, err.Error(), part)
+	}
+}
+
 func TestCollector_Check(t *testing.T) {
 	srv, _, collr := prepareSrvMockScaleIO(context.Background(), t)
 	defer srv.Close()
@@ -311,7 +325,7 @@ func TestCollector_Collect_ConnectionRefused(t *testing.T) {
 	defer srv.Close()
 	require.NoError(t, collr.Init(context.Background()))
 	require.NoError(t, collr.Check(context.Background()))
-	collr.client.Request.URL = "http://127.0.0.1:38001"
+	srv.Close()
 
 	assert.Nil(t, collr.Collect(context.Background()))
 }

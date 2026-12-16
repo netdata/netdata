@@ -25,6 +25,11 @@ const (
 
 // New creates a new PowerStore REST API client.
 func New(ctx context.Context, client web.ClientConfig, request web.RequestConfig) (*Client, error) {
+	baseURL, err := web.ParseURL(request.URL)
+	if err != nil {
+		return nil, fmt.Errorf("parse 'url': %w", err)
+	}
+
 	httpClient, err := web.NewHTTPClient(ctx, client)
 	if err != nil {
 		return nil, err
@@ -37,7 +42,8 @@ func New(ctx context.Context, client web.ClientConfig, request web.RequestConfig
 	httpClient.Jar = jar
 
 	return &Client{
-		Request:    request,
+		request:    request,
+		baseURL:    baseURL,
 		httpClient: httpClient,
 		csrf:       &csrfToken{},
 	}, nil
@@ -45,7 +51,8 @@ func New(ctx context.Context, client web.ClientConfig, request web.RequestConfig
 
 // Client represents a Dell PowerStore REST API client.
 type Client struct {
-	Request    web.RequestConfig
+	request    web.RequestConfig
+	baseURL    *url.URL // parsed request.URL
 	httpClient *http.Client
 	csrf       *csrfToken
 }
@@ -180,17 +187,20 @@ func doMetrics[T any](ctx context.Context, c *Client, entity, entityID, interval
 	return v, nil
 }
 
-func (c *Client) createRequest(urlPath string) web.RequestConfig {
-	req := c.Request.Copy()
-	u, _ := url.Parse(req.URL)
+func (c *Client) endpointURL(urlPath string) *url.URL {
+	u := *c.baseURL
 	u.Path = path.Join(u.Path, apiBasePath, urlPath)
-	req.URL = u.String()
+	return &u
+}
+
+func (c *Client) createRequest(urlPath string) web.RequestConfig {
+	req := c.request.Copy()
+	req.URL = c.endpointURL(urlPath).String()
 	return req
 }
 
 func (c *Client) createGetRequest(urlPath string, params url.Values) web.RequestConfig {
-	req := c.createRequest(urlPath)
-	u, _ := url.Parse(req.URL)
+	u := c.endpointURL(urlPath)
 	q := u.Query()
 	q.Set("select", "*")
 	q.Set("limit", defaultLimit)
@@ -200,6 +210,8 @@ func (c *Client) createGetRequest(urlPath string, params url.Values) web.Request
 		}
 	}
 	u.RawQuery = q.Encode()
+
+	req := c.request.Copy()
 	req.URL = u.String()
 
 	if tok := c.csrf.get(); tok != "" {

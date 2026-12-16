@@ -19,6 +19,11 @@ import (
 
 // New creates a new PowerVault MCI REST API client.
 func New(ctx context.Context, client web.ClientConfig, request web.RequestConfig, digest string) (*Client, error) {
+	baseURL, err := web.ParseURL(request.URL)
+	if err != nil {
+		return nil, fmt.Errorf("parse 'url': %w", err)
+	}
+
 	httpClient, err := web.NewHTTPClient(ctx, client)
 	if err != nil {
 		return nil, err
@@ -26,6 +31,7 @@ func New(ctx context.Context, client web.ClientConfig, request web.RequestConfig
 
 	return &Client{
 		request:    request,
+		baseURL:    baseURL,
 		httpClient: httpClient,
 		digest:     digest,
 	}, nil
@@ -34,6 +40,7 @@ func New(ctx context.Context, client web.ClientConfig, request web.RequestConfig
 // Client represents a Dell PowerVault MCI API client.
 type Client struct {
 	request    web.RequestConfig
+	baseURL    *url.URL // parsed request.URL
 	httpClient *http.Client
 	digest     string // "sha256" or "md5"
 
@@ -252,7 +259,7 @@ func (c *Client) authHash() string {
 
 func (c *Client) newRequest(urlPath string) web.RequestConfig {
 	req := c.request.Copy()
-	u, _ := url.Parse(req.URL)
+	u := *c.baseURL
 	u.Path = path.Join(u.Path, urlPath)
 	req.URL = u.String()
 	// Clear basic auth — MCI API uses hash-based auth, not HTTP Basic.
