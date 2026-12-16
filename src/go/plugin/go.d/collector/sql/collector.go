@@ -16,7 +16,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/sql/sqlfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/cloudauth"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/cloudauth/sqladapter"
 )
 
 //go:embed "config_schema.json"
@@ -27,15 +26,15 @@ func init() {
 		CreateV2:          func() collectorapi.CollectorV2 { return New() },
 		JobConfigSchema:   configSchema,
 		Config:            func() any { return &Config{} },
-		InstanceFunctions: sqlInstanceFunctions,
-		MethodHandler:     sqlMethodHandler,
+		InstanceFunctions: instanceFunctions,
+		MethodHandler:     functionHandler,
 	})
 }
 
 func New() *Collector {
 	return &Collector{
 		Config: Config{
-			Driver:  "mysql",
+			Driver:  driverMySQL,
 			Timeout: confopt.Duration(time.Second * 5),
 		},
 		store: metrix.NewCollectorStore(),
@@ -48,77 +47,67 @@ type Collector struct {
 
 	store     metrix.CollectorStore
 	templates *chartengine.TemplateSet
-	queries   []preparedQuery
 
-	dbMu     sync.RWMutex
-	db       *sql.DB
-	dbCtx    context.Context
-	dbCancel context.CancelFunc
+	queries []*query
+	blocks  []*metricBlock
 
-	funcTable funcapi.MethodHandler
-
+	dbMu               sync.RWMutex // Functions hold the read lock while they use db
+	db                 *sql.DB
 	azureTokenProvider *cloudauth.TokenProvider
+
+	funcHandler     funcapi.MethodHandler
+	funcCtx         context.Context // canceled by Cleanup
+	cancelFunctions context.CancelFunc
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 
 func (c *Collector) ChartTemplateSet() *chartengine.TemplateSet { return c.templates }
 
 func (c *Collector) Init(context.Context) error {
-	if err := c.validateConfig(); err != nil {
+	if err := c.Config.validate(); err != nil {
 		return err
 	}
-	if c.CloudAuth.IsProvider(cloudauth.ProviderAzureAD) && c.Driver == "pgx" {
-		cred, err := c.CloudAuth.NewCredential()
-		if err != nil {
-			return err
-		}
-		provider, err := cloudauth.NewTokenProvider(
-			cred,
-			[]string{sqladapter.AzurePostgreSQLAADScope},
-			cloudauth.DefaultTokenRefreshMargin,
-		)
-		if err != nil {
-			return err
-		}
-		c.azureTokenProvider = provider
+	if err := c.initAzureTokenProvider(); err != nil {
+		return err
+	}
+	if err := c.initMetrics(); err != nil {
+		return err
 	}
 
-	if err := c.prepareQueries(); err != nil {
-		return err
-	}
-	c.dbCtx, c.dbCancel = context.WithCancel(context.Background())
-	c.funcTable = sqlfunc.New(functionDeps{
-		c: c,
+	c.funcCtx, c.cancelFunctions = context.WithCancel(context.Background())
+	c.funcHandler = sqlfunc.New(functionDeps{
+		collector: c,
 	}, c.Functions, c.Timeout.Duration())
+
 	return nil
 }
 
+// Check runs the configured queries without publishing values. The row groups it finds are
+// kept: one that is gone by the first collection still gets its charts, with a gap.
 func (c *Collector) Check(ctx context.Context) error {
-	return c.poll(ctx, true)
+	return c.readQueries(ctx)
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
 	if c.FunctionOnly {
 		return nil
 	}
-	return c.poll(ctx, false)
+	return c.collect(ctx)
 }
 
 func (c *Collector) Cleanup(ctx context.Context) {
-	if c.funcTable != nil {
-		c.funcTable.Cleanup(ctx)
-	}
-	// Cancel context first to signal in-flight queries to abort
-	if c.dbCancel != nil {
-		c.dbCancel()
+	if c.funcHandler != nil {
+		c.funcHandler.Cleanup(ctx)
 	}
 
-	// Acquire write lock - should be quick since queries are aborting
+	// Cancel running Functions first: they hold the read lock until their query returns.
+	if c.cancelFunctions != nil {
+		c.cancelFunctions()
+	}
+
 	c.dbMu.Lock()
 	defer c.dbMu.Unlock()
 

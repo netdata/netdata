@@ -3,182 +3,55 @@
 package sql
 
 import (
-	"fmt"
-	"maps"
-	"slices"
 	"strings"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 )
 
-// The job configuration fixes the templates and instruments. Result rows only
-// determine which instances have observations in this cycle.
-func (c *Collector) prepareQueries() error {
-	c.queries = nil
-	if c.FunctionOnly {
-		set, err := chartengine.NewTemplateSet(chartengine.TemplateSetSpec{})
-		c.templates = set
-		return err
-	}
+const queryDurationMetric = "query_duration"
 
-	meter := c.store.Write().SnapshotMeter("")
-	addQuery := func(id, statement, description string) int {
-		timing := meter.WithLabels(
-			metrix.Label{
-				Key:   "driver",
-				Value: c.Driver,
-			},
-			metrix.Label{
-				Key:   "query_id",
-				Value: id,
-			},
-		).Gauge("query_duration")
-		c.queries = append(c.queries, preparedQuery{
-			statement:   statement,
-			description: description,
-			timing:      timing,
-		})
-		return len(c.queries) - 1
-	}
-
-	refs := make(map[string]int, len(c.Queries))
-	for _, q := range c.Queries {
-		refs[q.ID] = addQuery(q.ID, q.Query, fmt.Sprintf("query %q failed", q.ID))
-	}
-
-	var groups []charttpl.Group
-	for i, m := range c.Metrics {
-		index := refs[m.QueryRef]
-		if strings.TrimSpace(m.QueryRef) == "" {
-			index = addQuery(m.ID, m.Query, fmt.Sprintf("metrics[%d] (%q) query failed", i+1, m.ID))
-		}
-		block, group := c.prepareBlock(meter, i, m)
-		q := &c.queries[index]
-		q.blocks = append(q.blocks, block)
-		groups = append(groups, group)
-	}
-	groups = append(groups, queryTimingGroup(c.Driver))
-	set, err := chartengine.NewTemplateSet(chartengine.TemplateSetSpec{
-		Entries: []chartengine.TemplateEntry{{
-			ID:               "sql",
-			ContextNamespace: "sql",
-			Groups:           groups,
-		}},
-	})
-	if err != nil {
-		return fmt.Errorf("prepare SQL charts: %w", err)
-	}
-	c.templates = set
-	return nil
-}
-
-// An underscore separates the block, context and instance suffix. Escape it
-// inside components so a context prefix cannot consume another chart's rows.
-var chartIDPart = strings.NewReplacer("-", "--", "_", "-u", ".", "-d", " ", "-s", "'", "-q", "\\", "-b")
-
-func (c *Collector) prepareBlock(
-	meter metrix.SnapshotMeter,
-	index int,
-	m ConfigMetricBlock,
-) (*metricBlock, charttpl.Group) {
-	block := &metricBlock{
-		meter:  meter,
-		groups: make(map[string]*rowGroup),
-	}
-	if strings.EqualFold(strings.TrimSpace(m.Mode), "kv") {
-		block.kv = m.KVMode
-	}
-
-	static := map[string]string{"driver": c.Driver}
-	maps.Copy(static, c.StaticLabels)
-	delete(static, "")
-	var keys []string
-	for _, l := range m.LabelsFromRow {
-		delete(static, l.Name)
-		// Later labels with the same name override earlier ones.
-		if i := slices.Index(keys, l.Name); i >= 0 {
-			block.rowLabels[i] = l
-			continue
-		}
-		keys = append(keys, l.Name)
-		block.rowLabels = append(block.rowLabels, l)
-	}
-	promoted := slices.Sorted(maps.Keys(static))
-	for _, k := range promoted {
-		block.static = append(block.static, metrix.Label{
-			Key:   k,
-			Value: static[k],
-		})
-	}
-	// Nil promotes all labels, including the synthetic measure_field.
-	if promoted == nil {
-		promoted = []string{}
-	}
-
-	// Generate selector-safe internal names independently of user-provided
-	// identifiers. The configured dimension names appear verbatim on the chart.
-	name := fmt.Sprintf("block_%d", index)
-	var fields []metrix.MeasureFieldSpec
+// metricBlockCharts builds the charts of one metric block. The block counts its dimensions
+// over all charts in configuration order, and so does this function.
+func metricBlockCharts(driver string, block *metricBlock, cfg MetricBlockConfig) charttpl.Group {
 	var group charttpl.Group
-	for _, ch := range m.Charts {
+	for _, chartCfg := range cfg.Charts {
 		chart := charttpl.Chart{
-			ID:            c.Driver + "_metric_" + chartIDPart.Replace(m.ID) + "_" + chartIDPart.Replace(ch.Context),
-			Context:       c.Driver + "_" + ch.Context,
-			Title:         ch.Title,
-			Family:        ch.Family,
-			Units:         ch.Units,
-			LabelPromoted: promoted,
+			ID:            metricChartID(driver, cfg.ID, chartCfg.Context),
+			Context:       driver + "_" + chartCfg.Context,
+			Title:         chartCfg.Title,
+			Family:        chartCfg.Family,
+			Units:         chartCfg.Units,
+			Type:          chartType(chartCfg.Type),
+			Algorithm:     chartAlgorithm(chartCfg.Algorithm),
+			LabelPromoted: block.staticLabelNames(),
 			// A missing SQL row does not establish that the instance is gone.
 			Lifecycle: &charttpl.Lifecycle{
 				ExpireAfterCycles: new(0),
 			},
 		}
-		if len(keys) > 0 {
+		if len(block.rowLabels) > 0 {
 			chart.Instances = &charttpl.Instances{
-				ByLabels: keys,
+				ByLabels: block.rowLabelNames(),
 			}
 		}
-		switch ch.Type {
-		case "area", "stacked", "heatmap":
-			chart.Type = ch.Type
-		}
-		if chartengine.Algorithm(ch.Algorithm).Valid() {
-			chart.Algorithm = ch.Algorithm
-		}
-		for _, dim := range ch.Dims {
-			field := fmt.Sprintf("d%d", len(fields))
-			selector := name + "_" + field
-			fields = append(fields, metrix.MeasureFieldSpec{
-				Name: field,
-			})
-			block.dims = append(block.dims, dim)
-			group.Metrics = append(group.Metrics, selector)
+		for _, dimCfg := range chartCfg.Dims {
+			metric := block.dims[len(group.Metrics)].metric
+			group.Metrics = append(group.Metrics, metric)
 			chart.Dimensions = append(chart.Dimensions, charttpl.Dimension{
-				Selector: selector,
-				Name:     dim.Name,
+				Selector: metric,
+				Name:     dimCfg.Name,
 			})
 		}
 		group.Charts = append(group.Charts, chart)
 	}
-
-	// A SQL job can itself label results "measure_field". In that case the
-	// flattened field label would overwrite user data, so use scalar gauges.
-	if slices.Contains(keys, metrix.MeasureSetFieldLabel) || slices.Contains(promoted, metrix.MeasureSetFieldLabel) {
-		for _, metric := range group.Metrics {
-			block.scalars = append(block.scalars, meter.Gauge(metric))
-		}
-	} else if len(fields) > 0 {
-		block.values = meter.MeasureSetGauge(name, metrix.WithMeasureSetFields(fields...))
-	}
-	return block, group
+	return group
 }
 
-func queryTimingGroup(driver string) charttpl.Group {
+func queryDurationCharts(driver string) charttpl.Group {
 	return charttpl.Group{
 		Family:  "Query/Timings",
-		Metrics: []string{"query_duration"},
+		Metrics: []string{queryDurationMetric},
 		Charts: []charttpl.Chart{{
 			ID:       driver + "_query_time",
 			Context:  driver + "_query_time",
@@ -188,7 +61,35 @@ func queryTimingGroup(driver string) charttpl.Group {
 			Instances: &charttpl.Instances{
 				ByLabels: []string{"query_id"},
 			},
-			Dimensions: []charttpl.Dimension{{Selector: "query_duration", Name: "duration"}},
+			Dimensions: []charttpl.Dimension{{
+				Selector: queryDurationMetric,
+				Name:     "duration",
+			}},
 		}},
 	}
+}
+
+// An underscore separates the block, context and instance parts of a chart ID. Escaping it
+// inside the parts keeps two configured charts from sharing an ID.
+var chartIDEscaper = strings.NewReplacer("-", "--", "_", "-u", ".", "-d", " ", "-s", "'", "-q", "\\", "-b")
+
+func metricChartID(driver, blockID, context string) string {
+	return driver + "_metric_" + chartIDEscaper.Replace(blockID) + "_" + chartIDEscaper.Replace(context)
+}
+
+// chartType returns an empty string, the line chart default, for any other type.
+func chartType(name string) string {
+	switch name {
+	case "area", "stacked", "heatmap":
+		return name
+	}
+	return ""
+}
+
+// chartAlgorithm returns an empty string, the absolute default, for any unknown algorithm.
+func chartAlgorithm(name string) string {
+	if chartengine.Algorithm(name).Valid() {
+		return name
+	}
+	return ""
 }

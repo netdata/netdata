@@ -3,17 +3,20 @@
 package sqlfunc
 
 import (
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 )
 
 const (
-	defaultFunctionLimit = 100
-	maxFunctionLimit     = 10000
+	defaultLimit = 100
+	maxLimit     = 10000
 )
 
+// Config defines one Function: a query whose result is shown as a table.
 type Config struct {
 	ID              string                  `yaml:"id"                          json:"id"`
 	Name            string                  `yaml:"name,omitempty"              json:"name,omitempty"`
@@ -26,6 +29,7 @@ type Config struct {
 	Columns         map[string]ColumnConfig `yaml:"columns,omitempty"           json:"columns,omitempty"`
 }
 
+// ColumnConfig overrides how one result column is shown.
 type ColumnConfig struct {
 	Type     string `yaml:"type,omitempty"     json:"type,omitempty"`
 	Units    string `yaml:"units,omitempty"    json:"units,omitempty"`
@@ -34,63 +38,77 @@ type ColumnConfig struct {
 	Sortable *bool  `yaml:"sortable,omitempty" json:"sortable,omitempty"`
 }
 
-func (f *Config) derivedName() string {
-	if f.Name != "" {
-		return f.Name
+// Validate reports all problems of the Function. The at argument locates it in the job
+// configuration, for example "functions[1]".
+func (c Config) Validate(at string) error {
+	var errs []error
+
+	if c.ID == "" {
+		errs = append(errs, fmt.Errorf("%s missing id", at))
 	}
-	return deriveNameFromID(f.ID)
+	if strings.Contains(c.ID, methodIDSeparator) {
+		errs = append(errs, fmt.Errorf("%s id %q cannot contain '%s'", at, c.ID, methodIDSeparator))
+	}
+	if c.Query == "" {
+		errs = append(errs, fmt.Errorf("%s missing query", at))
+	}
+	if c.Limit < 0 {
+		errs = append(errs, fmt.Errorf("%s limit cannot be negative", at))
+	}
+	if c.Limit > maxLimit {
+		errs = append(errs, fmt.Errorf("%s limit exceeds maximum (%d)", at, maxLimit))
+	}
+	if c.Timeout < 0 {
+		errs = append(errs, fmt.Errorf("%s timeout cannot be negative", at))
+	}
+	for name, column := range c.Columns {
+		if _, ok := columnTypes[column.Type]; !ok && column.Type != "" {
+			errs = append(errs, fmt.Errorf("%s column %q invalid type %q", at, name, column.Type))
+		}
+	}
+
+	return errors.Join(errs...)
 }
 
-func deriveNameFromID(id string) string {
+func (c Config) displayName() string {
+	if c.Name != "" {
+		return c.Name
+	}
+	return nameFromID(c.ID)
+}
+
+func (c Config) help() string {
+	if c.Description != "" {
+		return c.Description
+	}
+	return "Execute SQL query: " + c.ID
+}
+
+func (c Config) limit() int {
+	if c.Limit == 0 {
+		return defaultLimit
+	}
+	return c.Limit
+}
+
+func (c Config) timeout(jobTimeout time.Duration) time.Duration {
+	if c.Timeout == 0 {
+		return jobTimeout
+	}
+	return c.Timeout.Duration()
+}
+
+func (c Config) sortsDescending() bool {
+	return c.DefaultSortDesc == nil || *c.DefaultSortDesc
+}
+
+// nameFromID turns "slow-queries" or "slow_queries" into "Slow Queries".
+func nameFromID(id string) string {
 	words := strings.Split(strings.ReplaceAll(id, "_", "-"), "-")
-	for i, w := range words {
-		if len(w) > 0 {
-			words[i] = strings.ToUpper(w[:1]) + w[1:]
+	for i, word := range words {
+		if word != "" {
+			words[i] = strings.ToUpper(word[:1]) + word[1:]
 		}
 	}
 	return strings.Join(words, " ")
-}
-
-func (f *Config) Validate(idx int, seen map[string]bool) []error {
-	var errs []error
-	fidx := idx + 1
-
-	if f.ID == "" {
-		errs = append(errs, fmt.Errorf("functions[%d] missing id", fidx))
-	}
-	if f.Query == "" {
-		errs = append(errs, fmt.Errorf("functions[%d] missing query", fidx))
-	}
-
-	if f.ID != "" {
-		if strings.Contains(f.ID, ":") {
-			errs = append(errs, fmt.Errorf("functions[%d] id %q cannot contain ':'", fidx, f.ID))
-		}
-		if _, dup := seen[f.ID]; dup {
-			errs = append(errs, fmt.Errorf("functions[%d] duplicate id %q", fidx, f.ID))
-		}
-		seen[f.ID] = true
-	}
-
-	if f.Limit < 0 {
-		errs = append(errs, fmt.Errorf("functions[%d] limit cannot be negative", fidx))
-	}
-	if f.Limit > maxFunctionLimit {
-		errs = append(errs, fmt.Errorf("functions[%d] limit exceeds maximum (%d)", fidx, maxFunctionLimit))
-	}
-	if f.Timeout.Duration() < 0 {
-		errs = append(errs, fmt.Errorf("functions[%d] timeout cannot be negative", fidx))
-	}
-
-	validTypes := map[string]bool{
-		"string": true, "integer": true, "float": true,
-		"boolean": true, "duration": true, "timestamp": true,
-	}
-	for colName, col := range f.Columns {
-		if col.Type != "" && !validTypes[col.Type] {
-			errs = append(errs, fmt.Errorf("functions[%d] column %q invalid type %q", fidx, colName, col.Type))
-		}
-	}
-
-	return errs
 }
