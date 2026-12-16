@@ -37,7 +37,11 @@ func TestCollector_ConnectionErrorsHideCredentials(t *testing.T) {
 			dsn:    "user=netdata password=" + secret + " host=/var/run/postgresql",
 		},
 		"mysql slash in password": {driver: driverMySQL, dsn: "netdata:" + secret + "/x@tcp(127.0.0.1:1)"},
-		"pgx url":                 {driver: driverPostgres, dsn: "postgres://netdata:" + secret + "@127.0.0.1:1/db"},
+		"mysql unmatched parenthesis": {
+			driver: driverMySQL,
+			dsn:    "netdata:abc@(" + secret + "tcp(127.0.0.1:1)/",
+		},
+		"pgx url": {driver: driverPostgres, dsn: "postgres://netdata:" + secret + "@127.0.0.1:1/db"},
 		"pgx url parameter": {
 			driver: driverPostgres,
 			dsn:    "postgres://127.0.0.1:1/db?user=netdata&password=" + secret,
@@ -53,14 +57,30 @@ func TestCollector_ConnectionErrorsHideCredentials(t *testing.T) {
 		"pgx spaced keywords": {
 			driver:  driverPostgres,
 			dsn:     "host = 127.0.0.1 port = 1 password = " + secret + " sslmode=verify-full sslrootcert=/missing.pem",
-			wantErr: "connect to pgx: open /missing.pem:",
+			wantErr: "connect to pgx: invalid DSN: open /missing.pem:",
+		},
+		"pgx @ and / in password": {
+			driver: driverPostgres,
+			dsn:    "postgres://netdata:abc@" + secret + "/xyz@127.0.0.1:1/db",
+		},
+		"pgx @ and ? in password": {
+			driver: driverPostgres,
+			dsn:    "postgres://netdata:abc@" + secret + "?xyz@127.0.0.1:1/db",
 		},
 		"pgx space in password":    {driver: driverPostgres, dsn: "host=127.0.0.1 port=1 password=a " + secret},
 		"pgx invalid keywords":     {driver: driverPostgres, dsn: "host=127.0.0.1 port=bad password=" + secret},
 		"oracle":                   {driver: driverOracle, dsn: "oracle://netdata:" + secret + "@127.0.0.1:1/db"},
 		"oracle invalid url":       {driver: driverOracle, dsn: "oracle://netdata:" + secret + "%zz@127.0.0.1:1/db"},
 		"oracle slash in password": {driver: driverOracle, dsn: "oracle://netdata:" + secret + "/x@127.0.0.1:1/db"},
-		"sqlserver url":            {driver: driverSQLServer, dsn: "sqlserver://sa:" + secret + "@127.0.0.1:1"},
+		"oracle @ and / in password": {
+			driver: driverOracle,
+			dsn:    "oracle://netdata:abc@" + secret + "/xyz@127.0.0.1:1/db",
+		},
+		"oracle @ and ? in password": {
+			driver: driverOracle,
+			dsn:    "oracle://netdata:abc@" + secret + "?xyz@127.0.0.1:1/db",
+		},
+		"sqlserver url": {driver: driverSQLServer, dsn: "sqlserver://sa:" + secret + "@127.0.0.1:1"},
 		"sqlserver url parameter": {
 			driver: driverSQLServer,
 			dsn:    "sqlserver://127.0.0.1:1?user+id=sa&password=" + secret,
@@ -70,10 +90,31 @@ func TestCollector_ConnectionErrorsHideCredentials(t *testing.T) {
 			driver: driverSQLServer,
 			dsn:    "server=127.0.0.1;port=1;user id=sa;password=" + secret,
 		},
+		"sqlserver @ and / in password": {
+			driver: driverSQLServer,
+			dsn:    "sqlserver://sa:abc@" + secret + "/xyz@127.0.0.1:1",
+		},
+		"sqlserver @ and ? in password": {
+			driver: driverSQLServer,
+			dsn:    "sqlserver://sa:abc@" + secret + "?xyz@127.0.0.1:1",
+		},
+		"sqlserver keywords without semicolons": {
+			driver: driverSQLServer,
+			dsn:    "server=127.0.0.1 port=1 user id=sa password=" + secret,
+		},
 		"sqlserver invalid keywords": {driver: driverSQLServer, dsn: "server=127.0.0.1;port=bad;password=" + secret},
 		"azuresql": {
 			driver: driverAzureSQL,
 			dsn:    "sqlserver://127.0.0.1:1?fedauth=ActiveDirectoryPassword&user+id=sa&password=" + secret,
+		},
+		"azuresql @ and / in password": {
+			driver: driverAzureSQL,
+			dsn:    "sqlserver://sa:abc@" + secret + "/xyz@127.0.0.1:1",
+		},
+		"cloud auth with @ and / in password": {
+			driver:    driverSQLServer,
+			dsn:       "sqlserver://sa:abc@" + secret + "/xyz@127.0.0.1:1",
+			cloudAuth: azureDefaultAuth(),
 		},
 		"cloud auth with an invalid url": {
 			driver:    driverSQLServer,
