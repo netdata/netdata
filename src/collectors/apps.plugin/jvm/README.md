@@ -393,6 +393,13 @@ and runs [installed.py](../tests/jvm/installed.py) with a JDK. It matches a HotS
 start time to a nonzero heap sample under the same chart key. The plugin and reader run
 without file capabilities or setuid bits, from a root-owned directory.
 
+Check the default through an installed Agent as well. Start a non-root HotSpot workload
+and leave `jvm` unset. Confirm a heap sample and the JVM entry in Live. Restart the Agent
+with `jvm = no` and verify that only ordinary process monitoring remains. Repeat with
+`-s` pointing to a nonexistent directory, first with `jvm` unset and then with `jvm = yes`.
+The Agent logs the invalid prefix and falls back to local paths for process monitoring.
+Both prefix runs must keep JVM charts, the Function and workers absent.
+
 ```bash
 cmake --build build --target apps-jvm-perfdata-test apps-jvm-snapshot-test
 build/apps-jvm-perfdata-test
