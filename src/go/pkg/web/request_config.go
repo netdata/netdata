@@ -4,7 +4,6 @@ package web
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -38,14 +37,6 @@ type RequestConfig struct {
 	// to be used for HTTP authentication.
 	// The token is read from the file and included in the Authorization header as "Bearer <token>".
 	BearerTokenFile string `yaml:"bearer_token_file,omitempty" json:"bearer_token_file"`
-
-	// ProxyUsername specifies the username for basic HTTPConfig authentication.
-	// It is used to authenticate a user agent to a proxy server.
-	ProxyUsername string `yaml:"proxy_username,omitempty" json:"proxy_username"`
-
-	// ProxyPassword specifies the password for basic HTTPConfig authentication.
-	// It is used to authenticate a user agent to a proxy server.
-	ProxyPassword string `yaml:"proxy_password,omitempty" json:"proxy_password"`
 
 	// Method specifies the HTTPConfig method (GET, POST, PUT, etc.). An empty string means GET.
 	Method string `yaml:"method,omitempty" json:"method"`
@@ -99,11 +90,6 @@ func newHTTPRequest(ctx context.Context, cfg RequestConfig, readFile readCredent
 
 	if err := setAuthentication(req, cfg, readFile); err != nil {
 		return nil, err
-	}
-
-	if cfg.ProxyUsername != "" && cfg.ProxyPassword != "" {
-		basicAuth := base64.StdEncoding.EncodeToString([]byte(cfg.ProxyUsername + ":" + cfg.ProxyPassword))
-		req.Header.Set("Proxy-Authorization", "Basic "+basicAuth)
 	}
 
 	for k, v := range cfg.Headers {

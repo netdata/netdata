@@ -40,9 +40,17 @@ type ClientConfig struct {
 	// HTTP_PROXY, HTTPS_PROXY and NO_PROXY (or the lowercase versions thereof) to get the URL.
 	ProxyURL string `yaml:"proxy_url,omitempty" json:"proxy_url"`
 
+	// ProxyUsername and ProxyPassword authenticate the client to the proxy, whether it comes from ProxyURL or from
+	// the environment. When both are set they replace the credentials in the proxy URL. Only the proxy receives them.
+	// A request for an http endpoint can replace them with its own Proxy-Authorization header.
+	ProxyUsername string `yaml:"proxy_username,omitempty" json:"proxy_username"`
+	ProxyPassword string `yaml:"proxy_password,omitempty" json:"proxy_password"`
+
 	// TLSConfig specifies the TLS configuration.
 	tlscfg.TLSConfig `yaml:",inline" json:""`
 
+	// ForceHTTP2 sends every request over HTTP/2. These requests go directly to the endpoint: neither ProxyURL nor the
+	// proxy environment variables apply to them.
 	ForceHTTP2 bool `yaml:"force_http2,omitempty" json:"force_http2"`
 }
 
@@ -95,10 +103,9 @@ func NewHTTPTransport(ctx context.Context, cfg ClientConfig) (*http.Transport, e
 		return nil, fmt.Errorf("error on creating TLS config: %w", err)
 	}
 
-	if cfg.ProxyURL != "" {
-		if _, err := url.Parse(cfg.ProxyURL); err != nil {
-			return nil, fmt.Errorf("error on parsing proxy URL '%s': %w", cfg.ProxyURL, err)
-		}
+	proxy, err := proxyFunc(cfg)
+	if err != nil {
+		return nil, err
 	}
 
 	d := &net.Dialer{
@@ -109,7 +116,7 @@ func NewHTTPTransport(ctx context.Context, cfg ClientConfig) (*http.Transport, e
 		TLSClientConfig:     tlsConfig,
 		DialContext:         d.DialContext,
 		TLSHandshakeTimeout: cfg.Timeout.Duration(),
-		Proxy:               proxyFunc(cfg.ProxyURL),
+		Proxy:               proxy,
 	}
 
 	return transport, nil
@@ -158,12 +165,44 @@ func (t *http2Transport) CloseIdleConnections() {
 	t.t2c.CloseIdleConnections()
 }
 
-func proxyFunc(rawProxyURL string) func(r *http.Request) (*url.URL, error) {
-	if rawProxyURL == "" {
-		return http.ProxyFromEnvironment
+func proxyFunc(cfg ClientConfig) (func(*http.Request) (*url.URL, error), error) {
+	proxy := http.ProxyFromEnvironment
+	if cfg.ProxyURL != "" {
+		proxyURL, err := url.Parse(cfg.ProxyURL)
+		if err != nil {
+			return nil, fmt.Errorf("error on parsing proxy URL '%s': %w", cfg.ProxyURL, err)
+		}
+		proxy = http.ProxyURL(proxyURL)
 	}
-	proxyURL, _ := url.Parse(rawProxyURL)
-	return http.ProxyURL(proxyURL)
+
+	if cfg.ProxyUsername == "" || cfg.ProxyPassword == "" {
+		return proxy, nil
+	}
+
+	// The transport takes the proxy credentials from the proxy URL and sends them where the proxy reads them: in the
+	// CONNECT request for an https endpoint, in the request itself for an http endpoint.
+	credentials := url.UserPassword(cfg.ProxyUsername, cfg.ProxyPassword)
+	return func(req *http.Request) (*url.URL, error) {
+		proxyURL, err := proxy(req)
+		if err != nil || proxyURL == nil {
+			return nil, err
+		}
+		authenticated := *proxyURL
+		authenticated.User = credentials
+		if proxyReadsRequestCredentials(req, proxyURL) {
+			// The transport would send a second header next to the one of the request.
+			authenticated.User = nil
+		}
+		return &authenticated, nil
+	}, nil
+}
+
+// proxyReadsRequestCredentials reports whether the proxy receives a Proxy-Authorization header set on the request. Only
+// an HTTP proxy does, and only for an http endpoint: for https it reads the CONNECT request, not the request inside the
+// tunnel. A SOCKS proxy does not read HTTP.
+func proxyReadsRequestCredentials(req *http.Request, proxyURL *url.URL) bool {
+	isHTTPProxy := proxyURL.Scheme == "http" || proxyURL.Scheme == "https"
+	return isHTTPProxy && req.URL.Scheme == "http" && req.Header.Get("Proxy-Authorization") != ""
 }
 
 func redirectFunc(notFollow bool) func(req *http.Request, via []*http.Request) error {

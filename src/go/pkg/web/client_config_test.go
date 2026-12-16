@@ -239,65 +239,90 @@ func TestHTTP2Transport_CloseIdleConnections(t *testing.T) {
 
 func TestProxyFunc(t *testing.T) {
 	tests := map[string]struct {
-		proxyURL string
-		envProxy string
-		validate func(t *testing.T, proxyFunc func(*http.Request) (*url.URL, error))
+		config ClientConfig
+		header string
+		want   string
 	}{
-		"empty proxy URL uses environment": {
-			proxyURL: "",
-			envProxy: "http://env-proxy:8080",
-			validate: func(t *testing.T, proxyFunc func(*http.Request) (*url.URL, error)) {
-				_ = os.Setenv("HTTP_PROXY", "http://env-proxy:8080")
-				defer func() { _ = os.Unsetenv("HTTP_PROXY") }()
-
-				req := httptest.NewRequest("GET", "http://example.com", nil)
-				proxyURL, err := proxyFunc(req)
-				assert.NoError(t, err)
-				if proxyURL != nil {
-					assert.Equal(t, "http://env-proxy:8080", proxyURL.String())
-				}
+		"proxy URL": {
+			config: ClientConfig{
+				ProxyURL: "http://specific-proxy:3128",
 			},
+			want: "http://specific-proxy:3128",
 		},
-		"specific proxy URL": {
-			proxyURL: "http://specific-proxy:3128",
-			validate: func(t *testing.T, proxyFunc func(*http.Request) (*url.URL, error)) {
-				req := httptest.NewRequest("GET", "http://example.com", nil)
-				proxyURL, err := proxyFunc(req)
-				assert.NoError(t, err)
-				assert.Equal(t, "http://specific-proxy:3128", proxyURL.String())
+		"proxy URL with credentials": {
+			config: ClientConfig{
+				ProxyURL: "http://user:pass@proxy:3128",
 			},
-		},
-		"proxy URL with auth": {
-			proxyURL: "http://user:pass@proxy:3128",
-			validate: func(t *testing.T, proxyFunc func(*http.Request) (*url.URL, error)) {
-				req := httptest.NewRequest("GET", "http://example.com", nil)
-				proxyURL, err := proxyFunc(req)
-				assert.NoError(t, err)
-				assert.Equal(t, "http://user:pass@proxy:3128", proxyURL.String())
-				assert.Equal(t, "user", proxyURL.User.Username())
-				pass, _ := proxyURL.User.Password()
-				assert.Equal(t, "pass", pass)
-			},
+			want: "http://user:pass@proxy:3128",
 		},
 		"https proxy URL": {
-			proxyURL: "https://secure-proxy:443",
-			validate: func(t *testing.T, proxyFunc func(*http.Request) (*url.URL, error)) {
-				req := httptest.NewRequest("GET", "http://example.com", nil)
-				proxyURL, err := proxyFunc(req)
-				assert.NoError(t, err)
-				assert.Equal(t, "https://secure-proxy:443", proxyURL.String())
+			config: ClientConfig{
+				ProxyURL: "https://secure-proxy:443",
 			},
+			want: "https://secure-proxy:443",
+		},
+		"options add credentials": {
+			config: ClientConfig{
+				ProxyURL:      "socks5://proxy:1080",
+				ProxyUsername: "job",
+				ProxyPassword: "p@ss:/word",
+			},
+			want: "socks5://job:p%40ss%3A%2Fword@proxy:1080",
+		},
+		"options replace credentials": {
+			config: ClientConfig{
+				ProxyURL:      "http://user:pass@proxy:3128",
+				ProxyUsername: "job",
+				ProxyPassword: "secret",
+			},
+			want: "http://job:secret@proxy:3128",
+		},
+		"an HTTP proxy reads the request's own header": {
+			config: ClientConfig{
+				ProxyURL:      "http://user:pass@proxy:3128",
+				ProxyUsername: "job",
+				ProxyPassword: "secret",
+			},
+			header: "Basic own",
+			want:   "http://proxy:3128",
+		},
+		"a SOCKS proxy does not read the request's own header": {
+			config: ClientConfig{
+				ProxyURL:      "socks5://proxy:1080",
+				ProxyUsername: "job",
+				ProxyPassword: "secret",
+			},
+			header: "Basic own",
+			want:   "socks5://job:secret@proxy:1080",
+		},
+		"username without password": {
+			config: ClientConfig{
+				ProxyURL:      "http://user:pass@proxy:3128",
+				ProxyUsername: "job",
+			},
+			want: "http://user:pass@proxy:3128",
+		},
+		"password without username": {
+			config: ClientConfig{
+				ProxyURL:      "http://user:pass@proxy:3128",
+				ProxyPassword: "secret",
+			},
+			want: "http://user:pass@proxy:3128",
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			fn := proxyFunc(test.proxyURL)
-			assert.NotNil(t, fn)
+			proxy, err := proxyFunc(test.config)
+			require.NoError(t, err)
 
-			if test.validate != nil {
-				test.validate(t, fn)
+			req := httptest.NewRequest(http.MethodGet, "http://example.com", nil)
+			if test.header != "" {
+				req.Header.Set("Proxy-Authorization", test.header)
 			}
+			proxyURL, err := proxy(req)
+			require.NoError(t, err)
+			assert.Equal(t, test.want, proxyURL.String())
 		})
 	}
 }
