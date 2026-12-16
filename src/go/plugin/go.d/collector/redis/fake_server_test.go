@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -21,6 +22,8 @@ import (
 type fakeServer struct {
 	address string
 	reply   func(command string) string // returns the text of INFO; may block to delay the reply to any command
+
+	connections atomic.Int32 // open now
 
 	mu       sync.Mutex
 	commands []string
@@ -41,6 +44,7 @@ func newFakeServer(t *testing.T, reply func(command string) string) *fakeServer 
 			if err != nil {
 				return
 			}
+			s.connections.Add(1)
 			go s.serve(conn)
 		}
 	}()
@@ -49,7 +53,10 @@ func newFakeServer(t *testing.T, reply func(command string) string) *fakeServer 
 }
 
 func (s *fakeServer) serve(conn net.Conn) {
-	defer func() { _ = conn.Close() }()
+	defer func() {
+		_ = conn.Close()
+		s.connections.Add(-1)
+	}()
 	r := bufio.NewReader(conn)
 	for {
 		command, err := readCommand(r)

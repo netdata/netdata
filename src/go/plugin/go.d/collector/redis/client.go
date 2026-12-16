@@ -20,15 +20,24 @@ type redisClient interface {
 	Close() error
 }
 
-// client shares its connections between collection and the Functions of a job.
+// client keeps one connection for collection.
 type client struct {
-	*redis.Client // each request is limited by the timeout of the job
+	*redis.Client
 
-	slowLog *redis.Client // each request is limited only by its context, which must have a deadline
+	slowLogOptions *redis.Options
 }
 
+// SlowLogGet opens its own connection, so that a long request does not delay collection. Only ctx limits how long it
+// waits for the reply, so ctx must have a deadline.
 func (c *client) SlowLogGet(ctx context.Context, num int64) *redis.SlowLogCmd {
-	return c.slowLog.SlowLogGet(ctx, num)
+	rdb := redis.NewClient(c.slowLogOptions)
+	defer func() { _ = rdb.Close() }()
+
+	// Cancelling ctx does not interrupt a read, but closing the connection does.
+	stop := context.AfterFunc(ctx, func() { _ = rdb.Close() })
+	defer stop()
+
+	return rdb.SlowLogGet(ctx, num)
 }
 
 // noopLogger silences go-redis, which otherwise writes to stderr. The collector reports client errors itself.
@@ -68,11 +77,7 @@ func (c *Collector) newRedisClient(ctx context.Context) (*client, error) {
 		opts.Password = c.Password
 	}
 
-	// The second connection is opened only while the first is in use, so that a long Top Queries request does not delay
-	// collection.
-	opts.PoolSize = 2
-	opts.MaxIdleConns = 1
-
+	opts.PoolSize = 1
 	opts.DialTimeout = c.Timeout.Duration()
 	opts.ReadTimeout = c.Timeout.Duration()
 	opts.WriteTimeout = c.Timeout.Duration()
@@ -80,10 +85,13 @@ func (c *Collector) newRedisClient(ctx context.Context) (*client, error) {
 	// Without it, requests ignore the deadline of their context.
 	opts.ContextTimeoutEnabled = true
 
-	rdb := redis.NewClient(opts)
+	slowLogOpts := *opts
+	slowLogOpts.ReadTimeout = -1 // no timeout
+	slowLogOpts.WriteTimeout = -1
+
 	return &client{
-		Client:  rdb,
-		slowLog: rdb.WithTimeout(0),
+		Client:         redis.NewClient(opts),
+		slowLogOptions: &slowLogOpts,
 	}, nil
 }
 

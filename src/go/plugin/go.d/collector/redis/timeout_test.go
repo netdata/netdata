@@ -3,12 +3,12 @@
 package redis
 
 import (
+	"context"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -17,11 +17,13 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/redis/redisfunc"
 )
 
-const slowLogCommand = "slowlog get -1"
+const (
+	handshake      = "hello"
+	slowLogCommand = "slowlog get -1"
+)
 
 func TestCollector_TopQueriesTimeout(t *testing.T) {
 	const never = time.Minute
-	const handshake = "hello"
 
 	tests := map[string]struct {
 		jobTimeout      time.Duration
@@ -77,7 +79,7 @@ func TestCollector_TopQueriesTimeout(t *testing.T) {
 			c := newFakeServerCollector(t, server, test.jobTimeout, test.functionTimeout)
 
 			startedAt := time.Now()
-			resp := topQueries(t, c)
+			resp := topQueries(t.Context(), c)
 
 			assert.Equal(t, test.wantStatus, resp.Status, resp.Message)
 			assert.Less(t, time.Since(startedAt), 5*time.Second)
@@ -86,30 +88,75 @@ func TestCollector_TopQueriesTimeout(t *testing.T) {
 	}
 }
 
+func TestCollector_TopQueriesCancel(t *testing.T) {
+	tests := map[string]struct {
+		slowCommand string // prefix
+	}{
+		"during the handshake": {slowCommand: handshake},
+		"during the request":   {slowCommand: slowLogCommand},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			requested := make(chan struct{})
+			noteRequest := sync.OnceFunc(func() { close(requested) })
+			server := newFakeServer(t, func(command string) string {
+				if strings.HasPrefix(command, test.slowCommand) {
+					noteRequest()
+					<-t.Context().Done()
+				}
+				return ""
+			})
+			c := newFakeServerCollector(t, server, 10*time.Second, 10*time.Second)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				topQueries(ctx, c)
+			}()
+			<-requested
+			cancel()
+
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the request continues after its cancellation")
+			}
+		})
+	}
+}
+
 func TestCollector_CollectDuringTopQueries(t *testing.T) {
-	requested, answer := make(chan struct{}), make(chan struct{})
-	noteRequest := sync.OnceFunc(func() { close(requested) })
+	const requests = 2
+
+	requested, answer := make(chan struct{}, requests), make(chan struct{})
 	server := newFakeServer(t, func(command string) string {
 		if command == slowLogCommand {
-			noteRequest()
+			requested <- struct{}{}
 			<-answer
 		}
 		return "redis_version:7.4.0\nuptime_in_seconds:10\n"
 	})
 	c := newFakeServerCollector(t, server, time.Second, 30*time.Second)
 
-	status := make(chan int)
-	go func() { status <- topQueries(t, c).Status }()
-	<-requested
+	status := make(chan int, requests)
+	for range requests {
+		go func() { status <- topQueries(t.Context(), c).Status }()
+	}
+	for range requests {
+		<-requested
+	}
 
 	metrics := collectMetrics(t, c)
 	close(answer)
 
 	assert.EqualValues(t, 10, metrics["uptime_in_seconds"])
-	assert.Equal(t, 200, <-status)
-	pool, ok := c.rdb.(interface{ PoolStats() *redis.PoolStats })
-	require.True(t, ok)
-	assert.EqualValues(t, 1, pool.PoolStats().TotalConns, "connections kept open")
+	for range requests {
+		assert.Equal(t, 200, <-status)
+	}
+	assert.Eventually(t, func() bool { return server.connections.Load() == 1 }, 5*time.Second, 10*time.Millisecond,
+		"only the connection of collection stays open")
 }
 
 func TestCollector_GarnetSlowKeyspaceIsRequestedOnce(t *testing.T) {
@@ -146,7 +193,7 @@ func newFakeServerCollector(t *testing.T, server *fakeServer, jobTimeout, functi
 	return c
 }
 
-func topQueries(t *testing.T, c *Collector) *funcapi.FunctionResponse {
+func topQueries(ctx context.Context, c *Collector) *funcapi.FunctionResponse {
 	method := redisfunc.Methods()[0]
-	return c.funcRouter.Handle(t.Context(), method.ID, funcapi.ResolveParams(method.RequiredParams, nil))
+	return c.funcRouter.Handle(ctx, method.ID, funcapi.ResolveParams(method.RequiredParams, nil))
 }

@@ -50,7 +50,7 @@ modules:
 
           Redis-compatible servers have their own pages: [Valkey](/src/go/plugin/go.d/collector/redis/integrations/valkey.md), [KeyDB](/src/go/plugin/go.d/collector/redis/integrations/keydb.md), [Dragonfly](/src/go/plugin/go.d/collector/redis/integrations/dragonfly.md), [Kvrocks](/src/go/plugin/go.d/collector/redis/integrations/kvrocks.md), and [Garnet](/src/go/plugin/go.d/collector/redis/integrations/garnet.md).
         method_description: |
-          Netdata connects to the server in `address` over TCP or a Unix socket, with or without TLS, and keeps one connection open. A second one is open only while Top Queries runs at the same time as data collection. Netdata runs these commands and changes nothing on the server:
+          Netdata connects to the server in `address` over TCP or a Unix socket, with or without TLS, and keeps one connection open. Each Top Queries request opens another one and closes it at the end. Netdata runs these commands and changes nothing on the server:
 
           | Command | Used for | When |
           |:---|:---|:---|
@@ -966,7 +966,7 @@ modules:
 
           The **Top Queries** Function lists the slowest recent commands from the slow log of the server.
         method_description: |
-          Netdata connects to the server in `address` over TCP or a Unix socket, with or without TLS, and keeps one connection open. A second one is open only while Top Queries runs at the same time as data collection. Netdata runs these commands and changes nothing on the server:
+          Netdata connects to the server in `address` over TCP or a Unix socket, with or without TLS, and keeps one connection open. Each Top Queries request opens another one and closes it at the end. Netdata runs these commands and changes nothing on the server:
 
           | Command | Used for | When |
           |:---|:---|:---|
