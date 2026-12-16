@@ -391,6 +391,13 @@ Any other value, including `error`, renders as `normal`. A different column key 
 around the object disables the styling. See
 [Row Coloring by Severity](/src/plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#row-coloring-by-severity).
 
+### Historical Charts for a Row
+
+An optional `row_charts` declaration connects row details to stored charts on the source node.
+It names the exact chart label, its value column and an array column of contexts. An optional
+title column provides a readable heading. See
+[Historical charts for a row](/src/plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#historical-charts-for-a-row).
+
 ### Row Links and Comparisons
 
 `row_links` at the data response root offers actions that open another Function of the same node with selections

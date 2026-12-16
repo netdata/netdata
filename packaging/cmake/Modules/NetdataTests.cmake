@@ -53,13 +53,19 @@ if(OS_LINUX)
                 -Wl,--wrap=recv -Wl,--wrap=waitpid -Wl,--wrap=jvm_send_job -Wl,--wrap=recvmsg)
         add_dependencies(apps-jvm-source-test apps-jvm-reader)
 
-        foreach(jvm_test IN ITEMS discovery)
+        foreach(jvm_test IN ITEMS discovery publication)
             add_executable(apps-jvm-${jvm_test}-test EXCLUDE_FROM_ALL
                     ${JVM_TEST_DIR}/${jvm_test}.c ${JVM_SNAPSHOT_SOURCES} ${JVM_DIR}/identity.c)
             target_compile_definitions(apps-jvm-${jvm_test}-test PRIVATE NETDATA_APPS_JVM)
             target_link_libraries(apps-jvm-${jvm_test}-test libnetdata)
         endforeach()
         target_sources(apps-jvm-discovery-test PRIVATE ${JVM_DIR}/launch.c)
+
+        add_executable(apps-jvm-acquisition-test EXCLUDE_FROM_ALL
+                ${JVM_TEST_DIR}/observe.c ${APPS_PLUGIN_FILES} ${JVM_PLUGIN_SOURCES})
+        target_compile_definitions(apps-jvm-acquisition-test PRIVATE NETDATA_APPS_JVM NETDATA_JVM_TEST_OBSERVER)
+        target_link_libraries(apps-jvm-acquisition-test libnetdata "$<$<BOOL:${CAP_FOUND}>:PkgConfig::CAP>")
+        add_dependencies(apps-jvm-acquisition-test apps-jvm-reader)
     endif()
 
     foreach(apps_test IN ITEMS stat identity ebpfgo-fd)

@@ -69,6 +69,14 @@ if(ENABLE_PLUGIN_APPS)
                 ${JVM_DIR}/supervisor.c
                 ${JVM_DIR}/broker.c
                 ${JVM_DIR}/source.c)
+
+        set(JVM_PLUGIN_SOURCES
+                ${JVM_ACQUISITION_SOURCES}
+                ${JVM_DIR}/discovery.c
+                ${JVM_DIR}/launch.c
+                ${JVM_DIR}/identity.c
+                ${JVM_DIR}/publisher.c
+                ${JVM_DIR}/function.c)
     endif()
 
     target_link_libraries(apps.plugin libnetdata

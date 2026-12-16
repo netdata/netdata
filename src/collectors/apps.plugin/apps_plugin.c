@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "apps_plugin.h"
+#ifdef NETDATA_APPS_JVM
+#include "jvm/discovery.h"
+#include "jvm/publisher.h"
+#endif
 #include "apps-cgroups-lookup-client.h"
 #include "apps-lookup-netipc.h"
 #include "libnetdata/parsers/duration.h"
@@ -797,6 +801,17 @@ static void apps_lookup_netipc_try_start(void)
     }
 }
 
+static void stop_apps_workers(struct functions_evloop_globals *wg) {
+    // Function workers read the JVM report and process enrichment caches during serialization.
+    functions_evloop_cancel_threads(wg);
+    functions_evloop_join_threads(wg);
+#ifdef NETDATA_APPS_JVM
+    apps_jvm_stop();
+#endif
+    apps_lookup_netipc_cleanup();
+    apps_cgroups_lookup_cleanup();
+}
+
 int main(int argc, char **argv) {
     nd_log_initialize_for_external_plugins("apps.plugin");
     netdata_threads_init_for_external_plugins(0);
@@ -871,6 +886,10 @@ int main(int argc, char **argv) {
     apps_pids_init();
     OS_FUNCTION(apps_os_init)();
     apps_cgroups_lookup_init();
+#ifdef NETDATA_APPS_JVM
+    const char *jvm_setting = getenv("NETDATA_APPS_JVM");
+    apps_jvm_enabled = jvm_setting && !strcmp(jvm_setting, "yes");
+#endif
     int exit_status = 0;
 
     // ------------------------------------------------------------------------
@@ -880,6 +899,10 @@ int main(int argc, char **argv) {
         functions_evloop_init(1, "APPS", &apps_and_stdout_mutex, &apps_plugin_exit, &exit_status);
 
     functions_evloop_add_function(wg, "processes", function_processes, PLUGINS_FUNCTIONS_TIMEOUT_DEFAULT, NULL);
+#ifdef NETDATA_APPS_JVM
+    if (apps_jvm_enabled)
+        functions_evloop_add_function(wg, "jvm", function_jvm, PLUGINS_FUNCTIONS_TIMEOUT_DEFAULT, NULL);
+#endif
 
     // ------------------------------------------------------------------------
 
@@ -891,6 +914,9 @@ int main(int argc, char **argv) {
     heartbeat_init(&hb, update_every * USEC_PER_SEC);
     for (; !__atomic_load_n(&apps_plugin_exit, __ATOMIC_ACQUIRE); global_iterations_counter++) {
         netdata_mutex_unlock(&apps_and_stdout_mutex);
+#ifdef NETDATA_APPS_JVM
+        apps_jvm_submit();
+#endif
 
         usec_t dt;
         if(profile_speed) {
@@ -922,19 +948,21 @@ int main(int argc, char **argv) {
         apps_process_scope_generation = apps_process_scope_begin();
 #endif
 
+#ifdef NETDATA_APPS_JVM
+        apps_jvm_scan_begin();
+#endif
         if(!collect_data_for_all_pids()) {
             netdata_log_error("Cannot collect /proc data for running processes. Disabling apps.plugin...");
             printf("DISABLE\n");
             netdata_mutex_unlock(&apps_pids_mutex);
             netdata_mutex_unlock(&apps_and_stdout_mutex);
-            // stop the Function workers before destroying the caches they read
-            functions_evloop_cancel_threads(wg);
-            functions_evloop_join_threads(wg);
-            apps_lookup_netipc_cleanup();
-            apps_cgroups_lookup_cleanup();
+            stop_apps_workers(wg);
             exit(1);
         }
 
+#ifdef NETDATA_APPS_JVM
+        apps_jvm_scan_roles();
+#endif
         aggregate_processes_to_targets();
 #if defined(OS_LINUX)
 #if defined(ENABLE_PLUGIN_EBPF_DEV)
@@ -968,10 +996,7 @@ int main(int argc, char **argv) {
         if(unlikely(print_tree_and_exit)) {
             print_hierarchy(root_of_pids());
             netdata_mutex_unlock(&apps_and_stdout_mutex);
-            functions_evloop_cancel_threads(wg);
-            functions_evloop_join_threads(wg);
-            apps_lookup_netipc_cleanup();
-            apps_cgroups_lookup_cleanup();
+            stop_apps_workers(wg);
             exit(0);
         }
 
@@ -1000,12 +1025,6 @@ int main(int argc, char **argv) {
     }
     netdata_mutex_unlock(&apps_and_stdout_mutex);
 
-    // stop the Function workers before destroying the caches their
-    // process-enrichment serialization still reads
-    functions_evloop_cancel_threads(wg);
-    functions_evloop_join_threads(wg);
-
-    apps_lookup_netipc_cleanup();
-    apps_cgroups_lookup_cleanup();
+    stop_apps_workers(wg);
     exit(exit_status);
 }
