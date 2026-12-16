@@ -281,6 +281,9 @@ static inline void log_forwarder_log(LOG_FORWARDER_ENTRY *entry, const char *msg
     nd_log(NDLS_COLLECTORS, NDLP_WARNING, "STDERR: %s", msg);
 }
 
+// the longest line logged as one record: longer ones are split (the Windows event log takes 16K UTF-16 units)
+#define LOG_FORWARDER_MAX_LINE (8 * 1024)
+
 static ssize_t log_forwarder_read_entry(LOG_FORWARDER_ENTRY *entry);
 
 // Worker only, without the lock: log what the child left in the pipe and in the buffer, close the fd, free the entry.
@@ -335,15 +338,31 @@ static size_t log_forwarder_detach_deleted_unsafe(LOG_FORWARDER *lf, LOG_FORWARD
 // Returns the bytes read, 0 on EOF or a hard error, -1 when nothing is available now (EAGAIN).
 static ssize_t log_forwarder_read_entry(LOG_FORWARDER_ENTRY *entry) {
     BUFFER *wb = entry->wb;
-    buffer_need_bytes(wb, 1024);
+
+    // the buffer never holds more than LOG_FORWARDER_MAX_LINE bytes: a full one is logged below and emptied
+    size_t room = LOG_FORWARDER_MAX_LINE - wb->len;
+    buffer_need_bytes(wb, room);
 
     ssize_t ret;
     do {
-        ret = read(entry->fd, &wb->buffer[wb->len], wb->size - wb->len - 1);
+        ret = read(entry->fd, &wb->buffer[wb->len], room);
     } while(ret == -1 && errno == EINTR);
 
-    if(ret > 0)
-        wb->len += ret;
+    if(ret > 0) {
+        // drop NUL bytes (binary output, UTF-16 text): the string functions below would stop at them,
+        // never find the newline behind them and let the buffer grow until the child exits.
+        // ret stays the bytes read, so a read of only NULs is not taken for EOF.
+        char *s = &wb->buffer[wb->len], *e = s + ret;
+        char *d = memchr(s, '\0', (size_t)ret);
+        if(d) {
+            for(s = d; s < e; s++)
+                if(*s) *d++ = *s;
+        }
+        else
+            d = e;
+
+        wb->len += (size_t)(d - &wb->buffer[wb->len]);
+    }
     else if(ret == 0 || (errno != EAGAIN && errno != EWOULDBLOCK))
         // EOF or error
         ret = 0;
@@ -365,6 +384,12 @@ static ssize_t log_forwarder_read_entry(LOG_FORWARDER_ENTRY *entry) {
         wb->len = strlen(start);
         if (wb->len)
             memmove(wb->buffer, start, wb->len);
+    }
+
+    // a line that fills the buffer is logged in pieces of LOG_FORWARDER_MAX_LINE bytes
+    if(wb->len >= LOG_FORWARDER_MAX_LINE) {
+        log_forwarder_log(entry, buffer_tostring(wb));
+        buffer_flush(wb);
     }
 
     return ret;
@@ -620,6 +645,40 @@ static bool logfw_ut_wait_closed(int fd, usec_t timeout_ut) {
     return fcntl(fd, F_GETFD) == -1 && errno == EBADF;
 }
 
+// runs of at least 100 `ch` in the capture: their total length and the longest one
+static void logfw_ut_runs(struct logfw_ut_capture *c, char ch, size_t *total, size_t *longest) {
+    *total = *longest = 0;
+    spinlock_lock(&c->spinlock);
+    for(const char *s = buffer_tostring(c->wb); *s ; ) {
+        size_t n = 0;
+        while(s[n] == ch) n++;
+        if(n >= 100) {
+            *total += n;
+            if(n > *longest) *longest = n;
+        }
+        s += n ? n : 1;
+    }
+    spinlock_unlock(&c->spinlock);
+}
+
+// write all of it, retrying short writes and EINTR (the forwarder drains the pipe)
+static void logfw_ut_write(int out, int fd, const void *data, size_t len) {
+    const char *p = data;
+    while(len) {
+        ssize_t n = write(fd, p, len);
+        if(n > 0) {
+            p += n;
+            len -= (size_t)n;
+        }
+        else if(n == -1 && errno == EINTR)
+            continue;
+        else {
+            dprintf(out, "logfw unittest: write failed\n");
+            return;
+        }
+    }
+}
+
 static void logfw_ut_check(int out, int *errors, const char *what, bool ok) {
     dprintf(out, "logfw unittest: %s: %s\n", what, ok ? "OK" : "FAILED");
     if(!ok) (*errors)++;
@@ -638,8 +697,8 @@ int log_forwarder_unittest(void) {
     if(out == -1)
         return 1;
 
-    int sink[2], c1[2], c2[2], c3[2];
-    if(pipe(sink) == -1 || pipe(c1) == -1 || pipe(c2) == -1 || pipe(c3) == -1)
+    int sink[2], c1[2], c2[2], c3[2], c4[2], c5[2];
+    if(pipe(sink) == -1 || pipe(c1) == -1 || pipe(c2) == -1 || pipe(c3) == -1 || pipe(c4) == -1 || pipe(c5) == -1)
         logfw_ut_abort(out, "cannot create pipes");
 
     if(sock_setnonblock(sink[PIPE_WRITE], true) != 1 || sock_setnonblock(sink[PIPE_READ], true) != 1)
@@ -702,7 +761,51 @@ int log_forwarder_unittest(void) {
 
     logfw_ut_check(out, &errors, "fd closed after delete", logfw_ut_wait_closed(c2[PIPE_READ], 5 * USEC_PER_SEC));
 
-    // 3. stop() flushes the partial line of an entry still registered
+    // 3. NUL bytes are dropped: they neither hide the newline behind them nor end the entry
+    LOG_FORWARDER_TOKEN t4 = LOGFW_UT_ADD(lf, c4[PIPE_READ], "logfw-ut-4", 4545);
+    if(t4 == LOG_FORWARDER_TOKEN_NONE)
+        logfw_ut_abort(out, "cannot add the NUL test entry");
+    static const char nul_line[] = "logfw-ut-nul-a\0b\n";
+    logfw_ut_write(out, c4[PIPE_WRITE], nul_line, sizeof(nul_line) - 1);
+    logfw_ut_wait_consumed(c4[PIPE_READ], 2 * USEC_PER_SEC);
+
+    // a read of only NULs is not EOF: the entry must survive a few worker loops
+    static const char zeros[16] = { 0 };
+    logfw_ut_write(out, c4[PIPE_WRITE], zeros, sizeof(zeros));
+    logfw_ut_wait_consumed(c4[PIPE_READ], 2 * USEC_PER_SEC);
+    sleep_usec(500 * USEC_PER_MS);
+    bool zeros_alive = fcntl(c4[PIPE_READ], F_GETFD) != -1;
+    logfw_ut_check(out, &errors, "entry alive after a read of only NULs", zeros_alive);
+    if(zeros_alive) {
+        logfw_ut_write(out, c4[PIPE_WRITE], "logfw-ut-after-zeros\n", 21);
+        logfw_ut_wait_consumed(c4[PIPE_READ], 2 * USEC_PER_SEC);
+    }
+    log_forwarder_del_and_close_token(lf, t4);
+    logfw_ut_wait_closed(c4[PIPE_READ], 5 * USEC_PER_SEC);
+
+    // 4. a line without a newline is logged in bounded pieces as it arrives, not only when the entry goes
+    LOG_FORWARDER_TOKEN t5 = LOGFW_UT_ADD(lf, c5[PIPE_READ], "logfw-ut-5", 4646);
+    if(t5 == LOG_FORWARDER_TOKEN_NONE)
+        logfw_ut_abort(out, "cannot add the long line test entry");
+    char long_line[20000];
+    memset(long_line, 'Z', sizeof(long_line));
+    logfw_ut_write(out, c5[PIPE_WRITE], long_line, sizeof(long_line));
+    logfw_ut_wait_consumed(c5[PIPE_READ], 2 * USEC_PER_SEC);
+
+    size_t z_total, z_longest;
+    usec_t z_until = now_monotonic_usec() + 5 * USEC_PER_SEC;
+    do {
+        logfw_ut_runs(&cap, 'Z', &z_total, &z_longest);
+        if(z_total >= 2 * LOG_FORWARDER_MAX_LINE) break;
+        sleep_usec(10 * USEC_PER_MS);
+    } while(now_monotonic_usec() < z_until);
+    logfw_ut_check(out, &errors, "long line logged in pieces before the entry is deleted",
+                   z_total == 2 * LOG_FORWARDER_MAX_LINE && z_longest <= LOG_FORWARDER_MAX_LINE);
+
+    log_forwarder_del_and_close_token(lf, t5);
+    logfw_ut_wait_closed(c5[PIPE_READ], 5 * USEC_PER_SEC);
+
+    // 5. stop() flushes the partial line of an entry still registered
     LOGFW_UT_ADD(lf, c3[PIPE_READ], "logfw-ut-3", 4444);
     if(write(c3[PIPE_WRITE], "logfw-ut-tail-on-stop", 21) != 21)
         dprintf(out, "logfw unittest: write failed\n");
@@ -728,13 +831,21 @@ int log_forwarder_unittest(void) {
     logfw_ut_check(out, &errors, "line logged once", logfw_ut_count(&cap, "logfw-ut-line") == 1);
     logfw_ut_check(out, &errors, "partial line flushed on delete", logfw_ut_count(&cap, "logfw-ut-partial") == 1);
     logfw_ut_check(out, &errors, "partial line flushed on stop", logfw_ut_count(&cap, "logfw-ut-tail-on-stop") == 1);
+    logfw_ut_check(out, &errors, "NUL byte dropped, its line logged", logfw_ut_count(&cap, "logfw-ut-nul-ab") == 1);
+    logfw_ut_check(out, &errors, "line after a read of only NULs logged", logfw_ut_count(&cap, "logfw-ut-after-zeros") == 1);
+
+    logfw_ut_runs(&cap, 'Z', &z_total, &z_longest);
+    logfw_ut_check(out, &errors, "long line logged whole", z_total == sizeof(long_line));
+    logfw_ut_check(out, &errors, "long line split into bounded pieces", z_longest <= LOG_FORWARDER_MAX_LINE);
 
     close(out);
-    // the read ends of c1..c3 were adopted and closed by the forwarder
+    // the read ends of c1..c5 were adopted and closed by the forwarder
     close(sink[PIPE_READ]);
     close(c1[PIPE_WRITE]);
     close(c2[PIPE_WRITE]);
     close(c3[PIPE_WRITE]);
+    close(c4[PIPE_WRITE]);
+    close(c5[PIPE_WRITE]);
     buffer_free(cap.wb);
 
     fprintf(stderr, "logfw unittest: %s (%d errors)\n", errors ? "FAILED" : "OK", errors);
