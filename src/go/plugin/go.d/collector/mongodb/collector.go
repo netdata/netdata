@@ -1,116 +1,68 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package mongo
+package mongodb
 
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/pkg/matcher"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mongodb/mongofunc"
 )
 
 //go:embed "config_schema.json"
 var configSchema string
 
+//go:embed "charts.yaml"
+var chartTemplateYAML string
+
 func init() {
 	collectorapi.Register("mongodb", collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
-		SharedFunctions: mongoMethods,
+		SharedFunctions: mongofunc.Methods,
 		MethodHandler:   mongoFunctionHandler,
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
 		Config: Config{
 			URI:     "mongodb://localhost:27017",
 			Timeout: confopt.Duration(time.Second),
-			Databases: matcher.SimpleExpr{
-				Includes: []string{},
-				Excludes: []string{},
-			},
-			Functions: FunctionsConfig{
-				TopQueries: TopQueriesConfig{
+			Functions: mongofunc.FunctionsConfig{
+				TopQueries: mongofunc.TopQueriesConfig{
 					Timeout: confopt.Duration(10 * time.Second),
-					Limit:   500,
+					Limit:   mongofunc.DefaultTopQueriesLimit,
 				},
 			},
 		},
 
-		conn: &mongoClient{},
-
-		charts:                chartsServerStatus.Copy(),
-		addShardingChartsOnce: &sync.Once{},
-
-		optionalCharts: make(map[string]bool),
-		replSetMembers: make(map[string]bool),
-		databases:      make(map[string]bool),
-		shards:         make(map[string]bool),
+		conn:    &mongoClient{},
+		store:   store,
+		metrics: newCollectorMetrics(store),
 	}
-}
-
-type Config struct {
-	Vnode              string             `yaml:"vnode,omitempty" json:"vnode"`
-	UpdateEvery        int                `yaml:"update_every,omitempty" json:"update_every"`
-	AutoDetectionRetry int                `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	URI                string             `yaml:"uri" json:"uri"`
-	Timeout            confopt.Duration   `yaml:"timeout,omitempty" json:"timeout"`
-	Databases          matcher.SimpleExpr `yaml:"databases,omitempty" json:"databases"`
-	Functions          FunctionsConfig    `yaml:"functions,omitempty" json:"functions"`
-}
-
-type FunctionsConfig struct {
-	TopQueries TopQueriesConfig `yaml:"top_queries,omitempty" json:"top_queries"`
-}
-
-type TopQueriesConfig struct {
-	Disabled bool             `yaml:"disabled" json:"disabled"`
-	Timeout  confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	Limit    int              `yaml:"limit,omitempty" json:"limit"`
-}
-
-func (c Config) topQueriesTimeout() time.Duration {
-	if c.Functions.TopQueries.Timeout == 0 {
-		return c.Timeout.Duration()
-	}
-	return c.Functions.TopQueries.Timeout.Duration()
-}
-
-func (c Config) topQueriesLimit() int {
-	if c.Functions.TopQueries.Limit <= 0 {
-		return 500
-	}
-	return c.Functions.TopQueries.Limit
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts                *collectorapi.Charts
-	addShardingChartsOnce *sync.Once
+	conn       mongoConn
+	dbSelector matcher.Matcher // nil without a databases selector
+	funcRouter funcapi.MethodHandler
 
-	conn mongoConn
-
-	dbSelector     matcher.Matcher
-	optionalCharts map[string]bool
-	databases      map[string]bool
-	replSetMembers map[string]bool
-	shards         map[string]bool
-
-	// Top queries column cache with double-checked locking
-	topQueriesColsMu sync.RWMutex
-	topQueriesCols   map[string]bool
-
-	funcRouter *funcRouter
+	store     metrix.CollectorStore
+	metrics   collectorMetrics
+	inventory inventory
 }
 
 func (c *Collector) Configuration() any {
@@ -118,7 +70,7 @@ func (c *Collector) Configuration() any {
 }
 
 func (c *Collector) Init(context.Context) error {
-	if err := c.verifyConfig(); err != nil {
+	if err := c.validateConfig(); err != nil {
 		return fmt.Errorf("config validation: %v", err)
 	}
 
@@ -126,38 +78,46 @@ func (c *Collector) Init(context.Context) error {
 		return fmt.Errorf("init database selector: %v", err)
 	}
 
-	c.funcRouter = newFuncRouter(c)
+	c.funcRouter = mongofunc.NewRouter(funcDeps{c}, mongofunc.Config{
+		Functions: c.Functions,
+		Timeout:   c.Timeout.Duration(),
+	})
 
 	return nil
 }
 
-func (c *Collector) Check(context.Context) error {
-	mx, err := c.collect()
+// Check runs every command a collection needs, because a connection alone does not prove the permissions for them.
+func (c *Collector) Check(ctx context.Context) error {
+	s, err := c.collect(ctx)
 	if err != nil {
 		return err
 	}
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-	}
+	c.inventory.update(s)
+	c.metrics.noteServerSections(s.status)
 	return nil
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 
-func (c *Collector) Collect(context.Context) map[string]int64 {
-	mx, err := c.collect()
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
+
+// Collect publishes whatever was read before a command failed. It fails when the server status is missing or ctx is done.
+func (c *Collector) Collect(ctx context.Context) error {
+	s, err := c.collect(ctx)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if err != nil {
-		c.Error(err)
+		if s.status == nil {
+			return err
+		}
+		c.Limit("mongodb:partial", 1, time.Hour).Warningf("partial collection: %v", err)
 	}
 
-	if len(mx) == 0 {
-		c.Warning("no values collected")
-		return nil
-	}
+	c.inventory.update(s)
+	c.writeMetrics(s)
 
-	return mx
+	return ctx.Err()
 }
 
 func (c *Collector) Cleanup(ctx context.Context) {
@@ -167,7 +127,7 @@ func (c *Collector) Cleanup(ctx context.Context) {
 	if c.conn == nil {
 		return
 	}
-	if err := c.conn.close(); err != nil {
+	if err := c.conn.close(ctx); err != nil {
 		c.Warningf("cleanup: error on closing mongo conn: %v", err)
 	}
 }

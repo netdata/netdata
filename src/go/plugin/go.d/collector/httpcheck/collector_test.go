@@ -3,21 +3,24 @@
 package httpcheck
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/credentialfile/testutil"
-
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
-	"github.com/netdata/netdata/go/plugins/pkg/web"
+	"github.com/netdata/netdata/go/plugins/pkg/credentialfile/testutil"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
@@ -41,594 +44,541 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
-		wantFail bool
-		config   Config
+		configure func(*Config)
+		wantErr   bool
 	}{
-		"success if url set": {
-			wantFail: false,
-			config: Config{
-				HTTPConfig: web.HTTPConfig{
-					RequestConfig: web.RequestConfig{URL: "http://127.0.0.1:38001"},
-				},
-			},
+		"defaults with a URL": {
+			configure: func(*Config) {},
 		},
-		"fail with default": {
-			wantFail: true,
-			config:   New().Config,
+		"URL not set": {
+			configure: func(cfg *Config) { cfg.URL = "" },
+			wantErr:   true,
 		},
-		"fail when URL not set": {
-			wantFail: true,
-			config: Config{
-				HTTPConfig: web.HTTPConfig{
-					RequestConfig: web.RequestConfig{URL: ""},
-				},
-			},
+		"invalid response pattern": {
+			configure: func(cfg *Config) { cfg.ResponseMatch = "(?:ready))" },
+			wantErr:   true,
 		},
-		"fail if wrong response regex": {
-			wantFail: true,
-			config: Config{
-				HTTPConfig: web.HTTPConfig{
-					RequestConfig: web.RequestConfig{URL: "http://127.0.0.1:38001"},
-				},
-				ResponseMatch: "(?:qwe))",
+		"invalid header value pattern": {
+			configure: func(cfg *Config) {
+				cfg.HeaderMatch = []headerMatchConfig{{Key: "Server", Value: "~ (?:nginx))"}}
 			},
+			wantErr: true,
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
+			c := New()
+			c.URL = "http://127.0.0.1:38001"
+			test.configure(&c.Config)
 
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
+			err := c.Init(t.Context())
+
+			if test.wantErr {
+				assert.Error(t, err)
 			} else {
-				assert.NoError(t, collr.Init(context.Background()))
-			}
-		})
-	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	tests := map[string]struct {
-		prepare    func(t *testing.T) *Collector
-		wantCharts bool
-	}{
-		"no charts if not inited": {
-			wantCharts: false,
-			prepare: func(t *testing.T) *Collector {
-				return New()
-			},
-		},
-		"charts if inited": {
-			wantCharts: true,
-			prepare: func(t *testing.T) *Collector {
-				collr := New()
-				collr.URL = "http://127.0.0.1:38001"
-				require.NoError(t, collr.Init(context.Background()))
-
-				return collr
-			},
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := test.prepare(t)
-
-			if test.wantCharts {
-				assert.NotNil(t, collr.Charts())
-			} else {
-				assert.Nil(t, collr.Charts())
+				assert.NoError(t, err)
 			}
 		})
 	}
 }
 
 func TestCollector_Cleanup(t *testing.T) {
-	collr := New()
-	assert.NotPanics(t, func() { collr.Cleanup(context.Background()) })
-
-	collr.URL = "http://127.0.0.1:38001"
-	require.NoError(t, collr.Init(context.Background()))
-	assert.NotPanics(t, func() { collr.Cleanup(context.Background()) })
-}
-
-func TestCollector_CheckDefersHTTPRequest(t *testing.T) {
-	var requests atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		requests.Add(1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	t.Cleanup(srv.Close)
-
-	ctx := context.Background()
 	c := New()
-	c.URL = srv.URL
-	c.UpdateEvery = 5
-	require.NoError(t, c.Init(ctx))
-	t.Cleanup(func() { c.Cleanup(ctx) })
-	require.NoError(t, c.Check(ctx))
-	require.Zero(t, requests.Load())
+	assert.NotPanics(t, func() { c.Cleanup(context.Background()) })
 
-	metrics := c.Collect(ctx)
-	assert.EqualValues(t, 1, requests.Load())
-	assert.EqualValues(t, 1, metrics["success"])
-	assert.EqualValues(t, 5, metrics["in_state"])
-
-	require.NoError(t, c.Test(ctx))
-	assert.EqualValues(t, 2, requests.Load())
-
-	c.Method = "invalid method"
-	assert.Error(t, c.Check(ctx))
-	assert.EqualValues(t, 2, requests.Load())
+	c.URL = "http://127.0.0.1:38001"
+	require.NoError(t, c.Init(t.Context()))
+	assert.NotPanics(t, func() { c.Cleanup(context.Background()) })
+	assert.NotPanics(t, func() { c.Cleanup(context.Background()) })
 }
 
-func TestCollector_Test(t *testing.T) {
-	tests := map[string]func() (*Collector, func()){
-		"success case":       prepareSuccessCase,
-		"timeout case":       prepareTimeoutCase,
-		"redirect success":   prepareRedirectSuccessCase,
-		"redirect fail":      prepareRedirectFailCase,
-		"bad status case":    prepareBadStatusCase,
-		"bad content case":   prepareBadContentCase,
-		"no connection case": prepareNoConnectionCase,
-		"cookie auth case":   prepareCookieAuthCase,
+func TestCollector_CheckSendsNoRequest(t *testing.T) {
+	var requests atomic.Int64
+	c := newTestCollector(t, func(http.ResponseWriter, *http.Request) { requests.Add(1) })
+	require.NoError(t, c.Init(t.Context()))
+
+	require.NoError(t, c.Check(t.Context()))
+	assert.Zero(t, requests.Load())
+
+	require.NoError(t, c.Test(t.Context()))
+	assert.EqualValues(t, 1, requests.Load())
+
+	// A configuration test is not a sample of the running job.
+	require.NoError(t, collectCycle(t, t.Context(), c))
+	assert.EqualValues(t, 2, requests.Load())
+	assert.Equal(t, sample{
+		status:        statusSuccess,
+		stateDuration: 5,
+	}, readSample(t, c))
+}
+
+func TestCollector_InvalidRequest(t *testing.T) {
+	const secret = "private-query-sentinel"
+	tests := map[string]func(*Config){
+		"URL":    func(cfg *Config) { cfg.URL = "http://example.test/%zz?token=" + secret },
+		"method": func(cfg *Config) { cfg.Method = "invalid method" },
 	}
 
-	for name, prepare := range tests {
+	for name, configure := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr, cleanup := prepare()
-			collr.statCookieFile = testutil.New().Stat
-			collr.openCookieFile = testutil.New().Open
-			t.Cleanup(cleanup)
+			c := New()
+			c.URL = "http://example.test/?token=" + secret
+			configure(&c.Config)
+			require.NoError(t, c.Init(t.Context()))
 
-			require.NoError(t, collr.Init(context.Background()))
-			require.NoError(t, collr.Test(context.Background()))
+			for _, err := range []error{
+				c.Check(t.Context()),
+				c.Test(t.Context()),
+				collectCycle(t, t.Context(), c),
+			} {
+				require.Error(t, err)
+				assert.NotContains(t, err.Error(), secret)
+			}
 		})
 	}
 }
 
 func TestCollector_Collect(t *testing.T) {
+	respond := func(code int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Server", "nginx")
+			w.WriteHeader(code)
+			_, _ = w.Write([]byte(body))
+		}
+	}
+	redirect := func(body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/target" {
+				_, _ = w.Write([]byte("target"))
+				return
+			}
+			w.Header().Set("Location", "/target")
+			w.WriteHeader(http.StatusMovedPermanently)
+			_, _ = w.Write([]byte(body))
+		}
+	}
+	headerRule := func(rule headerMatchConfig) func(*Config) {
+		return func(cfg *Config) { cfg.HeaderMatch = []headerMatchConfig{rule} }
+	}
+
 	tests := map[string]struct {
-		prepare     func() (collr *Collector, cleanup func())
-		update      func(check *Collector)
-		wantMetrics map[string]int64
+		handler    http.HandlerFunc // nil when nothing listens
+		configure  func(*Config)
+		wantStatus string
+		wantLength int
 	}{
-		"success case": {
-			prepare: prepareSuccessCase,
-			wantMetrics: map[string]int64{
-				"bad_content":   0,
-				"bad_header":    0,
-				"bad_status":    0,
-				"in_state":      2,
-				"length":        5,
-				"no_connection": 0,
-				"redirect":      0,
-				"success":       1,
-				"time":          0,
-				"timeout":       0,
-			},
+		"accepted status": {
+			handler:    respond(200, "ready"),
+			wantStatus: statusSuccess,
+			wantLength: 5,
 		},
-		"timeout case": {
-			prepare: prepareTimeoutCase,
-			wantMetrics: map[string]int64{
-				"bad_content":   0,
-				"bad_header":    0,
-				"bad_status":    0,
-				"in_state":      2,
-				"length":        0,
-				"no_connection": 0,
-				"redirect":      0,
-				"success":       0,
-				"time":          0,
-				"timeout":       1,
-			},
+		"second accepted status": {
+			handler:    respond(204, ""),
+			configure:  func(cfg *Config) { cfg.AcceptedStatuses = []int{200, 204} },
+			wantStatus: statusSuccess,
 		},
-		"redirect success case": {
-			prepare: prepareRedirectSuccessCase,
-			wantMetrics: map[string]int64{
-				"bad_content":   0,
-				"bad_header":    0,
-				"bad_status":    0,
-				"in_state":      2,
-				"length":        0,
-				"no_connection": 0,
-				"redirect":      0,
-				"success":       1,
-				"time":          0,
-				"timeout":       0,
-			},
+		"unexpected status": {
+			handler:    respond(502, "bad gateway"),
+			wantStatus: statusBadStatus,
 		},
-		"redirect fail case": {
-			prepare: prepareRedirectFailCase,
-			wantMetrics: map[string]int64{
-				"bad_content":   0,
-				"bad_header":    0,
-				"bad_status":    0,
-				"in_state":      2,
-				"length":        0,
-				"no_connection": 0,
-				"redirect":      1,
-				"success":       0,
-				"time":          0,
-				"timeout":       0,
-			},
+		"nothing listens": {
+			wantStatus: statusNoConnection,
 		},
-		"bad status case": {
-			prepare: prepareBadStatusCase,
-			wantMetrics: map[string]int64{
-				"bad_content":   0,
-				"bad_header":    0,
-				"bad_status":    1,
-				"in_state":      2,
-				"length":        0,
-				"no_connection": 0,
-				"redirect":      0,
-				"success":       0,
-				"time":          0,
-				"timeout":       0,
-			},
+		"no response in time": {
+			handler:    func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() },
+			configure:  func(cfg *Config) { cfg.Timeout = confopt.Duration(100 * time.Millisecond) },
+			wantStatus: statusTimeout,
 		},
-		"bad content case": {
-			prepare: prepareBadContentCase,
-			wantMetrics: map[string]int64{
-				"bad_content":   1,
-				"bad_header":    0,
-				"bad_status":    0,
-				"in_state":      2,
-				"length":        17,
-				"no_connection": 0,
-				"redirect":      0,
-				"success":       0,
-				"time":          0,
-				"timeout":       0,
-			},
+
+		"redirect followed": {
+			handler:    redirect("moved"),
+			wantStatus: statusSuccess,
+			wantLength: 6,
 		},
-		"no connection case": {
-			prepare: prepareNoConnectionCase,
-			wantMetrics: map[string]int64{
-				"bad_content":   0,
-				"bad_header":    0,
-				"bad_status":    0,
-				"in_state":      2,
-				"length":        0,
-				"no_connection": 1,
-				"redirect":      0,
-				"success":       0,
-				"time":          0,
-				"timeout":       0,
-			},
+		"redirect refused": {
+			handler:    redirect("moved"),
+			configure:  func(cfg *Config) { cfg.NotFollowRedirect = true },
+			wantStatus: statusRedirect,
 		},
-		"header match include no value success case": {
-			prepare: prepareSuccessCase,
-			update: func(collr *Collector) {
-				collr.HeaderMatch = []headerMatchConfig{
-					{Key: "header-key2"},
+		"redirect expected": {
+			handler: redirect("moved"),
+			configure: func(cfg *Config) {
+				cfg.NotFollowRedirect = true
+				cfg.AcceptedStatuses = []int{301}
+				cfg.HeaderMatch = []headerMatchConfig{{Key: "Location", Value: "= /target"}}
+			},
+			wantStatus: statusSuccess,
+		},
+		"redirect expected over HTTP/2": {
+			handler: redirect(strings.Repeat("moved ", 1000)),
+			configure: func(cfg *Config) {
+				cfg.NotFollowRedirect = true
+				cfg.AcceptedStatuses = []int{301}
+				cfg.ForceHTTP2 = true
+			},
+			wantStatus: statusSuccess,
+		},
+		"redirect expected, its body is never matched": {
+			handler: redirect("moved"),
+			configure: func(cfg *Config) {
+				cfg.NotFollowRedirect = true
+				cfg.AcceptedStatuses = []int{301}
+				cfg.ResponseMatch = "moved"
+			},
+			wantStatus: statusBadContent,
+		},
+
+		"body matches": {
+			handler:    respond(200, "ready"),
+			configure:  func(cfg *Config) { cfg.ResponseMatch = "^read" },
+			wantStatus: statusSuccess,
+			wantLength: 5,
+		},
+		"body does not match": {
+			handler:    respond(200, "starting"),
+			configure:  func(cfg *Config) { cfg.ResponseMatch = "^read" },
+			wantStatus: statusBadContent,
+			wantLength: 8,
+		},
+		"body over the size limit": {
+			handler:    respond(200, "ready"),
+			configure:  func(cfg *Config) { cfg.ResponseBodyLimit = 4 },
+			wantStatus: statusBadContent,
+		},
+		"body cut short": {
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Length", "10")
+				_, _ = w.Write([]byte("ready"))
+			},
+			wantStatus: statusBadContent,
+		},
+
+		"required header present": {
+			handler: respond(200, "ready"),
+			configure: headerRule(headerMatchConfig{
+				Key: "Server",
+			}),
+			wantStatus: statusSuccess,
+			wantLength: 5,
+		},
+		"required header absent": {
+			handler: respond(200, "ready"),
+			configure: headerRule(headerMatchConfig{
+				Key: "X-Cache",
+			}),
+			wantStatus: statusBadHeader,
+			wantLength: 5,
+		},
+		"required header value matches": {
+			handler: respond(200, "ready"),
+			configure: headerRule(headerMatchConfig{
+				Key:   "Server",
+				Value: "= nginx",
+			}),
+			wantStatus: statusSuccess,
+			wantLength: 5,
+		},
+		"required header value differs": {
+			handler: respond(200, "ready"),
+			configure: headerRule(headerMatchConfig{
+				Key:   "Server",
+				Value: "= apache",
+			}),
+			wantStatus: statusBadHeader,
+			wantLength: 5,
+		},
+		"excluded header absent": {
+			handler: respond(200, "ready"),
+			configure: headerRule(headerMatchConfig{
+				Exclude: true,
+				Key:     "X-Cache",
+			}),
+			wantStatus: statusSuccess,
+			wantLength: 5,
+		},
+		"excluded header present": {
+			handler: respond(200, "ready"),
+			configure: headerRule(headerMatchConfig{
+				Exclude: true,
+				Key:     "Server",
+			}),
+			wantStatus: statusBadHeader,
+			wantLength: 5,
+		},
+		"excluded header value differs": {
+			handler: respond(200, "ready"),
+			configure: headerRule(headerMatchConfig{
+				Exclude: true,
+				Key:     "Server",
+				Value:   "= apache",
+			}),
+			wantStatus: statusSuccess,
+			wantLength: 5,
+		},
+		"excluded header value matches": {
+			handler: respond(200, "ready"),
+			configure: headerRule(headerMatchConfig{
+				Exclude: true,
+				Key:     "Server",
+				Value:   "= nginx",
+			}),
+			wantStatus: statusBadHeader,
+			wantLength: 5,
+		},
+
+		"every header rule counts": {
+			handler: respond(200, "ready"),
+			configure: func(cfg *Config) {
+				cfg.HeaderMatch = []headerMatchConfig{{Key: "Server"}, {Key: "X-Cache"}}
+			},
+			wantStatus: statusBadHeader,
+			wantLength: 5,
+		},
+		"empty header value counts as absent": {
+			handler: func(w http.ResponseWriter, _ *http.Request) { w.Header().Set("X-Cache", "") },
+			configure: headerRule(headerMatchConfig{
+				Key: "X-Cache",
+			}),
+			wantStatus: statusBadHeader,
+		},
+		"header rule without a key is ignored": {
+			handler: respond(200, "ready"),
+			configure: headerRule(headerMatchConfig{
+				Value: "= nginx",
+			}),
+			wantStatus: statusSuccess,
+			wantLength: 5,
+		},
+
+		"cookie file": {
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				if _, err := r.Cookie("JSESSIONID"); err != nil {
+					w.WriteHeader(http.StatusUnauthorized)
 				}
 			},
-			wantMetrics: map[string]int64{
-				"bad_content":   0,
-				"bad_header":    0,
-				"bad_status":    0,
-				"in_state":      2,
-				"length":        5,
-				"no_connection": 0,
-				"redirect":      0,
-				"success":       1,
-				"time":          0,
-				"timeout":       0,
-			},
-		},
-		"header match include with value success case": {
-			prepare: prepareSuccessCase,
-			update: func(collr *Collector) {
-				collr.HeaderMatch = []headerMatchConfig{
-					{Key: "header-key2", Value: "= header-value"},
-				}
-			},
-			wantMetrics: map[string]int64{
-				"bad_content":   0,
-				"bad_header":    0,
-				"bad_status":    0,
-				"in_state":      2,
-				"length":        5,
-				"no_connection": 0,
-				"redirect":      0,
-				"success":       1,
-				"time":          0,
-				"timeout":       0,
-			},
-		},
-		"header match include no value bad headers case": {
-			prepare: prepareSuccessCase,
-			update: func(collr *Collector) {
-				collr.HeaderMatch = []headerMatchConfig{
-					{Key: "header-key99"},
-				}
-			},
-			wantMetrics: map[string]int64{
-				"bad_content":   0,
-				"bad_header":    1,
-				"bad_status":    0,
-				"in_state":      2,
-				"length":        5,
-				"no_connection": 0,
-				"redirect":      0,
-				"success":       0,
-				"time":          0,
-				"timeout":       0,
-			},
-		},
-		"header match include with value bad headers case": {
-			prepare: prepareSuccessCase,
-			update: func(collr *Collector) {
-				collr.HeaderMatch = []headerMatchConfig{
-					{Key: "header-key2", Value: "= header-value99"},
-				}
-			},
-			wantMetrics: map[string]int64{
-				"bad_content":   0,
-				"bad_header":    1,
-				"bad_status":    0,
-				"in_state":      2,
-				"length":        5,
-				"no_connection": 0,
-				"redirect":      0,
-				"success":       0,
-				"time":          0,
-				"timeout":       0,
-			},
-		},
-		"header match exclude no value success case": {
-			prepare: prepareSuccessCase,
-			update: func(collr *Collector) {
-				collr.HeaderMatch = []headerMatchConfig{
-					{Exclude: true, Key: "header-key99"},
-				}
-			},
-			wantMetrics: map[string]int64{
-				"bad_content":   0,
-				"bad_header":    0,
-				"bad_status":    0,
-				"in_state":      2,
-				"length":        5,
-				"no_connection": 0,
-				"redirect":      0,
-				"success":       1,
-				"time":          0,
-				"timeout":       0,
-			},
-		},
-		"header match exclude with value success case": {
-			prepare: prepareSuccessCase,
-			update: func(collr *Collector) {
-				collr.HeaderMatch = []headerMatchConfig{
-					{Exclude: true, Key: "header-key2", Value: "= header-value99"},
-				}
-			},
-			wantMetrics: map[string]int64{
-				"bad_content":   0,
-				"bad_header":    0,
-				"bad_status":    0,
-				"in_state":      2,
-				"length":        5,
-				"no_connection": 0,
-				"redirect":      0,
-				"success":       1,
-				"time":          0,
-				"timeout":       0,
-			},
-		},
-		"header match exclude no value bad headers case": {
-			prepare: prepareSuccessCase,
-			update: func(collr *Collector) {
-				collr.HeaderMatch = []headerMatchConfig{
-					{Exclude: true, Key: "header-key2"},
-				}
-			},
-			wantMetrics: map[string]int64{
-				"bad_content":   0,
-				"bad_header":    1,
-				"bad_status":    0,
-				"in_state":      2,
-				"length":        5,
-				"no_connection": 0,
-				"redirect":      0,
-				"success":       0,
-				"time":          0,
-				"timeout":       0,
-			},
-		},
-		"header match exclude with value bad headers case": {
-			prepare: prepareSuccessCase,
-			update: func(collr *Collector) {
-				collr.HeaderMatch = []headerMatchConfig{
-					{Exclude: true, Key: "header-key2", Value: "= header-value"},
-				}
-			},
-			wantMetrics: map[string]int64{
-				"bad_content":   0,
-				"bad_header":    1,
-				"bad_status":    0,
-				"in_state":      2,
-				"length":        5,
-				"no_connection": 0,
-				"redirect":      0,
-				"success":       0,
-				"time":          0,
-				"timeout":       0,
-			},
-		},
-		"cookie auth case": {
-			prepare: prepareCookieAuthCase,
-			wantMetrics: map[string]int64{
-				"bad_content":   0,
-				"bad_header":    0,
-				"bad_status":    0,
-				"in_state":      2,
-				"length":        0,
-				"no_connection": 0,
-				"redirect":      0,
-				"success":       1,
-				"time":          0,
-				"timeout":       0,
-			},
+			configure:  func(cfg *Config) { cfg.CookieFile = "testdata/cookie.txt" },
+			wantStatus: statusSuccess,
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare()
-			collr.statCookieFile = testutil.New().Stat
-			collr.openCookieFile = testutil.New().Open
-			defer cleanup()
-
-			if test.update != nil {
-				test.update(collr)
+			c := newTestCollector(t, test.handler)
+			if test.configure != nil {
+				test.configure(&c.Config)
 			}
+			files := testutil.New()
+			c.statCookieFile = files.Stat
+			c.openCookieFile = files.Open
+			require.NoError(t, c.Init(t.Context()))
 
-			require.NoError(t, collr.Init(context.Background()))
+			// A failed check is a result, not a collection error.
+			require.NoError(t, c.Test(t.Context()))
+			require.NoError(t, collectCycle(t, t.Context(), c))
 
-			var mx map[string]int64
-
-			// InState advances by UpdateEvery per collection, independent of elapsed time.
-			for range 2 {
-				mx = collr.Collect(context.Background())
+			assert.Equal(t, sample{
+				status:         test.wantStatus,
+				responseLength: float64(test.wantLength),
+				stateDuration:  5,
+			}, readSample(t, c))
+			switch test.wantStatus {
+			case statusNoConnection, statusTimeout, statusRedirect:
+				assert.Zero(t, readValue(t, c, "response_time"))
 			}
-
-			copyResponseTime(test.wantMetrics, mx)
-
-			require.Equal(t, test.wantMetrics, mx)
+			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
 }
 
-func prepareSuccessCase() (*Collector, func()) {
-	collr := New()
-	collr.UpdateEvery = 1
-	collr.ResponseMatch = "match"
+// A debug run shows why a request failed. The URL can hold credentials, so it stays out of the log.
+func TestCollector_LogsRequestFailureWithoutURL(t *testing.T) {
+	const secret = "private-query-sentinel"
+	logger.Level.Set(slog.LevelDebug)
+	t.Cleanup(func() { logger.Level.Set(slog.LevelInfo) })
 
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("header-key1", "header-value")
-			w.Header().Set("header-key2", "header-value")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte("match"))
-		}))
+	c := newTestCollector(t, nil)
+	var logs bytes.Buffer
+	c.Logger = logger.NewWithWriter(&logs)
+	c.URL += "/?token=" + secret
+	require.NoError(t, c.Init(t.Context()))
 
-	collr.URL = srv.URL
+	require.NoError(t, collectCycle(t, t.Context(), c))
 
-	return collr, srv.Close
+	assert.Contains(t, logs.String(), "HTTP request failed: dial tcp")
+	assert.NotContains(t, logs.String(), secret)
 }
 
-func prepareTimeoutCase() (*Collector, func()) {
-	collr := New()
-	collr.UpdateEvery = 1
-	collr.Timeout = confopt.Duration(time.Millisecond * 100)
+func TestCollector_ResponseTimeEndsAtHeaders(t *testing.T) {
+	const headersDelay, bodyDelay = 20 * time.Millisecond, 300 * time.Millisecond
+	c := newTestCollector(t, func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(headersDelay)
+		w.WriteHeader(http.StatusOK)
+		_ = http.NewResponseController(w).Flush()
+		time.Sleep(bodyDelay)
+	})
+	require.NoError(t, c.Init(t.Context()))
 
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			time.Sleep(collr.Timeout.Duration() + time.Millisecond*100)
-		}))
+	start := time.Now()
+	require.NoError(t, collectCycle(t, t.Context(), c))
+	elapsed := time.Since(start)
 
-	collr.URL = srv.URL
-
-	return collr, srv.Close
+	got := readValue(t, c, "response_time")
+	assert.GreaterOrEqual(t, got, float64(headersDelay.Milliseconds()))
+	assert.Less(t, got, float64((elapsed - bodyDelay/2).Milliseconds()))
 }
 
-func prepareRedirectSuccessCase() (*Collector, func()) {
-	collr := New()
-	collr.UpdateEvery = 1
-	collr.NotFollowRedirect = true
-	collr.AcceptedStatuses = []int{301}
+func TestCollector_ReusesConnection(t *testing.T) {
+	remotes := make(map[string]bool)
+	c := newTestCollector(t, func(w http.ResponseWriter, r *http.Request) {
+		remotes[r.RemoteAddr] = true
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte("the body of a rejected status is not checked"))
+	})
+	require.NoError(t, c.Init(t.Context()))
 
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			http.Redirect(w, r, "https://example.com", http.StatusMovedPermanently)
-		}))
+	for range 3 {
+		require.NoError(t, collectCycle(t, t.Context(), c))
+	}
 
-	collr.URL = srv.URL
-
-	return collr, srv.Close
+	assert.Len(t, remotes, 1)
 }
 
-func prepareRedirectFailCase() (*Collector, func()) {
-	collr := New()
-	collr.UpdateEvery = 1
-	collr.NotFollowRedirect = true
+func TestCollector_StateDuration(t *testing.T) {
+	codes := []int{200, 502, 503, 200}
+	var requests atomic.Int64
+	c := newTestCollector(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(codes[requests.Add(1)-1])
+	})
+	require.NoError(t, c.Init(t.Context()))
 
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			http.Redirect(w, r, "https://example.com", http.StatusMovedPermanently)
-		}))
+	var got []sample
+	for range codes {
+		require.NoError(t, collectCycle(t, t.Context(), c))
+		got = append(got, readSample(t, c))
+	}
 
-	collr.URL = srv.URL
-
-	return collr, srv.Close
+	assert.Equal(t, []sample{
+		{status: statusSuccess, stateDuration: 5},
+		{status: statusBadStatus, stateDuration: 5},
+		{status: statusBadStatus, stateDuration: 10},
+		{status: statusSuccess, stateDuration: 5},
+	}, got)
 }
 
-func prepareBadStatusCase() (*Collector, func()) {
-	collr := New()
-	collr.UpdateEvery = 1
+func TestCollector_FailedCyclePublishesNothing(t *testing.T) {
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	tests := map[string]struct {
+		ctx     context.Context
+		statErr error
+		wantErr error
+	}{
+		"cookie file unreadable": {
+			ctx:     t.Context(),
+			statErr: os.ErrNotExist,
+			wantErr: os.ErrNotExist,
+		},
+		"context canceled": {
+			ctx:     canceled,
+			wantErr: context.Canceled,
+		},
+	}
 
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusBadGateway)
-		}))
-
-	collr.URL = srv.URL
-
-	return collr, srv.Close
-}
-
-func prepareBadContentCase() (*Collector, func()) {
-	collr := New()
-	collr.UpdateEvery = 1
-	collr.ResponseMatch = "no match"
-
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte("hello and goodbye"))
-		}))
-
-	collr.URL = srv.URL
-
-	return collr, srv.Close
-}
-
-func prepareNoConnectionCase() (*Collector, func()) {
-	collr := New()
-	collr.UpdateEvery = 1
-	collr.URL = "http://127.0.0.1:38001"
-
-	return collr, func() {}
-}
-
-func prepareCookieAuthCase() (*Collector, func()) {
-	collr := New()
-	collr.UpdateEvery = 1
-	collr.CookieFile = "testdata/cookie.txt"
-
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			if _, err := r.Cookie("JSESSIONID"); err != nil {
-				w.WriteHeader(http.StatusUnauthorized)
-			} else {
-				w.WriteHeader(http.StatusOK)
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(t, func(http.ResponseWriter, *http.Request) {})
+			files := &cookieFile{
+				modTime: time.Unix(1, 0),
 			}
-		}))
+			c.CookieFile = "cookies"
+			c.statCookieFile = files.Stat
+			c.openCookieFile = files.Open
+			require.NoError(t, c.Init(t.Context()))
+			require.NoError(t, collectCycle(t, t.Context(), c))
 
-	collr.URL = srv.URL
+			files.statErr = test.statErr
+			require.ErrorIs(t, collectCycle(t, test.ctx, c), test.wantErr)
+			_, ok := c.MetricStore().Read().StateSet("status", metrix.Labels{
+				"url": c.URL,
+			})
+			assert.False(t, ok)
 
-	return collr, srv.Close
+			// The failed cycle does not count toward the state duration.
+			files.statErr = nil
+			require.NoError(t, collectCycle(t, t.Context(), c))
+			assert.EqualValues(t, 10, readSample(t, c).stateDuration)
+		})
+	}
 }
 
-func copyResponseTime(dst, src map[string]int64) {
-	if v, ok := src["time"]; ok {
-		if _, ok := dst["time"]; ok {
-			dst["time"] = v
+// newTestCollector returns a collector for a local server. With a nil handler nothing listens.
+func newTestCollector(t *testing.T, handler http.HandlerFunc) *Collector {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(handler)
+	srv.Config.Protocols = new(http.Protocols)
+	srv.Config.Protocols.SetHTTP1(true)
+	srv.Config.Protocols.SetUnencryptedHTTP2(true)
+	srv.Start()
+	if handler == nil {
+		srv.Close()
+	}
+	t.Cleanup(srv.Close)
+
+	c := New()
+	c.URL = srv.URL
+	c.UpdateEvery = 5
+	c.Timeout = confopt.Duration(10 * time.Second)
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c
+}
+
+func collectCycle(t *testing.T, ctx context.Context, c *Collector) error {
+	t.Helper()
+	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
+	require.True(t, ok)
+	cycle := store.CycleController()
+	cycle.BeginCycle()
+	if err := c.Collect(ctx); err != nil {
+		cycle.AbortCycle()
+		return err
+	}
+	return cycle.CommitCycleSuccess()
+}
+
+// sample holds the values that a check determines. The response time varies between runs.
+type sample struct {
+	status         string
+	responseLength float64
+	stateDuration  float64
+}
+
+func readSample(t *testing.T, c *Collector) sample {
+	t.Helper()
+	status, ok := c.MetricStore().Read().StateSet("status", metrix.Labels{
+		"url": c.URL,
+	})
+	require.True(t, ok)
+	var active []string
+	for state, on := range status.States {
+		if on {
+			active = append(active, state)
 		}
 	}
+	require.Len(t, active, 1)
+
+	return sample{
+		status:         active[0],
+		responseLength: readValue(t, c, "response_length"),
+		stateDuration:  readValue(t, c, "in_state"),
+	}
+}
+
+func readValue(t *testing.T, c *Collector, name string) float64 {
+	t.Helper()
+	value, ok := c.MetricStore().Read().Value(name, metrix.Labels{
+		"url": c.URL,
+	})
+	require.True(t, ok, name)
+	return value
 }

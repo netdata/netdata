@@ -1,36 +1,57 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package mongo
+package mongodb
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+)
 
-func (c *Collector) collect() (map[string]int64, error) {
-	if err := c.conn.initClient(c.URI, c.Timeout.Duration()); err != nil {
-		return nil, fmt.Errorf("init mongo conn: %v", err)
+// snapshot is what one collection read. A nil field was not read: the command does not apply to this server, or
+// an earlier command failed.
+type snapshot struct {
+	status            *documentServerStatus
+	databases         map[string]*documentDBStats
+	databasesComplete bool // every selected database is in databases
+	replicaSet        *documentReplSetStatus
+	sharding          shardingSnapshot
+}
+
+// collect stops at the first error and returns what it read until then. Check needs every command to succeed,
+// while Collect can still publish the part before the error.
+func (c *Collector) collect(ctx context.Context) (snapshot, error) {
+	var s snapshot
+
+	if err := ctx.Err(); err != nil {
+		return s, err
+	}
+	if err := c.conn.connect(ctx, c.URI, c.Timeout.Duration()); err != nil {
+		return s, fmt.Errorf("init mongo conn: %w", err)
 	}
 
-	mx := make(map[string]int64)
-
-	if err := c.collectServerStatus(mx); err != nil {
-		return nil, fmt.Errorf("couldn't collect server status metrics: %v", err)
+	status, err := c.conn.serverStatus(ctx)
+	if err != nil {
+		return s, fmt.Errorf("serverStatus command failed: %w", err)
 	}
+	s.status = status
 
-	if err := c.collectDbStats(mx); err != nil {
-		return mx, fmt.Errorf("couldn't collect dbstats metrics: %v", err)
-	}
-
-	if c.conn.isReplicaSet() {
-		if err := c.collectReplSetStatus(mx); err != nil {
-			return mx, fmt.Errorf("couldn't collect documentReplSetStatus metrics: %v", err)
+	if c.dbSelector != nil {
+		if err := c.collectDatabases(ctx, &s); err != nil {
+			return s, err
 		}
 	}
 
-	if c.conn.isMongos() {
-		c.addShardingChartsOnce.Do(c.addShardingCharts)
-		if err := c.collectSharding(mx); err != nil {
-			return mx, fmt.Errorf("couldn't collect sharding metrics: %v", err)
+	if status.Repl != nil {
+		if s.replicaSet, err = c.conn.replSetGetStatus(ctx); err != nil {
+			return s, fmt.Errorf("replSetGetStatus command failed: %w", err)
 		}
 	}
 
-	return mx, nil
+	if status.isMongos() {
+		if err := c.collectSharding(ctx, &s.sharding); err != nil {
+			return s, err
+		}
+	}
+
+	return s, ctx.Err()
 }

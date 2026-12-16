@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package mongo
+package mongodb
 
 import (
 	"testing"
@@ -162,7 +162,9 @@ func TestCollector_TargetIdentityUnit(t *testing.T) {
 		Plugin: "go.d",
 		Module: "mongodb",
 		Name:   "job",
-		Option: &ownershipunit.Option{Enabled: new(true)},
+		Option: &ownershipunit.Option{
+			Enabled: new(true),
+		},
 	}, func() (ownershipunit.TargetIdentity, error) { return identity, nil })
 	require.NoError(t, err)
 	require.True(t, shared)

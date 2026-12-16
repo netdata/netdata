@@ -241,6 +241,7 @@ int web_client_registry_cookie_unittest(void);
 int web_client_header_parsing_unittest(void);
 int web_client_request_size_unittest(void);
 int web_client_forwarded_for_unittest(void);
+int web_client_transaction_id_unittest(void);
 int web_client_static_redirect_unittest(void);
 int rrdhost_machine_guid_unittest(void);
 void replication_initialize(void);
@@ -539,6 +540,7 @@ int netdata_main(int argc, char **argv) {
                             if (web_client_header_parsing_unittest()) return 1;
                             if (web_client_request_size_unittest()) return 1;
                             if (web_client_forwarded_for_unittest()) return 1;
+                            if (web_client_transaction_id_unittest()) return 1;
                             if (web_client_static_redirect_unittest()) return 1;
                             if (rrdhost_machine_guid_unittest()) return 1;
                             if (stream_conf_unittest()) return 1;
@@ -872,6 +874,7 @@ int netdata_main(int argc, char **argv) {
                         }
                         else if(strcmp(optarg, "ctxtest") == 0) {
                             unittest_running = true;
+                            rrdlabels_aral_init(true);
                             return ctx_unittest();
                         }
                         else if(strcmp(optarg, "metatest") == 0) {

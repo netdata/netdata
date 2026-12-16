@@ -1,0 +1,129 @@
+{
+  "process": "mongos",
+  "asserts": {
+    "regular": 0,
+    "warning": 0,
+    "msg": 0,
+    "user": 60,
+    "tripwire": 0,
+    "rollovers": 0
+  },
+  "connections": {
+    "current": 5,
+    "available": 39316,
+    "totalCreated": 20,
+    "active": 1,
+    "threaded": 5,
+    "exhaustIsMaster": 0,
+    "exhaustHello": 0,
+    "awaitingTopologyChanges": 0
+  },
+  "extra_info": {
+    "page_faults": 3
+  },
+  "network": {
+    "bytesIn": 31629,
+    "bytesOut": 55795,
+    "numSlowDNSOperations": 0,
+    "numSlowSSLOperations": 0,
+    "numRequests": 62
+  },
+  "opLatencies": {
+    "commands": {
+      "latency": 429882,
+      "ops": 49
+    },
+    "reads": {
+      "latency": 3020,
+      "ops": 4
+    },
+    "writes": {
+      "latency": 82484,
+      "ops": 8
+    }
+  },
+  "opcounters": {
+    "insert": 400,
+    "query": 4,
+    "update": 0,
+    "delete": 0,
+    "getmore": 0,
+    "command": 43
+  },
+  "transactions": {
+    "currentOpen": 0,
+    "currentActive": 0,
+    "currentInactive": 0,
+    "totalStarted": 0,
+    "totalCommitted": 0,
+    "totalAborted": 0,
+    "commitTypes": {
+      "noShards": {
+        "initiated": 0,
+        "successful": 0,
+        "successfulDurationMicros": 0
+      },
+      "singleShard": {
+        "initiated": 0,
+        "successful": 0,
+        "successfulDurationMicros": 0
+      },
+      "singleWriteShard": {
+        "initiated": 0,
+        "successful": 0,
+        "successfulDurationMicros": 0
+      },
+      "readOnly": {
+        "initiated": 0,
+        "successful": 0,
+        "successfulDurationMicros": 0
+      },
+      "twoPhaseCommit": {
+        "initiated": 0,
+        "successful": 0,
+        "successfulDurationMicros": 0
+      },
+      "recoverWithToken": {
+        "initiated": 0,
+        "successful": 0,
+        "successfulDurationMicros": 0
+      }
+    }
+  },
+  "mem": {
+    "resident": 75,
+    "virtual": 2448
+  },
+  "metrics": {
+    "cursor": {
+      "timedOut": 0,
+      "open": {
+        "total": 0
+      }
+    },
+    "queryExecutor": {}
+  },
+  "tcmalloc": {
+    "generic": {
+      "current_allocated_bytes": 20157416
+    },
+    "tcmalloc": {
+      "central_cache_free": 355120,
+      "cpu_free": 5220976,
+      "pageheap_free_bytes": 7684096,
+      "pageheap_unmapped_bytes": 0,
+      "thread_cache_free": 72192,
+      "transfer_cache_free": 64472
+    }
+  },
+  "queues": {
+    "ingress": {
+      "out": 0,
+      "available": 1000000
+    },
+    "ingressSessionEstablishment": {
+      "addedToQueue": 0,
+      "removedFromQueue": 0
+    }
+  }
+}

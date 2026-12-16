@@ -122,6 +122,7 @@ var errorInfoColumns = []errorInfoColumn{
 			Sortable:  false,
 			FullWidth: true,
 			Visible:   true,
+			Transform: funcapi.FieldTransformSQL,
 		},
 		Value: func(r *mssqlErrorRow) any { return r.Query },
 	},
@@ -256,8 +257,8 @@ func (r *router) errorInfoPermissionMessage() string {
 	return fmt.Sprintf("error-info requires %s permission. Grant with: GRANT %s TO [netdata_user];", permission, permission)
 }
 
-func mssqlErrorAttributionColumns() []topQueriesColumn {
-	return []topQueriesColumn{
+func mssqlErrorAttributionColumns() []queryColumn {
+	return []queryColumn{
 		{
 			ColumnMeta: funcapi.ColumnMeta{
 				Name:      "errorAttribution",
@@ -310,8 +311,8 @@ func mssqlErrorAttributionColumns() []topQueriesColumn {
 	}
 }
 
-func mssqlPlanAttributionColumns() []topQueriesColumn {
-	return []topQueriesColumn{
+func mssqlPlanAttributionColumns() []queryColumn {
+	return []queryColumn{
 		{
 			ColumnMeta: funcapi.ColumnMeta{
 				Name:      "hashMatch",
@@ -446,7 +447,7 @@ func classifyMSSQLErrorAttrError(err error) string {
 	return mssqlErrorAttrNotEnabled
 }
 
-func (r *router) collectMSSQLPlanOps(ctx context.Context, data [][]any, cols []topQueriesColumn) map[string]map[string]mssqlPlanOps {
+func (r *router) collectMSSQLPlanOps(ctx context.Context, data [][]any, cols []queryColumn) map[string]map[string]mssqlPlanOps {
 	dbIdx := -1
 	hashIdx := -1
 	for i, col := range cols {

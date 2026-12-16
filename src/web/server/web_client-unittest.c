@@ -950,6 +950,60 @@ int web_client_forwarded_for_unittest(void)
     return errors;
 }
 
+int web_client_transaction_id_unittest(void)
+{
+    fprintf(stderr, "\n%s() running...\n", __FUNCTION__);
+
+    int errors = 0;
+    size_t memory_accounting = 0;
+    struct web_client *w = web_client_create(&memory_accounting);
+
+    // the web server generates the transaction id before it parses the headers;
+    // X-Transaction-Id may replace it only with a valid, non-null UUID
+    nd_uuid_t generated, given;
+    uuid_generate_random(generated);
+    uuid_parse("5a3e7b1c-9d24-4f6a-8b0e-2c71d9f4a6e3", given);
+
+    static const struct {
+        const char *header;
+        bool replaces;
+    } cases[] = {
+        { "5a3e7b1c-9d24-4f6a-8b0e-2c71d9f4a6e3", true },
+        { "5a3e7b1c9d244f6a8b0e2c71d9f4a6e3", true },
+        { "00000000-0000-0000-0000-000000000000", false },
+        { "00000000000000000000000000000000", false },
+        { "not-a-uuid", false },
+        { "5a3e7b1c-9d24", false },
+        { "", false },
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        web_client_reuse_from_cache(w);
+        uuid_copy(w->transaction, generated);
+        buffer_flush(w->response.data);
+        buffer_sprintf(w->response.data, "GET /api/v1/info HTTP/1.1\r\nX-Transaction-Id: %s\r\n\r\n", cases[i].header);
+        WEB_CLIENT_TEST(
+            http_request_validate(w) == HTTP_VALIDATION_OK,
+            "request with X-Transaction-Id '%s' did not validate",
+            cases[i].header);
+        WEB_CLIENT_TEST(
+            uuid_compare(w->transaction, cases[i].replaces ? given : generated) == 0,
+            "X-Transaction-Id '%s' %s the generated transaction id",
+            cases[i].header,
+            cases[i].replaces ? "did not replace" : "replaced");
+    }
+
+    web_client_free(w);
+    WEB_CLIENT_TEST(memory_accounting == 0, "web client leaked %zu accounted bytes", memory_accounting);
+
+    if (errors)
+        fprintf(stderr, "%s() failed with %d error(s)\n", __FUNCTION__, errors);
+    else
+        fprintf(stderr, "%s() passed\n", __FUNCTION__);
+
+    return errors;
+}
+
 // a dashboard version directory and a plain one, each with an index.html
 static const char *web_client_test_web_subdirs[] = { "v3", "docs" };
 

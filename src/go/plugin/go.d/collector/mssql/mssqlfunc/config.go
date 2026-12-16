@@ -11,6 +11,7 @@ import (
 
 type FunctionsConfig struct {
 	TopQueries   TopQueriesConfig   `yaml:"top_queries,omitempty" json:"top_queries"`
+	QueryHistory QueryHistoryConfig `yaml:"query_history,omitempty" json:"query_history"`
 	DeadlockInfo DeadlockInfoConfig `yaml:"deadlock_info,omitempty" json:"deadlock_info"`
 	ErrorInfo    ErrorInfoConfig    `yaml:"error_info,omitempty" json:"error_info"`
 }
@@ -20,6 +21,12 @@ type TopQueriesConfig struct {
 	Timeout        confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
 	Limit          int              `yaml:"limit,omitempty" json:"limit"`
 	TimeWindowDays int              `yaml:"time_window_days,omitempty" json:"time_window_days"`
+}
+
+type QueryHistoryConfig struct {
+	Disabled bool             `yaml:"disabled" json:"disabled"`
+	Timeout  confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
+	Limit    int              `yaml:"limit,omitempty" json:"limit"`
 }
 
 type DeadlockInfoConfig struct {
@@ -38,6 +45,8 @@ type ErrorInfoConfig struct {
 // Function timeouts default independently of the metrics timeout: a slow diagnostic query
 // must not inherit a budget tuned for lightweight metric collection.
 const defaultMSSQLFunctionTimeout = 30 * time.Second
+
+const defaultQueryLimit = 500
 
 func newMSSQLFunctionTimeout(option string, configured confopt.Duration) mssqlFunctionTimeout {
 	if configured == 0 {
@@ -58,9 +67,20 @@ func (c FunctionsConfig) topQueriesTimeout() mssqlFunctionTimeout {
 
 func (c FunctionsConfig) topQueriesLimit() int {
 	if c.TopQueries.Limit <= 0 {
-		return 500
+		return defaultQueryLimit
 	}
 	return c.TopQueries.Limit
+}
+
+func (c FunctionsConfig) queryHistoryTimeout() mssqlFunctionTimeout {
+	return newMSSQLFunctionTimeout("query_history", c.QueryHistory.Timeout)
+}
+
+func (c FunctionsConfig) queryHistoryLimit() int {
+	if c.QueryHistory.Limit <= 0 {
+		return defaultQueryLimit
+	}
+	return c.QueryHistory.Limit
 }
 
 func (c FunctionsConfig) topQueriesTimeWindowDays() int {

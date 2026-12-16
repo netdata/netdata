@@ -1,102 +1,72 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package mongo
+package mongodb
 
 import (
+	"context"
 	"fmt"
-	"strings"
-
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
-func (c *Collector) collectSharding(mx map[string]int64) error {
-	nodes, err := c.conn.shardNodes()
+type (
+	// shardingSnapshot is the part of a snapshot read from the cluster's config database, on mongos only.
+	shardingSnapshot struct {
+		nodes              *shardNodes
+		databases          *shardedDatabases
+		shardedCollections *int64
+		chunks             map[string]int64 // by shard
+		chunksComplete     bool
+	}
+	shardNodes struct {
+		aware   int64
+		unaware int64
+	}
+	// shardedDatabases splits the databases of the cluster by whether they have a sharded collection. MongoDB 6.0 and
+	// later have no other way to tell that a database is sharded.
+	shardedDatabases struct {
+		partitioned   int64
+		unpartitioned int64
+	}
+)
+
+func (c *Collector) collectSharding(ctx context.Context, s *shardingSnapshot) error {
+	var err error
+
+	if s.nodes, err = c.conn.shardNodes(ctx); err != nil {
+		return fmt.Errorf("shard nodes: %w", err)
+	}
+
+	collections, err := c.conn.shardedCollections(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("sharded collections: %w", err)
 	}
+	var total int64
+	for _, count := range collections {
+		total += count
+	}
+	s.shardedCollections = &total
 
-	mx["shard_nodes_aware"] = nodes.ShardAware
-	mx["shard_nodes_unaware"] = nodes.ShardUnaware
-
-	dbPart, err := c.conn.shardDatabasesPartitioning()
+	databases, err := c.conn.clusterDatabases(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("databases of the cluster: %w", err)
 	}
+	s.databases = splitDatabases(databases, collections)
 
-	mx["shard_databases_partitioned"] = dbPart.Partitioned
-	mx["shard_databases_unpartitioned"] = dbPart.UnPartitioned
-
-	collPart, err := c.conn.shardCollectionsPartitioning()
-	if err != nil {
-		return err
+	if s.chunks, err = c.conn.shardChunks(ctx); err != nil {
+		return fmt.Errorf("shard chunks: %w", err)
 	}
-
-	mx["shard_collections_partitioned"] = collPart.Partitioned
-	mx["shard_collections_unpartitioned"] = collPart.UnPartitioned
-
-	chunksPerShard, err := c.conn.shardChunks()
-	if err != nil {
-		return err
-	}
-
-	seen := make(map[string]bool)
-
-	for shard, count := range chunksPerShard {
-		seen[shard] = true
-		mx["shard_id_"+shard+"_chunks"] = count
-	}
-
-	for id := range seen {
-		if !c.shards[id] {
-			c.shards[id] = true
-			c.addShardCharts(id)
-		}
-	}
-
-	for id := range c.shards {
-		if !seen[id] {
-			delete(c.shards, id)
-			c.removeShardCharts(id)
-		}
-	}
+	s.chunksComplete = true
 
 	return nil
 }
 
-func (c *Collector) addShardCharts(id string) {
-	charts := chartsTmplShardingShard.Copy()
-
-	for _, chart := range *charts {
-		chart.ID = fmt.Sprintf(chart.ID, id)
-		chart.Labels = []collectorapi.Label{
-			{Key: "shard_id", Value: id},
-		}
-		for _, dim := range chart.Dims {
-			dim.ID = fmt.Sprintf(dim.ID, id)
+func splitDatabases(names []string, shardedCollections map[string]int64) *shardedDatabases {
+	var databases shardedDatabases
+	for _, name := range names {
+		if shardedCollections[name] > 0 {
+			databases.partitioned++
+		} else {
+			databases.unpartitioned++
 		}
 	}
-
-	if err := c.Charts().Add(*charts...); err != nil {
-		c.Warning(err)
-	}
-
-}
-
-func (c *Collector) removeShardCharts(id string) {
-	px := fmt.Sprintf("%s%s_", chartPxShard, id)
-
-	for _, chart := range *c.Charts() {
-		if strings.HasPrefix(chart.ID, px) {
-			chart.MarkRemove()
-			chart.MarkNotCreated()
-		}
-	}
-}
-
-func (c *Collector) addShardingCharts() {
-	charts := chartsSharding.Copy()
-
-	if err := c.Charts().Add(*charts...); err != nil {
-		c.Warning(err)
-	}
+	return &databases
 }

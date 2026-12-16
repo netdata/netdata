@@ -11,7 +11,8 @@ int api_v2_progress(RRDHOST *host __maybe_unused, struct web_client *w, char *ur
     }
 
     nd_uuid_t tr = {0};
-    uuid_parse_flexi(transaction, tr);
+    if(uuid_parse_flexi(transaction, tr) != 0 || uuid_is_null(tr))
+        return web_api_v2_report_progress(NULL, w->response.data);
 
     nrpc_call_request_progress(&tr);
 

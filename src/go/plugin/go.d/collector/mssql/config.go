@@ -31,6 +31,9 @@ func defaultConfig() Config {
 				Limit:          500,
 				TimeWindowDays: 7,
 			},
+			QueryHistory: mssqlfunc.QueryHistoryConfig{
+				Limit: 500,
+			},
 		},
 	}
 }
