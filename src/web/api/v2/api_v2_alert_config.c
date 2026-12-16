@@ -19,5 +19,12 @@ int api_v2_alert_config(RRDHOST *host __maybe_unused, struct web_client *w, char
         return HTTP_RESP_BAD_REQUEST;
     }
 
+    nd_uuid_t config_uuid;
+    if(uuid_parse(config, config_uuid)) {
+        w->response.data->content_type = CT_TEXT_PLAIN;
+        buffer_strcat(w->response.data, "Invalid config hash ID. Add ?config=UUID query param");
+        return HTTP_RESP_BAD_REQUEST;
+    }
+
     return contexts_v2_alert_config_to_json(w, config);
 }

@@ -1567,7 +1567,8 @@ void sql_alert_transitions(
     void *t;
     dfe_start_read(nodes, t) {
         nd_uuid_t host_uuid;
-        uuid_parse( t_dfe.name, host_uuid);
+        if (uuid_parse(t_dfe.name, host_uuid))
+            continue;
 
         rc = sqlite3_bind_blob(res, 1, &host_uuid, sizeof(host_uuid), SQLITE_STATIC);
         if (unlikely(rc != SQLITE_OK))
@@ -1733,7 +1734,8 @@ int sql_get_alert_configuration(
     void *t;
     dfe_start_read(configs, t) {
         nd_uuid_t hash_id;
-        uuid_parse( t_dfe.name, hash_id);
+        if (uuid_parse(t_dfe.name, hash_id))
+            continue;
 
         rc = sqlite3_bind_blob(res, 1, &hash_id, sizeof(hash_id), SQLITE_STATIC);
         if (unlikely(rc != SQLITE_OK))
