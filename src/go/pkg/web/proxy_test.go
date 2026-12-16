@@ -402,12 +402,16 @@ func (e *proxyTestEnv) tunnel(w http.ResponseWriter) {
 	}
 	defer func() { _ = upstream.Close() }()
 
-	w.WriteHeader(http.StatusOK)
+	// Take over the connection before replying: the client starts TLS as soon as it reads the reply, and the server
+	// must not buffer any of it.
 	conn, _, err := http.NewResponseController(w).Hijack()
 	if err != nil {
 		return
 	}
 	defer func() { _ = conn.Close() }()
+	if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
+		return
+	}
 
 	go func() {
 		_, _ = io.Copy(upstream, conn)

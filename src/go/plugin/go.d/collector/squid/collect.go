@@ -54,7 +54,7 @@ func (c *Collector) collectCounters(ctx context.Context, mx map[string]int64) er
 	if err != nil {
 		return fmt.Errorf("failed to create '%s' request: %w", urlPathServerStats, err)
 	}
-	if c.authenticatesToSquid() {
+	if c.authenticatesToSquid() && req.Header.Get("Proxy-Authorization") == "" {
 		credentials := base64.StdEncoding.EncodeToString([]byte(c.ProxyUsername + ":" + c.ProxyPassword))
 		req.Header.Set("Proxy-Authorization", "Basic "+credentials)
 	}

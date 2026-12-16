@@ -166,6 +166,7 @@ func TestCollector_Collect_ProxyCredentials(t *testing.T) {
 	tests := map[string]struct {
 		viaProxy bool
 		password string
+		headers  map[string]string
 		want     []string
 	}{
 		"without proxy URL they are sent to Squid": {
@@ -176,6 +177,11 @@ func TestCollector_Collect_ProxyCredentials(t *testing.T) {
 			viaProxy: true,
 			password: "secret",
 			want:     []string{jobCredentials},
+		},
+		"a configured header takes precedence": {
+			password: "secret",
+			headers:  map[string]string{"Proxy-Authorization": "custom"},
+			want:     []string{"custom"},
 		},
 		"without password they are not sent": {},
 	}
@@ -199,6 +205,7 @@ func TestCollector_Collect_ProxyCredentials(t *testing.T) {
 			}
 			collr.ProxyUsername = "job"
 			collr.ProxyPassword = test.password
+			collr.Headers = test.headers
 			require.NoError(t, collr.Init(t.Context()))
 			defer collr.Cleanup(t.Context())
 

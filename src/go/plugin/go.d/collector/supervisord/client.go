@@ -43,6 +43,8 @@ func newSupervisorRPCClient(ctx context.Context, serverURL *url.URL, cfg web.Cli
 			d := net.Dialer{Timeout: cfg.Timeout.Duration()}
 			return d.DialContext(ctx, "unix", serverURL.Path)
 		}
+		// DialContext always connects to the socket, so a proxied request and its credentials would reach supervisord.
+		t.Proxy = nil
 		httpClient = web.NewHTTPClientWithTransport(cfg, t)
 		rpcURL = "http://unix/RPC2"
 	default:
