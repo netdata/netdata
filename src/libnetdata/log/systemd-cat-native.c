@@ -239,14 +239,24 @@ static CURLcode journal_remote_send_buffer(CURL* curl, BUFFER *msg) {
     curl_easy_setopt(curl, CURLOPT_READDATA, &upload);
     curl_easy_setopt(curl, CURLOPT_INFILESIZE_LARGE, (curl_off_t)upload.length);
 
-    return curl_easy_perform(curl);
+    CURLcode res = curl_easy_perform(curl);
+    if(res != CURLE_OK)
+        return res;
+
+    // systemd-journal-remote replies 202 when it accepts the upload
+    long http_code = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
+    if(http_code < 200 || http_code > 299)
+        return CURLE_HTTP_RETURNED_ERROR;
+
+    return CURLE_OK;
 }
 
 typedef enum {
+    LOG_TO_JOURNAL_REMOTE_OK = 0,
     LOG_TO_JOURNAL_REMOTE_BAD_PARAMS = -1,
     LOG_TO_JOURNAL_REMOTE_CANNOT_INITIALIZE = -2,
     LOG_TO_JOURNAL_REMOTE_CANNOT_SEND = -3,
-    LOG_TO_JOURNAL_REMOTE_CANNOT_READ = -4,
 } log_to_journal_remote_ret_t;
 
 static log_to_journal_remote_ret_t log_input_to_journal_remote(const char *url, const char *key, const char *cert, const char *trust, const char *newline, int timeout_ms) {
@@ -337,7 +347,7 @@ static log_to_journal_remote_ret_t log_input_to_journal_remote(const char *url, 
     size_t msg_partial_fields = 0;
     usec_t msg_started_ut = 0;
 
-    log_to_journal_remote_ret_t ret = 0;
+    log_to_journal_remote_ret_t ret = LOG_TO_JOURNAL_REMOTE_OK;
 
     while(true) {
         buffered_reader_ret_t rc = get_next_line(&reader, line, timeout_ms);
@@ -388,8 +398,7 @@ static log_to_journal_remote_ret_t log_input_to_journal_remote(const char *url, 
             buffer_flush(line);
         }
         else {
-            fprintf(stderr, "cannot read input data, failed with code %d\n", rc);
-            ret = LOG_TO_JOURNAL_REMOTE_CANNOT_READ;
+            // end of input (or a read error): send what we have, like the local journal mode
             break;
         }
     }
@@ -405,6 +414,7 @@ static log_to_journal_remote_ret_t log_input_to_journal_remote(const char *url, 
             res = journal_remote_send_buffer(curl, msg);
             if(res != CURLE_OK) {
                 fprintf(stderr, "journal_remote_send_buffer() failed: %s\n", curl_easy_strerror(res));
+                ret = LOG_TO_JOURNAL_REMOTE_CANNOT_SEND;
             }
 
             msg_full_events = 0;
@@ -798,10 +808,16 @@ int main(int argc, char *argv[]) {
         if(url && namespace && *namespace)
             snprintfz(global_namespace, sizeof(global_namespace), "_NAMESPACE=%s\n", namespace);
 
+        // a retry restarts with empty buffers, so a failed send stays a failure
+        bool send_failed = false;
         log_to_journal_remote_ret_t rc;
         do {
             rc = log_input_to_journal_remote(url, key, cert, trust, newline, timeout_ms);
+            if(rc == LOG_TO_JOURNAL_REMOTE_CANNOT_SEND)
+                send_failed = true;
         } while(keep_trying && rc == LOG_TO_JOURNAL_REMOTE_CANNOT_SEND);
+
+        return (rc == LOG_TO_JOURNAL_REMOTE_OK && !send_failed) ? 0 : 1;
     }
 
     return log_input_to_journal(socket, namespace, newline, timeout_ms);
