@@ -53,6 +53,11 @@ func Test_identifyServer(t *testing.T) {
 			wantServer:  "garnet",
 			wantVersion: "2.2.0",
 		},
+		"Kvrocks with redis_version first": {
+			reply:       "redis_version:7.0.0\nkvrocks_version:2.17.0\n",
+			wantServer:  "kvrocks",
+			wantVersion: "2.17.0",
+		},
 		"unsupported server": {
 			reply:   readTestdata(t, "pika/info_all.txt"),
 			wantErr: "unsupported server 'pika' (supported: redis, kvrocks, garnet)",

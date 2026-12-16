@@ -122,6 +122,9 @@ func (mx *collectorMetrics) command(name string) commandMetrics {
 		return cmd
 	}
 
+	// The name is a part of the INFO reply, and a name in upper case stays one after ToUpper. A copy lets the reply be
+	// freed.
+	name = strings.Clone(name)
 	meter := mx.meter.WithLabels(metrix.Label{
 		Key:   "command",
 		Value: strings.ToUpper(name),
@@ -131,8 +134,7 @@ func (mx *collectorMetrics) command(name string) commandMetrics {
 		usec:        meter.Counter("command_usec"),
 		usecPerCall: meter.Gauge("command_usec_per_call"),
 	}
-	// The name is a part of the INFO reply. A copy lets the reply be freed.
-	mx.commands[strings.Clone(name)] = cmd
+	mx.commands[name] = cmd
 	return cmd
 }
 

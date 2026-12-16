@@ -109,4 +109,10 @@ func TestCollector_OptionalFeatures(t *testing.T) {
 	client.info["all"] = values
 	delete(want, "master_last_io_seconds_ago")
 	assert.Equal(t, want, collectMetrics(t, c))
+
+	// An up link has a down duration of zero only together with the time of the last interaction.
+	client.info["all"] = values + "master_link_status:up\n"
+	want[`master_link_status{master_link_status="up"}`] = 1
+	want[`master_link_status{master_link_status="down"}`] = 0
+	assert.Equal(t, want, collectMetrics(t, c))
 }
