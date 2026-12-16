@@ -58,15 +58,18 @@ static void check_failures(const JVM_DISCOVERY *out, JVM_READER_FAILURES expecte
 enum { POLL_MS = 5, WAIT_POLLS = 2500 / POLL_MS };
 
 static _Atomic(JVM_SUPERVISOR *) rescan;
+static _Atomic bool delay_missing;
 
 ssize_t __real_recv(int fd, void *buf, size_t size, int flags);
 ssize_t __wrap_recv(int fd, void *buf, size_t size, int flags) {
     ssize_t n = __real_recv(fd, buf, size, flags);
     // Submit a new scan between receipt of a real completion and its cache update.
     if (n == sizeof(JVM_COMPLETION) && size == sizeof(JVM_COMPLETION)) {
+        JVM_COMPLETION *result = buf;
+        if (result->result == JVM_NO_FILE && atomic_exchange(&delay_missing, false))
+            poll(NULL, 0, 400); // Resume after the 350 ms job deadline.
         JVM_SUPERVISOR *s = atomic_exchange(&rescan, NULL);
         if (s) {
-            JVM_COMPLETION *result = buf;
             CHECK(result->result == JVM_ACCEPTED);
             JVM_TIME now;
             CHECK(jvm_time_now(&now));
@@ -78,6 +81,29 @@ ssize_t __wrap_recv(int fd, void *buf, size_t size, int flags) {
         }
     }
     return n;
+}
+
+static void test_late_failure(void) {
+    JVM_SUPERVISOR *s = jvm_supervisor_start(true, 1000000);
+    JVM_TIME now;
+    CHECK(s && jvm_time_now(&now));
+    JVM_INVENTORY in = {
+        .scan = {.revision = 1, .boot_us = now.boot_us, .state = JVM_SCAN_COMPLETE, .count = 1},
+        .owners = {{INT32_MAX, 123, 123}},
+    };
+    delay_missing = true;
+    CHECK(jvm_supervisor_submit(s, &in));
+    JVM_DISCOVERY out;
+    JVM_ROW *r = &out.view.rows[0];
+    for (unsigned i = 0; i < WAIT_POLLS; i++) {
+        CHECK(jvm_supervisor_view(s, &out));
+        if (r->last_request && !r->pending)
+            break;
+        poll(NULL, 0, POLL_MS);
+    }
+    CHECK(!delay_missing && r->attempt == JVM_EXPIRED);
+    check_failures(&out, (JVM_READER_FAILURES){.timeouts = 1});
+    jvm_supervisor_stop(s);
 }
 
 static void test_overlapping_scan(JVM_OWNER owner) {
@@ -358,6 +384,7 @@ int main(void) {
     JVM_SOURCE pin, second;
     CHECK(jvm_source_open(owner, &pin) == JVM_NO_FILE);
 
+    test_late_failure();
     char dir[] = "/tmp/hsperfdata_nd-XXXXXX";
     CHECK(mkdtemp(dir));
     snprintf(path, sizeof(path), "%s/%d", dir, getpid());

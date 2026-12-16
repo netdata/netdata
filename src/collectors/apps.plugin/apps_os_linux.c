@@ -1078,6 +1078,22 @@ static char *parse_proc_pid_stat(char *buf, char **fields, size_t count) {
 }
 
 #ifdef NETDATA_APPS_JVM
+// The numeric cmdline path can already refer to a replacement. Recheck only newly parsed hints.
+static bool jvm_launch_matches_stat(const struct pid_stat *p, uint64_t birth) {
+    int fd = open(p->stat_filename, procfile_open_flags | O_CLOEXEC);
+    if(fd == -1)
+        return false;
+
+    char buf[4096], *fields[22];
+    ssize_t bytes = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if(bytes <= 0 || (size_t)bytes == sizeof(buf) - 1)
+        return false;
+    buf[bytes] = '\0';
+    return parse_proc_pid_stat(buf, fields, 22) && str2pid_t(fields[0]) == p->pid &&
+           str2kernel_uint_t(fields[21]) == birth && !strcmp(fields[1], "java");
+}
+
 static bool jvm_stat_rss(const char *field, uint64_t *bytes) {
     if(!field || !isdigit((unsigned char)*field) || !pagesize || pagesize == (size_t)-1)
         return false;
@@ -1240,6 +1256,11 @@ bool apps_os_read_pid_stat_linux(struct pid_stat *p, void *ptr __maybe_unused) {
     p->values[PDF_THREADS] = (int32_t) str2uint32_t(fields[19], NULL);
     p->starttime = birth;
 #ifdef NETDATA_APPS_JVM
+    if(unlikely(p->jvm_name_pending) && !jvm_launch_matches_stat(p, birth)) {
+        string_freez(p->jvm_name);
+        p->jvm_name = NULL;
+        p->jvm_name_pending = false;
+    }
     // A later status read can belong to a replacement PID. Pair RSS with the birth record.
     if(unlikely(apps_jvm_enabled) && !strcmp(comm, "java")) {
         if(!enable_guest_charts) {

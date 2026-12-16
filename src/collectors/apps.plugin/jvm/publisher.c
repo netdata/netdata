@@ -19,7 +19,7 @@ typedef struct {
     JVM_OWNER owner;
     JVM_ROLE labels;
     JVM_TIMER timer;
-    uint64_t sequence;
+    uint64_t sequence, last_wall_us;
     unsigned defined, emitted_rates;
     bool baseline, dropped;
 } HISTORY;
@@ -386,6 +386,16 @@ static void publish_row(PUBLISHER *p, size_t i) {
     HISTORY *h = select_history(p, i);
     if (!h || h->sequence >= row->sequence)
         return;
+
+    // A rotated slot can forget the timestamp of charts still owned by this history.
+    if (row->sample.observed.wall_us <= h->last_wall_us) {
+        row->attempt = JVM_BAD_RESULT;
+        row->progress = JVM_PROGRESS_UNKNOWN;
+        row->eligible = false;
+        r->owners[i].state = JVM_AWAITING_READ;
+        return;
+    }
+
     BLOCK b = {0};
     unsigned defined = render(&b, h, role, &row->sample);
     if (send_block(p, &b, &row->sample)) {
@@ -395,6 +405,7 @@ static void publish_row(PUBLISHER *p, size_t i) {
         h->defined = defined;
         r->owners[i].defined = defined;
         h->labels = *role;
+        h->last_wall_us = row->sample.observed.wall_us;
         h->dropped = false;
         r->owners[i].state = JVM_ADMITTED;
     }

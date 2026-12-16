@@ -12,9 +12,20 @@ bool enable_guest_charts = false;
 bool show_guest_time = false;
 proc_state proc_state_count[PROC_STATUS_END];
 
+static FILE *cmdline_stat;
+static const char *replacement_stat;
+
 void update_pid_comm(struct pid_stat *p, const char *comm) {
     string_freez(p->comm_orig);
     p->comm_orig = string_strdupz(comm);
+    if(cmdline_stat) {
+        if(replacement_stat) {
+            rewind(cmdline_stat);
+            fatal_assert(fputs(replacement_stat, cmdline_stat) >= 0 && fflush(cmdline_stat) == 0);
+        }
+        char buf[256];
+        fatal_assert(apps_os_get_pid_cmdline_linux(p, buf, sizeof(buf)));
+    }
 }
 
 #if defined(ENABLE_PLUGIN_EBPF_DEV)
@@ -170,6 +181,25 @@ static bool test_jvm_command(void) {
     p.last_stat_collected_usec = USEC_PER_SEC;
     CHECK(apps_os_read_pid_stat_linux(&p, NULL));
     CHECK(p.starttime == 21 && !p.jvm_name && !p.jvm_name_pending);
+
+    // Reuse the PID between stat and the synchronous command read.
+    FILE *command = tmpfile();
+    CHECK(command && fwrite(separate, 1, sizeof(separate), command) == sizeof(separate) && fflush(command) == 0);
+    char cmd_path[64];
+    snprintf(cmd_path, sizeof(cmd_path), "/proc/self/fd/%d", fileno(command));
+    p.cmdline_filename = cmd_path;
+    char *birth = strstr(buf, " 21 22 ");
+    CHECK(birth);
+    birth[2] = '2';
+    cmdline_stat = fp;
+    replacement_stat = buf;
+    CHECK(apps_os_read_pid_stat_linux(&p, NULL));
+    CHECK(p.starttime == 21 && !p.jvm_name && !p.jvm_name_pending);
+    replacement_stat = NULL;
+    CHECK(apps_os_read_pid_stat_linux(&p, NULL));
+    CHECK(p.starttime == 22 && p.jvm_name_pending && !strcmp(string2str(p.jvm_name), "orders"));
+    cmdline_stat = NULL;
+    CHECK(fclose(command) == 0);
 
     apps_jvm_enabled = false;
     string_freez(p.comm_orig);

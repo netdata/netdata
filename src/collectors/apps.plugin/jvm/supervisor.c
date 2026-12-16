@@ -169,30 +169,51 @@ static void retire(JVM_SUPERVISOR *s, WORKER *w, uint64_t now, JVM_ATTEMPT reaso
         w->backoff = MAX_BACKOFF_US;
 }
 
-static void receive_hello(JVM_SUPERVISOR *s, WORKER *w, uint64_t now) {
+// Poll time can predate a scheduling delay or work on the other pair.
+static bool response_in_time(JVM_SUPERVISOR *s, WORKER *w, JVM_TIME *now) {
+    JVM_TIME received;
+    if (!jvm_time_now(&received)) {
+        retire(s, w, now->boot_us, JVM_CHANNEL_ERROR);
+        return false;
+    }
+    *now = received;
+    if (received.boot_us > w->deadline) {
+        retire(s, w, received.boot_us, JVM_EXPIRED);
+        return false;
+    }
+    return true;
+}
+
+static void receive_hello(JVM_SUPERVISOR *s, WORKER *w, JVM_TIME now) {
     uint64_t hello;
-    if (recv(w->pair.control, &hello, sizeof(hello), MSG_TRUNC) == sizeof(hello)) {
+    ssize_t n = recv(w->pair.control, &hello, sizeof(hello), MSG_TRUNC);
+    if (!response_in_time(s, w, &now))
+        return;
+    if (n == sizeof(hello)) {
         if (hello == JVM_READER_HELLO) {
             w->ready = true;
             return;
         }
         s->incompatible = true;
     }
-    retire(s, w, now, JVM_CHANNEL_ERROR);
+    retire(s, w, now.boot_us, JVM_CHANNEL_ERROR);
 }
 
 static void receive_result(JVM_SUPERVISOR *s, WORKER *w, JVM_TIME now) {
     int fd = w->pair.control;
     if (!w->ready) {
-        receive_hello(s, w, now.boot_us);
+        receive_hello(s, w, now);
         return;
     }
 
     bool exited = !w->pair.broker || !w->pair.decoder;
     JVM_COMPLETION result;
     ssize_t n = recv(fd, &result, sizeof(result), MSG_TRUNC);
+    int error = errno;
+    if (w->busy && !response_in_time(s, w, &now))
+        return;
     if (n <= 0) {
-        JVM_ATTEMPT reason = n < 0 && !exited ? jvm_channel_failure(jvm_io_error(errno)) : JVM_WORKER_EXIT;
+        JVM_ATTEMPT reason = n < 0 && !exited ? jvm_channel_failure(jvm_io_error(error)) : JVM_WORKER_EXIT;
         retire(s, w, now.boot_us, reason);
         return;
     }

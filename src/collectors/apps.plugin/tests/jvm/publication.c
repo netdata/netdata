@@ -79,10 +79,15 @@ static JVM_ROW reading(unsigned pid, unsigned birth, unsigned sequence) {
     JVM_OWNER owner = {pid, birth, 11};
     JVM_SIGNAL one = {JVM_SIGNAL_PRESENT, 1};
     return (JVM_ROW){.confirmed = true, .eligible = true, .sequence = sequence, .owner = owner,
-        .attempt = JVM_ACCEPTED, .sample = {.job = {.owner = owner, .scan = 1}, .observed = {10, 1700000000123456ULL},
+        .attempt = JVM_ACCEPTED, .sample = {.job = {.owner = owner, .scan = 1}, .observed = {10, 1700000000123455ULL + sequence},
             .data = {.heap_used_bytes = {JVM_SIGNAL_PRESENT, INT64_MAX}, .live_threads = one,
                      .loaded_classes = one, .young_collections = one, .full_collections = one,
                      .g1_concurrent_phases = one}}};
+}
+
+static void next_reading(JVM_ROW *row) {
+    row->sequence++;
+    row->sample.observed.wall_us++;
 }
 
 static const char *drain(bool expected) {
@@ -234,7 +239,7 @@ static void service_lifecycle(void) {
     CHECK(!strcmp(key, r->owners[0].key) && r->owners[0].baseline);
     out = drain(true);
     CHECK(!strstr(out, "obsolete") && strstr(out, "SET started = 310"));
-    v->rows[0].sequence++;
+    next_reading(&v->rows[0]);
     current = false;
     publish_row(&p, 0);
     current = true;
@@ -271,7 +276,7 @@ static void process_lifecycle(void) {
     char key[JVM_HISTORY_KEY_SIZE];
     memcpy(key, r->owners[0].key, sizeof(key));
     roles[0] = role("/system.slice/sample.service", 1, 13, "systemd", false);
-    v->rows[0].sequence++;
+    next_reading(&v->rows[0]);
     publish_row(&p, 0);
     CHECK(!strcmp(key, r->owners[0].key));
     const char *redefined = drain(true);
@@ -318,7 +323,7 @@ static void output_pressure(void) {
     }
     CHECK(errno == EAGAIN && fcntl(STDOUT_FILENO, F_SETFL, flags) == 0);
     JVM_ROW *row = &v->rows[0];
-    row->sequence++;
+    next_reading(row);
     uint64_t before = r->dropped;
     publish_row(&p, 0);
     CHECK(r->dropped == before + 1);
@@ -333,7 +338,7 @@ static void output_pressure(void) {
     drain(false);
     summary(&p);
     CHECK(strstr(drain(true), "BEGIN jvm.reader_failures\nSET timeouts = 2\n"));
-    row->sequence++;
+    next_reading(row);
     publish_row(&p, 0);
     CHECK(strstr(drain(true), "BEGIN jvm."));
 }
@@ -357,7 +362,7 @@ static void contenders(PUBLISHER *p) {
     }
     CHECK(strcmp(r->owners[0].key, r->owners[1].key));
     v->count = 1;
-    v->rows[0].sequence++;
+    next_reading(&v->rows[0]);
     publish_row(p, 0);
     CHECK(strstr(drain(true), "BEGIN jvm.p"));
 
@@ -372,7 +377,7 @@ static void contenders(PUBLISHER *p) {
     CHECK(strstr(drain(true), "BEGIN jvm.s"));
     v->count = 2;
     v->rows[1] = reading(24, 400, 5);
-    v->rows[0].sequence++;
+    next_reading(&v->rows[0]);
     publish_row(p, 1);
     CHECK(strstr(drain(true), "BEGIN jvm.p"));
     publish_row(p, 0);
@@ -382,7 +387,7 @@ static void contenders(PUBLISHER *p) {
     retire_absent(p);
     const char *out = drain(true);
     CHECK(strstr(out, "CHART jvm.s") && strstr(out, "obsolete") && !strstr(out, "CHART jvm.p"));
-    v->rows[0].sequence++;
+    next_reading(&v->rows[0]);
     publish_row(p, 0);
     CHECK(strstr(drain(true), "BEGIN jvm.p"));
 }
@@ -448,19 +453,21 @@ static void replace(PUBLISHER *p, bool contend) {
     publish_row(p, 0);
     CHECK(strstr(drain(true), "SET phases") && r->owners[0].baseline);
     CHECK(r->owners[0].defined == (previous | (1U << PHASES)));
-    row->sequence++;
+    next_reading(row);
     publish_row(p, 0);
     CHECK(strstr(drain(true), "SET phases") && !r->owners[0].baseline);
     *row = reading(12, 31, 5);
     publish_row(p, 0);
     CHECK(strstr(drain(true), "SET full") && r->owners[0].baseline);
-    row->sequence++;
+    next_reading(row);
     publish_row(p, 0);
     CHECK(strstr(drain(true), "SET young") && !r->owners[0].baseline);
 }
 
+static uint64_t wall_step_back;
+
 static JVM_TIME at(uint64_t us) {
-    return (JVM_TIME){us, us + 1700000000000000ULL};
+    return (JVM_TIME){us, us + 1700000000000000ULL - wall_step_back};
 }
 
 // Exercise the actual cache and guarded pipe, with one slot so a second candidate forces rotation.
@@ -529,6 +536,42 @@ static void cached_service_change(void) {
     scan_owner(&p, 5, owner, a, JVM_SCAN_PARTIAL, 0, 5);
     publish_cached(&p);
     CHECK(strstr(drain(true), "SET estimated = 444\n"));
+    jvm_cache_destroy(cache);
+    cache = NULL;
+}
+
+static void clock_step_after_rotation(void) {
+    static PUBLISHER p = {.pipe = true};
+    const char *path = "/system.slice/a.service";
+    JVM_OWNER owner = {41, 101, 1000}, other = {42, 102, 1000};
+    cache = jvm_cache_create(7, 1, USEC_PER_SEC);
+    CHECK(cache && jvm_cache_reader(cache, 1, JVM_READER_ONLINE));
+    JVM_REPLY reply = scan_owner(&p, 1, owner, path, JVM_SCAN_COMPLETE, 0, 10);
+    CHECK(jvm_cache_finish(cache, &reply, at(clock_us)));
+    publish_cached(&p);
+    CHECK(strstr(drain(true), "END 1700000001 10000 1\n"));
+
+    // The clock steps back between jobs. The new slot has no previous wall time.
+    scan_owner(&p, 2, other, path, JVM_SCAN_COMPLETE, 1, 0);
+    wall_step_back = 3 * USEC_PER_SEC;
+    for (unsigned i = 3; i <= 5; i++) {
+        reply = scan_owner(&p, i, owner, path, JVM_SCAN_COMPLETE, 1, 10 + i);
+        CHECK(jvm_cache_finish(cache, &reply, at(clock_us)));
+        publish_cached(&p);
+        if (i < 5) {
+            CHECK(p.report.discovery.view.rows[0].attempt == JVM_BAD_RESULT);
+            check_live_sample(&p, "Unknown", false);
+            drain(false);
+        }
+        else {
+            CHECK(strstr(drain(true), "END 1700000002 10000 1\n"));
+            check_live_sample(&p, "Advancing", true);
+            publish_cached(&p);
+            check_live_sample(&p, "Advancing", true);
+            drain(false);
+        }
+    }
+    wall_step_back = 0;
     jvm_cache_destroy(cache);
     cache = NULL;
 }
@@ -637,7 +680,7 @@ static void moved_service(void) {
     publish_row(&p, 0);
     drain(false);
     v->rows[0].sample.job.scan = 2;
-    v->rows[0].sequence++;
+    next_reading(&v->rows[0]);
     publish_row(&p, 0);
     CHECK(strstr(drain(true), "CLABEL service_name 'b.service'"));
     CHECK(r->owners[0].baseline && r->owners[0].key[0] == 's' && !strcmp(r->owners[0].key + 1, roles[0].key));
@@ -647,7 +690,7 @@ static void moved_service(void) {
     jvm_publisher_scanning(3);
     v->count = 2;
     v->rows[1] = v->rows[0];
-    v->rows[1].sequence++;
+    next_reading(&v->rows[1]);
     v->rows[0] = reading(11, 42, 4);
     v->rows[0].sample.job.scan = v->rows[1].sample.job.scan = 3;
     roles[1] = role("/system.slice/c.service", 1, 12, "systemd", false);
@@ -842,7 +885,7 @@ static void launch_version(void) {
     CHECK(!strstr(drain(true), "CLABEL jvm_name"));
     strcpy(role->name, "Target");
     v->rows[0].sample.data.java_major = 11;
-    v->rows[0].sequence++;
+    next_reading(&v->rows[0]);
     publish_row(&p, 0);
     CHECK(strstr(drain(true), "CLABEL jvm_name 'Target'"));
 }
@@ -997,6 +1040,7 @@ int main(void) {
     replace(&partial, false);
     cached_service_change();
     stalled_rotation();
+    clock_step_after_rotation();
     moved_service();
     returning_service();
     function_deadline();

@@ -293,7 +293,8 @@ Module launches and options with a separate operand introduced after Java 8 requ
 version from the existing PerfData sample. Otherwise the older launcher might skip an option and
 run its apparent operand as the main class.
 
-Only a confirmed non-root Java candidate can keep a hint. A change of process owner invalidates it.
+After parsing a new hint, the collector rechecks the PID, start ticks and command name in procfs.
+Only a confirmed non-root Java candidate can keep the hint. A change of process owner invalidates it.
 Service and Docker roles retain their existing provider labels even if enrichment has not arrived.
 A missing cgroup read cannot establish a standalone role. No extra scan, JAR, manifest, argument
 file, property or environment lookup is needed. The decoder does not read the Java command.
@@ -321,6 +322,8 @@ The [publisher](publisher.c) wakes independently on inventory and reader events.
 at most 64 active histories and admits up to 128 distinct keys per rolling hour within this plugin run.
 Readmitting a retired key refreshes its place in the window. Samples for an active key do not.
 The newest eligible observation supplies the timestamp for every timed END in its block.
+Each active history retains the last emitted timestamp across cache rotation. A new reading
+must be strictly later. Repeated wakes for the same reading leave its Live status unchanged.
 Acquire the existing stdout lock opportunistically, check the scan and ticket again, and send
 one complete block only when the Linux pipe is writable. Each block fits in PIPE_BUF.
 Allow one 10 ms retry for lock contention per publisher turn. Count samples and summaries lost
