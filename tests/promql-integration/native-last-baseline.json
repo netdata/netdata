@@ -1,0 +1,370 @@
+{
+  "sourceCommit": "d5404088eb003de3ceff7b2d17297cd8a1c8dae1",
+  "previousCommit": "d8d71716e545938a8536cd8b14afb3d0f49c57d5",
+  "candidateBinarySha256": "fe0118277484030355ff4c784a57106bd232ef8f23bbc1cee24e2c96be785234",
+  "previousBinarySha256": "88391519194c2b3803359e5fd61b27eccdce00aed52c3abca04aae62f4676cf2",
+  "commonResourceObserverSha256": {
+    "candidate": "57a4a5c8156ab94274f9d46d03b356ed96ba3f401d8f586b8afcc7c46a8c4767",
+    "previous": "5a1ef533285614609fca8297530f2a5f5245c442c0d8362c770567fd7fe30cb1"
+  },
+  "populationSha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+  "workload": "One or twenty gauges over six hours at one-second resolution on the same generated store. Each API returns one value per metric for each of 360 adjacent sixty-second windows at tier 0. Native groups by node and dimension and uses latest. Every value is the last submitted integer in its window. PromQL retains the selected metric name and labels.",
+  "protocol": {
+    "timing": "Four sets per operator and width. Each arm ran a first ordinary HTTP request and two repeats after identical catalogue readiness on separate restores. Each repeat observation averages the two repeats. Native and forward use the same release executable. The previous PromQL arm uses its original release executable. Alternating sets reverse arm order. CPU is process-wide. Times include uncompressed response bytes. Scheduling uses six CPUs on a shared server. Before each timing restore the harness allowed up to three minutes for host CPU pressure (some avg10) to fall to 5% or below. The per-request readings retain the conditions during the measurements.",
+    "resources": "Four further sets per operator and width. A common event-level observer records the process-wide referenced main-cache peak. RSS high-water is reset before each ordinary request and floored at its opening RSS. Each restore supplies one first request and one repeat.",
+    "work": "Two further reversed sets per operator and width on the timing binaries, using detailed statistics. The simultaneous combined peak is query-owned bytes plus distinct PGC pinned bytes. Native exposes no equivalent owned-byte value. The forward comparisons enable the synchronized reader on eligible multi-series requests and use the single-series reader for one metric.",
+    "timingCpuPressureAvg10PercentRange": [
+      1.14,
+      2.23
+    ]
+  },
+  "checked": {
+    "time": {
+      "responses": 72,
+      "values": 272160
+    },
+    "memory": {
+      "responses": 48,
+      "values": 181440
+    },
+    "work": {
+      "responses": 24,
+      "values": 90720
+    }
+  },
+  "canonicalAnswersSha256": {
+    "last-1": "3ffa59c60a71a4f3450922d2a973752b65079ecbbbea6a88d165310172743f67",
+    "last-20": "b5477117e693106a656a8e5014d5da9c365cb2f154ec5dc001d4394f699154eb"
+  },
+  "answerFingerprint": "Ordered sequence of one-based generated series index, Unix seconds and float64 value in big-endian Iqd format. Every timed or instrumented response was decoded and compared with the submitted values, timestamps and series identities.",
+  "summary": [
+    {
+      "operator": "last",
+      "metrics": 1,
+      "arms": {
+        "native": {
+          "firstMs": 2.214676,
+          "repeatMs": 1.891011,
+          "repeatCpuMs": 2.846908,
+          "firstRssIncreaseBytes": 145408.0,
+          "firstRssPeakBytes": 80586752.0,
+          "firstProcessReferencedPagePeakBytes": 71984.0,
+          "repeatRssIncreaseBytes": 6144.0,
+          "repeatRssPeakBytes": 80590848.0,
+          "repeatProcessReferencedPagePeakBytes": 71984.0,
+          "repeatBodyBytes": 25381.5
+        },
+        "previous": {
+          "firstMs": 46.944239,
+          "repeatMs": 41.749881,
+          "repeatCpuMs": 43.782348,
+          "firstRssIncreaseBytes": 4427776.0,
+          "firstRssPeakBytes": 84066304.0,
+          "firstProcessReferencedPagePeakBytes": 3272.0,
+          "firstCombinedPeakBytes": 474914.0,
+          "repeatRssIncreaseBytes": 2048.0,
+          "repeatRssPeakBytes": 84457472.0,
+          "repeatProcessReferencedPagePeakBytes": 3272.0,
+          "repeatCombinedPeakBytes": 86984.0,
+          "repeatBodyBytes": 8751.0
+        },
+        "forward": {
+          "firstMs": 7.659255,
+          "repeatMs": 3.455061,
+          "repeatCpuMs": 4.700922,
+          "firstRssIncreaseBytes": 3817472.0,
+          "firstRssPeakBytes": 83812352.0,
+          "firstProcessReferencedPagePeakBytes": 3272.0,
+          "firstCombinedPeakBytes": 470915.0,
+          "repeatRssIncreaseBytes": 0.0,
+          "repeatRssPeakBytes": 83812352.0,
+          "repeatProcessReferencedPagePeakBytes": 3272.0,
+          "repeatCombinedPeakBytes": 82785.0,
+          "repeatBodyBytes": 8751.0
+        }
+      },
+      "previousOverForwardRepeatRatios": [
+        12.28051,
+        12.632779,
+        11.969882,
+        12.023178
+      ],
+      "forwardOverNativeRepeatRatios": [
+        1.536642,
+        1.886354,
+        1.839545,
+        1.814651
+      ],
+      "pairedSpeedup": 12.151844,
+      "pairedNativeMultiple": 1.827098,
+      "pairedCombinedPeakPercent": {
+        "first": [
+          -0.842,
+          -0.842
+        ],
+        "repeat": [
+          -4.8273,
+          -4.8273
+        ]
+      }
+    },
+    {
+      "operator": "last",
+      "metrics": 20,
+      "arms": {
+        "native": {
+          "firstMs": 22.784205,
+          "repeatMs": 20.293239,
+          "repeatCpuMs": 22.473849,
+          "firstRssIncreaseBytes": 7825408.0,
+          "firstRssPeakBytes": 87824384.0,
+          "firstProcessReferencedPagePeakBytes": 1375876.0,
+          "repeatRssIncreaseBytes": 47104.0,
+          "repeatRssPeakBytes": 87887872.0,
+          "repeatProcessReferencedPagePeakBytes": 1405324.0,
+          "repeatBodyBytes": 106489.5
+        },
+        "previous": {
+          "firstMs": 953.686565,
+          "repeatMs": 844.011094,
+          "repeatCpuMs": 862.96982,
+          "firstRssIncreaseBytes": 8632320.0,
+          "firstRssPeakBytes": 88684544.0,
+          "firstProcessReferencedPagePeakBytes": 3272.0,
+          "firstCombinedPeakBytes": 797908.0,
+          "repeatRssIncreaseBytes": 1355776.0,
+          "repeatRssPeakBytes": 89980928.0,
+          "repeatProcessReferencedPagePeakBytes": 224360.0,
+          "repeatCombinedPeakBytes": 212967.0,
+          "repeatBodyBytes": 173853.0
+        },
+        "forward": {
+          "firstMs": 83.007286,
+          "repeatMs": 56.290827,
+          "repeatCpuMs": 58.880862,
+          "firstRssIncreaseBytes": 7176192.0,
+          "firstRssPeakBytes": 87504896.0,
+          "firstProcessReferencedPagePeakBytes": 6544.0,
+          "firstCombinedPeakBytes": 787037.0,
+          "repeatRssIncreaseBytes": 0.0,
+          "repeatRssPeakBytes": 87504896.0,
+          "repeatProcessReferencedPagePeakBytes": 3272.0,
+          "repeatCombinedPeakBytes": 195080.0,
+          "repeatBodyBytes": 173853.0
+        }
+      },
+      "previousOverForwardRepeatRatios": [
+        16.296579,
+        14.103945,
+        15.91605,
+        11.385027
+      ],
+      "forwardOverNativeRepeatRatios": [
+        2.637718,
+        2.916112,
+        2.590431,
+        3.644157
+      ],
+      "pairedSpeedup": 15.009998,
+      "pairedNativeMultiple": 2.776915,
+      "pairedCombinedPeakPercent": {
+        "first": [
+          -1.3624,
+          -1.3624
+        ],
+        "repeat": [
+          -8.399,
+          -8.399
+        ]
+      }
+    }
+  ],
+  "correctness": {
+    "releaseUnits": {
+      "release": {
+        "passed": 1125,
+        "failed": 0,
+        "ignored": 2
+      },
+      "release-min": {
+        "passed": 1123,
+        "failed": 0,
+        "ignored": 2
+      }
+    },
+    "pinnedPrometheusPanel": {
+      "release": {
+        "comparisonsPerPageSize": 21442,
+        "pageSizes": [
+          1,
+          17,
+          1024
+        ],
+        "open": 0,
+        "bitDifferences": 0
+      },
+      "release-min": {
+        "comparisonsPerPageSize": 21442,
+        "pageSizes": [
+          1,
+          17,
+          1024
+        ],
+        "open": 0,
+        "bitDifferences": 0
+      }
+    },
+    "goCorpus": {
+      "registered": 288,
+      "evaluatedOnBoth": 288,
+      "historicalBrokenIds": 80,
+      "brokenIdSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8",
+      "fullRuns": [
+        {
+          "build": "candidate",
+          "registered": 288,
+          "evaluated": 288,
+          "broken": 80,
+          "additional": [],
+          "missing": [],
+          "brokenIdSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8"
+        },
+        {
+          "build": "reference",
+          "registered": 288,
+          "evaluated": 288,
+          "broken": 80,
+          "additional": [],
+          "missing": [],
+          "brokenIdSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8"
+        }
+      ],
+      "brokenPromQLOnMatchedRuns": 0,
+      "readerControls": {
+        "single": 16,
+        "synchronized": 16
+      },
+      "productionRequiredForward": {
+        "cases": 1,
+        "binarySha256": "6ce78eb2c7a1a488eed4d2d4af5b2442ac23d60e9c8cbd3f2a32df491f2b93d5"
+      },
+      "negativeControl": "Previous PromQL returns the same results but uses the general evaluator. Its required-forward contract reports zero forward sites on both executions."
+    },
+    "sameBucketNativeBenchmark": {
+      "cases": 4,
+      "values": 15120
+    },
+    "fiveTierStorage": {
+      "phases": 10,
+      "passed": true,
+      "binarySha256": "2240b6393e59fd73a53a7689ec0aea9ca222c7ee15bbbbfa872ae86362205e74"
+    },
+    "rangeCases": "Overlapping windows share one selected float per series. Stale markers and an excluded left edge can empty a window. Ordinary NaN payloads, signed zero, selected name aliases, complete labels, result times and logical sample counts are checked. The public single and synchronized controls compare the direct query with the offset general evaluator. On the two-child gap grid 32 distinct present input samples supply 104 memberships. Halving the step on the fixed 301-second input span leaves the page count unchanged and replays zero points."
+  },
+  "restoreRowFields": [
+    "operator",
+    "numberOfMetrics",
+    "set",
+    "arm",
+    "requestsInLaunchOrder"
+  ],
+  "requestFields": {
+    "time": [
+      "ns",
+      "cpuNs",
+      "bodyBytes",
+      "pressureBefore",
+      "pressureAfter"
+    ],
+    "memory": [
+      "openRssBytes",
+      "peakRssBytes",
+      "globalPinnedPeakBytes",
+      "readBytes"
+    ],
+    "work": [
+      "storedPositions",
+      "logicalSamples",
+      "peakSamples",
+      "acquiredPages",
+      "cursorsOpened",
+      "codecPrefixPoints",
+      "pinnedReplayPoints",
+      "foldUpdates",
+      "maxOpenWindows",
+      "ownedPeak",
+      "pinnedPeak",
+      "combinedPeak",
+      "ownedFinal",
+      "pinnedFinal"
+    ]
+  },
+  "restores": {
+    "time": [
+      ["last",1,1,"native",[[3525131,3173179,25382,1.97,1.97],[2590848,3577643,25382,1.97,1.97],[1846295,2937796,25381,1.97,1.97]]],
+      ["last",1,1,"previous",[[47298006,49947539,8751,1.61,1.61],[41893182,43234545,8751,1.61,1.61],[41839043,44021771,8751,1.61,1.61]]],
+      ["last",1,1,"forward",[[7624705,8762588,8751,1.5,1.5],[3469891,4836296,8751,1.5,1.5],[3348411,4568402,8751,1.5,1.5]]],
+      ["last",1,2,"forward",[[9446749,10584505,8751,1.73,1.73],[3677129,5473412,8751,1.73,1.73],[3443041,4489063,8751,1.73,1.73]]],
+      ["last",1,2,"previous",[[47398195,49393340,8751,1.42,1.42],[47085098,49305925,8751,1.42,1.42],[42862434,44933893,8751,1.42,1.42]]],
+      ["last",1,2,"native",[[2120962,2771125,25382,1.7,1.7],[1886774,2785270,25382,1.7,1.7],[1887794,2935388,25382,1.7,1.7]]],
+      ["last",1,3,"native",[[2227951,3289104,25381,1.39,1.39],[1863794,2638815,25382,1.39,1.39],[1917793,3028157,25381,1.39,1.39]]],
+      ["last",1,3,"previous",[[46544473,48388363,8751,1.14,1.14],[41558535,43032310,8751,1.14,1.14],[41708763,44840766,8751,1.14,1.14]]],
+      ["last",1,3,"forward",[[7600965,8695455,8751,1.84,1.84],[3547760,4811282,8751,1.84,1.84],[3408641,4587708,8751,1.84,1.84]]],
+      ["last",1,4,"forward",[[7693805,8714829,8751,2.13,2.13],[3461430,4767842,8751,2.13,2.13],[3402411,4316153,8751,2.13,2.13]]],
+      ["last",1,4,"previous",[[46590472,49247483,8751,1.74,1.74],[41438996,42538772,8751,1.74,1.74],[41086189,44103050,8751,1.74,1.74]]],
+      ["last",1,4,"native",[[2201401,2854749,25382,1.43,1.43],[1983063,2773791,25382,1.43,1.43],[1799395,2589520,25381,1.43,1.43]]],
+      ["last",20,1,"native",[[23404360,36293478,106492,2.14,2.14],[21249488,25512437,106492,2.14,2.14],[20224667,22973896,106490,2.14,2.14]]],
+      ["last",20,1,"previous",[[972579665,1005211639,173853,1.75,1.61],[906525030,929891044,173853,1.61,1.61],[876274157,902253828,173853,1.61,1.61]]],
+      ["last",20,1,"forward",[[75976391,77551638,173853,1.67,1.67],[54603823,58048470,173853,1.67,1.67],[54793322,57376706,173853,1.67,1.67]]],
+      ["last",20,2,"forward",[[88865202,89134039,173853,2.09,2.09],[60410684,61622406,173853,2.09,2.09],[55355477,58475866,173853,2.09,2.09]]],
+      ["last",20,2,"previous",[[907337162,939519113,173853,2.07,2.07],[814803342,838177428,173853,2.07,1.7],[817956225,840865535,173853,1.7,1.7]]],
+      ["last",20,2,"native",[[25007546,40582403,106486,2.11,2.11],[20047318,21920567,106486,2.11,2.11],[19651483,21501240,106490,2.11,2.11]]],
+      ["last",20,3,"native",[[21299508,33527917,106486,1.5,1.5],[20071828,22149012,106490,1.5,1.5],[21885463,23708645,106485,1.5,1.5]]],
+      ["last",20,3,"previous",[[1002012862,1030710580,173853,1.23,1.23],[905931533,924550383,173853,1.23,2.09],[823943523,842328222,173853,2.09,2.09]]],
+      ["last",20,3,"forward",[[77149371,84746107,173853,1.71,1.71],[54191647,57134588,173853,1.71,1.71],[54495815,57619670,173853,1.71,1.71]]],
+      ["last",20,4,"forward",[[103977981,98211495,173853,1.4,1.4],[74165676,76240823,173853,1.4,1.4],[70425048,71187680,173853,1.4,1.4]]],
+      ["last",20,4,"previous",[[934793466,964803990,173853,2.23,2.23],[826135144,845323922,173853,2.23,1.83],[820034176,839676754,173853,1.83,1.83]]],
+      ["last",20,4,"native",[[22164051,35102516,106487,1.5,1.5],[19927910,22721236,106492,1.5,1.5],[19749501,21316501,106492,1.5,1.5]]]
+    ],
+    "memory": [
+      ["last",1,1,"native",[[81022976,81170432,71984,0],[81170432,81174528,71984,0]]],
+      ["last",1,1,"previous",[[80093184,85430272,3272,0],[85430272,85430272,3272,0]]],
+      ["last",1,1,"forward",[[80072704,83943424,3272,0],[83943424,83943424,3272,0]]],
+      ["last",1,2,"forward",[[80216064,84381696,3272,0],[84561920,84832256,3272,0]]],
+      ["last",1,2,"previous",[[79310848,83824640,3272,0],[83824640,84602880,3272,0]]],
+      ["last",1,2,"native",[[80039936,80183296,71984,0],[80183296,80191488,71984,0]]],
+      ["last",1,3,"native",[[80711680,80920576,71984,0],[80920576,80928768,71984,0]]],
+      ["last",1,3,"previous",[[80080896,84307968,3272,0],[84307968,84312064,3272,0]]],
+      ["last",1,3,"forward",[[79069184,82833408,3272,0],[82833408,82833408,3272,0]]],
+      ["last",1,4,"forward",[[80015360,83681280,3272,0],[83681280,83681280,3272,0]]],
+      ["last",1,4,"previous",[[79425536,83767296,3272,0],[83767296,83767296,3272,0]]],
+      ["last",1,4,"native",[[80109568,80252928,71984,0],[80252928,80252928,71984,0]]],
+      ["last",20,1,"native",[[79884288,87576576,1406960,1495040],[87576576,87695360,1348064,0]]],
+      ["last",20,1,"previous",[[80150528,88825856,3272,1495040],[88825856,90255360,224360,0]]],
+      ["last",20,1,"forward",[[80482304,87330816,6544,1495040],[87330816,87330816,3272,0]]],
+      ["last",20,2,"forward",[[80801792,87601152,6544,1495040],[87601152,87601152,3272,0]]],
+      ["last",20,2,"previous",[[80736256,90128384,219848,1495040],[90128384,90136576,224360,0]]],
+      ["last",20,2,"native",[[80056320,88621056,1344792,1495040],[88895488,88981504,1433136,0]]],
+      ["last",20,3,"native",[[80113664,88072192,1426592,1495040],[88072192,88080384,1387328,0]]],
+      ["last",20,3,"previous",[[79953920,88543232,3272,1495040],[88543232,89825280,224360,0]]],
+      ["last",20,3,"forward",[[79872000,87408640,6544,1495040],[87408640,87408640,3272,0]]],
+      ["last",20,4,"forward",[[80240640,87744512,6544,1495040],[87744512,87744512,3272,0]]],
+      ["last",20,4,"previous",[[79937536,88293376,3272,1495040],[88293376,89751552,228872,0]]],
+      ["last",20,4,"native",[[79671296,87052288,1276080,1495040],[87052288,87060480,1423320,0]]]
+    ],
+    "work": [
+      ["last",1,1,"native",[[21600,null,null,null,null,null,null,null,null,null,null,null,null,null],[21600,null,null,null,null,null,null,null,null,null,null,null,null,null]]],
+      ["last",1,1,"previous",[[410896,21600,2,762,720,367568,0,0,0,179192,298994,474914,0,0],[410896,21600,2,762,720,367568,0,0,0,83712,3272,86984,0,0]]],
+      ["last",1,1,"forward",[[21600,21600,2,22,1,807,0,0,1,175193,298994,470915,0,0],[21600,21600,2,22,1,807,0,0,1,79513,3272,82785,0,0]]],
+      ["last",1,2,"forward",[[21600,21600,2,22,1,807,0,0,1,175193,298994,470915,0,0],[21600,21600,2,22,1,807,0,0,1,79513,3272,82785,0,0]]],
+      ["last",1,2,"previous",[[410896,21600,2,762,720,367568,0,0,0,179192,298994,474914,0,0],[410896,21600,2,762,720,367568,0,0,0,83712,3272,86984,0,0]]],
+      ["last",1,2,"native",[[21600,null,null,null,null,null,null,null,null,null,null,null,null,null],[21600,null,null,null,null,null,null,null,null,null,null,null,null,null]]],
+      ["last",20,1,"native",[[432000,null,null,null,null,null,null,null,null,null,null,null,null,null],[432000,null,null,null,null,null,null,null,null,null,null,null,null,null]]],
+      ["last",20,1,"previous",[[8140374,432000,21,15240,14400,7383578,0,0,0,797908,299335,797908,0,0],[8140374,432000,21,15240,14400,7383578,0,0,0,209695,3272,212967,0,0]]],
+      ["last",20,1,"forward",[[432000,432000,21,440,20,9201,0,0,1,787037,302607,787037,0,0],[432000,432000,21,440,20,9201,0,0,1,191808,3272,195080,0,0]]],
+      ["last",20,2,"forward",[[432000,432000,21,440,20,9201,0,0,1,787037,302607,787037,0,0],[432000,432000,21,440,20,9201,0,0,1,191808,3272,195080,0,0]]],
+      ["last",20,2,"previous",[[8140374,432000,21,15240,14400,7383578,0,0,0,797908,299335,797908,0,0],[8140374,432000,21,15240,14400,7383578,0,0,0,209695,3272,212967,0,0]]],
+      ["last",20,2,"native",[[432000,null,null,null,null,null,null,null,null,null,null,null,null,null],[432000,null,null,null,null,null,null,null,null,null,null,null,null,null]]]
+    ]
+  }
+}

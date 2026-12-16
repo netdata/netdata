@@ -92,6 +92,10 @@ const netdataConfTemplate = `[global]
 
 [directories]
     config = %[1]s/etc
+    stock config = %[1]s/stock
+    stock data = %[1]s/stock
+    web = %[1]s/web
+    plugins = %[1]s/plugins
     cache = %[1]s/cache
     lib = %[1]s/lib
     log = %[1]s/log
@@ -235,7 +239,8 @@ func Start(o Options) (*Daemon, error) {
 		}
 	}
 
-	for _, sub := range []string{"etc", "cache", "lib", "log"} {
+	// An in-tree binary may have an install prefix that does not exist.
+	for _, sub := range []string{"etc", "stock", "web", "plugins", "cache", "lib", "log"} {
 		if err := os.MkdirAll(filepath.Join(o.RunDir, sub), 0o755); err != nil {
 			return nil, fmt.Errorf("daemon: run dir: %w", err)
 		}
@@ -621,6 +626,18 @@ func (d *Daemon) HostJSON(host, endpoint string, params url.Values) (map[string]
 	return getJSON(fmt.Sprintf("%s/host/%s/%s?%s", d.BaseURL, url.PathEscape(host), endpoint, params.Encode()))
 }
 
+// PromQL queries the fleet when host is empty, or one child's retained metrics.
+func (d *Daemon) PromQL(host string, ranged bool, params url.Values) (map[string]any, error) {
+	endpoint := "api/v1/query"
+	if ranged {
+		endpoint += "_range"
+	}
+	if host != "" {
+		return d.HostJSON(host, endpoint, params)
+	}
+	return getJSON(d.BaseURL + "/" + endpoint + "?" + params.Encode())
+}
+
 func truncate(b []byte, n int) string {
 	if len(b) <= n {
 		return string(b)
@@ -691,11 +708,29 @@ func jsonInt64(value any) (int64, bool) {
 // the expected retention window — the corpus settle barrier. It returns the
 // last observed retention on timeout.
 func (d *Daemon) WaitRetention(host, context string, first, last int64, timeout time.Duration) (Retention, error) {
+	return d.waitRetention(host, context, first, last, timeout, DataParams(context, first-1, last, last-first+1))
+}
+
+// WaitStoredRetention checks the same catalogue bounds using just the final
+// slot. It keeps benchmark readiness from warming the rest of the stored data.
+func (d *Daemon) WaitStoredRetention(host, context string, first, last int64, timeout time.Duration) (Retention, error) {
+	return d.waitRetention(host, context, first, last, timeout, DataParams(context, last-1, last, 1))
+}
+
+func (d *Daemon) waitRetention(host, context string, first, last int64, timeout time.Duration, params url.Values) (Retention, error) {
 	deadline := time.Now().Add(timeout)
 	var seen Retention
+	// v3/data treats scope_nodes as a pattern even on a host-prefixed URL.
+	// Resolve the URL host's GUID so hostname characters remain literal.
 	for {
-		doc, err := d.DataV3(host, DataParams(context, first-1, last, last-first+1))
-		if err == nil {
+		if !params.Has("scope_nodes") {
+			info, err := d.HostJSON(host, "api/v1/info", nil)
+			if id, ok := info["uid"].(string); err == nil && ok && id != "" {
+				params.Set("scope_nodes", id)
+			}
+		}
+		if params.Has("scope_nodes") {
+			doc, _ := d.DataV3(host, params)
 			if ret, ok := QueryRetention(doc); ok {
 				seen = ret
 				if ret.FirstEntry == first && ret.LastEntry == last {

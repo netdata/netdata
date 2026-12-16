@@ -11,6 +11,24 @@ set at the end.
 
 | Case | Proves | Cloud | Fixed by |
 |------|--------|-------|----------|
+| PromQL/identity | the exact generated context name and the complete host and chart label set identify both children through the PromQL endpoint | n/a |  |
+| PromQL/alias-match | the underscore metric alias with a dashboard-style host regex and dimension equality selects only the matching child and preserves its requested metric name | n/a |  |
+| PromQL/selector | a plain PromQL selector returns the generated gauge at each evaluation time and omits an explicit stale slot | n/a |  |
+| PromQL/average | avg_over_time averages the present generated values in each left-open right-closed window and omits an empty window | n/a |  |
+| PromQL/count | count_over_time returns the number of present generated samples in each left-open right-closed window and omits an empty window | n/a |  |
+| PromQL/sum | sum_over_time sums the present generated values in each left-open right-closed window and omits an empty window | n/a |  |
+| PromQL/present | present_over_time returns one for occupied generated windows and omits an empty window | n/a |  |
+| PromQL/stdvar | stdvar_over_time returns the population variance of the present generated samples in each window | n/a |  |
+| PromQL/stddev | stddev_over_time returns the square root of the population variance of the present generated samples in each window | n/a |  |
+| PromQL/forced-tier | instant and range requests with an explicit tier count only that tier’s stored records and return no series before its first record, even when finer data exists | n/a |  |
+| PromQL/min | min_over_time returns the smallest present generated value in each window and omits empty windows | n/a |  |
+| PromQL/max | max_over_time returns the largest present generated value in each window and omits empty windows | n/a |  |
+| PromQL/last | last_over_time preserves the selected metric name and returns the latest present value at each evaluation across gaps and overlapping windows | n/a |  |
+| PromQL/idelta | idelta subtracts the two latest present gauge samples in each window and omits windows containing fewer than two | n/a |  |
+| PromQL/rate | rate on the dense generated counters returns the mean of the intervening increments across slope changes and a reset | n/a |  |
+| PromQL/irate | irate returns the last one-second counter increment across resets and overlapping windows | n/a |  |
+| PromQL/counter-level | a plain counter selector reconstructs the generated cumulative level and starts a new level on the flagged reset | n/a |  |
+| PromQL/host-scope | the host-scoped PromQL endpoint returns only the specified generated child with its complete series identity | n/a |  |
 | W/anomaly-gaps | anomaly-rate weights count missing samples as zero without changing ordinary value weights | n/a |  |
 | L0/live-burst | a live BEGIN2/SET2 burst sent without historical spike-3 pre-burst pacing preserves exactly the fixture dimensions, timestamps, storage-number-quantized values, gaps, anomaly rates and annotations after the retention barrier (pins #23096 green) | n/a | #23096 |
 | L0/live-paced | legacy spike-3 pacing still works (control for live-burst) | n/a |  |
@@ -162,6 +180,7 @@ set at the end.
 | CASE-023/mcp-valid-query-units | valid MCP condition queries report their canonical percentage, event or flap units consistently at view and dimension scope | n/a |  |
 | CASE-023/mcp-valid-query-echo | valid MCP condition queries echo the canonical grouping name and exact expression, including canonicalizing countif to percentage-of-samples | n/a |  |
 | CASE-023/mcp-valid-query-timestamps | valid one-point MCP condition queries return the exact requested bucket endpoint as an RFC3339 timestamp | n/a |  |
+| CASE-023/mcp-hidden-dimension-selection | MCP query_metrics returns an explicitly requested hidden dimension series while leaving a visible peer query scoped to the requested dimension | n/a |  |
 | CASE-023/mcp-valid-query-values | valid MCP numeric and gap expressions return the exact percentage, occurrence and flap values, including cadence-sensitive sample and time denominators | n/a |  |
 | CASE-023/mcp-valid-query-anomaly-rates | valid MCP condition queries preserve the exact anomaly rate of their selected source dimension independently of the grouped value | n/a |  |
 | CASE-023/mcp-valid-query-annotations | valid MCP condition queries preserve the exact RESET point-annotation bitmap independently of the grouped value | n/a |  |

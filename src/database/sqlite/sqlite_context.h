@@ -60,7 +60,8 @@ typedef struct versioned_context_data {
 bool ctx_get_context_list(nd_uuid_t *host_uuid, void (*dict_cb)(VERSIONED_CONTEXT_DATA *, void *), void *data);
 
 bool ctx_get_chart_list(nd_uuid_t *host_uuid, void (*dict_cb)(SQL_CHART_DATA *, void *), void *data);
-void ctx_get_label_list(nd_uuid_t *chart_uuid, void (*dict_cb)(SQL_CLABEL_DATA *, void *), void *data);
+bool ctx_get_label_list(nd_uuid_t *chart_uuid, void (*dict_cb)(SQL_CLABEL_DATA *, void *), void *data);
+bool ctx_get_label_list_checked(nd_uuid_t *chart_uuid, bool (*row_cb)(SQL_CLABEL_DATA *, void *), void *data);
 bool ctx_get_dimension_list(nd_uuid_t *host_uuid, void (*dict_cb)(SQL_DIMENSION_DATA *, void *), void *data);
 int ctx_get_dimension_rowid(nd_uuid_t *dim_uuid, int64_t *rowid);
 

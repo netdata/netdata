@@ -1,0 +1,38 @@
+---
+name: PromQL conformance
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/promql-conformance.yml'
+      - 'src/crates/promql-engine/**'
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/promql-conformance.yml'
+      - 'src/crates/promql-engine/**'
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      NETDATA_PROMQL_TESTDATA_REQUIRED: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Fetch PromQL testdata
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: netdata/testdata
+          ref: 7699996d92025ae061e6f8bc21ae0229f28bd194 # netdata/testdata#28
+          path: src/go/testdata
+          sparse-checkout: promql
+      - name: Verify and replay external references
+        working-directory: src/crates/promql-engine
+        run: |
+          cases=tests/promql-conformance
+          python3 "$cases/reference_json.py"
+          cargo test --release --locked --features fixtures original_upstream_all_bucket_expectations_match_exact_bits
+          cargo build --release --locked --features fixtures,qualification --bin promql-query-fixture
+          python3 "$cases/netdata_composition.py" target/release/promql-query-fixture --evaluator streaming
+          python3 "$cases/netdata_nesting.py" target/release/promql-query-fixture

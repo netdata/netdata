@@ -1,0 +1,1157 @@
+{
+  "scope": "Generated native catalogue only. One restore per case per launch. Decimal bytes. Measurements use private qualification builds for memory and ordinary Release builds for timing. All-series target is a reduction of at least 25% in both simultaneous peaks.",
+  "referenceSource": "bc268b480fc630675e3d05946ff59d6a62124af8",
+  "catalogueSource": "1582af4f0645bc34048ff3527d28bd516c0e8080",
+  "qualifiedCandidateSource": "a9e46487fd86ac9d857b672898190b3390ede925",
+  "sealedCatalogueSha256": "1560a9a04b4007f4290226bf40b3a4b34eae7fbaaae2e7dbc52357a21abdb210",
+  "observedReferenceSha256": "1370b3a20456442b712d0fe05f2c602a24864247058edde1829043c8fd0c25f7",
+  "observedCandidateSha256": "db713737d98dcc1894468408a79d9571e5ecf0d3db6346e46402925a0b6e13f2",
+  "ordinaryReferenceSha256": "08b3f21576e262ffa69422f4404d6931ec654504ed8f9872f7ee7b698f38e9bd",
+  "ordinaryCandidateSha256": "efa284cd3cf5de4cc81b63f5937a2dd94961b1765c8d35da8b4d0d2361073d97",
+  "memoryRunnerSha256": "f2f11d81572f4307106387f348a7da0f2a53a92702ca792a3a8b08dcb25e838c",
+  "traversalRunnerSha256": "d7c3ec82ce2817d77fb2254287600119f8f54b1d9f035e3d29fd8c838346ac0e",
+  "fixture": {
+    "hosts": 1,
+    "charts": 32,
+    "dimensionsPerChart": 64,
+    "configuredTiers": 3,
+    "peakPhases": {
+      "2": "query evaluation"
+    }
+  },
+  "launchOrder": [
+    "reference",
+    "candidate",
+    "candidate",
+    "reference"
+  ],
+  "cases": {
+    "selective": {
+      "returned": 1,
+      "contextsVisited": 32,
+      "contextsAdmitted": 1,
+      "candidateContexts": 1,
+      "instancesVisited": 1,
+      "candidateInstances": 1,
+      "visitedMetrics": 64,
+      "candidateMetrics": 1,
+      "aliasesEmitted": 1,
+      "physicalSeries": 1,
+      "matchedSeries": 1,
+      "readerOpens": 2,
+      "planSha256": "8d1072b9b2b5897673f5f617f5f40160fd2199e15d0bc71160c7e235dda7498e",
+      "counterBasisSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "ownedPeak": [
+        342877,
+        343133,
+        343133,
+        342877
+      ],
+      "combinedPeak": [
+        342877,
+        343133,
+        343133,
+        342877
+      ],
+      "ownedPeakPhase": [
+        2,
+        2,
+        2,
+        2
+      ],
+      "combinedPeakPhase": [
+        2,
+        2,
+        2,
+        2
+      ],
+      "maximumDistinctPages": [
+        2,
+        2,
+        2,
+        2
+      ],
+      "pinnedPeak": [
+        131455,
+        131455,
+        131455,
+        131455
+      ],
+      "ownedPeakPairedReductionPercent": [
+        -0.07466,
+        -0.07466
+      ],
+      "combinedPeakPairedReductionPercent": [
+        -0.07466,
+        -0.07466
+      ]
+    },
+    "broad-empty": {
+      "returned": 0,
+      "contextsVisited": 32,
+      "contextsAdmitted": 32,
+      "candidateContexts": 0,
+      "instancesVisited": 32,
+      "candidateInstances": 0,
+      "visitedMetrics": 2048,
+      "candidateMetrics": 0,
+      "aliasesEmitted": 0,
+      "physicalSeries": 0,
+      "matchedSeries": 0,
+      "readerOpens": 0,
+      "planSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "counterBasisSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "ownedPeak": [
+        39898,
+        39901,
+        39901,
+        39901
+      ],
+      "combinedPeak": [
+        39898,
+        39901,
+        39901,
+        39901
+      ],
+      "ownedPeakPhase": [
+        2,
+        2,
+        2,
+        2
+      ],
+      "combinedPeakPhase": [
+        2,
+        2,
+        2,
+        2
+      ],
+      "maximumDistinctPages": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pinnedPeak": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "ownedPeakPairedReductionPercent": [
+        -0.00752,
+        0.0
+      ],
+      "combinedPeakPairedReductionPercent": [
+        -0.00752,
+        0.0
+      ]
+    },
+    "all-series": {
+      "returned": 2048,
+      "contextsVisited": 32,
+      "contextsAdmitted": 32,
+      "candidateContexts": 32,
+      "instancesVisited": 32,
+      "candidateInstances": 32,
+      "visitedMetrics": 2048,
+      "candidateMetrics": 2048,
+      "aliasesEmitted": 2048,
+      "physicalSeries": 2048,
+      "matchedSeries": 2048,
+      "readerOpens": 4096,
+      "planSha256": "332e42450b9713501447a62dd00ad83f063c1a600391898ea07e744cb4d1af95",
+      "counterBasisSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "ownedPeak": [
+        11381576,
+        7990747,
+        7990744,
+        11381579
+      ],
+      "combinedPeak": [
+        11381576,
+        7990747,
+        7990744,
+        11381579
+      ],
+      "ownedPeakPhase": [
+        2,
+        2,
+        2,
+        2
+      ],
+      "combinedPeakPhase": [
+        2,
+        2,
+        2,
+        2
+      ],
+      "maximumDistinctPages": [
+        2,
+        2,
+        2,
+        2
+      ],
+      "pinnedPeak": [
+        208155,
+        208155,
+        208155,
+        208155
+      ],
+      "ownedPeakPairedReductionPercent": [
+        29.79226,
+        29.79231
+      ],
+      "combinedPeakPairedReductionPercent": [
+        29.79226,
+        29.79231
+      ]
+    },
+    "ranking": {
+      "returned": 10,
+      "contextsVisited": 32,
+      "contextsAdmitted": 32,
+      "candidateContexts": 32,
+      "instancesVisited": 32,
+      "candidateInstances": 32,
+      "visitedMetrics": 2048,
+      "candidateMetrics": 2048,
+      "aliasesEmitted": 2048,
+      "physicalSeries": 2048,
+      "matchedSeries": 2048,
+      "readerOpens": 26906,
+      "planSha256": "c440f7d46aa69f568abfad12f8f07a6ff2a9b08fc170a2ea7b43f4c97b84fb0b",
+      "counterBasisSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "ownedPeak": [
+        11318933,
+        7928101,
+        7928101,
+        11318930
+      ],
+      "combinedPeak": [
+        11318933,
+        7928101,
+        7928101,
+        11318930
+      ],
+      "ownedPeakPhase": [
+        2,
+        2,
+        2,
+        2
+      ],
+      "combinedPeakPhase": [
+        2,
+        2,
+        2,
+        2
+      ],
+      "maximumDistinctPages": [
+        2,
+        2,
+        2,
+        2
+      ],
+      "pinnedPeak": [
+        208155,
+        208155,
+        208155,
+        208155
+      ],
+      "ownedPeakPairedReductionPercent": [
+        29.95717,
+        29.95715
+      ],
+      "combinedPeakPairedReductionPercent": [
+        29.95717,
+        29.95715
+      ]
+    }
+  },
+  "referenceBuildTree": "fb4c72d31425e508a28551ab5041e0d31b36fba9",
+  "referenceBinding": "The reference executables were reused from forward-range qualification. Native source and build definitions match the reference commit.",
+  "intermediateLabelSharingOnly": {
+    "allSeriesOwnedBytes": 8875472,
+    "allSeriesCombinedBytes": 8875472,
+    "agentSha256": "ff244bda7693ba849ac27a3ebebec215919a2d106771bcfee377e285bbebc826"
+  },
+  "gaugePlanNote": "The physical-plan fingerprint includes label bytes. The counter-basis fingerprint is empty for all these gauge queries.",
+  "measurementScope": "One host, 64 dimensions per chart and three configured tiers. The label-only result is 22.0%. A host with five configured tiers already needs every tier promise.",
+  "exposedKeyAccounting": {
+    "source": "a9e46487fd86ac9d857b672898190b3390ede925",
+    "observedCandidateSha256": "f5e535feab7bf3942e3898144daf9126887ea6f0ac6e5b615b1827bbee1b97c8",
+    "ordinaryCandidateSha256": "cf1ffb6dde2d94c29f8996a5542668a87e408b5afb4b590199a10df90dc7921d",
+    "scope": "Follow-up retained the existing public borrowedView definition. Separate first-request restore for each row. Non-page borrowed bytes are outside the owned and combined acceptance measures.",
+    "cases": {
+      "selective": {
+        "ownedPeak": 343133,
+        "combinedPeak": 343133,
+        "pinnedPeak": 131455,
+        "maximumDistinctPages": 2
+      },
+      "broad-empty": {
+        "ownedPeak": 39898,
+        "combinedPeak": 39898,
+        "pinnedPeak": 0,
+        "maximumDistinctPages": 0
+      },
+      "all-series": {
+        "ownedPeak": 7990747,
+        "combinedPeak": 7990747,
+        "pinnedPeak": 208155,
+        "maximumDistinctPages": 2
+      },
+      "ranking": {
+        "ownedPeak": 7928101,
+        "combinedPeak": 7928101,
+        "pinnedPeak": 208155,
+        "maximumDistinctPages": 2
+      }
+    }
+  },
+  "singleDimensionPerChart": {
+    "shape": "First 15-minute stored selector after restart, 20 hosts, one selected dimension on one chart per host, 30-second step, all 20 series checked against the generator. One paired observation.",
+    "reference": {
+      "inputSha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+      "agentSha256": "1370b3a20456442b712d0fe05f2c602a24864247058edde1829043c8fd0c25f7",
+      "runnerSha256": "f2f11d81572f4307106387f348a7da0f2a53a92702ca792a3a8b08dcb25e838c",
+      "ownedPeak": 257486,
+      "combinedPeak": 552920,
+      "ownedPeakPhase": 2,
+      "combinedPeakPhase": 2,
+      "maximumDistinctPages": 2,
+      "pinnedPeak": 299162,
+      "physicalSeries": 20,
+      "matchedSeries": 20,
+      "planSha256": "f339707e3b342decf60bb6ad94dbf73c279c11b50427c3b21595132edb843ccd",
+      "counterBasisSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "candidate": {
+      "inputSha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+      "agentSha256": "f5e535feab7bf3942e3898144daf9126887ea6f0ac6e5b615b1827bbee1b97c8",
+      "runnerSha256": "f2f11d81572f4307106387f348a7da0f2a53a92702ca792a3a8b08dcb25e838c",
+      "ownedPeak": 262606,
+      "combinedPeak": 558040,
+      "ownedPeakPhase": 2,
+      "combinedPeakPhase": 2,
+      "maximumDistinctPages": 2,
+      "pinnedPeak": 299162,
+      "physicalSeries": 20,
+      "matchedSeries": 20,
+      "planSha256": "f339707e3b342decf60bb6ad94dbf73c279c11b50427c3b21595132edb843ccd",
+      "counterBasisSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "fiveTierProjection": {
+      "basis": "Same 20 series, charts and hosts and same objects live at peak. Two additional 216-byte tier records per series. Projection only.",
+      "projectedIncreaseBytes": 13760,
+      "combinedIncreasePercent": 2.489,
+      "ownedIncreasePercent": 5.344
+    }
+  },
+  "nativeValidation": {
+    "catalogue": {
+      "source": "1582af4f0645bc34048ff3527d28bd516c0e8080",
+      "storageReceiptHead": "bc268b480fc630675e3d05946ff59d6a62124af8",
+      "internalAgentSha256": "c6d8d3449c16c903918322e5af86008ff543b67082cdc42b05a8a46cd6cc42a6",
+      "httpChecks": {
+        "array": 91,
+        "gorilla": 91
+      },
+      "storageReadChecks": {
+        "array": 445,
+        "gorilla": 445
+      },
+      "contextPrefilterChecksIncludingInFlightMutation": {
+        "array": 17,
+        "gorilla": 17
+      }
+    },
+    "exposedKeyAccounting": {
+      "source": "a9e46487fd86ac9d857b672898190b3390ede925",
+      "storageReceiptHead": "a9e46487fd86ac9d857b672898190b3390ede925",
+      "internalAgentSha256": "886515a6c2ef0ae5c530dd588a538b2f94fd1e40d878e2d1894d42e7071ed26e",
+      "httpChecks": {
+        "array": 91,
+        "gorilla": 91
+      },
+      "storageReadChecks": {
+        "array": 445,
+        "gorilla": 445
+      },
+      "contextPrefilterChecksIncludingInFlightMutation": {
+        "array": 17,
+        "gorilla": 17
+      }
+    },
+    "binding": "The first pair ran before its commit. Both harnesses fingerprinted the C sources. Those blobs match the named signed commit on each build."
+  },
+  "goCorpus": {
+    "full": {
+      "reference": {
+        "agentSha256": "08b3f21576e262ffa69422f4404d6931ec654504ed8f9872f7ee7b698f38e9bd",
+        "evaluated": 280,
+        "broken": 80,
+        "brokenIdSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8",
+        "additionalBrokenComparedWithInitialReference": [],
+        "clearedFromInitialReference": [],
+        "unevaluatedScopes": [],
+        "passedPromQLContracts": [
+          "alias-match",
+          "average",
+          "count",
+          "counter-level",
+          "host-scope",
+          "identity",
+          "rate",
+          "selector"
+        ]
+      },
+      "candidate": {
+        "agentSha256": "efa284cd3cf5de4cc81b63f5937a2dd94961b1765c8d35da8b4d0d2361073d97",
+        "evaluated": 276,
+        "broken": 80,
+        "brokenIdSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8",
+        "additionalBrokenComparedWithInitialReference": [],
+        "clearedFromInitialReference": [],
+        "unevaluatedScopes": [
+          "L1/reset-implausible-backward-step",
+          "L1/reset-percentage-row",
+          "L1/reset-plausible-32bit-wrap",
+          "L1/subsecond-rate-blending/implausible-backward-step",
+          "L1/subsecond-rate-blending/pcent-over-diff-reset",
+          "L1/subsecond-rate-blending/plausible-32bit-wrap"
+        ],
+        "passedPromQLContracts": [
+          "alias-match",
+          "average",
+          "count",
+          "counter-level",
+          "host-scope",
+          "identity",
+          "rate",
+          "selector"
+        ]
+      }
+    },
+    "controlled": {
+      "reference": {
+        "agentSha256": "08b3f21576e262ffa69422f4404d6931ec654504ed8f9872f7ee7b698f38e9bd",
+        "evaluated": 278,
+        "broken": 82,
+        "brokenIdSha256": "0779f6746569f61468b9c606e0737f064669d8f0d10ab0e839c4e2fb38c2587d",
+        "additionalBrokenComparedWithInitialReference": [
+          "L1/incremental-rates",
+          "L1/reset-after-gap"
+        ],
+        "clearedFromInitialReference": [],
+        "unevaluatedScopes": [
+          "L1/reset-plausible-32bit-wrap",
+          "L1/subsecond-rate-blending/plausible-32bit-wrap"
+        ],
+        "passedPromQLContracts": [
+          "alias-match",
+          "average",
+          "count",
+          "counter-level",
+          "host-scope",
+          "identity",
+          "rate",
+          "selector"
+        ]
+      },
+      "candidate": {
+        "agentSha256": "efa284cd3cf5de4cc81b63f5937a2dd94961b1765c8d35da8b4d0d2361073d97",
+        "evaluated": 276,
+        "broken": 81,
+        "brokenIdSha256": "cd6c1ad525c4229378016b6492610c90e0a39f9d523aa748a982411ef8f2098e",
+        "additionalBrokenComparedWithInitialReference": [
+          "L1/incremental-rates"
+        ],
+        "clearedFromInitialReference": [],
+        "unevaluatedScopes": [
+          "L1/reset-implausible-backward-step",
+          "L1/reset-percentage-row",
+          "L1/reset-plausible-32bit-wrap",
+          "L1/subsecond-rate-blending/implausible-backward-step",
+          "L1/subsecond-rate-blending/pcent-over-diff-reset",
+          "L1/subsecond-rate-blending/plausible-32bit-wrap"
+        ],
+        "passedPromQLContracts": [
+          "alias-match",
+          "average",
+          "count",
+          "counter-level",
+          "host-scope",
+          "identity",
+          "rate",
+          "selector"
+        ]
+      }
+    },
+    "controlledProtocol": "Four parallel test slots on six fixed cores. Legacy real-time counter-reset collection can finish one second short of its retention precondition. Initial and controlled runs are included.",
+    "finalAccountingBuild": {
+      "agentSha256": "cf1ffb6dde2d94c29f8996a5542668a87e408b5afb4b590199a10df90dc7921d",
+      "evaluated": 280,
+      "broken": 82,
+      "brokenIdSha256": "3b7a238259990b53a3e4de5a5bdcdbdd274507cf248d010d47dff502b51abbfa",
+      "additionalBrokenComparedWithInitialReference": [
+        "L1/incremental-rates",
+        "L3/sum-over-time-volume"
+      ],
+      "clearedFromInitialReference": [],
+      "unevaluatedScopes": [],
+      "passedPromQLContracts": [
+        "alias-match",
+        "average",
+        "count",
+        "counter-level",
+        "host-scope",
+        "identity",
+        "rate",
+        "selector"
+      ]
+    },
+    "matchedWallClockControls": {
+      "reference": {
+        "agentSha256": "08b3f21576e262ffa69422f4404d6931ec654504ed8f9872f7ee7b698f38e9bd",
+        "TestIncrementalRates": "pass",
+        "TestIncrementalRates/incremental-ue1": "pass",
+        "TestIncrementalRates/incremental-scaled-ue2": "pass",
+        "TestIncrementalRates/absolute-ue2": "pass",
+        "TestIncrementalRates/incremental-ue5": "pass",
+        "TestCounterResets": "pass",
+        "TestCounterResets/plausible-32bit-wrap": "pass",
+        "TestCounterResets/plausible-32bit-wrap/outcome": "pass",
+        "TestCounterResets/plausible-32bit-wrap/blend": "pass",
+        "TestCounterResets/implausible-backward-step": "pass",
+        "TestCounterResets/implausible-backward-step/outcome": "pass",
+        "TestCounterResets/implausible-backward-step/blend": "pass",
+        "TestCounterResets/pcent-over-diff-reset": "pass",
+        "TestCounterResets/pcent-over-diff-reset/outcome": "pass",
+        "TestCounterResets/pcent-over-diff-reset/blend": "pass",
+        "TestCounterResets/gap-collection-reset": "pass",
+        "TestCounterResets/gap-collection-reset/outcome": "pass",
+        "TestIncrementalRateUE10": "pass"
+      },
+      "candidate": {
+        "agentSha256": "cf1ffb6dde2d94c29f8996a5542668a87e408b5afb4b590199a10df90dc7921d",
+        "TestIncrementalRates": "pass",
+        "TestIncrementalRates/incremental-ue1": "pass",
+        "TestIncrementalRates/incremental-scaled-ue2": "pass",
+        "TestIncrementalRates/absolute-ue2": "pass",
+        "TestIncrementalRates/incremental-ue5": "pass",
+        "TestCounterResets": "pass",
+        "TestCounterResets/plausible-32bit-wrap": "pass",
+        "TestCounterResets/plausible-32bit-wrap/outcome": "pass",
+        "TestCounterResets/plausible-32bit-wrap/blend": "pass",
+        "TestCounterResets/pcent-over-diff-reset": "pass",
+        "TestCounterResets/pcent-over-diff-reset/outcome": "pass",
+        "TestCounterResets/pcent-over-diff-reset/blend": "pass",
+        "TestCounterResets/implausible-backward-step": "pass",
+        "TestCounterResets/implausible-backward-step/outcome": "pass",
+        "TestCounterResets/implausible-backward-step/blend": "pass",
+        "TestCounterResets/gap-collection-reset": "pass",
+        "TestCounterResets/gap-collection-reset/outcome": "pass",
+        "TestIncrementalRateUE10": "pass"
+      }
+    },
+    "matchedDependentVolumeControls": {
+      "reference": {
+        "agentSha256": "08b3f21576e262ffa69422f4404d6931ec654504ed8f9872f7ee7b698f38e9bd",
+        "TestSumOverTimeVolume/rate-volume": "pass",
+        "TestSumOverTimeVolume/gauge-plain-sum": "pass"
+      },
+      "candidate": {
+        "agentSha256": "cf1ffb6dde2d94c29f8996a5542668a87e408b5afb4b590199a10df90dc7921d",
+        "TestSumOverTimeVolume/rate-volume": "pass",
+        "TestSumOverTimeVolume/gauge-plain-sum": "pass"
+      }
+    },
+    "runnerSha256": "f2f11d81572f4307106387f348a7da0f2a53a92702ca792a3a8b08dcb25e838c",
+    "binding": "Historical agent hashes identify the immutable Release files selected in the recorded launch commands. Each retained daemon status file also matches that executable\u2019s version. The verification pair hashed both the executable and the runner before and after its launch.",
+    "verificationPair": {
+      "protocol": "One additional full pair on six fixed cores with four test slots. Candidate then reference. Each started with fresh generated data. All outcomes retained.",
+      "candidate": {
+        "agentSha256": "cf1ffb6dde2d94c29f8996a5542668a87e408b5afb4b590199a10df90dc7921d",
+        "evaluated": 278,
+        "broken": 81,
+        "brokenIdSha256": "cd6c1ad525c4229378016b6492610c90e0a39f9d523aa748a982411ef8f2098e",
+        "additionalBrokenComparedWithInitialReference": [
+          "L1/incremental-rates"
+        ],
+        "clearedFromInitialReference": [],
+        "unevaluatedScopes": [
+          "L1/reset-plausible-32bit-wrap",
+          "L1/subsecond-rate-blending/plausible-32bit-wrap"
+        ],
+        "passedPromQLContracts": [
+          "alias-match",
+          "average",
+          "count",
+          "counter-level",
+          "host-scope",
+          "identity",
+          "rate",
+          "selector"
+        ]
+      },
+      "reference": {
+        "agentSha256": "08b3f21576e262ffa69422f4404d6931ec654504ed8f9872f7ee7b698f38e9bd",
+        "evaluated": 280,
+        "broken": 80,
+        "brokenIdSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8",
+        "additionalBrokenComparedWithInitialReference": [],
+        "clearedFromInitialReference": [],
+        "unevaluatedScopes": [],
+        "passedPromQLContracts": [
+          "alias-match",
+          "average",
+          "count",
+          "counter-level",
+          "host-scope",
+          "identity",
+          "rate",
+          "selector"
+        ]
+      }
+    },
+    "referenceFirstPair": {
+      "protocol": "One ordered full pair on the same six cores with four test slots. Reference then corrected candidate, both on fresh generated data. No concurrent builds, tests or benchmarks from this work. Both agents and the runner were hashed before and after each launch.",
+      "hostCpuPressureSomeAvg10PercentStartEnd": {
+        "reference": [
+          53.67,
+          53.74
+        ],
+        "candidate": [
+          53.74,
+          48.58
+        ]
+      },
+      "reference": {
+        "agentSha256": "08b3f21576e262ffa69422f4404d6931ec654504ed8f9872f7ee7b698f38e9bd",
+        "evaluated": 276,
+        "broken": 82,
+        "brokenIdSha256": "0779f6746569f61468b9c606e0737f064669d8f0d10ab0e839c4e2fb38c2587d",
+        "additionalBrokenComparedWithInitialReference": [
+          "L1/incremental-rates",
+          "L1/reset-after-gap"
+        ],
+        "clearedFromInitialReference": [],
+        "unevaluatedScopes": [
+          "L1/reset-implausible-backward-step",
+          "L1/reset-percentage-row",
+          "L1/reset-plausible-32bit-wrap",
+          "L1/subsecond-rate-blending/implausible-backward-step",
+          "L1/subsecond-rate-blending/pcent-over-diff-reset",
+          "L1/subsecond-rate-blending/plausible-32bit-wrap"
+        ],
+        "passedPromQLContracts": [
+          "alias-match",
+          "average",
+          "count",
+          "counter-level",
+          "host-scope",
+          "identity",
+          "rate",
+          "selector"
+        ]
+      },
+      "candidate": {
+        "agentSha256": "cf1ffb6dde2d94c29f8996a5542668a87e408b5afb4b590199a10df90dc7921d",
+        "evaluated": 280,
+        "broken": 80,
+        "brokenIdSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8",
+        "additionalBrokenComparedWithInitialReference": [],
+        "clearedFromInitialReference": [],
+        "unevaluatedScopes": [],
+        "passedPromQLContracts": [
+          "alias-match",
+          "average",
+          "count",
+          "counter-level",
+          "host-scope",
+          "identity",
+          "rate",
+          "selector"
+        ]
+      },
+      "completeCandidateMatchesInitialReferenceFailureList": true
+    },
+    "pacedFixtureStorage": {
+      "fixturesInColumnOrder": [
+        "incremental-ue1",
+        "plausible-32bit-wrap"
+      ],
+      "requiredRetentionSpanSeconds": [
+        8,
+        6
+      ],
+      "method": "Tier-zero counter page descriptors from each stopped daemon, matched to the fixture dimensions through its retained metadata catalogue. Each recorded span is contiguous. Times are milliseconds from the negotiated stream link to the first tier-zero counter storage diagnostic for that node. Null means the rate-limited diagnostic was absent.",
+      "launches": {
+        "controlled.reference": {
+          "subtestResults": [
+            "fail",
+            "fail"
+          ],
+          "storedOneSecondRecords": [
+            8,
+            6
+          ],
+          "firstCounterStoreLogMsAfterStreamLink": [
+            2005,
+            2005
+          ]
+        },
+        "verificationPair.candidate": {
+          "subtestResults": [
+            "fail",
+            "fail"
+          ],
+          "storedOneSecondRecords": [
+            8,
+            6
+          ],
+          "firstCounterStoreLogMsAfterStreamLink": [
+            2000,
+            2001
+          ]
+        },
+        "verificationPair.reference": {
+          "subtestResults": [
+            "pass",
+            "pass"
+          ],
+          "storedOneSecondRecords": [
+            9,
+            7
+          ],
+          "firstCounterStoreLogMsAfterStreamLink": [
+            1000,
+            1000
+          ]
+        },
+        "referenceFirstPair.reference": {
+          "subtestResults": [
+            "fail",
+            "fail"
+          ],
+          "storedOneSecondRecords": [
+            8,
+            6
+          ],
+          "firstCounterStoreLogMsAfterStreamLink": [
+            null,
+            2002
+          ]
+        },
+        "referenceFirstPair.candidate": {
+          "subtestResults": [
+            "pass",
+            "pass"
+          ],
+          "storedOneSecondRecords": [
+            9,
+            7
+          ],
+          "firstCounterStoreLogMsAfterStreamLink": [
+            1001,
+            1002
+          ]
+        }
+      },
+      "clockDiagnostic": "The retained logs contained zero COLLECTION TIME IN FUTURE messages. Both ordinary Release executables omit this internal-checks diagnostic. The streaming receiver trusts the positive interval on a synchronized chart. The first-interval clock sync follows a separate path. These runs show when the first store was delayed and how many records landed. They do not establish that the future-clock clamp ran."
+    }
+  },
+  "cheapStoredSelector": {
+    "inputSha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+    "agentSha256": {
+      "reference": "08b3f21576e262ffa69422f4404d6931ec654504ed8f9872f7ee7b698f38e9bd",
+      "candidate": "efa284cd3cf5de4cc81b63f5937a2dd94961b1765c8d35da8b4d0d2361073d97"
+    },
+    "runnerSha256": "f2f11d81572f4307106387f348a7da0f2a53a92702ca792a3a8b08dcb25e838c",
+    "ceiling": 5,
+    "pairs": [
+      {
+        "phase": "calibration",
+        "pair": 1,
+        "side": 0,
+        "binary": "reference",
+        "pre": 1.28,
+        "post": 2.5,
+        "p95Ns": 5629570,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "calibration",
+        "pair": 1,
+        "side": 1,
+        "binary": "reference",
+        "pre": 2.5,
+        "post": 2.02,
+        "p95Ns": 5534001,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "calibration",
+        "pair": 2,
+        "side": 1,
+        "binary": "reference",
+        "pre": 2.02,
+        "post": 2.46,
+        "p95Ns": 5642780,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "calibration",
+        "pair": 2,
+        "side": 0,
+        "binary": "reference",
+        "pre": 2.46,
+        "post": 2.36,
+        "p95Ns": 5546951,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "calibration",
+        "pair": 3,
+        "side": 0,
+        "binary": "reference",
+        "pre": 2.36,
+        "post": 1.81,
+        "p95Ns": 5754979,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "calibration",
+        "pair": 3,
+        "side": 1,
+        "binary": "reference",
+        "pre": 1.81,
+        "post": 2.3,
+        "p95Ns": 6354524,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "calibration",
+        "pair": 4,
+        "side": 1,
+        "binary": "reference",
+        "pre": 2.3,
+        "post": 2.37,
+        "p95Ns": 4985066,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "calibration",
+        "pair": 4,
+        "side": 0,
+        "binary": "reference",
+        "pre": 2.37,
+        "post": 1.87,
+        "p95Ns": 5207313,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "comparison",
+        "pair": 1,
+        "side": 0,
+        "binary": "reference",
+        "pre": 1.87,
+        "post": 1.59,
+        "p95Ns": 5502991,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "comparison",
+        "pair": 1,
+        "side": 1,
+        "binary": "candidate",
+        "pre": 1.59,
+        "post": 2.09,
+        "p95Ns": 5716389,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "comparison",
+        "pair": 2,
+        "side": 1,
+        "binary": "candidate",
+        "pre": 2.09,
+        "post": 1.89,
+        "p95Ns": 5470332,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "comparison",
+        "pair": 2,
+        "side": 0,
+        "binary": "reference",
+        "pre": 1.89,
+        "post": 1.72,
+        "p95Ns": 5375492,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "comparison",
+        "pair": 3,
+        "side": 0,
+        "binary": "reference",
+        "pre": 1.72,
+        "post": 2.53,
+        "p95Ns": 5431514,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "comparison",
+        "pair": 3,
+        "side": 1,
+        "binary": "candidate",
+        "pre": 2.53,
+        "post": 2.98,
+        "p95Ns": 5630963,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "comparison",
+        "pair": 4,
+        "side": 1,
+        "binary": "candidate",
+        "pre": 2.98,
+        "post": 2.11,
+        "p95Ns": 5317215,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "comparison",
+        "pair": 4,
+        "side": 0,
+        "binary": "reference",
+        "pre": 2.11,
+        "post": 1.82,
+        "p95Ns": 5081317,
+        "timed": 1000,
+        "timeouts": 0
+      }
+    ],
+    "complete": true,
+    "calibrationMedianChange": 0.00014986259830668258,
+    "comparisonMedianChange": 0.03774962429746831
+  },
+  "accountingBuildCheapStoredSelector": {
+    "inputSha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+    "agentSha256": {
+      "reference": "08b3f21576e262ffa69422f4404d6931ec654504ed8f9872f7ee7b698f38e9bd",
+      "candidate": "cf1ffb6dde2d94c29f8996a5542668a87e408b5afb4b590199a10df90dc7921d"
+    },
+    "runnerSha256": "f2f11d81572f4307106387f348a7da0f2a53a92702ca792a3a8b08dcb25e838c",
+    "ceiling": 5,
+    "pairs": [
+      {
+        "phase": "calibration",
+        "pair": 1,
+        "side": 0,
+        "binary": "reference",
+        "pre": 1.55,
+        "post": 1.42,
+        "p95Ns": 5537185,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "calibration",
+        "pair": 1,
+        "side": 1,
+        "binary": "reference",
+        "pre": 1.42,
+        "post": 2.29,
+        "p95Ns": 5482294,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "calibration",
+        "pair": 2,
+        "side": 1,
+        "binary": "reference",
+        "pre": 2.29,
+        "post": 2.16,
+        "p95Ns": 5172457,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "calibration",
+        "pair": 2,
+        "side": 0,
+        "binary": "reference",
+        "pre": 2.16,
+        "post": 1.86,
+        "p95Ns": 5257597,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "calibration",
+        "pair": 3,
+        "side": 0,
+        "binary": "reference",
+        "pre": 1.86,
+        "post": 1.32,
+        "p95Ns": 5507255,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "calibration",
+        "pair": 3,
+        "side": 1,
+        "binary": "reference",
+        "pre": 1.32,
+        "post": 1.72,
+        "p95Ns": 5036558,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "calibration",
+        "pair": 4,
+        "side": 1,
+        "binary": "reference",
+        "pre": 1.72,
+        "post": 2.05,
+        "p95Ns": 5667873,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "calibration",
+        "pair": 4,
+        "side": 0,
+        "binary": "reference",
+        "pre": 2.05,
+        "post": 1.73,
+        "p95Ns": 5147347,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "comparison",
+        "pair": 1,
+        "side": 0,
+        "binary": "reference",
+        "pre": 1.73,
+        "post": 2.17,
+        "p95Ns": 5166917,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "comparison",
+        "pair": 1,
+        "side": 1,
+        "binary": "candidate",
+        "pre": 2.17,
+        "post": 2.06,
+        "p95Ns": 5190106,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "comparison",
+        "pair": 2,
+        "side": 1,
+        "binary": "candidate",
+        "pre": 2.06,
+        "post": 1.66,
+        "p95Ns": 5079158,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "comparison",
+        "pair": 2,
+        "side": 0,
+        "binary": "reference",
+        "pre": 1.66,
+        "post": 1.23,
+        "p95Ns": 5362595,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "comparison",
+        "pair": 3,
+        "side": 0,
+        "binary": "reference",
+        "pre": 1.23,
+        "post": 1.67,
+        "p95Ns": 5477325,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "comparison",
+        "pair": 3,
+        "side": 1,
+        "binary": "candidate",
+        "pre": 1.67,
+        "post": 1.5,
+        "p95Ns": 5375656,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "comparison",
+        "pair": 4,
+        "side": 1,
+        "binary": "candidate",
+        "pre": 1.5,
+        "post": 1.83,
+        "p95Ns": 5080257,
+        "timed": 1000,
+        "timeouts": 0
+      },
+      {
+        "phase": "comparison",
+        "pair": 4,
+        "side": 0,
+        "binary": "reference",
+        "pre": 1.83,
+        "post": 1.68,
+        "p95Ns": 5516804,
+        "timed": 1000,
+        "timeouts": 0
+      }
+    ],
+    "complete": true,
+    "calibrationMedianChange": -0.013053434816806153,
+    "comparisonMedianChange": -0.03570812311206467
+  },
+  "shortTimingSpread": {
+    "unchangedPairRangePercent": [
+      -8.547,
+      10.418
+    ],
+    "allEightComparisonPairsMedianPercent": 1.107,
+    "scope": "Descriptive across both rounds. Each round was adjudicated against its own preregistered four-pair gate."
+  },
+  "limits": [
+    "Matched single requests on a generated stored catalogue. Process RSS, shared PGC pressure under concurrent ingestion and fleet impact are separate gates.",
+    "Ordinary ABI4 callers retain their descriptor-copy contract. Selection and description use request-local metadata and add no per-metric persistent index.",
+    "The independent fine-tier seven-day average speed target remains open; current evidence is in forward-range-qualification.json."
+  ]
+}

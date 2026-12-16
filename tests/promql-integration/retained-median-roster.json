@@ -1,0 +1,2169 @@
+{
+  "sourceCommit": "d026b11ae2b94de92fee17e2bc9755ee3547a26b",
+  "binarySha256": "64d35914e872b538c5b3a962c58c5830e445cda793bd863ddd115af15c7b2f1f",
+  "residentObserverSha256": "6535e5559c2ddffd236166a2c446401fb8ab10be9c1e29cbd723d49ff03281f5",
+  "populationSha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+  "scope": "Private literal 0.5 quantile on a roster of float gauges, each on one forced tier-0 span. All members pass a metadata preflight before output. In catalogue order one reader retains the current gauge’s pages and releases them before the next reader opens. Production uses the general evaluator.",
+  "workloads": {
+    "minute": {
+      "series": 20,
+      "intervalSeconds": 60,
+      "windowSeconds": 60,
+      "stepSeconds": 60,
+      "rangeSeconds": 3600,
+      "outputs": 1200,
+      "uniqueInputs": 72000
+    },
+    "hour": {
+      "series": 20,
+      "intervalSeconds": 3600,
+      "windowSeconds": 3600,
+      "stepSeconds": 3600,
+      "rangeSeconds": 21600,
+      "outputs": 120,
+      "uniqueInputs": 432000
+    }
+  },
+  "sourceCadenceSeconds": 1,
+  "protocol": "Native time_group=median and PromQL quantile_over_time(0.5,selector[W]) used identical forced-tier gauge data, left-open windows, timestamps and one output per node and dimension. Each independently generated integer population was sorted, then the two central values were averaged. Each timed launch sent three ordinary uncompressed HTTP requests. Repeat timing is the mean of the last two requests per launch and the median across four paired sets. Sets 1/2 and 3/4 reverse arm order. Four separate pairs of first and repeat resource requests used a common process-wide observer. Two additional balanced detailed sets read query-owned bytes, storage counters and replay logs. Trace records identify each pass and every 1,024-position continuation. Physical page acquisitions and main-cache lookups were checked before and after each DBengine replay. Numeric and full ordered PromQL matrix digests are independent of request statistics. RSS is the increase above the pre-request reading. Pinned cache measures the whole process. Query combined bytes are simultaneous request-owned and pinned bytes.",
+  "checkedRequests": 144,
+  "checkedValues": 95040,
+  "answers": {
+    "minute": {
+      "nativeNumeric": "f8beabbce7af9c36fb53e7ce339ae059e30ee60ed970723007b52079497a778e",
+      "promqlNumeric": "e0d7f32a27c91fe135c66a0dd1ad945c854a37c64b8410174d38a1f91ae78d73",
+      "orderedPromqlMatrix": "d882b775b39a903a28cbbc953afbeb47603673a29b0d4cd5bfb414d98ce00daa",
+      "promqlLabels": "7050e09fa7ed35f29a102c164a3c719e9aedf0dce599c1d9f0c4022c537e1660"
+    },
+    "hour": {
+      "nativeNumeric": "5b6042656700bcc400483fcd4af2f0a0a54ca9300c626e9014acb1e1fa255a89",
+      "promqlNumeric": "ee551ea796f2033de523f919abab4478155d7cddabd5ce24e0178df38cfd5eec",
+      "orderedPromqlMatrix": "85b180f977ca9260e62106d287df56788a0337f715405eaf93a0d744ae3f89c7",
+      "promqlLabels": "7050e09fa7ed35f29a102c164a3c719e9aedf0dce599c1d9f0c4022c537e1660"
+    }
+  },
+  "summary": {
+    "minute": {
+      "native": {
+        "first": {
+          "httpMs": 9.45545,
+          "cpuMs": 15.9861405,
+          "responseBytes": 32075.0,
+          "rssGainBytes": 4939776.0,
+          "referencedCachePeakBytes": 281392.0
+        },
+        "repeat": {
+          "httpMs": 7.561895,
+          "cpuMs": 9.0656155,
+          "responseBytes": 32076.5,
+          "rssGainBytes": 22528.0,
+          "referencedCachePeakBytes": 289572.0
+        }
+      },
+      "general": {
+        "first": {
+          "httpMs": 1222.9589765,
+          "cpuMs": 1254.670524,
+          "responseBytes": 36451.0,
+          "rssGainBytes": 5642240.0,
+          "referencedCachePeakBytes": 3272.0,
+          "combinedBytes": 603253.0
+        },
+        "repeat": {
+          "httpMs": 1214.6320995,
+          "cpuMs": 1240.6724385,
+          "responseBytes": 36451.0,
+          "rssGainBytes": 1470464.0,
+          "referencedCachePeakBytes": 224360.0,
+          "combinedBytes": 216739.0
+        }
+      },
+      "retained": {
+        "first": {
+          "httpMs": 113.643661,
+          "cpuMs": 119.012734,
+          "responseBytes": 36451.0,
+          "rssGainBytes": 4456448.0,
+          "referencedCachePeakBytes": 6544.0,
+          "combinedBytes": 563570.0
+        },
+        "repeat": {
+          "httpMs": 99.19871975,
+          "cpuMs": 102.62782175,
+          "responseBytes": 36451.0,
+          "rssGainBytes": 0.0,
+          "referencedCachePeakBytes": 6544.0,
+          "combinedBytes": 175696.0
+        }
+      },
+      "paired": {
+        "generalOverRetained": {
+          "values": [
+            12.336647272275155,
+            11.951591089808375,
+            12.1535940871973,
+            12.684706989526191
+          ],
+          "median": 12.245120679736228
+        },
+        "retainedOverNative": {
+          "values": [
+            13.204961945093528,
+            13.22005488826663,
+            11.858405656887236,
+            13.10814151520645
+          ],
+          "median": 13.156551730149989
+        }
+      },
+      "replay": {
+        "membershipPrefixPerPass": {
+          "count": 1200,
+          "total": 612444,
+          "minimum": 0,
+          "median": 514.5,
+          "maximum": 1023
+        },
+        "rankPrefixPerPass": {
+          "count": 5475,
+          "total": 2798850,
+          "minimum": 0,
+          "median": 515,
+          "maximum": 1023
+        },
+        "perWindowPasses": {
+          "count": 1200,
+          "total": 6675,
+          "minimum": 5,
+          "median": 6.0,
+          "maximum": 8
+        },
+        "totalPrefix": 3411294,
+        "positions": 400500,
+        "batchesPerFullPass": 1
+      }
+    },
+    "hour": {
+      "native": {
+        "first": {
+          "httpMs": 59.9591885,
+          "cpuMs": 72.9434685,
+          "responseBytes": 17448.0,
+          "rssGainBytes": 7170048.0,
+          "referencedCachePeakBytes": 1405324.0
+        },
+        "repeat": {
+          "httpMs": 56.90685775,
+          "cpuMs": 60.40843125,
+          "responseBytes": 17446.25,
+          "rssGainBytes": 43008.0,
+          "referencedCachePeakBytes": 1439680.0
+        }
+      },
+      "general": {
+        "first": {
+          "httpMs": 1303.403271,
+          "cpuMs": 1337.1445375,
+          "responseBytes": 10561.0,
+          "rssGainBytes": 9117696.0,
+          "referencedCachePeakBytes": 219848.0,
+          "combinedBytes": 800883.0
+        },
+        "repeat": {
+          "httpMs": 1221.304724,
+          "cpuMs": 1249.01211,
+          "responseBytes": 10561.0,
+          "rssGainBytes": 34816.0,
+          "referencedCachePeakBytes": 224360.0,
+          "combinedBytes": 216745.0
+        }
+      },
+      "retained": {
+        "first": {
+          "httpMs": 438.2265135,
+          "cpuMs": 454.056759,
+          "responseBytes": 10561.0,
+          "rssGainBytes": 7227392.0,
+          "referencedCachePeakBytes": 16360.0,
+          "combinedBytes": 763275.0
+        },
+        "repeat": {
+          "httpMs": 344.7388165,
+          "cpuMs": 355.16702375,
+          "responseBytes": 10561.0,
+          "rssGainBytes": 409600.0,
+          "referencedCachePeakBytes": 16360.0,
+          "combinedBytes": 187078.0
+        }
+      },
+      "paired": {
+        "generalOverRetained": {
+          "values": [
+            3.525964251544066,
+            3.62987575443826,
+            3.5178096856740995,
+            3.5043369471805166
+          ],
+          "median": 3.521886968609083
+        },
+        "retainedOverNative": {
+          "values": [
+            6.124307929647417,
+            5.986047532116428,
+            6.088300410116683,
+            6.080527964536916
+          ],
+          "median": 6.0844141873268
+        }
+      },
+      "replay": {
+        "membershipPrefixPerPass": {
+          "count": 120,
+          "total": 240024,
+          "minimum": 44,
+          "median": 1980.0,
+          "maximum": 4044
+        },
+        "rankPrefixPerPass": {
+          "count": 723,
+          "total": 1446428,
+          "minimum": 44,
+          "median": 1932,
+          "maximum": 4044
+        },
+        "perWindowPasses": {
+          "count": 120,
+          "total": 843,
+          "minimum": 6,
+          "median": 7.0,
+          "maximum": 8
+        },
+        "totalPrefix": 1686452,
+        "positions": 3034800,
+        "batchesPerFullPass": 4
+      }
+    }
+  },
+  "memoryRule": "Both workloads reduced combined query peak on fresh and repeated requests versus general PromQL. The existing band allows at most 5% extra. All owned bytes and page leases returned to zero.",
+  "rawCopyProjection": "At one active dense series the f64 payload alone is 480 bytes per 60-second window and 28,800 per one-hour window. At twenty simultaneously active series the same payloads would total 9,600 and 576,000 bytes. Allocation metadata, workspace, gaps, non-finite ordering and overlapping windows require separate implementation and measurement. No copy was executed.",
+  "checked": {
+    "previous": {
+      "evaluated": 288,
+      "broken": 80,
+      "brokenIdSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8"
+    },
+    "trial": {
+      "evaluated": 288,
+      "broken": 80,
+      "brokenIdSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8"
+    },
+    "units": {
+      "release": {
+        "passed": 1125,
+        "ignored": 2,
+        "panels": [
+          {
+            "pageSamples": 1,
+            "comparisons": 21442,
+            "differentBits": 0
+          },
+          {
+            "pageSamples": 17,
+            "comparisons": 21442,
+            "differentBits": 0
+          },
+          {
+            "pageSamples": 1024,
+            "comparisons": 21442,
+            "differentBits": 0
+          }
+        ]
+      },
+      "release-min": {
+        "passed": 1123,
+        "ignored": 2,
+        "panels": [
+          {
+            "pageSamples": 1,
+            "comparisons": 21442,
+            "differentBits": 0
+          },
+          {
+            "pageSamples": 17,
+            "comparisons": 21442,
+            "differentBits": 0
+          },
+          {
+            "pageSamples": 1024,
+            "comparisons": 21442,
+            "differentBits": 0
+          }
+        ]
+      }
+    },
+    "dbengineStorage": {
+      "phases": 10,
+      "binarySha256": "c4ba2525cd0d1263aeda717694bda72c0ff1086edfd2faa3aaf740d3008e853d",
+      "boundSourceFiles": 310,
+      "validation": "Both codecs covered actual page ownership, cancellation, expired promises and release; five-tier storage harness completed."
+    },
+    "corpusOptIn": "Targeted single and grouped runs checked independent sorted windows, ordered matrices versus an offset generic query, full labels, 104 memberships and 32 distinct inputs on the two-child small overlap, and complete fallback for mixed gauge/counter, quantile and tier declines. Ordinary grouped controls evaluated 16 registered contracts with none broken."
+  },
+  "restoreColumns": {
+    "time": [
+      "httpNs",
+      "cpuNs",
+      "responseBytes",
+      "hostCpuPressureSomeAvg10"
+    ],
+    "memory": [
+      "openingRssBytes",
+      "peakRssBytes",
+      "referencedCachePeakBytes",
+      "responseBytes"
+    ]
+  },
+  "restores": {
+    "minute": {
+      "time": [
+        [
+          {
+            "arm": "native",
+            "requests": [
+              [
+                10128219,
+                15572022,
+                32075,
+                4.24
+              ],
+              [
+                7589160,
+                9036849,
+                32077,
+                4.24
+              ],
+              [
+                7322452,
+                8561540,
+                32076,
+                4.24
+              ]
+            ]
+          },
+          {
+            "arm": "general",
+            "requests": [
+              [
+                1224374365,
+                1254825948,
+                36451,
+                3.47
+              ],
+              [
+                1232445920,
+                1258337128,
+                36451,
+                3.47
+              ],
+              [
+                1196729603,
+                1224359891,
+                36451,
+                4.29
+              ]
+            ]
+          },
+          {
+            "arm": "retained",
+            "requests": [
+              [
+                113281302,
+                121985077,
+                36451,
+                2.88
+              ],
+              [
+                97805875,
+                101106001,
+                36451,
+                2.88
+              ],
+              [
+                99101394,
+                102440654,
+                36451,
+                2.88
+              ]
+            ]
+          }
+        ],
+        [
+          {
+            "arm": "retained",
+            "requests": [
+              [
+                114923767,
+                119471875,
+                36451,
+                1.85
+              ],
+              [
+                100789620,
+                103947446,
+                36451,
+                1.85
+              ],
+              [
+                101243476,
+                104464389,
+                36451,
+                1.85
+              ]
+            ]
+          },
+          {
+            "arm": "general",
+            "requests": [
+              [
+                1221543588,
+                1254515100,
+                36451,
+                2.42
+              ],
+              [
+                1201643285,
+                1231746933,
+                36451,
+                2.42
+              ],
+              [
+                1212973665,
+                1243038992,
+                36451,
+                1.98
+              ]
+            ]
+          },
+          {
+            "arm": "native",
+            "requests": [
+              [
+                9095118,
+                16400259,
+                32073,
+                2.05
+              ],
+              [
+                7597110,
+                9015371,
+                32075,
+                2.05
+              ],
+              [
+                7685209,
+                9436807,
+                32071,
+                2.05
+              ]
+            ]
+          }
+        ],
+        [
+          {
+            "arm": "general",
+            "requests": [
+              [
+                1228073072,
+                1266736218,
+                36451,
+                1.68
+              ],
+              [
+                1209982305,
+                1235441543,
+                36451,
+                1.68
+              ],
+              [
+                1219370570,
+                1244551192,
+                36451,
+                1.92
+              ]
+            ]
+          },
+          {
+            "arm": "retained",
+            "requests": [
+              [
+                113488558,
+                118185756,
+                36451,
+                1.75
+              ],
+              [
+                100801968,
+                103945192,
+                36451,
+                1.75
+              ],
+              [
+                99085642,
+                103019440,
+                36451,
+                1.75
+              ]
+            ]
+          },
+          {
+            "arm": "native",
+            "requests": [
+              [
+                9670363,
+                17330216,
+                32075,
+                1.43
+              ],
+              [
+                8439183,
+                10481841,
+                32077,
+                1.43
+              ],
+              [
+                8417013,
+                9913985,
+                32076,
+                1.43
+              ]
+            ]
+          }
+        ],
+        [
+          {
+            "arm": "native",
+            "requests": [
+              [
+                9240537,
+                14820478,
+                32075,
+                1.57
+              ],
+              [
+                7534100,
+                9017149,
+                32074,
+                1.57
+              ],
+              [
+                7431161,
+                8793135,
+                32079,
+                1.57
+              ]
+            ]
+          },
+          {
+            "arm": "retained",
+            "requests": [
+              [
+                113798764,
+                118553593,
+                36451,
+                2.19
+              ],
+              [
+                99022422,
+                102063203,
+                36451,
+                2.19
+              ],
+              [
+                97144337,
+                100420111,
+                36451,
+                2.19
+              ]
+            ]
+          },
+          {
+            "arm": "general",
+            "requests": [
+              [
+                1210136686,
+                1242349462,
+                36451,
+                1.79
+              ],
+              [
+                1194625359,
+                1222062992,
+                36451,
+                1.79
+              ],
+              [
+                1293692500,
+                1319373330,
+                36451,
+                1.47
+              ]
+            ]
+          }
+        ]
+      ],
+      "memory": [
+        [
+          {
+            "arm": "native",
+            "requests": [
+              [
+                80392192,
+                84295680,
+                248672,
+                32074
+              ],
+              [
+                84295680,
+                84316160,
+                274848,
+                32071
+              ]
+            ]
+          },
+          {
+            "arm": "general",
+            "requests": [
+              [
+                79675392,
+                85622784,
+                3272,
+                36451
+              ],
+              [
+                85622784,
+                87334912,
+                228872,
+                36451
+              ]
+            ]
+          },
+          {
+            "arm": "retained",
+            "requests": [
+              [
+                79982592,
+                84586496,
+                6544,
+                36451
+              ],
+              [
+                84586496,
+                84586496,
+                6544,
+                36451
+              ]
+            ]
+          }
+        ],
+        [
+          {
+            "arm": "retained",
+            "requests": [
+              [
+                79777792,
+                84226048,
+                6544,
+                36451
+              ],
+              [
+                84226048,
+                84226048,
+                6544,
+                36451
+              ]
+            ]
+          },
+          {
+            "arm": "general",
+            "requests": [
+              [
+                80224256,
+                85565440,
+                3272,
+                36451
+              ],
+              [
+                85565440,
+                86986752,
+                224360,
+                36451
+              ]
+            ]
+          },
+          {
+            "arm": "native",
+            "requests": [
+              [
+                80277504,
+                83763200,
+                281392,
+                32074
+              ],
+              [
+                83763200,
+                83783680,
+                291208,
+                32075
+              ]
+            ]
+          }
+        ],
+        [
+          {
+            "arm": "general",
+            "requests": [
+              [
+                80515072,
+                86458368,
+                3272,
+                36451
+              ],
+              [
+                86458368,
+                87764992,
+                224360,
+                36451
+              ]
+            ]
+          },
+          {
+            "arm": "retained",
+            "requests": [
+              [
+                80187392,
+                84361216,
+                6544,
+                36451
+              ],
+              [
+                84361216,
+                84361216,
+                6544,
+                36451
+              ]
+            ]
+          },
+          {
+            "arm": "native",
+            "requests": [
+              [
+                81051648,
+                87027712,
+                281392,
+                32076
+              ],
+              [
+                87027712,
+                87052288,
+                291208,
+                32073
+              ]
+            ]
+          }
+        ],
+        [
+          {
+            "arm": "native",
+            "requests": [
+              [
+                79384576,
+                85716992,
+                281392,
+                32077
+              ],
+              [
+                85716992,
+                85741568,
+                287936,
+                32076
+              ]
+            ]
+          },
+          {
+            "arm": "retained",
+            "requests": [
+              [
+                80240640,
+                84705280,
+                6544,
+                36451
+              ],
+              [
+                84705280,
+                84705280,
+                6544,
+                36451
+              ]
+            ]
+          },
+          {
+            "arm": "general",
+            "requests": [
+              [
+                80412672,
+                85647360,
+                3272,
+                36451
+              ],
+              [
+                85647360,
+                87166976,
+                224360,
+                36451
+              ]
+            ]
+          }
+        ]
+      ]
+    },
+    "hour": {
+      "time": [
+        [
+          {
+            "arm": "native",
+            "requests": [
+              [
+                57892961,
+                70424363,
+                17447,
+                3.26
+              ],
+              [
+                57049408,
+                61330590,
+                17449,
+                3.26
+              ],
+              [
+                55677029,
+                57453263,
+                17443,
+                3.26
+              ]
+            ]
+          },
+          {
+            "arm": "general",
+            "requests": [
+              [
+                1294823359,
+                1329417846,
+                10561,
+                2.67
+              ],
+              [
+                1201653357,
+                1228416380,
+                10561,
+                2.67
+              ],
+              [
+                1232571562,
+                1258931915,
+                10561,
+                2.18
+              ]
+            ]
+          },
+          {
+            "arm": "retained",
+            "requests": [
+              [
+                440234317,
+                453334809,
+                10561,
+                2.2
+              ],
+              [
+                340780286,
+                350675739,
+                10561,
+                2.2
+              ],
+              [
+                349591126,
+                360656546,
+                10561,
+                2.2
+              ]
+            ]
+          }
+        ],
+        [
+          {
+            "arm": "retained",
+            "requests": [
+              [
+                449960089,
+                464384240,
+                10561,
+                1.8
+              ],
+              [
+                341301381,
+                348998030,
+                10561,
+                1.8
+              ],
+              [
+                344268138,
+                355809693,
+                10561,
+                2.38
+              ]
+            ]
+          },
+          {
+            "arm": "general",
+            "requests": [
+              [
+                1307329223,
+                1339801573,
+                10561,
+                1.95
+              ],
+              [
+                1210473441,
+                1234657764,
+                10561,
+                1.95
+              ],
+              [
+                1278058734,
+                1303158018,
+                10561,
+                1.6
+              ]
+            ]
+          },
+          {
+            "arm": "native",
+            "requests": [
+              [
+                61346403,
+                75462574,
+                17449,
+                2.25
+              ],
+              [
+                58218628,
+                61389600,
+                17446,
+                2.25
+              ],
+              [
+                56309283,
+                60780560,
+                17447,
+                2.25
+              ]
+            ]
+          }
+        ],
+        [
+          {
+            "arm": "general",
+            "requests": [
+              [
+                1299477319,
+                1334487502,
+                10561,
+                2.44
+              ],
+              [
+                1217926887,
+                1248256779,
+                10561,
+                2.0
+              ],
+              [
+                1204380064,
+                1235847908,
+                10561,
+                2.0
+              ]
+            ]
+          },
+          {
+            "arm": "retained",
+            "requests": [
+              [
+                435121120,
+                454778709,
+                10561,
+                2.06
+              ],
+              [
+                345148685,
+                354904251,
+                10561,
+                2.06
+              ],
+              [
+                343435169,
+                354431559,
+                10561,
+                2.06
+              ]
+            ]
+          },
+          {
+            "arm": "native",
+            "requests": [
+              [
+                58571974,
+                70175705,
+                17445,
+                1.38
+              ],
+              [
+                56868228,
+                61435081,
+                17446,
+                1.38
+              ],
+              [
+                56231292,
+                58768082,
+                17446,
+                1.38
+              ]
+            ]
+          }
+        ],
+        [
+          {
+            "arm": "native",
+            "requests": [
+              [
+                62346295,
+                82662892,
+                17449,
+                1.38
+              ],
+              [
+                58670334,
+                62741602,
+                17448,
+                2.22
+              ],
+              [
+                56355422,
+                58688960,
+                17447,
+                2.22
+              ]
+            ]
+          },
+          {
+            "arm": "retained",
+            "requests": [
+              [
+                436218710,
+                452500488,
+                10561,
+                1.81
+              ],
+              [
+                346771851,
+                356512275,
+                10561,
+                1.81
+              ],
+              [
+                352645475,
+                362887299,
+                10561,
+                1.81
+              ]
+            ]
+          },
+          {
+            "arm": "general",
+            "requests": [
+              [
+                1360391915,
+                1395927403,
+                10561,
+                1.48
+              ],
+              [
+                1234788865,
+                1264911206,
+                10561,
+                2.12
+              ],
+              [
+                1216205112,
+                1243788939,
+                10561,
+                2.12
+              ]
+            ]
+          }
+        ]
+      ],
+      "memory": [
+        [
+          {
+            "arm": "native",
+            "requests": [
+              [
+                80248832,
+                86409216,
+                1390600,
+                17448
+              ],
+              [
+                86409216,
+                86482944,
+                1393872,
+                17450
+              ]
+            ]
+          },
+          {
+            "arm": "general",
+            "requests": [
+              [
+                81158144,
+                90128384,
+                219848,
+                10561
+              ],
+              [
+                90128384,
+                90132480,
+                224360,
+                10561
+              ]
+            ]
+          },
+          {
+            "arm": "retained",
+            "requests": [
+              [
+                79970304,
+                87351296,
+                16360,
+                10561
+              ],
+              [
+                87351296,
+                88150016,
+                16360,
+                10561
+              ]
+            ]
+          }
+        ],
+        [
+          {
+            "arm": "retained",
+            "requests": [
+              [
+                80633856,
+                87461888,
+                16360,
+                10561
+              ],
+              [
+                87461888,
+                87465984,
+                16360,
+                10561
+              ]
+            ]
+          },
+          {
+            "arm": "general",
+            "requests": [
+              [
+                81137664,
+                89767936,
+                224360,
+                10561
+              ],
+              [
+                89767936,
+                89833472,
+                224360,
+                10561
+              ]
+            ]
+          },
+          {
+            "arm": "native",
+            "requests": [
+              [
+                80556032,
+                87707648,
+                1426592,
+                17446
+              ],
+              [
+                87707648,
+                87719936,
+                1439680,
+                17444
+              ]
+            ]
+          }
+        ],
+        [
+          {
+            "arm": "general",
+            "requests": [
+              [
+                79962112,
+                89227264,
+                3272,
+                10561
+              ],
+              [
+                89227264,
+                90357760,
+                228872,
+                10561
+              ]
+            ]
+          },
+          {
+            "arm": "retained",
+            "requests": [
+              [
+                79908864,
+                87519232,
+                16360,
+                10561
+              ],
+              [
+                87519232,
+                87560192,
+                16360,
+                10561
+              ]
+            ]
+          },
+          {
+            "arm": "native",
+            "requests": [
+              [
+                79511552,
+                87420928,
+                1420048,
+                17448
+              ],
+              [
+                87420928,
+                87498752,
+                1439680,
+                17448
+              ]
+            ]
+          }
+        ],
+        [
+          {
+            "arm": "native",
+            "requests": [
+              [
+                80379904,
+                87568384,
+                1380784,
+                17450
+              ],
+              [
+                87568384,
+                87580672,
+                1439680,
+                17449
+              ]
+            ]
+          },
+          {
+            "arm": "retained",
+            "requests": [
+              [
+                79532032,
+                86605824,
+                16360,
+                10561
+              ],
+              [
+                86605824,
+                87384064,
+                16360,
+                10561
+              ]
+            ]
+          },
+          {
+            "arm": "general",
+            "requests": [
+              [
+                80871424,
+                90357760,
+                219848,
+                10561
+              ],
+              [
+                90357760,
+                90361856,
+                224360,
+                10561
+              ]
+            ]
+          }
+        ]
+      ]
+    }
+  },
+  "detailedRestores": {
+    "minute": {
+      "native": [
+        [
+          {
+            "deliveredPositions": 72000
+          },
+          {
+            "deliveredPositions": 72000
+          }
+        ],
+        [
+          {
+            "deliveredPositions": 72000
+          },
+          {
+            "deliveredPositions": 72000
+          }
+        ]
+      ],
+      "general": [
+        [
+          {
+            "deliveredPositions": 14768259,
+            "logical": 72000,
+            "samplesRead": 801000,
+            "cursorsOpened": 27920,
+            "readersOpened": 27920,
+            "acquiredPages": 29468,
+            "pinnedReplayPoints": 0,
+            "codecPrefixPoints": 14470805,
+            "maxOpenWindows": 0,
+            "ownedPeak": 307819,
+            "pinnedPeak": 299162,
+            "combinedPeak": 603253,
+            "maximumDistinctPages": 2,
+            "ownedFinal": 0,
+            "pinnedFinal": 0
+          },
+          {
+            "deliveredPositions": 14768259,
+            "logical": 72000,
+            "samplesRead": 801000,
+            "cursorsOpened": 27920,
+            "readersOpened": 27920,
+            "acquiredPages": 29468,
+            "pinnedReplayPoints": 0,
+            "codecPrefixPoints": 14470805,
+            "maxOpenWindows": 0,
+            "ownedPeak": 213467,
+            "pinnedPeak": 3272,
+            "combinedPeak": 216739,
+            "maximumDistinctPages": 1,
+            "ownedFinal": 0,
+            "pinnedFinal": 0
+          }
+        ],
+        [
+          {
+            "deliveredPositions": 14768259,
+            "logical": 72000,
+            "samplesRead": 801000,
+            "cursorsOpened": 27920,
+            "readersOpened": 27920,
+            "acquiredPages": 29468,
+            "pinnedReplayPoints": 0,
+            "codecPrefixPoints": 14470805,
+            "maxOpenWindows": 0,
+            "ownedPeak": 307819,
+            "pinnedPeak": 299162,
+            "combinedPeak": 603253,
+            "maximumDistinctPages": 2,
+            "ownedFinal": 0,
+            "pinnedFinal": 0
+          },
+          {
+            "deliveredPositions": 14768259,
+            "logical": 72000,
+            "samplesRead": 801000,
+            "cursorsOpened": 27920,
+            "readersOpened": 27920,
+            "acquiredPages": 29468,
+            "pinnedReplayPoints": 0,
+            "codecPrefixPoints": 14470805,
+            "maxOpenWindows": 0,
+            "ownedPeak": 213467,
+            "pinnedPeak": 3272,
+            "combinedPeak": 216739,
+            "maximumDistinctPages": 1,
+            "ownedFinal": 0,
+            "pinnedFinal": 0
+          }
+        ]
+      ],
+      "retained": [
+        [
+          {
+            "deliveredPositions": 400500,
+            "logical": 72000,
+            "samplesRead": 72000,
+            "cursorsOpened": 20,
+            "readersOpened": 20,
+            "acquiredPages": 89,
+            "pinnedReplayPoints": 400500,
+            "codecPrefixPoints": 3411294,
+            "maxOpenWindows": 1,
+            "ownedPeak": 264864,
+            "pinnedPeak": 302434,
+            "combinedPeak": 563570,
+            "maximumDistinctPages": 3,
+            "ownedFinal": 0,
+            "pinnedFinal": 0
+          },
+          {
+            "deliveredPositions": 400500,
+            "logical": 72000,
+            "samplesRead": 72000,
+            "cursorsOpened": 20,
+            "readersOpened": 20,
+            "acquiredPages": 89,
+            "pinnedReplayPoints": 400500,
+            "codecPrefixPoints": 3411294,
+            "maxOpenWindows": 1,
+            "ownedPeak": 169632,
+            "pinnedPeak": 6544,
+            "combinedPeak": 175696,
+            "maximumDistinctPages": 2,
+            "ownedFinal": 0,
+            "pinnedFinal": 0
+          }
+        ],
+        [
+          {
+            "deliveredPositions": 400500,
+            "logical": 72000,
+            "samplesRead": 72000,
+            "cursorsOpened": 20,
+            "readersOpened": 20,
+            "acquiredPages": 89,
+            "pinnedReplayPoints": 400500,
+            "codecPrefixPoints": 3411294,
+            "maxOpenWindows": 1,
+            "ownedPeak": 264864,
+            "pinnedPeak": 302434,
+            "combinedPeak": 563570,
+            "maximumDistinctPages": 3,
+            "ownedFinal": 0,
+            "pinnedFinal": 0
+          },
+          {
+            "deliveredPositions": 400500,
+            "logical": 72000,
+            "samplesRead": 72000,
+            "cursorsOpened": 20,
+            "readersOpened": 20,
+            "acquiredPages": 89,
+            "pinnedReplayPoints": 400500,
+            "codecPrefixPoints": 3411294,
+            "maxOpenWindows": 1,
+            "ownedPeak": 169632,
+            "pinnedPeak": 6544,
+            "combinedPeak": 175696,
+            "maximumDistinctPages": 2,
+            "ownedFinal": 0,
+            "pinnedFinal": 0
+          }
+        ]
+      ]
+    },
+    "hour": {
+      "native": [
+        [
+          {
+            "deliveredPositions": 432000
+          },
+          {
+            "deliveredPositions": 432000
+          }
+        ],
+        [
+          {
+            "deliveredPositions": 432000
+          },
+          {
+            "deliveredPositions": 432000
+          }
+        ]
+      ],
+      "general": [
+        [
+          {
+            "deliveredPositions": 13988893,
+            "logical": 432000,
+            "samplesRead": 6069600,
+            "cursorsOpened": 3512,
+            "readersOpened": 3512,
+            "acquiredPages": 15308,
+            "pinnedReplayPoints": 0,
+            "codecPrefixPoints": 2006347,
+            "maxOpenWindows": 0,
+            "ownedPeak": 800883,
+            "pinnedPeak": 299335,
+            "combinedPeak": 800883,
+            "maximumDistinctPages": 2,
+            "ownedFinal": 0,
+            "pinnedFinal": 0
+          },
+          {
+            "deliveredPositions": 13988893,
+            "logical": 432000,
+            "samplesRead": 6069600,
+            "cursorsOpened": 3512,
+            "readersOpened": 3512,
+            "acquiredPages": 15308,
+            "pinnedReplayPoints": 0,
+            "codecPrefixPoints": 2006347,
+            "maxOpenWindows": 0,
+            "ownedPeak": 213473,
+            "pinnedPeak": 3272,
+            "combinedPeak": 216745,
+            "maximumDistinctPages": 1,
+            "ownedFinal": 0,
+            "pinnedFinal": 0
+          }
+        ],
+        [
+          {
+            "deliveredPositions": 13988893,
+            "logical": 432000,
+            "samplesRead": 6069600,
+            "cursorsOpened": 3512,
+            "readersOpened": 3512,
+            "acquiredPages": 15308,
+            "pinnedReplayPoints": 0,
+            "codecPrefixPoints": 2006347,
+            "maxOpenWindows": 0,
+            "ownedPeak": 800883,
+            "pinnedPeak": 299335,
+            "combinedPeak": 800883,
+            "maximumDistinctPages": 2,
+            "ownedFinal": 0,
+            "pinnedFinal": 0
+          },
+          {
+            "deliveredPositions": 13988893,
+            "logical": 432000,
+            "samplesRead": 6069600,
+            "cursorsOpened": 3512,
+            "readersOpened": 3512,
+            "acquiredPages": 15308,
+            "pinnedReplayPoints": 0,
+            "codecPrefixPoints": 2006347,
+            "maxOpenWindows": 0,
+            "ownedPeak": 213473,
+            "pinnedPeak": 3272,
+            "combinedPeak": 216745,
+            "maximumDistinctPages": 1,
+            "ownedFinal": 0,
+            "pinnedFinal": 0
+          }
+        ]
+      ],
+      "retained": [
+        [
+          {
+            "deliveredPositions": 3034800,
+            "logical": 432000,
+            "samplesRead": 432000,
+            "cursorsOpened": 20,
+            "readersOpened": 20,
+            "acquiredPages": 440,
+            "pinnedReplayPoints": 3034800,
+            "codecPrefixPoints": 1686452,
+            "maxOpenWindows": 1,
+            "ownedPeak": 763275,
+            "pinnedPeak": 312423,
+            "combinedPeak": 763275,
+            "maximumDistinctPages": 6,
+            "ownedFinal": 0,
+            "pinnedFinal": 0
+          },
+          {
+            "deliveredPositions": 3034800,
+            "logical": 432000,
+            "samplesRead": 432000,
+            "cursorsOpened": 20,
+            "readersOpened": 20,
+            "acquiredPages": 440,
+            "pinnedReplayPoints": 3034800,
+            "codecPrefixPoints": 1686452,
+            "maxOpenWindows": 1,
+            "ownedPeak": 171198,
+            "pinnedPeak": 16360,
+            "combinedPeak": 187078,
+            "maximumDistinctPages": 5,
+            "ownedFinal": 0,
+            "pinnedFinal": 0
+          }
+        ],
+        [
+          {
+            "deliveredPositions": 3034800,
+            "logical": 432000,
+            "samplesRead": 432000,
+            "cursorsOpened": 20,
+            "readersOpened": 20,
+            "acquiredPages": 440,
+            "pinnedReplayPoints": 3034800,
+            "codecPrefixPoints": 1686452,
+            "maxOpenWindows": 1,
+            "ownedPeak": 763275,
+            "pinnedPeak": 312423,
+            "combinedPeak": 763275,
+            "maximumDistinctPages": 6,
+            "ownedFinal": 0,
+            "pinnedFinal": 0
+          },
+          {
+            "deliveredPositions": 3034800,
+            "logical": 432000,
+            "samplesRead": 432000,
+            "cursorsOpened": 20,
+            "readersOpened": 20,
+            "acquiredPages": 440,
+            "pinnedReplayPoints": 3034800,
+            "codecPrefixPoints": 1686452,
+            "maxOpenWindows": 1,
+            "ownedPeak": 171198,
+            "pinnedPeak": 16360,
+            "combinedPeak": 187078,
+            "maximumDistinctPages": 5,
+            "ownedFinal": 0,
+            "pinnedFinal": 0
+          }
+        ]
+      ]
+    }
+  },
+  "phaseAttribution": {
+    "binarySha256": "50ed4692c0e39be10b5b63acab6f8f007cf30aef77e24e767997e507a89f4efa",
+    "sourceOverrides": {
+      "src/web/api/promql/api.c": "2299b6cc2adb55f0af473d91020b844220bc22f1f4adcc26fbe33bfe6a229af8",
+      "src/web/api/promql/output.c": "62356ca53063a931de17ca6ef1b6254db4fcdb242d6c8a2b9237a0200d17bfe3",
+      "src/web/api/promql/provider.c": "be35410d3b82e3dd8fc26a3e015c5d84b0e952292f514da4a2c38c088e80c2d0",
+      "src/database/engine/page.c": "301da9dd81489be3335e6cdca8289ed3f364a19fe56a9c030cb6c8a6181e2297",
+      "src/database/engine/pdc.c": "1a41197227bbaa6d8725325f3320d2369169f69e41d923a807173cb63f399367",
+      "src/database/engine/demand.c": "2a25454d811b6f68b82661a381b5155f5656febcb76bcdb5fa318c3af0309307",
+      "src/crates/promql-engine/src/forward_range.rs": "818a7717f4d8c91ed898d8162055700637199e693fb620a7497bb98ea05d09bf"
+    },
+    "requests": 18,
+    "values": 11880,
+    "protocol": "An isolated Release copy measured three fresh restores per grid with three ordinary, independently checked requests per restore and per-batch logging disabled. A monotonic timer enclosed every Rust membership and rank pass including pass finalization. Native delivery callbacks, exact nonempty Gorilla seek loops and the DBengine window visit were timed separately. The Rust remainder includes batch validation and the sample consumer. Extent dispatch-to-drain is caller wall time. Its worker read, checksum and expansion are nested observations. Output begins, series and point chunks and final JSON assembly were timed together. Percentages use engine execution wall time. Individual component medians need not sum to the median execution time.",
+    "grids": {
+      "minute": {
+        "first": {
+          "httpMs": 117.995775,
+          "executionMs": 115.107079,
+          "workerExpansionCount": 69,
+          "workerReadCount": 0,
+          "workerExpansionMs": 2.605221,
+          "workerExpansionCpuMs": 2.507699,
+          "workerReadMs": 0.0,
+          "workerCrcMs": 6.249052,
+          "extentWaitMs": 12.83185,
+          "prefixMs": 47.447806,
+          "membershipValueDeliveryMs": 6.165442,
+          "rankValueDeliveryMs": 27.042104,
+          "membershipRustMs": 2.432143,
+          "rankRustMs": 10.799065,
+          "outputMs": 2.705016,
+          "otherProviderMs": 3.813341,
+          "remainingExecutionMs": 1.934037,
+          "membershipPrefixMs": 8.712969,
+          "rankPrefixMs": 38.734837
+        },
+        "repeat": {
+          "httpMs": 99.74784249999999,
+          "executionMs": 98.6519965,
+          "workerExpansionCount": 0,
+          "workerReadCount": 0,
+          "workerExpansionMs": 0.0,
+          "workerExpansionCpuMs": 0.0,
+          "workerReadMs": 0.0,
+          "workerCrcMs": 0.0,
+          "extentWaitMs": 0.0,
+          "prefixMs": 46.923778,
+          "membershipValueDeliveryMs": 6.0685775,
+          "rankValueDeliveryMs": 26.7940225,
+          "membershipRustMs": 2.3598375000000003,
+          "rankRustMs": 10.545683,
+          "outputMs": 2.4904465,
+          "otherProviderMs": 1.774549,
+          "remainingExecutionMs": 1.6783295,
+          "membershipPrefixMs": 8.5584645,
+          "rankPrefixMs": 38.3653135
+        },
+        "restores": [
+          [
+            {
+              "httpMs": 117.995775,
+              "executionMs": 114.847851,
+              "workerExpansionCount": 69,
+              "workerReadCount": 0,
+              "workerExpansionMs": 2.609682,
+              "workerExpansionCpuMs": 2.507699,
+              "workerReadMs": 0.0,
+              "workerCrcMs": 7.037263,
+              "extentWaitMs": 14.054034,
+              "prefixMs": 46.682208,
+              "membershipValueDeliveryMs": 6.097376,
+              "rankValueDeliveryMs": 26.67672,
+              "membershipRustMs": 2.390983,
+              "rankRustMs": 10.52525,
+              "outputMs": 2.705016,
+              "otherProviderMs": 3.782227,
+              "remainingExecutionMs": 1.934037,
+              "membershipPrefixMs": 8.535802,
+              "rankPrefixMs": 38.146406
+            },
+            {
+              "httpMs": 98.399434,
+              "executionMs": 97.036344,
+              "workerExpansionCount": 0,
+              "workerReadCount": 0,
+              "workerExpansionMs": 0.0,
+              "workerExpansionCpuMs": 0.0,
+              "workerReadMs": 0.0,
+              "workerCrcMs": 0.0,
+              "extentWaitMs": 0.0,
+              "prefixMs": 45.961187,
+              "membershipValueDeliveryMs": 5.982418,
+              "rankValueDeliveryMs": 26.374949,
+              "membershipRustMs": 2.366077,
+              "rankRustMs": 10.365812,
+              "outputMs": 2.47941,
+              "otherProviderMs": 1.775067,
+              "remainingExecutionMs": 1.731424,
+              "membershipPrefixMs": 8.374842,
+              "rankPrefixMs": 37.586345
+            },
+            {
+              "httpMs": 98.632112,
+              "executionMs": 97.445442,
+              "workerExpansionCount": 0,
+              "workerReadCount": 0,
+              "workerExpansionMs": 0.0,
+              "workerExpansionCpuMs": 0.0,
+              "workerReadMs": 0.0,
+              "workerCrcMs": 0.0,
+              "extentWaitMs": 0.0,
+              "prefixMs": 46.557927,
+              "membershipValueDeliveryMs": 5.960506,
+              "rankValueDeliveryMs": 26.279073,
+              "membershipRustMs": 2.32788,
+              "rankRustMs": 10.40498,
+              "outputMs": 2.468283,
+              "otherProviderMs": 1.7918,
+              "remainingExecutionMs": 1.654993,
+              "membershipPrefixMs": 8.502782,
+              "rankPrefixMs": 38.055145
+            }
+          ],
+          [
+            {
+              "httpMs": 128.014473,
+              "executionMs": 126.500576,
+              "workerExpansionCount": 69,
+              "workerReadCount": 0,
+              "workerExpansionMs": 2.55695,
+              "workerExpansionCpuMs": 2.458125,
+              "workerReadMs": 0.0,
+              "workerCrcMs": 5.750962,
+              "extentWaitMs": 12.134331,
+              "prefixMs": 54.576261,
+              "membershipValueDeliveryMs": 6.72659,
+              "rankValueDeliveryMs": 29.485792,
+              "membershipRustMs": 2.593886,
+              "rankRustMs": 11.790746,
+              "outputMs": 2.85353,
+              "otherProviderMs": 4.23254,
+              "remainingExecutionMs": 2.1069,
+              "membershipPrefixMs": 10.008466,
+              "rankPrefixMs": 44.567795
+            },
+            {
+              "httpMs": 100.394387,
+              "executionMs": 99.208287,
+              "workerExpansionCount": 0,
+              "workerReadCount": 0,
+              "workerExpansionMs": 0.0,
+              "workerExpansionCpuMs": 0.0,
+              "workerReadMs": 0.0,
+              "workerCrcMs": 0.0,
+              "extentWaitMs": 0.0,
+              "prefixMs": 47.313841,
+              "membershipValueDeliveryMs": 6.082142,
+              "rankValueDeliveryMs": 26.832484,
+              "membershipRustMs": 2.383444,
+              "rankRustMs": 10.557059,
+              "outputMs": 2.520411,
+              "otherProviderMs": 1.802861,
+              "remainingExecutionMs": 1.716045,
+              "membershipPrefixMs": 8.622419,
+              "rankPrefixMs": 38.691422
+            },
+            {
+              "httpMs": 99.101298,
+              "executionMs": 98.095706,
+              "workerExpansionCount": 0,
+              "workerReadCount": 0,
+              "workerExpansionMs": 0.0,
+              "workerExpansionCpuMs": 0.0,
+              "workerReadMs": 0.0,
+              "workerCrcMs": 0.0,
+              "extentWaitMs": 0.0,
+              "prefixMs": 46.533715,
+              "membershipValueDeliveryMs": 6.055013,
+              "rankValueDeliveryMs": 26.755561,
+              "membershipRustMs": 2.375418,
+              "rankRustMs": 10.534307,
+              "outputMs": 2.460482,
+              "otherProviderMs": 1.746237,
+              "remainingExecutionMs": 1.634973,
+              "membershipPrefixMs": 8.49451,
+              "rankPrefixMs": 38.039205
+            }
+          ],
+          [
+            {
+              "httpMs": 116.579836,
+              "executionMs": 115.107079,
+              "workerExpansionCount": 69,
+              "workerReadCount": 0,
+              "workerExpansionMs": 2.605221,
+              "workerExpansionCpuMs": 2.513421,
+              "workerReadMs": 0.0,
+              "workerCrcMs": 6.249052,
+              "extentWaitMs": 12.83185,
+              "prefixMs": 47.447806,
+              "membershipValueDeliveryMs": 6.165442,
+              "rankValueDeliveryMs": 27.042104,
+              "membershipRustMs": 2.432143,
+              "rankRustMs": 10.799065,
+              "outputMs": 2.693421,
+              "otherProviderMs": 3.813341,
+              "remainingExecutionMs": 1.881907,
+              "membershipPrefixMs": 8.712969,
+              "rankPrefixMs": 38.734837
+            },
+            {
+              "httpMs": 100.261138,
+              "executionMs": 99.036698,
+              "workerExpansionCount": 0,
+              "workerReadCount": 0,
+              "workerExpansionMs": 0.0,
+              "workerExpansionCpuMs": 0.0,
+              "workerReadMs": 0.0,
+              "workerCrcMs": 0.0,
+              "extentWaitMs": 0.0,
+              "prefixMs": 47.275279,
+              "membershipValueDeliveryMs": 6.093347,
+              "rankValueDeliveryMs": 26.81976,
+              "membershipRustMs": 2.350962,
+              "rankRustMs": 10.547415,
+              "outputMs": 2.498113,
+              "otherProviderMs": 1.757964,
+              "remainingExecutionMs": 1.693858,
+              "membershipPrefixMs": 8.643386,
+              "rankPrefixMs": 38.631893
+            },
+            {
+              "httpMs": 99.773933,
+              "executionMs": 98.732301,
+              "workerExpansionCount": 0,
+              "workerReadCount": 0,
+              "workerExpansionMs": 0.0,
+              "workerExpansionCpuMs": 0.0,
+              "workerReadMs": 0.0,
+              "workerCrcMs": 0.0,
+              "extentWaitMs": 0.0,
+              "prefixMs": 46.951551,
+              "membershipValueDeliveryMs": 6.047017,
+              "rankValueDeliveryMs": 26.88302,
+              "membershipRustMs": 2.368713,
+              "rankRustMs": 10.56447,
+              "outputMs": 2.494546,
+              "otherProviderMs": 1.760183,
+              "remainingExecutionMs": 1.662801,
+              "membershipPrefixMs": 8.57502,
+              "rankPrefixMs": 38.376531
+            }
+          ]
+        ]
+      },
+      "hour": {
+        "first": {
+          "httpMs": 449.712139,
+          "executionMs": 447.898124,
+          "workerExpansionCount": 420,
+          "workerReadCount": 5,
+          "workerExpansionMs": 14.40035,
+          "workerExpansionCpuMs": 13.867966,
+          "workerReadMs": 3.453143,
+          "workerCrcMs": 38.02815,
+          "extentWaitMs": 78.025298,
+          "prefixMs": 26.085973,
+          "membershipValueDeliveryMs": 35.752252,
+          "rankValueDeliveryMs": 209.407284,
+          "membershipRustMs": 13.002979,
+          "rankRustMs": 68.708336,
+          "outputMs": 0.776801,
+          "otherProviderMs": 13.205393,
+          "remainingExecutionMs": 1.258304,
+          "membershipPrefixMs": 4.095336,
+          "rankPrefixMs": 21.855246
+        },
+        "repeat": {
+          "httpMs": 350.0955955,
+          "executionMs": 348.7024265,
+          "workerExpansionCount": 0,
+          "workerReadCount": 0,
+          "workerExpansionMs": 0.0,
+          "workerExpansionCpuMs": 0.0,
+          "workerReadMs": 0.0,
+          "workerCrcMs": 0.0,
+          "extentWaitMs": 0.0,
+          "prefixMs": 25.537748,
+          "membershipValueDeliveryMs": 34.058924000000005,
+          "rankValueDeliveryMs": 205.080928,
+          "membershipRustMs": 12.436307,
+          "rankRustMs": 67.312964,
+          "outputMs": 0.6089565,
+          "otherProviderMs": 2.521916,
+          "remainingExecutionMs": 1.0593180000000002,
+          "membershipPrefixMs": 3.831894,
+          "rankPrefixMs": 21.683475
+        },
+        "restores": [
+          [
+            {
+              "httpMs": 452.303339,
+              "executionMs": 450.412434,
+              "workerExpansionCount": 420,
+              "workerReadCount": 5,
+              "workerExpansionMs": 14.326801,
+              "workerExpansionCpuMs": 13.811501,
+              "workerReadMs": 3.166635,
+              "workerCrcMs": 37.804815,
+              "extentWaitMs": 75.816789,
+              "prefixMs": 27.045903,
+              "membershipValueDeliveryMs": 35.752252,
+              "rankValueDeliveryMs": 213.502688,
+              "membershipRustMs": 13.002979,
+              "rankRustMs": 69.909908,
+              "outputMs": 0.776801,
+              "otherProviderMs": 13.303472,
+              "remainingExecutionMs": 1.301642,
+              "membershipPrefixMs": 4.095336,
+              "rankPrefixMs": 22.950567
+            },
+            {
+              "httpMs": 347.606586,
+              "executionMs": 346.303656,
+              "workerExpansionCount": 0,
+              "workerReadCount": 0,
+              "workerExpansionMs": 0.0,
+              "workerExpansionCpuMs": 0.0,
+              "workerReadMs": 0.0,
+              "workerCrcMs": 0.0,
+              "extentWaitMs": 0.0,
+              "prefixMs": 25.10713,
+              "membershipValueDeliveryMs": 33.909538,
+              "rankValueDeliveryMs": 204.321202,
+              "membershipRustMs": 12.315131,
+              "rankRustMs": 66.756845,
+              "outputMs": 0.561014,
+              "otherProviderMs": 2.382442,
+              "remainingExecutionMs": 0.950354,
+              "membershipPrefixMs": 3.776902,
+              "rankPrefixMs": 21.330228
+            },
+            {
+              "httpMs": 348.915736,
+              "executionMs": 347.493597,
+              "workerExpansionCount": 0,
+              "workerReadCount": 0,
+              "workerExpansionMs": 0.0,
+              "workerExpansionCpuMs": 0.0,
+              "workerReadMs": 0.0,
+              "workerCrcMs": 0.0,
+              "extentWaitMs": 0.0,
+              "prefixMs": 25.163312,
+              "membershipValueDeliveryMs": 33.675979,
+              "rankValueDeliveryMs": 204.312922,
+              "membershipRustMs": 12.332429,
+              "rankRustMs": 67.838661,
+              "outputMs": 0.586854,
+              "otherProviderMs": 2.596047,
+              "remainingExecutionMs": 0.987393,
+              "membershipPrefixMs": 3.767212,
+              "rankPrefixMs": 21.3961
+            }
+          ],
+          [
+            {
+              "httpMs": 449.712139,
+              "executionMs": 447.898124,
+              "workerExpansionCount": 420,
+              "workerReadCount": 5,
+              "workerExpansionMs": 14.40035,
+              "workerExpansionCpuMs": 13.867966,
+              "workerReadMs": 4.167986,
+              "workerCrcMs": 38.02815,
+              "extentWaitMs": 78.378121,
+              "prefixMs": 26.085973,
+              "membershipValueDeliveryMs": 36.567434,
+              "rankValueDeliveryMs": 209.407284,
+              "membershipRustMs": 13.503268,
+              "rankRustMs": 68.708336,
+              "outputMs": 0.784011,
+              "otherProviderMs": 13.205393,
+              "remainingExecutionMs": 1.258304,
+              "membershipPrefixMs": 4.230727,
+              "rankPrefixMs": 21.855246
+            },
+            {
+              "httpMs": 352.730084,
+              "executionMs": 351.232137,
+              "workerExpansionCount": 0,
+              "workerReadCount": 0,
+              "workerExpansionMs": 0.0,
+              "workerExpansionCpuMs": 0.0,
+              "workerReadMs": 0.0,
+              "workerCrcMs": 0.0,
+              "extentWaitMs": 0.0,
+              "prefixMs": 25.555118,
+              "membershipValueDeliveryMs": 34.163652,
+              "rankValueDeliveryMs": 207.081812,
+              "membershipRustMs": 12.426226,
+              "rankRustMs": 67.715625,
+              "outputMs": 0.714276,
+              "otherProviderMs": 2.53175,
+              "remainingExecutionMs": 1.043678,
+              "membershipPrefixMs": 3.814789,
+              "rankPrefixMs": 21.740329
+            },
+            {
+              "httpMs": 353.783196,
+              "executionMs": 352.267168,
+              "workerExpansionCount": 0,
+              "workerReadCount": 0,
+              "workerExpansionMs": 0.0,
+              "workerExpansionCpuMs": 0.0,
+              "workerReadMs": 0.0,
+              "workerCrcMs": 0.0,
+              "extentWaitMs": 0.0,
+              "prefixMs": 25.535821,
+              "membershipValueDeliveryMs": 34.24046,
+              "rankValueDeliveryMs": 207.675912,
+              "membershipRustMs": 12.446388,
+              "rankRustMs": 67.856902,
+              "outputMs": 0.645742,
+              "otherProviderMs": 2.790985,
+              "remainingExecutionMs": 1.074958,
+              "membershipPrefixMs": 3.848999,
+              "rankPrefixMs": 21.686822
+            }
+          ],
+          [
+            {
+              "httpMs": 440.163916,
+              "executionMs": 438.613839,
+              "workerExpansionCount": 420,
+              "workerReadCount": 5,
+              "workerExpansionMs": 14.586214,
+              "workerExpansionCpuMs": 14.044557,
+              "workerReadMs": 3.453143,
+              "workerCrcMs": 39.104373,
+              "extentWaitMs": 78.025298,
+              "prefixMs": 25.431313,
+              "membershipValueDeliveryMs": 34.266997,
+              "rankValueDeliveryMs": 205.997923,
+              "membershipRustMs": 12.655499,
+              "rankRustMs": 67.610668,
+              "outputMs": 0.74422,
+              "otherProviderMs": 12.652388,
+              "remainingExecutionMs": 1.229533,
+              "membershipPrefixMs": 3.86264,
+              "rankPrefixMs": 21.568673
+            },
+            {
+              "httpMs": 347.153599,
+              "executionMs": 345.709711,
+              "workerExpansionCount": 0,
+              "workerReadCount": 0,
+              "workerExpansionMs": 0.0,
+              "workerExpansionCpuMs": 0.0,
+              "workerReadMs": 0.0,
+              "workerCrcMs": 0.0,
+              "extentWaitMs": 0.0,
+              "prefixMs": 25.319943,
+              "membershipValueDeliveryMs": 33.59883,
+              "rankValueDeliveryMs": 203.560576,
+              "membershipRustMs": 12.319142,
+              "rankRustMs": 66.706039,
+              "outputMs": 0.584681,
+              "otherProviderMs": 2.440954,
+              "remainingExecutionMs": 1.179546,
+              "membershipPrefixMs": 3.823515,
+              "rankPrefixMs": 21.496428
+            },
+            {
+              "httpMs": 353.037592,
+              "executionMs": 351.695142,
+              "workerExpansionCount": 0,
+              "workerReadCount": 0,
+              "workerExpansionMs": 0.0,
+              "workerExpansionCpuMs": 0.0,
+              "workerReadMs": 0.0,
+              "workerCrcMs": 0.0,
+              "extentWaitMs": 0.0,
+              "prefixMs": 25.755553,
+              "membershipValueDeliveryMs": 34.519018,
+              "rankValueDeliveryMs": 206.60128,
+              "membershipRustMs": 12.640221,
+              "rankRustMs": 67.919889,
+              "outputMs": 0.633232,
+              "otherProviderMs": 2.602878,
+              "remainingExecutionMs": 1.023071,
+              "membershipPrefixMs": 3.885031,
+              "rankPrefixMs": 21.870522
+            }
+          ]
+        ]
+      }
+    }
+  }
+}

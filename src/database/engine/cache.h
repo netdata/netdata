@@ -200,6 +200,9 @@ time_t pgc_page_fix_end_time_s(PGC_PAGE *page, time_t end_time_s);
 void *pgc_page_data(PGC_PAGE *page);
 void *pgc_page_custom_data(PGC *cache, PGC_PAGE *page);
 size_t pgc_page_data_size(PGC *cache, PGC_PAGE *page);
+#ifdef NETDATA_PROMQL_QUALIFICATION
+size_t pgc_page_referenced_size(PGC *cache, PGC_PAGE *page);
+#endif
 bool pgc_is_page_hot(PGC_PAGE *page);
 bool pgc_is_page_dirty(PGC_PAGE *page);
 bool pgc_is_page_clean(PGC_PAGE *page);

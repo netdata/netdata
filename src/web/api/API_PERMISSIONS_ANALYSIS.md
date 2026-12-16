@@ -1,12 +1,13 @@
 # Netdata API Permissions and Access Control Analysis
 
 **Verified:** 2026-07-16
-**Purpose:** Document the route ACL and `HTTP_ACCESS` requirements for the 66
-API route registrations in a normal production DBEngine build.
+**Purpose:** Document the route ACL and `HTTP_ACCESS` requirements for the 71
+API route registrations in a normal production DBEngine build with PromQL enabled.
 
-The count covers 26 v3, 16 v2, and 24 v1 route-table entries. The v1
+The count covers 26 v3, 16 v2, and 29 v1 route-table entries. The v1
 `dbengine_stats` entry is compiled only with `ENABLE_DBENGINE`; without it the
-inventory is 65. Root routes and the `/host/<id>/...` and `/node/<id>/...`
+inventory is 65 because the five PromQL entries are also disabled. With DBEngine enabled but PromQL disabled,
+the inventory is 66. The PromQL additions were checked against the native dispatcher on 2026-10-12. Root routes and the `/host/<id>/...` and `/node/<id>/...`
 aliases are dispatch paths, not additional API registrations.
 
 ## Permission System Overview
@@ -156,12 +157,20 @@ These require `HTTP_ACL_ACLK` - **ONLY accessible via Netdata Cloud (ACLK)**:
 
 ---
 
-## V1 APIs (24 total) - DEPRECATED
+## V1 APIs (29 total with PromQL enabled)
+
+The five Prometheus-shaped PromQL routes are maintained under `ENABLE_PROMQL`, independently of `ENABLE_API_V1`.
+The remaining legacy v1 routes retain their existing compatibility status.
 
 ### V1 anonymous-data APIs
 
 | API | ACL | Access |
 |-----|-----|--------|
+| `/api/v1/query` | `HTTP_ACL_METRICS` | `ANONYMOUS_DATA` |
+| `/api/v1/query_range` | `HTTP_ACL_METRICS` | `ANONYMOUS_DATA` |
+| `/api/v1/labels` | `HTTP_ACL_METRICS` | `ANONYMOUS_DATA` |
+| `/api/v1/label/{name}/values` | `HTTP_ACL_METRICS` | `ANONYMOUS_DATA` |
+| `/api/v1/series` | `HTTP_ACL_METRICS` | `ANONYMOUS_DATA` |
 | `/api/v1/data` | `HTTP_ACL_METRICS` | `ANONYMOUS_DATA` |
 | `/api/v1/weights` | `HTTP_ACL_METRICS` | `ANONYMOUS_DATA` |
 | `/api/v1/metric_correlations` | `HTTP_ACL_METRICS` | `ANONYMOUS_DATA` |
@@ -214,8 +223,8 @@ access columns. The ACL count is for a production build, where
 |---------|-------:|--------------:|------------------------:|--------------:|-------------------:|
 | v3 | 26 | 6 | 20 | 4 | 2 |
 | v2 | 16 | 3 | 13 | 1 | 2 |
-| v1 | 24 | 0 | 22 | 2 | 0 |
-| **Total** | **66** | **9** | **55** | **7** | **4** |
+| v1 | 29 | 0 | 27 | 2 | 0 |
+| **Total** | **71** | **9** | **60** | **7** | **4** |
 
 The nine `NOCHECK` routes split as follows:
 

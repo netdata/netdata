@@ -2389,6 +2389,15 @@ size_t pgc_page_data_size(PGC *cache, PGC_PAGE *page) {
     return page_size_from_assumed_size(cache, page->assumed_size);
 }
 
+#ifdef NETDATA_PROMQL_QUALIFICATION
+size_t pgc_page_referenced_size(PGC *cache, PGC_PAGE *page) {
+    page_transition_lock(cache, page);
+    size_t bytes = page->assumed_size;
+    page_transition_unlock(cache, page);
+    return bytes;
+}
+#endif
+
 bool pgc_is_page_hot(PGC_PAGE *page) {
     return is_page_hot(page);
 }

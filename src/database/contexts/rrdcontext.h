@@ -76,7 +76,7 @@ void rrdmetric_acquired_unref(RRDMETRIC_ACQUIRED *rma);
 // ----------------------------------------------------------------------------
 // public API for rrdhost
 
-void rrdhost_load_rrdcontext_data(RRDHOST *host);
+void rrdhost_load_rrdcontext_data(RRDHOST *host, bool update_locked);
 void rrdhost_create_rrdcontexts(RRDHOST *host);
 void rrdhost_destroy_rrdcontexts(RRDHOST *host);
 

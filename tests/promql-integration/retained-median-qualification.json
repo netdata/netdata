@@ -1,0 +1,442 @@
+{
+  "sourceCommit": "ec37ad59b9629b10517048e6ce0ca2f3b5adbf25",
+  "sourceBinarySha256": "46d0366601ea368d35e847c6232373552a27dcc00e7e3d13206d0e2b49d28069",
+  "commonResourceObserverSha256": "12186aa2ae427422f52a68362f8abe6e59d35a73b23fee8ce6b6aa68d33d0180",
+  "populationSha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+  "answerDigests": {
+    "native": "43b46b94dad17c1e4e5ec96914e6c01623a93cc235dc79c64a1dcb051ae792af",
+    "general": "edd3359af44dbf81bcad08d9dd0f16bb95b9003ab75a4cf682c4424711feef43",
+    "retained": "edd3359af44dbf81bcad08d9dd0f16bb95b9003ab75a4cf682c4424711feef43"
+  },
+  "workload": "One gauge from the sealed baseline store on forced tier 0. Sixty adjacent one-minute windows over one hour of per-second values. Each timestamp and median matches the independent sorted integer fixture. The two middle values are averaged. The endpoint-specific digests preserve the numeric representation in each response.",
+  "eligibility": "The private qualification switch PROMQL_QUALIFICATION_MEDIAN_WINDOW=1 admits a direct exact-name quantile_over_time with literal 0.5, one gauge on one fine-tier span and adjacent or overlapping windows. Other inputs use the general evaluator. The ordinary build uses the general evaluator for median.",
+  "requestCounts": {
+    "timing": 36,
+    "resident": 24,
+    "work": 8,
+    "extentCounters": 12
+  },
+  "checkedResponses": 80,
+  "checkedValues": 4800,
+  "timeProtocol": "Four sets of three fresh restores. Each arm ran a first request and two repeats after identical catalogue readiness. A shared Release binary answered all timing requests without plan or memory tracing. HTTP time includes the complete uncompressed response. Process CPU includes workers. Each per-set repeat averages the two repeats, then the table takes the median of the four sets.",
+  "timeSummary": {
+    "native": {
+      "first": {
+        "httpMs": 2.086787,
+        "cpuMs": 3.134581
+      },
+      "repeat": {
+        "httpMs": 1.567729,
+        "cpuMs": 2.632874
+      }
+    },
+    "general": {
+      "first": {
+        "httpMs": 68.845243,
+        "cpuMs": 73.525083
+      },
+      "repeat": {
+        "httpMs": 70.373701,
+        "cpuMs": 73.843288
+      }
+    },
+    "retained": {
+      "first": {
+        "httpMs": 7.257557,
+        "cpuMs": 8.398286
+      },
+      "repeat": {
+        "httpMs": 6.082562,
+        "cpuMs": 7.29859
+      }
+    }
+  },
+  "pairedRepeatRatios": {
+    "generalOverRetained": {
+      "bySet": [12.44474, 10.5682, 12.61162, 10.79527],
+      "median": 11.62001
+    },
+    "retainedOverNative": {
+      "bySet": [3.2926, 4.54641, 3.62692, 4.07279],
+      "median": 3.84985
+    }
+  },
+  "resourceProtocol": "Four independently restored sets in the same alternating order as the timing. A common binary records process-wide referenced main-cache bytes. Both endpoints receive ordinary queries. Each start resets the process RSS high-water mark. The first request and the immediately repeated request each have their own opening RSS. Source and observer binaries differ only in the common observation hooks.",
+  "resources": {
+    "native": {
+      "first": {
+        "rssIncreaseBytes": 94208.0,
+        "peakRssBytes": 80388096.0,
+        "referencedMainCachePeakBytes": 13088.0
+      },
+      "repeat": {
+        "rssIncreaseBytes": 4096.0,
+        "peakRssBytes": 80392192.0,
+        "referencedMainCachePeakBytes": 13088.0
+      }
+    },
+    "general": {
+      "first": {
+        "rssIncreaseBytes": 4270080.0,
+        "peakRssBytes": 84738048.0,
+        "referencedMainCachePeakBytes": 3272.0
+      },
+      "repeat": {
+        "rssIncreaseBytes": 0.0,
+        "peakRssBytes": 84738048.0,
+        "referencedMainCachePeakBytes": 3272.0
+      }
+    },
+    "retained": {
+      "first": {
+        "rssIncreaseBytes": 3416064.0,
+        "peakRssBytes": 83953664.0,
+        "referencedMainCachePeakBytes": 6544.0
+      },
+      "repeat": {
+        "rssIncreaseBytes": 0.0,
+        "peakRssBytes": 83970048.0,
+        "referencedMainCachePeakBytes": 6544.0
+      }
+    }
+  },
+  "storageProtocol": "Two detailed pairs on fresh restores in opposite order, general then retained and retained then general. The PromQL footprint observer records query-owned and distinct pinned bytes at their simultaneous peak. Each corresponding row had identical counters in both restores. The three peaks in a row can occur at different times.",
+  "distinctFineSeconds": 3600,
+  "nativePositions": 3600,
+  "promqlWorkPerRequest": {
+    "general": {
+      "first": {
+        "sampleDeliveries": 775477,
+        "logicalSamples": 3600,
+        "pinnedWindowVisits": 0,
+        "codecPrefixPositions": 713891,
+        "pageAcquisitions": 1473,
+        "mainLookups": 1473,
+        "cursorsOpened": 1409,
+        "readersOpened": 1409,
+        "ownedPeakBytes": 183489,
+        "distinctPinnedPeakBytes": 298994,
+        "combinedPeakBytes": 479211,
+        "peakDistinctPages": 2,
+        "ownedAtCloseBytes": 0,
+        "pinnedAtCloseBytes": 0
+      },
+      "repeat": {
+        "sampleDeliveries": 775477,
+        "logicalSamples": 3600,
+        "pinnedWindowVisits": 0,
+        "codecPrefixPositions": 713891,
+        "pageAcquisitions": 1473,
+        "mainLookups": 1473,
+        "cursorsOpened": 1409,
+        "readersOpened": 1409,
+        "ownedPeakBytes": 87801,
+        "distinctPinnedPeakBytes": 3272,
+        "combinedPeakBytes": 91073,
+        "peakDistinctPages": 1,
+        "ownedAtCloseBytes": 0,
+        "pinnedAtCloseBytes": 0
+      }
+    },
+    "retained": {
+      "first": {
+        "sampleDeliveries": 20220,
+        "logicalSamples": 3600,
+        "pinnedWindowVisits": 20220,
+        "codecPrefixPositions": 170835,
+        "pageAcquisitions": 4,
+        "mainLookups": 4,
+        "cursorsOpened": 1,
+        "readersOpened": 1,
+        "ownedPeakBytes": 177433,
+        "distinctPinnedPeakBytes": 302266,
+        "combinedPeakBytes": 476427,
+        "peakDistinctPages": 3,
+        "ownedAtCloseBytes": 0,
+        "pinnedAtCloseBytes": 0
+      },
+      "repeat": {
+        "sampleDeliveries": 20220,
+        "logicalSamples": 3600,
+        "pinnedWindowVisits": 20220,
+        "codecPrefixPositions": 170835,
+        "pageAcquisitions": 4,
+        "mainLookups": 4,
+        "cursorsOpened": 1,
+        "readersOpened": 1,
+        "ownedPeakBytes": 81721,
+        "distinctPinnedPeakBytes": 6544,
+        "combinedPeakBytes": 88265,
+        "peakDistinctPages": 2,
+        "ownedAtCloseBytes": 0,
+        "pinnedAtCloseBytes": 0
+      }
+    }
+  },
+  "comparison": {
+    "combinedPeakChangePercent": {
+      "first": -0.581,
+      "repeat": -3.0832
+    },
+    "retainedMembershipDeliveries": 3600,
+    "retainedAdditionalRankDeliveries": 16620,
+    "retainedPrefixPositionsPerDistinctSecond": 47.4542,
+    "refetchCheck": "Each retained-page visit checks the reader page-acquisition and main-cache lookup counts before and after the visit. Any difference fails the query. All four page acquisitions happened on forward advancement. Storage positions include repeat value deliveries. Codec prefix decoding has its own counter.",
+    "result": "The one-gauge request meets the 5% combined-memory band on its first and repeated requests. The retained arm was faster than the general evaluator in all four sets. The memory band is met. The latency target for admitting replay remains undefined, so the trial remains private. In the separate 20-gauge baseline, the general evaluator took 1,200.76 ms against 7.60 ms native."
+  },
+  "extentCounterProtocol": "Two separately restored three-arm sets in reverse order. A background collector exports process-wide DBengine counters. All seven counters had zero change during the idle interval preceding each first request and during each repeat. Catalogue readiness had already populated the compressed extent cache. These counters do not identify individual extents. The cause of the three PromQL lookups against one native lookup remains open.",
+  "extentCountersFirstRequest": {
+    "native": {
+      "extentLookups": 1,
+      "extentInsertions": 0,
+      "extentEvictions": 0,
+      "compressedInputBytes": 291583,
+      "expandedBytes": 334760,
+      "datafileReadCalls": 0,
+      "datafileReadBytes": 0
+    },
+    "general": {
+      "extentLookups": 3,
+      "extentInsertions": 0,
+      "extentEvictions": 0,
+      "compressedInputBytes": 874749,
+      "expandedBytes": 1004280,
+      "datafileReadCalls": 0,
+      "datafileReadBytes": 0
+    },
+    "retained": {
+      "extentLookups": 3,
+      "extentInsertions": 0,
+      "extentEvictions": 0,
+      "compressedInputBytes": 874749,
+      "expandedBytes": 1004280,
+      "datafileReadCalls": 0,
+      "datafileReadBytes": 0
+    }
+  },
+  "correctness": {
+    "releaseUnitTests": {
+      "release": {
+        "passed": 1122,
+        "failed": 0,
+        "ignored": 2
+      },
+      "release-min": {
+        "passed": 1120,
+        "failed": 0,
+        "ignored": 2
+      }
+    },
+    "pinnedPrometheusPanel": {
+      "release": {
+        "casesPerPageSize": 21442,
+        "pageSizes": [1, 17, 1024],
+        "bitwiseDifferences": 0
+      },
+      "release-min": {
+        "casesPerPageSize": 21442,
+        "pageSizes": [1, 17, 1024],
+        "bitwiseDifferences": 0
+      }
+    },
+    "realFiveTierStorage": {
+      "binarySha256": "a3f36e00fb89502128687ba43549417d94808fef2358f5461f5baaa6bf30ec6a",
+      "phases": ["array/write", "array/read", "array/census", "array/append", "array/journal-order", "gorilla/write", "gorilla/read", "gorilla/census", "gorilla/append", "gorilla/journal-order"],
+      "allPassed": true
+    },
+    "fullCorpus": {
+      "evaluated": 285,
+      "registered": 285,
+      "broken": 80,
+      "brokenIdsSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8",
+      "brokenPromQL": 0,
+      "notRun": 0
+    },
+    "targeted": "The real-storage test compares a direct median with the general evaluator across gaps, overlapping windows and payloads exceeding a delivery batch. Halving the step keeps page acquisitions constant. Counters, multiple matches, other quantiles and rollup inputs decline. With the switch disabled the required retained-path assertion fails.",
+    "semantics": "The retained median ignores stale markers. The private page visitor does not synthesize markers between stored pages. An operator that observes those markers requires a different projection."
+  },
+  "timeRestores": [
+    {
+      "set": 1,
+      "arm": "native",
+      "httpNs": [4496331, 1758551, 1904829],
+      "processCpuNs": [3535330, 2977665, 3198052],
+      "bodyBytes": [6849, 6848, 6849],
+      "hostCpuPressureAvg10Before": [1.32, 1.32, 1.32]
+    },
+    {
+      "set": 1,
+      "arm": "general",
+      "httpNs": [70653556, 84954022, 65154826],
+      "processCpuNs": [77717155, 88427691, 68552244],
+      "bodyBytes": [1886, 1886, 1886],
+      "hostCpuPressureAvg10Before": [1.08, 1.08, 1.08]
+    },
+    {
+      "set": 1,
+      "arm": "retained",
+      "httpNs": [7205842, 6056264, 6005765],
+      "processCpuNs": [8212067, 7721815, 7293905],
+      "bodyBytes": [1886, 1886, 1886],
+      "hostCpuPressureAvg10Before": [1.97, 1.97, 1.97]
+    },
+    {
+      "set": 2,
+      "arm": "retained",
+      "httpNs": [7411030, 6250612, 6212903],
+      "processCpuNs": [8914548, 7234088, 6835746],
+      "bodyBytes": [1886, 1886, 1886],
+      "hostCpuPressureAvg10Before": [1.61, 1.61, 1.61]
+    },
+    {
+      "set": 2,
+      "arm": "general",
+      "httpNs": [66277084, 65809650, 65907259],
+      "processCpuNs": [68338196, 69533134, 68548157],
+      "bodyBytes": [1886, 1886, 1886],
+      "hostCpuPressureAvg10Before": [1.61, 1.32, 1.32]
+    },
+    {
+      "set": 2,
+      "arm": "native",
+      "httpNs": [1883070, 1489673, 1251726],
+      "processCpuNs": [2654242, 2408899, 2151951],
+      "bodyBytes": [6848, 6848, 6849],
+      "hostCpuPressureAvg10Before": [1.32, 1.32, 1.32]
+    },
+    {
+      "set": 3,
+      "arm": "native",
+      "httpNs": [1763361, 1595893, 1662782],
+      "processCpuNs": [2733833, 2685827, 2653058],
+      "bodyBytes": [6849, 6849, 6849],
+      "hostCpuPressureAvg10Before": [1.62, 1.62, 1.62]
+    },
+    {
+      "set": 3,
+      "arm": "general",
+      "httpNs": [80000559, 80324795, 68731290],
+      "processCpuNs": [82855586, 82107732, 72675599],
+      "bodyBytes": [1886, 1886, 1886],
+      "hostCpuPressureAvg10Before": [1.33, 1.33, 1.09]
+    },
+    {
+      "set": 3,
+      "arm": "retained",
+      "httpNs": [7216302, 5981485, 5837467],
+      "processCpuNs": [7917731, 7521807, 6910304],
+      "bodyBytes": [1886, 1886, 1886],
+      "hostCpuPressureAvg10Before": [1.09, 1.09, 1.09]
+    },
+    {
+      "set": 4,
+      "arm": "retained",
+      "httpNs": [7298812, 6160334, 6107884],
+      "processCpuNs": [8584504, 7289504, 7472745],
+      "bodyBytes": [1886, 1886, 1886],
+      "hostCpuPressureAvg10Before": [1.43, 1.43, 1.43]
+    },
+    {
+      "set": 4,
+      "arm": "general",
+      "httpNs": [67036930, 66583525, 65855193],
+      "processCpuNs": [69333011, 73614211, 66975612],
+      "bodyBytes": [1886, 1886, 1886],
+      "hostCpuPressureAvg10Before": [1.17, 1.17, 1.17]
+    },
+    {
+      "set": 4,
+      "arm": "native",
+      "httpNs": [2290505, 1623743, 1388496],
+      "processCpuNs": [6045553, 2859210, 2333402],
+      "bodyBytes": [6848, 6849, 6848],
+      "hostCpuPressureAvg10Before": [1.32, 1.32, 1.32]
+    }
+  ],
+  "resourceRestores": [
+    {
+      "set": 1,
+      "arm": "native",
+      "openingRssBytes": [80404480, 80490496],
+      "peakRssBytes": [80490496, 80494592],
+      "referencedMainCachePeakBytes": [13088, 13088]
+    },
+    {
+      "set": 1,
+      "arm": "general",
+      "openingRssBytes": [80855040, 85118976],
+      "peakRssBytes": [85118976, 85118976],
+      "referencedMainCachePeakBytes": [3272, 3272]
+    },
+    {
+      "set": 1,
+      "arm": "retained",
+      "openingRssBytes": [79716352, 83181568],
+      "peakRssBytes": [83181568, 83181568],
+      "referencedMainCachePeakBytes": [6544, 6544]
+    },
+    {
+      "set": 2,
+      "arm": "retained",
+      "openingRssBytes": [81379328, 84725760],
+      "peakRssBytes": [84725760, 84758528],
+      "referencedMainCachePeakBytes": [6544, 6544]
+    },
+    {
+      "set": 2,
+      "arm": "general",
+      "openingRssBytes": [79527936, 83804160],
+      "peakRssBytes": [83804160, 83808256],
+      "referencedMainCachePeakBytes": [3272, 3272]
+    },
+    {
+      "set": 2,
+      "arm": "native",
+      "openingRssBytes": [80134144, 80285696],
+      "peakRssBytes": [80285696, 80289792],
+      "referencedMainCachePeakBytes": [13088, 13088]
+    },
+    {
+      "set": 3,
+      "arm": "native",
+      "openingRssBytes": [79093760, 79192064],
+      "peakRssBytes": [79192064, 79192064],
+      "referencedMainCachePeakBytes": [13088, 13088]
+    },
+    {
+      "set": 3,
+      "arm": "general",
+      "openingRssBytes": [80302080, 85106688],
+      "peakRssBytes": [85106688, 85106688],
+      "referencedMainCachePeakBytes": [3272, 3272]
+    },
+    {
+      "set": 3,
+      "arm": "retained",
+      "openingRssBytes": [81174528, 84762624],
+      "peakRssBytes": [84762624, 84762624],
+      "referencedMainCachePeakBytes": [6544, 6544]
+    },
+    {
+      "set": 4,
+      "arm": "retained",
+      "openingRssBytes": [79081472, 82448384],
+      "peakRssBytes": [82448384, 82448384],
+      "referencedMainCachePeakBytes": [6544, 6544]
+    },
+    {
+      "set": 4,
+      "arm": "general",
+      "openingRssBytes": [80314368, 84369408],
+      "peakRssBytes": [84369408, 84369408],
+      "referencedMainCachePeakBytes": [3272, 3272]
+    },
+    {
+      "set": 4,
+      "arm": "native",
+      "openingRssBytes": [81072128, 81162240],
+      "peakRssBytes": [81162240, 81166336],
+      "referencedMainCachePeakBytes": [13088, 13088]
+    }
+  ]
+}

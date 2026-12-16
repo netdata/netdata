@@ -1,0 +1,778 @@
+{
+  "sourceCommit": "98d02680790012d4b1d4444733e5fd49825ba979",
+  "binarySha256": "8e4e7b9f689d10871bec8f52ae38b85e9c49556b410b27630e2af48289414809",
+  "resourceObserverSha256": "cfb8d695fa50f0a2fafa0ff83b1de97f2411d3b9f010710adfeb1fbce2658d42",
+  "populationSha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+  "workload": "One hour of positive finite one-second gauge values ending at the same timestamp as the six-hour baseline. Each of the 60 nonoverlapping 60-second windows is sorted independently from generated integers. Its median is the mean of the 30th and 31st ordered values. Native time_group=median and PromQL quantile_over_time(0.5,selector[60s]) produced exactly the same value and timestamp in each bucket.",
+  "methods": "Same matched-restore order, complete uncompressed HTTP measurement, CPU clock, process RSS, main-cache referenced bytes and forced tier as native-query-engine-baseline.json. The production-policy general evaluator is the quantile control. The time and ordinary resource suites use four alternating pairs. Two separate detailed pairs record storage work. A pair ratio divides PromQL by native. Timing includes response formatting. No raw retained-page replay was enabled.",
+  "verifiedValues": 60480,
+  "verifiedRequests": 96,
+  "answerDigests": {
+    "native1": "43b46b94dad17c1e4e5ec96914e6c01623a93cc235dc79c64a1dcb051ae792af",
+    "promql1": "edd3359af44dbf81bcad08d9dd0f16bb95b9003ab75a4cf682c4424711feef43",
+    "native20": "f8beabbce7af9c36fb53e7ce339ae059e30ee60ed970723007b52079497a778e",
+    "promql20": "e0d7f32a27c91fe135c66a0dd1ad945c854a37c64b8410174d38a1f91ae78d73"
+  },
+  "cases": {
+    "1": {
+      "first": {
+        "native": {
+          "httpMs": 1.7841255,
+          "cpuMs": 2.698753,
+          "bodyBytes": 6849.0,
+          "rssRiseBytes": 88064.0,
+          "peakRssBytes": 80998400.0,
+          "mainCacheReferencedPeakBytes": 13088.0,
+          "storedPositions": 3600.0
+        },
+        "promql": {
+          "httpMs": 63.9531595,
+          "cpuMs": 66.8603505,
+          "bodyBytes": 1886.0,
+          "rssRiseBytes": 4749312.0,
+          "peakRssBytes": 86761472.0,
+          "mainCacheReferencedPeakBytes": 219848.0,
+          "storedPositions": 775477.0
+        },
+        "pairedPromQLToNativeLatency": 35.72245366976633
+      },
+      "repeat": {
+        "native": {
+          "httpMs": 1.20432,
+          "cpuMs": 2.41316575,
+          "bodyBytes": 6849.0,
+          "rssRiseBytes": 0.0,
+          "peakRssBytes": 80998400.0,
+          "mainCacheReferencedPeakBytes": 13088.0,
+          "storedPositions": 3600.0
+        },
+        "promql": {
+          "httpMs": 62.3112725,
+          "cpuMs": 65.423027,
+          "bodyBytes": 1886.0,
+          "rssRiseBytes": 4096.0,
+          "peakRssBytes": 86765568.0,
+          "mainCacheReferencedPeakBytes": 219848.0,
+          "storedPositions": 775477.0
+        },
+        "pairedPromQLToNativeLatency": 52.87473335909872
+      }
+    },
+    "20": {
+      "first": {
+        "native": {
+          "httpMs": 9.706786,
+          "cpuMs": 16.420563,
+          "bodyBytes": 32077.0,
+          "rssRiseBytes": 4306944.0,
+          "peakRssBytes": 85430272.0,
+          "mainCacheReferencedPeakBytes": 377212.0,
+          "storedPositions": 72000.0
+        },
+        "promql": {
+          "httpMs": 1246.476167,
+          "cpuMs": 1279.68834,
+          "bodyBytes": 36451.0,
+          "rssRiseBytes": 6545408.0,
+          "peakRssBytes": 87652352.0,
+          "mainCacheReferencedPeakBytes": 224360.0,
+          "storedPositions": 14768259.0
+        },
+        "pairedPromQLToNativeLatency": 128.35366101031553
+      },
+      "repeat": {
+        "native": {
+          "httpMs": 7.5971135,
+          "cpuMs": 9.167636,
+          "bodyBytes": 32076.75,
+          "rssRiseBytes": 24576.0,
+          "peakRssBytes": 85454848.0,
+          "mainCacheReferencedPeakBytes": 400116.0,
+          "storedPositions": 72000.0
+        },
+        "promql": {
+          "httpMs": 1200.763352,
+          "cpuMs": 1227.75946225,
+          "bodyBytes": 36451.0,
+          "rssRiseBytes": 4096.0,
+          "peakRssBytes": 87685120.0,
+          "mainCacheReferencedPeakBytes": 226616.0,
+          "storedPositions": 14768259.0
+        },
+        "pairedPromQLToNativeLatency": 157.71359835739042
+      }
+    }
+  },
+  "requestFields": [
+    "ns",
+    "cpuNs",
+    "bodyBytes",
+    "pressureBefore",
+    "pressureAfter"
+  ],
+  "observedAdditionalFields": [
+    "openRssBytes",
+    "peakRssBytes",
+    "globalPinnedPeakBytes",
+    "readBytes"
+  ],
+  "launches": [
+    {
+      "suite": "time",
+      "metrics": 1,
+      "engine": "native",
+      "pair": 1,
+      "arm": 1,
+      "pointsByTier": [3600, 0, 0],
+      "firstRequestWork": null,
+      "requests": [
+        [2743857, 2511671, 6849, 1.68, 1.68],
+        [1162680, 2029098, 6849, 1.68, 1.68],
+        [1107270, 1981085, 6849, 1.68, 1.68]
+      ]
+    },
+    {
+      "suite": "time",
+      "metrics": 1,
+      "engine": "native",
+      "pair": 2,
+      "arm": 2,
+      "pointsByTier": [3600, 0, 0],
+      "firstRequestWork": null,
+      "requests": [
+        [1489057, 2328990, 6849, 1.66, 1.66],
+        [1205390, 2402540, 6849, 1.66, 1.66],
+        [1205660, 2360780, 6849, 1.66, 1.66]
+      ]
+    },
+    {
+      "suite": "time",
+      "metrics": 1,
+      "engine": "native",
+      "pair": 3,
+      "arm": 1,
+      "pointsByTier": [3600, 0, 0],
+      "firstRequestWork": null,
+      "requests": [
+        [1605497, 2885835, 6848, 1.36, 1.36],
+        [1175340, 2265071, 6849, 1.36, 1.36],
+        [1230890, 2624272, 6849, 1.36, 1.36]
+      ]
+    },
+    {
+      "suite": "time",
+      "metrics": 1,
+      "engine": "native",
+      "pair": 4,
+      "arm": 2,
+      "pointsByTier": [3600, 0, 0],
+      "firstRequestWork": null,
+      "requests": [
+        [1962754, 3065004, 6849, 1.47, 1.47],
+        [1545517, 2674191, 6848, 1.47, 1.47],
+        [1394639, 2454078, 6849, 1.47, 1.47]
+      ]
+    },
+    {
+      "suite": "time",
+      "metrics": 1,
+      "engine": "promql",
+      "pair": 1,
+      "arm": 2,
+      "pointsByTier": null,
+      "firstRequestWork": null,
+      "requests": [
+        [64261277, 66865497, 1886, 1.37, 1.37],
+        [62286513, 65287269, 1886, 1.37, 1.37],
+        [62363862, 63588195, 1886, 1.37, 1.37]
+      ]
+    },
+    {
+      "suite": "time",
+      "metrics": 1,
+      "engine": "promql",
+      "pair": 2,
+      "arm": 1,
+      "pointsByTier": null,
+      "firstRequestWork": null,
+      "requests": [
+        [64279046, 66855204, 1886, 2.03, 2.03],
+        [70447807, 73686823, 1886, 2.03, 2.03],
+        [62880448, 64246786, 1886, 2.03, 2.03]
+      ]
+    },
+    {
+      "suite": "time",
+      "metrics": 1,
+      "engine": "promql",
+      "pair": 3,
+      "arm": 2,
+      "pointsByTier": null,
+      "firstRequestWork": null,
+      "requests": [
+        [62644100, 64125839, 1886, 2.2, 2.2],
+        [61375880, 68511054, 1886, 2.2, 2.2],
+        [60947704, 62916234, 1886, 2.2, 2.2]
+      ]
+    },
+    {
+      "suite": "time",
+      "metrics": 1,
+      "engine": "promql",
+      "pair": 4,
+      "arm": 1,
+      "pointsByTier": null,
+      "firstRequestWork": null,
+      "requests": [
+        [63645042, 70135980, 1886, 1.8, 1.8],
+        [62621410, 65758330, 1886, 1.8, 1.8],
+        [61973305, 64506490, 1886, 1.8, 1.8]
+      ]
+    },
+    {
+      "suite": "memory",
+      "metrics": 1,
+      "engine": "native",
+      "pair": 1,
+      "arm": 1,
+      "pointsByTier": [3600, 0, 0],
+      "firstRequestWork": null,
+      "requests": [
+        [2651119, 3898379, 6846, 1.93, 1.93, 81035264, 81125376, 13088, 0],
+        [1351349, 2305071, 6849, 1.93, 1.93, 81125376, 81125376, 13088, 0]
+      ]
+    },
+    {
+      "suite": "memory",
+      "metrics": 1,
+      "engine": "native",
+      "pair": 2,
+      "arm": 2,
+      "pointsByTier": [3600, 0, 0],
+      "firstRequestWork": null,
+      "requests": [
+        [2233092, 3474222, 6845, 1.31, 1.31, 80080896, 80166912, 13088, 0],
+        [1586837, 2941937, 6846, 1.31, 1.31, 80166912, 80166912, 13088, 0]
+      ]
+    },
+    {
+      "suite": "memory",
+      "metrics": 1,
+      "engine": "native",
+      "pair": 3,
+      "arm": 1,
+      "pointsByTier": [3600, 0, 0],
+      "firstRequestWork": null,
+      "requests": [
+        [2152323, 3082441, 6849, 1.44, 1.44, 81661952, 81813504, 229664, 0],
+        [1427298, 2565490, 6849, 1.44, 1.44, 81813504, 81813504, 229664, 0]
+      ]
+    },
+    {
+      "suite": "memory",
+      "metrics": 1,
+      "engine": "native",
+      "pair": 4,
+      "arm": 2,
+      "pointsByTier": [3600, 0, 0],
+      "firstRequestWork": null,
+      "requests": [
+        [3039905, 4910895, 6849, 0.89, 0.89, 80785408, 80871424, 13088, 0],
+        [1623517, 2697331, 6846, 0.89, 0.89, 80871424, 80871424, 13088, 0]
+      ]
+    },
+    {
+      "suite": "memory",
+      "metrics": 1,
+      "engine": "promql",
+      "pair": 1,
+      "arm": 2,
+      "pointsByTier": null,
+      "firstRequestWork": null,
+      "requests": [
+        [82720627, 86157933, 1886, 1.58, 1.29, 82780160, 87523328, 219848, 0],
+        [62257543, 63726761, 1886, 1.29, 1.29, 87523328, 87523328, 219848, 0]
+      ]
+    },
+    {
+      "suite": "memory",
+      "metrics": 1,
+      "engine": "promql",
+      "pair": 2,
+      "arm": 1,
+      "pointsByTier": null,
+      "firstRequestWork": null,
+      "requests": [
+        [73504683, 75847806, 1886, 1.96, 1.96, 80785408, 85700608, 3272, 0],
+        [64352726, 65512866, 1886, 1.96, 1.96, 85700608, 85708800, 3272, 0]
+      ]
+    },
+    {
+      "suite": "memory",
+      "metrics": 1,
+      "engine": "promql",
+      "pair": 3,
+      "arm": 2,
+      "pointsByTier": null,
+      "firstRequestWork": null,
+      "requests": [
+        [102924733, 108326409, 1886, 1.18, 1.18, 82149376, 86904832, 219848, 0],
+        [63937780, 66963312, 1886, 1.18, 0.96, 86904832, 86904832, 219848, 0]
+      ]
+    },
+    {
+      "suite": "memory",
+      "metrics": 1,
+      "engine": "promql",
+      "pair": 4,
+      "arm": 1,
+      "pointsByTier": null,
+      "firstRequestWork": null,
+      "requests": [
+        [107993681, 113571110, 1886, 1.33, 1.33, 81944576, 86618112, 219848, 0],
+        [65526437, 68332226, 1886, 1.33, 1.33, 86618112, 86626304, 219848, 0]
+      ]
+    },
+    {
+      "suite": "work",
+      "metrics": 1,
+      "engine": "native",
+      "pair": 1,
+      "arm": 1,
+      "pointsByTier": [3600, 0, 0],
+      "firstRequestWork": null,
+      "requests": [
+        [2486320, 4623975, 6849, 2.0, 2.0, 82374656, 82460672, 234176, 0],
+        [1595117, 2789991, 6849, 2.0, 2.0, 82460672, 82460672, 234176, 0]
+      ]
+    },
+    {
+      "suite": "work",
+      "metrics": 1,
+      "engine": "native",
+      "pair": 2,
+      "arm": 2,
+      "pointsByTier": [3600, 0, 0],
+      "firstRequestWork": null,
+      "requests": [
+        [2373760, 3634892, 6849, 1.62, 1.62, 81920000, 82006016, 229664, 0],
+        [1538437, 2579702, 6845, 1.62, 1.62, 82006016, 82010112, 229664, 0]
+      ]
+    },
+    {
+      "suite": "work",
+      "metrics": 1,
+      "engine": "promql",
+      "pair": 1,
+      "arm": 2,
+      "pointsByTier": [775477, 0, 0, 0, 0],
+      "firstRequestWork": {
+        "acquiredPages": 1473,
+        "pinnedReplayPoints": 0,
+        "codecPrefixPoints": 713891,
+        "cursorsOpened": 1409,
+        "readersOpened": 1409
+      },
+      "requests": [
+        [74677833, 79138345, 3900, 1.63, 1.63, 82042880, 87187456, 224360, 0],
+        [63225046, 66396020, 3897, 1.63, 1.63, 87187456, 87187456, 224360, 0]
+      ]
+    },
+    {
+      "suite": "work",
+      "metrics": 1,
+      "engine": "promql",
+      "pair": 2,
+      "arm": 1,
+      "pointsByTier": [775477, 0, 0, 0, 0],
+      "firstRequestWork": {
+        "acquiredPages": 1473,
+        "pinnedReplayPoints": 0,
+        "codecPrefixPoints": 713891,
+        "cursorsOpened": 1409,
+        "readersOpened": 1409
+      },
+      "requests": [
+        [102097190, 107671739, 3900, 1.98, 1.98, 82141184, 87142400, 224360, 0],
+        [63273946, 66712657, 3897, 1.98, 1.98, 87142400, 87142400, 224360, 0]
+      ]
+    },
+    {
+      "suite": "time",
+      "metrics": 20,
+      "engine": "native",
+      "pair": 1,
+      "arm": 1,
+      "pointsByTier": [72000, 0, 0],
+      "firstRequestWork": null,
+      "requests": [
+        [10038159, 18094007, 32075, 1.33, 1.33],
+        [7795837, 9189695, 32079, 1.33, 1.33],
+        [7569919, 9449625, 32079, 1.33, 1.33]
+      ]
+    },
+    {
+      "suite": "time",
+      "metrics": 20,
+      "engine": "native",
+      "pair": 2,
+      "arm": 2,
+      "pointsByTier": [72000, 0, 0],
+      "firstRequestWork": null,
+      "requests": [
+        [9730111, 16247661, 32078, 2.63, 2.16],
+        [7732777, 10096933, 32079, 2.16, 2.16],
+        [7521869, 8829805, 32079, 2.16, 2.16]
+      ]
+    },
+    {
+      "suite": "time",
+      "metrics": 20,
+      "engine": "native",
+      "pair": 3,
+      "arm": 1,
+      "pointsByTier": [72000, 0, 0],
+      "firstRequestWork": null,
+      "requests": [
+        [9683461, 16593465, 32078, 2.16, 2.16],
+        [7655268, 9431957, 32077, 2.16, 2.16],
+        [7277851, 8599267, 32072, 2.16, 2.16]
+      ]
+    },
+    {
+      "suite": "time",
+      "metrics": 20,
+      "engine": "native",
+      "pair": 4,
+      "arm": 2,
+      "pointsByTier": [72000, 0, 0],
+      "firstRequestWork": null,
+      "requests": [
+        [8506100, 14847811, 32076, 1.35, 1.35],
+        [7692888, 9049836, 32076, 1.35, 1.35],
+        [7440920, 8741874, 32073, 1.35, 1.35]
+      ]
+    },
+    {
+      "suite": "time",
+      "metrics": 20,
+      "engine": "promql",
+      "pair": 1,
+      "arm": 2,
+      "pointsByTier": null,
+      "firstRequestWork": null,
+      "requests": [
+        [1209062038, 1242092855, 36451, 1.81, 1.48],
+        [1197763120, 1222850569, 36451, 1.48, 1.94],
+        [1221905114, 1252314466, 36451, 1.94, 1.94]
+      ]
+    },
+    {
+      "suite": "time",
+      "metrics": 20,
+      "engine": "promql",
+      "pair": 2,
+      "arm": 1,
+      "pointsByTier": null,
+      "firstRequestWork": null,
+      "requests": [
+        [1207715310, 1238012954, 36451, 2.31, 1.89],
+        [1188656006, 1211731799, 36451, 1.89, 1.89],
+        [1216165873, 1244098405, 36451, 1.89, 2.63]
+      ]
+    },
+    {
+      "suite": "time",
+      "metrics": 20,
+      "engine": "promql",
+      "pair": 3,
+      "arm": 2,
+      "pointsByTier": null,
+      "firstRequestWork": null,
+      "requests": [
+        [1283890296, 1322018063, 36451, 1.76, 2.35],
+        [1203119082, 1229936581, 36451, 2.35, 1.92],
+        [1195112447, 1225271064, 36451, 1.92, 1.92]
+      ]
+    },
+    {
+      "suite": "time",
+      "metrics": 20,
+      "engine": "promql",
+      "pair": 4,
+      "arm": 1,
+      "pointsByTier": null,
+      "firstRequestWork": null,
+      "requests": [
+        [1291551895, 1317283825, 36451, 1.57, 2.01],
+        [1198520780, 1222849089, 36451, 2.01, 2.01],
+        [1189321506, 1214365226, 36451, 2.01, 1.65]
+      ]
+    },
+    {
+      "suite": "memory",
+      "metrics": 20,
+      "engine": "native",
+      "pair": 1,
+      "arm": 1,
+      "pointsByTier": [72000, 0, 0],
+      "firstRequestWork": null,
+      "requests": [
+        [12024212, 19930444, 32080, 1.65, 1.65, 80744448, 84606976, 268304, 0],
+        [10792643, 12381879, 32076, 1.65, 1.65, 84606976, 84631552, 291208, 0]
+      ]
+    },
+    {
+      "suite": "memory",
+      "metrics": 20,
+      "engine": "native",
+      "pair": 2,
+      "arm": 2,
+      "pointsByTier": [72000, 0, 0],
+      "firstRequestWork": null,
+      "requests": [
+        [18481590, 29233296, 32080, 1.55, 1.55, 82305024, 86253568, 486120, 0],
+        [13676179, 16558596, 32080, 1.55, 1.55, 86253568, 86278144, 512296, 0]
+      ]
+    },
+    {
+      "suite": "memory",
+      "metrics": 20,
+      "engine": "native",
+      "pair": 3,
+      "arm": 1,
+      "pointsByTier": [72000, 0, 0],
+      "firstRequestWork": null,
+      "requests": [
+        [12771677, 23829184, 32081, 1.27, 1.27, 81932288, 88694784, 492664, 0],
+        [9146186, 10715963, 32070, 1.27, 1.27, 88694784, 88719360, 509024, 0]
+      ]
+    },
+    {
+      "suite": "memory",
+      "metrics": 20,
+      "engine": "native",
+      "pair": 4,
+      "arm": 2,
+      "pointsByTier": [72000, 0, 0],
+      "firstRequestWork": null,
+      "requests": [
+        [11253529, 19945047, 32074, 1.79, 1.79, 79814656, 84480000, 248672, 0],
+        [9882590, 12034835, 32077, 1.79, 1.79, 84480000, 84557824, 287936, 0]
+      ]
+    },
+    {
+      "suite": "memory",
+      "metrics": 20,
+      "engine": "promql",
+      "pair": 1,
+      "arm": 2,
+      "pointsByTier": null,
+      "firstRequestWork": null,
+      "requests": [
+        [1268323609, 1297031014, 36451, 1.35, 1.1, 81768448, 87605248, 224360, 0],
+        [1233149444, 1258647527, 36451, 1.1, 1.81, 87605248, 87670784, 224360, 0]
+      ]
+    },
+    {
+      "suite": "memory",
+      "metrics": 20,
+      "engine": "promql",
+      "pair": 2,
+      "arm": 1,
+      "pointsByTier": null,
+      "firstRequestWork": null,
+      "requests": [
+        [1252235381, 1283278723, 36451, 1.48, 1.21, 80093184, 87482368, 224360, 0],
+        [1291264995, 1319798601, 36451, 1.21, 1.21, 87482368, 87490560, 228872, 0]
+      ]
+    },
+    {
+      "suite": "memory",
+      "metrics": 20,
+      "engine": "promql",
+      "pair": 3,
+      "arm": 2,
+      "pointsByTier": null,
+      "firstRequestWork": null,
+      "requests": [
+        [1263087508, 1294667260, 36451, 1.59, 1.59, 81973248, 87699456, 228872, 0],
+        [1273729421, 1298928434, 36451, 1.59, 1.48, 87699456, 87699456, 228872, 0]
+      ]
+    },
+    {
+      "suite": "memory",
+      "metrics": 20,
+      "engine": "promql",
+      "pair": 4,
+      "arm": 1,
+      "pointsByTier": null,
+      "firstRequestWork": null,
+      "requests": [
+        [1305682605, 1340774264, 36451, 1.59, 1.59, 80531456, 87785472, 224360, 0],
+        [1270664178, 1298688038, 36451, 1.59, 1.3, 87785472, 87785472, 224360, 0]
+      ]
+    },
+    {
+      "suite": "work",
+      "metrics": 20,
+      "engine": "native",
+      "pair": 1,
+      "arm": 1,
+      "pointsByTier": [72000, 0, 0],
+      "firstRequestWork": null,
+      "requests": [
+        [9328705, 15411433, 32073, 1.2, 1.2, 80920576, 83464192, 265032, 0],
+        [7966576, 9977934, 32076, 1.2, 1.2, 83464192, 83488768, 287936, 0]
+      ]
+    },
+    {
+      "suite": "work",
+      "metrics": 20,
+      "engine": "native",
+      "pair": 2,
+      "arm": 2,
+      "pointsByTier": [72000, 0, 0],
+      "firstRequestWork": null,
+      "requests": [
+        [9687131, 16650696, 32074, 1.62, 1.62, 80875520, 84369408, 271576, 0],
+        [9466503, 11091006, 32074, 1.62, 1.62, 84369408, 84398080, 287936, 0]
+      ]
+    },
+    {
+      "suite": "work",
+      "metrics": 20,
+      "engine": "promql",
+      "pair": 1,
+      "arm": 2,
+      "pointsByTier": [14768259, 0, 0, 0, 0],
+      "firstRequestWork": {
+        "acquiredPages": 29468,
+        "pinnedReplayPoints": 0,
+        "codecPrefixPoints": 14470805,
+        "cursorsOpened": 27920,
+        "readersOpened": 27920
+      },
+      "requests": [
+        [1256563576, 1285624214, 38499, 1.52, 1.24, 80875520, 87777280, 224360, 0],
+        [1203262469, 1230157818, 38496, 1.24, 1.24, 87777280, 87777280, 224360, 0]
+      ]
+    },
+    {
+      "suite": "work",
+      "metrics": 20,
+      "engine": "promql",
+      "pair": 2,
+      "arm": 1,
+      "pointsByTier": [14768259, 0, 0, 0, 0],
+      "firstRequestWork": {
+        "acquiredPages": 29468,
+        "pinnedReplayPoints": 0,
+        "codecPrefixPoints": 14470805,
+        "cursorsOpened": 27920,
+        "readersOpened": 27920
+      },
+      "requests": [
+        [1249118408, 1279788894, 38497, 1.34, 1.34, 79974400, 87289856, 224360, 0],
+        [1237469834, 1265341882, 38497, 1.34, 1.1, 87289856, 87289856, 224360, 0]
+      ]
+    }
+  ],
+  "twentyGaugeQuantileScreen": {
+    "sourceCommit": "d5404088eb003de3ceff7b2d17297cd8a1c8dae1",
+    "binarySha256": "fe0118277484030355ff4c784a57106bd232ef8f23bbc1cee24e2c96be785234",
+    "populationSha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+    "workload": "Twenty positive finite integer gauges at tier 0 over one hour, with sixty adjacent one-minute output windows. The minimum, midpoint median, and maximum of each separately sorted population are exact oracles for the literal quantiles 0, 0.5 and 1 on this data. Native min and max select by magnitude. Native median uses the middle order statistics.",
+    "methods": "Timing comparison on the current general PromQL evaluator. The private single-gauge median trial is ineligible at this width. Four sets used a fresh restore per shape and endpoint. Both the endpoint order and the quantile order reversed on alternating sets. Each launch sent one first query and two repeats. Rank by the median of paired PromQL minus native elapsed milliseconds on the mean of the two repeats. Each HTTP body was checked for the generated value, tick and series identity. A native percentile computes a tail average. Native min, median and max provide the counterparts on this population.",
+    "checkedResponses": 72,
+    "checkedValues": 86400,
+    "canonicalAnswersSha256": {
+      "min": "75dfa41fa7a2e4b53faa2c1f5a2b9e70829e0771871086dbe86ca501e10df599",
+      "median": "978db8b91301e725d7d2e7fe3ebbb9ca2dba09cf82e380c0faf22ed6f79024bf",
+      "max": "979bb90ffdba1f99d899dc2e646b93000f5954992774929f1dbdbcc75e3e3bc7"
+    },
+    "summary": [
+      {
+        "quantile": 0.5,
+        "native": "median",
+        "nativeRepeatMs": 7.703221,
+        "promqlRepeatMs": 1185.583058,
+        "pairedRepeatExcessMs": [
+          1181.515548,
+          1202.703876,
+          1174.397406,
+          1173.218075
+        ],
+        "medianPairedExcessMs": 1177.956477,
+        "medianPairedMultiple": 155.453713
+      },
+      {
+        "quantile": 0.0,
+        "native": "min",
+        "nativeRepeatMs": 4.405495,
+        "promqlRepeatMs": 1174.838977,
+        "pairedRepeatExcessMs": [
+          1162.607767,
+          1160.321044,
+          1214.155794,
+          1178.354553
+        ],
+        "medianPairedExcessMs": 1170.48116,
+        "medianPairedMultiple": 268.702007
+      },
+      {
+        "quantile": 1.0,
+        "native": "max",
+        "nativeRepeatMs": 4.430429,
+        "promqlRepeatMs": 1128.898061,
+        "pairedRepeatExcessMs": [
+          1126.167169,
+          1134.094601,
+          1122.959588,
+          1119.42554
+        ],
+        "medianPairedExcessMs": 1124.563378,
+        "medianPairedMultiple": 254.083481
+      }
+    ],
+    "requestFields": [
+      "ns",
+      "cpuNs",
+      "bodyBytes",
+      "pressureBefore",
+      "pressureAfter"
+    ],
+    "restoreFields": [
+      "set",
+      "quantile",
+      "api",
+      "requestsInLaunchOrder"
+    ],
+    "restores": [
+      [1,"0","native",[[7828417,11956797,30857,1.67,1.67],[4511425,6416521,30861,1.67,1.67],[4325446,5620624,30859,1.67,1.67]]],
+      [1,"0","promql",[[1242748332,1272986571,35273,1.36,1.66],[1167924897,1197323595,35273,1.66,1.66],[1166127509,1189847651,35273,1.66,1.36]]],
+      [1,"0.5","native",[[9267058,16429512,32078,1.11,1.11],[7781977,12150497,32076,1.11,1.11],[7494757,8857675,32073,1.11,1.11]]],
+      [1,"0.5","promql",[[1196532558,1222915180,36451,1.81,1.81],[1183843123,1209845021,36451,1.81,1.48],[1194464707,1218248202,36451,1.48,1.21]]],
+      [1,"1","native",[[6092065,13585816,30896,1.72,1.72],[4416615,5716511,30897,1.72,1.72],[4127447,5162743,30896,1.72,1.72]]],
+      [1,"1","promql",[[1150294901,1178084698,35273,1.72,1.41],[1129561053,1154899638,35273,1.41,1.15],[1131317347,1156826447,35273,1.15,1.15]]],
+      [2,"1","promql",[[1148114914,1180254744,35273,1.48,1.21],[1131991351,1161557086,35273,1.21,1.21],[1145894455,1169448594,35273,1.21,0.99]]],
+      [2,"1","native",[[7687346,16463073,30895,2.44,2.44],[4842332,6189933,30897,2.44,2.44],[4854272,6142016,30894,2.44,2.44]]],
+      [2,"0.5","promql",[[1262617767,1296994636,36451,2.44,2.0],[1211682722,1243920957,36451,2.0,1.64],[1209261180,1241577540,36451,1.64,1.64]]],
+      [2,"0.5","native",[[9449585,18144153,32078,1.88,1.88],[7938265,9945646,32078,1.88,1.88],[7597886,8961476,32078,1.88,1.88]]],
+      [2,"0","promql",[[1234382604,1265928260,35273,1.54,2.17],[1171084704,1200803630,35273,2.17,1.77],[1158342492,1187362571,35273,1.77,1.77]]],
+      [2,"0","native",[[5975475,13662716,30860,1.45,1.45],[4597562,6045519,30860,1.45,1.45],[4187546,5526896,30861,1.45,1.45]]],
+      [3,"0","native",[[5236709,10973838,30857,2.27,2.27],[4571513,6112101,30861,2.27,2.27],[4380865,5720053,30857,2.27,2.27]]],
+      [3,"0","promql",[[1220241514,1251935465,35273,1.86,1.52],[1197599550,1223731759,35273,1.52,1.52],[1239664417,1264166600,35273,1.52,1.79]]],
+      [3,"0.5","native",[[9469045,16933223,32077,1.46,1.46],[7763365,9525261,32070,1.46,1.46],[7466226,8960921,32078,1.46,1.46]]],
+      [3,"0.5","promql",[[1313499633,1344849398,36451,1.2,1.2],[1182479977,1206755813,36451,1.2,1.52],[1181544426,1206327879,36451,1.52,1.25]]],
+      [3,"1","native",[[6814690,14810965,30895,1.02,1.02],[4478824,5881007,30896,1.02,1.02],[4315844,5829001,30896,1.02,1.02]]],
+      [3,"1","promql",[[1148932253,1180668956,35273,1.02,1.74],[1135194418,1164864215,35273,1.74,1.42],[1119519426,1145078893,35273,1.42,1.42]]],
+      [4,"1","promql",[[1197570919,1225941680,35273,1.16,1.68],[1122406520,1150646981,35273,1.68,1.68],[1125371606,1149729114,35273,1.68,1.37]]],
+      [4,"1","native",[[5253679,11635547,30895,1.12,1.12],[4636963,6405401,30895,1.12,1.12],[4290084,5662185,30896,1.12,1.12]]],
+      [4,"0.5","promql",[[1209903310,1239962119,36451,1.12,1.46],[1177690186,1205512329,36451,1.46,1.2],[1184329720,1209598357,36451,1.2,1.2]]],
+      [4,"0.5","native",[[9313734,16794512,32075,0.98,0.98],[7928143,10251872,32078,0.98,0.98],[7655614,9050319,32075,0.98,0.98]]],
+      [4,"0","promql",[[1200023181,1235910264,35273,1.71,1.4],[1182154442,1212901798,35273,1.4,1.4],[1183149061,1212261495,35273,1.4,2.05]]],
+      [4,"0","native",[[6951518,13858333,30858,1.86,1.86],[4357643,5619131,30861,1.86,1.86],[4236754,5477087,30859,1.86,1.86]]]
+    ]
+  }
+}

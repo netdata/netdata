@@ -36,6 +36,52 @@ if(ENABLE_DBENGINE)
     )
 endif()
 
+if(ENABLE_PROMQL)
+    list(APPEND API_PLUGIN_FILES
+        src/web/api/promql/memory.h
+        src/web/api/promql/backing.h
+        src/web/api/promql/backing.c
+        src/web/api/promql/checkpoint.h
+        src/web/api/promql/checkpoint.c
+        src/web/api/promql/body.h
+        src/web/api/promql/body.c
+        src/web/api/promql/aclk-source.h
+        src/web/api/promql/aclk-source.c
+        src/web/api/promql/aclk-source-test.c
+        src/web/api/promql/json.h
+        src/web/api/promql/json.c
+        src/web/api/promql/keys.h
+        src/web/api/promql/keys.c
+        src/web/api/promql/notes.h
+        src/web/api/promql/notes.c
+        src/web/api/promql/request.h
+        src/web/api/promql/request.c
+        src/web/api/promql/request-test.c
+        src/web/api/promql/api.h
+        src/web/api/promql/api-internal.h
+        src/web/api/promql/qualification.h
+        src/web/api/promql/api.c
+        src/web/api/promql/api-test.c
+        src/web/api/promql/live-test.c
+        src/web/api/promql/host-test.c
+        src/web/api/promql/discovery.c
+        src/web/api/promql/output.h
+        src/web/api/promql/output.c
+        src/web/api/promql/output-test.c
+        src/web/api/promql/operations.h
+        src/web/api/promql/operations.c
+        src/web/api/promql/operations-test.c
+        src/web/api/promql/provider.h
+        src/web/api/promql/provider-internal.h
+        src/database/contexts/rrdcontext-promql.c
+        src/database/contexts/rrdcontext-promql.h
+        src/web/api/promql/metadata.c
+        src/web/api/promql/metadata-test.c
+        src/web/api/promql/provider.c
+        src/web/api/promql/provider-test.c
+    )
+endif()
+
 set(NETDATA_FILES
         ${COLLECTORS_ALL_FILES}
         ${DAEMON_FILES}
@@ -216,3 +262,45 @@ target_link_libraries(netdata PRIVATE
 )
 
 netdata_add_protobuf(netdata)
+
+if(ENABLE_PROMQL)
+    target_include_directories(netdata PRIVATE "${CMAKE_SOURCE_DIR}/src/crates/promql-engine/include")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_INTERPROCEDURAL_OPTIMIZATION
+       AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 15)
+        # LLVMgold before 15 tries to parse newer Rust bitcode even in native ELF objects.
+        # Strip only the link copy so Cargo's archive and C/C++ LTO remain intact.
+        set(_nd_promql_native "${CMAKE_CURRENT_BINARY_DIR}/libnetdata_promql_native.a")
+        add_custom_command(OUTPUT "${_nd_promql_native}"
+                COMMAND "${CMAKE_OBJCOPY}" -R .llvmbc "$<TARGET_FILE:netdata_promql_engine-static>" "${_nd_promql_native}"
+                DEPENDS netdata_promql_engine-static
+                VERBATIM)
+        add_custom_target(promql-native-archive DEPENDS "${_nd_promql_native}")
+        add_dependencies(netdata promql-native-archive)
+        target_link_libraries(netdata PRIVATE "${_nd_promql_native}"
+                "$<TARGET_PROPERTY:netdata_promql_engine-static,INTERFACE_LINK_LIBRARIES>")
+        target_link_options(netdata PRIVATE "$<TARGET_PROPERTY:netdata_promql_engine-static,INTERFACE_LINK_OPTIONS>")
+    else()
+        target_link_libraries(netdata PRIVATE netdata_promql_engine)
+    endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "MSYS")
+        # MSYS startup lacks the PE TLS directory used by native UCRT Rust.
+        # Take only its loader records, leaving startup and atexit to MSYS.
+        get_filename_component(_nd_rust_bin "${RUSTC_EXECUTABLE}" DIRECTORY)
+        set(_nd_crt "${_nd_rust_bin}/../lib/libmingw32.a")
+        if(EXISTS "${_nd_crt}")
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_nd_crt}")
+            execute_process(COMMAND "${CMAKE_AR}" t "${_nd_crt}" OUTPUT_VARIABLE _nd_members)
+            string(REGEX MATCH "[A-Za-z0-9_-]*tlssup[.]o" _nd_tls "${_nd_members}")
+            if(NOT _nd_tls)
+                message(FATAL_ERROR "Missing PE TLS support in ${_nd_crt}")
+            endif()
+            add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${_nd_tls}"
+                    COMMAND "${CMAKE_AR}" x "${_nd_crt}" "${_nd_tls}"
+                    DEPENDS "${_nd_crt}" VERBATIM)
+            target_sources(netdata PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/${_nd_tls}")
+        endif()
+    endif()
+    if(ENABLE_PROMQL_QUALIFICATION)
+        target_compile_definitions(netdata PRIVATE NETDATA_PROMQL_QUALIFICATION=1)
+    endif()
+endif()

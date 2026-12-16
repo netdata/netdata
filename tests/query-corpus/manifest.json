@@ -1,5 +1,77 @@
 [
   {
+    "name": "PromQL/identity",
+    "proves": "the exact generated context name and the complete host and chart label set identify both children through the PromQL endpoint"
+  },
+  {
+    "name": "PromQL/alias-match",
+    "proves": "the underscore metric alias with a dashboard-style host regex and dimension equality selects only the matching child and preserves its requested metric name"
+  },
+  {
+    "name": "PromQL/selector",
+    "proves": "a plain PromQL selector returns the generated gauge at each evaluation time and omits an explicit stale slot"
+  },
+  {
+    "name": "PromQL/average",
+    "proves": "avg_over_time averages the present generated values in each left-open right-closed window and omits an empty window"
+  },
+  {
+    "name": "PromQL/count",
+    "proves": "count_over_time returns the number of present generated samples in each left-open right-closed window and omits an empty window"
+  },
+  {
+    "name": "PromQL/sum",
+    "proves": "sum_over_time sums the present generated values in each left-open right-closed window and omits an empty window"
+  },
+  {
+    "name": "PromQL/present",
+    "proves": "present_over_time returns one for occupied generated windows and omits an empty window"
+  },
+  {
+    "name": "PromQL/stdvar",
+    "proves": "stdvar_over_time returns the population variance of the present generated samples in each window"
+  },
+  {
+    "name": "PromQL/stddev",
+    "proves": "stddev_over_time returns the square root of the population variance of the present generated samples in each window"
+  },
+  {
+    "name": "PromQL/forced-tier",
+    "proves": "instant and range requests with an explicit tier count only that tier’s stored records and return no series before its first record, even when finer data exists"
+  },
+  {
+    "name": "PromQL/min",
+    "proves": "min_over_time returns the smallest present generated value in each window and omits empty windows"
+  },
+  {
+    "name": "PromQL/max",
+    "proves": "max_over_time returns the largest present generated value in each window and omits empty windows"
+  },
+  {
+    "name": "PromQL/last",
+    "proves": "last_over_time preserves the selected metric name and returns the latest present value at each evaluation across gaps and overlapping windows"
+  },
+  {
+    "name": "PromQL/idelta",
+    "proves": "idelta subtracts the two latest present gauge samples in each window and omits windows containing fewer than two"
+  },
+  {
+    "name": "PromQL/rate",
+    "proves": "rate on the dense generated counters returns the mean of the intervening increments across slope changes and a reset"
+  },
+  {
+    "name": "PromQL/irate",
+    "proves": "irate returns the last one-second counter increment across resets and overlapping windows"
+  },
+  {
+    "name": "PromQL/counter-level",
+    "proves": "a plain counter selector reconstructs the generated cumulative level and starts a new level on the flagged reset"
+  },
+  {
+    "name": "PromQL/host-scope",
+    "proves": "the host-scoped PromQL endpoint returns only the specified generated child with its complete series identity"
+  },
+  {
     "name": "W/anomaly-gaps",
     "proves": "anomaly-rate weights count missing samples as zero without changing ordinary value weights"
   },
