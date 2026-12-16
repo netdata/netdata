@@ -129,12 +129,14 @@ func TestCollector_QueryErrors(t *testing.T) {
 	}
 }
 
-func TestCollector_VersionErrors(t *testing.T) {
+func TestCollector_Version(t *testing.T) {
 	tests := map[string]struct {
 		version   []byte
 		wantError string
 	}{
-		"older than the minimum":    {version: dataVer170Version, wantError: "PgBouncer 1.7.0 is not supported"},
+		"minimum":                   {version: []byte("version\nPgBouncer 1.12.0")},
+		"just below the minimum":    {version: []byte("version\nPgBouncer 1.11.0"), wantError: "PgBouncer 1.11.0 is not supported"},
+		"much older":                {version: dataVer170Version, wantError: "PgBouncer 1.7.0 is not supported"},
 		"version sent as a notice":  {version: []byte("version"), wantError: "no version returned"},
 		"not PgBouncer":             {version: []byte("version\nPostgreSQL 17.2"), wantError: "not PgBouncer"},
 		"response without a number": {version: []byte("version\nPgBouncer"), wantError: "no version number"},
@@ -142,6 +144,13 @@ func TestCollector_VersionErrors(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			c, mock := mockCollector(t)
+
+			if test.wantError == "" {
+				mockExpect(t, mock, queryShowVersion, test.version)
+				expectSnapshot(t, mock)
+				require.NoError(t, c.Check(t.Context()))
+				return
+			}
 
 			// The version is asked again until it is supported.
 			for range 2 {

@@ -107,7 +107,7 @@
   "uiSchema": {
     "dsn": {
       "ui:widget": "password",
-      "ui:help": "- TCP: `postgres://netdata:password@127.0.0.1:6432/pgbouncer`\n- Unix socket, by its directory: `host=/var/run/postgresql port=6432 user=netdata password=password dbname=pgbouncer`\n\nThe password can come from a secret. In a URI, use `${env+urienc:PGBOUNCER_PASSWORD}`, which also encodes special characters. In a literal password, percent-encode them yourself (`@` as `%40`)."
+      "ui:help": "- TCP: `postgres://netdata:password@127.0.0.1:6432/pgbouncer`\n- Unix socket, by its directory: `postgres://netdata:password@/pgbouncer?host=/var/run/postgresql&port=6432`\n\nThe password can come from a secret. In a URI, use `${env+urienc:PGBOUNCER_PASSWORD}`, which also encodes special characters. In a literal password, percent-encode them yourself (`@` as `%40`)."
     },
     "timeout": {
       "ui:help": "Applies to each query separately. Accepts decimals, for example `1.5`."

@@ -131,7 +131,8 @@ modules:
                 |:---|:---|
                 | TCP | `postgres://netdata:password@127.0.0.1:6432/pgbouncer` |
                 | TCP with TLS | `postgres://netdata:password@pgbouncer.example.com:6432/pgbouncer?sslmode=verify-full` |
-                | Unix socket | `host=/var/run/postgresql port=6432 user=netdata password=password dbname=pgbouncer` |
+                | TLS with a private CA | `postgres://netdata:password@pgbouncer.example.com:6432/pgbouncer?sslmode=verify-full&sslrootcert=/etc/ssl/pgbouncer-ca.pem` |
+                | Unix socket | `postgres://netdata:password@/pgbouncer?host=/var/run/postgresql&port=6432` |
 
                 For a Unix socket, `host` is its directory, the `unix_socket_dir` setting of PgBouncer.
 
@@ -181,9 +182,9 @@ modules:
               config: |
                 jobs:
                   - name: local
-                    dsn: 'host=/var/run/postgresql port=6432 user=netdata password=${env:PGBOUNCER_PASSWORD} dbname=pgbouncer'
+                    dsn: 'postgres://netdata:${env+urienc:PGBOUNCER_PASSWORD}@/pgbouncer?host=/var/run/postgresql&port=6432'
             - name: TLS
-              description: PgBouncer on another host, with an encrypted connection and a check of its certificate.
+              description: PgBouncer on another host, with an encrypted connection and a check of its certificate. If your own certificate authority signed it, add `&sslrootcert=` with the path to the CA file.
               config: |
                 jobs:
                   - name: pgbouncer1
@@ -209,14 +210,14 @@ modules:
               Check that PgBouncer is running and that `dsn` has its address. The `listen_addr` and `listen_port` settings of PgBouncer set it. Without `listen_addr`, PgBouncer accepts only Unix socket connections.
           - error: "`dial error: dial unix /tmp/.s.PGSQL.6432: connect: no such file or directory`"
             when: |
-              Often from the stock job, which looks for the socket in `/tmp`.
+              `dsn` has a Unix socket. The stock job, which looks for the socket in `/tmp`, does not log this error.
             cause: |
               There is no Unix socket in that directory. PgBouncer is stopped, or its socket is in another directory.
             fix: |
               Set `host` in `dsn` to the directory in the `unix_socket_dir` setting of PgBouncer. On Debian and Ubuntu it is usually `/var/run/postgresql`.
           - error: "`server error: FATAL: password authentication failed (SQLSTATE 08P01)`"
             when: |
-              With `auth_type = md5` in PgBouncer. Often the first message for an automatically detected PgBouncer, because detected jobs use the password `postgres`.
+              With `auth_type = md5` in PgBouncer. Often the first message for an automatically detected PgBouncer, because detected jobs use the password `postgres`. PgBouncer 1.14 and earlier reports an unknown user as `no such user`.
             cause: |
               The password in `dsn` is wrong, or PgBouncer does not know the user. It reads new users only when it reloads its configuration.
             fix: |
@@ -233,9 +234,16 @@ modules:
               The user can log in but has no access to the admin console.
             fix: |
               Add the user to `stats_users` in `pgbouncer.ini` and reload PgBouncer, as in [Create a monitoring user](#create-a-monitoring-user).
-          - error: "`server error: FATAL: database \"netdata\" does not exist (SQLSTATE 3D000)`"
+          - error: "`server error: FATAL: no such database: netdata (SQLSTATE 08P01)`"
             cause: |
               `dsn` has no database, so its user name is used as one, or it names a database that PgBouncer does not have.
+            fix: |
+              Set the database to `pgbouncer`: end a URI with `/pgbouncer`, or add `dbname=pgbouncer` to a key/value string.
+          - error: "`server error: FATAL: database \"netdata\" does not exist (SQLSTATE 3D000)`"
+            when: |
+              PgBouncer has a `*` entry in `[databases]`, which sends unknown databases to PostgreSQL.
+            cause: |
+              The same as for `no such database`: `dsn` has no database, or a wrong one.
             fix: |
               Set the database to `pgbouncer`: end a URI with `/pgbouncer`, or add `dbname=pgbouncer` to a key/value string.
           - error: "`SHOW VERSION: ERROR: unrecognized configuration parameter \"version\" (SQLSTATE 42704)`"
@@ -255,6 +263,13 @@ modules:
               PgBouncer does not accept TLS connections from clients.
             fix: |
               Turn on TLS in PgBouncer with the `client_tls_sslmode`, `client_tls_key_file`, and `client_tls_cert_file` settings, or remove `sslmode` from `dsn`.
+          - error: "`tls: failed to verify certificate: x509: certificate signed by unknown authority`"
+            when: |
+              `dsn` has `sslmode=verify-full`. With `verify-ca`, the message starts at `x509`.
+            cause: |
+              The certificate of PgBouncer is signed by a certificate authority that the Netdata host does not trust.
+            fix: |
+              Add `sslrootcert` with the path to the CA file to `dsn`, for example `&sslrootcert=/etc/ssl/pgbouncer-ca.pem` at the end of a URI. The `netdata` user must be able to read the file.
           - error: "`dial error: timeout: context deadline exceeded`"
             cause: |
               PgBouncer does not answer within `timeout`. Most often, a firewall drops the packets.
@@ -264,12 +279,12 @@ modules:
             cause: |
               `dsn` is not a valid connection string. Most often, the password has a character with a special meaning.
             fix: |
-              In a URI, percent-encode it, for example `%` as `%25`, `/` as `%2F`, and `#` as `%23`. In a key/value string, quote a value with spaces: `password='my password'`.
+              In a URI, percent-encode it, for example `%` as `%25`, `/` as `%2F`, and a space as `%20`. In a key/value string, quote a value with spaces: `password='my password'`.
           - error: "`cannot connect; the error is not shown because the DSN looks malformed`"
             cause: |
               Netdata cannot connect, and a part of the password is probably in the place of the host in `dsn`. Netdata hides the original message, because it could contain the password.
             fix: |
-              Percent-encode special characters in the user name and password, for example `@` as `%40`, `/` as `%2F`, and `?` as `%3F`.
+              Percent-encode special characters in the user name and password. Most often it is `@`, which becomes `%40`.
           - error: "`job output: collector lifecycle failed; resolved configuration details redacted`"
             when: |
               `dsn` has a secret reference, such as `${env:PGBOUNCER_PASSWORD}`.
@@ -282,7 +297,9 @@ modules:
         title: Metrics
         enabled: false
       description: |
-        Charts of a database add up the values of all its users. The `pgbouncer` database is the admin console, which Netdata itself uses.
+        - Charts of a database add up the values of all its users.
+        - Server connections utilization stays at zero for a database without a limit, which is the default (`max_db_connections = 0`).
+        - The `pgbouncer` database is the admin console, which Netdata itself uses.
       availability: []
       scopes:
         - name: global

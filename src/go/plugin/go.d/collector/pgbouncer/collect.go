@@ -24,10 +24,6 @@ func (c *Collector) collect(ctx context.Context) (*snapshot, error) {
 		}
 	}
 
-	// A canceled poll is discarded, so it must not replace the remembered names.
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	c.restorePostgresNames(s)
 
 	return s, nil
