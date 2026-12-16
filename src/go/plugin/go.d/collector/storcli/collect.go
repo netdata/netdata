@@ -7,64 +7,77 @@ import (
 	"fmt"
 )
 
-const (
-	driverNameMegaraid = "megaraid_sas"
-	driverNameSas      = "mpt3sas"
-)
-
-type sample struct {
-	driver      string
-	controllers map[int]*controllerInfo
-	drives      map[string]physicalDrive
+func (c *Collector) check(ctx context.Context) error {
+	_, err := c.poll(ctx)
+	return err
 }
 
-// Check and Collect validate the same commands. Only a successful poll can
-// establish the labels and sensor capabilities of a newly seen device.
-func (c *Collector) poll(ctx context.Context) (*sample, error) {
+func (c *Collector) collect(ctx context.Context) error {
+	report, err := c.poll(ctx)
+	if err != nil {
+		return err
+	}
+	c.writeMetrics(report)
+	return nil
+}
+
+// poll queries StorCLI and starts tracking the hardware it reports for the first time.
+func (c *Collector) poll(ctx context.Context) (*raidReport, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	resp, err := c.queryControllersInfo()
+	controllers, err := c.queryControllers(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	report := newRAIDReport(controllers)
+	switch report.driver {
+	case driverMegaRAID:
+		if len(controllers[0].PhysicalDrives) > 0 {
+			if report.drives, err = c.queryDrives(ctx); err != nil {
+				return nil, err
+			}
+		}
+	case driverSAS:
+		// The drives of these controllers are not monitored.
+	default:
+		return nil, fmt.Errorf(
+			"unsupported controller driver %q, expected %s or %s", report.driver, driverMegaRAID, driverSAS,
+		)
+	}
+	c.Debugf("found %d controllers, %d physical drives", len(report.controllers), len(report.drives))
+
+	c.trackHardware(report)
+	return report, nil
+}
+
+func (c *Collector) queryControllers(ctx context.Context) ([]*controllerInfo, error) {
+	output, err := c.cli.showControllers()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("query controllers: %w", err)
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	controllers, err := parseControllers(output)
+	if err != nil {
+		return nil, fmt.Errorf("query controllers: %w", err)
 	}
+	return controllers, nil
+}
 
-	first := &resp.Controllers[0].ResponseData
-	s := &sample{
-		driver:      first.Version.DriverName,
-		controllers: make(map[int]*controllerInfo, len(resp.Controllers)),
+func (c *Collector) queryDrives(ctx context.Context) (map[driveID]*driveInfo, error) {
+	output, err := c.cli.showDrives()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
-	switch s.driver {
-	case driverNameMegaraid:
-		if len(first.PDList) > 0 {
-			s.drives, err = c.queryDrivesInfo()
-			if err != nil {
-				return nil, fmt.Errorf("query MegaRAID drives: %w", err)
-			}
-		}
-	case driverNameSas:
-		// SAS controllers need no separate physical drive query.
-	default:
-		return nil, fmt.Errorf("unknown driver: %s", s.driver)
+	if err != nil {
+		return nil, fmt.Errorf("query physical drives: %w", err)
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	drives, err := parseDrives(output)
+	if err != nil {
+		return nil, fmt.Errorf("query physical drives: %w", err)
 	}
-	for i := range resp.Controllers {
-		info := &resp.Controllers[i].ResponseData
-		id := info.Basics.Controller
-		if prev := s.controllers[id]; prev != nil && info.Version.DriverName == "" {
-			// A later failed entry without Response Data also decodes as
-			// controller zero. Preserve the earlier sensors and identity,
-			// but still report the last controller status as unhealthy.
-			prev.Status.ControllerStatus = info.Status.ControllerStatus
-			continue
-		}
-		s.controllers[id] = info
-	}
-	c.updateCharts(s)
-	return s, nil
+	return drives, nil
 }

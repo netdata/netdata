@@ -1,31 +1,27 @@
 version: v1
 context_namespace: storcli
-
-# A device keeps its charts for the life of the job. Promote only device
-# metadata, excluding the measure_field label from flattened readings.
 groups:
   - chart_defaults:
       instances:
         by_labels: [controller_number]
+      # Keep the MeasureSet field label (measure_field) off the charts.
       label_promotion: [model, driver_name]
     groups:
       - family: cntrl status
         metrics:
           - controller_health_healthy
           - controller_health_unhealthy
-          - controller_optimal
-          - controller_degraded
-          - controller_partially_degraded
-          - controller_failed
-          - controller_bbu_healthy
-          - controller_bbu_unhealthy
-          - controller_bbu_na
+          - controller_status_optimal
+          - controller_status_degraded
+          - controller_status_partially_degraded
+          - controller_status_failed
+          - controller_bbu_status_healthy
+          - controller_bbu_status_unhealthy
+          - controller_bbu_status_na
         charts:
           - context: controller_health_status
             title: Controller health status
             units: status
-            lifecycle:
-              expire_after_cycles: 0
             dimensions:
               - selector: controller_health_healthy
                 name: healthy
@@ -35,29 +31,25 @@ groups:
             title: Controller status
             units: status
             priority: 70001
-            lifecycle:
-              expire_after_cycles: 0
             dimensions:
-              - selector: controller_optimal
+              - selector: controller_status_optimal
                 name: optimal
-              - selector: controller_degraded
+              - selector: controller_status_degraded
                 name: degraded
-              - selector: controller_partially_degraded
+              - selector: controller_status_partially_degraded
                 name: partially_degraded
-              - selector: controller_failed
+              - selector: controller_status_failed
                 name: failed
           - context: controller_bbu_status
             title: Controller BBU status
             units: status
             priority: 70002
-            lifecycle:
-              expire_after_cycles: 0
             dimensions:
-              - selector: controller_bbu_healthy
+              - selector: controller_bbu_status_healthy
                 name: healthy
-              - selector: controller_bbu_unhealthy
+              - selector: controller_bbu_status_unhealthy
                 name: unhealthy
-              - selector: controller_bbu_na
+              - selector: controller_bbu_status_na
                 name: na
       - family: cntrl roc temperature
         metrics:
@@ -67,8 +59,6 @@ groups:
             title: Controller ROC temperature
             units: Celsius
             priority: 70003
-            lifecycle:
-              expire_after_cycles: 0
             dimensions:
               - selector: controller_roc_temperature
                 name: temperature
@@ -76,81 +66,72 @@ groups:
   - chart_defaults:
       instances:
         by_labels: [controller_number, wwn]
+      # Keep the MeasureSet field label (measure_field) off the charts.
       label_promotion: [enclosure_number, slot_number, media_type]
     groups:
+      # StorCLI reports the total number of errors of a drive: the charts show its rate.
       - family: pd errors
         metrics:
-          - drive_media_errors
-          - drive_other_errors
-          - drive_predictive_failures
+          - phys_drive_errors_media
+          - phys_drive_errors_other
+          - phys_drive_errors_predictive_failures
         charts:
           - context: phys_drive_errors
             title: Physical Drive media errors rate
             units: errors/s
             priority: 70004
             algorithm: incremental
-            lifecycle:
-              expire_after_cycles: 0
             dimensions:
-              - selector: drive_media_errors
+              - selector: phys_drive_errors_media
                 name: media
-              - selector: drive_other_errors
+              - selector: phys_drive_errors_other
                 name: other
           - context: phys_drive_predictive_failures
             title: Physical Drive predictive failures rate
             units: failures/s
             priority: 70005
             algorithm: incremental
-            lifecycle:
-              expire_after_cycles: 0
             dimensions:
-              - selector: drive_predictive_failures
+              - selector: phys_drive_errors_predictive_failures
                 name: predictive_failures
       - family: pd smart
         metrics:
-          - drive_smart_active
-          - drive_smart_inactive
+          - phys_drive_smart_alert_active
+          - phys_drive_smart_alert_inactive
         charts:
           - context: phys_drive_smart_alert_status
             title: Physical Drive SMART alert status
             units: status
             priority: 70006
-            lifecycle:
-              expire_after_cycles: 0
             dimensions:
-              - selector: drive_smart_active
+              - selector: phys_drive_smart_alert_active
                 name: active
-              - selector: drive_smart_inactive
+              - selector: phys_drive_smart_alert_inactive
                 name: inactive
       - family: pd temperature
         metrics:
-          - physical_drive_temperature
+          - phys_drive_temperature
         charts:
           - context: phys_drive_temperature
             title: Physical Drive temperature
             units: Celsius
             priority: 70007
-            lifecycle:
-              expire_after_cycles: 0
             dimensions:
-              - selector: physical_drive_temperature
+              - selector: phys_drive_temperature
                 name: temperature
 
-  - chart_defaults:
-      instances:
-        by_labels: [controller_number, bbu_number]
-      label_promotion: [model]
-    groups:
-      - family: bbu temperature
-        metrics:
-          - bbu_temperature
-        charts:
-          - context: bbu_temperature
-            title: BBU temperature
-            units: Celsius
-            priority: 70008
-            lifecycle:
-              expire_after_cycles: 0
-            dimensions:
-              - selector: bbu_temperature
-                name: temperature
+  - family: bbu temperature
+    metrics:
+      - bbu_temperature
+    charts:
+      - context: bbu_temperature
+        title: BBU temperature
+        units: Celsius
+        priority: 70008
+        instances:
+          by_labels: [controller_number, bbu_number]
+        # Keep the MeasureSet field label (measure_field) off the chart.
+        label_promotion: [model]
+        dimensions:
+          - selector: bbu_temperature
+            name: temperature
