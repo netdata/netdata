@@ -3,12 +3,14 @@
 package megacli
 
 import (
+	"bytes"
 	"context"
+	_ "embed"
 	"errors"
-	"os"
+	"math"
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
@@ -16,330 +18,428 @@ import (
 )
 
 var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-
-	dataBBUInfoOld, _             = os.ReadFile("testdata/mega-bbu-info-old.txt")
-	dataBBUInfoRecent, _          = os.ReadFile("testdata/mega-bbu-info-recent.txt")
-	dataPhysDrivesInfo, _         = os.ReadFile("testdata/mega-phys-drives-info.txt")
-	dataPhysDrivesInfoNoDrives, _ = os.ReadFile("testdata/mega-phys-drives-info-no-drives.txt")
+	//go:embed testdata/config.json
+	dataConfigJSON []byte
+	//go:embed testdata/config.yaml
+	dataConfigYAML []byte
+	//go:embed testdata/mega-phys-drives-info.txt
+	dataAdapters []byte
+	//go:embed testdata/mega-phys-drives-info-no-drives.txt
+	dataAdaptersNoDrives []byte
+	//go:embed testdata/mega-bbu-info-old.txt
+	dataBBUOld []byte
+	//go:embed testdata/mega-bbu-info-recent.txt
+	dataBBURecent []byte
 )
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON": dataConfigJSON,
-		"dataConfigYAML": dataConfigYAML,
-
-		"dataBBUInfoOld":             dataBBUInfoOld,
-		"dataBBUInfoRecent":          dataBBUInfoRecent,
-		"dataPhysDrivesInfo":         dataPhysDrivesInfo,
-		"dataPhysDrivesInfoNoDrives": dataPhysDrivesInfoNoDrives,
-	} {
-		require.NotNil(t, data, name)
-	}
-}
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
 	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
 }
 
 func TestCollector_Init(t *testing.T) {
-	tests := map[string]struct {
-		config   Config
-		prepare  func(t *testing.T)
-		wantFail bool
-	}{
-		"success with default config": {
-			wantFail: false,
-			config:   New().Config,
-			// Init on Windows resolves the megacli binary; elsewhere megacli runs through ndsudo.
-			prepare: func(t *testing.T) { collecttest.InstallFakeExecutable(t, "megacli") },
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			if test.prepare != nil {
-				test.prepare(t)
-			}
-			collr := New()
-			collr.Config = test.config
-
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
-			} else {
-				assert.NoError(t, collr.Init(context.Background()))
-			}
-		})
-	}
+	// Only Windows looks for the binary in Init.
+	collecttest.InstallFakeExecutable(t, "megacli")
+	require.NoError(t, New().Init(t.Context()))
 }
 
 func TestCollector_Cleanup(t *testing.T) {
-	tests := map[string]struct {
-		prepare func() *Collector
-	}{
-		"not initialized exec": {
-			prepare: func() *Collector {
-				return New()
-			},
-		},
-		"after check": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.exec = prepareMockOK()
-				_ = collr.Check(context.Background())
-				return collr
-			},
-		},
-		"after collect": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.exec = prepareMockOK()
-				_ = collr.Collect(context.Background())
-				return collr
-			},
-		},
-	}
+	c := New()
+	c.Cleanup(t.Context())
 
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := test.prepare()
-
-			assert.NotPanics(t, func() { collr.Cleanup(context.Background()) })
-		})
-	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
-}
-
-func TestPhysDriveCounterChartsAreIncremental(t *testing.T) {
-	tests := map[string]collectorapi.Chart{
-		"media errors":        physDriveMediaErrorsRateChartTmpl,
-		"predictive failures": physDrivePredictiveFailuresRateChartTmpl,
-	}
-
-	for name, chart := range tests {
-		t.Run(name, func(t *testing.T) {
-			for _, dim := range chart.Dims {
-				assert.Equal(t, collectorapi.Incremental, dim.Algo, dim.ID)
-			}
-		})
-	}
+	c = newTestCollector(&fakeMegaCLI{
+		adapters: dataAdapters,
+	})
+	require.NoError(t, collectCycle(t.Context(), t, c))
+	c.Cleanup(t.Context())
+	c.Cleanup(t.Context())
 }
 
 func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		prepareMock func() *mockMegaCliExec
-		wantFail    bool
+	for name, tc := range map[string]struct {
+		cli     fakeMegaCLI
+		wantErr string
 	}{
-		"success case": {
-			wantFail:    false,
-			prepareMock: prepareMockOK,
+		"drives and BBU": {
+			cli: fakeMegaCLI{
+				adapters: dataAdapters,
+				bbus:     dataBBURecent,
+			},
 		},
-		"success case old bbu": {
-			wantFail:    false,
-			prepareMock: prepareMockOldBbuOK,
+		"drives only": {
+			cli: fakeMegaCLI{
+				adapters: dataAdapters,
+			},
 		},
-		"err on exec": {
-			wantFail:    true,
-			prepareMock: prepareMockErr,
+		"BBU only": {
+			cli: fakeMegaCLI{
+				adapters: dataAdaptersNoDrives,
+				bbus:     dataBBURecent,
+			},
 		},
-		"unexpected response": {
-			wantFail:    true,
-			prepareMock: prepareMockUnexpectedResponse,
+		"failed BBU query": {
+			cli: fakeMegaCLI{
+				adapters: dataAdapters,
+				bbusErr:  errors.New("BBU query failed"),
+			},
 		},
-		"empty response": {
-			wantFail:    true,
-			prepareMock: prepareMockEmptyResponse,
+		"failed adapter query": {
+			cli: fakeMegaCLI{
+				adaptersErr: errors.New("adapter query failed"),
+			},
+			wantErr: "query adapters and physical drives: adapter query failed",
 		},
-	}
-
-	for name, test := range tests {
+		"no adapters": {
+			cli: fakeMegaCLI{
+				adapters: []byte("\nExit Code: 0x00\n"),
+				bbus:     dataBBURecent,
+			},
+			wantErr: "MegaCLI reported no adapters",
+		},
+		"no drives and no BBU": {
+			cli: fakeMegaCLI{
+				adapters: dataAdaptersNoDrives,
+			},
+			wantErr: "MegaCLI reported no physical drives and no BBU readings",
+		},
+		"no drives and a BBU without readings": {
+			cli: fakeMegaCLI{
+				adapters: dataAdaptersNoDrives,
+				bbus:     []byte("BBU status for Adapter: 0\nTemperature: N/A\n"),
+			},
+			wantErr: "MegaCLI reported no physical drives and no BBU readings",
+		},
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			mock := test.prepareMock()
-			collr.exec = mock
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
+			c := newTestCollector(&tc.cli)
+			err := c.Check(t.Context())
+			if tc.wantErr != "" {
+				require.EqualError(t, err, tc.wantErr)
 			} else {
-				assert.NoError(t, collr.Check(context.Background()))
+				require.NoError(t, err)
 			}
+			assert.Empty(t, deviceReadings(c), "Check must not publish readings")
 		})
 	}
 }
 
 func TestCollector_Collect(t *testing.T) {
-	tests := map[string]struct {
-		prepareMock func() *mockMegaCliExec
-		wantMetrics map[string]int64
-		wantCharts  int
-	}{
-		"success case": {
-			prepareMock: prepareMockOK,
-			wantCharts:  len(adapterChartsTmpl)*1 + len(physDriveChartsTmpl)*8 + len(bbuChartsTmpl)*1,
-			wantMetrics: map[string]int64{
-				"adapter_0_health_state_degraded":                      0,
-				"adapter_0_health_state_failed":                        0,
-				"adapter_0_health_state_optimal":                       1,
-				"adapter_0_health_state_partially_degraded":            0,
-				"bbu_adapter_0_absolute_state_of_charge":               63,
-				"bbu_adapter_0_capacity_degradation_perc":              10,
-				"bbu_adapter_0_cycle_count":                            4,
-				"bbu_adapter_0_relative_state_of_charge":               71,
-				"bbu_adapter_0_temperature":                            33,
-				"phys_drive_5002538c00019b96_media_error_count":        0,
-				"phys_drive_5002538c00019b96_predictive_failure_count": 0,
-				"phys_drive_5002538c4002da83_media_error_count":        0,
-				"phys_drive_5002538c4002da83_predictive_failure_count": 0,
-				"phys_drive_5002538c4002dade_media_error_count":        0,
-				"phys_drive_5002538c4002dade_predictive_failure_count": 0,
-				"phys_drive_5002538c4002e6e9_media_error_count":        0,
-				"phys_drive_5002538c4002e6e9_predictive_failure_count": 0,
-				"phys_drive_5002538c4002e707_media_error_count":        0,
-				"phys_drive_5002538c4002e707_predictive_failure_count": 0,
-				"phys_drive_5002538c4002e70f_media_error_count":        0,
-				"phys_drive_5002538c4002e70f_predictive_failure_count": 0,
-				"phys_drive_5002538c4002e712_media_error_count":        0,
-				"phys_drive_5002538c4002e712_predictive_failure_count": 0,
-				"phys_drive_5002538c4002e713_media_error_count":        0,
-				"phys_drive_5002538c4002e713_predictive_failure_count": 0,
-			},
-		},
-		"success case old bbu": {
-			prepareMock: prepareMockOldBbuOK,
-			wantCharts:  len(adapterChartsTmpl)*1 + len(physDriveChartsTmpl)*8 + len(bbuChartsTmpl)*1,
-			wantMetrics: map[string]int64{
-				"adapter_0_health_state_degraded":                      0,
-				"adapter_0_health_state_failed":                        0,
-				"adapter_0_health_state_optimal":                       1,
-				"adapter_0_health_state_partially_degraded":            0,
-				"bbu_adapter_0_absolute_state_of_charge":               83,
-				"bbu_adapter_0_capacity_degradation_perc":              17,
-				"bbu_adapter_0_cycle_count":                            61,
-				"bbu_adapter_0_relative_state_of_charge":               100,
-				"bbu_adapter_0_temperature":                            31,
-				"phys_drive_5002538c00019b96_media_error_count":        0,
-				"phys_drive_5002538c00019b96_predictive_failure_count": 0,
-				"phys_drive_5002538c4002da83_media_error_count":        0,
-				"phys_drive_5002538c4002da83_predictive_failure_count": 0,
-				"phys_drive_5002538c4002dade_media_error_count":        0,
-				"phys_drive_5002538c4002dade_predictive_failure_count": 0,
-				"phys_drive_5002538c4002e6e9_media_error_count":        0,
-				"phys_drive_5002538c4002e6e9_predictive_failure_count": 0,
-				"phys_drive_5002538c4002e707_media_error_count":        0,
-				"phys_drive_5002538c4002e707_predictive_failure_count": 0,
-				"phys_drive_5002538c4002e70f_media_error_count":        0,
-				"phys_drive_5002538c4002e70f_predictive_failure_count": 0,
-				"phys_drive_5002538c4002e712_media_error_count":        0,
-				"phys_drive_5002538c4002e712_predictive_failure_count": 0,
-				"phys_drive_5002538c4002e713_media_error_count":        0,
-				"phys_drive_5002538c4002e713_predictive_failure_count": 0,
-			},
-		},
-		"adapter with disconnected drives": {
-			prepareMock: prepareMockNoDrives,
-			wantCharts:  len(bbuChartsTmpl) * 1,
-			wantMetrics: map[string]int64{
-				"bbu_adapter_0_absolute_state_of_charge":  63,
-				"bbu_adapter_0_capacity_degradation_perc": 10,
-				"bbu_adapter_0_cycle_count":               4,
-				"bbu_adapter_0_relative_state_of_charge":  71,
-				"bbu_adapter_0_temperature":               33,
-			},
-		},
-		"err on exec": {
-			prepareMock: prepareMockErr,
-			wantMetrics: nil,
-		},
-		"unexpected response": {
-			prepareMock: prepareMockUnexpectedResponse,
-			wantMetrics: nil,
-		},
-		"empty response": {
-			prepareMock: prepareMockEmptyResponse,
-			wantMetrics: nil,
-		},
+	withHealthyDrives := func(readings map[string]float64) map[string]map[string]float64 {
+		devices := map[string]map[string]float64{
+			"0": readings,
+		}
+		for _, wwn := range []string{
+			"5002538c4002e713", "5002538c00019b96", "5002538c4002e707", "5002538c4002e70f",
+			"5002538c4002e712", "5002538c4002e6e9", "5002538c4002da83", "5002538c4002dade",
+		} {
+			devices[wwn] = map[string]float64{
+				"phys_drive_media_errors":        0,
+				"phys_drive_predictive_failures": 0,
+			}
+		}
+		return devices
 	}
 
-	for name, test := range tests {
+	for name, tc := range map[string]struct {
+		cli  fakeMegaCLI
+		want map[string]map[string]float64
+	}{
+		"drives and a recent BBU": {
+			cli: fakeMegaCLI{
+				adapters: dataAdapters,
+				bbus:     dataBBURecent,
+			},
+			want: withHealthyDrives(map[string]float64{
+				"adapter_health_optimal":            1,
+				"adapter_health_degraded":           0,
+				"adapter_health_partially_degraded": 0,
+				"adapter_health_failed":             0,
+				"bbu_temperature":                   33,
+				"bbu_charge":                        71,
+				"bbu_recharge_cycles":               4,
+				"bbu_capacity_degradation":          10,
+			}),
+		},
+		"drives and an old BBU": {
+			cli: fakeMegaCLI{
+				adapters: dataAdapters,
+				bbus:     dataBBUOld,
+			},
+			want: withHealthyDrives(map[string]float64{
+				"adapter_health_optimal":            1,
+				"adapter_health_degraded":           0,
+				"adapter_health_partially_degraded": 0,
+				"adapter_health_failed":             0,
+				"bbu_temperature":                   31,
+				"bbu_charge":                        100,
+				"bbu_recharge_cycles":               61,
+				"bbu_capacity_degradation":          17,
+			}),
+		},
+		"BBU only": {
+			cli: fakeMegaCLI{
+				adapters: dataAdaptersNoDrives,
+				bbus:     dataBBURecent,
+			},
+			want: map[string]map[string]float64{
+				"0": {
+					"bbu_temperature":          33,
+					"bbu_charge":               71,
+					"bbu_recharge_cycles":      4,
+					"bbu_capacity_degradation": 10,
+				},
+			},
+		},
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			mock := test.prepareMock()
-			collr.exec = mock
-
-			mx := collr.Collect(context.Background())
-
-			assert.Equal(t, test.wantMetrics, mx)
-			assert.Len(t, *collr.Charts(), test.wantCharts)
-			if len(test.wantMetrics) > 0 {
-				collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
-			}
+			c := newTestCollector(&tc.cli)
+			require.NoError(t, collectCycle(t.Context(), t, c))
+			assert.Equal(t, tc.want, deviceReadings(c))
+			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
 }
 
-func prepareMockOK() *mockMegaCliExec {
-	return &mockMegaCliExec{
-		physDrivesInfoData: dataPhysDrivesInfo,
-		bbuInfoData:        dataBBUInfoRecent,
+func TestCollector_AdapterState(t *testing.T) {
+	for name, tc := range map[string]struct {
+		line string
+		want []string // dimensions with a value other than zero
+	}{
+		"optimal": {
+			line: "State               : Optimal",
+			want: []string{"optimal"},
+		},
+		"degraded": {
+			line: "State               : Degraded",
+			want: []string{"degraded"},
+		},
+		"partially degraded": {
+			line: "State               : Partially Degraded",
+			want: []string{"partially_degraded"},
+		},
+		"failed": {
+			line: "State               : Failed",
+			want: []string{"failed"},
+		},
+		"unknown state": {
+			line: "State               : Offline",
+		},
+		"no state": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(&fakeMegaCLI{
+				adapters: []byte("Adapter #1\n" + tc.line + "\nPD: 0 Information\nWWN: disk1\n"),
+			})
+			states := chartValues(collectPlan(t, c, newTestEngine(t, c)))["megacli.adapter_health_state"]
+			require.NotEmpty(t, states)
+			var active []string
+			for state, value := range states {
+				if value != 0 {
+					active = append(active, state)
+				}
+			}
+			assert.Equal(t, tc.want, active)
+		})
 	}
 }
 
-func prepareMockNoDrives() *mockMegaCliExec {
-	return &mockMegaCliExec{
-		physDrivesInfoData: dataPhysDrivesInfoNoDrives,
-		bbuInfoData:        dataBBUInfoRecent,
+func TestCollector_MissingReadings(t *testing.T) {
+	cli := &fakeMegaCLI{
+		adapters: adapterReport(1),
+		bbus:     bbuReport(1),
+	}
+	c := newTestCollector(cli)
+	require.NoError(t, c.Check(t.Context()))
+
+	cli.adapters = bytes.ReplaceAll(cli.adapters, []byte("Media Error Count: 3"), []byte("Media Error Count: N/A"))
+	cli.bbus = []byte("BBU status for Adapter: 1\nTemperature: 33 C\n")
+	require.NoError(t, collectCycle(t.Context(), t, c))
+	assert.Equal(t, map[string]map[string]float64{
+		"1": {
+			"adapter_health_optimal":            1,
+			"adapter_health_degraded":           0,
+			"adapter_health_partially_degraded": 0,
+			"adapter_health_failed":             0,
+			"bbu_temperature":                   33,
+			"bbu_charge":                        gap,
+			"bbu_recharge_cycles":               gap,
+			"bbu_capacity_degradation":          gap,
+		},
+		"disk1": {
+			"phys_drive_media_errors":        gap,
+			"phys_drive_predictive_failures": 7,
+		},
+	}, deviceReadings(c))
+}
+
+// The first report of a BBU decides whether it has the capacity degradation chart.
+func TestCollector_CapacityUnknownAtDetection(t *testing.T) {
+	cli := &fakeMegaCLI{
+		adapters: dataAdaptersNoDrives,
+		bbus:     bytes.ReplaceAll(dataBBURecent, []byte("1530 mAh"), []byte("0 mAh")),
+	}
+	c := newTestCollector(cli)
+	require.NoError(t, c.Check(t.Context()))
+
+	cli.bbus = dataBBURecent
+	require.NoError(t, collectCycle(t.Context(), t, c))
+	assert.Equal(t, map[string]map[string]float64{
+		"0": {
+			"bbu_temperature":     33,
+			"bbu_charge":          71,
+			"bbu_recharge_cycles": 4,
+		},
+	}, deviceReadings(c))
+}
+
+func TestCollector_FailedBBUQuery(t *testing.T) {
+	cli := &fakeMegaCLI{
+		adapters: dataAdapters,
+		bbus:     dataBBURecent,
+	}
+	c := newTestCollector(cli)
+	require.NoError(t, collectCycle(t.Context(), t, c))
+	assert.Equal(t, 71.0, deviceReadings(c)["0"]["bbu_charge"])
+
+	cli.bbusErr = errors.New("BBU query failed")
+	require.NoError(t, collectCycle(t.Context(), t, c))
+	cli.bbusErr = nil
+	require.NoError(t, collectCycle(t.Context(), t, c))
+	assert.Equal(t, 2, cli.bbuQueries, "a failed BBU query must not be repeated")
+	assert.Equal(t, gap, deviceReadings(c)["0"]["bbu_charge"])
+	assert.Equal(t, 1.0, deviceReadings(c)["0"]["adapter_health_optimal"])
+}
+
+func TestCollector_FailedAdapterQuery(t *testing.T) {
+	cli := &fakeMegaCLI{
+		adapters: dataAdapters,
+		bbus:     dataBBURecent,
+	}
+	c := newTestCollector(cli)
+	require.NoError(t, collectCycle(t.Context(), t, c))
+
+	cli.adaptersErr = errors.New("adapter query failed")
+	require.ErrorIs(t, collectCycle(t.Context(), t, c), cli.adaptersErr)
+	assert.Equal(t, 1, cli.bbuQueries)
+
+	cli.adaptersErr = nil
+	cli.bbus = dataBBUOld
+	require.NoError(t, collectCycle(t.Context(), t, c))
+	assert.Equal(t, 100.0, deviceReadings(c)["0"]["bbu_charge"])
+}
+
+func TestCollector_Cancellation(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cancelOn       string
+		queryErr       error
+		wantBBUQueries int
+	}{
+		"before the queries": {
+			cancelOn: "start",
+		},
+		"during the adapter query": {
+			cancelOn: "adapters",
+		},
+		"during the BBU query": {
+			cancelOn:       "bbus",
+			wantBBUQueries: 1,
+		},
+		// It must not count as a failed query, which would end the BBU queries.
+		"during the BBU query, which fails": {
+			cancelOn:       "bbus",
+			queryErr:       context.Canceled,
+			wantBBUQueries: 1,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			cli := &fakeMegaCLI{
+				adapters: dataAdapters,
+				bbus:     dataBBURecent,
+				bbusErr:  tc.queryErr,
+			}
+			switch tc.cancelOn {
+			case "start":
+				cancel()
+			case "adapters":
+				cli.onAdapterQuery = cancel
+			case "bbus":
+				cli.onBBUQuery = cancel
+			}
+			c := newTestCollector(cli)
+			require.ErrorIs(t, collectCycle(ctx, t, c), context.Canceled)
+			assert.Equal(t, tc.wantBBUQueries, cli.bbuQueries)
+			assert.Equal(t, tc.cancelOn != "start", cli.adapterQueries == 1)
+
+			cli.bbusErr = nil
+			require.NoError(t, collectCycle(t.Context(), t, c))
+			assert.Equal(t, 71.0, deviceReadings(c)["0"]["bbu_charge"])
+		})
 	}
 }
 
-func prepareMockOldBbuOK() *mockMegaCliExec {
-	return &mockMegaCliExec{
-		physDrivesInfoData: dataPhysDrivesInfo,
-		bbuInfoData:        dataBBUInfoOld,
+func newTestCollector(cli *fakeMegaCLI) *Collector {
+	c := New()
+	c.cli = cli
+	return c
+}
+
+func collectCycle(ctx context.Context, t *testing.T, c *Collector) error {
+	t.Helper()
+	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
+	require.True(t, ok)
+	cycle := store.CycleController()
+	cycle.BeginCycle()
+	if err := c.Collect(ctx); err != nil {
+		cycle.AbortCycle()
+		return err
 	}
+	return cycle.CommitCycleSuccess()
 }
 
-func prepareMockErr() *mockMegaCliExec {
-	return &mockMegaCliExec{
-		errOnInfo: true,
+// gap stands for NaN, which is not equal to itself.
+const gap = -1.0
+
+// deviceReadings returns the published readings by WWN for drives and by adapter number for
+// adapters and BBUs.
+func deviceReadings(c *Collector) map[string]map[string]float64 {
+	devices := make(map[string]map[string]float64)
+	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(
+		func(name string, labels metrix.LabelView, value float64) {
+			id, ok := labels.Get("wwn")
+			if !ok {
+				id, _ = labels.Get("adapter_number")
+			}
+			if devices[id] == nil {
+				devices[id] = make(map[string]float64)
+			}
+			if math.IsNaN(value) {
+				value = gap
+			}
+			devices[id][name] = value
+		})
+	return devices
+}
+
+type fakeMegaCLI struct {
+	adapters, bbus             []byte
+	adaptersErr, bbusErr       error
+	onAdapterQuery, onBBUQuery func()
+	adapterQueries, bbuQueries int
+}
+
+func (f *fakeMegaCLI) listAdapters() ([]byte, error) {
+	f.adapterQueries++
+	if f.onAdapterQuery != nil {
+		f.onAdapterQuery()
 	}
+	return f.adapters, f.adaptersErr
 }
 
-func prepareMockUnexpectedResponse() *mockMegaCliExec {
-	resp := []byte(`
-Lorem ipsum dolor sit amet, consectetur adipiscing elit.
-Nulla malesuada erat id magna mattis, eu viverra tellus rhoncus.
-Fusce et felis pulvinar, posuere sem non, porttitor eros.
-`)
-	return &mockMegaCliExec{
-		physDrivesInfoData: resp,
-		bbuInfoData:        resp,
+func (f *fakeMegaCLI) listBBUs() ([]byte, error) {
+	f.bbuQueries++
+	if f.onBBUQuery != nil {
+		f.onBBUQuery()
 	}
-}
-
-func prepareMockEmptyResponse() *mockMegaCliExec {
-	return &mockMegaCliExec{}
-}
-
-type mockMegaCliExec struct {
-	errOnInfo          bool
-	physDrivesInfoData []byte
-	bbuInfoData        []byte
-}
-
-func (m *mockMegaCliExec) physDrivesInfo() ([]byte, error) {
-	if m.errOnInfo {
-		return nil, errors.New("mock.physDrivesInfo() error")
-	}
-	return m.physDrivesInfoData, nil
-}
-
-func (m *mockMegaCliExec) bbuInfo() ([]byte, error) {
-	if m.errOnInfo {
-		return nil, errors.New("mock.bbuInfo() error")
-	}
-	return m.bbuInfoData, nil
+	return f.bbus, f.bbusErr
 }

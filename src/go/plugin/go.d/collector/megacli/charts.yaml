@@ -1,0 +1,98 @@
+version: v1
+context_namespace: megacli
+groups:
+  - family: adapter health
+    metrics:
+      - adapter_health_optimal
+      - adapter_health_degraded
+      - adapter_health_partially_degraded
+      - adapter_health_failed
+    charts:
+      - context: adapter_health_state
+        title: Adapter health state
+        units: state
+        instances:
+          by_labels: [adapter_number]
+        dimensions:
+          - selector: adapter_health_optimal
+            name: optimal
+          - selector: adapter_health_degraded
+            name: degraded
+          - selector: adapter_health_partially_degraded
+            name: partially_degraded
+          - selector: adapter_health_failed
+            name: failed
+
+  # MegaCLI reports the total number of errors of a drive: the charts show its rate.
+  - family: phys drive errors
+    chart_defaults:
+      instances:
+        by_labels: [wwn]
+      # Keep the MeasureSet field label (measure_field) off the charts.
+      label_promotion: [adapter_number, slot_number, drive_position, drive_type]
+    metrics:
+      - phys_drive_media_errors
+      - phys_drive_predictive_failures
+    charts:
+      - context: phys_drive_media_errors
+        title: Physical Drive media errors rate
+        units: errors/s
+        priority: 70001
+        algorithm: incremental
+        dimensions:
+          - selector: phys_drive_media_errors
+            name: media_errors
+      - context: phys_drive_predictive_failures
+        title: Physical Drive predictive failures rate
+        units: failures/s
+        priority: 70002
+        algorithm: incremental
+        dimensions:
+          - selector: phys_drive_predictive_failures
+            name: predictive_failures
+
+  - chart_defaults:
+      instances:
+        by_labels: [adapter_number]
+      # Keep the MeasureSet field label (measure_field) off the charts.
+      label_promotion: [battery_type]
+    groups:
+      - family: bbu charge
+        metrics:
+          - bbu_charge
+          - bbu_recharge_cycles
+          - bbu_capacity_degradation
+        charts:
+          - context: bbu_charge
+            title: BBU relative charge
+            units: percentage
+            type: area
+            priority: 70003
+            dimensions:
+              - selector: bbu_charge
+                name: charge
+          - context: bbu_recharge_cycles
+            title: BBU recharge cycles
+            units: cycles
+            priority: 70004
+            dimensions:
+              - selector: bbu_recharge_cycles
+                name: recharge
+          - context: bbu_capacity_degradation
+            title: BBU capacity degradation
+            units: percent
+            priority: 70005
+            dimensions:
+              - selector: bbu_capacity_degradation
+                name: cap_degradation
+      - family: bbu temperature
+        metrics:
+          - bbu_temperature
+        charts:
+          - context: bbu_temperature
+            title: BBU temperature
+            units: Celsius
+            priority: 70006
+            dimensions:
+              - selector: bbu_temperature
+                name: temperature

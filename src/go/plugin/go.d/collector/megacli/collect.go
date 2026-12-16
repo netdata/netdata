@@ -3,48 +3,78 @@
 package megacli
 
 import (
-	"strconv"
-	"strings"
+	"context"
+	"errors"
+	"fmt"
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
-	mx := make(map[string]int64)
+func (c *Collector) check(ctx context.Context) error {
+	_, err := c.poll(ctx)
+	return err
+}
 
-	if err := c.collectPhysDrives(mx); err != nil {
+func (c *Collector) collect(ctx context.Context) error {
+	report, err := c.poll(ctx)
+	if err != nil {
+		return err
+	}
+	c.writeMetrics(report)
+	return nil
+}
+
+// poll queries MegaCLI and starts tracking the hardware it reports for the first time.
+func (c *Collector) poll(ctx context.Context) (*raidReport, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	adapters, err := c.queryAdapters(ctx)
+	if err != nil {
+		return nil, err
+	}
+	bbus, err := c.queryBBUs(ctx)
+	if err != nil {
 		return nil, err
 	}
 
-	if c.doBBU {
-		if err := c.collectBBU(mx); err != nil {
-			c.doBBU = false
-			c.Warningf("BBU collection failed, disabling it: %v", err)
-		}
-	}
+	report := newRAIDReport(adapters, bbus)
+	c.Debugf("found %d adapters, %d physical drives, %d BBUs", len(adapters), len(report.drives), len(bbus))
+	c.trackHardware(report)
 
-	return mx, nil
+	if len(report.drives) == 0 && !report.hasBBUReadings() {
+		return nil, errors.New("MegaCLI reported no physical drives and no BBU readings")
+	}
+	return report, nil
 }
 
-func writeInt(mx map[string]int64, key, value string) {
-	v, err := strconv.ParseInt(value, 10, 64)
+func (c *Collector) queryAdapters(ctx context.Context) (map[string]*adapterInfo, error) {
+	output, err := c.cli.listAdapters()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
-		return
+		return nil, fmt.Errorf("query adapters and physical drives: %w", err)
 	}
-	mx[key] = v
+	adapters := parseAdapters(output)
+	if len(adapters) == 0 {
+		return nil, errors.New("MegaCLI reported no adapters")
+	}
+	return adapters, nil
 }
 
-func getColonSepValue(line string) string {
-	_, after, ok := strings.Cut(line, ":")
-	if !ok {
-		return ""
+// queryBBUs returns no BBUs when the query fails, and does not repeat a failed query.
+// Its only error is a cancelled context.
+func (c *Collector) queryBBUs(ctx context.Context) (map[string]*bbuInfo, error) {
+	if c.bbuQueryFailed {
+		return nil, nil
 	}
-	return strings.TrimSpace(after)
-}
-
-func getColonSepNumValue(line string) string {
-	v := getColonSepValue(line)
-	before, _, ok := strings.Cut(v, " ")
-	if !ok {
-		return v
+	output, err := c.cli.listBBUs()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
-	return before
+	if err != nil {
+		c.bbuQueryFailed = true
+		c.Warningf("BBU query failed, BBUs are not monitored until the job restarts: %v", err)
+		return nil, nil
+	}
+	return parseBBUs(output), nil
 }
