@@ -5,7 +5,6 @@ package intelgpu
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -30,22 +29,20 @@ func New() *Collector {
 	store := metrix.NewCollectorStore()
 	return &Collector{
 		store:   store,
-		metrics: newGPUMetrics(store),
+		mx:      newGPUMetrics(store),
+		engines: make(map[string]metrix.SnapshotMeasureSetGauge),
 	}
-}
-
-type Config struct {
-	UpdateEvery int    `yaml:"update_every,omitempty" json:"update_every"`
-	Device      string `yaml:"device,omitempty"       json:"device"`
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	exec    intelGpuTop
-	store   metrix.CollectorStore
-	metrics gpuMetrics
+	store metrix.CollectorStore
+	mx    gpuMetrics
+
+	top     gpuTop
+	engines map[string]metrix.SnapshotMeasureSetGauge // by the name intel_gpu_top reports
 }
 
 func (c *Collector) Configuration() any {
@@ -61,43 +58,25 @@ func (c *Collector) ChartTemplateYAML() string {
 }
 
 func (c *Collector) Init(context.Context) error {
-	if c.exec == nil {
-		topExec, err := c.initIntelGPUTopExec()
-		if err != nil {
-			return fmt.Errorf("init intelgpu top exec: %w", err)
-		}
-		c.exec = topExec
+	top, err := newGPUTopProcess(c.Config, c.Logger)
+	if err != nil {
+		return fmt.Errorf("init intel_gpu_top: %w", err)
 	}
+	c.top = top
 
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	if c.exec == nil {
-		return errors.New("collector not initialized")
-	}
-	if err := c.exec.start(ctx); err != nil {
-		return err
-	}
-	_, err := c.readSample(ctx)
-	return err
+	return c.check(ctx)
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	if c.exec == nil {
-		return errors.New("collector not initialized")
-	}
-	stats, err := c.readSample(ctx)
-	if err != nil {
-		return err
-	}
-	c.metrics.observe(stats)
-	return nil
+	return c.collect(ctx)
 }
 
 func (c *Collector) Cleanup(context.Context) {
-	if c.exec != nil {
-		c.exec.stop()
-		c.exec = nil
+	if c.top != nil {
+		c.top.stop()
 	}
 }
