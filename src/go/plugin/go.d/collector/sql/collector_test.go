@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 package sql
 
 import (
@@ -6,10 +8,12 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/cloudauth"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/cloudauth"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
@@ -20,27 +24,6 @@ var (
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
 	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
-}
-
-func TestCollector_Charts(t *testing.T) {
-	// Default: Charts() returns non-nil (metrics mode)
-	assert.NotNil(t, New().Charts())
-
-	// With metrics configured, Charts() returns non-nil
-	c := New()
-	c.Config.Metrics = []ConfigMetricBlock{{ID: "test"}}
-	assert.NotNil(t, c.Charts())
-
-	// Function-only mode: Charts() returns nil
-	c2 := New()
-	c2.Config.FunctionOnly = true
-	assert.Nil(t, c2.Charts())
-
-	// Combined mode (function_only: false with both): Charts() returns non-nil
-	c3 := New()
-	c3.Config.Metrics = []ConfigMetricBlock{{ID: "test"}}
-	c3.Config.Functions = []ConfigFunction{{ID: "test", Query: "SELECT 1"}}
-	assert.NotNil(t, c3.Charts())
 }
 
 func TestCollector_Init_ConfigValidation(t *testing.T) {
@@ -234,9 +217,11 @@ func TestCollector_Collect_FunctionOnly(t *testing.T) {
 
 	require.NoError(t, c.Init(context.Background()))
 
-	// Collect should return nil in function-only mode
-	mx := c.Collect(context.Background())
-	assert.Nil(t, mx)
+	series, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
+	require.NoError(t, err)
+	assert.Empty(t, series)
+	require.NotNil(t, c.ChartTemplateSet())
+	assert.Empty(t, c.ChartTemplateSet().Entries())
 }
 
 func TestCollector_Cleanup(t *testing.T) {
@@ -280,6 +265,11 @@ func TestCollector_Check(t *testing.T) {
 			prepareMock: func(t *testing.T, m sqlmock.Sqlmock) {
 				rows := sqlmock.NewRows([]string{"value"}).AddRow("1")
 				m.ExpectQuery(query).WillReturnRows(rows).RowsWillBeClosed()
+			},
+		},
+		"empty result still has a query duration": {
+			prepareMock: func(t *testing.T, m sqlmock.Sqlmock) {
+				m.ExpectQuery(query).WillReturnRows(sqlmock.NewRows([]string{"value"})).RowsWillBeClosed()
 			},
 		},
 		"error when query fails": {
@@ -339,7 +329,8 @@ func TestCollector_Collect(t *testing.T) {
 
 	type testCase struct {
 		prepare func(t *testing.T, mock sqlmock.Sqlmock, coll *Collector)
-		check   func(t *testing.T, mx map[string]int64)
+		label   string
+		want    map[string]map[string]int64
 	}
 
 	tests := map[string]testCase{
@@ -414,27 +405,12 @@ SELECT
 					},
 				}
 			},
-			check: func(t *testing.T, mx map[string]int64) {
-				chartID := "pgx_bgwriter_pg.bgwriter"
-
-				expected := map[string]int64{
-					buildDimID(chartID, "checkpoints_timed"):        1814,
-					buildDimID(chartID, "checkpoints_req"):          16,
-					buildDimID(chartID, "checkpoint_write_time"):    167,
-					buildDimID(chartID, "checkpoint_sync_time"):     47,
-					buildDimID(chartID, "buffers_checkpoint_bytes"): 32768,
-					buildDimID(chartID, "buffers_clean_bytes"):      0,
-					buildDimID(chartID, "maxwritten_clean"):         0,
-					buildDimID(chartID, "buffers_backend_bytes"):    0,
-					buildDimID(chartID, "buffers_backend_fsync"):    0,
-					buildDimID(chartID, "buffers_alloc_bytes"):      27295744,
-				}
-
-				for k, want := range expected {
-					got, ok := mx[k]
-					require.True(t, ok, "expected metric %s", k)
-					assert.EqualValues(t, want, got, "metric %s", k)
-				}
+			want: map[string]map[string]int64{
+				"": {
+					"checkpoints_timed": 1814, "checkpoints_req": 16, "checkpoint_write_time": 167, "checkpoint_sync_time": 47,
+					"buffers_checkpoint_bytes": 32768, "buffers_clean_bytes": 0, "maxwritten_clean": 0,
+					"buffers_backend_bytes": 0, "buffers_backend_fsync": 0, "buffers_alloc_bytes": 27295744,
+				},
 			},
 		},
 
@@ -490,31 +466,22 @@ SELECT
 					},
 				}
 			},
-			check: func(t *testing.T, mx map[string]int64) {
-				chartPostgres := "pgx_conflicts_pg.conflicts_postgres"
-				chartProduction := "pgx_conflicts_pg.conflicts_production"
-
-				keys := []string{
-					"confl_tablespace",
-					"confl_lock",
-					"confl_snapshot",
-					"confl_bufferpin",
-					"confl_deadlock",
-				}
-
-				for _, dim := range keys {
-					k1 := buildDimID(chartPostgres, dim)
-					k2 := buildDimID(chartProduction, dim)
-
-					v1, ok1 := mx[k1]
-					v2, ok2 := mx[k2]
-
-					require.True(t, ok1, "expected metric %s", k1)
-					require.True(t, ok2, "expected metric %s", k2)
-
-					assert.EqualValues(t, 0, v1, "metric %s", k1)
-					assert.EqualValues(t, 0, v2, "metric %s", k2)
-				}
+			label: "db",
+			want: map[string]map[string]int64{
+				"postgres": {
+					"confl_tablespace": 0,
+					"confl_lock":       0,
+					"confl_snapshot":   0,
+					"confl_bufferpin":  0,
+					"confl_deadlock":   0,
+				},
+				"production": {
+					"confl_tablespace": 0,
+					"confl_lock":       0,
+					"confl_snapshot":   0,
+					"confl_bufferpin":  0,
+					"confl_deadlock":   0,
+				},
 			},
 		},
 
@@ -547,15 +514,7 @@ SELECT
 					},
 				}
 			},
-			check: func(t *testing.T, mx map[string]int64) {
-				chartID := "pgx_uptime_pg.uptime"
-				key := buildDimID(chartID, "extract")
-
-				got, ok := mx[key]
-				require.True(t, ok, "expected metric %s", key)
-				// 499906.075943 -> 499906 after truncation
-				assert.EqualValues(t, 499906, got)
-			},
+			want: map[string]map[string]int64{"": {"extract": 499906}},
 		},
 
 		"kv: metric names as row keys (state -> count)": {
@@ -605,23 +564,15 @@ SELECT
 					},
 				}
 			},
-			check: func(t *testing.T, mx map[string]int64) {
-				chartID := "pgx_activity_states_pg.activity_states"
-
-				expected := map[string]int64{
-					buildDimID(chartID, "active"):                      1,
-					buildDimID(chartID, "idle"):                        14,
-					buildDimID(chartID, "idle_in_transaction"):         7,
-					buildDimID(chartID, "idle_in_transaction_aborted"): 1,
-					buildDimID(chartID, "fastpath_function_call"):      1,
-					buildDimID(chartID, "disabled"):                    1,
-				}
-
-				for k, want := range expected {
-					got, ok := mx[k]
-					require.True(t, ok, "expected metric %s", k)
-					assert.EqualValues(t, want, got, "metric %s", k)
-				}
+			want: map[string]map[string]int64{
+				"": {
+					"active":                      1,
+					"idle":                        14,
+					"idle_in_transaction":         7,
+					"idle_in_transaction_aborted": 1,
+					"fastpath_function_call":      1,
+					"disabled":                    1,
+				},
 			},
 		},
 
@@ -676,33 +627,10 @@ SELECT
 					},
 				}
 			},
-			check: func(t *testing.T, mx map[string]int64) {
-				// Chart instances are split by state label.
-				idleChartID := "pgx_xact_state_pg.activity_idle in transaction"
-				activeChartID := "pgx_xact_state_pg.activity_active"
-
-				xactIdleKey := buildDimID(idleChartID, "xact_running_time")
-				queryIdleKey := buildDimID(idleChartID, "query_running_time")
-				xactActiveKey := buildDimID(activeChartID, "xact_running_time")
-				queryActiveKey := buildDimID(activeChartID, "query_running_time")
-
-				// idle in transaction: aggregated sum over multiple rows -> > 0
-				xIdle, ok := mx[xactIdleKey]
-				require.True(t, ok, "expected metric %s", xactIdleKey)
-				assert.Greater(t, xIdle, int64(0))
-
-				qIdle, ok := mx[queryIdleKey]
-				require.True(t, ok, "expected metric %s", queryIdleKey)
-				assert.Greater(t, qIdle, int64(0))
-
-				// active row has 0 durations.
-				xAct, ok := mx[xactActiveKey]
-				require.True(t, ok, "expected metric %s", xactActiveKey)
-				assert.EqualValues(t, 0, xAct)
-
-				qAct, ok := mx[queryActiveKey]
-				require.True(t, ok, "expected metric %s", queryActiveKey)
-				assert.EqualValues(t, 0, qAct)
+			label: "state",
+			want: map[string]map[string]int64{
+				"idle in transaction": {"xact_running_time": 4018, "query_running_time": 4018},
+				"active":              {"xact_running_time": 0, "query_running_time": 0},
 			},
 		},
 
@@ -766,20 +694,7 @@ SELECT
 					},
 				}
 			},
-			check: func(t *testing.T, mx map[string]int64) {
-				chartID := "pgx_xact_state_map_pg.activity"
-
-				activeKey := buildDimID(chartID, "state_active")
-				idleKey := buildDimID(chartID, "state_idle_in_transaction")
-
-				active, ok := mx[activeKey]
-				require.True(t, ok, "expected metric %s", activeKey)
-				assert.EqualValues(t, 1, active)
-
-				idle, ok := mx[idleKey]
-				require.True(t, ok, "expected metric %s", idleKey)
-				assert.EqualValues(t, 1, idle)
-			},
+			want: map[string]map[string]int64{"": {"state_active": 1, "state_idle_in_transaction": 1}},
 		},
 	}
 
@@ -796,14 +711,60 @@ SELECT
 
 			require.NoError(t, coll.Init(context.Background()))
 
-			mx := coll.Collect(context.Background())
-			require.NotNil(t, mx)
-
-			tt.check(t, mx)
+			_, err = collecttest.CollectScalarSeries(coll, metrix.ReadFlatten())
+			require.NoError(t, err)
+			collecttest.AssertChartCoverage(t, coll, collecttest.ChartCoverageExpectation{})
+			engine, err := chartengine.New()
+			require.NoError(t, err)
+			plan := chartPlan(t, coll, engine)
+			labels := make(map[string]map[string]string)
+			got := make(map[string]map[string]int64)
+			var timings int
+			for _, action := range plan.Actions {
+				switch a := action.(type) {
+				case chartengine.CreateChartAction:
+					labels[a.ChartID] = a.Labels
+				case chartengine.UpdateChartAction:
+					instance := labels[a.ChartID]
+					require.Equal(t, "pgx", instance["driver"])
+					if id := instance["query_id"]; id != "" {
+						timings++
+						assert.Equal(t, coll.Metrics[0].ID, id)
+						require.Len(t, a.Values, 1)
+						assert.Equal(t, "duration", a.Values[0].Name)
+						assert.False(t, a.Values[0].IsEmpty)
+						assert.GreaterOrEqual(t, a.Values[0].Int64, int64(0))
+						continue
+					}
+					key := instance[tt.label]
+					require.NotContains(t, got, key)
+					got[key] = make(map[string]int64)
+					for _, v := range a.Values {
+						require.False(t, v.IsEmpty, v.Name)
+						got[key][v.Name] = v.Int64
+					}
+				}
+			}
+			assert.Equal(t, 1, timings)
+			assert.Equal(t, tt.want, got)
 
 			assert.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
+}
+
+func chartPlan(t *testing.T, c *Collector, engine *chartengine.Engine) chartengine.Plan {
+	t.Helper()
+	attempt, err := engine.PreparePlanWithOptions(
+		c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()),
+		chartengine.PlanOptions{
+			TemplateSet: c.ChartTemplateSet(),
+		},
+	)
+	require.NoError(t, err)
+	plan := attempt.Plan()
+	require.NoError(t, attempt.Commit())
+	return plan
 }
 
 func TestRedactDSN(t *testing.T) {

@@ -9,114 +9,76 @@ import (
 	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/sql/sqlfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/cloudauth"
 )
 
 type Config struct {
-	Name               string `yaml:"name,omitempty" json:"name,omitempty"`
-	Vnode              string `yaml:"vnode,omitempty" json:"vnode"`
-	UpdateEvery        int    `yaml:"update_every,omitempty" json:"update_every"`
+	Name               string `yaml:"name,omitempty"                json:"name,omitempty"`
+	Vnode              string `yaml:"vnode,omitempty"               json:"vnode"`
+	UpdateEvery        int    `yaml:"update_every,omitempty"        json:"update_every"`
 	AutoDetectionRetry int    `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
 
-	Driver    string           `yaml:"driver" json:"driver"`
-	DSN       string           `yaml:"dsn" json:"dsn"`
-	Timeout   confopt.Duration `yaml:"timeout" json:"timeout"`
+	Driver    string           `yaml:"driver"     json:"driver"`
+	DSN       string           `yaml:"dsn"        json:"dsn"`
+	Timeout   confopt.Duration `yaml:"timeout"    json:"timeout"`
 	CloudAuth cloudauth.Config `yaml:"cloud_auth" json:"cloud_auth"`
 
 	StaticLabels map[string]string   `yaml:"static_labels,omitempty" json:"static_labels"`
-	Queries      []ConfigQueryDef    `yaml:"queries,omitempty" json:"queries"`
-	Metrics      []ConfigMetricBlock `yaml:"metrics,omitempty" json:"metrics"`
-	Functions    []ConfigFunction    `yaml:"functions,omitempty" json:"functions,omitempty"`
+	Queries      []ConfigQueryDef    `yaml:"queries,omitempty"       json:"queries"`
+	Metrics      []ConfigMetricBlock `yaml:"metrics,omitempty"       json:"metrics"`
+	Functions    []ConfigFunction    `yaml:"functions,omitempty"     json:"functions,omitempty"`
 	FunctionOnly bool                `yaml:"function_only,omitempty" json:"function_only,omitempty"`
 }
 
-const (
-	defaultFunctionLimit = 100
-	maxFunctionLimit     = 10000
-)
-
-type ConfigFunction struct {
-	ID              string                      `yaml:"id" json:"id"`
-	Name            string                      `yaml:"name,omitempty" json:"name,omitempty"`
-	Description     string                      `yaml:"description,omitempty" json:"description,omitempty"`
-	Query           string                      `yaml:"query" json:"query"`
-	Timeout         confopt.Duration            `yaml:"timeout,omitempty" json:"timeout,omitempty"`
-	Limit           int                         `yaml:"limit,omitempty" json:"limit,omitempty"`
-	DefaultSort     string                      `yaml:"default_sort,omitempty" json:"default_sort,omitempty"`
-	DefaultSortDesc *bool                       `yaml:"default_sort_desc,omitempty" json:"default_sort_desc,omitempty"`
-	Columns         map[string]ConfigFuncColumn `yaml:"columns,omitempty" json:"columns,omitempty"`
-}
-
-type ConfigFuncColumn struct {
-	Type     string `yaml:"type,omitempty" json:"type,omitempty"`
-	Units    string `yaml:"units,omitempty" json:"units,omitempty"`
-	Tooltip  string `yaml:"tooltip,omitempty" json:"tooltip,omitempty"`
-	Visible  *bool  `yaml:"visible,omitempty" json:"visible,omitempty"`
-	Sortable *bool  `yaml:"sortable,omitempty" json:"sortable,omitempty"`
-}
-
-func (f *ConfigFunction) derivedName() string {
-	if f.Name != "" {
-		return f.Name
-	}
-	return deriveNameFromID(f.ID)
-}
-
-func deriveNameFromID(id string) string {
-	words := strings.Split(strings.ReplaceAll(id, "_", "-"), "-")
-	for i, w := range words {
-		if len(w) > 0 {
-			words[i] = strings.ToUpper(w[:1]) + w[1:]
-		}
-	}
-	return strings.Join(words, " ")
-}
+type ConfigFunction = sqlfunc.Config
+type ConfigFuncColumn = sqlfunc.ColumnConfig
 
 type (
 	ConfigQueryDef struct {
-		ID    string `yaml:"id" json:"id"`
+		ID    string `yaml:"id"    json:"id"`
 		Query string `yaml:"query" json:"query"`
 	}
 
 	ConfigMetricBlock struct {
-		ID            string               `yaml:"id" json:"id"`
-		QueryRef      string               `yaml:"query_ref,omitempty" json:"query_ref"`
-		Query         string               `yaml:"query,omitempty" json:"query"`
-		Mode          string               `yaml:"mode" json:"mode"` // "columns" | "kv"
-		KVMode        *ConfigKVMode        `yaml:"kv_mode,omitempty" json:"kv_mode"`
+		ID            string               `yaml:"id"                        json:"id"`
+		QueryRef      string               `yaml:"query_ref,omitempty"       json:"query_ref"`
+		Query         string               `yaml:"query,omitempty"           json:"query"`
+		Mode          string               `yaml:"mode"                      json:"mode"` // "columns" | "kv"
+		KVMode        *ConfigKVMode        `yaml:"kv_mode,omitempty"         json:"kv_mode"`
 		LabelsFromRow []ConfigLabelFromRow `yaml:"labels_from_row,omitempty" json:"labels_from_row"`
-		Charts        []ConfigChartConfig  `yaml:"charts,omitempty" json:"charts"`
+		Charts        []ConfigChartConfig  `yaml:"charts,omitempty"          json:"charts"`
 	}
 	ConfigKVMode struct {
-		NameCol  string `yaml:"name_col,omitempty" json:"name_col"`
+		NameCol  string `yaml:"name_col,omitempty"  json:"name_col"`
 		ValueCol string `yaml:"value_col,omitempty" json:"value_col"`
 	}
 	ConfigLabelFromRow struct {
 		Source string `yaml:"source" json:"source"`
-		Name   string `yaml:"name" json:"name"`
+		Name   string `yaml:"name"   json:"name"`
 		//ValueMap map[string]string `yaml:"value_map" json:"value_map"`
 	}
 )
 
 type (
 	ConfigChartConfig struct {
-		Title     string            `yaml:"title" json:"title"`
-		Context   string            `yaml:"context" json:"context"`
-		Family    string            `yaml:"family" json:"family"`
-		Type      string            `yaml:"type" json:"type"`
-		Units     string            `yaml:"units" json:"units"`
+		Title     string            `yaml:"title"     json:"title"`
+		Context   string            `yaml:"context"   json:"context"`
+		Family    string            `yaml:"family"    json:"family"`
+		Type      string            `yaml:"type"      json:"type"`
+		Units     string            `yaml:"units"     json:"units"`
 		Algorithm string            `yaml:"algorithm" json:"algorithm"`
-		Dims      []ConfigDimConfig `yaml:"dims" json:"dims"`
+		Dims      []ConfigDimConfig `yaml:"dims"      json:"dims"`
 	}
 	ConfigDimConfig struct {
-		Name       string            `yaml:"name" json:"name"`
-		Source     string            `yaml:"source" json:"source"`
+		Name       string            `yaml:"name"                  json:"name"`
+		Source     string            `yaml:"source"                json:"source"`
 		StatusWhen *ConfigStatusWhen `yaml:"status_when,omitempty" json:"status_when,omitempty"`
 	}
 	ConfigStatusWhen struct {
 		Equals string   `yaml:"equals,omitempty" json:"equals,omitempty"`
-		In     []string `yaml:"in,omitempty" json:"in,omitempty"`
-		Match  string   `yaml:"match,omitempty" json:"match,omitempty"`
+		In     []string `yaml:"in,omitempty"     json:"in,omitempty"`
+		Match  string   `yaml:"match,omitempty"  json:"match,omitempty"`
 
 		re *regexp.Regexp
 	}
@@ -170,54 +132,10 @@ func (c *Collector) validateConfig() error {
 
 	funcIdx := map[string]bool{}
 	for i := range c.Functions {
-		errs = append(errs, c.Functions[i].validate(i, funcIdx)...)
+		errs = append(errs, c.Functions[i].Validate(i, funcIdx)...)
 	}
 
 	return errors.Join(errs...)
-}
-
-func (f *ConfigFunction) validate(idx int, seen map[string]bool) []error {
-	var errs []error
-	fidx := idx + 1
-
-	if f.ID == "" {
-		errs = append(errs, fmt.Errorf("functions[%d] missing id", fidx))
-	}
-	if f.Query == "" {
-		errs = append(errs, fmt.Errorf("functions[%d] missing query", fidx))
-	}
-
-	if f.ID != "" {
-		if strings.Contains(f.ID, ":") {
-			errs = append(errs, fmt.Errorf("functions[%d] id %q cannot contain ':'", fidx, f.ID))
-		}
-		if _, dup := seen[f.ID]; dup {
-			errs = append(errs, fmt.Errorf("functions[%d] duplicate id %q", fidx, f.ID))
-		}
-		seen[f.ID] = true
-	}
-
-	if f.Limit < 0 {
-		errs = append(errs, fmt.Errorf("functions[%d] limit cannot be negative", fidx))
-	}
-	if f.Limit > maxFunctionLimit {
-		errs = append(errs, fmt.Errorf("functions[%d] limit exceeds maximum (%d)", fidx, maxFunctionLimit))
-	}
-	if f.Timeout.Duration() < 0 {
-		errs = append(errs, fmt.Errorf("functions[%d] timeout cannot be negative", fidx))
-	}
-
-	validTypes := map[string]bool{
-		"string": true, "integer": true, "float": true,
-		"boolean": true, "duration": true, "timestamp": true,
-	}
-	for colName, col := range f.Columns {
-		if col.Type != "" && !validTypes[col.Type] {
-			errs = append(errs, fmt.Errorf("functions[%d] column %q invalid type %q", fidx, colName, col.Type))
-		}
-	}
-
-	return errs
 }
 
 // ---- Per-struct validation helpers ----
@@ -319,7 +237,14 @@ func (lf *ConfigLabelFromRow) validate(metricIdx, lfIdx int, labelCols map[strin
 	return errs
 }
 
-func (ch *ConfigChartConfig) validate(metricIdx int, metricID string, chartIdx int, mode string, labelCols map[string]bool, kv *ConfigKVMode) []error {
+func (ch *ConfigChartConfig) validate(
+	metricIdx int,
+	metricID string,
+	chartIdx int,
+	mode string,
+	labelCols map[string]bool,
+	kv *ConfigKVMode,
+) []error {
 	var errs []error
 	midx := metricIdx + 1
 	cidx := chartIdx + 1
@@ -384,12 +309,30 @@ func (dm *ConfigDimConfig) validate(
 	switch mode {
 	case "columns":
 		if _, clash := labelCols[strings.ToLower(dm.Source)]; clash {
-			errs = append(errs, fmt.Errorf("metrics[%d].charts[%d].dims[%d] source %q conflicts with labels_from_row source", midx, cidx, didx, dm.Source))
+			errs = append(
+				errs,
+				fmt.Errorf(
+					"metrics[%d].charts[%d].dims[%d] source %q conflicts with labels_from_row source",
+					midx,
+					cidx,
+					didx,
+					dm.Source,
+				),
+			)
 		}
 	case "kv":
 		// In kv mode, dim.source must be a KEY name (not a column).
 		if kv != nil && strings.EqualFold(dm.Source, kv.ValueCol) {
-			errs = append(errs, fmt.Errorf("metrics[%d].charts[%d].dims[%d] source %q equals kv_mode.value_col; dim.source must be a KEY name", midx, cidx, didx, dm.Source))
+			errs = append(
+				errs,
+				fmt.Errorf(
+					"metrics[%d].charts[%d].dims[%d] source %q equals kv_mode.value_col; dim.source must be a KEY name",
+					midx,
+					cidx,
+					didx,
+					dm.Source,
+				),
+			)
 		}
 	}
 
@@ -421,10 +364,21 @@ func (sw *ConfigStatusWhen) validate(metricIdx int, metricID string, chartIdx, d
 	}
 
 	if count == 0 {
-		errs = append(errs, fmt.Errorf("metrics[%d].charts[%d].dims[%d].status_when must have exactly one of equals|in|match", midx, cidx, didx))
+		errs = append(
+			errs,
+			fmt.Errorf(
+				"metrics[%d].charts[%d].dims[%d].status_when must have exactly one of equals|in|match",
+				midx,
+				cidx,
+				didx,
+			),
+		)
 	}
 	if count > 1 {
-		errs = append(errs, fmt.Errorf("metrics[%d].charts[%d].dims[%d].status_when must not set multiple selectors", midx, cidx, didx))
+		errs = append(
+			errs,
+			fmt.Errorf("metrics[%d].charts[%d].dims[%d].status_when must not set multiple selectors", midx, cidx, didx),
+		)
 	}
 
 	return errs

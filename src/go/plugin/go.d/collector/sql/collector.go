@@ -6,12 +6,15 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
-	"errors"
 	"sync"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/sql/sqlfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/cloudauth"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/cloudauth/sqladapter"
 )
@@ -21,7 +24,7 @@ var configSchema string
 
 func init() {
 	collectorapi.Register("sql", collectorapi.Creator{
-		Create:            func() collectorapi.CollectorV1 { return New() },
+		CreateV2:          func() collectorapi.CollectorV2 { return New() },
 		JobConfigSchema:   configSchema,
 		Config:            func() any { return &Config{} },
 		InstanceFunctions: sqlInstanceFunctions,
@@ -35,8 +38,7 @@ func New() *Collector {
 			Driver:  "mysql",
 			Timeout: confopt.Duration(time.Second * 5),
 		},
-		charts:     &collectorapi.Charts{},
-		seenCharts: make(map[string]bool),
+		store: metrix.NewCollectorStore(),
 	}
 }
 
@@ -44,16 +46,16 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts *collectorapi.Charts
+	store     metrix.CollectorStore
+	templates *chartengine.TemplateSet
+	queries   []preparedQuery
 
 	dbMu     sync.RWMutex
 	db       *sql.DB
 	dbCtx    context.Context
 	dbCancel context.CancelFunc
 
-	seenCharts map[string]bool
-
-	funcTable *funcTable
+	funcTable funcapi.MethodHandler
 
 	azureTokenProvider *cloudauth.TokenProvider
 }
@@ -62,12 +64,9 @@ func (c *Collector) Configuration() any {
 	return c.Config
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	if c.Config.FunctionOnly {
-		return nil
-	}
-	return c.charts
-}
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateSet() *chartengine.TemplateSet { return c.templates }
 
 func (c *Collector) Init(context.Context) error {
 	if err := c.validateConfig(); err != nil {
@@ -89,51 +88,31 @@ func (c *Collector) Init(context.Context) error {
 		c.azureTokenProvider = provider
 	}
 
-	c.funcTable = newFuncTable(c)
-
+	if err := c.prepareQueries(); err != nil {
+		return err
+	}
+	c.dbCtx, c.dbCancel = context.WithCancel(context.Background())
+	c.funcTable = sqlfunc.New(functionDeps{
+		c: c,
+	}, c.Functions, c.Timeout.Duration())
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	if c.db == nil {
-		if err := c.openConnection(ctx); err != nil {
-			return err
-		}
-		// Create cancellable context for function queries
-		c.dbCtx, c.dbCancel = context.WithCancel(context.Background())
-	}
-
-	if c.Config.FunctionOnly {
-		return nil
-	}
-
-	mx, err := c.collect(ctx)
-	if err != nil {
-		return err
-	}
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-	}
-	return nil
+	return c.poll(ctx, true)
 }
 
-func (c *Collector) Collect(ctx context.Context) map[string]int64 {
-	if c.Config.FunctionOnly {
+func (c *Collector) Collect(ctx context.Context) error {
+	if c.FunctionOnly {
 		return nil
 	}
-
-	mx, err := c.collect(ctx)
-	if err != nil {
-		c.Error(err)
-	}
-
-	if len(mx) == 0 {
-		return nil
-	}
-	return mx
+	return c.poll(ctx, false)
 }
 
-func (c *Collector) Cleanup(context.Context) {
+func (c *Collector) Cleanup(ctx context.Context) {
+	if c.funcTable != nil {
+		c.funcTable.Cleanup(ctx)
+	}
 	// Cancel context first to signal in-flight queries to abort
 	if c.dbCancel != nil {
 		c.dbCancel()

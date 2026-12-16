@@ -7,162 +7,40 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
+
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/cloudauth/sqladapter"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/oldmetrix"
 )
 
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
+func (c *Collector) poll(ctx context.Context, check bool) error {
 	if c.db == nil {
 		if err := c.openConnection(ctx); err != nil {
-			return nil, err
+			return err
 		}
 	}
-
-	qcache, qdur, err := c.execReusableQueries(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	mcache, mdur, err := c.execMetricQueries(ctx, qcache)
-	if err != nil {
-		return nil, err
-	}
-
-	mx := make(map[string]int64)
-
-	if err := c.collectMetrics(mx, mcache); err != nil {
-		return nil, err
-	}
-	c.collectQueryTimingMetrics(mx, qdur, mdur)
-
-	return mx, nil
-}
-
-func (c *Collector) collectMetrics(mx map[string]int64, mcache queryRowsCache) error {
-	for i, m := range c.Metrics {
-		rows, ok := mcache[m.ID]
-		if !ok {
-			continue
+	for i := range c.queries {
+		q := &c.queries[i]
+		if err := c.collectQuery(ctx, q, check); err != nil {
+			return fmt.Errorf("%s: %w", q.description, err)
 		}
-
-		switch strings.ToLower(m.Mode) {
-		case "columns", "":
-			if err := c.collectMetricsModeColumns(mx, m, rows); err != nil {
-				return fmt.Errorf("metric %q (index %d) columns: %w", m.ID, i, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !check {
+		// Once the first complete poll publishes them, chartengine owns these identities.
+		for _, q := range c.queries {
+			for _, block := range q.blocks {
+				block.detected = nil
 			}
-		case "kv":
-			if err := c.collectMetricsModeKV(mx, m, rows); err != nil {
-				return fmt.Errorf("metric %q (index %d) kv: %w", m.ID, i, err)
-			}
-		default:
-			return fmt.Errorf("metric %q (index %d) unknown mode %q", m.ID, i, m.Mode)
 		}
 	}
 	return nil
-}
-
-func (c *Collector) collectMetricsModeColumns(mx map[string]int64, m ConfigMetricBlock, rows []map[string]string) error {
-	for _, ch := range m.Charts {
-		for _, row := range rows {
-			chartID := c.buildMetricChartID(m, ch, row)
-			if chartID == "" {
-				continue
-			}
-			c.createMetricBlockChart(chartID, m, ch, row)
-
-			for _, d := range ch.Dims {
-				raw, ok := row[d.Source]
-				if !ok {
-					continue
-				}
-				id := buildDimID(chartID, d.Name)
-
-				if d.StatusWhen == nil {
-					mx[id] += toInt64(raw)
-				} else if v, ok := mx[id]; !ok || v == 0 {
-					mx[id] = oldmetrix.Bool(c.evalStatusWhen(d.StatusWhen, raw))
-				}
-			}
-		}
-	}
-
-	return nil
-}
-
-func (c *Collector) collectMetricsModeKV(mx map[string]int64, m ConfigMetricBlock, rows []map[string]string) error {
-	if m.KVMode == nil {
-		return nil
-	}
-
-	nameCol := m.KVMode.NameCol
-	valCol := m.KVMode.ValueCol
-
-	for _, ch := range m.Charts {
-		for _, row := range rows {
-			chartID := c.buildMetricChartID(m, ch, row)
-			if chartID == "" {
-				continue
-			}
-			c.createMetricBlockChart(chartID, m, ch, row)
-
-			k, ok1 := row[nameCol]
-			vraw, ok2 := row[valCol]
-			if !ok1 || !ok2 {
-				continue
-			}
-
-			for _, d := range ch.Dims {
-				if d.Source != k {
-					continue
-				}
-				id := buildDimID(chartID, d.Name)
-
-				if d.StatusWhen == nil {
-					mx[id] += toInt64(vraw)
-				} else if v, ok := mx[id]; !ok || v == 0 {
-					mx[id] = oldmetrix.Bool(c.evalStatusWhen(d.StatusWhen, vraw))
-				}
-			}
-		}
-	}
-
-	return nil
-}
-
-func (c *Collector) collectQueryTimingMetrics(mx map[string]int64, qdur, mdur map[string]int64) {
-	collect := func(durations map[string]int64) {
-		// Reusable queries: label is <query_id>
-		// Metric-block inline queries: label is <metric_block_id>
-		for qid, dur := range durations {
-			chartID := c.buildTimingChartIDFromQueryID(qid)
-			c.createQueryTimingChart(chartID, qid)
-
-			dimID := buildDimID(chartID, "duration")
-			mx[dimID] = dur
-		}
-	}
-	collect(qdur)
-	collect(mdur)
-}
-
-func (c *Collector) evalStatusWhen(sw *ConfigStatusWhen, value string) bool {
-	switch {
-	case sw.Equals != "":
-		return value == sw.Equals
-	case len(sw.In) > 0:
-		return slices.Contains(sw.In, value)
-	case sw.re != nil:
-		return sw.re.MatchString(value)
-	default:
-		return false
-	}
 }
 
 func (c *Collector) openConnection(ctx context.Context) error {
@@ -253,39 +131,6 @@ func (c *Collector) azureADBeforeConnect(ctx context.Context, cfg *pgx.ConnConfi
 	}
 	cfg.Password = token
 	return nil
-}
-
-func (c *Collector) buildMetricChartID(m ConfigMetricBlock, ch ConfigChartConfig, row map[string]string) string {
-	var b strings.Builder
-	b.Grow(128)
-
-	b.WriteString(c.Driver + "_" + m.ID + "_" + ch.Context)
-
-	for _, lf := range m.LabelsFromRow {
-		v, ok := row[lf.Source]
-		if !ok {
-			return ""
-		}
-		b.WriteString("_" + v)
-	}
-
-	return normalizeID(b.String())
-}
-
-func (c *Collector) buildTimingChartIDFromQueryID(queryID string) string {
-	// “reusable” query id or metric block id;
-	raw := fmt.Sprintf("%s_query_time_%s", c.Driver, queryID)
-	return normalizeID(raw)
-}
-
-func buildDimID(chartID, dimName string) string {
-	return normalizeID(chartID + "." + dimName)
-}
-
-var idReplacer = strings.NewReplacer(" ", "_", ".", "_")
-
-func normalizeID(id string) string {
-	return strings.ToLower(idReplacer.Replace(id))
 }
 
 func redactDSN(dsn string) string {
