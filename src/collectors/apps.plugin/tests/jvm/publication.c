@@ -540,6 +540,15 @@ static void cached_service_change(void) {
     cache = NULL;
 }
 
+static void failed_retry(PUBLISHER *p, unsigned revision, JVM_OWNER owner, const char *path) {
+    JVM_REPLY retry = scan_owner(p, revision, owner, path, JVM_SCAN_COMPLETE, 1, 0);
+    CHECK(jvm_cache_fail(cache, &retry.job, JVM_NO_FILE));
+    publish_cached(p);
+    drain(false);
+    CHECK(p->report.discovery.view.rows[0].attempt == JVM_NO_FILE);
+    check_live_sample(p, "Unknown", false);
+}
+
 static void clock_step_after_rotation(void) {
     static PUBLISHER p = {.pipe = true};
     const char *path = "/system.slice/a.service";
@@ -554,23 +563,24 @@ static void clock_step_after_rotation(void) {
     // The clock steps back between jobs. The new slot has no previous wall time.
     scan_owner(&p, 2, other, path, JVM_SCAN_COMPLETE, 1, 0);
     wall_step_back = 3 * USEC_PER_SEC;
-    for (unsigned i = 3; i <= 5; i++) {
+    for (unsigned i = 3; i <= 4; i++) {
         reply = scan_owner(&p, i, owner, path, JVM_SCAN_COMPLETE, 1, 10 + i);
         CHECK(jvm_cache_finish(cache, &reply, at(clock_us)));
         publish_cached(&p);
-        if (i < 5) {
-            CHECK(p.report.discovery.view.rows[0].attempt == JVM_BAD_RESULT);
-            check_live_sample(&p, "Unknown", false);
-            drain(false);
-        }
-        else {
-            CHECK(strstr(drain(true), "END 1700000002 10000 1\n"));
-            check_live_sample(&p, "Advancing", true);
-            publish_cached(&p);
-            check_live_sample(&p, "Advancing", true);
-            drain(false);
-        }
+        CHECK(p.report.discovery.view.rows[0].attempt == JVM_BAD_RESULT);
+        check_live_sample(&p, "Unknown", false);
+        drain(false);
     }
+    failed_retry(&p, 5, owner, path);
+
+    reply = scan_owner(&p, 6, owner, path, JVM_SCAN_COMPLETE, 1, 16);
+    CHECK(jvm_cache_finish(cache, &reply, at(clock_us)));
+    publish_cached(&p);
+    CHECK(strstr(drain(true), "END 1700000003 10000 1\n"));
+    check_live_sample(&p, "Advancing", true);
+    publish_cached(&p);
+    check_live_sample(&p, "Advancing", true);
+    drain(false);
     wall_step_back = 0;
     jvm_cache_destroy(cache);
     cache = NULL;
@@ -630,13 +640,14 @@ static void stalled_rotation(void) {
     drain(false);
     CHECK(p.report.discovery.view.rows[0].attempt == JVM_BAD_RESULT);
     check_live_sample(&p, "Unknown", false);
+    failed_retry(&p, 14, owner, path);
 
     // An advancing timer on the first read after rotation must also be visible in Live.
-    scan_owner(&p, 14, other, path, JVM_SCAN_COMPLETE, 1, 0);
-    reply = scan_owner(&p, 15, owner, path, JVM_SCAN_COMPLETE, 1, 11);
+    scan_owner(&p, 15, other, path, JVM_SCAN_COMPLETE, 1, 0);
+    reply = scan_owner(&p, 16, owner, path, JVM_SCAN_COMPLETE, 1, 11);
     CHECK(jvm_cache_finish(cache, &reply, at(clock_us)));
     publish_cached(&p);
-    CHECK(strstr(drain(true), "SET estimated = 1665\n"));
+    CHECK(strstr(drain(true), "SET estimated = 1776\n"));
     check_live_sample(&p, "Advancing", true);
     publish_cached(&p);
     drain(false);

@@ -359,15 +359,19 @@ static HISTORY *select_history(PUBLISHER *p, size_t i) {
             return NULL;
         strncpyz(out->key, h->key, sizeof(out->key) - 1);
         out->defined = h->defined;
-        if (!row->eligible) {
-            out->state = JVM_AWAITING_READ;
-            return NULL;
-        }
     }
     else {
         h = admit_owner(p, i);
         if (!h)
             return NULL;
+    }
+
+    // A rotated slot can forget the timestamp of charts still owned by this history.
+    if (row->sequence > h->sequence && row->sample.observed.wall_us <= h->last_wall_us)
+        jvm_row_reject_observation(row);
+    if (!row->eligible) {
+        out->state = JVM_AWAITING_READ;
+        return NULL;
     }
 
     out->state = h->dropped ? JVM_OUTPUT_LOST : JVM_ADMITTED;
@@ -386,15 +390,6 @@ static void publish_row(PUBLISHER *p, size_t i) {
     HISTORY *h = select_history(p, i);
     if (!h || h->sequence >= row->sequence)
         return;
-
-    // A rotated slot can forget the timestamp of charts still owned by this history.
-    if (row->sample.observed.wall_us <= h->last_wall_us) {
-        row->attempt = JVM_BAD_RESULT;
-        row->progress = JVM_PROGRESS_UNKNOWN;
-        row->eligible = false;
-        r->owners[i].state = JVM_AWAITING_READ;
-        return;
-    }
 
     BLOCK b = {0};
     unsigned defined = render(&b, h, role, &row->sample);

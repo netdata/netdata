@@ -259,16 +259,17 @@ void jvm_row_restore_progress(JVM_ROW *row, JVM_TIMER *history, uint64_t lifetim
     else if (row->timer.ticks > history->ticks)
         *history = (JVM_TIMER){row->timer.ticks, row->timer.since_us, true};
 
-    if (!row->eligible || row->sample.data.ticks.state != JVM_SIGNAL_PRESENT)
+    if (row->sample.data.ticks.state != JVM_SIGNAL_PRESENT)
         return;
 
     // A readmitted slot has less evidence than the retained history of this same owner.
     if (row->timer.ticks < history->ticks) {
-        row->attempt = JVM_BAD_RESULT;
-        row->progress = JVM_PROGRESS_UNKNOWN;
-        row->eligible = false;
+        jvm_row_reject_observation(row);
         return;
     }
+    if (!row->eligible)
+        return;
+
     row->progress = progress(history, &row->sample, lifetime_us);
     row->eligible = row->progress != JVM_PROGRESS_STALLED;
 }

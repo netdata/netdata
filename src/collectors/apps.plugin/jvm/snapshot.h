@@ -58,6 +58,14 @@ typedef struct {
     bool eligible; // still check the sequence and individual signal states before emission
 } JVM_ROW;
 
+// A failed retry leaves the old sample in the slot. Keep the newer attempt's reason.
+static inline void jvm_row_reject_observation(JVM_ROW *row) {
+    if (row->eligible)
+        row->attempt = JVM_BAD_RESULT;
+    row->progress = JVM_PROGRESS_UNKNOWN;
+    row->eligible = false;
+}
+
 // Reconcile a copied row with the retained timer of the same process incarnation.
 void jvm_row_restore_progress(JVM_ROW *row, JVM_TIMER *history, uint64_t lifetime_us);
 
