@@ -3,30 +3,51 @@
 package portcheck
 
 import (
-	"errors"
 	"net"
-	"time"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-type dialTCPFunc func(network, address string, timeout time.Duration) (net.Conn, error)
+func (c *Collector) initPorts() {
+	meter := c.store.Write().SnapshotMeter("")
 
-func (c *Collector) validateConfig() error {
-	if c.Host == "" {
-		return errors.New("missing required parameter: 'host' must be specified")
+	for _, port := range uniquePorts(c.Ports) {
+		c.tcpPorts = append(c.tcpPorts, &tcpPort{
+			address: c.portAddress(port),
+			metrics: newTCPMetrics(c.portMeter(meter, port)),
+		})
 	}
-	if len(c.Ports) == 0 && len(c.UDPPorts) == 0 {
-		return errors.New("missing required parameters: at least one of 'ports' (TCP) or 'udp_ports' (UDP) must be specified")
+
+	for _, port := range uniquePorts(c.UDPPorts) {
+		c.udpPorts = append(c.udpPorts, &udpPort{
+			address: c.portAddress(port),
+			metrics: newUDPMetrics(c.portMeter(meter, port)),
+		})
 	}
-	return nil
 }
 
-func (c *Collector) initPorts() (tcpPorts []*tcpPort, udpPorts []*udpPort) {
-	for _, p := range c.Ports {
-		tcpPorts = append(tcpPorts, &tcpPort{number: p})
-	}
-	for _, p := range c.UDPPorts {
-		udpPorts = append(udpPorts, &udpPort{number: p})
-	}
+// uniquePorts drops repeated ports: the form rejects them, but a configuration file can have them.
+func uniquePorts(ports []int) []int {
+	return slices.Compact(slices.Sorted(slices.Values(ports)))
+}
 
-	return tcpPorts, udpPorts
+func (c *Collector) portAddress(port int) string {
+	// JoinHostPort adds the brackets of an IPv6 address, which the configured host can already have.
+	return net.JoinHostPort(strings.Trim(c.Host, "[]"), strconv.Itoa(port))
+}
+
+func (c *Collector) portMeter(meter metrix.SnapshotMeter, port int) metrix.SnapshotMeter {
+	return meter.WithLabels(
+		metrix.Label{
+			Key:   "host",
+			Value: c.Host,
+		},
+		metrix.Label{
+			Key:   "port",
+			Value: strconv.Itoa(port),
+		},
+	)
 }
