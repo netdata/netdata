@@ -71,7 +71,7 @@ modules:
                  sudo hddtemp --daemon --listen=127.0.0.1 /dev/sda /dev/sdb
                  ```
 
-                 Names such as `/dev/sda` can change when the host restarts. To keep every disk on its own charts, use the paths in `/dev/disk/by-id/` instead.
+                 Names such as `/dev/sda` can change when the host restarts. To keep every disk on its own charts, use the paths in `/dev/disk/by-id/` instead. Do not use a path that contains a colon (`:`), which is common for USB disks: hddtemp reads only the part after the colon, and cannot open the disk.
 
               3. Check that the daemon reports your disks:
 
@@ -155,7 +155,7 @@ modules:
           - error: "read from the hddtemp daemon: socket.Connect: dial tcp `host:port`: i/o timeout"
             cause: The Netdata host cannot connect to `address`. A firewall drops the connection, or the host is down.
             fix: Allow TCP port 7634 from the Netdata host to the hddtemp host, and check that `address` is correct.
-          - error: "read from the hddtemp daemon: socket.Connect: dial tcp: lookup `host`: no such host"
+          - error: "read from the hddtemp daemon: socket.Connect: dial tcp: lookup `host` on `dns-server`: no such host"
             cause: The Netdata host cannot resolve the host name in `address`.
             fix: Correct the host name, or use the IP address.
           - error: "read from the hddtemp daemon: socket.Connect: dial tcp: address `address`: missing port in address"
@@ -168,15 +168,18 @@ modules:
             cause: hddtemp runs, but it does not support any of the disks it was started with. For example, versions before 0.4 do not support NVMe drives.
             fix: Run `sudo hddtemp /dev/sda` on the hddtemp host, with the path of your disk, to see why hddtemp does not use it. Then start the daemon with disks that it supports.
           - error: "the hddtemp daemon reports no disks with a device path"
-            cause: hddtemp was started with disk names that have no directory, such as `sda`.
-            fix: Start hddtemp with full paths, such as `/dev/sda`.
+            cause: hddtemp was started with disk names that have no directory, such as `sda`, or with paths that contain a colon (`:`).
+            fix: Start hddtemp with full paths without a colon, such as `/dev/sda`.
           - error: "invalid response from the hddtemp daemon"
             cause: Another service listens on `address`, or hddtemp runs with a custom `--separator`. Netdata supports only the default separator, `|`.
             fix: Run `nc 127.0.0.1 7634`, with the host and port of your job, to see the response. Correct `address`, or remove the `--separator` option of hddtemp.
+          - error: A disk has no charts
+            cause: hddtemp does not support the disk, the disk was added after hddtemp started, or its path in the options of hddtemp contains a colon (`:`).
+            fix: On the hddtemp host, run `sudo hddtemp` with a path of the disk that has no colon. If it shows a temperature, start the daemon with the same path. If not, the output gives the reason. For example, NVMe drives need hddtemp 0.4 or later.
           - error: A disk has no temperature
             cause: hddtemp reports a status instead of a temperature. The sensor status chart of the disk shows which one.
             fix: |
-              - `slp`: Nothing is wrong. The temperature returns when the disk wakes up. To let hddtemp wake it, start hddtemp with `--wake-up`.
+              - `slp`: Nothing is wrong. The temperature returns when the disk wakes up. To let hddtemp wake it, start hddtemp with `--wake-up`. With the default `update_every`, hddtemp then wakes the disk about once a minute, so the disk hardly ever sleeps.
               - `err` or `na`: Run `sudo hddtemp` with the path of the disk on the hddtemp host to see the reason. hddtemp does not try the disk again by itself, so restart the daemon when the cause is fixed.
               - `unk` or `nos`: hddtemp cannot find a temperature for this disk model. Update hddtemp, or use the [S.M.A.R.T.](/src/go/plugin/go.d/collector/smartctl/integrations/s.m.a.r.t..md) integration instead.
     metrics:
@@ -192,7 +195,7 @@ modules:
         |:---|:---|
         | `ok` | The disk reports its temperature. |
         | `err` | hddtemp cannot open or read the disk. |
-        | `na` | S.M.A.R.T. is not available for the disk. |
+        | `na` | S.M.A.R.T. is not available for the disk. The status can change to `err` after about a minute. |
         | `unk` | The S.M.A.R.T. data of the disk has no temperature that hddtemp knows. |
         | `nos` | The disk has no temperature sensor. |
         | `slp` | The disk is in standby or asleep. |

@@ -34,11 +34,12 @@ type diskReading struct {
 	temperature float64 // Celsius, NaN if the daemon sent no temperature
 }
 
-// parseResponse returns the readings by disk ID. The response lists the path, model, temperature or status code, and
-// unit of every disk, for example "|/dev/sda|Model A|31|C||/dev/sdb|Model B|SLP|*|".
+// parseResponse returns the readings by disk ID, and the paths it skipped because they give no disk ID. The response
+// lists the path, model, temperature or status code, and unit of every disk, for example
+// "|/dev/sda|Model A|31|C||/dev/sdb|Model B|SLP|*|".
 //
 // Format: https://github.com/guzu/hddtemp/blob/e16aed6d0145d7ad8b3308dd0b9199fc701c0417/src/daemon.c#L165
-func parseResponse(response string) (map[string]*diskReading, error) {
+func parseResponse(response string) (readings map[string]*diskReading, skipped []string, err error) {
 	var fields []string
 	for field := range strings.SplitSeq(response, "|") {
 		if field = strings.TrimSpace(field); field != "" {
@@ -46,18 +47,19 @@ func parseResponse(response string) (map[string]*diskReading, error) {
 		}
 	}
 	if len(fields) == 0 {
-		return nil, errors.New("the hddtemp daemon reports no disks")
+		return nil, nil, errors.New("the hddtemp daemon reports no disks")
 	}
 	if len(fields)%4 != 0 {
-		return nil, errors.New("invalid response from the hddtemp daemon")
+		return nil, nil, errors.New("invalid response from the hddtemp daemon")
 	}
 
-	readings := make(map[string]*diskReading)
+	readings = make(map[string]*diskReading)
 	for disk := range slices.Chunk(fields, 4) {
 		path, model, value, unit := disk[0], disk[1], disk[2], disk[3]
 
 		id := diskID(path)
 		if id == "" {
+			skipped = append(skipped, path)
 			continue
 		}
 
@@ -72,10 +74,10 @@ func parseResponse(response string) (map[string]*diskReading, error) {
 		reading.set(value, unit)
 	}
 	if len(readings) == 0 {
-		return nil, errors.New("the hddtemp daemon reports no disks with a device path")
+		return nil, nil, errors.New("the hddtemp daemon reports no disks with a device path")
 	}
 
-	return readings, nil
+	return readings, skipped, nil
 }
 
 // diskID returns the last element of a device path, or an empty string if the path has no directory.

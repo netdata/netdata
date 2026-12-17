@@ -48,5 +48,13 @@ func (c *Collector) readDisks(ctx context.Context) (map[string]*diskReading, err
 		return nil, err
 	}
 
-	return parseResponse(response)
+	readings, skipped, err := parseResponse(response)
+	if err != nil {
+		return nil, err
+	}
+	for _, path := range skipped {
+		c.Debugf("skipping disk %q: its path has no directory or no name", path)
+	}
+
+	return readings, nil
 }
