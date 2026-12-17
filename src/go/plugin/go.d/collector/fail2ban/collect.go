@@ -5,132 +5,87 @@
 package fail2ban
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
-	"strings"
 	"time"
 )
 
-const discoverEvery = 5 * time.Minute
+// discoveryInterval is how often the collector looks for new jails.
+const discoveryInterval = 5 * time.Minute
 
-type jailStatus struct {
-	name   string
-	failed int64
-	banned int64
+func (c *Collector) check(ctx context.Context) error {
+	jails, err := c.queryJails(ctx)
+	if err != nil {
+		return err
+	}
+	if len(jails) == 0 {
+		return errNoJails
+	}
+	return nil
 }
 
-func (c *Collector) collect(ctx context.Context) ([]jailStatus, error) {
+func (c *Collector) collect(ctx context.Context) error {
+	jails, err := c.queryJails(ctx)
+	if err != nil {
+		return err
+	}
+	// Having no jails is not an error here: it removes the charts of the last jail.
+	c.metrics.write(jails)
+	return nil
+}
+
+// queryJails returns the status of all known jails. A running fail2ban-client cannot be canceled, so the context is
+// checked between the commands.
+func (c *Collector) queryJails(ctx context.Context) ([]jailStatus, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if now := c.now(); now.After(c.nextDiscovery) {
-		bs, err := c.exec.status()
+		names, err := c.discoverJails()
 		if err != nil {
-			return nil, fmt.Errorf("listing jails: %w", err)
+			return nil, fmt.Errorf("list jails: %w", err)
 		}
-		jails, err := parseFail2banStatus(bs)
-		if err != nil {
-			return nil, err
-		}
-		c.Debugf("discovered %d jails: %v", len(jails), jails)
-		c.jails = jails
-		c.nextDiscovery = now.Add(discoverEvery)
+		c.jailNames = names
+		c.nextDiscovery = now.Add(discoveryInterval)
 	}
 
-	statuses := make([]jailStatus, 0, len(c.jails))
-	for _, jail := range c.jails {
+	jails := make([]jailStatus, 0, len(c.jailNames))
+	for _, name := range c.jailNames {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		c.Debugf("querying status for jail '%s'", jail)
-		bs, err := c.exec.jailStatus(jail)
-		if errors.Is(err, errJailNotExist) {
+		jail, err := c.queryJail(name)
+		if errors.Is(err, errJailNotFound) {
+			c.Debugf("jail %q does not exist anymore", name)
 			c.nextDiscovery = time.Time{}
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("querying jail %q: %w", jail, err)
+			return nil, fmt.Errorf("query jail %q: %w", name, err)
 		}
-		failed, banned, err := parseFail2banJailStatus(bs)
-		if err != nil {
-			return nil, fmt.Errorf("parsing status for jail %q: %w", jail, err)
-		}
-		statuses = append(statuses, jailStatus{
-			name:   jail,
-			failed: failed,
-			banned: banned,
-		})
+		jails = append(jails, jail)
 	}
-	return statuses, ctx.Err()
+	return jails, ctx.Err()
 }
 
-func parseFail2banJailStatus(jailStatus []byte) (failed, banned int64, err error) {
-	const (
-		failedSub = "Currently failed:"
-		bannedSub = "Currently banned:"
-	)
-
-	var failedFound, bannedFound bool
-
-	sc := bufio.NewScanner(bytes.NewReader(jailStatus))
-
-	for sc.Scan() && !(failedFound && bannedFound) {
-		text := strings.TrimSpace(sc.Text())
-		if text == "" {
-			continue
-		}
-
-		if !failedFound {
-			if _, after, ok := strings.Cut(text, failedSub); ok {
-				failedFound = true
-				s := strings.TrimSpace(after)
-				if failed, err = strconv.ParseInt(s, 10, 64); err != nil {
-					return 0, 0, fmt.Errorf("failed to parse currently failed value (%s): %v", s, err)
-				}
-			}
-		}
-		if !bannedFound {
-			if _, after, ok := strings.Cut(text, bannedSub); ok {
-				bannedFound = true
-				s := strings.TrimSpace(after)
-				if banned, err = strconv.ParseInt(s, 10, 64); err != nil {
-					return 0, 0, fmt.Errorf("failed to parse currently banned value (%s): %v", s, err)
-				}
-			}
-		}
+func (c *Collector) discoverJails() ([]string, error) {
+	output, err := c.client.status()
+	if err != nil {
+		return nil, err
 	}
-
-	if !failedFound || !bannedFound {
-		return 0, 0, errors.New("failed to find failed and banned values")
+	names, err := parseJailNames(output)
+	if err != nil {
+		return nil, err
 	}
-
-	return failed, banned, nil
+	c.Debugf("discovered %d jails: %v", len(names), names)
+	return names, nil
 }
 
-func parseFail2banStatus(status []byte) ([]string, error) {
-	const sub = "Jail list:"
-
-	var jails []string
-
-	sc := bufio.NewScanner(bytes.NewReader(status))
-
-	for sc.Scan() {
-		text := strings.TrimSpace(sc.Text())
-
-		if _, after, ok := strings.Cut(text, sub); ok {
-			s := strings.ReplaceAll(after, ",", "")
-			jails = strings.Fields(s)
-			break
-		}
+func (c *Collector) queryJail(name string) (jailStatus, error) {
+	output, err := c.client.jailStatus(name)
+	if err != nil {
+		return jailStatus{}, err
 	}
-
-	if len(jails) == 0 {
-		return nil, errors.New("failed to find jails")
-	}
-
-	return jails, nil
+	return parseJailStatus(name, output)
 }

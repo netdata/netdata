@@ -1,7 +1,7 @@
 version: v1
 context_namespace: fail2ban
 
-# A successful poll omits a jail only when Fail2ban reports it gone.
+# expire_after_cycles: 1 is safe here: a successful collection omits a jail only when Fail2ban does not have it anymore.
 groups:
   - family: bans
     metrics:

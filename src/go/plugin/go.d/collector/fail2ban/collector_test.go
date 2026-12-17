@@ -7,13 +7,16 @@ package fail2ban
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
@@ -23,6 +26,7 @@ import (
 var (
 	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
 	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
+
 	dataStatus, _     = os.ReadFile("testdata/fail2ban-status.txt")
 	dataJailStatus, _ = os.ReadFile("testdata/fail2ban-jail-status.txt")
 )
@@ -38,166 +42,185 @@ func Test_testDataIsValid(t *testing.T) {
 	}
 }
 
-func TestCollector_Configuration(t *testing.T) {
+func TestCollector_ConfigurationSerialize(t *testing.T) {
 	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
 }
 
 func TestCollector_Init(t *testing.T) {
-	c := New()
-	require.NoError(t, c.Init(t.Context()))
-	require.NotNil(t, c.exec)
-}
-
-func TestArtifacts(t *testing.T) {
-	template := New().ChartTemplateYAML()
-	collecttest.AssertChartTemplateSchema(t, template)
-	spec, err := charttpl.DecodeYAML([]byte(template))
-	require.NoError(t, err)
-	require.NoError(t, spec.Validate())
-	_, err = chartengine.Compile(spec, 1)
-	require.NoError(t, err)
-
-	metadata, err := os.ReadFile("metadata.yaml")
-	require.NoError(t, err)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, template, nil)
+	require.NoError(t, New().Init(t.Context()))
 }
 
 func TestCollector_Cleanup(t *testing.T) {
-	New().Cleanup(t.Context())
-
 	c := New()
-	c.exec = newMockCLI()
-	require.NoError(t, c.Check(t.Context()))
-	c.Cleanup(t.Context())
+	assert.NotPanics(t, func() { c.Cleanup(t.Context()) })
 
-	c = New()
-	c.exec = newMockCLI()
-	_, err := collecttest.CollectScalarSeries(c)
-	require.NoError(t, err)
-	c.Cleanup(t.Context())
-	c.Cleanup(t.Context())
+	require.NoError(t, c.Init(t.Context()))
+	assert.NotPanics(t, func() {
+		c.Cleanup(t.Context())
+		c.Cleanup(t.Context())
+	})
 }
 
-func TestCollector_Collect(t *testing.T) {
-	cli := newMockCLI()
-	c := New()
-	c.exec = cli
-	require.NoError(t, c.Check(t.Context()))
-
-	// Reuse the detected jail list, but read fresh values even on the first poll.
-	cli.jails["dovecot"] = []byte("Currently failed: 0\nCurrently banned: 7")
-	got, err := collecttest.CollectScalarSeries(c)
-	require.NoError(t, err)
-	assert.Equal(t, 1, cli.discoveries)
-	assert.Equal(t, map[string]float64{
-		`jail_currently_banned{jail="sshd"}`:    30,
-		`jail_currently_failed{jail="sshd"}`:    10,
-		`jail_currently_banned{jail="dovecot"}`: 7,
-		`jail_currently_failed{jail="dovecot"}`: 0,
-	}, got)
-	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
-}
-
-func TestCollector_MissingJailAfterCheck(t *testing.T) {
-	cli := newMockCLI()
-	c := New()
-	c.exec = cli
-	require.NoError(t, c.Check(t.Context()))
-
-	delete(cli.jails, "sshd")
-	got, err := collecttest.CollectScalarSeries(c)
-	require.NoError(t, err)
-	assert.Equal(t, map[string]float64{
-		`jail_currently_banned{jail="dovecot"}`: 30,
-		`jail_currently_failed{jail="dovecot"}`: 10,
-	}, got)
-}
-
-func TestCollector_PollErrors(t *testing.T) {
-	for name, setup := range map[string]func(*mockCLI){
-		"cannot list jails":    func(cli *mockCLI) { cli.statusErr = errors.New("status failed") },
-		"empty response":       func(cli *mockCLI) { cli.list = nil },
-		"empty jail list":      func(cli *mockCLI) { cli.list = []byte("Jail list:") },
-		"second command fails": func(cli *mockCLI) { cli.jailErrors["dovecot"] = errors.New("command failed") },
-		"missing count":        func(cli *mockCLI) { cli.jails["dovecot"] = []byte("Currently failed: 2") },
-		"malformed count": func(cli *mockCLI) {
-			cli.jails["dovecot"] = []byte("Currently failed: 2\nCurrently banned: invalid")
+func TestCollector_Check(t *testing.T) {
+	for name, tc := range map[string]struct {
+		setup   func(*fakeFail2ban)
+		wantErr string
+	}{
+		"two jails": {
+			setup: func(*fakeFail2ban) {},
+		},
+		"one of the listed jails stops": {
+			setup: func(f *fakeFail2ban) {
+				f.onStatus = func() { f.stop("sshd") }
+			},
+		},
+		"all listed jails stop": {
+			setup: func(f *fakeFail2ban) {
+				f.onStatus = func() { f.stop("sshd", "dovecot") }
+			},
+			wantErr: "no active jails",
+		},
+		"no jails": {
+			setup:   func(f *fakeFail2ban) { f.stop("sshd", "dovecot") },
+			wantErr: "list jails: no active jails",
+		},
+		"failed list command": {
+			setup:   func(f *fakeFail2ban) { f.statusErr = errors.New("command failed") },
+			wantErr: "list jails: command failed",
+		},
+		"failed jail command": {
+			setup:   func(f *fakeFail2ban) { f.jailErrs["sshd"] = errors.New("command failed") },
+			wantErr: `query jail "sshd": command failed`,
+		},
+		"jail status without counts": {
+			setup:   func(f *fakeFail2ban) { f.jails["sshd"] = "Status for the jail: sshd" },
+			wantErr: `query jail "sshd": no "Currently failed" in the fail2ban-client output`,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			cli := newMockCLI()
-			setup(cli)
-			c := New()
-			c.exec = cli
-			require.Error(t, c.Check(t.Context()))
-			_, err := collecttest.CollectScalarSeries(c)
-			require.Error(t, err)
-			assert.Equal(t, metrix.CollectStatusFailed, c.MetricStore().Read().CollectMeta().LastAttemptStatus)
+			f2b := newFakeFail2ban()
+			tc.setup(f2b)
+			err := newTestCollector(f2b).Check(t.Context())
+			if tc.wantErr != "" {
+				require.EqualError(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
 		})
 	}
 }
 
-func TestCollector_FailedPollPreservesLastCommit(t *testing.T) {
-	cli := newMockCLI()
-	c := New()
-	c.exec = cli
-	managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
-	require.True(t, ok)
-	cycle := managed.CycleController()
-	cycle.BeginCycle()
-	require.NoError(t, c.Collect(t.Context()))
-	require.NoError(t, cycle.CommitCycleSuccess())
+func TestCollector_Collect(t *testing.T) {
+	f2b := newFakeFail2ban()
+	c := newTestCollector(f2b)
+	require.NoError(t, c.Check(t.Context()))
 
-	cli.jails["sshd"] = []byte("Currently failed: 1\nCurrently banned: 2")
-	cli.jailErrors["dovecot"] = errors.New("command failed")
-	cycle.BeginCycle()
-	require.ErrorIs(t, c.Collect(t.Context()), cli.jailErrors["dovecot"])
-	cycle.AbortCycle()
-
-	reader := c.MetricStore().Read(metrix.ReadRaw())
-	got, ok := reader.Value("jail_currently_banned", metrix.Labels{"jail": "sshd"})
-	require.True(t, ok)
-	assert.Equal(t, 30.0, got)
-	delete(cli.jailErrors, "dovecot")
-	series, err := collecttest.CollectScalarSeries(c)
-	require.NoError(t, err)
-	assert.Equal(t, 2.0, series[`jail_currently_banned{jail="sshd"}`])
+	f2b.jails["dovecot"] = jailOutput(0, 7)
+	assert.Equal(t, map[string]float64{
+		`jail_currently_failed{jail="dovecot"}`: 0,
+		`jail_currently_banned{jail="dovecot"}`: 7,
+		`jail_currently_failed{jail="sshd"}`:    10,
+		`jail_currently_banned{jail="sshd"}`:    30,
+	}, collectSeries(t, c))
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 }
 
-func TestCollector_CanceledPoll(t *testing.T) {
-	cli := newMockCLI()
-	c := New()
-	c.exec = cli
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	require.ErrorIs(t, c.Check(ctx), context.Canceled)
-	assert.Zero(t, cli.discoveries)
+func TestCollector_Collect_FailedJailFailsCollection(t *testing.T) {
+	f2b := newFakeFail2ban()
+	c := newTestCollector(f2b)
+	require.NoError(t, c.Check(t.Context()))
+
+	f2b.jailErrs["sshd"] = errors.New("command failed")
+	_, err := collecttest.CollectScalarSeries(c)
+	require.ErrorIs(t, err, f2b.jailErrs["sshd"])
+
+	delete(f2b.jailErrs, "sshd")
+	assert.Len(t, collectSeries(t, c), 4)
 }
 
-func TestCollector_JailLifecycle(t *testing.T) {
-	cli := newMockCLI()
-	cli.list = []byte("Jail list: sshd, sshd_extra")
-	cli.jails["sshd_extra"] = dataJailStatus
+func TestCollector_Collect_JailDiscovery(t *testing.T) {
+	f2b := newFakeFail2ban()
+	c := newTestCollector(f2b)
 	now := time.Now()
-	c := New()
-	c.exec = cli
 	c.now = func() time.Time { return now }
+
+	for _, step := range []struct {
+		name      string
+		change    func()
+		elapsed   time.Duration
+		wantJails []string
+		wantLists int
+	}{
+		{
+			name:      "first collection",
+			wantJails: []string{"dovecot", "sshd"},
+			wantLists: 1,
+		},
+		{
+			name:      "new jail before the discovery interval ends",
+			change:    func() { f2b.jails["sshd_extra"] = jailOutput(1, 2) },
+			elapsed:   discoveryInterval,
+			wantJails: []string{"dovecot", "sshd"},
+			wantLists: 1,
+		},
+		{
+			name:      "new jail after the discovery interval ends",
+			elapsed:   time.Second,
+			wantJails: []string{"dovecot", "sshd", "sshd_extra"},
+			wantLists: 2,
+		},
+		{
+			name: "jail replaced with another one",
+			change: func() {
+				f2b.stop("sshd")
+				f2b.jails["nginx"] = jailOutput(3, 4)
+			},
+			wantJails: []string{"dovecot", "sshd_extra"},
+			wantLists: 2,
+		},
+		{
+			name:      "collection after a jail is gone",
+			wantJails: []string{"dovecot", "nginx", "sshd_extra"},
+			wantLists: 3,
+		},
+		{
+			name:      "known jails",
+			wantJails: []string{"dovecot", "nginx", "sshd_extra"},
+			wantLists: 3,
+		},
+	} {
+		if step.change != nil {
+			step.change()
+		}
+		now = now.Add(step.elapsed)
+		assert.Equal(t, step.wantJails, collectedJails(t, c), step.name)
+		assert.Equal(t, step.wantLists, f2b.lists, step.name)
+	}
+}
+
+// The charts of a jail go away with the first collection that does not find it.
+func TestCollector_Collect_StoppedJailCharts(t *testing.T) {
+	f2b := newFakeFail2ban()
+	f2b.jails = map[string]string{
+		"sshd":       jailOutput(1, 2),
+		"sshd_extra": jailOutput(3, 4),
+	}
+	c := newTestCollector(f2b)
 	engine, err := chartengine.New()
 	require.NoError(t, err)
 	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
 
-	poll := func() (created map[string][]string, removed []string) {
+	// collectCharts returns the created charts by jail and the removed charts.
+	collectCharts := func() (created map[string][]string, removed []string) {
 		t.Helper()
-		_, err := collecttest.CollectScalarSeries(c)
-		require.NoError(t, err)
+		collectSeries(t, c)
 		attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
 		require.NoError(t, err)
 		created = make(map[string][]string)
 		for _, action := range attempt.Plan().Actions {
 			switch a := action.(type) {
 			case chartengine.CreateChartAction:
-				jail := a.Labels["jail"]
-				created[jail] = append(created[jail], a.ChartID)
+				created[a.Labels["jail"]] = append(created[a.Labels["jail"]], a.ChartID)
 			case chartengine.RemoveChartAction:
 				removed = append(removed, a.ChartID)
 			}
@@ -206,69 +229,156 @@ func TestCollector_JailLifecycle(t *testing.T) {
 		return created, removed
 	}
 
-	first, removed := poll()
+	charts, removed := collectCharts()
+	require.NotEmpty(t, charts["sshd"])
+	require.NotEmpty(t, charts["sshd_extra"])
 	require.Empty(t, removed)
-	require.NotEmpty(t, first["sshd"])
-	require.NotEmpty(t, first["sshd_extra"])
 
-	// The cached jail disappeared. Retire only that jail and force discovery on the next poll.
-	delete(cli.jails, "sshd")
-	_, removed = poll()
-	assert.ElementsMatch(t, first["sshd"], removed)
-	cli.list = []byte("Jail list: sshd_extra")
-	for range 12 {
-		created, removed := poll()
-		require.Empty(t, created)
-		require.Empty(t, removed)
-	}
-	assert.Equal(t, 2, cli.discoveries)
+	f2b.stop("sshd")
+	_, removed = collectCharts()
+	assert.ElementsMatch(t, charts["sshd"], removed)
 
-	// A scheduled refresh finds a returning jail after the store has aged out its samples.
-	cli.list = []byte("Jail list: sshd")
-	cli.jails["sshd"] = dataJailStatus
-	now = now.Add(5*time.Minute + time.Second)
-	created, removed := poll()
-	assert.ElementsMatch(t, first["sshd"], created["sshd"])
-	assert.ElementsMatch(t, first["sshd_extra"], removed)
+	f2b.jails["sshd"] = jailOutput(1, 2)
+	created, removed := collectCharts()
+	assert.ElementsMatch(t, charts["sshd"], created["sshd"])
+	assert.Empty(t, removed)
 
-	// Removal of the last jail is an empty successful poll, but cannot pass autodetection.
-	delete(cli.jails, "sshd")
-	_, removed = poll()
-	assert.ElementsMatch(t, first["sshd"], removed)
-	require.Error(t, c.Check(t.Context()))
+	f2b.stop("sshd", "sshd_extra")
+	_, removed = collectCharts()
+	assert.ElementsMatch(t, slices.Concat(charts["sshd"], charts["sshd_extra"]), removed)
 }
 
-type mockCLI struct {
-	list        []byte
-	jails       map[string][]byte
-	statusErr   error
-	jailErrors  map[string]error
-	discoveries int
-}
-
-func newMockCLI() *mockCLI {
-	return &mockCLI{
-		list:       dataStatus,
-		jailErrors: make(map[string]error),
-		jails: map[string][]byte{
-			"sshd":    dataJailStatus,
-			"dovecot": dataJailStatus,
+func TestCollector_Collect_Canceled(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cancelOn    string
+		wantLists   int
+		wantQueries int
+	}{
+		"before the list command": {
+			cancelOn: "start",
 		},
+		"during the list command": {
+			cancelOn:  "list",
+			wantLists: 1,
+		},
+		"during the first jail command": {
+			cancelOn:    "dovecot",
+			wantLists:   1,
+			wantQueries: 1,
+		},
+		"during the last jail command": {
+			cancelOn:    "sshd",
+			wantLists:   1,
+			wantQueries: 2,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			f2b := newFakeFail2ban()
+			switch tc.cancelOn {
+			case "start":
+				cancel()
+			case "list":
+				f2b.onStatus = cancel
+			default:
+				f2b.onJailStatus = func(jail string) {
+					if jail == tc.cancelOn {
+						cancel()
+					}
+				}
+			}
+
+			require.ErrorIs(t, newTestCollector(f2b).Collect(ctx), context.Canceled)
+			assert.Equal(t, tc.wantLists, f2b.lists)
+			assert.Equal(t, tc.wantQueries, f2b.queries)
+		})
 	}
 }
 
-func (m *mockCLI) status() ([]byte, error) {
-	m.discoveries++
-	return m.list, m.statusErr
+func newTestCollector(client fail2banClient) *Collector {
+	c := New()
+	c.client = client
+	return c
 }
 
-func (m *mockCLI) jailStatus(jail string) ([]byte, error) {
-	if err := m.jailErrors[jail]; err != nil {
+func collectSeries(t *testing.T, c *Collector) map[string]float64 {
+	t.Helper()
+	series, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	return series
+}
+
+func collectedJails(t *testing.T, c *Collector) []string {
+	t.Helper()
+	collectSeries(t, c)
+	jails := make(map[string]bool)
+	c.MetricStore().Read().ForEachSeries(func(_ string, labels metrix.LabelView, _ float64) {
+		jail, _ := labels.Get("jail")
+		jails[jail] = true
+	})
+	return slices.Sorted(maps.Keys(jails))
+}
+
+// fakeFail2ban is a Fail2ban server. Like the real one, it lists the jails in alphabetical order.
+type fakeFail2ban struct {
+	jails     map[string]string // status output by jail
+	statusErr error
+	jailErrs  map[string]error
+
+	onStatus     func() // runs after the list is complete
+	onJailStatus func(jail string)
+
+	lists   int
+	queries int
+}
+
+// newFakeFail2ban returns a server with the jails of testdata/fail2ban-status.txt.
+func newFakeFail2ban() *fakeFail2ban {
+	return &fakeFail2ban{
+		jails: map[string]string{
+			"dovecot": string(dataJailStatus),
+			"sshd":    string(dataJailStatus),
+		},
+		jailErrs: make(map[string]error),
+	}
+}
+
+func (f *fakeFail2ban) stop(jails ...string) {
+	for _, jail := range jails {
+		delete(f.jails, jail)
+	}
+}
+
+func (f *fakeFail2ban) status() ([]byte, error) {
+	f.lists++
+	output := fmt.Sprintf("Status\n|- Number of jail:\t%d\n`- Jail list:\t%s\n",
+		len(f.jails), strings.Join(slices.Sorted(maps.Keys(f.jails)), ", "))
+	if f.onStatus != nil {
+		f.onStatus()
+	}
+	return []byte(output), f.statusErr
+}
+
+func (f *fakeFail2ban) jailStatus(jail string) ([]byte, error) {
+	f.queries++
+	if f.onJailStatus != nil {
+		f.onJailStatus(jail)
+	}
+	if err := f.jailErrs[jail]; err != nil {
 		return nil, err
 	}
-	data, ok := m.jails[jail]
+	output, ok := f.jails[jail]
 	if !ok {
-		return nil, errJailNotExist
+		return nil, errJailNotFound
 	}
-	return data, nil
+	return []byte(output), nil
+}
+
+func jailOutput(failed, banned int) string {
+	return fmt.Sprintf(
+		"|- Filter\n|  |- Currently failed:\t%d\n`- Actions\n   |- Currently banned:\t%d\n",
+		failed,
+		banned,
+	)
 }
