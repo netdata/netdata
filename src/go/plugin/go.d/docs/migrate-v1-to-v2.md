@@ -249,8 +249,8 @@ every variable an alert reads:
   recorded in the compatibility manifest and decided with the user.
 - **Missing values.** Both send nothing for a cycle without the value; the Agent keeps the last one.
 
-For migrated examples, see the file descriptor limit in `cockroachdb/charts.yaml` and the per-instance bloat sizes
-in `postgres/charts.yaml`.
+Known V1 go.d collectors using chart variables at the time of writing are `postgres`, `cockroachdb`, `hdfs`, `puppet`,
+`scaleio`, `whoisquery`, and `zookeeper`.
 
 ### Obsoletion Timing
 
