@@ -1,11 +1,25 @@
 #!/bin/bash
 
 # Restore the same IBM MQ pin from master push runs of packaging.yml in this repository.
-# Search newest first across up to five pages of 100 artifacts and fail if none match.
+# Restore requires download-failed. A missing status file is allowed for older checkouts.
+# Only real IBM downloads qualify. The candidate run must never have used the restore step.
+# Search newest first across up to five pages of 100 artifacts, roughly three weeks at recent volumes.
+# If no matching IBM download remains in that window, report an error and fail.
 # Run from the workspace root with GH_TOKEN, REPO_ID, GITHUB_REPOSITORY, and GITHUB_STEP_SUMMARY set.
-# A failed IBM MQ download is fatal when a manual dispatch uses a source_sha that predates this script.
 
 set -euo pipefail
+
+# Match the path and statuses written by .github/scripts/prep-ibm-mq-libs.sh.
+fetch_status_path=tmp/ibm-mq-fetch-status
+if [[ ! -e "$fetch_status_path" ]]; then
+  echo 'IBM MQ fetch status is missing. The checked-out prep script predates the status file. Continuing with restore.'
+else
+  fetch_status="$(< "$fetch_status_path")"
+  if [[ "$fetch_status" != download-failed ]]; then
+    printf '::error::IBM MQ fetch ended with status %q. Restore runs only after download retries are exhausted, for example after repeated connection, timeout, or network errors. HTTP 403/404, unknown curl errors, checksum failures, and extraction failures stop the build.\n' "$fetch_status"
+    exit 1
+  fi
+fi
 
 : "${GH_TOKEN:?required for GitHub API requests}"
 : "${REPO_ID:?required to filter artifacts by repository ID}"
@@ -17,7 +31,7 @@ retry_api() {
   shift 2
   for attempt in 1 2 3; do
     # Truncate any partial response from a previous try.
-    if gh api "$@" > "$output_file"; then
+    if gh api "$@" < /dev/null > "$output_file"; then
       return 0
     fi
     printf '::warning::Failed to %s (attempt %s of 3).\n' "$description" "$attempt"
@@ -80,8 +94,13 @@ declare -A rejected=(
   ['not a push run of packaging.yml']=0
   ['could not read pin']=0
   ['could not read run']=0
+  ['could not read jobs']=0
+  ['restored copy']=0
 )
 
+# Match the job and step names in .github/workflows/packaging.yml.
+prepare_job_name='Prepare IBM MQ client libraries for build'
+restore_step_name='Restore IBM MQ libs from a previous package run'
 response_file="$staging_dir/candidate-response"
 zip_file="$staging_dir/ibm-mq-libs.zip"
 while IFS=$'\t' read -r artifact_id run_id head_sha created_at && [[ -n "$artifact_id" ]]; do
@@ -98,6 +117,16 @@ while IFS=$'\t' read -r artifact_id run_id head_sha created_at && [[ -n "$artifa
     reason='could not read run'
   elif [[ "$(< "$response_file")" != true ]]; then
     reason='not a push run of packaging.yml'
+  elif ! retry_api "read jobs for run $run_id" "$response_file" \
+    "$repo_api/actions/runs/$run_id/jobs?filter=all&per_page=100" --paginate \
+    || ! reason="$(jq -rs --arg job "$prepare_job_name" --arg step "$restore_step_name" '
+      [.[].jobs[] | select(.name == $job)] as $prepare_jobs
+      | if ($prepare_jobs | length) == 0 then "could not read jobs"
+        elif any($prepare_jobs[].steps[]?; .name == $step and .conclusion != "skipped") then "restored copy"
+        else ""
+        end
+    ' "$response_file")"; then
+    reason='could not read jobs'
   fi
   if [[ -n "$reason" ]]; then
     rejected["$reason"]=$((rejected[$reason] + 1))
@@ -105,7 +134,10 @@ while IFS=$'\t' read -r artifact_id run_id head_sha created_at && [[ -n "$artifa
     continue
   fi
 
-  retry_api "download artifact $artifact_id" "$zip_file" "$repo_api/actions/artifacts/$artifact_id/zip"
+  if ! retry_api "download artifact $artifact_id" "$zip_file" "$repo_api/actions/artifacts/$artifact_id/zip"; then
+    printf '::error::Could not download IBM MQ artifact %s.\n' "$artifact_id"
+    exit 1
+  fi
   unzip -q "$zip_file" -d "$staging_dir/ibm_mq" < /dev/null
 
   for marker in inc/cmqc.h lib64/libmqic_r.so MANIFEST.Redist; do
@@ -124,7 +156,8 @@ while IFS=$'\t' read -r artifact_id run_id head_sha created_at && [[ -n "$artifa
   exit 0
 done < "$candidate_list"
 
-printf '::error::No eligible ibm-mq-libs artifact matched pinned IBM MQ SHA256 %s within the first %s pages. Examined %s candidates (pin mismatch=%s, not a push run of packaging.yml=%s, could not read pin=%s, could not read run=%s).\n' \
+printf '::error::No eligible ibm-mq-libs artifact matched pinned IBM MQ SHA256 %s within the first %s pages. Examined %s candidates (pin mismatch=%s, not a push run of packaging.yml=%s, could not read pin=%s, could not read run=%s, could not read jobs=%s, restored copy=%s).\n' \
   "$pinned_sha256" "$page_limit" "$examined" "${rejected['pin mismatch']}" \
-  "${rejected['not a push run of packaging.yml']}" "${rejected['could not read pin']}" "${rejected['could not read run']}"
+  "${rejected['not a push run of packaging.yml']}" "${rejected['could not read pin']}" "${rejected['could not read run']}" \
+  "${rejected['could not read jobs']}" "${rejected['restored copy']}"
 exit 1
