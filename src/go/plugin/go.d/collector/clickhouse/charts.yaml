@@ -39,7 +39,6 @@ groups:
         title: Slow reads from a file
         units: reads/s
         priority: 70001
-        algorithm: absolute
         dimensions:
           - selector: events_SlowRead
             name: slow
@@ -47,7 +46,6 @@ groups:
         title: Read backoff events
         units: events/s
         priority: 70002
-        algorithm: absolute
         dimensions:
           - selector: events_ReadBackoff
             name: read_backoff
@@ -92,11 +90,11 @@ groups:
     metrics:
       - metrics_Query
       - metrics_QueryPreempted
-      - events_SuccessfulQuery
+      - events_Query
       - events_FailedQuery
-      - events_SuccessfulSelectQuery
+      - events_SelectQuery
       - events_FailedSelectQuery
-      - events_SuccessfulInsertQuery
+      - events_InsertQuery
       - events_FailedInsertQuery
       - events_QueryMemoryLimitExceeded
     charts:
@@ -118,41 +116,39 @@ groups:
         dimensions:
           - selector: metrics_QueryPreempted
             name: preempted
+      # There is no chart of successful queries: ClickHouse does not count them. The difference of these two is not
+      # that number: for example, a query with a syntax error counts only as failed.
       - context: queries
         title: Queries
         units: queries/s
-        type: stacked
         priority: 70007
         dimensions:
-          - selector: events_SuccessfulQuery
-            name: successful
+          - selector: events_Query
+            name: started
           - selector: events_FailedQuery
             name: failed
       - context: select_queries
         title: Select queries
         units: selects/s
-        type: stacked
         priority: 70008
         dimensions:
-          - selector: events_SuccessfulSelectQuery
-            name: successful
+          - selector: events_SelectQuery
+            name: started
           - selector: events_FailedSelectQuery
             name: failed
       - context: insert_queries
         title: Insert queries
         units: inserts/s
-        type: stacked
         priority: 70009
         dimensions:
-          - selector: events_SuccessfulInsertQuery
-            name: successful
+          - selector: events_InsertQuery
+            name: started
           - selector: events_FailedInsertQuery
             name: failed
       - context: queries_memory_limit_exceeded
         title: Memory limit exceeded for query
         units: queries/s
         priority: 70010
-        algorithm: absolute
         dimensions:
           - selector: events_QueryMemoryLimitExceeded
             name: mem_limit_exceeded
@@ -466,7 +462,7 @@ groups:
   - family: merges
     metrics:
       - events_Merge
-      - events_MergesTimeMilliseconds
+      - events_MergeTotalMilliseconds
       - events_MergedUncompressedBytes
       - events_MergedRows
     charts:
@@ -482,7 +478,7 @@ groups:
         units: milliseconds
         priority: 70041
         dimensions:
-          - selector: events_MergesTimeMilliseconds
+          - selector: events_MergeTotalMilliseconds
             name: merges_time
       - context: merged_uncompressed_bytes
         title: Uncompressed data read for background merges

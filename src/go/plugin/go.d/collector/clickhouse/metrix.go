@@ -44,11 +44,7 @@ func newCollectorMetrics(store metrix.CollectorStore) *collectorMetrics {
 	}
 
 	for _, name := range eventNames {
-		metric := "events_" + name
-		if _, ok := failedEvents[name]; ok {
-			metric = "events_Successful" + name
-		}
-		m.events[name] = meter.Counter(metric)
+		m.events[name] = meter.Counter("events_" + name)
 	}
 	for _, name := range metricNames {
 		m.metrics[name] = meter.Gauge("metrics_" + name)
@@ -78,13 +74,9 @@ func (m *collectorMetrics) newTableGauges(id tableID) tableGauges {
 	}
 }
 
-// failedEvents pairs the events that count queries with the ones that count failed queries. The charts show the
-// difference as successful queries. It is too low when queries have syntax errors: ClickHouse counts those only as
-// failed.
-var failedEvents = map[string]string{
-	"Query":       "FailedQuery",
-	"SelectQuery": "FailedSelectQuery",
-	"InsertQuery": "FailedInsertQuery",
+// replacedEvents has the events of older servers that a newer event replaced.
+var replacedEvents = map[string]string{
+	"MergesTimeMilliseconds": "MergeTotalMilliseconds", // Since ClickHouse 24.8. The old one includes mutations.
 }
 
 var eventNames = []string{
@@ -113,7 +105,7 @@ var eventNames = []string{
 	"Merge",
 	"MergedRows",
 	"MergedUncompressedBytes",
-	"MergesTimeMilliseconds",
+	"MergeTotalMilliseconds",
 	"MergeTreeDataWriterRows",
 	"MergeTreeDataWriterUncompressedBytes",
 	"MergeTreeDataWriterCompressedBytes",
