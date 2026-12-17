@@ -144,6 +144,26 @@ func TestCollector_Events(t *testing.T) {
 	assert.True(t, ok, "an event that the server does not list is 0")
 }
 
+func TestCollector_RenamedEvents(t *testing.T) {
+	tests := map[string]struct {
+		event string
+	}{
+		"before ClickHouse 24.8": {event: "MergesTimeMilliseconds"},
+		"since ClickHouse 24.8":  {event: "MergeTotalMilliseconds"},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			data := serverData()
+			data[queryEvents] = "event,value\n" + test.event + ",1500\n"
+
+			got, err := collecttest.CollectScalarSeries(newTestCollector(t, data))
+
+			require.NoError(t, err)
+			assert.Equal(t, 1500.0, got["events_MergeTotalMilliseconds"])
+		})
+	}
+}
+
 func TestCollector_ServerWithoutSomeMetrics(t *testing.T) {
 	data := serverData()
 	data[queryMetrics] = "metric,value\nQuery,3\nNotCharted,5"

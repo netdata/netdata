@@ -39,7 +39,6 @@ groups:
         title: Slow reads from a file
         units: reads/s
         priority: 70001
-        algorithm: absolute
         dimensions:
           - selector: events_SlowRead
             name: slow
@@ -47,7 +46,6 @@ groups:
         title: Read backoff events
         units: events/s
         priority: 70002
-        algorithm: absolute
         dimensions:
           - selector: events_ReadBackoff
             name: read_backoff
@@ -152,7 +150,6 @@ groups:
         title: Memory limit exceeded for query
         units: queries/s
         priority: 70010
-        algorithm: absolute
         dimensions:
           - selector: events_QueryMemoryLimitExceeded
             name: mem_limit_exceeded
@@ -466,7 +463,7 @@ groups:
   - family: merges
     metrics:
       - events_Merge
-      - events_MergesTimeMilliseconds
+      - events_MergeTotalMilliseconds
       - events_MergedUncompressedBytes
       - events_MergedRows
     charts:
@@ -482,7 +479,7 @@ groups:
         units: milliseconds
         priority: 70041
         dimensions:
-          - selector: events_MergesTimeMilliseconds
+          - selector: events_MergeTotalMilliseconds
             name: merges_time
       - context: merged_uncompressed_bytes
         title: Uncompressed data read for background merges

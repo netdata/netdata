@@ -3,6 +3,7 @@
 package clickhouse
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -20,19 +21,9 @@ func TestCollector_TableChartsDoNotCollide(t *testing.T) {
 
 	data := serverData()
 	data[queryParts] = "database,table,bytes,parts,rows\nbc,a,5,1,2\nc,ab,8,1,3\nb_c,a,9,1,4\nc,a_b,11,1,5\n"
-	c := newTestCollector(t, data)
-	_, err := collecttest.CollectScalarSeries(c)
-	require.NoError(t, err)
-
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
-	attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-	require.NoError(t, err)
-	defer attempt.Abort()
 
 	got := make(map[string][]table)
-	for _, action := range attempt.Plan().Actions {
+	for _, action := range chartActions(t, newTestCollector(t, data)) {
 		if chart, ok := action.(chartengine.CreateChartAction); ok && chart.Labels["table"] != "" {
 			got[chart.Meta.Context] = append(
 				got[chart.Meta.Context],
@@ -45,4 +36,34 @@ func TestCollector_TableChartsDoNotCollide(t *testing.T) {
 	for context, tables := range got {
 		assert.ElementsMatch(t, []table{{"bc", "a"}, {"c", "ab"}, {"b_c", "a"}, {"c", "a_b"}}, tables, context)
 	}
+}
+
+// Without this, a chart of a counter can show the total since the server started under a per-second unit.
+func TestCollector_PerSecondChartsShowRates(t *testing.T) {
+	var checked int
+	for _, action := range chartActions(t, newTestCollector(t, serverData())) {
+		dim, ok := action.(chartengine.CreateDimensionAction)
+		if !ok || !strings.HasSuffix(dim.ChartMeta.Units, "/s") {
+			continue
+		}
+		checked++
+		assert.Equal(t, chartengine.AlgorithmIncremental, dim.Algorithm, "%s, %s", dim.ChartMeta.Context, dim.Name)
+	}
+	assert.NotZero(t, checked)
+}
+
+// chartActions returns what the chart engine does after the first poll.
+func chartActions(t *testing.T, c *Collector) []chartengine.EngineAction {
+	t.Helper()
+	_, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+
+	engine, err := chartengine.New()
+	require.NoError(t, err)
+	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
+	attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
+	require.NoError(t, err)
+	t.Cleanup(attempt.Abort)
+
+	return attempt.Plan().Actions
 }

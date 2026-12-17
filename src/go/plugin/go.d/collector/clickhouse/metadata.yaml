@@ -501,7 +501,8 @@ modules:
         title: Metrics
         enabled: false
       description: |
-        - Queries latency charts add the whole run time of a query when it ends, so one long query shows as a spike. They do not show how long one query takes. To see a query that is still running, use the longest running query time chart.
+        - Queries latency charts add the whole run time of a query when it ends, so one long query shows as a spike. They do not show how long one query takes. To see a query that is still running, use the longest running query time chart. Since ClickHouse 24.8, the time spent for background merges is also added only when a stage of a merge ends.
+        - A query that ClickHouse rejects before it runs, for example because of a syntax error or too many running queries, counts only as failed. Each one also lowers the number of successful queries, so that number is too low while queries are rejected.
         - The parts chart counts every part twice: by its state, such as active or outdated, and by its format, wide or compact.
         - The used space of a disk covers everything on its file system, not only the data of ClickHouse.
       availability: []

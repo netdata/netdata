@@ -79,12 +79,17 @@ func (m *collectorMetrics) newTableGauges(id tableID) tableGauges {
 }
 
 // failedEvents pairs the events that count queries with the ones that count failed queries. The charts show the
-// difference as successful queries. It is too low when queries have syntax errors: ClickHouse counts those only as
-// failed.
+// difference as successful queries. It is too low when ClickHouse rejects queries before it runs them, for example
+// because of a syntax error or too many running queries: it counts those only as failed.
 var failedEvents = map[string]string{
 	"Query":       "FailedQuery",
 	"SelectQuery": "FailedSelectQuery",
 	"InsertQuery": "FailedInsertQuery",
+}
+
+// renamedEvents has the old names of events, for servers from before the rename.
+var renamedEvents = map[string]string{
+	"MergesTimeMilliseconds": "MergeTotalMilliseconds", // ClickHouse 24.8
 }
 
 var eventNames = []string{
@@ -113,7 +118,7 @@ var eventNames = []string{
 	"Merge",
 	"MergedRows",
 	"MergedUncompressedBytes",
-	"MergesTimeMilliseconds",
+	"MergeTotalMilliseconds",
 	"MergeTreeDataWriterRows",
 	"MergeTreeDataWriterUncompressedBytes",
 	"MergeTreeDataWriterCompressedBytes",

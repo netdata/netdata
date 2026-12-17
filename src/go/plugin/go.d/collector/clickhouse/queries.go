@@ -49,6 +49,9 @@ func readValues[T any](
 	values := make(map[string]float64, len(instruments))
 	err := client.queryCSV(ctx, query, []string{nameColumn, "value"}, func(row []string) {
 		name := row[0]
+		if newName, ok := renamedEvents[name]; ok {
+			name = newName
+		}
 		if _, ok := instruments[name]; !ok {
 			return
 		}
