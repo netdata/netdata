@@ -2268,7 +2268,7 @@ modules:
         title: Metrics
         enabled: false
       description: |
-        Custom sensors are not listed in the table: each one gets its own context, `system.hw.sensor.custom1.input`, `system.hw.sensor.custom2.input`, and so on, numbered from 1 in the order their charts are created. The chart's `input0` dimension is the sensor's first readable custom property, and any additional readable custom properties are `input1`, `input2`, and so on. The title defaults to "Custom Chart" and the unit to `nd`; a dedicated sensor section can set both (see the Specific Sensors example).
+        Custom sensors are not listed in the table: each one gets its own context, `system.hw.sensor.custom1.input`, `system.hw.sensor.custom2.input`, and so on, numbered from 1 in the order their charts are created. The chart's `input0` dimension is the sensor's first readable custom property, and any additional readable custom properties are `input1`, `input2`, and so on. The title defaults to "Custom Chart" and the unit to `nd`. A dedicated sensor section can change them (see the Specific Sensors example), but only when it sets `units`: a section without it is ignored.
       availability: []
       scopes:
         - name: Sensor
