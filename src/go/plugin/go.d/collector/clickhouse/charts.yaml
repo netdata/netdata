@@ -1,0 +1,707 @@
+version: v1
+context_namespace: clickhouse
+
+# Keep server charts across gaps. Retire disk and table charts on the first successful
+# inventory that no longer lists them.
+groups:
+  - family: conns
+    metrics:
+      - metrics_TCPConnection
+      - metrics_HTTPConnection
+      - metrics_MySQLConnection
+      - metrics_PostgreSQLConnection
+      - metrics_InterserverConnection
+    charts:
+      - context: connections
+        title: Connections
+        units: connections
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: metrics_TCPConnection
+            name: tcp
+          - selector: metrics_HTTPConnection
+            name: http
+          - selector: metrics_MySQLConnection
+            name: mysql
+          - selector: metrics_PostgreSQLConnection
+            name: postgresql
+          - selector: metrics_InterserverConnection
+            name: interserver
+
+  - family: slow reads
+    metrics:
+      - events_SlowRead
+      - events_ReadBackoff
+    charts:
+      - context: slow_reads
+        title: Slow reads from a file
+        units: reads/s
+        priority: 70001
+        algorithm: absolute
+        dimensions:
+          - selector: events_SlowRead
+            name: slow
+      - context: read_backoff
+        title: Read backoff events
+        units: events/s
+        priority: 70002
+        algorithm: absolute
+        dimensions:
+          - selector: events_ReadBackoff
+            name: read_backoff
+
+  - family: mem
+    metrics:
+      - metrics_MemoryTracking
+    charts:
+      - context: memory_usage
+        title: Memory usage
+        units: bytes
+        type: area
+        priority: 70003
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: metrics_MemoryTracking
+            name: used
+
+  - family: disk space
+    metrics:
+      - disk_free_space_bytes
+      - disk_used_space_bytes
+    chart_defaults:
+      instances:
+        by_labels: [disk_name]
+    charts:
+      - context: disk_space_usage
+        title: Disk space usage
+        units: bytes
+        type: stacked
+        priority: 70004
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: disk_free_space_bytes
+            name: free
+          - selector: disk_used_space_bytes
+            name: used
+
+  - family: queries
+    metrics:
+      - metrics_Query
+      - metrics_QueryPreempted
+      - events_SuccessfulQuery
+      - events_FailedQuery
+      - events_SuccessfulSelectQuery
+      - events_FailedSelectQuery
+      - events_SuccessfulInsertQuery
+      - events_FailedInsertQuery
+      - events_QueryMemoryLimitExceeded
+    charts:
+      - context: running_queries
+        title: Running queries
+        units: queries
+        priority: 70005
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: metrics_Query
+            name: running
+      - context: queries_preempted
+        title: Queries waiting due to priority
+        units: queries
+        priority: 70006
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: metrics_QueryPreempted
+            name: preempted
+      - context: queries
+        title: Queries
+        units: queries/s
+        type: stacked
+        priority: 70007
+        dimensions:
+          - selector: events_SuccessfulQuery
+            name: successful
+          - selector: events_FailedQuery
+            name: failed
+      - context: select_queries
+        title: Select queries
+        units: selects/s
+        type: stacked
+        priority: 70008
+        dimensions:
+          - selector: events_SuccessfulSelectQuery
+            name: successful
+          - selector: events_FailedSelectQuery
+            name: failed
+      - context: insert_queries
+        title: Insert queries
+        units: inserts/s
+        type: stacked
+        priority: 70009
+        dimensions:
+          - selector: events_SuccessfulInsertQuery
+            name: successful
+          - selector: events_FailedInsertQuery
+            name: failed
+      - context: queries_memory_limit_exceeded
+        title: Memory limit exceeded for query
+        units: queries/s
+        priority: 70010
+        algorithm: absolute
+        dimensions:
+          - selector: events_QueryMemoryLimitExceeded
+            name: mem_limit_exceeded
+
+  - family: query latency
+    metrics:
+      - LongestRunningQueryTime
+      - events_QueryTimeMicroseconds
+      - events_SelectQueryTimeMicroseconds
+      - events_InsertQueryTimeMicroseconds
+    charts:
+      - context: longest_running_query_time
+        title: Longest running query time
+        units: seconds
+        priority: 70011
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: LongestRunningQueryTime
+            name: longest_query_time
+            options:
+              divisor: 1000
+      - context: queries_latency
+        title: Queries latency
+        units: microseconds
+        priority: 70012
+        dimensions:
+          - selector: events_QueryTimeMicroseconds
+            name: queries_time
+      - context: select_queries_latency
+        title: Select queries latency
+        units: microseconds
+        priority: 70013
+        dimensions:
+          - selector: events_SelectQueryTimeMicroseconds
+            name: selects_time
+      - context: insert_queries_latency
+        title: Insert queries latency
+        units: microseconds
+        priority: 70014
+        dimensions:
+          - selector: events_InsertQueryTimeMicroseconds
+            name: inserts_time
+
+  - family: io
+    metrics:
+      - events_ReadBufferFromFileDescriptorReadBytes
+      - events_WriteBufferFromFileDescriptorWriteBytes
+      - events_ReadBufferFromFileDescriptorRead
+      - events_WriteBufferFromFileDescriptorWrite
+      - events_ReadBufferFromFileDescriptorReadFailed
+      - events_WriteBufferFromFileDescriptorWriteFailed
+      - events_Seek
+      - events_FileOpen
+    charts:
+      - context: io
+        title: Read and written data
+        units: bytes/s
+        type: area
+        priority: 70015
+        dimensions:
+          - selector: events_ReadBufferFromFileDescriptorReadBytes
+            name: reads
+          - selector: events_WriteBufferFromFileDescriptorWriteBytes
+            name: writes
+            options:
+              multiplier: -1
+      - context: iops
+        title: Read and write operations
+        units: ops/s
+        priority: 70016
+        dimensions:
+          - selector: events_ReadBufferFromFileDescriptorRead
+            name: reads
+          - selector: events_WriteBufferFromFileDescriptorWrite
+            name: writes
+            options:
+              multiplier: -1
+      - context: io_errors
+        title: Read and write errors
+        units: errors/s
+        priority: 70017
+        dimensions:
+          - selector: events_ReadBufferFromFileDescriptorReadFailed
+            name: read
+          - selector: events_WriteBufferFromFileDescriptorWriteFailed
+            name: write
+      - context: io_seeks
+        title: lseek function calls
+        units: ops/s
+        priority: 70018
+        dimensions:
+          - selector: events_Seek
+            name: lseek
+      - context: io_file_opens
+        title: File opens
+        units: ops/s
+        priority: 70019
+        dimensions:
+          - selector: events_FileOpen
+            name: file_open
+
+  - family: tables
+    metrics:
+      - table_size_bytes
+      - table_parts
+      - table_rows
+    chart_defaults:
+      instances:
+        # Every table has a database. Keep the _database_ separator in the ID so
+        # underscores in either name do not move the boundary between the two.
+        by_labels: [table]
+        optional_by_labels: [database]
+    charts:
+      - context: database_table_size
+        title: Table size
+        units: bytes
+        type: area
+        priority: 70020
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: table_size_bytes
+            name: size
+      - context: database_table_parts
+        title: Table parts
+        units: parts
+        priority: 70021
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: table_parts
+            name: parts
+      - context: database_table_rows
+        title: Table rows
+        units: rows
+        priority: 70022
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: table_rows
+            name: rows
+
+  - family: replicas
+    metrics:
+      - metrics_ReplicatedFetch
+      - metrics_ReplicatedSend
+      - metrics_ReplicatedChecks
+      - async_metrics_ReplicasMaxAbsoluteDelay
+      - metrics_ReadonlyReplica
+      - events_ReplicatedDataLoss
+      - events_ReplicatedPartFetches
+      - events_ReplicatedPartFailedFetches
+      - events_ReplicatedPartFetchesOfMerged
+      - events_ReplicatedPartMerges
+    charts:
+      - context: replicated_parts_current_activity
+        title: Replicated parts current activity
+        units: parts
+        priority: 70023
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: metrics_ReplicatedFetch
+            name: fetch
+          - selector: metrics_ReplicatedSend
+            name: send
+          - selector: metrics_ReplicatedChecks
+            name: check
+      - context: replicas_max_absolute_delay
+        title: Replicas max absolute delay
+        units: seconds
+        priority: 70024
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: async_metrics_ReplicasMaxAbsoluteDelay
+            name: replication_delay
+            options:
+              divisor: 1000
+      - context: replicated_readonly_tables
+        title: Replicated tables in readonly state
+        units: tables
+        priority: 70025
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: metrics_ReadonlyReplica
+            name: read_only
+      - context: replicated_data_loss
+        title: Replicated data loss
+        units: events/s
+        priority: 70026
+        dimensions:
+          - selector: events_ReplicatedDataLoss
+            name: data_loss
+      - context: replicated_part_fetches
+        title: Replicated part fetches
+        units: fetches/s
+        priority: 70027
+        dimensions:
+          - selector: events_ReplicatedPartFetches
+            name: successful
+          - selector: events_ReplicatedPartFailedFetches
+            name: failed
+      - context: replicated_part_fetches_of_merged
+        title: Replicated part fetches of merged
+        units: fetches/s
+        priority: 70028
+        dimensions:
+          - selector: events_ReplicatedPartFetchesOfMerged
+            name: merged
+      - context: replicated_part_merges
+        title: Replicated part merges
+        units: merges/s
+        priority: 70029
+        dimensions:
+          - selector: events_ReplicatedPartMerges
+            name: merges
+
+  - family: inserts
+    metrics:
+      - events_InsertedBytes
+      - events_InsertedRows
+      - events_RejectedInserts
+      - events_DelayedInserts
+      - events_DelayedInsertsMilliseconds
+    charts:
+      - context: inserted_bytes
+        title: Inserted data
+        units: bytes/s
+        type: area
+        priority: 70030
+        dimensions:
+          - selector: events_InsertedBytes
+            name: inserted
+      - context: inserted_rows
+        title: Inserted rows
+        units: rows/s
+        priority: 70031
+        dimensions:
+          - selector: events_InsertedRows
+            name: inserted
+      - context: rejected_inserts
+        title: Rejected inserts
+        units: inserts/s
+        priority: 70032
+        dimensions:
+          - selector: events_RejectedInserts
+            name: rejected
+      - context: delayed_inserts
+        title: Delayed inserts
+        units: inserts/s
+        priority: 70033
+        dimensions:
+          - selector: events_DelayedInserts
+            name: delayed
+      - context: delayed_inserts_throttle_time
+        title: Delayed inserts throttle time
+        units: milliseconds
+        priority: 70034
+        dimensions:
+          - selector: events_DelayedInsertsMilliseconds
+            name: delayed_inserts_throttle_time
+
+  - family: selects
+    metrics:
+      - events_SelectedBytes
+      - events_SelectedRows
+      - events_SelectedParts
+      - events_SelectedRanges
+      - events_SelectedMarks
+    charts:
+      - context: selected_bytes
+        title: Selected data
+        units: bytes/s
+        type: area
+        priority: 70035
+        dimensions:
+          - selector: events_SelectedBytes
+            name: selected
+      - context: selected_rows
+        title: Selected rows
+        units: rows/s
+        priority: 70036
+        dimensions:
+          - selector: events_SelectedRows
+            name: selected
+      - context: selected_parts
+        title: Selected parts
+        units: parts/s
+        priority: 70037
+        dimensions:
+          - selector: events_SelectedParts
+            name: selected
+      - context: selected_ranges
+        title: Selected ranges
+        units: ranges/s
+        priority: 70038
+        dimensions:
+          - selector: events_SelectedRanges
+            name: selected
+      - context: selected_marks
+        title: Selected marks
+        units: marks/s
+        priority: 70039
+        dimensions:
+          - selector: events_SelectedMarks
+            name: selected
+
+  - family: merges
+    metrics:
+      - events_Merge
+      - events_MergesTimeMilliseconds
+      - events_MergedUncompressedBytes
+      - events_MergedRows
+    charts:
+      - context: merges
+        title: Merge operations
+        units: ops/s
+        priority: 70040
+        dimensions:
+          - selector: events_Merge
+            name: merge
+      - context: merges_latency
+        title: Time spent for background merges
+        units: milliseconds
+        priority: 70041
+        dimensions:
+          - selector: events_MergesTimeMilliseconds
+            name: merges_time
+      - context: merged_uncompressed_bytes
+        title: Uncompressed data read for background merges
+        units: bytes/s
+        type: area
+        priority: 70042
+        dimensions:
+          - selector: events_MergedUncompressedBytes
+            name: merged_uncompressed
+      - context: merged_rows
+        title: Merged rows
+        units: rows/s
+        priority: 70043
+        dimensions:
+          - selector: events_MergedRows
+            name: merged
+
+  - family: merge tree
+    metrics:
+      - events_MergeTreeDataWriterRows
+      - events_MergeTreeDataWriterUncompressedBytes
+      - events_MergeTreeDataWriterCompressedBytes
+    charts:
+      - context: merge_tree_data_writer_inserted_rows
+        title: Rows INSERTed to MergeTree tables
+        units: rows/s
+        priority: 70044
+        dimensions:
+          - selector: events_MergeTreeDataWriterRows
+            name: inserted
+      - context: merge_tree_data_writer_uncompressed_bytes
+        title: Data INSERTed to MergeTree tables
+        units: bytes/s
+        type: area
+        priority: 70045
+        dimensions:
+          - selector: events_MergeTreeDataWriterUncompressedBytes
+            name: inserted
+      - context: merge_tree_data_writer_compressed_bytes
+        title: Data written to disk for data INSERTed to MergeTree tables
+        units: bytes/s
+        type: area
+        priority: 70046
+        dimensions:
+          - selector: events_MergeTreeDataWriterCompressedBytes
+            name: written
+
+  - family: cache
+    metrics:
+      - events_UncompressedCacheHits
+      - events_UncompressedCacheMisses
+      - events_MarkCacheHits
+      - events_MarkCacheMisses
+    charts:
+      - context: uncompressed_cache_requests
+        title: Uncompressed cache requests
+        units: requests/s
+        priority: 70047
+        dimensions:
+          - selector: events_UncompressedCacheHits
+            name: hits
+          - selector: events_UncompressedCacheMisses
+            name: misses
+      - context: mark_cache_requests
+        title: Mark cache requests
+        units: requests/s
+        priority: 70048
+        dimensions:
+          - selector: events_MarkCacheHits
+            name: hits
+          - selector: events_MarkCacheMisses
+            name: misses
+
+  - family: parts
+    metrics:
+      - async_metrics_MaxPartCountForPartition
+      - metrics_PartsTemporary
+      - metrics_PartsPreActive
+      - metrics_PartsActive
+      - metrics_PartsDeleting
+      - metrics_PartsDeleteOnDestroy
+      - metrics_PartsOutdated
+      - metrics_PartsWide
+      - metrics_PartsCompact
+    charts:
+      - context: max_part_count_for_partition
+        title: Max part count for partition
+        units: parts
+        priority: 70049
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: async_metrics_MaxPartCountForPartition
+            name: max_parts_partition
+      - context: parts_count
+        title: Parts
+        units: parts
+        priority: 70050
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: metrics_PartsTemporary
+            name: temporary
+          - selector: metrics_PartsPreActive
+            name: pre_active
+          - selector: metrics_PartsActive
+            name: active
+          - selector: metrics_PartsDeleting
+            name: deleting
+          - selector: metrics_PartsDeleteOnDestroy
+            name: delete_on_destroy
+          - selector: metrics_PartsOutdated
+            name: outdated
+          - selector: metrics_PartsWide
+            name: wide
+          - selector: metrics_PartsCompact
+            name: compact
+
+  - family: distributed conns
+    metrics:
+      - metrics_DistributedSend
+      - events_DistributedConnectionTries
+      - events_DistributedConnectionFailTry
+      - events_DistributedConnectionFailAtAll
+    charts:
+      - context: distributed_connections
+        title: Active distributed connection
+        units: connections
+        priority: 70051
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: metrics_DistributedSend
+            name: active
+      - context: distributed_connections_attempts
+        title: Distributed connection attempts
+        units: attempts/s
+        priority: 70052
+        dimensions:
+          - selector: events_DistributedConnectionTries
+            name: connection
+      - context: distributed_connections_fail_retries
+        title: Distributed connection fails with retry
+        units: fails/s
+        priority: 70053
+        dimensions:
+          - selector: events_DistributedConnectionFailTry
+            name: connection_retry
+      - context: distributed_connections_fail_exhausted_retries
+        title: Distributed connection fails after all retries finished
+        units: fails/s
+        priority: 70054
+        dimensions:
+          - selector: events_DistributedConnectionFailAtAll
+            name: connection_retry_exhausted
+
+  - family: distributed inserts
+    metrics:
+      - metrics_DistributedFilesToInsert
+      - events_DistributedRejectedInserts
+      - events_DistributedDelayedInserts
+      - events_DistributedDelayedInsertsMilliseconds
+      - events_DistributedSyncInsertionTimeoutExceeded
+      - events_DistributedAsyncInsertionFailures
+    charts:
+      - context: distributed_files_to_insert
+        title: Pending files to process for asynchronous insertion into Distributed tables
+        units: files
+        priority: 70055
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: metrics_DistributedFilesToInsert
+            name: pending_insertions
+      - context: distributed_rejected_inserts
+        title: Rejected INSERTs to a Distributed table
+        units: inserts/s
+        priority: 70056
+        dimensions:
+          - selector: events_DistributedRejectedInserts
+            name: rejected
+      - context: distributed_delayed_inserts
+        title: Delayed INSERTs to a Distributed table
+        units: inserts/s
+        priority: 70057
+        dimensions:
+          - selector: events_DistributedDelayedInserts
+            name: delayed
+      - context: distributed_delayed_inserts_latency
+        title: Time spent while the INSERT of a block to a Distributed table was throttled
+        units: milliseconds
+        priority: 70058
+        dimensions:
+          - selector: events_DistributedDelayedInsertsMilliseconds
+            name: delayed_time
+      - context: distributed_sync_insertion_timeout_exceeded
+        title: Distributed table sync insertions timeouts
+        units: timeouts/s
+        priority: 70059
+        dimensions:
+          - selector: events_DistributedSyncInsertionTimeoutExceeded
+            name: sync_insertion
+      - context: distributed_async_insertions_failures
+        title: Distributed table async insertion failures
+        units: failures/s
+        priority: 70060
+        dimensions:
+          - selector: events_DistributedAsyncInsertionFailures
+            name: async_insertions
+
+  - family: uptime
+    metrics:
+      - async_metrics_Uptime
+    charts:
+      - context: uptime
+        title: Uptime
+        units: seconds
+        priority: 70061
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: async_metrics_Uptime
+            name: uptime

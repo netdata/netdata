@@ -6,8 +6,6 @@ import (
 	"context"
 	"errors"
 	"strconv"
-
-	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
 const querySystemEvents = `
@@ -18,107 +16,100 @@ FROM
     system.events FORMAT CSVWithNames
 `
 
-func (c *Collector) collectSystemEvents(ctx context.Context, mx map[string]int64) error {
-	req, err := web.NewHTTPRequest(ctx, c.RequestConfig)
-	if err != nil {
-		return err
-	}
-	req.URL.RawQuery = makeURLQuery(querySystemEvents)
-
-	px := "events_"
-	var event string
-	var n int
-
-	err = c.doHTTP(req, func(column, value string, lineEnd bool) {
-		switch column {
-		case "event":
-			event = value
-		case "value":
-			if !wantSystemEvents[event] {
-				return
+func (c *Collector) collectSystemEvents(ctx context.Context, publish bool) error {
+	// ClickHouse omits zero-valued events. Start each poll at zero, including after a restart.
+	var totals [len(systemEvents)]int64
+	found := false
+	err := c.queryCSV(ctx, querySystemEvents, []string{"event", "value"}, func(row []string) {
+		event, ok := c.metrics.events[row[0]]
+		if !ok {
+			// Preemption is charted from system.metrics, but is also a recognized event during detection.
+			if row[0] == "QueryPreempted" {
+				found = true
 			}
-			n++
-			if v, err := strconv.ParseInt(value, 10, 64); err == nil {
-				mx[px+event] = v
-			}
+			return
+		}
+		found = true
+		if !publish {
+			return
+		}
+		if v, err := strconv.ParseInt(row[1], 10, 64); err == nil {
+			totals[event.index] = v
 		}
 	})
 	if err != nil {
 		return err
 	}
-	if n == 0 {
+	if !found {
 		return errors.New("no system events data returned")
 	}
-
-	// CH doesn't expose events with 0 values
-	for k := range wantSystemEvents {
-		k = px + k
-		if _, ok := mx[k]; !ok {
-			mx[k] = 0
-		}
+	if !publish {
+		return nil
 	}
 
-	mx["events_SuccessfulQuery"] = mx["events_Query"] - mx["events_FailedQuery"]
-	mx["events_SuccessfulSelectQuery"] = mx["events_SelectQuery"] - mx["events_FailedSelectQuery"]
-	mx["events_SuccessfulInsertQuery"] = mx["events_InsertQuery"] - mx["events_FailedInsertQuery"]
-
+	events := c.metrics.events
+	totals[events["Query"].index] -= totals[events["FailedQuery"].index]
+	totals[events["SelectQuery"].index] -= totals[events["FailedSelectQuery"].index]
+	totals[events["InsertQuery"].index] -= totals[events["FailedInsertQuery"].index]
+	for _, event := range events {
+		event.counter.ObserveTotal(float64(totals[event.index]))
+	}
 	return nil
 }
 
-var wantSystemEvents = map[string]bool{
-	"SlowRead":                                 true,
-	"ReadBackoff":                              true,
-	"Query":                                    true,
-	"FailedQuery":                              true,
-	"QueryTimeMicroseconds":                    true,
-	"SelectQuery":                              true,
-	"FailedSelectQuery":                        true,
-	"SelectQueryTimeMicroseconds":              true,
-	"InsertQuery":                              true,
-	"FailedInsertQuery":                        true,
-	"InsertQueryTimeMicroseconds":              true,
-	"QueryPreempted":                           true,
-	"QueryMemoryLimitExceeded":                 true,
-	"InsertedRows":                             true,
-	"InsertedBytes":                            true,
-	"DelayedInserts":                           true,
-	"DelayedInsertsMilliseconds":               true,
-	"RejectedInserts":                          true,
-	"SelectedRows":                             true,
-	"SelectedBytes":                            true,
-	"SelectedParts":                            true,
-	"SelectedRanges":                           true,
-	"SelectedMarks":                            true,
-	"Merge":                                    true,
-	"MergedRows":                               true,
-	"MergedUncompressedBytes":                  true,
-	"MergesTimeMilliseconds":                   true,
-	"MergeTreeDataWriterRows":                  true,
-	"MergeTreeDataWriterUncompressedBytes":     true,
-	"MergeTreeDataWriterCompressedBytes":       true,
-	"UncompressedCacheHits":                    true,
-	"UncompressedCacheMisses":                  true,
-	"MarkCacheHits":                            true,
-	"MarkCacheMisses":                          true,
-	"Seek":                                     true,
-	"FileOpen":                                 true,
-	"ReadBufferFromFileDescriptorReadBytes":    true,
-	"WriteBufferFromFileDescriptorWriteBytes":  true,
-	"ReadBufferFromFileDescriptorRead":         true,
-	"WriteBufferFromFileDescriptorWrite":       true,
-	"ReadBufferFromFileDescriptorReadFailed":   true,
-	"WriteBufferFromFileDescriptorWriteFailed": true,
-	"DistributedConnectionTries":               true,
-	"DistributedConnectionFailTry":             true,
-	"DistributedConnectionFailAtAll":           true,
-	"DistributedRejectedInserts":               true,
-	"DistributedDelayedInserts":                true,
-	"DistributedDelayedInsertsMilliseconds":    true,
-	"DistributedSyncInsertionTimeoutExceeded":  true,
-	"DistributedAsyncInsertionFailures":        true,
-	"ReplicatedDataLoss":                       true,
-	"ReplicatedPartFetches":                    true,
-	"ReplicatedPartFailedFetches":              true,
-	"ReplicatedPartMerges":                     true,
-	"ReplicatedPartFetchesOfMerged":            true,
+var systemEvents = [...]string{
+	"SlowRead",
+	"ReadBackoff",
+	"Query",
+	"FailedQuery",
+	"QueryTimeMicroseconds",
+	"SelectQuery",
+	"FailedSelectQuery",
+	"SelectQueryTimeMicroseconds",
+	"InsertQuery",
+	"FailedInsertQuery",
+	"InsertQueryTimeMicroseconds",
+	"QueryMemoryLimitExceeded",
+	"InsertedRows",
+	"InsertedBytes",
+	"DelayedInserts",
+	"DelayedInsertsMilliseconds",
+	"RejectedInserts",
+	"SelectedRows",
+	"SelectedBytes",
+	"SelectedParts",
+	"SelectedRanges",
+	"SelectedMarks",
+	"Merge",
+	"MergedRows",
+	"MergedUncompressedBytes",
+	"MergesTimeMilliseconds",
+	"MergeTreeDataWriterRows",
+	"MergeTreeDataWriterUncompressedBytes",
+	"MergeTreeDataWriterCompressedBytes",
+	"UncompressedCacheHits",
+	"UncompressedCacheMisses",
+	"MarkCacheHits",
+	"MarkCacheMisses",
+	"Seek",
+	"FileOpen",
+	"ReadBufferFromFileDescriptorReadBytes",
+	"WriteBufferFromFileDescriptorWriteBytes",
+	"ReadBufferFromFileDescriptorRead",
+	"WriteBufferFromFileDescriptorWrite",
+	"ReadBufferFromFileDescriptorReadFailed",
+	"WriteBufferFromFileDescriptorWriteFailed",
+	"DistributedConnectionTries",
+	"DistributedConnectionFailTry",
+	"DistributedConnectionFailAtAll",
+	"DistributedRejectedInserts",
+	"DistributedDelayedInserts",
+	"DistributedDelayedInsertsMilliseconds",
+	"DistributedSyncInsertionTimeoutExceeded",
+	"DistributedAsyncInsertionFailures",
+	"ReplicatedDataLoss",
+	"ReplicatedPartFetches",
+	"ReplicatedPartFailedFetches",
+	"ReplicatedPartMerges",
+	"ReplicatedPartFetchesOfMerged",
 }

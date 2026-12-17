@@ -27,7 +27,7 @@ modules:
           Specifically, it collects metrics from the following tables:
 
           - system.metrics
-          - system.async_metrics
+          - system.asynchronous_metrics
           - system.events
           - system.disks
           - system.parts
@@ -37,7 +37,12 @@ modules:
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          | ClickHouse permission | Needed for |
+          | --- | --- |
+          | `SELECT` on the six system tables listed above | Collecting metrics |
+          | `SHOW TABLES` on the tables you want to monitor | Seeing their active parts in `system.parts` when the monitoring account cannot read the tables |
+          | `SELECT` on `system.columns` and `system.query_log` | Running Top Queries |
       default_behavior:
         auto_detection:
           description: |
@@ -252,13 +257,24 @@ modules:
 
             Query text is truncated at 4096 characters for display purposes.
           parameters:
+            - id: __job
+              name: Instance
+              type: select
+              description: Select the ClickHouse collection job.
+              required: false
+              default: First available job
+              options: []
             - id: __sort
               name: Filter By
-              description: Select the primary sort column. The available options include total execution time, number of calls, rows read, and more. Defaults to total execution time to focus on most resource-intensive queries.
+              description: Choose how to rank queries. The available columns depend on the ClickHouse query log.
               type: select
               required: true
               default: totalTime
-              options: []
+              options:
+                - {id: calls, name: Top queries by Number of Calls}
+                - {id: totalTime, name: Top queries by Total Execution Time, default: true}
+                - {id: avgTime, name: Top queries by Average Execution Time}
+                - {id: readRows, name: Top queries by Rows Read}
           returns:
             description: Aggregated query statistics from `system.query_log`, grouped by normalized query hash. Each row represents a unique query pattern with cumulative metrics across all executions.
             columns:
@@ -522,7 +538,7 @@ modules:
                 - name: read_only
             - name: clickhouse.replicated_data_loss
               description: Replicated data loss
-              unit: events
+              unit: events/s
               chart_type: line
               dimensions:
                 - name: data_loss
@@ -533,6 +549,18 @@ modules:
               dimensions:
                 - name: successful
                 - name: failed
+            - name: clickhouse.replicated_part_fetches_of_merged
+              description: Replicated part fetches of merged
+              unit: fetches/s
+              chart_type: line
+              dimensions:
+                - name: merged
+            - name: clickhouse.replicated_part_merges
+              description: Replicated part merges
+              unit: merges/s
+              chart_type: line
+              dimensions:
+                - name: merges
             - name: clickhouse.inserted_rows
               description: Inserted rows
               unit: rows/s

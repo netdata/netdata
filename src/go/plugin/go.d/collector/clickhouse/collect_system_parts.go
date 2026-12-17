@@ -4,10 +4,7 @@ package clickhouse
 
 import (
 	"context"
-	"fmt"
 	"strconv"
-
-	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
 const querySystemParts = `
@@ -26,77 +23,29 @@ GROUP BY
     table FORMAT CSVWithNames
 `
 
-type tableStats struct {
-	database string
-	table    string
-	bytes    int64
-	parts    int64
-	rows     int64
-}
-
-func (c *Collector) collectSystemParts(ctx context.Context, mx map[string]int64) error {
-	req, err := web.NewHTTPRequest(ctx, c.RequestConfig)
-	if err != nil {
-		return err
+func (c *Collector) collectSystemParts(ctx context.Context, publish bool) error {
+	// Keep bound gauges only for the latest inventory. The label set and three
+	// series keys per table would otherwise be allocated on every poll.
+	var tables map[tableID]tableMetrics
+	if publish {
+		tables = make(map[tableID]tableMetrics, len(c.metrics.tables))
 	}
-	req.URL.RawQuery = makeURLQuery(querySystemParts)
-
-	seen := make(map[string]*tableStats)
-
-	getTable := func(db, table string) *tableStats {
-		k := table + db
-		s, ok := seen[k]
-		if !ok {
-			s = &tableStats{database: db, table: table}
-			seen[k] = s
+	err := c.queryCSV(ctx, querySystemParts, []string{"database", "table", "bytes", "parts", "rows"}, func(row []string) {
+		if !publish {
+			return
 		}
-		return s
-	}
-
-	var database, table string
-
-	err = c.doHTTP(req, func(column, value string, lineEnd bool) {
-		switch column {
-		case "database":
-			database = value
-		case "table":
-			table = value
-		case "bytes":
-			v, _ := strconv.ParseInt(value, 10, 64)
-			getTable(database, table).bytes = v
-		case "parts":
-			v, _ := strconv.ParseInt(value, 10, 64)
-			getTable(database, table).parts = v
-		case "rows":
-			v, _ := strconv.ParseInt(value, 10, 64)
-			getTable(database, table).rows = v
-		}
+		id := tableID{database: row[0], table: row[1]}
+		table := c.metrics.table(id)
+		tables[id] = table
+		size, _ := strconv.ParseInt(row[2], 10, 64)
+		parts, _ := strconv.ParseInt(row[3], 10, 64)
+		rows, _ := strconv.ParseInt(row[4], 10, 64)
+		table.size.Observe(float64(size))
+		table.parts.Observe(float64(parts))
+		table.rows.Observe(float64(rows))
 	})
-	if err != nil {
-		return err
+	if err == nil && publish {
+		c.metrics.tables = tables
 	}
-
-	for _, table := range seen {
-		k := table.table + table.database
-		if _, ok := c.seenDbTables[k]; !ok {
-			v := &seenTable{db: table.database, table: table.table}
-			c.seenDbTables[k] = v
-			c.addTableCharts(v)
-		}
-
-		px := fmt.Sprintf("table_%s_database_%s_", table.table, table.database)
-
-		mx[px+"size_bytes"] = table.bytes
-		mx[px+"parts"] = table.parts
-		mx[px+"rows"] = table.rows
-	}
-
-	for k, v := range c.seenDbTables {
-		if _, ok := seen[k]; !ok {
-			delete(c.seenDbTables, k)
-			c.removeTableCharts(v)
-		}
-	}
-
-	return nil
+	return err
 }

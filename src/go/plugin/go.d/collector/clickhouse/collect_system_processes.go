@@ -5,8 +5,6 @@ package clickhouse
 import (
 	"context"
 	"strconv"
-
-	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
 const queryLongestQueryTime = `
@@ -16,18 +14,13 @@ FROM
     system.processes FORMAT CSVWithNames
 `
 
-func (c *Collector) collectLongestRunningQueryTime(ctx context.Context, mx map[string]int64) error {
-	req, err := web.NewHTTPRequest(ctx, c.RequestConfig)
-	if err != nil {
-		return err
-	}
-	req.URL.RawQuery = makeURLQuery(queryLongestQueryTime)
-
-	return c.doHTTP(req, func(column, value string, lineEnd bool) {
-		if column == "value" {
-			if v, err := strconv.ParseFloat(value, 64); err == nil {
-				mx["LongestRunningQueryTime"] = int64(v * precision)
-			}
+func (c *Collector) collectLongestRunningQueryTime(ctx context.Context, publish bool) error {
+	return c.queryCSV(ctx, queryLongestQueryTime, []string{"value"}, func(row []string) {
+		if !publish {
+			return
+		}
+		if v, err := strconv.ParseFloat(row[0], 64); err == nil {
+			c.metrics.longestQuery.Observe(float64(int64(v * precision)))
 		}
 	})
 }

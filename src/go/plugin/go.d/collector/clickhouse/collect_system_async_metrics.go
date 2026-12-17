@@ -6,8 +6,6 @@ import (
 	"context"
 	"errors"
 	"strconv"
-
-	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
 const querySystemAsyncMetrics = `
@@ -22,44 +20,31 @@ where
     OR metric LIKE 'ReplicasMaxAbsoluteDelay' FORMAT CSVWithNames
 `
 
-func (c *Collector) collectSystemAsyncMetrics(ctx context.Context, mx map[string]int64) error {
-	req, err := web.NewHTTPRequest(ctx, c.RequestConfig)
-	if err != nil {
-		return err
-	}
-	req.URL.RawQuery = makeURLQuery(querySystemAsyncMetrics)
-
-	want := map[string]float64{
-		"Uptime":                   1,
-		"MaxPartCountForPartition": 1,
-		"ReplicasMaxAbsoluteDelay": precision,
-	}
-
-	px := "async_metrics_"
-	var metric string
-	var n int
-
-	err = c.doHTTP(req, func(column, value string, lineEnd bool) {
-		switch column {
-		case "metric":
-			metric = value
-		case "value":
-			mul, ok := want[metric]
-			if !ok {
-				return
-			}
-			n++
-			if v, err := strconv.ParseFloat(value, 64); err == nil {
-				mx[px+metric] = int64(v * mul)
-			}
+func (c *Collector) collectSystemAsyncMetrics(ctx context.Context, publish bool) error {
+	found := false
+	err := c.queryCSV(ctx, querySystemAsyncMetrics, []string{"metric", "value"}, func(row []string) {
+		g, ok := c.metrics.asyncMetrics[row[0]]
+		if !ok {
+			return
 		}
+		found = true
+		if !publish {
+			return
+		}
+		v, err := strconv.ParseFloat(row[1], 64)
+		if err != nil {
+			return
+		}
+		if row[0] == "ReplicasMaxAbsoluteDelay" {
+			v *= precision
+		}
+		g.Observe(float64(int64(v)))
 	})
 	if err != nil {
 		return err
 	}
-	if n == 0 {
+	if !found {
 		return errors.New("no system async metrics data returned")
 	}
-
 	return nil
 }

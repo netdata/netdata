@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package clickhouse
+package clickhousefunc
 
 import (
 	"context"
@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
-	"github.com/netdata/netdata/go/plugins/pkg/web"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
@@ -78,27 +78,36 @@ type topQueriesJSONResponse struct {
 	Data []map[string]any `json:"data"`
 }
 
-// funcTopQueries implements funcapi.MethodHandler for ClickHouse top-queries.
-// All function-related logic is encapsulated here, keeping Collector focused on metrics collection.
+// Deps executes ClickHouse queries with the job's HTTP settings.
+type Deps interface {
+	QueryJSON(ctx context.Context, query string, dest any) error
+}
+
+// Config holds the resolved Top Queries settings for one job.
+type Config struct {
+	Disabled bool
+	Limit    int
+	Timeout  time.Duration
+}
+
 type funcTopQueries struct {
-	router *funcRouter
+	deps Deps
+	cfg  Config
 }
 
-func newFuncTopQueries(r *funcRouter) *funcTopQueries {
-	return &funcTopQueries{router: r}
+func Methods() []funcapi.FunctionConfig {
+	return []funcapi.FunctionConfig{topQueriesFunctionConfig()}
 }
 
-// Compile-time interface check.
-var _ funcapi.MethodHandler = (*funcTopQueries)(nil)
+func New(deps Deps, cfg Config) funcapi.MethodHandler {
+	return &funcTopQueries{deps: deps, cfg: cfg}
+}
 
 // MethodParams implements funcapi.MethodHandler.
 func (f *funcTopQueries) MethodParams(ctx context.Context, method string) ([]funcapi.ParamConfig, error) {
-	if f.router.collector.httpClient == nil {
-		return nil, fmt.Errorf("collector is still initializing")
-	}
 	switch method {
 	case topQueriesMethodID:
-		if f.router.collector.Functions.TopQueries.Disabled {
+		if f.cfg.Disabled {
 			return nil, fmt.Errorf("top-queries function disabled in configuration")
 		}
 		return f.methodParams(ctx)
@@ -109,15 +118,12 @@ func (f *funcTopQueries) MethodParams(ctx context.Context, method string) ([]fun
 
 // Handle implements funcapi.MethodHandler.
 func (f *funcTopQueries) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
-	if f.router.collector.httpClient == nil {
-		return funcapi.UnavailableResponse("collector is still initializing, please retry in a few seconds")
-	}
 	switch method {
 	case topQueriesMethodID:
-		if f.router.collector.Functions.TopQueries.Disabled {
+		if f.cfg.Disabled {
 			return funcapi.UnavailableResponse("top-queries function has been disabled in configuration")
 		}
-		queryCtx, cancel := context.WithTimeout(ctx, f.router.collector.topQueriesTimeout())
+		queryCtx, cancel := context.WithTimeout(ctx, f.cfg.Timeout)
 		defer cancel()
 		return f.collectData(queryCtx, params.Column("__sort"))
 	default:
@@ -147,14 +153,8 @@ FROM system.columns
 WHERE database = 'system' AND table = 'query_log'
 FORMAT JSON`
 
-	req, err := web.NewHTTPRequest(ctx, f.router.collector.RequestConfig)
-	if err != nil {
-		return nil, err
-	}
-	req.URL.RawQuery = makeURLQuery(query)
-
 	var resp topQueriesJSONResponse
-	if err := web.DoHTTP(f.router.collector.httpClient).RequestJSON(req, &resp); err != nil {
+	if err := f.deps.QueryJSON(ctx, query, &resp); err != nil {
 		return nil, fmt.Errorf("failed to query system.columns: %w", err)
 	}
 
@@ -184,7 +184,7 @@ func (f *funcTopQueries) collectData(ctx context.Context, sortColumn string) *fu
 	cs := f.columnSet(cols)
 	sortColumn = f.mapAndValidateSortColumn(sortColumn, cs)
 
-	limit := f.router.collector.topQueriesLimit()
+	limit := f.cfg.Limit
 
 	groupKey := "normalized_query_hash"
 	if !availableCols[groupKey] {
@@ -206,14 +206,8 @@ LIMIT %d
 FORMAT JSON
 `, strings.Join(selectParts, ", "), groupKey, sortColumn, limit)
 
-	req, err := web.NewHTTPRequest(ctx, f.router.collector.RequestConfig)
-	if err != nil {
-		return funcapi.ErrorResponse(500, "%v", err)
-	}
-	req.URL.RawQuery = makeURLQuery(query)
-
 	var resp topQueriesJSONResponse
-	if err := web.DoHTTP(f.router.collector.httpClient).RequestJSON(req, &resp); err != nil {
+	if err := f.deps.QueryJSON(ctx, query, &resp); err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return funcapi.ErrorResponse(504, "query timed out")
 		}

@@ -6,7 +6,7 @@ import (
 	"context"
 	"strconv"
 
-	"github.com/netdata/netdata/go/plugins/pkg/web"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
 const querySystemDisks = `
@@ -20,67 +20,15 @@ GROUP BY
     name FORMAT CSVWithNames
 `
 
-type diskStats struct {
-	name       string
-	totalBytes int64
-	freeBytes  int64
-}
-
-func (c *Collector) collectSystemDisks(ctx context.Context, mx map[string]int64) error {
-	req, err := web.NewHTTPRequest(ctx, c.RequestConfig)
-	if err != nil {
-		return err
-	}
-	req.URL.RawQuery = makeURLQuery(querySystemDisks)
-
-	seen := make(map[string]*diskStats)
-
-	getDisk := func(name string) *diskStats {
-		s, ok := seen[name]
-		if !ok {
-			s = &diskStats{name: name}
-			seen[name] = s
+func (c *Collector) collectSystemDisks(ctx context.Context, publish bool) error {
+	return c.queryCSV(ctx, querySystemDisks, []string{"name", "free_space", "total_space"}, func(row []string) {
+		if !publish {
+			return
 		}
-		return s
-	}
-
-	var name string
-
-	err = c.doHTTP(req, func(column, value string, lineEnd bool) {
-		switch column {
-		case "name":
-			name = value
-		case "free_space":
-			v, _ := strconv.ParseInt(value, 10, 64)
-			getDisk(name).freeBytes = v
-		case "total_space":
-			v, _ := strconv.ParseInt(value, 10, 64)
-			getDisk(name).totalBytes = v
-		}
+		labels := c.metrics.meter.LabelSet(metrix.Label{Key: "disk_name", Value: row[0]})
+		free, _ := strconv.ParseInt(row[1], 10, 64)
+		total, _ := strconv.ParseInt(row[2], 10, 64)
+		c.metrics.diskFree.Observe(float64(free), labels)
+		c.metrics.diskUsed.Observe(float64(total-free), labels)
 	})
-	if err != nil {
-		return err
-	}
-
-	for _, disk := range seen {
-		if _, ok := c.seenDisks[disk.name]; !ok {
-			v := &seenDisk{disk: disk.name}
-			c.seenDisks[disk.name] = v
-			c.addDiskCharts(v)
-		}
-
-		px := "disk_" + disk.name + "_"
-
-		mx[px+"free_space_bytes"] = disk.freeBytes
-		mx[px+"used_space_bytes"] = disk.totalBytes - disk.freeBytes
-	}
-
-	for k, v := range c.seenDisks {
-		if _, ok := seen[k]; !ok {
-			delete(c.seenDisks, k)
-			c.removeDiskCharts(v)
-		}
-	}
-
-	return nil
 }

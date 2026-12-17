@@ -4,16 +4,21 @@ package clickhouse
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
+	"sync/atomic"
 	"testing"
-
-	"github.com/netdata/netdata/go/plugins/pkg/web"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
 var (
@@ -43,7 +48,7 @@ func Test_testDataIsValid(t *testing.T) {
 	}
 }
 
-func TestClickhouse_ConfigurationSerialize(t *testing.T) {
+func TestCollector_ConfigurationSerialize(t *testing.T) {
 	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
 }
 
@@ -52,254 +57,317 @@ func TestCollector_Init(t *testing.T) {
 		wantFail bool
 		config   Config
 	}{
-		"success with default": {
-			wantFail: false,
-			config:   New().Config,
-		},
-		"fail when URL not set": {
-			wantFail: true,
-			config: Config{
-				HTTPConfig: web.HTTPConfig{
-					RequestConfig: web.RequestConfig{URL: ""},
-				},
-			},
-		},
+		"success with default":  {config: New().Config},
+		"fail when URL not set": {wantFail: true},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			collr := New()
 			collr.Config = test.config
+			t.Cleanup(func() { collr.Cleanup(context.Background()) })
 
 			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
+				assert.Error(t, collr.Init(t.Context()))
 			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+				assert.NoError(t, collr.Init(t.Context()))
 			}
 		})
 	}
 }
 
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
+func fixture(query string) []byte {
+	switch query {
+	case querySystemEvents:
+		return dataRespSystemEvents
+	case querySystemMetrics:
+		return dataRespSystemMetrics
+	case querySystemAsyncMetrics:
+		return dataRespSystemAsyncMetrics
+	case querySystemParts:
+		return dataRespSystemParts
+	case querySystemDisks:
+		return dataRespSystemDisks
+	case queryLongestQueryTime:
+		return dataRespLongestQueryTime
+	}
+	return nil
 }
 
-func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		wantFail bool
-		prepare  func(t *testing.T) (*Collector, func())
-	}{
-		"success on valid response": {
-			wantFail: false,
-			prepare:  prepareCaseOk,
-		},
-		"fails on unexpected response": {
-			wantFail: true,
-			prepare:  prepareCaseUnexpectedResponse,
-		},
-		"fails on connection refused": {
-			wantFail: true,
-			prepare:  prepareCaseConnectionRefused,
-		},
-	}
+func newTestCollector(t *testing.T, response func(string) []byte) *Collector {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := response(r.URL.Query().Get("query"))
+		if body == nil {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(srv.Close)
+	creator, ok := collectorapi.DefaultRegistry.Lookup("clickhouse")
+	require.True(t, ok)
+	require.NotNil(t, creator.CreateV2)
+	c := creator.CreateV2().(*Collector)
+	c.URL = srv.URL
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c
+}
 
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare(t)
-			defer cleanup()
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
-			} else {
-				assert.NoError(t, collr.Check(context.Background()))
-			}
-		})
+func collectCycle(t *testing.T, ctx context.Context, c *Collector) error {
+	t.Helper()
+	managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
+	require.True(t, ok)
+	cc := managed.CycleController()
+	cc.BeginCycle()
+	if err := c.Collect(ctx); err != nil {
+		cc.AbortCycle()
+		return err
 	}
+	return cc.CommitCycleSuccess()
 }
 
 func TestCollector_Collect(t *testing.T) {
-	tests := map[string]struct {
-		prepare     func(t *testing.T) (*Collector, func())
-		wantMetrics map[string]int64
+	c := newTestCollector(t, fixture)
+	require.NoError(t, c.Check(t.Context()))
+	assert.Zero(t, c.MetricStore().Read(metrix.ReadRaw()).CollectMeta().LastSuccessSeq)
+	require.NoError(t, collectCycle(t, t.Context(), c))
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+	r := c.MetricStore().Read()
+	for name, tc := range map[string]struct {
+		metric string
+		labels metrix.Labels
+		want   float64
 	}{
-		"success on valid response": {
-			prepare: prepareCaseOk,
-			wantMetrics: map[string]int64{
-				"LongestRunningQueryTime":                                  73,
-				"async_metrics_MaxPartCountForPartition":                   7,
-				"async_metrics_ReplicasMaxAbsoluteDelay":                   0,
-				"async_metrics_Uptime":                                     64380,
-				"disk_default_free_space_bytes":                            165494767616,
-				"disk_default_used_space_bytes":                            45184565248,
-				"events_DelayedInserts":                                    0,
-				"events_DelayedInsertsMilliseconds":                        0,
-				"events_DistributedAsyncInsertionFailures":                 0,
-				"events_DistributedConnectionFailAtAll":                    0,
-				"events_DistributedConnectionFailTry":                      0,
-				"events_DistributedConnectionTries":                        0,
-				"events_DistributedDelayedInserts":                         0,
-				"events_DistributedDelayedInsertsMilliseconds":             0,
-				"events_DistributedRejectedInserts":                        0,
-				"events_DistributedSyncInsertionTimeoutExceeded":           0,
-				"events_FailedInsertQuery":                                 0,
-				"events_FailedQuery":                                       0,
-				"events_FailedSelectQuery":                                 0,
-				"events_FileOpen":                                          1568962,
-				"events_InsertQuery":                                       0,
-				"events_InsertQueryTimeMicroseconds":                       0,
-				"events_InsertedBytes":                                     0,
-				"events_InsertedRows":                                      0,
-				"events_MarkCacheHits":                                     0,
-				"events_MarkCacheMisses":                                   0,
-				"events_Merge":                                             0,
-				"events_MergeTreeDataWriterCompressedBytes":                0,
-				"events_MergeTreeDataWriterRows":                           0,
-				"events_MergeTreeDataWriterUncompressedBytes":              0,
-				"events_MergedRows":                                        0,
-				"events_MergedUncompressedBytes":                           0,
-				"events_MergesTimeMilliseconds":                            0,
-				"events_Query":                                             0,
-				"events_QueryMemoryLimitExceeded":                          0,
-				"events_QueryPreempted":                                    0,
-				"events_QueryTimeMicroseconds":                             0,
-				"events_ReadBackoff":                                       0,
-				"events_ReadBufferFromFileDescriptorRead":                  0,
-				"events_ReadBufferFromFileDescriptorReadBytes":             0,
-				"events_ReadBufferFromFileDescriptorReadFailed":            0,
-				"events_RejectedInserts":                                   0,
-				"events_ReplicatedDataLoss":                                0,
-				"events_ReplicatedPartFailedFetches":                       0,
-				"events_ReplicatedPartFetches":                             0,
-				"events_ReplicatedPartFetchesOfMerged":                     0,
-				"events_ReplicatedPartMerges":                              0,
-				"events_Seek":                                              0,
-				"events_SelectQuery":                                       0,
-				"events_SelectQueryTimeMicroseconds":                       0,
-				"events_SelectedBytes":                                     0,
-				"events_SelectedMarks":                                     0,
-				"events_SelectedParts":                                     0,
-				"events_SelectedRanges":                                    0,
-				"events_SelectedRows":                                      0,
-				"events_SlowRead":                                          0,
-				"events_SuccessfulInsertQuery":                             0,
-				"events_SuccessfulQuery":                                   0,
-				"events_SuccessfulSelectQuery":                             0,
-				"events_UncompressedCacheHits":                             0,
-				"events_UncompressedCacheMisses":                           0,
-				"events_WriteBufferFromFileDescriptorWrite":                0,
-				"events_WriteBufferFromFileDescriptorWriteBytes":           0,
-				"events_WriteBufferFromFileDescriptorWriteFailed":          0,
-				"metrics_DistributedFilesToInsert":                         0,
-				"metrics_DistributedSend":                                  0,
-				"metrics_HTTPConnection":                                   0,
-				"metrics_InterserverConnection":                            0,
-				"metrics_MemoryTracking":                                   1270999152,
-				"metrics_MySQLConnection":                                  0,
-				"metrics_PartsActive":                                      25,
-				"metrics_PartsCompact":                                     233,
-				"metrics_PartsDeleteOnDestroy":                             0,
-				"metrics_PartsDeleting":                                    0,
-				"metrics_PartsOutdated":                                    284,
-				"metrics_PartsPreActive":                                   0,
-				"metrics_PartsTemporary":                                   0,
-				"metrics_PartsWide":                                        76,
-				"metrics_PostgreSQLConnection":                             0,
-				"metrics_Query":                                            1,
-				"metrics_QueryPreempted":                                   0,
-				"metrics_ReadonlyReplica":                                  0,
-				"metrics_ReplicatedChecks":                                 0,
-				"metrics_ReplicatedFetch":                                  0,
-				"metrics_ReplicatedSend":                                   0,
-				"metrics_TCPConnection":                                    1,
-				"table_asynchronous_metric_log_database_system_parts":      6,
-				"table_asynchronous_metric_log_database_system_rows":       70377261,
-				"table_asynchronous_metric_log_database_system_size_bytes": 19113663,
-				"table_metric_log_database_system_parts":                   6,
-				"table_metric_log_database_system_rows":                    162718,
-				"table_metric_log_database_system_size_bytes":              18302533,
-				"table_processors_profile_log_database_system_parts":       5,
-				"table_processors_profile_log_database_system_rows":        20107,
-				"table_processors_profile_log_database_system_size_bytes":  391629,
-				"table_query_log_database_system_parts":                    5,
-				"table_query_log_database_system_rows":                     761,
-				"table_query_log_database_system_size_bytes":               196403,
-				"table_trace_log_database_system_parts":                    8,
-				"table_trace_log_database_system_rows":                     1733076,
-				"table_trace_log_database_system_size_bytes":               28695023,
-			},
-		},
-		"fails on unexpected response": {
-			prepare: prepareCaseUnexpectedResponse,
-		},
-		"fails on connection refused": {
-			prepare: prepareCaseConnectionRefused,
-		},
-	}
-
-	for name, test := range tests {
+		"cumulative opens":   {metric: "events_FileOpen", want: 1568962},
+		"memory":             {metric: "metrics_MemoryTracking", want: 1270999152},
+		"uptime":             {metric: "async_metrics_Uptime", want: 64380},
+		"query milliseconds": {metric: "LongestRunningQueryTime", want: 73},
+		"bytes used":         {metric: "disk_used_space_bytes", labels: metrix.Labels{"disk_name": "default"}, want: 45184565248},
+		"table bytes":        {metric: "table_size_bytes", labels: metrix.Labels{"table": "metric_log", "database": "system"}, want: 18302533},
+		"table parts":        {metric: "table_parts", labels: metrix.Labels{"table": "query_log", "database": "system"}, want: 5},
+		"table rows":         {metric: "table_rows", labels: metrix.Labels{"table": "trace_log", "database": "system"}, want: 1733076},
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare(t)
-			defer cleanup()
-
-			mx := collr.Collect(context.Background())
-
-			require.Equal(t, test.wantMetrics, mx)
-
-			if len(test.wantMetrics) > 0 {
-				collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
-			}
+			v, ok := r.Value(tc.metric, tc.labels)
+			require.True(t, ok)
+			assert.Equal(t, tc.want, v)
 		})
 	}
 }
 
-func prepareCaseOk(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Query().Get("query") {
-			case querySystemEvents:
-				_, _ = w.Write(dataRespSystemEvents)
-			case querySystemMetrics:
-				_, _ = w.Write(dataRespSystemMetrics)
-			case querySystemAsyncMetrics:
-				_, _ = w.Write(dataRespSystemAsyncMetrics)
-			case querySystemParts:
-				_, _ = w.Write(dataRespSystemParts)
-			case querySystemDisks:
-				_, _ = w.Write(dataRespSystemDisks)
-			case queryLongestQueryTime:
-				_, _ = w.Write(dataRespLongestQueryTime)
-			default:
-				w.WriteHeader(http.StatusNotFound)
+func TestCollector_QueryEvents(t *testing.T) {
+	var restart atomic.Bool
+	c := newTestCollector(t, func(q string) []byte {
+		switch q {
+		case querySystemEvents:
+			if restart.Load() {
+				return []byte("event,value\nQuery,1\n")
 			}
-		}))
-
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
+			return []byte("event,value\nQuery,120\nSelectQuery,100\nInsertQuery,20\nFailedQuery,9\nFailedSelectQuery,7\nFailedInsertQuery,2\n")
+		case querySystemAsyncMetrics:
+			return []byte("metric,value\nReplicasMaxAbsoluteDelay,3.4567\n")
+		}
+		return fixture(q)
+	})
+	require.NoError(t, collectCycle(t, t.Context(), c))
+	r := c.MetricStore().Read()
+	for name, want := range map[string]float64{
+		"events_SuccessfulQuery":                 111,
+		"events_SuccessfulSelectQuery":           93,
+		"events_SuccessfulInsertQuery":           18,
+		"async_metrics_ReplicasMaxAbsoluteDelay": 3456,
+	} {
+		got, ok := r.Value(name, nil)
+		require.True(t, ok, name)
+		assert.Equal(t, want, got, name)
+	}
+	restart.Store(true)
+	require.NoError(t, collectCycle(t, t.Context(), c))
+	r = c.MetricStore().Read()
+	for name, want := range map[string]float64{
+		"events_SuccessfulQuery":       1,
+		"events_FailedQuery":           0,
+		"events_SuccessfulSelectQuery": 0,
+		"events_SuccessfulInsertQuery": 0,
+	} {
+		got, ok := r.Value(name, nil)
+		require.True(t, ok, name)
+		assert.Equal(t, want, got, name)
+	}
 }
 
-func prepareCaseUnexpectedResponse(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte("hello and\n goodbye"))
-		}))
-
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
+func TestCollector_Errors(t *testing.T) {
+	for name, tc := range map[string]struct{ query, body string }{
+		"unexpected response":        {querySystemEvents, "hello and\n goodbye"},
+		"wrong disk columns":         {querySystemDisks, "name,total_space,free_space\ndisk,30,10\n"},
+		"unknown events":             {querySystemEvents, "event,value\nUnknown,5\n"},
+		"empty metrics":              {querySystemMetrics, "metric,value\n"},
+		"empty asynchronous metrics": {querySystemAsyncMetrics, "metric,value\n"},
+		"incomplete parts":           {querySystemParts, "database,table,bytes,parts,rows\ndb,t,12,1\n"},
+		"denied disks":               {querySystemDisks, ""},
+		"denied processes":           {queryLongestQueryTime, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(t, func(q string) []byte {
+				if q != tc.query {
+					return fixture(q)
+				}
+				if tc.body == "" {
+					return nil
+				}
+				return []byte(tc.body)
+			})
+			require.Error(t, c.Check(t.Context()))
+			require.Error(t, collectCycle(t, t.Context(), c))
+			_, ok := c.MetricStore().Read(metrix.ReadRaw()).Value("events_FileOpen", nil)
+			assert.False(t, ok, "an aborted poll must not publish earlier writes")
+		})
+	}
 }
 
-func prepareCaseConnectionRefused(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	collr := New()
-	collr.URL = "http://127.0.0.1:65001/stat"
-	require.NoError(t, collr.Init(context.Background()))
+func TestCollector_Unreachable(t *testing.T) {
+	srv := httptest.NewServer(nil)
+	srv.Close()
+	c := New()
+	c.URL = srv.URL
+	require.NoError(t, c.Init(t.Context()))
+	defer c.Cleanup(t.Context())
+	require.Error(t, c.Check(t.Context()))
+	require.Error(t, collectCycle(t, t.Context(), c))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, collectCycle(t, ctx, c), context.Canceled)
+}
 
-	return collr, func() {}
+// A failed poll can discover a new table before the last request fails.
+// Its bound gauges must still publish when the next poll commits.
+func TestCollector_TableRecovery(t *testing.T) {
+	var fail atomic.Bool
+	fail.Store(true)
+	c := newTestCollector(t, func(q string) []byte {
+		switch q {
+		case querySystemParts:
+			if fail.Load() {
+				return []byte("database,table,bytes,parts,rows\ndb,t,11,1,7\n")
+			}
+			return []byte("database,table,bytes,parts,rows\ndb,t,33,1,21\n")
+		case queryLongestQueryTime:
+			if fail.Load() {
+				return nil
+			}
+		}
+		return fixture(q)
+	})
+	require.Error(t, collectCycle(t, t.Context(), c))
+	labels := metrix.Labels{"database": "db", "table": "t"}
+	_, ok := c.MetricStore().Read(metrix.ReadRaw()).Value("table_rows", labels)
+	require.False(t, ok)
+	fail.Store(false)
+	require.NoError(t, collectCycle(t, t.Context(), c))
+	v, ok := c.MetricStore().Read().Value("table_rows", labels)
+	require.True(t, ok)
+	assert.Equal(t, float64(21), v)
+}
+
+func TestCollector_InventoryLifecycle(t *testing.T) {
+	const (
+		present = iota
+		failed
+		missing
+	)
+	var phase atomic.Int32
+	c := newTestCollector(t, func(q string) []byte {
+		if phase.Load() != present {
+			switch q {
+			case querySystemParts:
+				return []byte("database,table,bytes,parts,rows\n")
+			case querySystemDisks:
+				return []byte("name,free_space,total_space\n")
+			case querySystemAsyncMetrics:
+				return []byte("metric,value\nUptime,10\n")
+			case queryLongestQueryTime:
+				if phase.Load() == failed {
+					return nil
+				}
+			}
+		}
+		return fixture(q)
+	})
+	engine, err := chartengine.New()
+	require.NoError(t, err)
+	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
+	poll := func() chartengine.Plan {
+		t.Helper()
+		require.NoError(t, collectCycle(t, t.Context(), c))
+		attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
+		require.NoError(t, err)
+		plan := attempt.Plan()
+		require.NoError(t, attempt.Commit())
+		return plan
+	}
+	inventory := func(plan chartengine.Plan) map[string]map[string]string {
+		charts := make(map[string]map[string]string)
+		for _, action := range plan.Actions {
+			if ch, ok := action.(chartengine.CreateChartAction); ok && len(ch.Labels) > 0 {
+				charts[ch.ChartID] = ch.Labels
+			}
+		}
+		return charts
+	}
+	initial := inventory(poll())
+	require.NotEmpty(t, initial)
+	phase.Store(failed)
+	require.Error(t, collectCycle(t, t.Context(), c))
+	uptime, ok := c.MetricStore().Read(metrix.ReadRaw()).Value("async_metrics_Uptime", nil)
+	require.True(t, ok)
+	assert.Equal(t, float64(64380), uptime)
+	phase.Store(missing)
+	var removed []string
+	for _, action := range poll().Actions {
+		if ch, ok := action.(chartengine.RemoveChartAction); ok {
+			removed = append(removed, ch.ChartID)
+		}
+	}
+	assert.ElementsMatch(t, slices.Collect(maps.Keys(initial)), removed)
+	assert.Empty(t, c.metrics.tables, "bound gauges must leave with the inventory")
+	for range 25 {
+		for _, action := range poll().Actions {
+			if _, removed := action.(chartengine.RemoveChartAction); removed {
+				t.Fatalf("a missing server metric should leave a gap: %#v", action)
+			}
+		}
+	}
+	phase.Store(present)
+	assert.Equal(t, initial, inventory(poll()))
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+}
+
+func TestCollector_TableIdentity(t *testing.T) {
+	// These pairs collide when concatenated directly or joined with a bare underscore.
+	c := newTestCollector(t, func(q string) []byte {
+		if q == querySystemParts {
+			return []byte("database,table,bytes,parts,rows\nbc,a,5,1,2\nc,ab,8,1,3\nb_c,a,9,1,4\nc,a_b,11,1,5\n")
+		}
+		return fixture(q)
+	})
+	require.NoError(t, collectCycle(t, t.Context(), c))
+	engine, err := chartengine.New()
+	require.NoError(t, err)
+	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
+	attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
+	require.NoError(t, err)
+	defer attempt.Abort()
+	type table struct{ db, name string }
+	got := map[string][]table{}
+	for _, action := range attempt.Plan().Actions {
+		if ch, ok := action.(chartengine.CreateChartAction); ok && ch.Labels["table"] != "" {
+			got[ch.Meta.Context] = append(got[ch.Meta.Context], table{ch.Labels["database"], ch.Labels["table"]})
+		}
+	}
+	require.NotEmpty(t, got)
+	for ctx, tables := range got {
+		assert.ElementsMatch(t, []table{{"bc", "a"}, {"c", "ab"}, {"b_c", "a"}, {"c", "a_b"}}, tables, ctx)
+	}
 }
