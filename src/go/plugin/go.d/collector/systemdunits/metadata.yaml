@@ -6,12 +6,20 @@ modules:
       module_name: systemdunits
       monitored_instance:
         name: Systemd Units
-        link: https://www.freedesktop.org/wiki/Software/systemd/
+        link: https://systemd.io/
         icon_filename: systemd.svg
         categories:
           - data-collection.operating-systems
       keywords:
         - systemd
+        - systemd units
+        - systemd services
+        - systemctl
+        - unit files
+        - failed units
+        - service status
+        - systemd timers
+        - systemd sockets
       related_resources:
         integrations:
           list: []
@@ -20,31 +28,74 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors the state of Systemd units and unit files.
+          Monitor the state of systemd units, such as services, sockets, timers, and mounts.
+
+          Every unit has its own chart, which shows whether the unit is active, inactive, or failed, or is just starting or stopping. Netdata also has alerts for failed units, which you turn on for the units you choose.
+
+          If you enable it, Netdata also monitors unit files: whether each unit is enabled, disabled, masked, and so on.
+
+          For the CPU, memory, and disk usage of services, see [Systemd Services](/src/collectors/cgroups.plugin/integrations/systemd_services.md).
         method_description: |
-          The collector queries the local systemd manager over D-Bus. Unit file monitoring requires systemd 230 or later.
+          By default, Netdata asks systemd for the state of the units every 10 seconds, over the D-Bus system bus of the host. You see the same states with `systemctl list-units --all` and `systemctl list-unit-files`.
+
+          Netdata only reads the states. It never starts, stops, or changes a unit. It does not monitor user units, which you manage with `systemctl --user`.
       supported_platforms:
         include: [Linux]
         exclude: []
-      multi_instance: true
+      multi_instance: false
       additional_permissions:
         description: ""
       default_behavior:
         auto_detection:
           description: |
-            The default `service-units` job monitors loaded units matching `*.service`. Unit file monitoring is off by default.
+            On a host with systemd, Netdata monitors all loaded services without any configuration. The stock job is named `service-units`.
+
+            To monitor other types of units, or unit files, change the configuration.
         limits:
           description: |
-            Unit or unit file names that produce the same chart ID in one job can combine their readings.
-            For example, `app.web.service` and `app_web.service` share a chart because periods become underscores.
-            The chart can show both `active` and `failed` at once, and an alert can identify the wrong service.
-            To monitor both separately, use distinct jobs with exact names in `include` or `include_unit_files`.
+            - **Only loaded units have a chart.** systemd unloads a stopped unit if it is not enabled and no other unit needs it. Its chart then stops, and continues when the unit starts again. A failed unit stays loaded.
+            - **A unit has no data while it reloads**, because its chart does not have this state.
+            - **Units of one job can share a chart** if their names differ only in dots and underscores, such as `app.web.service` and `app_web.service`. The chart then mixes the states of both units. To keep them apart, monitor them in separate jobs.
         performance_impact:
           description: |
-            The default job lists service units every 10 seconds. On hosts with many units, increase `update_every` to reduce how often systemd processes these requests.
+            The default configuration has almost no impact: listing a few hundred units takes systemd about a millisecond.
+
+            Reading unit files takes it much longer, about half a second for 350 files in our test, and systemd answers no other requests meanwhile. This is why unit files are off by default, and why Netdata then reads them only every 5 minutes. To reduce the impact, select fewer files in `include_unit_files` or raise `collect_unit_files_every`.
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Give a Netdata container access to D-Bus
+            description: |
+              Only if Netdata runs in a container. The [recommended Docker setup](/packaging/docker/README.md#recommended-way) already has these options. If you use your own `docker run` command, add them:
+
+              ```bash
+              -v /run/dbus:/run/dbus:ro
+              --security-opt apparmor=unconfined
+              ```
+
+              The second option is for hosts with AppArmor, such as Ubuntu, where AppArmor can block D-Bus for containers.
+          - title: Turn on the alerts for failed units
+            description: |
+              This step is optional. The alerts are off by default, because some hosts have many failed units that are not a problem.
+
+              1. Open the alert configuration in the [Netdata config directory](/docs/netdata-agent/configuration/README.md):
+
+                 ```bash
+                 cd /etc/netdata 2>/dev/null || cd /opt/netdata/etc/netdata
+                 sudo ./edit-config health.d/systemdunits.conf
+                 ```
+
+              2. Every unit type has its own alert, such as `systemd_service_unit_failed_state` for services. In its line `chart labels`, replace `!*` with the names of your units, without the type. Separate the names with spaces. You can use `*` in a name, or alone for all units:
+
+                 ```text
+                 chart labels: unit_name=nginx postgresql*
+                 ```
+
+              3. Load the new configuration:
+
+                 ```bash
+                 sudo netdatacli reload-health
+                 ```
       configuration:
         file:
           name: go.d/systemdunits.conf
@@ -55,127 +106,223 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval in seconds.
-              default_value: 10
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Recheck interval in seconds. Zero means no recheck will be scheduled.
-              default_value: 0
-              required: false
-              group: Collection
-            - name: timeout
-              description: Timeout in seconds for each system bus request.
-              default_value: 2
-              required: false
-              group: Collection
-
             - name: include
-              description: Systemd units selector.
-              default_value: "*.service"
+              description: Names or patterns of the units to monitor, with the unit type, for example `nginx.service` or `*.socket`.
+              default_value: '["*.service"]'
               required: false
               group: Units
               detailed_description: |
-                Systemd units matching the selector will be monitored.
+                Netdata monitors the units that match at least one entry of the list.
 
-                - Logic: (pattern1 OR pattern2)
-                - Pattern syntax: [shell file name pattern](https://golang.org/pkg/path/filepath/#Match)
-                - Syntax:
+                | Entry | Units |
+                |---|---|
+                | `'nginx.service'` | One service |
+                | `'postgresql*.service'` | All services with names that start with `postgresql` |
+                | `'*.timer'` | All timers |
+                | `'*'` | All units of all types |
 
-                ```yaml
-                include:
-                  - pattern1
-                  - pattern2
-                ```
+                Keep the quotes. Without them, an entry that starts with `*` is not valid YAML.
+
+                To see the names of your units, run `systemctl list-units --all`. Use the main name of a unit, because an alias matches nothing. If the name contains special characters, copy it as the command shows it, for example `dev-disk-by\x2duuid-*.device`.
             - name: skip_transient
-              description: If set, skip data collection for systemd transient units.
-              default_value: "false"
+              description: Do not monitor transient units, which programs create at run time, for example with `systemd-run`.
+              default_value: no
               required: false
               group: Units
 
             - name: collect_unit_files
-              description: If set to true, collect the state of installed unit files. Enabling this may increase system overhead.
-              default_value: "false"
-              required: false
-              group: Unit Files
-            - name: collect_unit_files_every
-              description: Interval for querying systemd about unit files and their enablement state, measured in seconds. Data is cached for this interval to reduce system overhead.
-              default_value: 300
-              required: false
-              group: Unit Files
-            - name: include_unit_files
-              description: Systemd unit files selector.
-              default_value: "*.service"
+              description: Also monitor the state of unit files, for example enabled, disabled, or masked. Requires systemd 230 or later.
+              default_value: no
               required: false
               group: Unit Files
               detailed_description: |
-                Systemd unit files matching the selector will be monitored.
+                The state shows whether systemd starts the unit at boot. You also see the units that are installed but not loaded. The meaning of each state is in the [systemctl manual](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html#is-enabled%20UNIT%E2%80%A6).
+            - name: include_unit_files
+              description: Names or patterns of the unit files to monitor, with the unit type, for example `nginx.service` or `*.timer`.
+              default_value: '["*.service"]'
+              required: false
+              group: Unit Files
+              detailed_description: |
+                The list works like `include`. To see the names of your unit files, run `systemctl list-unit-files`.
+            - name: collect_unit_files_every
+              description: How often to read the state of the unit files, in seconds.
+              default_value: 300
+              required: false
+              group: Unit Files
+              detailed_description: |
+                Between two reads, the charts repeat the last known state, so a change can take this long to appear.
 
-                - Logic: (pattern1 OR pattern2)
-                - Pattern syntax: [shell file name pattern](https://golang.org/pkg/path/filepath/#Match)
-                - Syntax:
-
-                ```yaml
-                include_unit_files:
-                  - pattern1
-                  - pattern2
-                ```
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 10
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set it for a job that monitors only units that can appear later. Without retries, a job that finds no loaded unit when Netdata starts stays off until you restart Netdata.
+            - name: timeout
+              description: D-Bus request timeout, in seconds.
+              default_value: 2
+              required: false
+              group: Collection
         examples:
           folding:
             title: Config
             enabled: true
           list:
-            - name: Service units
-              description: Collect state of all service type units.
+            - name: Basic
+              description: All services. This is the same as the stock job.
               config: |
                 jobs:
-                  - name: service
+                  - name: service-units
                     include:
                       - '*.service'
-            - name: One specific unit
-              description: Collect state of one specific unit.
+            - name: Selected services
+              description: Only the services that matter to you. If none of them is loaded when Netdata starts, it tries again every minute.
               config: |
                 jobs:
-                  - name: my-specific-service
+                  - name: selected-services
+                    autodetection_retry: 60
                     include:
-                      - 'my-specific.service'
-            - name: All unit types
-              description: Collect state of all units.
+                      - 'nginx.service'
+                      - 'postgresql*.service'
+            - name: Several types of units
+              description: Services, timers, and mounts in one job.
               config: |
                 jobs:
-                  - name: my-specific-service-unit
+                  - name: units
                     include:
-                      - '*'
-            - name: Multi-instance
+                      - '*.service'
+                      - '*.timer'
+                      - '*.mount'
+            - name: Unit files
+              description: All services, and the state of the unit files of services and timers.
+              config: |
+                jobs:
+                  - name: service-units
+                    include:
+                      - '*.service'
+                    collect_unit_files: yes
+                    include_unit_files:
+                      - '*.service'
+                      - '*.timer'
+            - name: Different intervals
               description: |
                 > **Note**: When you define multiple jobs, their names must be unique.
-                
-                Collect state of all service and socket type units.
+
+                Two jobs with different intervals: one service every second, and all sockets every 10 seconds.
               config: |
                 jobs:
-                  - name: service
+                  - name: nginx
+                    update_every: 1
                     include:
-                      - '*.service'
-                
-                  - name: socket
+                      - 'nginx.service'
+
+                  - name: sockets
                     include:
                       - '*.socket'
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "no matching units or unit files"
+            cause: |
+              No loaded unit matches `include`. The unit can be stopped, or the entry has no type, such as `nginx` instead of `nginx.service`. An alias, such as `sshd.service` on Debian, also matches nothing.
+            fix: |
+              Search for the unit, and enter its name in `include` as the command shows it:
+
+              ```bash
+              systemctl list-units --all | grep nginx
+              ```
+
+              If the unit starts later than Netdata, also set `autodetection_retry`.
+          - error: "parse '`file`': unknown file format: '`file`'"
+            when: Netdata reads `go.d/systemdunits.conf`.
+            cause: |
+              The file is not valid YAML. Usually, an entry that starts with `*` has no quotes.
+            fix: |
+              Put the entry in quotes:
+
+              ```yaml
+              include:
+                - '*.service'
+              ```
+          - error: "invalid 'include' patterns: bad glob pattern"
+            cause: |
+              An entry of `include` has an opening bracket without a closing one, such as `app[12.service`.
+            fix: |
+              Complete the pattern: `app[12].service` matches `app1.service` and `app2.service`.
+          - error: "invalid config: 'include' is not set"
+            cause: |
+              The job has the option `include`, but the list is empty.
+            fix: |
+              Add at least one unit to the list, or remove the option to monitor all services.
+          - error: "connect to systemd: dial unix /run/systemd/private: connect: no such file or directory"
+            when: Netdata runs in a container. The message can also end with `connection refused`.
+            cause: |
+              The container has no access to the D-Bus system bus of the host.
+            fix: |
+              Mount the directory `/run/dbus`, as described in Prerequisites, and create the container again.
+            source: https://github.com/netdata/netdata/issues/17099
+          - error: "connect to systemd: system bus not found"
+            cause: |
+              Netdata cannot find the D-Bus system bus. The host does not use systemd or D-Bus is not running. In a container, the directory `/run/dbus` is not mounted.
+            fix: |
+              On the host, check that D-Bus works:
+
+              ```bash
+              systemctl status dbus.socket
+              ```
+
+              For a container, see Prerequisites. If the host does not use systemd, this integration has nothing to monitor.
+          - error: "connect to systemd: read unix @->/run/dbus/system_bus_socket: recvmsg: connection reset by peer"
+            when: Netdata runs in a container that does not let it use root privileges, for example with `--user` or `--security-opt no-new-privileges`.
+            cause: |
+              D-Bus closes the connection, because the host has no user with the ID that Netdata uses in the container.
+            fix: |
+              Remove these options from the container. If you need them, create a user with the same ID on the host. The default ID is 201:
+
+              ```bash
+              sudo useradd --system --uid 201 --no-create-home --shell /usr/sbin/nologin netdata-docker
+              ```
+            source: https://github.com/netdata/netdata/issues/15022
+          - error: "list unit files: context deadline exceeded"
+            cause: |
+              systemd did not finish reading the unit files within `timeout`, so the job cannot start. If it happens later, only the unit files have no data, until a new attempt succeeds.
+            fix: |
+              See how long it takes:
+
+              ```bash
+              time systemctl list-unit-files >/dev/null
+              ```
+
+              Increase `timeout` above this time, or select fewer files in `include_unit_files`.
+          - error: "list units: context deadline exceeded"
+            cause: |
+              systemd did not answer within `timeout`. The host is overloaded, or systemd is busy with another request.
+            fix: |
+              If the message appears often, increase `timeout`.
+          - error: "No alert fires for a failed unit"
+            cause: |
+              The alerts for failed units are off by default.
+            fix: |
+              Turn them on for your units, as described in Prerequisites.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        Every chart has one dimension for each state. The current state has the value 1, and the other states have 0.
       availability: []
       scopes:
         - name: unit
-          description: These metrics refer to the systemd unit.
+          description: One unit that matches `include` and is loaded. Each type of unit has its own metric.
           labels:
             - name: unit_name
-              description: systemd unit name
+              description: Name of the unit without its type, for example `nginx`.
           metrics:
             - name: systemd.service_unit_state
               description: Service Unit State
@@ -288,12 +435,12 @@ modules:
                 - name: deactivating
                 - name: failed
         - name: unit file
-          description: These metrics refer to the systemd unit file.
+          description: One unit file that matches `include_unit_files`. Only if you enable `collect_unit_files`.
           labels:
             - name: unit_file_name
-              description: systemd unit file name
+              description: Name of the unit file, for example `nginx.service`.
             - name: unit_file_type
-              description: systemd unit file type
+              description: Type of the unit, for example `service`.
           metrics:
             - name: systemd.unit_file_state
               description: Unit File State

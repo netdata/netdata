@@ -12,6 +12,7 @@ import (
 
 type Config struct {
 	UpdateEvery           int              `yaml:"update_every,omitempty"             json:"update_every"`
+	AutoDetectionRetry    int              `yaml:"autodetection_retry,omitempty"      json:"autodetection_retry"`
 	Timeout               confopt.Duration `yaml:"timeout,omitempty"                  json:"timeout"`
 	Include               []string         `yaml:"include,omitempty"                  json:"include"`
 	SkipTransient         bool             `yaml:"skip_transient"                     json:"skip_transient"`

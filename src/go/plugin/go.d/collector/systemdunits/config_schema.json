@@ -1,32 +1,12 @@
 {
   "jsonSchema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "title": "Systemdunits collector configuration.",
+    "title": "Systemd units collector configuration.",
     "type": "object",
     "properties": {
-      "update_every": {
-        "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
-        "type": "integer",
-        "minimum": 1,
-        "default": 10
-      },
-      "timeout": {
-        "title": "Timeout",
-        "description": "The timeout, in seconds, for connecting and querying systemd's D-Bus endpoint.",
-        "type": "number",
-        "minimum": 0.5,
-        "default": 2
-      },
-      "skip_transient": {
-        "title": "Skip transient units",
-        "description": "If set, skip data collection for systemd transient units.",
-        "type": "boolean",
-        "default": false
-      },
       "include": {
-        "title": "Include",
-        "description": "Configuration for monitoring specific systemd units. Include systemd units whose names match any of the specified [patterns](https://golang.org/pkg/path/filepath/#Match).",
+        "title": "Units to monitor",
+        "description": "Names or patterns of the units to monitor, with the unit type, for example `nginx.service` or `*.socket`.",
         "type": [
           "array",
           "null"
@@ -34,82 +14,120 @@
         "uniqueItems": true,
         "minItems": 1,
         "items": {
-          "title": "Unit pattern",
+          "title": "Name or pattern",
           "type": "string"
         },
         "default": [
           "*.service"
         ]
       },
-      "collect_unit_files": {
-        "title": "Collect unit files",
-        "description": "If set, collect the state of installed unit files. **Enabling this may increase system overhead**, particularly if the pattern matches a large number of unit files.",
+      "skip_transient": {
+        "title": "Skip transient units",
+        "description": "Do not monitor transient units, which programs create at run time, for example with `systemd-run`.",
         "type": "boolean",
         "default": false
       },
+      "collect_unit_files": {
+        "title": "Monitor unit files",
+        "description": "Also monitor the state of unit files, for example enabled, disabled, or masked. Requires systemd 230 or later.",
+        "type": "boolean",
+        "default": false
+      },
+      "include_unit_files": {
+        "title": "Unit files to monitor",
+        "description": "Names or patterns of the unit files to monitor, with the unit type, for example `nginx.service` or `*.timer`.",
+        "type": [
+          "array",
+          "null"
+        ],
+        "uniqueItems": true,
+        "minItems": 1,
+        "items": {
+          "title": "Name or pattern",
+          "type": "string"
+        },
+        "default": [
+          "*.service"
+        ]
+      },
       "collect_unit_files_every": {
-        "title": "Unit files polling interval",
-        "description": "Interval for querying systemd about unit files and their enablement state, measured in seconds. Data is cached for this interval to reduce system overhead.",
+        "title": "Unit files interval",
+        "description": "How often to read the state of the unit files, in seconds.",
         "type": "number",
         "minimum": 1,
         "default": 300
       },
-      "include_unit_files": {
-        "title": "Include unit files",
-        "description": "Configuration for monitoring specific systemd unit files. Include systemd unit files whose names match any of the specified [patterns](https://golang.org/pkg/path/filepath/#Match).",
-        "type": [
-          "array",
-          "null"
-        ],
-        "uniqueItems": true,
-        "minItems": 1,
-        "items": {
-          "title": "Unit file name pattern",
-          "type": "string"
-        },
-        "default": [
-          "*.service"
-        ]
+      "update_every": {
+        "title": "Update every",
+        "description": "Data collection interval, in seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 10
+      },
+      "autodetection_retry": {
+        "title": "Detection retry",
+        "description": "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
+      },
+      "timeout": {
+        "title": "Timeout",
+        "description": "D-Bus request timeout, in seconds.",
+        "type": "number",
+        "minimum": 0.5,
+        "default": 2
       }
-    },
-    "required": [
-      "include"
-    ]
+    }
   },
   "uiSchema": {
     "ui:flavour": "tabs",
     "ui:options": {
       "tabs": [
         {
-          "title": "Base",
+          "title": "Units",
           "fields": [
-            "update_every",
-            "timeout",
-            "skip_transient",
-            "include"
+            "include",
+            "skip_transient"
           ]
         },
         {
           "title": "Unit Files",
           "fields": [
             "collect_unit_files",
-            "collect_unit_files_every",
-            "include_unit_files"
+            "include_unit_files",
+            "collect_unit_files_every"
+          ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every",
+            "autodetection_retry",
+            "timeout"
           ]
         }
       ]
     },
-    "timeout": {
-      "ui:help": "Accepts decimals for precise control (e.g., type 1.5 for 1.5 seconds)."
+    "include": {
+      "ui:listFlavour": "list",
+      "ui:help": "Enter the main name of a unit, not an alias. On Debian, for example, `sshd.service` is an alias of `ssh.service`.\n\nIn a pattern, `*` matches any text, `?` matches one character, and `[abc]` matches one of the characters in the brackets. A unit is monitored if it matches at least one entry.\n\nEnter special characters the way `systemctl list-units` shows them, for example `dev-disk-by\\x2duuid-*.device`."
     },
     "skip_transient": {
-      "ui:help": "A systemd transient unit is a temporary unit created on-the-fly, typically used for ad-hoc tasks or testing purposes. They are created using the `systemd-run` command, which allows you to specify unit properties directly on the command line."
+      "ui:help": "Transient units have no permanent unit file and disappear after they finish. Login sessions and containers also run in transient units, of the type `scope`."
     },
-    "include": {
-      "ui:listFlavour": "list"
+    "collect_unit_files": {
+      "ui:help": "The state of a unit file shows whether systemd starts the unit at boot. You also see the units that are installed but not loaded.\n\nReading unit files takes systemd much longer than listing units. Select only the files you need."
     },
     "include_unit_files": {
-      "ui:listFlavour": "list"
+      "ui:listFlavour": "list",
+      "ui:help": "Patterns work as in **Units to monitor**. Aliases are also accepted here, because each alias has its own file."
+    },
+    "autodetection_retry": {
+      "ui:help": "Set it if the units you monitor can appear after Netdata starts. A job cannot start while none of its units are loaded."
+    },
+    "timeout": {
+      "ui:help": "Each request to systemd has its own timeout. Increase it if systemd needs longer to read the unit files. You can enter decimals, for example `1.5`."
     }
   }
 }
