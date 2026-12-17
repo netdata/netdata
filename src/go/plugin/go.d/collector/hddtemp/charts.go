@@ -3,68 +3,44 @@
 package hddtemp
 
 import (
-	"fmt"
-	"strings"
+	_ "embed"
 
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-const (
-	prioDiskTemperature = collectorapi.Priority + iota
-	prioDiskTemperatureSensorStatus
-)
+//go:embed "charts.yaml"
+var chartTemplateYAML string
 
-var (
-	diskTemperatureChartsTmpl = collectorapi.Chart{
-		ID:       "disk_%s_temperature",
-		Title:    "Disk temperature",
-		Units:    "Celsius",
-		Fam:      "temperature",
-		Ctx:      "hddtemp.disk_temperature",
-		Type:     collectorapi.Line,
-		Priority: prioDiskTemperature,
-		Dims: collectorapi.Dims{
-			{ID: "disk_%s_temperature", Name: "temperature"},
-		},
-	}
-	diskTemperatureSensorChartsTmpl = collectorapi.Chart{
-		ID:       "disk_%s_temperature_sensor_status",
-		Title:    "Disk temperature sensor status",
-		Units:    "status",
-		Fam:      "sensor",
-		Ctx:      "hddtemp.disk_temperature_sensor_status",
-		Type:     collectorapi.Line,
-		Priority: prioDiskTemperatureSensorStatus,
-		Dims: collectorapi.Dims{
-			{ID: "disk_%s_temp_sensor_status_ok", Name: "ok"},
-			{ID: "disk_%s_temp_sensor_status_err", Name: "err"},
-			{ID: "disk_%s_temp_sensor_status_na", Name: "na"},
-			{ID: "disk_%s_temp_sensor_status_unk", Name: "unk"},
-			{ID: "disk_%s_temp_sensor_status_nos", Name: "nos"},
-			{ID: "disk_%s_temp_sensor_status_slp", Name: "slp"},
-		},
-	}
-)
-
-func (c *Collector) addDiskTempSensorStatusChart(id string, disk diskStats) {
-	c.addDiskChart(id, disk, diskTemperatureSensorChartsTmpl.Copy())
+// Each chart keeps the model reported when it first appeared. A sleeping disk
+// may acquire its temperature chart long after its status chart.
+type diskCharts struct {
+	statusLabels      []metrix.LabelSet
+	temperatureLabels []metrix.LabelSet
 }
 
-func (c *Collector) addDiskTempChart(id string, disk diskStats) {
-	c.addDiskChart(id, disk, diskTemperatureChartsTmpl.Copy())
+func (c *Collector) trackDisk(id, model string, hasTemperature bool) {
+	charts := c.disks[id]
+	if charts == nil {
+		charts = &diskCharts{
+			statusLabels: c.metrics.diskLabels(id, model),
+		}
+		c.disks[id] = charts
+	}
+	if hasTemperature && charts.temperatureLabels == nil {
+		charts.temperatureLabels = c.metrics.diskLabels(id, model)
+	}
 }
 
-func (c *Collector) addDiskChart(id string, disk diskStats, chart *collectorapi.Chart) {
-	chart.ID = fmt.Sprintf(chart.ID, strings.ToLower(id))
-	chart.Labels = []collectorapi.Label{
-		{Key: "disk_id", Value: id},
-		{Key: "model", Value: disk.model},
-	}
-	for _, dim := range chart.Dims {
-		dim.ID = fmt.Sprintf(dim.ID, id)
-	}
-
-	if err := c.Charts().Add(chart); err != nil {
-		c.Warning(err)
-	}
+func (m *diskMetrics) diskLabels(id, model string) []metrix.LabelSet {
+	labels := m.meter.LabelSet(
+		metrix.Label{
+			Key:   "disk_id",
+			Value: id,
+		},
+		metrix.Label{
+			Key:   "model",
+			Value: model,
+		},
+	)
+	return []metrix.LabelSet{labels}
 }

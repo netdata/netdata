@@ -1,0 +1,48 @@
+version: v1
+context_namespace: hddtemp
+groups:
+  - chart_defaults:
+      instances:
+        by_labels: [disk_id]
+      # Keep the measure_field label of flattened gauges off the charts.
+      label_promotion: [model]
+    groups:
+      - family: temperature
+        metrics:
+          - disk_temperature_celsius
+        charts:
+          - context: disk_temperature
+            title: Disk temperature
+            units: Celsius
+            dimensions:
+              - selector: disk_temperature_celsius
+                name: temperature
+      - family: sensor
+        chart_defaults:
+          priority: 70001
+        metrics:
+          - disk_sensor_status_ok
+          - disk_sensor_status_err
+          - disk_sensor_status_na
+          - disk_sensor_status_unk
+          - disk_sensor_status_nos
+          - disk_sensor_status_slp
+        charts:
+          - context: disk_temperature_sensor_status
+            # The derived ID for sda would collide with the temperature of sensor_status_sda.
+            id: hddtemp_disk_sensor_status
+            title: Disk temperature sensor status
+            units: status
+            dimensions:
+              - selector: disk_sensor_status_ok
+                name: ok
+              - selector: disk_sensor_status_err
+                name: err
+              - selector: disk_sensor_status_na
+                name: na
+              - selector: disk_sensor_status_unk
+                name: unk
+              - selector: disk_sensor_status_nos
+                name: nos
+              - selector: disk_sensor_status_slp
+                name: slp

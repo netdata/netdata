@@ -3,6 +3,7 @@
 package hddtemp
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -16,64 +17,59 @@ type diskStats struct {
 	unit        string
 }
 
-func (c *Collector) collect() (map[string]int64, error) {
-	msg, err := c.conn.queryHddTemp()
-	if err != nil {
+type diskReading struct {
+	status         string
+	temperature    int64
+	hasTemperature bool
+}
+
+// Check learns which charts to keep even if the first poll omits a disk or its temperature.
+func (c *Collector) readDisks(ctx context.Context) (map[string]diskReading, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-
-	c.Debugf("hddtemp daemon response: %s", msg)
+	msg, err := c.conn.queryHddTemp()
+	if err != nil {
+		return nil, fmt.Errorf("query hddtemp daemon: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	disks, err := parseHddTempMessage(msg)
 	if err != nil {
 		return nil, err
 	}
 
-	mx := make(map[string]int64)
-
+	readings := make(map[string]diskReading, len(disks))
 	for _, disk := range disks {
 		id := getDiskID(disk)
 		if id == "" {
-			c.Debugf("can not extract disk id from '%s'", disk.devPath)
+			c.Debugf("cannot extract disk id from %q", disk.devPath)
 			continue
 		}
 
-		if !c.disks[id] {
-			c.disks[id] = true
-			c.addDiskTempSensorStatusChart(id, disk)
-		}
-
-		px := fmt.Sprintf("disk_%s_", id)
-
-		for _, st := range []string{"ok", "na", "unk", "nos", "slp", "err"} {
-			mx[px+"temp_sensor_status_"+st] = 0
-		}
+		// Repeated paths use the last status and the last numeric reading in this response.
+		reading := readings[id]
 		switch disk.temperature {
-		case "NA":
-			mx[px+"temp_sensor_status_na"] = 1
-		case "UNK":
-			mx[px+"temp_sensor_status_unk"] = 1
-		case "NOS":
-			mx[px+"temp_sensor_status_nos"] = 1
-		case "SLP":
-			mx[px+"temp_sensor_status_slp"] = 1
-		case "ERR":
-			mx[px+"temp_sensor_status_err"] = 1
+		case "NA", "UNK", "NOS", "SLP", "ERR":
+			reading.status = strings.ToLower(disk.temperature)
 		default:
 			if v, ok := getTemperature(disk); ok {
-				if !c.disksTemp[id] {
-					c.disksTemp[id] = true
-					c.addDiskTempChart(id, disk)
-				}
-				mx[px+"temp_sensor_status_ok"] = 1
-				mx[px+"temperature"] = v
+				reading.status = "ok"
+				reading.temperature = v
+				reading.hasTemperature = true
 			} else {
-				mx[px+"temp_sensor_status_unk"] = 1
+				reading.status = "unk"
 			}
 		}
+		readings[id] = reading
+		c.trackDisk(id, disk.model, reading.hasTemperature)
 	}
-
-	return mx, nil
+	if len(readings) == 0 {
+		return nil, errors.New("no metrics collected")
+	}
+	return readings, nil
 }
 
 func getDiskID(d diskStats) string {
@@ -117,7 +113,7 @@ func parseHddTempMessage(msg string) ([]diskStats, error) {
 		return nil, errors.New("invalid hddtemp output format")
 	}
 
-	var disks []diskStats
+	disks := make([]diskStats, 0, len(parts)/4)
 
 	for i := 0; i < len(parts); i += 4 {
 		disks = append(disks, diskStats{
