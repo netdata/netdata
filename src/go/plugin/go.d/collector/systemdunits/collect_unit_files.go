@@ -7,14 +7,15 @@ package systemdunits
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/coreos/go-systemd/v22/dbus"
 )
 
-// https://github.com/systemd/systemd/blob/3d320785c4bbba74459096b07e85a79c4f0cdffb/src/shared/install.c#L3785
-// see "is-enabled" in https://www.man7.org/linux/man-pages/man1/systemctl.1.html
+// unitFileStates are the unit file states that have a dimension.
+// See "is-enabled" in https://www.man7.org/linux/man-pages/man1/systemctl.1.html.
 var unitFileStates = []string{
 	"enabled",
 	"enabled-runtime",
@@ -31,63 +32,55 @@ var unitFileStates = []string{
 	"bad",
 }
 
-func (c *Collector) collectUnitFiles(mx map[string]int64, conn systemdConnection) error {
-	if c.systemdVersion < 230 {
+type unitFile struct {
+	name  string // for example, "ssh.service"
+	typ   string // "service"
+	state string // "enabled"
+}
+
+// refreshUnitFiles updates the list of unit files if it is time to do so. After a failure, it tries again at the next
+// collection.
+func (c *Collector) refreshUnitFiles(ctx context.Context) error {
+	now := time.Now()
+	if !c.CollectUnitFiles || len(c.IncludeUnitFiles) == 0 || !now.After(c.nextUnitFileListing) {
 		return nil
 	}
 
-	if now := time.Now(); now.After(c.lastListUnitFilesTime.Add(c.CollectUnitFilesEvery.Duration())) {
-		unitFiles, err := c.getUnitFilesByPatterns(conn)
-		if err != nil {
-			return err
-		}
-		c.lastListUnitFilesTime = now
-		c.cachedUnitFiles = unitFiles
+	conn, err := c.openConnection(ctx)
+	if err != nil {
+		return err
+	}
+	if c.systemdVersion < patternQueriesVersion {
+		return nil
+	}
+	listed, err := c.listUnitFiles(ctx, conn)
+	if err != nil {
+		c.closeConnection()
+		return fmt.Errorf("list unit files: %w", err)
 	}
 
-	seen := make(map[string]bool)
-
-	for _, unitFile := range c.cachedUnitFiles {
-		seen[unitFile.Path] = true
-
-		if !c.seenUnitFiles[unitFile.Path] {
-			c.seenUnitFiles[unitFile.Path] = true
-			c.addUnitFileCharts(unitFile.Path)
-		}
-
-		px := fmt.Sprintf("unit_file_%s_state_", unitFile.Path)
-		for _, st := range unitFileStates {
-			mx[px+st] = 0
-		}
-		mx[px+strings.ToLower(unitFile.Type)] = 1
-	}
-
-	for k := range c.seenUnitFiles {
-		if !seen[k] {
-			delete(c.seenUnitFiles, k)
-			c.removeUnitFileCharts(k)
-		}
-	}
-
+	c.Debugf("monitoring %d unit files", len(listed))
+	c.unitFiles = newUnitFiles(listed)
+	c.nextUnitFileListing = now.Add(c.CollectUnitFilesEvery.Duration())
 	return nil
 }
 
-func (c *Collector) getUnitFilesByPatterns(conn systemdConnection) ([]dbus.UnitFile, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), c.Timeout.Duration())
+func (c *Collector) listUnitFiles(ctx context.Context, conn systemdConn) ([]dbus.UnitFile, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
 	defer cancel()
 
-	c.Debugf("calling function 'ListUnitFilesByPatterns'")
+	return conn.ListUnitFilesByPatternsContext(ctx, nil, c.IncludeUnitFiles)
+}
 
-	unitFiles, err := conn.ListUnitFilesByPatternsContext(ctx, nil, c.IncludeUnitFiles)
-	if err != nil {
-		return nil, fmt.Errorf("error on ListUnitFilesByPatterns: %v", err)
+func newUnitFiles(listed []dbus.UnitFile) []unitFile {
+	files := make([]unitFile, 0, len(listed))
+	for _, file := range listed {
+		name := unescapeUnitName(filepath.Base(file.Path))
+		files = append(files, unitFile{
+			name:  name,
+			typ:   strings.TrimPrefix(filepath.Ext(name), "."),
+			state: strings.ToLower(file.Type),
+		})
 	}
-
-	for i := range unitFiles {
-		unitFiles[i].Path = cleanUnitName(unitFiles[i].Path)
-	}
-
-	c.Debugf("got %d unit files", len(unitFiles))
-
-	return unitFiles, nil
+	return files
 }
