@@ -44,7 +44,7 @@ func TestCollector_StatementChartsShowRates(t *testing.T) {
 	c, _ := newTestCollector(t, string(readFile(t, "testdata/metrics.txt")))
 
 	algorithms := make(map[string]chartengine.Algorithm)
-	for _, action := range collectPlan(t, c, newTestEngine(t, c)).Actions {
+	for _, action := range collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c)).Actions {
 		action, ok := action.(chartengine.CreateDimensionAction)
 		if ok && strings.HasSuffix(action.ChartMeta.Context, "_statements") {
 			algorithms[action.ChartMeta.Context+"."+action.Name] = action.Algorithm
