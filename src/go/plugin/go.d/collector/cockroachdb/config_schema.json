@@ -360,6 +360,9 @@
         "ui:placeholder": "postgres://netdata:${env+urienc:COCKROACHDB_PASSWORD}@127.0.0.1:26257/defaultdb?sslmode=require",
         "ui:help": "Examples:\n\n- `postgres://netdata:${env+urienc:COCKROACHDB_PASSWORD}@127.0.0.1:26257/defaultdb?sslmode=verify-full&sslrootcert=/etc/ssl/cockroachdb-ca.crt`: a cluster with TLS.\n- `postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable`: an insecure cluster.\n\nPercent-encode special characters in a password that you enter here (`@` as `%40`). `+urienc` does it for a secret reference."
       },
+      "top_queries": {
+        "ui:help": "The SQL user needs the `VIEWACTIVITY` or `VIEWACTIVITYREDACTED` system privilege. Older CockroachDB versions, such as 24.1, do not require it."
+      },
       "running_queries": {
         "ui:help": "The statements of other users appear only if the SQL user has the `VIEWACTIVITY` or `VIEWACTIVITYREDACTED` system privilege. With `VIEWACTIVITY`, they can show personal data."
       }
