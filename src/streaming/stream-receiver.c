@@ -758,7 +758,8 @@ static void stream_receiver_remove_internal(struct stream_thread *sth, struct re
         parser->sock = NULL;
         spinlock_unlock(&parser->writer.spinlock);
 
-        parser->user.v2.stream_buffer.wb = NULL;
+        sender_host_buffer_abandon(rpt->host, parser->user.v2.stream_buffer.wb);
+        parser->user.v2.stream_buffer = (RRDSET_STREAM_BUFFER){ .wb = NULL, };
     }
 
     stream_thread_node_removed(rpt->host);

@@ -490,7 +490,7 @@ static void stream_sender_move_running_to_connector_or_remove_internal(struct st
 
     stream_parent_set_host_disconnect_reason(s->host, reason, now_realtime_sec());
     stream_sender_clear_parent_claim_id(s->host);
-    sender_host_buffer_free(s->host);
+    sender_host_buffer_session_ended(s->host);
 
     pulse_host_status(s->host, PULSE_HOST_STATUS_SND_OFFLINE, reason);
 
