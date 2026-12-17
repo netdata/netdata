@@ -12,9 +12,11 @@ import (
 
 // optionalCharts are the charts that depend on the configuration of Apache.
 type optionalCharts struct {
-	connections      bool // reported by an asynchronous MPM, such as event
-	asyncConnections bool // reported by an asynchronous MPM, such as event
-	extendedStatus   bool // reported with ExtendedStatus On
+	// Reported by an asynchronous MPM, such as event.
+	connections      bool
+	asyncConnections bool
+
+	extendedStatus bool // reported with ExtendedStatus On
 }
 
 // collect returns the current report of the server. The first valid report, which is usually the one of Check, decides

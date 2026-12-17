@@ -13,26 +13,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The first valid report decides which charts a job has.
+// The first valid report decides which optional charts a job has.
 func TestCollector_OptionalCharts(t *testing.T) {
 	const minimalStatus = "BusyWorkers: 0\nIdleWorkers: 1\nScoreboard: _\n"
-	minimalCharts := []string{"scoreboard", "workers"}
 
 	tests := map[string]struct {
-		status string
-		want   []string
+		status  string
+		present []string
+		absent  []string
 	}{
 		"none": {
 			status: minimalStatus,
-			want:   minimalCharts,
+			absent: []string{"connections_total", "async_connections_keepalive", "total_accesses", "uptime_seconds"},
 		},
 		"asynchronous MPM": {
-			status: minimalStatus + "ConnsTotal: 0\nConnsAsyncKeepAlive: 0\n",
-			want:   append([]string{"connections", "conns_async"}, minimalCharts...),
+			status:  minimalStatus + "ConnsTotal: 0\nConnsAsyncKeepAlive: 0\n",
+			present: []string{"connections_total", "async_connections_keepalive"},
+			absent:  []string{"total_accesses", "average_requests_per_second", "uptime_seconds"},
 		},
 		"extended status": {
-			status: minimalStatus + "Total Accesses: 0\n",
-			want:   append([]string{"requests", "net", "reqpersec", "bytespersec", "bytesperreq", "uptime"}, minimalCharts...),
+			status:  minimalStatus + "Total Accesses: 0\n",
+			present: []string{"total_accesses", "average_requests_per_second", "uptime_seconds"},
+			absent:  []string{"connections_total", "async_connections_keepalive"},
 		},
 	}
 
@@ -43,16 +45,29 @@ func TestCollector_OptionalCharts(t *testing.T) {
 
 			setStatus(dataEventExtendedStatus)
 
-			var charts []string
-			for _, action := range collectPlan(t, c, newTestEngine(t, c)).Actions {
-				if chart, ok := action.(chartengine.CreateChartAction); ok {
-					charts = append(charts, chart.ChartID)
-					assert.Empty(t, chart.Labels, chart.ChartID)
-				}
+			readings := collectReadings(t, c)
+			for _, metric := range append(test.present, "workers_idle", "scoreboard_waiting") {
+				assert.Contains(t, readings, metric)
 			}
-			assert.ElementsMatch(t, test.want, charts)
+			for _, metric := range test.absent {
+				assert.NotContains(t, readings, metric)
+			}
 		})
 	}
+}
+
+// The names of the readings are dimensions. They must not become chart labels.
+func TestCollector_ChartsHaveNoLabels(t *testing.T) {
+	c, _ := newTestCollector(t, dataEventExtendedStatus)
+
+	created := 0
+	for _, action := range collectPlan(t, c, newTestEngine(t, c)).Actions {
+		if chart, ok := action.(chartengine.CreateChartAction); ok {
+			created++
+			assert.Empty(t, chart.Labels, chart.ChartID)
+		}
+	}
+	assert.NotZero(t, created)
 }
 
 // The charts and their dimensions stay, with gaps, while the server does not report a value.

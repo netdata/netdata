@@ -104,7 +104,7 @@
       },
       "autodetection_retry": {
         "title": "Detection retry",
-        "description": "How often to retry when the job fails to start, in seconds. Zero disables retries.",
+        "description": "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.",
         "type": "integer",
         "minimum": 0,
         "default": 0
@@ -251,7 +251,6 @@
       ]
     },
     "url": {
-      "ui:placeholder": "http://127.0.0.1/server-status?auto",
       "ui:help": "Without `?auto`, Apache returns the page for browsers, which Netdata cannot read."
     },
     "timeout": {

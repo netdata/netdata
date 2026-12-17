@@ -86,7 +86,7 @@ modules:
                  </Location>
                  ```
 
-                 `Require local` allows only requests from the same host. If Netdata runs on another host or Apache runs in a container, add a line with the address that the requests come from, such as `Require ip 192.0.2.10`. Do not open the page to everyone: it shows the addresses of your visitors and the URLs they request.
+                 `Require local` allows only requests from the same host. If Netdata runs on another host or Apache runs in a container, add a line with the address that the requests come from, such as `Require ip 192.0.2.10`. Do not open the page to everyone: it shows the addresses of your visitors and the URLs they request. If a reverse proxy on the same host forwards requests to Apache, `Require local` also allows those requests, so block `/server-status` in the proxy.
 
               3. Check the configuration and reload Apache. Open connections are not closed:
 
@@ -99,6 +99,8 @@ modules:
                  ```bash
                  curl "http://127.0.0.1/server-status?auto"
                  ```
+
+              5. Restart Netdata. A job that could not read the page before does not try again by itself.
 
               Apache turns [ExtendedStatus](https://httpd.apache.org/docs/2.4/mod/core.html#extendedstatus) on when it loads `mod_status`. If your configuration has the line `ExtendedStatus Off`, remove it. Without `ExtendedStatus`, there are no charts for requests, traffic, and uptime.
       configuration:
@@ -167,6 +169,8 @@ modules:
               detailed_description: |
                 Netdata sends the content of the file in the `Authorization` header. It reads the file before every request, so it uses a new token without a restart.
 
+                Outside Kubernetes, a missing file under `/var/run/secrets/` is not an error: Netdata sends the request without a token.
+
             - name: tls_skip_verify
               description: Skip verification of the server certificate chain and hostname.
               default_value: no
@@ -212,7 +216,7 @@ modules:
               required: false
               group: Collection
             - name: autodetection_retry
-              description: How often to retry when the job fails to start, in seconds. Zero disables retries.
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
               default_value: 0
               required: false
               group: Collection
@@ -301,7 +305,9 @@ modules:
               If Apache starts later than Netdata, also set `autodetection_retry`.
           - error: "error on HTTP request to '`url`': Get \"`url`\": net/http: request canceled (Client.Timeout exceeded while awaiting headers)"
             cause: |
-              Apache did not answer within `timeout`. The message can also start with `context deadline exceeded`. When all workers of Apache are busy, a request for the status page waits too. A firewall that drops the requests gives the same message.
+              Apache did not answer within `timeout`. When all workers of Apache are busy, a request for the status page waits too. The message can also be `context deadline exceeded`.
+
+              If the message contains `while waiting for connection`, Netdata could not even connect. The address is wrong, or a firewall drops the requests.
             fix: |
               Send the request from the Netdata host, and see how long it takes:
 
@@ -309,17 +315,27 @@ modules:
               curl -w '%{time_total}\n' "http://127.0.0.1/server-status?auto"
               ```
 
-              If it succeeds but is slow, increase `timeout`. If it never finishes, check the firewall.
+              If it succeeds but is slow, increase `timeout`. If it never finishes, check the address and the firewall.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": dial tcp: lookup `host`: no such host"
+            cause: |
+              The Netdata host cannot resolve the host name in `url`.
+            fix: |
+              Correct the host name, or use the IP address of Apache. If several sites share this address, also set the `Host` header in `headers`.
           - error: "error on HTTP request to '`url`': Get \"`url`\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
             cause: |
               Apache uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
             fix: |
               Set `tls_ca` to the certificate of the authority that signed the Apache certificate. For a self-signed certificate, set it to the certificate itself. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then no longer detects that another server answers in place of Apache.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": tls: failed to verify certificate: x509: cannot validate certificate for `address` because it doesn't contain any IP SANs"
+            cause: |
+              `url` contains an IP address, but the certificate of Apache is valid only for host names. With a host name that the certificate does not include, the message is ``certificate is valid for `name`, not `host` ``.
+            fix: |
+              Use a host name from the certificate in `url`, such as `https://www.example.com/server-status?auto`. The Netdata host must be able to resolve it.
           - error: "GET '`url`' returned HTTP status code: 401"
             cause: |
               The status page requires a login, and the job has no credentials or wrong ones.
             fix: |
-              Set `username` and `password`, or `bearer_token_file` if a proxy in front of Apache expects a token.
+              Set `username` and `password`, or `bearer_token_file` if a proxy in front of Apache expects a token. Then restart Netdata.
           - error: "GET '`url`' returned HTTP status code: 403"
             cause: |
               Apache does not allow requests for the status page from the address of Netdata. `Require local` allows only requests from the same host, so it also rejects Netdata when Apache runs in a container.
@@ -333,17 +349,30 @@ modules:
                   Require ip 192.0.2.10
               </Location>
               ```
+
+              Then restart Netdata.
           - error: "GET '`url`' returned HTTP status code: 404"
             cause: |
-              The status page is not enabled, or a site handles the request before it reaches the page. The second case is common with WordPress and other applications that rewrite all URLs in an `.htaccess` file.
+              The status page is not enabled, or a site handles the request before it reaches the page. WordPress and many other applications do this: they rewrite all URLs in an `.htaccess` file.
             fix: |
-              Enable the page as described under Prerequisites.
+              If the page is not enabled, follow the steps under Prerequisites. If it is enabled, the fix depends on the site that answers the request:
 
-              If it is enabled, exclude it from the rewriting. Add this condition to the `.htaccess` file, directly above the `RewriteRule` that sends requests to the application:
+              - The site has an `.htaccess` file that rewrites URLs. Add these lines at the top of the file. With WordPress, they must be above the line `# BEGIN WordPress`, because WordPress replaces what is below it:
 
-              ```apache
-              RewriteCond %{REQUEST_URI} !=/server-status
-              ```
+                ```apache
+                RewriteEngine On
+                RewriteRule ^server-status$ - [L]
+                ```
+
+              - The site forwards all requests to another server with `ProxyPass "/"`. Add this line above it, and reload Apache:
+
+                ```apache
+                ProxyPass "/server-status" "!"
+                ```
+
+              - Only one of several virtual hosts has the page. Set the `Host` header of that virtual host in `headers`.
+
+              Then restart Netdata.
           - error: "no Apache status in the response from '`url`': check that 'url' is the mod_status page and ends with '?auto'"
             cause: |
               Apache answered, but not with the machine-readable status page. Either `url` does not end with `?auto`, so Apache returned the page for browsers, or a site answered the request with a page of its own.
@@ -354,7 +383,7 @@ modules:
               curl "http://127.0.0.1/server-status?auto"
               ```
 
-              If it is a page of your site, exclude the status page from the URL rewriting of that site, as described for status code 404.
+              If it is a page of your site, the site handles the request before it reaches the status page. Use the fix for status code 404. Then restart Netdata.
           - error: "error on parsing response from '`url`': found 'BusyServers': this is the status page of Lighttpd, not Apache"
             cause: |
               The web server at this address is Lighttpd.
@@ -365,6 +394,11 @@ modules:
               The value of `url` has no scheme, for example `127.0.0.1:8080/server-status?auto`, its port is not a number, or the user name or password in it contains a special character such as `/` or `%`. The message does not quote `url`, because it can contain a password.
             fix: |
               Start `url` with `http://` or `https://`. If it contains a user name and password, remove them and set `username` and `password` instead.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": unsupported protocol scheme \"`scheme`\""
+            cause: |
+              The value of `url` does not start with `http://` or `https://`, for example `127.0.0.1/server-status?auto`.
+            fix: |
+              Start `url` with `http://` or `https://`: `http://127.0.0.1/server-status?auto`.
           - error: "bearer token file: open \"`path`\": `reason`"
             cause: |
               The file in `bearer_token_file` does not exist on the Netdata host or in the Netdata container, or the `netdata` user cannot read it.
@@ -372,7 +406,7 @@ modules:
               Create the file, correct the path, or give the `netdata` user read access. Then restart Netdata. If the file appears only after Netdata starts, set `autodetection_retry`.
           - error: "init HTTP client: error on creating TLS config: `reason`"
             cause: |
-              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`).
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
             fix: |
               The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata: the job does not try again by itself.
           - error: "job output: collector lifecycle failed; resolved configuration details redacted"
@@ -419,6 +453,8 @@ modules:
         - **Always**: with every Apache server.
         - **Event MPM**: when Apache uses the `event` multi-processing module (MPM). The `prefork` and `worker` modules do not report connections.
         - **ExtendedStatus**: when `ExtendedStatus` is on.
+
+        The scoreboard chart counts worker slots by what they are doing, not connections. An `open` slot has no worker yet.
 
         The lifetime averages cover the whole time since Apache started, so they change slowly. Use the charts for requests and bandwidth to see the current load.
 
