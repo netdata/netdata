@@ -16,8 +16,8 @@ import (
 	"github.com/microsoft/go-mssqldb/msdsn"
 )
 
-// connect makes one connection attempt that ends with its context. The driver does not watch the context after the
-// dial: a server that accepts the connection and never answers would block it forever.
+// connect makes one connection attempt that ends with its context. The driver does not watch the context in the
+// pre-login and the TLS handshake: a server that accepts the connection and never answers would block it forever.
 func connect(ctx context.Context, connector *mssqldb.Connector, dialer mssqldb.Dialer) (driver.Conn, error) {
 	a := &attempt{
 		dialer: dialer,
