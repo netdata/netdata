@@ -826,6 +826,23 @@ static RRDINSTANCE_ACQUIRED *ctx_labels_test_instance(RRDCONTEXT *rc, const char
     return (RRDINSTANCE_ACQUIRED *)dictionary_set_and_acquire_item(rc->rrdinstances, id, &tri, sizeof(tri));
 }
 
+// give a test host its contexts and add an archived context to them, the way loading from SQL does
+static RRDCONTEXT_ACQUIRED *ctx_test_context(RRDHOST *host, const char *id) {
+    rrdhost_create_rrdcontexts(host);
+
+    RRDCONTEXT tc = {
+        .id = string_strdupz(id),
+        .title = string_strdupz("title"),
+        .units = string_strdupz("units"),
+        .family = string_strdupz("family"),
+        .priority = 1000,
+        .chart_type = RRDSET_TYPE_LINE,
+        .flags = RRD_FLAG_ARCHIVED | RRD_FLAG_UPDATE_REASON_LOAD_SQL,
+        .rrdhost = host,
+    };
+    return (RRDCONTEXT_ACQUIRED *)dictionary_set_and_acquire_item(host->rrdctx.contexts, id, &tc, sizeof(tc));
+}
+
 static int ctx_labels_test_entries(RRDINSTANCE_ACQUIRED *ria) {
     RRDINSTANCE_LABELS_REF ref = rrdinstance_acquired_labels_acquire(ria);
     int entries = ref.labels ? (int)rrdlabels_entries(ref.labels) : -1;
@@ -891,20 +908,7 @@ static int ctx_labels_on_demand_unittest(void) {
     }
 
     static RRDHOST host = { 0 };
-    rrdhost_create_rrdcontexts(&host);
-
-    RRDCONTEXT tc = {
-        .id = string_strdupz("test.labels"),
-        .title = string_strdupz("title"),
-        .units = string_strdupz("units"),
-        .family = string_strdupz("family"),
-        .priority = 1000,
-        .chart_type = RRDSET_TYPE_LINE,
-        .flags = RRD_FLAG_ARCHIVED | RRD_FLAG_UPDATE_REASON_LOAD_SQL,
-        .rrdhost = &host,
-    };
-    RRDCONTEXT_ACQUIRED *rca = (RRDCONTEXT_ACQUIRED *)dictionary_set_and_acquire_item(
-        host.rrdctx.contexts, string2str(tc.id), &tc, sizeof(tc));
+    RRDCONTEXT_ACQUIRED *rca = ctx_test_context(&host, "test.labels");
     RRDCONTEXT *rc = rrdcontext_acquired_value(rca);
 
     // 1. a query that acquires the labels while another one is loading them gets the complete set
@@ -1157,20 +1161,7 @@ static int ctx_instance_uuid_unittest(void) {
     int errors = 0;
 
     static RRDHOST host = { 0 };
-    rrdhost_create_rrdcontexts(&host);
-
-    RRDCONTEXT tc = {
-        .id = string_strdupz("test.uuids"),
-        .title = string_strdupz("title"),
-        .units = string_strdupz("units"),
-        .family = string_strdupz("family"),
-        .priority = 1000,
-        .chart_type = RRDSET_TYPE_LINE,
-        .flags = RRD_FLAG_ARCHIVED | RRD_FLAG_UPDATE_REASON_LOAD_SQL,
-        .rrdhost = &host,
-    };
-    RRDCONTEXT_ACQUIRED *rca = (RRDCONTEXT_ACQUIRED *)dictionary_set_and_acquire_item(
-        host.rrdctx.contexts, string2str(tc.id), &tc, sizeof(tc));
+    RRDCONTEXT_ACQUIRED *rca = ctx_test_context(&host, "test.uuids");
     RRDCONTEXT *rc = rrdcontext_acquired_value(rca);
 
     nd_uuid_t uuid;
