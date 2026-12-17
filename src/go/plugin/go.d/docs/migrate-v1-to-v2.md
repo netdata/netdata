@@ -175,6 +175,10 @@ collector chart. See [First-sample storage](../../framework/jobruntime/README.md
   UPS `x` both render `load_usage_x`. Choose base IDs where none starts with another followed by `_`. Test such
   entities together and assert that each has every expected context: chart coverage alone misses a route that lost
   the collision.
+- Check distinct values of a single instance label too. For example, PgBouncer aliases `app.one` and `app_one`
+  both produce the suffix `_app_one` (`chartengine/identity.go`). The store retains both series, but the planner
+  combines their values in one chart. Compare coexisting instances against V1 and record any accepted loss of
+  separation in the manifest and the collector's documented limits.
 - Search for literal and dynamically constructed references to the old IDs. Update affected in-repository consumers,
   examples and tests to use the new IDs or preserved contexts/names. Alert behavior and measurement semantics MUST
   remain compatible; this permission does not authorize dropping an alert dependency.
