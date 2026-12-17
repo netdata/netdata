@@ -2996,7 +2996,7 @@ paths:
         3. Get config: `GET /api/v3/alert_config?config=<uuid>`
         4. Review/analyze the alert configuration details
 
-        **Note:** This endpoint requires the exact config hash UUID. Invalid or non-existent UUIDs will return a 400 Bad Request error.
+        **Note:** This endpoint requires the exact config hash UUID. A value that does not parse as a UUID returns 400 Bad Request; a well-formed UUID that matches no configuration returns 404 Not Found.
 
         **Security & Access Control:**
         - 📊 **Public Data API** - Bearer token optional, IP-based ACL restrictions apply
@@ -3042,7 +3042,7 @@ paths:
             **Common Errors:**
             - Missing config parameter → 400 Bad Request with message "A config hash ID is required"
             - Invalid UUID format → 400 Bad Request
-            - Non-existent UUID → 404 or empty result
+            - Non-existent UUID → 404 Not Found
 
             **Example Usage:**
             ```
