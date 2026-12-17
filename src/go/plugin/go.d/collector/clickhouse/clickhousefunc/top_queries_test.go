@@ -45,7 +45,7 @@ func TestFuncTopQueries_MethodParams(t *testing.T) {
 		},
 		"no query_log": {
 			deps:        &fakeDeps{},
-			wantError:   "the table does not exist or the user has no SELECT privilege on it",
+			wantError:   "system.query_log not available: the table does not exist or the user has no SELECT privilege on it",
 			wantQueries: 1,
 		},
 		"disabled": {

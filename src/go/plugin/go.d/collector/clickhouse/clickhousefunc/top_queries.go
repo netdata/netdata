@@ -69,7 +69,7 @@ func (f *funcTopQueries) Handle(
 
 	logColumns, err := f.queryLogColumns(ctx)
 	if err != nil {
-		return funcapi.ErrorResponse(503, "system.query_log not available: %v", err)
+		return funcapi.ErrorResponse(503, "%v", err)
 	}
 
 	columns := supportedColumns(logColumns)
@@ -105,7 +105,7 @@ func (f *funcTopQueries) queryLogColumns(ctx context.Context) (map[string]bool, 
 
 	var result queryResult
 	if err := f.router.deps.QueryJSON(ctx, query, &result); err != nil {
-		return nil, fmt.Errorf("failed to query system.columns: %w", err)
+		return nil, fmt.Errorf("system.query_log not available: failed to query system.columns: %w", err)
 	}
 
 	columns := make(map[string]bool, len(result.Data))
@@ -115,7 +115,9 @@ func (f *funcTopQueries) queryLogColumns(ctx context.Context) (map[string]bool, 
 		}
 	}
 	if len(columns) == 0 {
-		return nil, errors.New("the table does not exist or the user has no SELECT privilege on it")
+		return nil, errors.New(
+			"system.query_log not available: the table does not exist or the user has no SELECT privilege on it",
+		)
 	}
 	return columns, nil
 }
