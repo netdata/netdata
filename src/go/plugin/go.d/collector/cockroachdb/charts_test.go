@@ -3,6 +3,7 @@
 package cockroachdb
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -37,6 +38,24 @@ sys_host_net_send_bytes 500
 	}
 	require.Len(t, got, len(want))
 	assert.InDeltaMapValues(t, want, got, 1e-9)
+}
+
+// CockroachDB counts statements from the start of the node. Every chart of them shows a rate, whatever the statement.
+func TestCollector_StatementChartsShowRates(t *testing.T) {
+	c, _ := newTestCollector(t, string(readFile(t, "testdata/metrics.txt")))
+
+	algorithms := make(map[string]chartengine.Algorithm)
+	for _, action := range collectPlan(t, c, newTestEngine(t, c)).Actions {
+		action, ok := action.(chartengine.CreateDimensionAction)
+		if ok && strings.HasSuffix(action.ChartMeta.Context, "_statements") {
+			algorithms[action.ChartMeta.Context+"."+action.Name] = action.Algorithm
+		}
+	}
+
+	require.NotEmpty(t, algorithms)
+	for dimension, algorithm := range algorithms {
+		assert.Equal(t, chartengine.AlgorithmIncremental, algorithm, dimension)
+	}
 }
 
 // Versions differ in the metrics they report, and a scrape can have none of a chart's metrics.

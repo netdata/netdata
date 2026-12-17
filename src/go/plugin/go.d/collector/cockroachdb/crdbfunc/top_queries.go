@@ -115,7 +115,8 @@ var topQueriesColumns = []queryColumn{
 			Summary:   funcapi.FieldSummaryCount,
 			GroupBy:   &funcapi.GroupByOptions{},
 		},
-		sqlExpr: "s.metadata->>'stmtTyp'",
+		// The field is stmtTyp before CockroachDB 22.2. Its values are TypeDDL, TypeDML, TypeDCL and TypeTCL.
+		sqlExpr: "regexp_replace(COALESCE(s.metadata->>'stmtType', s.metadata->>'stmtTyp'), '^Type', '')",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
