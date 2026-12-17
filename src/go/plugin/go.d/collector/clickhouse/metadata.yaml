@@ -51,7 +51,10 @@ modules:
 
             - http://127.0.0.1:8123
         limits:
-          description: ""
+          description: |
+            Netdata builds chart IDs from the disk name or the combination of database and table names. It replaces dots, spaces, and backslashes with underscores and removes apostrophes.
+
+            If two disks or tables produce the same chart ID, Netdata adds their values together and shows only one set of labels. For example, if tables `a.b` and `a_b` in the same database contain 2 and 3 rows respectively, their shared chart shows 5 rows.
         performance_impact:
           description: ""
     setup:
