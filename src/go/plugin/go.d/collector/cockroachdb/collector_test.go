@@ -327,6 +327,31 @@ replicas_quiescent{store="2"} 2
 			body: "sys_cpu_user_percent 0.00015\nrebalancing_queriespersecond{store=\"1\"} 0.01\nrebalancing_queriespersecond{store=\"2\"} 0.02\n",
 			want: map[string]float64{"sys_cpu_user_percent": 15, "rebalancing_queriespersecond": 30},
 		},
+		"nonfinite samples leave unrelated observations intact": {
+			body: `sys_uptime 100
+sys_cpu_user_percent NaN
+rocksdb_block_cache_hits{store="1"} 8
+rocksdb_block_cache_hits{store="2"} +Inf
+rocksdb_block_cache_misses 2
+replicas 4
+replicas_quiescent -Inf
+`,
+			want: map[string]float64{"sys_uptime": 100, "rocksdb_block_cache_misses": 2, "replicas": 4},
+		},
+		"finite inputs overflow during aggregation": {
+			body: `sys_uptime 100
+sys_host_net_recv_bytes{node="1"} 1e308
+sys_host_net_recv_bytes{node="2"} 1e308
+`,
+			want: map[string]float64{"sys_uptime": 100},
+		},
+		"overflow after scaling or calculating a percentage": {
+			body: "sys_cpu_sys_percent 1e307\ncapacity 1e-310\ncapacity_available 100\ncapacity_used 0\n",
+			want: map[string]float64{
+				"capacity": 1e-310, "capacity_available": 100, "capacity_used": 0, "capacity_usable": 100,
+				"capacity_unusable": -100, "capacity_usable_used_percent": 0,
+			},
+		},
 		"measured zero": {
 			body: "capacity 0\ncapacity_used 0\ncapacity_available 0\nrocksdb_block_cache_hits 0\nrocksdb_block_cache_misses 0\n",
 			want: map[string]float64{

@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/prometheus"
 )
 
@@ -57,12 +59,13 @@ func (m *collectorMetrics) write(series prometheus.Series) {
 	hits, hasHits := sumMetric(series, "rocksdb_block_cache_hits")
 	misses, hasMisses := sumMetric(series, "rocksdb_block_cache_misses")
 	if hasHits && hasMisses {
-		m.cacheHitRate.Observe(percentage(hits, hits+misses))
+		observePercentage(m.cacheHitRate, hits, hits+misses)
 	}
 	total, hasTotal := sumMetric(series, "replicas")
 	quiescent, hasQuiescent := sumMetric(series, "replicas_quiescent")
-	if hasTotal && hasQuiescent {
-		m.activeReplicas.Observe(total - quiescent)
+	active := total - quiescent
+	if hasTotal && hasQuiescent && isFinite(active) {
+		m.activeReplicas.Observe(active)
 	}
 }
 
@@ -73,12 +76,18 @@ func (m *collectorMetrics) writeCapacity(series prometheus.Series) {
 		return
 	}
 	usable := available + used
+	if !isFinite(usable) {
+		return
+	}
 	m.usableCapacity.Observe(usable)
-	m.usableUsedPercent.Observe(percentage(used, usable))
+	observePercentage(m.usableUsedPercent, used, usable)
 	if total, ok := sumMetric(series, "capacity"); ok {
 		unusable := total - usable
+		if !isFinite(unusable) {
+			return
+		}
 		m.unusableCapacity.Observe(unusable)
-		m.usedPercent.Observe(percentage(unusable+used, total))
+		observePercentage(m.usedPercent, unusable+used, total)
 	}
 }
 
@@ -90,14 +99,16 @@ func sumMetric(series prometheus.Series, name string) (float64, bool) {
 	}
 	// Scale each fractional sample before summing. The order affects truncation
 	// at integer boundaries, especially for CPU fractions converted to percent.
+	var total float64
 	switch name {
 	case "sys_cpu_user_percent", "sys_cpu_sys_percent", "sys_cpu_combined_percent_normalized":
-		return sumSamples(samples, precision) * 100, true
+		total = sumSamples(samples, precision) * 100
 	case "rebalancing_queriespersecond", "rebalancing_writespersecond":
-		return sumSamples(samples, precision), true
+		total = sumSamples(samples, precision)
 	default:
-		return sumSamples(samples, 1), true
+		total = sumSamples(samples, 1)
 	}
+	return total, isFinite(total)
 }
 
 func sumSamples(samples prometheus.Series, scale float64) float64 {
@@ -108,9 +119,20 @@ func sumSamples(samples prometheus.Series, scale float64) float64 {
 	return total
 }
 
-func percentage(part, total float64) float64 {
-	if total == 0 {
-		return 0
+func observePercentage(gauge metrix.SnapshotGauge, part, total float64) {
+	if !isFinite(part) || !isFinite(total) {
+		return
 	}
-	return part / total * 100 * precision
+	var value float64
+	if total != 0 {
+		value = part / total * 100 * precision
+	}
+	if isFinite(value) {
+		gauge.Observe(value)
+	}
+}
+
+// Prometheus permits NaN and infinities, but metrix scalar writes require finite values.
+func isFinite(value float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0)
 }
