@@ -21,20 +21,27 @@ modules:
       data_collection:
         metrics_description: |
           This collector monitors the state of Systemd units and unit files.
-        method_description: ""
+        method_description: |
+          The collector queries the local systemd manager over D-Bus. Unit file monitoring requires systemd 230 or later.
       supported_platforms:
-        include: []
+        include: [Linux]
         exclude: []
       multi_instance: true
       additional_permissions:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The default `service-units` job monitors loaded units matching `*.service`. Unit file monitoring is off by default.
         limits:
-          description: ""
+          description: |
+            Unit or unit file names that produce the same chart ID in one job can combine their readings.
+            For example, `app.web.service` and `app_web.service` share a chart because periods become underscores.
+            The chart can show both `active` and `failed` at once, and an alert can identify the wrong service.
+            To monitor both separately, use distinct jobs with exact names in `include` or `include_unit_files`.
         performance_impact:
-          description: ""
+          description: |
+            The default job lists service units every 10 seconds. On hosts with many units, increase `update_every` to reduce how often systemd processes these requests.
     setup:
       prerequisites:
         list: []
@@ -49,8 +56,8 @@ modules:
             enabled: true
           list:
             - name: update_every
-              description: Data collection frequency.
-              default_value: 1
+              description: Data collection interval in seconds.
+              default_value: 10
               required: false
               group: Collection
             - name: autodetection_retry
@@ -59,8 +66,8 @@ modules:
               required: false
               group: Collection
             - name: timeout
-              description: System bus requests timeout.
-              default_value: 1
+              description: Timeout in seconds for each system bus request.
+              default_value: 2
               required: false
               group: Collection
 
@@ -77,7 +84,7 @@ modules:
                 - Syntax:
 
                 ```yaml
-                includes:
+                include:
                   - pattern1
                   - pattern2
                 ```
@@ -110,7 +117,7 @@ modules:
                 - Syntax:
 
                 ```yaml
-                includes:
+                include_unit_files:
                   - pattern1
                   - pattern2
                 ```
