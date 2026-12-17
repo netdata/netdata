@@ -5,7 +5,6 @@ package yugabytedb
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"errors"
 	"fmt"
 	"sync"
@@ -14,6 +13,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/pgdsn"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/sqlpool"
 )
 
 var errSQLDSNNotSet = errors.New("SQL DSN is not set")
@@ -90,13 +90,7 @@ func (r *funcRouter) ensureDB(ctx context.Context) error {
 		return fmt.Errorf("error opening SQL connection: %w", err)
 	}
 	timeout := r.sqlTimeout()
-	db := sql.OpenDB(limitedConnector{
-		Connector: connector,
-		timeout:   timeout,
-	})
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	db.SetConnMaxLifetime(10 * time.Minute)
+	db := sqlpool.OpenSingle(connector, timeout)
 
 	pingCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -107,24 +101,6 @@ func (r *funcRouter) ensureDB(ctx context.Context) error {
 
 	r.db = db
 	return nil
-}
-
-// limitedConnector limits the whole connection attempt when it has no deadline. database/sql connects with a context of
-// its own when an attempt fails or a connection ends while a request waits for it. If the server accepts that attempt
-// and does not answer, it would keep the only connection of the pool. An attempt with the deadline of a request keeps
-// it: a Function timeout can be longer than the job timeout.
-type limitedConnector struct {
-	driver.Connector
-	timeout time.Duration
-}
-
-func (c limitedConnector) Connect(ctx context.Context) (driver.Conn, error) {
-	if _, ok := ctx.Deadline(); !ok {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, c.timeout)
-		defer cancel()
-	}
-	return c.Connector.Connect(ctx)
 }
 
 func (r *funcRouter) sqlTimeout() time.Duration {
