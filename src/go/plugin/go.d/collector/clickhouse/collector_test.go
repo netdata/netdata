@@ -112,8 +112,8 @@ func TestCollector_Events(t *testing.T) {
 	data := serverData()
 	c := newTestCollector(t, data)
 
-	// ClickHouse counts a query that it rejects before it runs only as failed, so there can be more failed queries than
-	// started ones. After a restart it starts over, without the events.
+	// ClickHouse counts some queries only as failed, for example those with a syntax error, so there can be more failed
+	// queries than started ones. After a restart it starts over, without the events.
 	for _, step := range []struct {
 		events string
 		want   map[string]float64
@@ -145,7 +145,7 @@ func TestCollector_Events(t *testing.T) {
 	assert.True(t, ok, "an event that the server does not list is 0")
 }
 
-func TestCollector_RenamedEvents(t *testing.T) {
+func TestCollector_ReplacedEvents(t *testing.T) {
 	tests := map[string]struct {
 		event string
 	}{

@@ -117,7 +117,7 @@ groups:
           - selector: metrics_QueryPreempted
             name: preempted
       # There is no chart of successful queries: ClickHouse does not count them. The difference of these two is not
-      # that number, because a query that ClickHouse rejects before it runs counts only as failed.
+      # that number: for example, a query with a syntax error counts only as failed.
       - context: queries
         title: Queries
         units: queries/s

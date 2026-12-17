@@ -74,9 +74,9 @@ func (m *collectorMetrics) newTableGauges(id tableID) tableGauges {
 	}
 }
 
-// renamedEvents has the old names of events, for servers from before the rename.
-var renamedEvents = map[string]string{
-	"MergesTimeMilliseconds": "MergeTotalMilliseconds", // ClickHouse 24.8
+// replacedEvents has the events of older servers that a newer event replaced.
+var replacedEvents = map[string]string{
+	"MergesTimeMilliseconds": "MergeTotalMilliseconds", // Since ClickHouse 24.8. The old one includes mutations.
 }
 
 var eventNames = []string{

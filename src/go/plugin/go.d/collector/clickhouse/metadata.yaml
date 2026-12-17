@@ -501,8 +501,10 @@ modules:
         title: Metrics
         enabled: false
       description: |
-        - Queries latency charts add the whole run time of a query when it ends, so one long query shows as a spike. They do not show how long one query takes. To see a query that is still running, use the longest running query time chart. Since ClickHouse 24.8, the time spent for background merges is also added only when a stage of a merge ends.
-        - A query that fails after it starts counts as started and as failed. A query that ClickHouse rejects before it runs, for example because of a syntax error or too many running queries, counts only as failed. ClickHouse does not count successful queries, and started minus failed does not give that number.
+        - Queries latency charts add the whole run time of a query when it ends, so one long query shows as a spike. They do not show how long one query takes. To see a query that is still running, use the longest running query time chart.
+        - Since ClickHouse 24.8, the time spent for background merges is added when a stage of a merge ends, and no longer includes mutations.
+        - Most failed queries count as started and as failed, also when the table does not exist. A query with a syntax error, or one over the limit of running queries, counts only as failed. ClickHouse does not count successful queries, and started minus failed does not give that number.
+        - Asynchronous inserts that have their data in the request do not count as started queries. They count as started inserts only since ClickHouse 26.3. Most inserts over HTTP are like this since ClickHouse 26.2, where asynchronous inserts are on by default.
         - The parts chart counts every part twice: by its state, such as active or outdated, and by its format, wide or compact.
         - The used space of a disk covers everything on its file system, not only the data of ClickHouse.
       availability: []

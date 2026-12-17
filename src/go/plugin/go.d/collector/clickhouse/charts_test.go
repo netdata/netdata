@@ -38,12 +38,17 @@ func TestCollector_TableChartsDoNotCollide(t *testing.T) {
 	}
 }
 
-// Without this, a chart of a counter can show the total since the server started under a per-second unit.
-func TestCollector_PerSecondChartsShowRates(t *testing.T) {
+// Without this, a chart of a counter can show the total since the server started. Only counters have these units here:
+// the times that are gauges are in seconds.
+func TestCollector_CounterChartsShowRates(t *testing.T) {
 	var checked int
 	for _, action := range chartActions(t, newTestCollector(t, serverData())) {
 		dim, ok := action.(chartengine.CreateDimensionAction)
-		if !ok || !strings.HasSuffix(dim.ChartMeta.Units, "/s") {
+		if !ok {
+			continue
+		}
+		units := dim.ChartMeta.Units
+		if !strings.HasSuffix(units, "/s") && units != "milliseconds" && units != "microseconds" {
 			continue
 		}
 		checked++
