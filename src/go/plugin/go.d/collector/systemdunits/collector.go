@@ -63,7 +63,7 @@ type Collector struct {
 	systemdVersion int
 
 	unitMatcher    matcher.Matcher // used if systemd cannot filter units by pattern
-	transientUnits map[string]bool // whether each listed unit is transient, by full name
+	transientUnits map[string]bool // whether each listed unit is transient, by unit ID
 	hadUnits       bool            // whether the last collection reported any units
 
 	unitFiles           []unitFile // from the last successful listing
