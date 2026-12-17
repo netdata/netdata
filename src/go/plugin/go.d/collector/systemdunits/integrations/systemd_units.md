@@ -55,7 +55,6 @@ To monitor other types of units, or unit files, change the configuration.
 #### Limits
 
 - **Only loaded units have a chart.** systemd unloads a stopped unit if it is not enabled and no other unit needs it. Its chart then stops, and continues when the unit starts again. A failed unit stays loaded.
-- **A unit has no data while it reloads**, because its chart does not have this state.
 - **Units of one job can share a chart** if their names differ only in dots and underscores, such as `app.web.service` and `app_web.service`. The chart then mixes the states of both units. The same applies to unit files. To keep them apart, use separate jobs, and enter the exact name of only one of them in each job.
 
 
@@ -347,6 +346,8 @@ Metrics grouped by *scope*.
 The scope defines the instance that the metric belongs to. An instance is uniquely identified by a set of labels.
 
 Every chart has one dimension for each state. The current state has the value 1, and the other states have 0.
+
+While systemd reloads or refreshes a unit, its chart shows `active`. During maintenance of a unit, the chart shows `inactive`.
 
 
 
