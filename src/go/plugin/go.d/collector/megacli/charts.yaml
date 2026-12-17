@@ -50,6 +50,28 @@ groups:
         dimensions:
           - selector: phys_drive_predictive_failures
             name: predictive_failures
+      # Drives without a WWN. They have the enclosure_number label instead of wwn, so no drive is on
+      # both charts of a context. Keep the two charts the same except for the instances.
+      - context: phys_drive_media_errors
+        title: Physical Drive media errors rate
+        units: errors/s
+        priority: 70001
+        algorithm: incremental
+        instances:
+          by_labels: [adapter_number, enclosure_number, slot_number]
+        dimensions:
+          - selector: phys_drive_media_errors
+            name: media_errors
+      - context: phys_drive_predictive_failures
+        title: Physical Drive predictive failures rate
+        units: failures/s
+        priority: 70002
+        algorithm: incremental
+        instances:
+          by_labels: [adapter_number, enclosure_number, slot_number]
+        dimensions:
+          - selector: phys_drive_predictive_failures
+            name: predictive_failures
 
   - chart_defaults:
       instances:

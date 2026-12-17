@@ -834,23 +834,10 @@ func TestCollector_HAProxyProfileAllMetrics(t *testing.T) {
 	require.NoError(t, collr.Init(context.Background()))
 	require.NoError(t, collr.Check(context.Background()))
 
-	cc := cycle(t, collr.MetricStore())
-	cc.BeginCycle()
-	require.NoError(t, collr.Collect(context.Background()))
-	require.NoError(t, cc.CommitCycleSuccess())
-
 	// The merged template (autogen base + haproxy profile groups) must compile and
 	// plan over the whole scraped set without error, and every materialized chart ID
 	// must be unique (curated and autogen contexts share no derived chart ID).
-	eng, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, eng.LoadYAML([]byte(collr.ChartTemplateYAML()), 1))
-
-	attempt, err := eng.PreparePlan(collr.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-	require.NoError(t, err)
-	defer attempt.Abort()
-	plan := attempt.Plan()
-	require.NoError(t, attempt.Commit())
+	plan := collecttest.CollectPlan(t, collr, collecttest.NewChartEngine(t, collr))
 
 	seenChartIDs := make(map[string]string)
 	for _, a := range plan.Actions {
@@ -2348,19 +2335,7 @@ func collectCephPlan(t *testing.T, body []byte) cephCollectorPlan {
 	require.NoError(t, collr.Check(context.Background()))
 	t.Cleanup(func() { collr.Cleanup(context.Background()) })
 
-	cc := cycle(t, collr.MetricStore())
-	cc.BeginCycle()
-	require.NoError(t, collr.Collect(context.Background()))
-	require.NoError(t, cc.CommitCycleSuccess())
-
-	eng, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, eng.LoadYAML([]byte(collr.ChartTemplateYAML()), 1))
-	attempt, err := eng.PreparePlan(collr.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-	require.NoError(t, err)
-	defer attempt.Abort()
-	plan := attempt.Plan()
-	require.NoError(t, attempt.Commit())
+	plan := collecttest.CollectPlan(t, collr, collecttest.NewChartEngine(t, collr))
 	return cephCollectorPlan{collector: collr, plan: plan}
 }
 
@@ -2459,9 +2434,7 @@ func TestCollector_VLLMProfileAllMetrics(t *testing.T) {
 		})
 	assert.True(t, sawCanonicalOffload, "profile relabeling must retain canonical CPU-offload counters")
 
-	eng, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, eng.LoadYAML([]byte(collr.ChartTemplateYAML()), 1))
+	eng := collecttest.NewChartEngine(t, collr)
 
 	attempt, err := eng.PreparePlan(collr.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
 	require.NoError(t, err)
@@ -2625,9 +2598,7 @@ func testCollectorStockProfileAllMetrics(
 		inspectStore(reader)
 	}
 
-	eng, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, eng.LoadYAML([]byte(collr.ChartTemplateYAML()), 1))
+	eng := collecttest.NewChartEngine(t, collr)
 
 	attempt, err := eng.PreparePlan(reader)
 	require.NoError(t, err)

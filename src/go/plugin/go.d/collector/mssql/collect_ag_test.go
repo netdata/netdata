@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -167,20 +168,18 @@ func TestCollector_AvailabilityGroupPartialData(t *testing.T) {
 
 func TestCollector_AvailabilityGroupFailureKeepsOtherMetrics(t *testing.T) {
 	c, m := mockCollector(t)
-	engine := newEngine(t, c)
+	engine := collecttest.NewChartEngine(t, c)
 	expectServer(m, "16.0", 1)
 	expectAllMetrics(m)
-	require.NoError(t, collectCycle(t, c, t.Context()))
-	planMetrics(t, c, engine)
+	collecttest.CollectPlan(t, c, engine)
 
 	expectRequired(m)
 	m.ExpectQuery(queryJobs).WillReturnError(errors.New("unavailable"))
 	m.ExpectQuery(queryReplicationStatus).WillReturnError(errors.New("unavailable"))
 	m.ExpectQuery(queryAGHealth).WillReturnRows(agHealthRows().AddRow("TestAG", 1, 0, -1))
 	m.ExpectQuery(queryAGReplicas).WillReturnError(errors.New("timeout"))
-	require.NoError(t, collectCycle(t, c, t.Context()))
 
-	assert.Empty(t, removedCharts(planMetrics(t, c, engine)))
+	assert.Empty(t, removedCharts(collecttest.CollectPlan(t, c, engine)))
 	reader := c.MetricStore().Read()
 	_, ok := reader.Value("ag_capture_threads", metrix.Labels{
 		"ag_name": "TestAG",

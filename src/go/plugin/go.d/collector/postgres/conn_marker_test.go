@@ -8,6 +8,7 @@ import (
 	"database/sql/driver"
 	"io"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/assert"
@@ -19,7 +20,7 @@ import (
 func TestPoolMarksStatements(t *testing.T) {
 	ctx := context.Background()
 	var sent []string
-	db := newPool(recordingConnector{sent: &sent})
+	db := newPool(recordingConnector{sent: &sent}, time.Second)
 	t.Cleanup(func() { _ = db.Close() })
 
 	_, err := db.ExecContext(ctx, "SET statement_timeout = 1000")

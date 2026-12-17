@@ -12,6 +12,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -150,7 +151,7 @@ func expectRowsOrError(query *sqlmock.ExpectedQuery, rows *sqlmock.Rows) {
 // complete one no longer has the job.
 func TestCollector_JobInventory(t *testing.T) {
 	c, m := mockCollector(t)
-	engine := newEngine(t, c)
+	engine := collecttest.NewChartEngine(t, c)
 	expectServer(m, "16.0", 0)
 	// poll collects with the given inventory, or with a failing one when rows is nil.
 	poll := func(rows *sqlmock.Rows, wantExecutions bool) chartengine.Plan {
@@ -162,8 +163,7 @@ func TestCollector_JobInventory(t *testing.T) {
 			m.ExpectQuery(queryJobCurrentExecutions).WillReturnRows(activityRows())
 		}
 		expectReplication(m)
-		require.NoError(t, collectCycle(t, c, t.Context()))
-		return planMetrics(t, c, engine)
+		return collecttest.CollectPlan(t, c, engine)
 	}
 	disabled := map[string]string{"job_enabled": "0", "job_disabled": "1"}
 

@@ -304,12 +304,15 @@ the form; a missing one is lost when the job is saved. Keys DynCfg carries from 
 the collector reads.
 
 Per-collector tests (the metadata alignment opt-in is in sections 3 and 8): test `validate()` by mutating a valid
-`Config`. Do not write tests that restate the schema (`operator-surface.md`, section 5). The section 4 default rule is a drift
-check under that section, with the constructor as the independent source: decode the embedded schema's `default`
-values into a `Config` and compare it with `New().Config` (`ioping`'s `TestConfigSchemaDefaultsMatchConstructor`).
-When `New()` leaves `update_every` or `autodetection_retry` unset, expect the module `Defaults` or else
-`collectorapi.UpdateEvery`/`AutoDetectionRetry`: `confgroup.Config.ApplyDefaults` writes them into every job before
-decoding (`upsd`'s test).
+`Config`. Do not write tests that restate the schema (`operator-surface.md`, section 5). The section 4 default rule is
+a drift check under that section, with the constructor as the independent source:
+
+- `collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["<module>"], New().Config)` compares every
+  schema `default`, nested ones included, with the constructor. `update_every` and `autodetection_retry` are compared
+  with the module `Defaults` or else the framework's values, because `confgroup.Config.ApplyDefaults` writes them into
+  every job.
+- When the form spells a constructor value differently, change that field of the config you pass (`sql`). Name a
+  property whose form default differs on purpose in the last arguments, with the reason in a comment (`redis`).
 
 ## 10. Review Checklist
 
