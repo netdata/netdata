@@ -4,7 +4,9 @@ package storcli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os/exec"
 	"time"
 )
 
@@ -43,14 +45,10 @@ func (c *Collector) poll(ctx context.Context) (*raidReport, error) {
 }
 
 func (c *Collector) queryControllers(ctx context.Context) (*raidReport, error) {
-	output, err := c.cli.showControllers()
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
+	replies, err := runQuery[controllerInfo](ctx, c.cli.showControllers)
+	if err == nil {
+		err = errIfAllFailed(replies)
 	}
-	if err != nil {
-		return nil, fmt.Errorf("query controllers: %w", err)
-	}
-	replies, err := parseReplies[controllerInfo](output)
 	if err != nil {
 		return nil, fmt.Errorf("query controllers: %w", err)
 	}
@@ -65,14 +63,7 @@ func (c *Collector) queryControllers(ctx context.Context) (*raidReport, error) {
 }
 
 func (c *Collector) queryDrives(ctx context.Context, report *raidReport) (map[driveID]*driveInfo, error) {
-	output, err := c.cli.showDrives()
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if err != nil {
-		return nil, fmt.Errorf("query physical drives: %w", err)
-	}
-	replies, err := parseReplies[jsonSections](output)
+	replies, err := runQuery[jsonSections](ctx, c.cli.showDrives)
 	if err != nil {
 		return nil, fmt.Errorf("query physical drives: %w", err)
 	}
@@ -90,4 +81,23 @@ func (c *Collector) queryDrives(ctx context.Context, report *raidReport) (map[dr
 		return nil, fmt.Errorf("query physical drives: %w", err)
 	}
 	return drives, nil
+}
+
+// runQuery returns the replies of all controllers, at least one. Some of them, or all, can be failures.
+func runQuery[T any](ctx context.Context, query func() ([]byte, error)) ([]controllerReply[T], error) {
+	output, queryErr := query()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	// StorCLI can exit with an error if one controller has nothing to report, such as an HBA without enclosures. The
+	// output is still complete, and its replies tell which controllers failed.
+	_, exited := errors.AsType[*exec.ExitError](queryErr)
+	if queryErr != nil && !exited {
+		return nil, queryErr
+	}
+	replies, err := parseReplies[T](output)
+	if err != nil && queryErr != nil {
+		return nil, queryErr
+	}
+	return replies, err
 }

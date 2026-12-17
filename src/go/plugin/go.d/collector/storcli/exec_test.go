@@ -40,6 +40,13 @@ func runFakeStorCLI(behavior string, args []string) int {
 	case "hang":
 		time.Sleep(30 * time.Second)
 		return 0
+	case "partial-failure":
+		if len(args) > 0 && strings.Contains(args[0], "drives") {
+			fmt.Printf("%s", output(failedReply(0, "No Enclosure found."), drivesReply(1, "drive1")))
+		} else {
+			fmt.Printf("%s", output(sasReply(0), megaRAIDReply(1), failedReply(2, "None")))
+		}
+		return 255
 	}
 	switch argv := strings.Join(args, " "); argv {
 	case "storcli-controllers-info", "/cALL show all J nolog":
@@ -80,6 +87,22 @@ func TestStorCLI(t *testing.T) {
 }
 
 // The known errors on the integration page quote these messages.
+// StorCLI can exit with an error if one controller has nothing to report. The output is still complete.
+func TestCollector_StorCLIPartialFailure(t *testing.T) {
+	t.Cleanup(ndexec.SetRunnerPathsForTests("", os.Args[0]))
+	t.Setenv(fakeStorCLIEnv, "partial-failure")
+
+	c := newTestCollector(&ndsudoStorCLI{
+		timeout: 10 * time.Second,
+	})
+	require.NoError(t, collectCycle(t.Context(), t, c))
+	devices := deviceReadings(c)
+	assert.Equal(t, healthyHBAReadings, devices["controller 0"])
+	assert.Equal(t, 1.0, devices["controller 1"]["controller_health_healthy"])
+	assert.Equal(t, driveReadings, devices["controller 1 slot 0"])
+	assert.Equal(t, 1.0, devices["controller 2"]["controller_health_unhealthy"])
+}
+
 func TestCollector_CheckErrors(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("StorCLI runs through ndsudo only on Linux and BSD")

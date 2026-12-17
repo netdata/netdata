@@ -71,7 +71,7 @@ func (s commandStatus) err() error {
 	return fmt.Errorf("StorCLI reported status %q, description %q", s.Status, s.Description)
 }
 
-// parseReplies returns the replies of all controllers, or an error if the command failed on every one of them.
+// parseReplies returns the replies of all controllers, at least one.
 func parseReplies[T any](output []byte) ([]controllerReply[T], error) {
 	if len(output) == 0 {
 		return nil, errors.New("StorCLI returned no output")
@@ -85,16 +85,20 @@ func parseReplies[T any](output []byte) ([]controllerReply[T], error) {
 	if len(response.Controllers) == 0 {
 		return nil, errors.New("StorCLI reported no controllers")
 	}
-	var failures []string
-	for _, reply := range response.Controllers {
-		if err := reply.CommandStatus.err(); err != nil {
-			failures = append(failures, err.Error())
-		}
-	}
-	if len(failures) == len(response.Controllers) {
-		return nil, errors.New(strings.Join(failures, "; "))
-	}
 	return response.Controllers, nil
+}
+
+// errIfAllFailed returns an error if the command failed on every controller.
+func errIfAllFailed[T any](replies []controllerReply[T]) error {
+	var failures []string
+	for _, reply := range replies {
+		err := reply.CommandStatus.err()
+		if err == nil {
+			return nil
+		}
+		failures = append(failures, err.Error())
+	}
+	return errors.New(strings.Join(failures, "; "))
 }
 
 // textValue is the text of a field that holds a number, or a string such as "N/A".

@@ -104,6 +104,13 @@ func TestCollector_Check(t *testing.T) {
 			},
 			wantErr: `query controllers: StorCLI reported status "Failure", description "No Controller found"`,
 		},
+		"StorCLI failure on all controllers": {
+			cli: fakeStorCLI{
+				controllers: output(failedReply(0, "None"), failedReply(1, "Un-supported Command")),
+			},
+			wantErr: `query controllers: StorCLI reported status "Failure", description "None"; ` +
+				`StorCLI reported status "Failure", description "Un-supported Command"`,
+		},
 		"unsupported driver": {
 			cli: fakeStorCLI{
 				controllers: bytes.ReplaceAll(dataSASControllers, []byte("mpt3sas"), []byte("mpi3mr")),
@@ -121,19 +128,9 @@ func TestCollector_Check(t *testing.T) {
 		"StorCLI failure in the drives query": {
 			cli: fakeStorCLI{
 				controllers: dataMegaRAIDControllers,
-				drives:      output(`{"Command Status":{"Status":"Failure","Description":"No drive found!"}}`),
+				drives:      output(failedReply(0, "No drive found!")),
 			},
 			wantDriveQueries: 1,
-			wantErr:          `query physical drives: StorCLI reported status "Failure", description "No drive found!"`,
-		},
-		"StorCLI failure in the drives query of all controllers": {
-			cli: fakeStorCLI{
-				controllers: output(sasReply(0), megaRAIDReply(1)),
-				drives:      output(failedReply(0, "No Enclosure found."), failedReply(1, "No drive found!")),
-			},
-			wantDriveQueries: 1,
-			wantErr: `query physical drives: StorCLI reported status "Failure", description "No Enclosure found."; ` +
-				`StorCLI reported status "Failure", description "No drive found!"`,
 		},
 		"drive without state": {
 			cli: fakeStorCLI{
@@ -668,6 +665,31 @@ func TestCollector_FailedController(t *testing.T) {
 	}
 }
 
+// Controllers keep their readings if StorCLI cannot read the drives of any controller.
+func TestCollector_FailedDriveReplies(t *testing.T) {
+	cli := &fakeStorCLI{
+		controllers: output(sasReply(0), megaRAIDReply(1)),
+		drives:      output(failedReply(0, "No Enclosure found."), drivesReply(1, "drive1")),
+	}
+	c := newTestCollector(cli)
+	require.NoError(t, c.Check(t.Context()))
+
+	cli.drives = output(failedReply(0, "No Enclosure found."), failedReply(1, "No drive found!"))
+	require.NoError(t, collectCycle(t.Context(), t, c))
+	driveGaps := make(map[string]float64)
+	for metric := range driveReadings {
+		driveGaps[metric] = gap
+	}
+	assert.Equal(t, map[string]map[string]float64{
+		"controller 0": healthyHBAReadings,
+		"controller 1": megaRAIDReadings(
+			"controller_health_healthy", "controller_status_optimal", "controller_bbu_status_healthy",
+		),
+		"controller 1 BBU 0":  {"bbu_temperature": 34},
+		"controller 1 slot 0": driveGaps,
+	}, deviceReadings(c))
+}
+
 // A controller that StorCLI could not read from the start gets its labels and the rest of its charts when it recovers.
 func TestCollector_ControllerFailedFromStart(t *testing.T) {
 	cli := &fakeStorCLI{
@@ -801,7 +823,7 @@ func TestCollector_Cancellation(t *testing.T) {
 	}
 }
 
-func newTestCollector(cli *fakeStorCLI) *Collector {
+func newTestCollector(cli storCLI) *Collector {
 	c := New()
 	c.cli = cli
 	return c
