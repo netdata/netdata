@@ -335,6 +335,10 @@ replicas_quiescent{store="2"} 2
 				"rocksdb_block_cache_hits": 0, "rocksdb_block_cache_misses": 0, "rocksdb_block_cache_hit_rate": 0,
 			},
 		},
+		"quiescent count alone cannot determine active replicas": {
+			body: "replicas_quiescent 3\n",
+			want: map[string]float64{"replicas_quiescent": 3},
+		},
 		"only usable capacity known": {
 			body: "capacity_available 12\ncapacity_used 4\nrocksdb_block_cache_hits 0\nreplicas 4\n",
 			want: map[string]float64{"capacity_available": 12, "capacity_used": 4, "capacity_usable": 16, "capacity_usable_used_percent": 25000, "rocksdb_block_cache_hits": 0, "replicas": 4},
@@ -349,6 +353,59 @@ replicas_quiescent{store="2"} 2
 	}
 }
 
+func TestCollector_ChartValues(t *testing.T) {
+	c := testCollector(t, marker+`rocksdb_block_cache_hits 1
+rocksdb_block_cache_misses 2
+sys_host_net_recv_bytes 1250
+sys_host_net_send_bytes 500
+`)
+	_, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	engine := testEngine(t, c)
+	attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
+	require.NoError(t, err)
+	defer attempt.Abort()
+
+	// Check the emitted scale independently of the collection interval.
+	type reading struct {
+		unit, algorithm string
+		value           float64
+	}
+	dims := make(map[string]chartengine.CreateDimensionAction)
+	got := make(map[string]reading)
+	for _, action := range attempt.Plan().Actions {
+		switch a := action.(type) {
+		case chartengine.CreateDimensionAction:
+			if a.ChartMeta.Units == "percentage" || a.ChartMeta.Units == "kilobits" {
+				dims[a.Name] = a
+			}
+		case chartengine.UpdateChartAction:
+			for _, v := range a.Values {
+				dim, ok := dims[v.Name]
+				if !ok || dim.ChartID != a.ChartID {
+					continue
+				}
+				require.False(t, v.IsEmpty)
+				value := float64(v.Int64) * float64(dim.Multiplier) / float64(dim.Divisor)
+				got[v.Name] = reading{dim.ChartMeta.Units, string(dim.Algorithm), value}
+			}
+		}
+	}
+	assert.Equal(t, map[string]reading{
+		"hit rate": {"percentage", "absolute", 33.333},
+		"received": {"kilobits", "incremental", 10},
+		"sent":     {"kilobits", "incremental", -4},
+	}, got)
+}
+
+func testEngine(t *testing.T, c *Collector) *chartengine.Engine {
+	t.Helper()
+	engine, err := chartengine.New(chartengine.WithRuntimeStore(nil))
+	require.NoError(t, err)
+	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
+	return engine
+}
+
 func TestCollector_GapsAndRecovery(t *testing.T) {
 	const full = marker + "sys_fd_open 3\nsys_fd_softlimit 100\n"
 	responses := []string{full, ""}
@@ -358,9 +415,7 @@ func TestCollector_GapsAndRecovery(t *testing.T) {
 	}
 	responses = append(responses, full)
 	c := testCollector(t, responses...)
-	engine, err := chartengine.New(chartengine.WithRuntimeStore(nil))
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
+	engine := testEngine(t, c)
 	var first, last []chartengine.UpdateChartAction
 	for i, body := range responses {
 		got, err := collecttest.CollectScalarSeries(c)

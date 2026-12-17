@@ -132,10 +132,10 @@ groups:
         dimensions:
           - selector: sys_host_net_recv_bytes
             name: received
-            options: {divisor: 1000}
+            options: {multiplier: 8, divisor: 1000}
           - selector: sys_host_net_send_bytes
             name: sent
-            options: {divisor: -1000}
+            options: {multiplier: 8, divisor: -1000}
       - context: host_network_packets
         title: Host Network Cumulative Packets
         units: packets
@@ -645,6 +645,7 @@ groups:
         dimensions:
           - selector: rocksdb_block_cache_hit_rate
             name: hit rate
+            options: {divisor: 1000}
       - context: rocksdb_sstables
         title: RocksDB SSTables
         units: sstables

@@ -59,8 +59,9 @@ func (m *collectorMetrics) write(series prometheus.Series) {
 	if hasHits && hasMisses {
 		m.cacheHitRate.Observe(percentage(hits, hits+misses))
 	}
-	total, _ := sumMetric(series, "replicas")
-	if quiescent, ok := sumMetric(series, "replicas_quiescent"); ok {
+	total, hasTotal := sumMetric(series, "replicas")
+	quiescent, hasQuiescent := sumMetric(series, "replicas_quiescent")
+	if hasTotal && hasQuiescent {
 		m.activeReplicas.Observe(total - quiescent)
 	}
 }
