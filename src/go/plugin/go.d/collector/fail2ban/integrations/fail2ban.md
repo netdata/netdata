@@ -60,8 +60,9 @@ If Fail2ban starts after Netdata, for example when the host boots, the job does 
 
 - A new jail can take up to 5 minutes to appear. The charts of a stopped jail are removed at the next collection.
 - If Netdata cannot read one of the jails, all of them have a gap for that collection.
-- Jails whose names differ only in dots and underscores, such as `sshd.local` and `sshd_local`, share their charts. The charts show the sum of both jails, under the name of one of them.
-- Jail names can have only letters, digits, and the characters `_ - . : / =`. A jail with a space or a comma in its name is not monitored. Any other character stops the collection of all jails (see Troubleshooting).
+- Jails whose names differ only in dots, spaces, and underscores, such as `sshd.local` and `sshd_local`, share their charts. The charts show the sum of both jails, under the name of one of them.
+- A jail is monitored only if its name has no characters other than English letters, digits, spaces, and `_ - . , : / =`. For example, `web@site` is skipped, and Netdata logs a warning (see Troubleshooting).
+- A jail with a comma followed by a space in its name, such as `web, mail`, is not monitored: Fail2ban lists it the same way as two jails.
 
 
 #### Performance Impact
@@ -386,15 +387,29 @@ enabled = true
 ```
 
 
-#### query jail "`jail`": RunNDSudo: `ndsudo` fail2ban-client-status-jail --jail `jail`: exit status 2 (stderr: invalid characters in parameters: command line argument No 3 includes invalid character '`character`')
+#### skipping jails with unsupported characters in their names: ["`jail`"]
+
+**When**
+
+Netdata logs this warning once an hour while such a jail is active.
 
 **Cause**
 
-The name of the jail has a character that Netdata does not allow in a command. This stops the collection of all jails.
+The names of the listed jails have a character that Netdata does not allow in a command that runs as root. These jails have no charts. The other jails are not affected.
 
 **Fix**
 
-Rename the jail in the Fail2ban configuration. Use only letters, digits, and the characters `_ - . : / =`.
+To monitor these jails, rename them in the Fail2ban configuration. Use only English letters, digits, spaces, and the characters `_ - . , : / =`.
+
+#### list jails: all active jails have unsupported characters in their names: ["`jail`"]
+
+**Cause**
+
+No active jail has a name that Netdata can use in a command that runs as root, so there is nothing to monitor.
+
+**Fix**
+
+Rename the jails in the Fail2ban configuration. Use only English letters, digits, spaces, and the characters `_ - . , : / =`.
 
 #### query jail "`jail`": RunNDSudo: `ndsudo` fail2ban-client-status-jail --jail `jail`: context deadline exceeded (stderr: )
 
