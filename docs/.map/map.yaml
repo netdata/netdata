@@ -1063,16 +1063,16 @@ sidebar:
             - real-time
             - live exhibits
       - meta:
-          label: Chat Connections
-          edit_url: https://github.com/netdata/netdata/edit/master/docs/netdata-ai/chat-connections.md
-          description: Connect chat apps to a Netdata Cloud Space so your team can ask Netdata AI about nodes in a Room.
+          label: Messaging Apps
+          edit_url: https://github.com/netdata/netdata/edit/master/docs/netdata-ai/messaging-apps.md
+          description: Connect messaging apps to a Netdata Cloud Space so your team can ask Netdata AI about nodes in a Room.
           keywords:
-            - chat connections
+            - messaging apps
             - Netdata AI
         items:
           - meta:
               label: Slack
-              edit_url: https://github.com/netdata/netdata/edit/master/docs/netdata-ai/chat-connections/slack.md
+              edit_url: https://github.com/netdata/netdata/edit/master/docs/netdata-ai/messaging-apps/slack.md
               description: Connect Slack to Netdata AI, ask questions in channels and direct messages, and choose a Room with /netdata room.
               keywords:
                 - Slack

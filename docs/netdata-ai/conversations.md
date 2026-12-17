@@ -4,7 +4,7 @@ Real-Time Conversations is a live, interactive interface for engaging in a back-
 
 ![Real-Time Conversations interface](https://raw.githubusercontent.com/netdata/docs-images/refs/heads/master/netdata-cloud/netdata-ai/conversations1.png)
 
-To ask Netdata AI questions from your chat app, set up [Chat Connections](/docs/netdata-ai/chat-connections.md).
+To ask Netdata AI questions from a messaging app, see [Messaging Apps](/docs/netdata-ai/messaging-apps.md).
 
 ## When to use it
 
