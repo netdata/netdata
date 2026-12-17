@@ -1,14 +1,15 @@
 version: v1
 context_namespace: apache
 
-# Keep the existing chart IDs and priorities across the migration.
+# The explicit chart IDs keep existing references to the charts valid, such as apache_local.uptime.
 groups:
   - chart_defaults:
-      # measure_field identifies a reading within the snapshot, not the server.
+      # The only label of these metrics is the name of the reading, which the dimension already shows.
       label_promotion: []
     groups:
       - family: requests
-        metrics: [extended_accesses]
+        metrics:
+          - total_accesses
         charts:
           - id: requests
             context: requests
@@ -16,15 +17,15 @@ groups:
             units: requests/s
             algorithm: incremental
             dimensions:
-              - selector: extended_accesses
+              - selector: total_accesses
                 name: requests
 
       - family: connections
         metrics:
           - connections_total
-          - async_keepalive
-          - async_closing
-          - async_writing
+          - async_connections_keepalive
+          - async_connections_closing
+          - async_connections_writing
           - scoreboard_waiting
           - scoreboard_starting
           - scoreboard_reading
@@ -52,11 +53,11 @@ groups:
             type: stacked
             priority: 70002
             dimensions:
-              - selector: async_keepalive
+              - selector: async_connections_keepalive
                 name: keepalive
-              - selector: async_closing
+              - selector: async_connections_closing
                 name: closing
-              - selector: async_writing
+              - selector: async_connections_writing
                 name: writing
           - id: scoreboard
             context: scoreboard
@@ -88,7 +89,8 @@ groups:
                 name: open
 
       - family: bandwidth
-        metrics: [extended_kbytes]
+        metrics:
+          - total_kilobytes
         charts:
           - id: net
             context: net
@@ -98,13 +100,15 @@ groups:
             priority: 70004
             algorithm: incremental
             dimensions:
-              - selector: extended_kbytes
+              - selector: total_kilobytes
                 name: sent
                 options:
                   multiplier: 8
 
       - family: workers
-        metrics: [workers_idle, workers_busy]
+        metrics:
+          - workers_idle
+          - workers_busy
         charts:
           - id: workers
             context: workers
@@ -119,7 +123,10 @@ groups:
                 name: busy
 
       - family: statistics
-        metrics: [extended_req_per_sec, extended_bytes_per_sec, extended_bytes_per_req]
+        metrics:
+          - average_requests_per_second
+          - average_bytes_per_second
+          - average_bytes_per_request
         charts:
           - id: reqpersec
             context: reqpersec
@@ -128,7 +135,7 @@ groups:
             type: area
             priority: 70006
             dimensions:
-              - selector: extended_req_per_sec
+              - selector: average_requests_per_second
                 name: requests
                 options:
                   divisor: 100000
@@ -139,7 +146,7 @@ groups:
             type: area
             priority: 70007
             dimensions:
-              - selector: extended_bytes_per_sec
+              - selector: average_bytes_per_second
                 name: served
                 options:
                   multiplier: 8
@@ -151,13 +158,14 @@ groups:
             type: area
             priority: 70008
             dimensions:
-              - selector: extended_bytes_per_req
+              - selector: average_bytes_per_request
                 name: size
                 options:
                   divisor: 102400000
 
       - family: availability
-        metrics: [extended_uptime]
+        metrics:
+          - uptime_seconds
         charts:
           - id: uptime
             context: uptime
@@ -165,5 +173,5 @@ groups:
             units: seconds
             priority: 70009
             dimensions:
-              - selector: extended_uptime
+              - selector: uptime_seconds
                 name: uptime

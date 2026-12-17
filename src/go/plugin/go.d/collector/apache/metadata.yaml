@@ -13,7 +13,14 @@ modules:
         categories:
           - data-collection.web-servers-and-proxies
       keywords:
+        - apache
+        - apache2
+        - httpd
+        - http server
+        - web server
         - webserver
+        - mod_status
+        - server-status
       related_resources:
         integrations:
           list:
@@ -28,35 +35,72 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors the activity and performance of Apache servers, and collects metrics such as the number of connections, workers, requests and more.
+          Monitor the workers, connections, requests, and traffic of Apache HTTP servers.
+
+          You see how many workers are busy or idle and what each of them is doing, how many connections are open, how many requests Apache receives and how much data it sends, and how long it has been running.
         method_description: |
-          It sends HTTP requests to the Apache location [server-status](https://httpd.apache.org/docs/2.4/mod/mod_status.html),
-          which is a built-in location that provides metrics about the Apache server.
+          Every time Netdata collects data, it requests the machine-readable status page of Apache, `/server-status?auto`. The page comes from the Apache module [mod_status](https://httpd.apache.org/docs/2.4/mod/mod_status.html). Netdata only reads the page and changes nothing in Apache.
+
+          It can authenticate with a user name and password, a bearer token, or a TLS client certificate.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          The `netdata` user needs read access to the files you set in `bearer_token_file`, `tls_ca`, `tls_cert`, and `tls_key`.
       default_behavior:
         auto_detection:
           description: |
-            By default, it detects Apache instances running on localhost that are listening on port 80.
-            On startup, it tries to collect metrics from:
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates them automatically:
 
-            - http://localhost/server-status?auto
-            - http://127.0.0.1/server-status?auto
+            - The `net_listeners` discoverer matches processes whose command name is `apache`, `apache2`, or `httpd` and that listen on TCP port 80 or 8080, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
+            - The `docker` discoverer matches containers that use the `httpd` image, or an image named `apache` or `apache2` from any repository, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
+
+            These jobs request `/server-status?auto` over plain HTTP, without credentials. Add a job yourself if your status page has another address or port, uses HTTPS, or requires a login.
         limits:
-          description: ""
+          description: |
+            Netdata decides which charts a job has when the job starts, from what Apache reports at that moment. After you turn `ExtendedStatus` on or switch to the `event` MPM, restart Netdata to get the additional charts.
         performance_impact:
-          description: ""
+          description: |
+            Apache answers one small request every second by default. These requests count in its own request and traffic statistics, and appear in its access log. To reduce them, raise `update_every`.
     setup:
       prerequisites:
         list:
-          - title: Enable Apache status support
+          - title: Enable the Apache status page
             description: |
-              - Enable and configure [status_module](https://httpd.apache.org/docs/2.4/mod/mod_status.html).
-              - Ensure that you have [ExtendedStatus](https://httpd.apache.org/docs/2.4/mod/mod_status.html#troubleshoot) set on (enabled by default since Apache v2.3.6).
+              Netdata reads its data from the status page, which many installations do not enable by default. On Debian and Ubuntu, it is usually already enabled for requests from the same host: check it with the command in step 4.
+
+              1. Load the module `mod_status`. On Debian and Ubuntu, run `sudo a2enmod status`. On other systems, the Apache configuration must have this line, with the path that your other modules use:
+
+                 ```apache
+                 LoadModule status_module modules/mod_status.so
+                 ```
+
+              2. Add the page to the Apache configuration:
+
+                 ```apache
+                 <Location "/server-status">
+                     SetHandler server-status
+                     Require local
+                 </Location>
+                 ```
+
+                 `Require local` allows only requests from the same host. If Netdata runs on another host or Apache runs in a container, add a line with the address that the requests come from, such as `Require ip 192.0.2.10`. Do not open the page to everyone: it shows the addresses of your visitors and the URLs they request.
+
+              3. Check the configuration and reload Apache. Open connections are not closed:
+
+                 ```bash
+                 sudo apachectl configtest && sudo apachectl graceful
+                 ```
+
+              4. Request the page from the Netdata host. It must print lines such as `BusyWorkers: 1`:
+
+                 ```bash
+                 curl "http://127.0.0.1/server-status?auto"
+                 ```
+
+              Apache turns [ExtendedStatus](https://httpd.apache.org/docs/2.4/mod/core.html#extendedstatus) on when it loads `mod_status`. If your configuration has the line `ExtendedStatus Off`, remove it. Without `ExtendedStatus`, there are no charts for requests, traffic, and uptime.
       configuration:
         file:
           name: go.d/apache.conf
@@ -67,109 +111,116 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
+              description: URL of the machine-readable Apache status page, which ends with `?auto`.
               default_value: http://127.0.0.1/server-status?auto
               required: true
               group: Target
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds.
               default_value: 1
               required: false
               group: Target
 
+            - name: headers
+              description: HTTP headers to add to the request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.
+              default_value: ""
+              required: false
+              group: Request
+              detailed_description: |
+                A map of header names and values. `Host` replaces the host name that the request asks for. Use it when only one virtual host of Apache has the status page:
+
+                ```yaml
+                headers:
+                  Host: status.example.com
+                ```
+
+                See [secrets](/src/collectors/SECRETS.md) for the other ways to refer to a secret.
+            - name: not_follow_redirects
+              description: Treat a redirect as an error instead of following it.
+              default_value: no
+              required: false
+              group: Request
+            - name: force_http2
+              description: Use HTTP/2 for every request, over plain TCP (h2c) when the URL starts with `http://`. Apache must support it.
+              default_value: no
+              required: false
+              group: Request
+              detailed_description: |
+                By default, requests use HTTP/1.1. Apache supports HTTP/2 with the module [mod_http2](https://httpd.apache.org/docs/2.4/mod/mod_http2.html). HTTP/2 requests always go directly to Apache, even if you set `proxy_url` or the proxy environment variables.
+
             - name: username
-              description: Username for Basic HTTP authentication.
+              description: Username for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: Password for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
             - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
+              description: Path to a file with a bearer token for HTTP authentication. It takes priority over the username and password.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                Netdata sends the content of the file in the `Authorization` header. It reads the file before every request, so it uses a new token without a restart.
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
+              detailed_description: |
+                If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
-            - name: method
-              description: HTTP method to use.
-              default_value: "GET"
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
               required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
               required: false
-              group: Request
-            - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
-              default_value: ""
-              required: false
-              group: Request
-            - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
-              default_value: no
-              required: false
-              group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
-              default_value: no
-              required: false
-              group: Request
+              group: Collection
+              detailed_description: |
+                Set it if Apache can start later than Netdata. Without retries, a job that cannot read the status page when Netdata starts stays off until you restart Netdata.
 
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -186,23 +237,37 @@ modules:
             enabled: true
           list:
             - name: Basic
-              folding:
-                enabled: false
-              description: A basic example configuration.
+              description: Apache on the same host, with the status page at its usual address.
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1/server-status?auto
             - name: HTTP authentication
-              description: Basic HTTP authentication.
+              description: Basic HTTP authentication. The password comes from the environment of the Netdata service.
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1/server-status?auto
-                    username: username
-                    password: password
+                    username: netdata
+                    password: ${env:APACHE_STATUS_PASSWORD}
+            - name: Status page of one virtual host
+              description: For an Apache that serves several sites and has the status page only on one of them.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1/server-status?auto
+                    headers:
+                      Host: status.example.com
+            - name: HTTPS with a private CA
+              description: For a certificate that your own certificate authority signed.
+              config: |
+                jobs:
+                  - name: internal
+                    url: https://apache.example.com/server-status?auto
+                    tls_ca: /etc/ssl/certs/internal-ca.pem
             - name: HTTPS with self-signed certificate
-              description: Apache with enabled HTTPS and self-signed certificate.
+              description: |
+                Do not validate server certificate chain and hostname.
               config: |
                 jobs:
                   - name: local
@@ -221,6 +286,127 @@ modules:
                   - name: remote
                     url: http://192.0.2.1/server-status?auto
     troubleshooting:
+      errors:
+        list:
+          - error: "error on HTTP request to '`url`': Get \"`url`\": dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at the address and port in `url`. Apache is down or uses another port. If Netdata runs in a container, `127.0.0.1` is the container itself, not the host.
+            fix: |
+              Find the port of Apache on its host, and set it in `url`:
+
+              ```bash
+              sudo ss -ltnp | grep -E 'apache2|httpd'
+              ```
+
+              If Apache starts later than Netdata, also set `autodetection_retry`.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": net/http: request canceled (Client.Timeout exceeded while awaiting headers)"
+            cause: |
+              Apache did not answer within `timeout`. The message can also start with `context deadline exceeded`. When all workers of Apache are busy, a request for the status page waits too. A firewall that drops the requests gives the same message.
+            fix: |
+              Send the request from the Netdata host, and see how long it takes:
+
+              ```bash
+              curl -w '%{time_total}\n' "http://127.0.0.1/server-status?auto"
+              ```
+
+              If it succeeds but is slow, increase `timeout`. If it never finishes, check the firewall.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              Apache uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
+            fix: |
+              Set `tls_ca` to the certificate of the authority that signed the Apache certificate. For a self-signed certificate, set it to the certificate itself. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then no longer detects that another server answers in place of Apache.
+          - error: "GET '`url`' returned HTTP status code: 401"
+            cause: |
+              The status page requires a login, and the job has no credentials or wrong ones.
+            fix: |
+              Set `username` and `password`, or `bearer_token_file` if a proxy in front of Apache expects a token.
+          - error: "GET '`url`' returned HTTP status code: 403"
+            cause: |
+              Apache does not allow requests for the status page from the address of Netdata. `Require local` allows only requests from the same host, so it also rejects Netdata when Apache runs in a container.
+            fix: |
+              Add the address that the requests come from to the `<Location "/server-status">` block, and reload Apache. The Apache error log shows this address next to the message `client denied by server configuration`.
+
+              ```apache
+              <Location "/server-status">
+                  SetHandler server-status
+                  Require local
+                  Require ip 192.0.2.10
+              </Location>
+              ```
+          - error: "GET '`url`' returned HTTP status code: 404"
+            cause: |
+              The status page is not enabled, or a site handles the request before it reaches the page. The second case is common with WordPress and other applications that rewrite all URLs in an `.htaccess` file.
+            fix: |
+              Enable the page as described under Prerequisites.
+
+              If it is enabled, exclude it from the rewriting. Add this condition to the `.htaccess` file, directly above the `RewriteRule` that sends requests to the application:
+
+              ```apache
+              RewriteCond %{REQUEST_URI} !=/server-status
+              ```
+          - error: "no Apache status in the response from '`url`': check that 'url' is the mod_status page and ends with '?auto'"
+            cause: |
+              Apache answered, but not with the machine-readable status page. Either `url` does not end with `?auto`, so Apache returned the page for browsers, or a site answered the request with a page of its own.
+            fix: |
+              Add `?auto` to the end of `url`. If it is already there, look at what Apache returns:
+
+              ```bash
+              curl "http://127.0.0.1/server-status?auto"
+              ```
+
+              If it is a page of your site, exclude the status page from the URL rewriting of that site, as described for status code 404.
+          - error: "error on parsing response from '`url`': found 'BusyServers': this is the status page of Lighttpd, not Apache"
+            cause: |
+              The web server at this address is Lighttpd.
+            fix: |
+              Use the [Lighttpd collector](/src/go/plugin/go.d/collector/lighttpd/integrations/lighttpd.md) for it, or set `url` to the address of Apache.
+          - error: "the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `127.0.0.1:8080/server-status?auto`, its port is not a number, or the user name or password in it contains a special character such as `/` or `%`. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://` or `https://`. If it contains a user name and password, remove them and set `username` and `password` instead.
+          - error: "bearer token file: open \"`path`\": `reason`"
+            cause: |
+              The file in `bearer_token_file` does not exist on the Netdata host or in the Netdata container, or the `netdata` user cannot read it.
+            fix: |
+              Create the file, correct the path, or give the `netdata` user read access. Then restart Netdata. If the file appears only after Netdata starts, set `autodetection_retry`.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`).
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata: the job does not try again by itself.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed, and it uses a secret reference such as `${env:APACHE_STATUS_PASSWORD}`. Netdata hides the details of every error of such a job, because they can contain the secret.
+            fix: |
+              To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
+          - error: "There are no charts for requests, traffic, and uptime"
+            cause: |
+              `ExtendedStatus` was off when Netdata started.
+            fix: |
+              Remove the line `ExtendedStatus Off` from the Apache configuration, or change it to `ExtendedStatus On`. Reload Apache, and then restart Netdata.
+          - error: "There are no charts for connections"
+            cause: |
+              Apache reports connections only with an asynchronous multi-processing module (MPM), such as `event`. With `prefork` and `worker`, every connection occupies one worker, so use the charts for workers instead.
+            fix: |
+              See which MPM Apache uses, in the line `ServerMPM` of the status page:
+
+              ```bash
+              curl -s "http://127.0.0.1/server-status?auto" | grep ServerMPM
+              ```
+
+              If you switch Apache to `event`, restart Netdata afterwards.
+          - error: "Requests for `/server-status` fill the access log of Apache"
+            source: https://github.com/netdata/netdata/issues/5385
+            cause: |
+              Apache logs the request that Netdata sends every time it collects data.
+            fix: |
+              Mark these requests and leave them out of the log. This needs the module `mod_setenvif`. Add the `SetEnvIf` line to the Apache configuration, and `env=!status_page` to your existing `CustomLog` line:
+
+              ```apache
+              SetEnvIf Request_URI "^/server-status$" status_page
+              CustomLog logs/access_log combined env=!status_page
+              ```
       problems:
         list: []
     metrics:
@@ -228,19 +414,27 @@ modules:
         title: Metrics
         enabled: false
       description: |
-        All metrics available only if [ExtendedStatus](https://httpd.apache.org/docs/2.4/mod/core.html#extendedstatus) is on.
+        Some charts depend on how Apache is configured. The last columns of the table show when you get a chart:
+
+        - **Always**: with every Apache server.
+        - **Event MPM**: when Apache uses the `event` multi-processing module (MPM). The `prefork` and `worker` modules do not report connections.
+        - **ExtendedStatus**: when `ExtendedStatus` is on.
+
+        The lifetime averages cover the whole time since Apache started, so they change slowly. Use the charts for requests and bandwidth to see the current load.
+
+        A chart has a gap when Apache does not report a value.
       availability:
-        - Basic
-        - Extended
+        - Always
+        - Event MPM
+        - ExtendedStatus
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: The Apache server that a job monitors.
           labels: []
           metrics:
             - name: apache.connections
               availability:
-                - Basic
-                - Extended
+                - Event MPM
               description: Connections
               unit: connections
               chart_type: line
@@ -248,8 +442,7 @@ modules:
                 - name: connections
             - name: apache.conns_async
               availability:
-                - Basic
-                - Extended
+                - Event MPM
               description: Async Connections
               unit: connections
               chart_type: stacked
@@ -259,8 +452,7 @@ modules:
                 - name: writing
             - name: apache.workers
               availability:
-                - Basic
-                - Extended
+                - Always
               description: Workers Threads
               unit: workers
               chart_type: stacked
@@ -269,8 +461,7 @@ modules:
                 - name: busy
             - name: apache.scoreboard
               availability:
-                - Basic
-                - Extended
+                - Always
               description: Scoreboard
               unit: connections
               chart_type: line
@@ -288,7 +479,7 @@ modules:
                 - name: open
             - name: apache.requests
               availability:
-                - Extended
+                - ExtendedStatus
               description: Requests
               unit: requests/s
               chart_type: line
@@ -296,7 +487,7 @@ modules:
                 - name: requests
             - name: apache.net
               availability:
-                - Extended
+                - ExtendedStatus
               description: Bandwidth
               unit: kilobits/s
               chart_type: area
@@ -304,7 +495,7 @@ modules:
                 - name: sent
             - name: apache.reqpersec
               availability:
-                - Extended
+                - ExtendedStatus
               description: Lifetime Average Number Of Requests Per Second
               unit: requests/s
               chart_type: area
@@ -312,7 +503,7 @@ modules:
                 - name: requests
             - name: apache.bytespersec
               availability:
-                - Extended
+                - ExtendedStatus
               description: Lifetime Average Number Of Bytes Served Per Second
               unit: KiB/s
               chart_type: area
@@ -320,7 +511,7 @@ modules:
                 - name: served
             - name: apache.bytesperreq
               availability:
-                - Extended
+                - ExtendedStatus
               description: Lifetime Average Response Size
               unit: KiB
               chart_type: area
@@ -328,7 +519,7 @@ modules:
                 - name: size
             - name: apache.uptime
               availability:
-                - Extended
+                - ExtendedStatus
               description: Uptime
               unit: seconds
               chart_type: line
