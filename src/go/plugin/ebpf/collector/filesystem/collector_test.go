@@ -132,9 +132,7 @@ func testMountedMethodHeatmaps(t *testing.T) {
 		r.complete("nfs4_file_open", 23)
 		collect()
 
-		engine, err := chartengine.New()
-		require.NoError(t, err)
-		require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
+		engine := collecttest.NewChartEngine(t, c)
 		attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadFlatten()))
 		require.NoError(t, err)
 		charts := map[string]string{}
