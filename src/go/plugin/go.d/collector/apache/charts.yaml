@@ -149,7 +149,6 @@ groups:
               - selector: average_bytes_per_second
                 name: served
                 options:
-                  multiplier: 8
                   divisor: 102400000
           - id: bytesperreq
             context: bytesperreq
