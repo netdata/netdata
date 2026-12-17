@@ -186,7 +186,8 @@ static void physical_disk_cleanup(struct physical_disk *d)
     rrdset_is_obsolete___safe_from_collector_thread(d->st_split);
 }
 
-void dict_physical_disk_insert_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
+static void
+dict_physical_disk_insert_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
 {
     struct physical_disk *pd = value;
     physical_disk_initialize(pd);
