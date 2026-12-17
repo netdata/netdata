@@ -70,6 +70,25 @@ func TestCollector_ChartsHaveNoLabels(t *testing.T) {
 	assert.NotZero(t, created)
 }
 
+// Apache reports the averages in requests and bytes, and the charts can have larger units.
+func TestCollector_ChartsShowReportedAverages(t *testing.T) {
+	c, _ := newTestCollector(t, dataPreforkExtendedStatus)
+	dimensions := shownDimensions(collectPlan(t, c, newTestEngine(t, c)))
+
+	reported := map[string]float64{
+		"reqpersec/requests": 169.781, // ReqPerSec
+		"bytespersec/served": 6142500, // BytesPerSec
+		"bytesperreq/size":   36178.8, // BytesPerReq
+	}
+	unitSizes := map[string]float64{"requests/s": 1, "KiB/s": 1024, "KiB": 1024}
+
+	for name, want := range reported {
+		dimension := dimensions[name]
+		require.Contains(t, unitSizes, dimension.units, name)
+		assert.InDelta(t, want, dimension.value*unitSizes[dimension.units], 1e-5, name)
+	}
+}
+
 // The charts and their dimensions stay, with gaps, while the server does not report a value.
 func TestCollector_ChartsHaveGaps(t *testing.T) {
 	c, setStatus := newTestCollector(t, dataEventExtendedStatus)
@@ -133,6 +152,37 @@ func dimensionsWithValue(plan chartengine.Plan) map[string]bool {
 		}
 	}
 	return dimensions
+}
+
+// shownDimension is the value that a chart shows for a dimension, in the units of the chart.
+type shownDimension struct {
+	value float64
+	units string
+}
+
+// shownDimensions returns the dimensions that a plan creates and gives a value.
+func shownDimensions(plan chartengine.Plan) map[string]shownDimension {
+	created := make(map[string]chartengine.CreateDimensionAction)
+	shown := make(map[string]shownDimension)
+	for _, action := range plan.Actions {
+		switch action := action.(type) {
+		case chartengine.CreateDimensionAction:
+			created[action.ChartID+"/"+action.Name] = action
+		case chartengine.UpdateChartAction:
+			for _, value := range action.Values {
+				name := action.ChartID + "/" + value.Name
+				dimension, ok := created[name]
+				if !ok || value.IsEmpty {
+					continue
+				}
+				shown[name] = shownDimension{
+					value: float64(value.Int64) * float64(dimension.Multiplier) / float64(dimension.Divisor),
+					units: dimension.ChartMeta.Units,
+				}
+			}
+		}
+	}
+	return shown
 }
 
 func assertNoChartChanges(t *testing.T, plan chartengine.Plan) {
