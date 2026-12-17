@@ -11,8 +11,8 @@
 // matching perflib-iis-extra.c, so a transient omission does not obsolete and recreate every chart.
 #define SMB_CLIENT_OBJECT_MISSING_CYCLES 12
 
-// Average latency: PERF_AVERAGE_TIMER counters, published in microseconds. All or nothing: false (a sample that
-// cannot form an interval, or an out-of-range value) skips the chart this collection.
+// Average latency: PERF_AVERAGE_TIMER counters, collected in microseconds (the divisor charts milliseconds). All or
+// nothing: false (a sample that cannot form an interval, or an out-of-range value) skips the chart this collection.
 static bool smb_client_latency_values(
     const struct perflib_chart *chart,
     const struct perflib_instance *inst __maybe_unused,
@@ -248,8 +248,13 @@ static void smb_client_charts_update(
         bool created;
         RRDSET *st = perflib_instance_chart_update(
             &smb_client_set, &share->charts, c, id, server, inst, update_every, &created);
-        if (!st)
+        if (!st) {
+            // Nothing written this collection: complete an existing chart anyway, so the missed slot is stored as a
+            // gap instead of being interpolated from the next sample.
+            if (share->charts.st && share->charts.st[c])
+                rrdset_done(share->charts.st[c]);
             continue;
+        }
 
         if (created)
             rrdlabels_add(st->rrdlabels, "share", share_name, RRDLABEL_SRC_AUTO);
