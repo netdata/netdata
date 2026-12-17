@@ -44,19 +44,6 @@ type bbuInfo struct {
 	Temperature string `json:"Temp"`
 }
 
-// parseControllers returns the controllers in the order of the output, at least one.
-func parseControllers(output []byte) ([]*controllerInfo, error) {
-	replies, err := parseReplies[controllerInfo](output)
-	if err != nil {
-		return nil, err
-	}
-	controllers := make([]*controllerInfo, len(replies))
-	for i := range replies {
-		controllers[i] = &replies[i].ResponseData
-	}
-	return controllers, nil
-}
-
 // kind is decided by the driver. Each operating system has its own drivers, and Windows has one per generation.
 func (c *controllerInfo) kind() controllerKind {
 	driver := strings.ToLower(c.Version.DriverName)
@@ -76,12 +63,25 @@ func (c *controllerInfo) kind() controllerKind {
 	}
 }
 
-// status returns an empty string if the controller did not report its status.
-func (c *controllerInfo) status() string {
-	if c.Status.Controller == nil {
-		return ""
+// hasDrives reports whether this is a MegaRAID controller with drives. An HBA alone does not cause a drives query.
+func (c *controllerInfo) hasDrives() bool {
+	return c.kind() == kindMegaRAID && len(c.PhysicalDrives) > 0
+}
+
+// health returns the state of the health chart, or "" if the controller did not report its status.
+func (c *controllerInfo) health() string {
+	healthyStatus := "optimal"
+	if c.kind() == kindHBA {
+		healthyStatus = "ok"
 	}
-	return *c.Status.Controller
+	switch {
+	case c.Status.Controller == nil:
+		return ""
+	case strings.EqualFold(*c.Status.Controller, healthyStatus):
+		return "healthy"
+	default:
+		return "unhealthy"
+	}
 }
 
 func (c *controllerInfo) hasROCSensor() bool {

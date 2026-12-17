@@ -45,12 +45,7 @@ type driveAttributes struct {
 type jsonSections map[string]json.RawMessage
 
 // parseDrives returns the drives that have a WWN.
-func parseDrives(output []byte) (map[driveID]*driveInfo, error) {
-	replies, err := parseReplies[jsonSections](output)
-	if err != nil {
-		return nil, err
-	}
-
+func parseDrives(replies []controllerReply[jsonSections]) (map[driveID]*driveInfo, error) {
 	drives := make(map[driveID]*driveInfo)
 	for _, reply := range replies {
 		for _, section := range slices.Sorted(maps.Keys(reply.ResponseData)) {

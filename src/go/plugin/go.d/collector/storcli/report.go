@@ -14,40 +14,64 @@ import (
 
 // raidReport is what StorCLI reported in one poll. Looking up a controller or a drive it does not contain gives nil.
 type raidReport struct {
-	kind        controllerKind          // of the first controller, decides how all controllers are read
-	controllers map[int]*controllerInfo // by controller number
-	drives      map[driveID]*driveInfo
+	controllers       map[int]*controllerInfo // by controller number, without those that have an unsupported driver
+	failedControllers map[int]bool            // numbers of the controllers that StorCLI could not read
+	drives            map[driveID]*driveInfo
 }
 
-func newRAIDReport(controllers []*controllerInfo) *raidReport {
+// newRAIDReport returns an error if none of the controllers that StorCLI could read has a supported driver.
+func newRAIDReport(replies []controllerReply[controllerInfo]) (*raidReport, error) {
 	report := &raidReport{
-		kind:        controllers[0].kind(),
-		controllers: make(map[int]*controllerInfo),
+		controllers:       make(map[int]*controllerInfo),
+		failedControllers: make(map[int]bool),
 	}
-	for _, controller := range controllers {
-		number := controller.Basics.Number
-		// A failed controller replies without data, which reads as controller 0. Controller 0 keeps its own readings
-		// but takes the missing status, so it shows as unhealthy.
-		if known := report.controllers[number]; known != nil && controller.Version.DriverName == "" {
-			known.Status.Controller = new(controller.status())
-			continue
+	var unsupportedDriver string
+	for i := range replies {
+		controller := &replies[i].ResponseData
+		switch {
+		case replies[i].CommandStatus.err() != nil:
+			report.failedControllers[replies[i].CommandStatus.ControllerNumber] = true
+		case controller.kind() == kindUnknown:
+			unsupportedDriver = controller.Version.DriverName
+		default:
+			report.controllers[controller.Basics.Number] = controller
 		}
-		report.controllers[number] = controller
 	}
-	return report
+	if len(report.controllers) == 0 {
+		return nil, fmt.Errorf("unsupported controller driver %q", unsupportedDriver)
+	}
+	return report, nil
 }
 
-// controllerReply is the part of the StorCLI output about one controller.
+func (r *raidReport) hasDrives() bool {
+	for _, controller := range r.controllers {
+		if controller.hasDrives() {
+			return true
+		}
+	}
+	return false
+}
+
+// controllerReply is the part of the StorCLI output about one controller. It has no data if the command failed.
 type controllerReply[T any] struct {
-	CommandStatus struct {
-		ControllerNumber int    `json:"Controller"`
-		Status           string `json:"Status"`
-		Description      string `json:"Description"`
-	} `json:"Command Status"`
-	ResponseData T `json:"Response Data"`
+	CommandStatus commandStatus `json:"Command Status"`
+	ResponseData  T             `json:"Response Data"`
 }
 
-// parseReplies returns at least one reply. Only the first one is known to have succeeded.
+type commandStatus struct {
+	ControllerNumber int    `json:"Controller"`
+	Status           string `json:"Status"`
+	Description      string `json:"Description"`
+}
+
+func (s commandStatus) err() error {
+	if s.Status == "Success" {
+		return nil
+	}
+	return fmt.Errorf("StorCLI reported status %q, description %q", s.Status, s.Description)
+}
+
+// parseReplies returns the replies of all controllers, at least one.
 func parseReplies[T any](output []byte) ([]controllerReply[T], error) {
 	if len(output) == 0 {
 		return nil, errors.New("StorCLI returned no output")
@@ -61,10 +85,20 @@ func parseReplies[T any](output []byte) ([]controllerReply[T], error) {
 	if len(response.Controllers) == 0 {
 		return nil, errors.New("StorCLI reported no controllers")
 	}
-	if first := response.Controllers[0].CommandStatus; first.Status != "Success" {
-		return nil, fmt.Errorf("StorCLI reported status %q, description %q", first.Status, first.Description)
-	}
 	return response.Controllers, nil
+}
+
+// errIfAllFailed returns an error if the command failed on every controller.
+func errIfAllFailed[T any](replies []controllerReply[T]) error {
+	var failures []string
+	for _, reply := range replies {
+		err := reply.CommandStatus.err()
+		if err == nil {
+			return nil
+		}
+		failures = append(failures, err.Error())
+	}
+	return errors.New(strings.Join(failures, "; "))
 }
 
 // textValue is the text of a field that holds a number, or a string such as "N/A".

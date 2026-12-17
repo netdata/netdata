@@ -104,6 +104,13 @@ func TestCollector_Check(t *testing.T) {
 			},
 			wantErr: `query controllers: StorCLI reported status "Failure", description "No Controller found"`,
 		},
+		"StorCLI failure on all controllers": {
+			cli: fakeStorCLI{
+				controllers: output(failedReply(0, "None"), failedReply(1, "Un-supported Command")),
+			},
+			wantErr: `query controllers: StorCLI reported status "Failure", description "None"; ` +
+				`StorCLI reported status "Failure", description "Un-supported Command"`,
+		},
 		"unsupported driver": {
 			cli: fakeStorCLI{
 				controllers: bytes.ReplaceAll(dataSASControllers, []byte("mpt3sas"), []byte("mpi3mr")),
@@ -121,10 +128,9 @@ func TestCollector_Check(t *testing.T) {
 		"StorCLI failure in the drives query": {
 			cli: fakeStorCLI{
 				controllers: dataMegaRAIDControllers,
-				drives:      output(`{"Command Status":{"Status":"Failure","Description":"No drive found!"}}`),
+				drives:      output(failedReply(0, "No drive found!")),
 			},
 			wantDriveQueries: 1,
-			wantErr:          `query physical drives: StorCLI reported status "Failure", description "No drive found!"`,
 		},
 		"drive without state": {
 			cli: fakeStorCLI{
@@ -453,17 +459,10 @@ func TestCollector_HBAReportVersions(t *testing.T) {
 	}
 }
 
-// The first controller decides how all of them are read.
 func TestCollector_MixedControllers(t *testing.T) {
-	sasReplyWithBBU := func(controllerNumber int) string {
-		return strings.Replace(sasReply(controllerNumber), `"HwCfg"`, `"BBU_Info":[{"Temp":"34C"}],"HwCfg"`, 1)
-	}
-	unreadMegaRAID := megaRAIDReadings("controller_health_unhealthy")
-	for metric := range unreadMegaRAID {
-		if !strings.HasPrefix(metric, "controller_health_") {
-			unreadMegaRAID[metric] = gap
-		}
-	}
+	healthyMegaRAID := megaRAIDReadings(
+		"controller_health_healthy", "controller_status_optimal", "controller_bbu_status_healthy",
+	)
 
 	for name, tc := range map[string]struct {
 		cli  fakeStorCLI
@@ -471,33 +470,34 @@ func TestCollector_MixedControllers(t *testing.T) {
 	}{
 		"MegaRAID controller first": {
 			cli: fakeStorCLI{
-				controllers: output(megaRAIDReply(0), sasReplyWithBBU(1)),
-				drives:      output(drivesReply(0)),
+				controllers: output(megaRAIDReply(0), sasReply(1)),
+				drives:      output(drivesReply(0, "drive1"), failedReply(1, "No Enclosure found.")),
 			},
 			want: map[string]map[string]float64{
-				"controller 0": megaRAIDReadings(
-					"controller_health_healthy", "controller_status_optimal", "controller_bbu_status_healthy",
-				),
-				"controller 0 BBU 0": {"bbu_temperature": 34},
-				"controller 1": {
-					"controller_health_healthy":   0,
-					"controller_health_unhealthy": 1,
-					"controller_roc_temperature":  gap,
-				},
+				"controller 0":        healthyMegaRAID,
+				"controller 0 BBU 0":  {"bbu_temperature": 34},
+				"controller 0 slot 0": driveReadings,
+				"controller 1":        healthyHBAReadings,
 			},
 		},
 		"SAS HBA first": {
 			cli: fakeStorCLI{
 				controllers: output(sasReply(0), megaRAIDReply(1)),
-				drives:      output(drivesReply(1, "drive1")),
+				drives:      output(failedReply(0, "No Enclosure found."), drivesReply(1, "drive1")),
 			},
 			want: map[string]map[string]float64{
-				"controller 0": {
-					"controller_health_healthy":   1,
-					"controller_health_unhealthy": 0,
-					"controller_roc_temperature":  44,
-				},
-				"controller 1": unreadMegaRAID,
+				"controller 0":        healthyHBAReadings,
+				"controller 1":        healthyMegaRAID,
+				"controller 1 BBU 0":  {"bbu_temperature": 34},
+				"controller 1 slot 0": driveReadings,
+			},
+		},
+		"unsupported controller first": {
+			cli: fakeStorCLI{
+				controllers: output(strings.Replace(sasReply(0), "mpt3sas", "mpi3mr", 1), sasReply(1)),
+			},
+			want: map[string]map[string]float64{
+				"controller 1": healthyHBAReadings,
 			},
 		},
 	} {
@@ -507,6 +507,17 @@ func TestCollector_MixedControllers(t *testing.T) {
 			assert.Equal(t, tc.want, deviceReadings(c))
 		})
 	}
+}
+
+// A controller without drives does not hide the drives of the others.
+func TestCollector_ControllersWithoutDrives(t *testing.T) {
+	withoutDrives := strings.Replace(megaRAIDReply(0), `"PD LIST":[{}]`, `"PD LIST":[]`, 1)
+	c := newTestCollector(&fakeStorCLI{
+		controllers: output(withoutDrives, megaRAIDReply(1)),
+		drives:      output(failedReply(0, "No drive found!"), drivesReply(1, "drive1")),
+	})
+	require.NoError(t, collectCycle(t.Context(), t, c))
+	assert.Equal(t, driveReadings, deviceReadings(c)["controller 1 slot 0"])
 }
 
 func TestCollector_MissingReadings(t *testing.T) {
@@ -603,42 +614,105 @@ func TestCollector_TemperatureUnknownAtDetection(t *testing.T) {
 	}
 }
 
-// The reply of a failed controller has no data, so it changes only the status of controller 0.
-func TestCollector_FailedControllerReply(t *testing.T) {
-	failed := `{"Command Status":{"Controller":1,"Status":"Failure"}}`
+// A controller that StorCLI cannot read is unhealthy and has no other readings.
+func TestCollector_FailedController(t *testing.T) {
+	failedMegaRAID := megaRAIDReadings("controller_health_unhealthy")
+	for metric := range failedMegaRAID {
+		if !strings.HasPrefix(metric, "controller_health_") {
+			failedMegaRAID[metric] = gap
+		}
+	}
+	failedHBA := map[string]float64{
+		"controller_health_healthy":   0,
+		"controller_health_unhealthy": 1,
+		"controller_roc_temperature":  gap,
+	}
+
 	for name, tc := range map[string]struct {
-		cli  fakeStorCLI
-		want map[string]map[string]float64
+		healthy, failed []byte // the output of the controllers query before and after the failure
+		want            map[string]map[string]float64
 	}{
-		"MegaRAID controller": {
-			cli: fakeStorCLI{
-				controllers: output(megaRAIDReply(0), failed),
-				drives:      output(drivesReply(0)),
-			},
+		"first controller": {
+			healthy: output(megaRAIDReply(0), sasReply(1)),
+			failed:  output(failedReply(0, "None"), sasReply(1)),
 			want: map[string]map[string]float64{
-				"controller 0":       megaRAIDReadings("controller_health_unhealthy", "controller_bbu_status_healthy"),
-				"controller 0 BBU 0": {"bbu_temperature": 34},
+				"controller 0":       failedMegaRAID,
+				"controller 0 BBU 0": {"bbu_temperature": gap},
+				"controller 1":       healthyHBAReadings,
 			},
 		},
-		"SAS HBA": {
-			cli: fakeStorCLI{
-				controllers: output(sasReply(0), failed),
-			},
+		"later controller": {
+			healthy: output(sasReply(0), sasReply(1)),
+			failed:  output(sasReply(0), failedReply(1, "None")),
 			want: map[string]map[string]float64{
-				"controller 0": {
-					"controller_health_healthy":   0,
-					"controller_health_unhealthy": 1,
-					"controller_roc_temperature":  44,
-				},
+				"controller 0": healthyHBAReadings,
+				"controller 1": failedHBA,
 			},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := newTestCollector(&tc.cli)
+			cli := &fakeStorCLI{
+				controllers: tc.healthy,
+				drives:      output(drivesReply(0)),
+			}
+			c := newTestCollector(cli)
+			require.NoError(t, c.Check(t.Context()))
+
+			cli.controllers = tc.failed
 			require.NoError(t, collectCycle(t.Context(), t, c))
 			assert.Equal(t, tc.want, deviceReadings(c))
 		})
 	}
+}
+
+// Controllers keep their readings if StorCLI cannot read the drives of any controller.
+func TestCollector_FailedDriveReplies(t *testing.T) {
+	cli := &fakeStorCLI{
+		controllers: output(sasReply(0), megaRAIDReply(1)),
+		drives:      output(failedReply(0, "No Enclosure found."), drivesReply(1, "drive1")),
+	}
+	c := newTestCollector(cli)
+	require.NoError(t, c.Check(t.Context()))
+
+	cli.drives = output(failedReply(0, "No Enclosure found."), failedReply(1, "No drive found!"))
+	require.NoError(t, collectCycle(t.Context(), t, c))
+	driveGaps := make(map[string]float64)
+	for metric := range driveReadings {
+		driveGaps[metric] = gap
+	}
+	assert.Equal(t, map[string]map[string]float64{
+		"controller 0": healthyHBAReadings,
+		"controller 1": megaRAIDReadings(
+			"controller_health_healthy", "controller_status_optimal", "controller_bbu_status_healthy",
+		),
+		"controller 1 BBU 0":  {"bbu_temperature": 34},
+		"controller 1 slot 0": driveGaps,
+	}, deviceReadings(c))
+}
+
+// A controller that StorCLI could not read from the start gets its labels and the rest of its charts when it recovers.
+func TestCollector_ControllerFailedFromStart(t *testing.T) {
+	cli := &fakeStorCLI{
+		controllers: output(sasReply(0), failedReply(1, "None")),
+	}
+	c := newTestCollector(cli)
+	require.NoError(t, collectCycle(t.Context(), t, c))
+	assert.Equal(t, map[string]float64{
+		"controller_health_healthy":   0,
+		"controller_health_unhealthy": 1,
+	}, deviceReadings(c)["controller 1"])
+
+	cli.controllers = output(sasReply(0), sasReply(1))
+	require.NoError(t, collectCycle(t.Context(), t, c))
+	assert.Equal(t, healthyHBAReadings, deviceReadings(c)["controller 1"])
+	healthy, ok := c.MetricStore().Read(metrix.ReadFlatten()).Value("controller_health_healthy", metrix.Labels{
+		"controller_number":         "1",
+		"model":                     "HBA 9400-8i",
+		"driver_name":               "mpt3sas",
+		metrix.MeasureSetFieldLabel: "healthy",
+	})
+	require.True(t, ok)
+	assert.Equal(t, 1.0, healthy)
 }
 
 // A drive with two paths is reported by two controllers. It has one set of charts, from the first of them.
@@ -749,7 +823,7 @@ func TestCollector_Cancellation(t *testing.T) {
 	}
 }
 
-func newTestCollector(cli *fakeStorCLI) *Collector {
+func newTestCollector(cli storCLI) *Collector {
 	c := New()
 	c.cli = cli
 	return c
@@ -794,6 +868,23 @@ func deviceReadings(c *Collector) map[string]map[string]float64 {
 			devices[device][name] = value
 		})
 	return devices
+}
+
+// healthyHBAReadings are the readings of the controller in sasReply.
+var healthyHBAReadings = map[string]float64{
+	"controller_health_healthy":   1,
+	"controller_health_unhealthy": 0,
+	"controller_roc_temperature":  44,
+}
+
+// driveReadings are the readings of a drive in drivesReply.
+var driveReadings = map[string]float64{
+	"phys_drive_errors_media":               3,
+	"phys_drive_errors_other":               5,
+	"phys_drive_errors_predictive_failures": 7,
+	"phys_drive_smart_alert_active":         1,
+	"phys_drive_smart_alert_inactive":       0,
+	"phys_drive_temperature":                28,
 }
 
 // megaRAIDReadings returns the readings of a MegaRAID controller with 1 for the active states and 0 for the others.
@@ -866,6 +957,11 @@ func sasReply(controllerNumber int) string {
 			"HwCfg":{"Temperature Sensor for ROC":"Present","ROC temperature(Degree Celsius)":44}
 		}
 	}`, controllerNumber)
+}
+
+func failedReply(controllerNumber int, description string) string {
+	return fmt.Sprintf(`{"Command Status":{"Controller":%d,"Status":"Failure","Description":%q}}`,
+		controllerNumber, description)
 }
 
 // drivesReply returns the drives with these WWNs, in slots 0, 1 and so on.
