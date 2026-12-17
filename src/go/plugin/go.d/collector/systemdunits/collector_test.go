@@ -201,13 +201,16 @@ func TestCollector_Collect(t *testing.T) {
 				version: 257,
 				units: []dbus.UnitStatus{
 					loadedUnit("ssh.service", "active"),
+					loadedUnit(`systemd-fsck@dev-disk-by\x2duuid-DE44.service`, "active"),
 					loadedUnit("run-u42.service", "active"),
+					loadedUnit(`my\x2djob.service`, "active"),
 				},
-				transient: []string{"run-u42.service"},
+				transient: []string{"run-u42.service", `my\x2djob.service`},
 			},
 			config: func(c *Config) { c.SkipTransient = true },
 			want: map[string]string{
 				"ssh.service": "active",
+				"systemd-fsck@dev-disk-by-uuid-DE44.service": "active",
 			},
 		},
 		"all unit file states": {
@@ -307,7 +310,7 @@ func TestCollector_CollectErrors(t *testing.T) {
 		"transient property failed": {
 			version: 257,
 			failing: callGetTransient,
-			wantErr: `check whether unit "ssh.service" is transient`,
+			wantErr: "check whether unit 'ssh.service' is transient",
 		},
 	}
 
