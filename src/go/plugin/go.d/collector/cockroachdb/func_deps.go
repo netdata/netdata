@@ -36,15 +36,15 @@ func (c *Collector) openDB(ctx context.Context) (*sql.DB, error) {
 		return nil, fmt.Errorf("error opening SQL connection: %w", err)
 	}
 
-	db := sql.OpenDB(internalsConnector{connector})
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	db.SetConnMaxLifetime(10 * time.Minute)
-
 	timeout := c.Timeout.Duration()
 	if timeout <= 0 {
 		timeout = time.Second
 	}
+
+	db := sql.OpenDB(internalsConnector{Connector: connector, timeout: timeout})
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	db.SetConnMaxLifetime(10 * time.Minute)
 
 	if err := pingDB(ctx, db, timeout); err != nil {
 		_ = db.Close()
@@ -64,9 +64,14 @@ func pingDB(ctx context.Context, db *sql.DB, timeout time.Duration) error {
 // default. The setting belongs to a session, and the pool replaces its connections.
 type internalsConnector struct {
 	driver.Connector
+	// timeout limits the whole Connect: the pool can call it with a context that has no deadline.
+	timeout time.Duration
 }
 
 func (c internalsConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+
 	conn, err := c.Connector.Connect(ctx)
 	if err != nil {
 		return nil, err
