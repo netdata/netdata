@@ -3,7 +3,6 @@
 package nvidia_smi
 
 import (
-	"encoding/json"
 	"maps"
 	"os"
 	"slices"
@@ -58,7 +57,7 @@ func TestMetadataDocumentsChartLabels(t *testing.T) {
 	c := newTestCollector(&fakeSMI{
 		data: dataXMLA100SXM4MIG,
 	})
-	for _, action := range collectPlan(t, c, newTestEngine(t, c)).Actions {
+	for _, action := range collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c)).Actions {
 		if create, ok := action.(chartengine.CreateChartAction); ok {
 			context := create.Meta.Context
 			assert.Equal(t, documented[context], slices.Sorted(maps.Keys(create.Labels)), context)
@@ -67,32 +66,7 @@ func TestMetadataDocumentsChartLabels(t *testing.T) {
 }
 
 func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
-	var schema struct {
-		JSONSchema struct {
-			Properties map[string]struct {
-				Default any `json:"default"`
-			} `json:"properties"`
-		} `json:"jsonSchema"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(configSchema), &schema))
-
-	defaults := make(map[string]any)
-	for name, property := range schema.JSONSchema.Properties {
-		if property.Default != nil {
-			defaults[name] = property.Default
-		}
-	}
-	data, err := json.Marshal(defaults)
-	require.NoError(t, err)
-	var fromSchema Config
-	require.NoError(t, json.Unmarshal(data, &fromSchema))
-
-	// The framework sets update_every and autodetection_retry in every job config before the collector decodes it.
-	creator, ok := collectorapi.DefaultRegistry.Lookup("nvidia_smi")
-	require.True(t, ok)
 	want := New().Config
-	want.UpdateEvery = creator.Defaults.UpdateEvery
-	want.AutoDetectionRetry = collectorapi.AutoDetectionRetry
 	want.LoopMode = true // The form shows one default for all platforms. Windows ignores the option.
-	assert.Equal(t, want, fromSchema)
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["nvidia_smi"], want)
 }

@@ -40,7 +40,7 @@ func (c *Collector) poll(ctx context.Context) (*raidReport, error) {
 	c.Debugf("found %d adapters, %d physical drives, %d BBUs", len(adapters), len(report.drives), len(bbus))
 	c.trackHardware(report)
 
-	if len(report.drives) == 0 && !report.hasBBUReadings() {
+	if len(report.adapters) == 0 && !report.hasBBUReadings() {
 		return nil, errors.New("MegaCLI reported no physical drives and no BBU readings")
 	}
 	return report, nil

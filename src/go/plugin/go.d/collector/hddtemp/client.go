@@ -2,42 +2,31 @@
 
 package hddtemp
 
-import (
-	"time"
+import "github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/socket"
 
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/socket"
-)
-
-type hddtempConn interface {
-	queryHddTemp() (string, error)
+type daemonClient interface {
+	readResponse() (string, error)
 }
 
-func newHddTempConn(conf Config) hddtempConn {
-	return &hddtempClient{
-		address: conf.Address,
-		timeout: conf.Timeout.Duration(),
+func newDaemonClient(cfg Config) daemonClient {
+	return &socketClient{
+		config: socket.Config{
+			Address: cfg.Address,
+			Timeout: cfg.Timeout.Duration(),
+		},
 	}
 }
 
-type hddtempClient struct {
-	address string
-	timeout time.Duration
+type socketClient struct {
+	config socket.Config
 }
 
-func (c *hddtempClient) queryHddTemp() (string, error) {
-	cfg := socket.Config{
-		Address: c.address,
-		Timeout: c.timeout,
-	}
-
-	var s string
-	err := socket.ConnectAndRead(cfg, func(bs []byte) (bool, error) {
-		s = string(bs)
+// readResponse connects to the daemon, which sends one line without waiting for a request and closes the connection.
+func (c *socketClient) readResponse() (string, error) {
+	var response string
+	err := socket.ConnectAndRead(c.config, func(line []byte) (bool, error) {
+		response = string(line)
 		return false, nil
 	})
-	if err != nil {
-		return "", err
-	}
-
-	return s, nil
+	return response, err
 }

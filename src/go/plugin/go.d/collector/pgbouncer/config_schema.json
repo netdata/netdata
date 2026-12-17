@@ -4,36 +4,36 @@
     "title": "PgBouncer collector configuration.",
     "type": "object",
     "properties": {
+      "dsn": {
+        "title": "DSN",
+        "description": "Connection string of the PgBouncer admin console, in [key/value](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-KEYWORD-VALUE) or [URI](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-URIS) format. Its database is always `pgbouncer`.",
+        "type": "string",
+        "default": "postgres://postgres:postgres@127.0.0.1:6432/pgbouncer"
+      },
+      "timeout": {
+        "title": "Timeout",
+        "description": "Query timeout, in seconds.",
+        "type": "number",
+        "minimum": 0.5,
+        "default": 1
+      },
       "update_every": {
         "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
+        "description": "Data collection interval, in seconds.",
         "type": "integer",
         "minimum": 1,
         "default": 1
       },
       "autodetection_retry": {
         "title": "Detection retry",
-        "description": "Recheck interval in seconds. Zero means no recheck will be scheduled.",
+        "description": "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.",
         "type": "integer",
         "minimum": 0,
-        "default": 60
-      },
-      "dsn": {
-        "title": "DSN",
-        "description": "PgBouncer server Data Source Name in [key/value string](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-KEYWORD-VALUE) or [URI](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-URIS) format.",
-        "type": "string",
-        "default": "postgres://netdata:password@127.0.0.1:6432/pgbouncer"
-      },
-      "timeout": {
-        "title": "Timeout",
-        "description": "Timeout for queries, in seconds.",
-        "type": "number",
-        "minimum": 0.5,
-        "default": 1
+        "default": 0
       },
       "vnode": {
-        "title": "Vnode",
-        "description": "Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
+        "title": "Virtual node",
+        "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
         "type": "string"
       },
       "ha": {
@@ -105,8 +105,16 @@
     ]
   },
   "uiSchema": {
+    "dsn": {
+      "ui:widget": "password",
+      "ui:help": "- TCP: `postgres://netdata:password@127.0.0.1:6432/pgbouncer`\n- Unix socket, by its directory: `postgres://netdata:password@/pgbouncer?host=/var/run/postgresql&port=6432`\n\nThe password can come from a secret. In a URI, use `${env+urienc:PGBOUNCER_PASSWORD}`, which also encodes special characters. In a literal password, percent-encode them yourself (`@` as `%40`)."
+    },
+    "timeout": {
+      "ui:help": "Applies to each query separately. Accepts decimals, for example `1.5`."
+    },
     "vnode": {
-      "ui:placeholder": "To use this option, first create a Virtual Node and then reference its name here."
+      "ui:placeholder": "pgbouncer-server",
+      "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
     },
     "ha": {
       "ui:help": "If the job's `vnode` option names a virtual node, the job is shared through that node: set high availability on the virtual node and leave this section empty. Otherwise set it here, also for a job that creates its own node. How this collector identifies a job is on its integration page.",
@@ -119,15 +127,31 @@
         "ui:placeholder": "dc1"
       }
     },
-    "autodetection_retry": {
-      "ui:help": "This option determines how frequently (in seconds) Netdata will retry data collection jobs that failed initially, with the value of 60 meaning it retries to start data collection jobs every 60 seconds, while setting it to 0 disables this retry mechanism entirely."
-    },
-    "dsn": {
-      "ui:placeholder": "postgres://username:password@host:port/dbname",
-      "ui:widget": "password"
-    },
-    "timeout": {
-      "ui:help": "Accepts decimals for precise control (e.g., type 1.5 for 1.5 seconds)."
+    "ui:flavour": "tabs",
+    "ui:options": {
+      "tabs": [
+        {
+          "title": "Target",
+          "fields": [
+            "dsn",
+            "timeout"
+          ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every",
+            "autodetection_retry"
+          ]
+        },
+        {
+          "title": "Virtual Node",
+          "fields": [
+            "vnode",
+            "ha"
+          ]
+        }
+      ]
     }
   }
 }
