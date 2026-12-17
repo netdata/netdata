@@ -4,11 +4,10 @@ package clickhousefunc
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
@@ -16,6 +15,7 @@ import (
 
 const (
 	topQueriesMethodID      = "top-queries"
+	topQueriesHelp          = "Top SQL queries from ClickHouse system.query_log"
 	topQueriesMaxTextLength = 4096
 )
 
@@ -24,290 +24,185 @@ func topQueriesFunctionConfig() funcapi.FunctionConfig {
 		ID:             topQueriesMethodID,
 		Name:           "Top Queries",
 		UpdateEvery:    10,
-		Help:           "Top SQL queries from ClickHouse system.query_log",
+		Help:           topQueriesHelp,
 		RequireCloud:   true,
 		RequiredParams: []funcapi.ParamConfig{funcapi.BuildSortParam(topQueriesColumns)},
 	}
 }
 
-// topQueriesColumn defines a column for ClickHouse top-queries function.
-// Embeds funcapi.ColumnMeta for UI display and adds collector-specific fields.
-type topQueriesColumn struct {
-	funcapi.ColumnMeta
-
-	// Data access
-	DBColumn   string // Column name in system.query_log (empty = computed)
-	SelectExpr string // SQL expression for SELECT
-
-	// Sort parameter metadata
-	sortOpt     bool   // Include in __sort parameter options
-	sortLbl     string // Display label for sort option
-	defaultSort bool   // Default sort option
-}
-
-// funcapi.SortableColumn interface implementation for topQueriesColumn.
-func (c topQueriesColumn) IsSortOption() bool  { return c.sortOpt }
-func (c topQueriesColumn) SortLabel() string   { return c.sortLbl }
-func (c topQueriesColumn) IsDefaultSort() bool { return c.defaultSort }
-func (c topQueriesColumn) ColumnName() string  { return c.Name }
-func (c topQueriesColumn) SortColumn() string  { return "" }
-
-var topQueriesColumns = []topQueriesColumn{
-	{ColumnMeta: funcapi.ColumnMeta{Name: "queryId", Tooltip: "Query ID", Type: funcapi.FieldTypeString, Visible: false, Sort: funcapi.FieldSortAscending, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect, UniqueKey: true, Sortable: true}, DBColumn: "normalized_query_hash", SelectExpr: "toString(normalized_query_hash)"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "query", Tooltip: "Query", Type: funcapi.FieldTypeString, Visible: true, Transform: funcapi.FieldTransformSQL, Sort: funcapi.FieldSortAscending, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect, Sticky: true, FullWidth: true, Sortable: true}, DBColumn: "query", SelectExpr: "any(query)"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "database", Tooltip: "Database", Type: funcapi.FieldTypeString, Visible: true, Sort: funcapi.FieldSortAscending, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect, GroupBy: &funcapi.GroupByOptions{IsDefault: true}, Sortable: true}, DBColumn: "current_database", SelectExpr: "any(current_database)"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "user", Tooltip: "User", Type: funcapi.FieldTypeString, Visible: true, Sort: funcapi.FieldSortAscending, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect, GroupBy: &funcapi.GroupByOptions{}, Sortable: true}, DBColumn: "user", SelectExpr: "any(user)"},
-
-	{ColumnMeta: funcapi.ColumnMeta{Name: "calls", Tooltip: "Calls", Type: funcapi.FieldTypeInteger, Visible: true, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Chart: &funcapi.ChartOptions{Group: "Calls", Title: "Number of Calls", IsDefault: true}, Sortable: true}, SelectExpr: "count()", sortOpt: true, sortLbl: "Top queries by Number of Calls"},
-
-	{ColumnMeta: funcapi.ColumnMeta{Name: "totalTime", Tooltip: "Total Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Visible: true, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Chart: &funcapi.ChartOptions{Group: "Time", Title: "Execution Time", IsDefault: true}, Sortable: true}, DBColumn: "query_duration_ms", SelectExpr: "sum(query_duration_ms)", sortOpt: true, defaultSort: true, sortLbl: "Top queries by Total Execution Time"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "avgTime", Tooltip: "Avg Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Visible: true, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummaryMean, Filter: funcapi.FieldFilterRange, Chart: &funcapi.ChartOptions{Group: "Time", Title: "Execution Time"}, Sortable: true}, DBColumn: "query_duration_ms", SelectExpr: "avg(query_duration_ms)", sortOpt: true, sortLbl: "Top queries by Average Execution Time"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "minTime", Tooltip: "Min Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Visible: false, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummaryMin, Filter: funcapi.FieldFilterRange, Chart: &funcapi.ChartOptions{Group: "Time", Title: "Execution Time"}, Sortable: true}, DBColumn: "query_duration_ms", SelectExpr: "min(query_duration_ms)"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "maxTime", Tooltip: "Max Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Visible: false, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummaryMax, Filter: funcapi.FieldFilterRange, Chart: &funcapi.ChartOptions{Group: "Time", Title: "Execution Time"}, Sortable: true}, DBColumn: "query_duration_ms", SelectExpr: "max(query_duration_ms)"},
-
-	{ColumnMeta: funcapi.ColumnMeta{Name: "readRows", Tooltip: "Read Rows", Type: funcapi.FieldTypeInteger, Visible: true, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Chart: &funcapi.ChartOptions{Group: "Rows", Title: "Rows"}, Sortable: true}, DBColumn: "read_rows", SelectExpr: "sum(read_rows)", sortOpt: true, sortLbl: "Top queries by Rows Read"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "readBytes", Tooltip: "Read Bytes", Type: funcapi.FieldTypeInteger, Visible: true, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Chart: &funcapi.ChartOptions{Group: "Bytes", Title: "Bytes"}, Sortable: true}, DBColumn: "read_bytes", SelectExpr: "sum(read_bytes)"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "writtenRows", Tooltip: "Written Rows", Type: funcapi.FieldTypeInteger, Visible: false, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Chart: &funcapi.ChartOptions{Group: "Rows", Title: "Rows"}, Sortable: true}, DBColumn: "written_rows", SelectExpr: "sum(written_rows)"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "writtenBytes", Tooltip: "Written Bytes", Type: funcapi.FieldTypeInteger, Visible: false, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Chart: &funcapi.ChartOptions{Group: "Bytes", Title: "Bytes"}, Sortable: true}, DBColumn: "written_bytes", SelectExpr: "sum(written_bytes)"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "resultRows", Tooltip: "Result Rows", Type: funcapi.FieldTypeInteger, Visible: true, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Chart: &funcapi.ChartOptions{Group: "Rows", Title: "Rows"}, Sortable: true}, DBColumn: "result_rows", SelectExpr: "sum(result_rows)"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "resultBytes", Tooltip: "Result Bytes", Type: funcapi.FieldTypeInteger, Visible: false, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Chart: &funcapi.ChartOptions{Group: "Bytes", Title: "Bytes"}, Sortable: true}, DBColumn: "result_bytes", SelectExpr: "sum(result_bytes)"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "memoryUsage", Tooltip: "Max Memory", Type: funcapi.FieldTypeFloat, Visible: false, Transform: funcapi.FieldTransformNumber, DecimalPoints: 0, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummaryMax, Filter: funcapi.FieldFilterRange, Chart: &funcapi.ChartOptions{Group: "Memory", Title: "Memory"}, Sortable: true}, DBColumn: "memory_usage", SelectExpr: "max(memory_usage)"},
-}
-
-type topQueriesJSONResponse struct {
-	Data []map[string]any `json:"data"`
-}
-
-// Deps executes ClickHouse queries with the job's HTTP settings.
-type Deps interface {
-	QueryJSON(ctx context.Context, query string, dest any) error
-}
-
-// Config holds the resolved Top Queries settings for one job.
-type Config struct {
-	Disabled bool
-	Limit    int
-	Timeout  time.Duration
-}
-
+// funcTopQueries aggregates the finished queries of system.query_log by query pattern.
 type funcTopQueries struct {
-	deps Deps
-	cfg  Config
+	router *router
 }
 
-func Methods() []funcapi.FunctionConfig {
-	return []funcapi.FunctionConfig{topQueriesFunctionConfig()}
-}
-
-func New(deps Deps, cfg Config) funcapi.MethodHandler {
-	return &funcTopQueries{deps: deps, cfg: cfg}
-}
-
-// MethodParams implements funcapi.MethodHandler.
-func (f *funcTopQueries) MethodParams(ctx context.Context, method string) ([]funcapi.ParamConfig, error) {
-	switch method {
-	case topQueriesMethodID:
-		if f.cfg.Disabled {
-			return nil, fmt.Errorf("top-queries function disabled in configuration")
-		}
-		return f.methodParams(ctx)
-	default:
-		return nil, fmt.Errorf("unknown method: %s", method)
+func newFuncTopQueries(r *router) *funcTopQueries {
+	return &funcTopQueries{
+		router: r,
 	}
 }
 
-// Handle implements funcapi.MethodHandler.
-func (f *funcTopQueries) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
-	switch method {
-	case topQueriesMethodID:
-		if f.cfg.Disabled {
-			return funcapi.UnavailableResponse("top-queries function has been disabled in configuration")
-		}
-		queryCtx, cancel := context.WithTimeout(ctx, f.cfg.Timeout)
-		defer cancel()
-		return f.collectData(queryCtx, params.Column("__sort"))
-	default:
-		return funcapi.NotFoundResponse(method)
+// Compile-time interface check.
+var _ funcapi.MethodHandler = (*funcTopQueries)(nil)
+
+func (f *funcTopQueries) MethodParams(ctx context.Context, _ string) ([]funcapi.ParamConfig, error) {
+	if f.router.cfg.TopQueries.Disabled {
+		return nil, errors.New("top-queries function disabled in configuration")
 	}
-}
-
-// Cleanup implements funcapi.MethodHandler.
-func (f *funcTopQueries) Cleanup(ctx context.Context) {}
-
-func (f *funcTopQueries) methodParams(ctx context.Context) ([]funcapi.ParamConfig, error) {
-	available, err := f.detectQueryLogColumns(ctx)
+	logColumns, err := f.queryLogColumns(ctx)
 	if err != nil {
 		return nil, err
 	}
-	cols := f.buildAvailableColumns(available)
-	if len(cols) == 0 {
-		return nil, fmt.Errorf("no columns available in system.query_log")
-	}
-	return []funcapi.ParamConfig{funcapi.BuildSortParam(cols)}, nil
+	return []funcapi.ParamConfig{funcapi.BuildSortParam(supportedColumns(logColumns))}, nil
 }
 
-func (f *funcTopQueries) detectQueryLogColumns(ctx context.Context) (map[string]bool, error) {
-	query := `
-SELECT name
-FROM system.columns
-WHERE database = 'system' AND table = 'query_log'
-FORMAT JSON`
-
-	var resp topQueriesJSONResponse
-	if err := f.deps.QueryJSON(ctx, query, &resp); err != nil {
-		return nil, fmt.Errorf("failed to query system.columns: %w", err)
+func (f *funcTopQueries) Handle(
+	ctx context.Context,
+	_ string,
+	params funcapi.ResolvedParams,
+) *funcapi.FunctionResponse {
+	if f.router.cfg.TopQueries.Disabled {
+		return funcapi.UnavailableResponse("top-queries function has been disabled in configuration")
 	}
 
-	cols := make(map[string]bool, len(resp.Data))
-	for _, row := range resp.Data {
-		if name, ok := row["name"].(string); ok {
-			cols[name] = true
-		}
-	}
-	if len(cols) == 0 {
-		return nil, fmt.Errorf("system.query_log not available")
-	}
-	return cols, nil
-}
+	ctx, cancel := context.WithTimeout(ctx, f.router.cfg.topQueriesTimeout())
+	defer cancel()
 
-func (f *funcTopQueries) collectData(ctx context.Context, sortColumn string) *funcapi.FunctionResponse {
-	availableCols, err := f.detectQueryLogColumns(ctx)
+	logColumns, err := f.queryLogColumns(ctx)
 	if err != nil {
 		return funcapi.ErrorResponse(503, "system.query_log not available: %v", err)
 	}
 
-	cols := f.buildAvailableColumns(availableCols)
-	if len(cols) == 0 {
-		return funcapi.ErrorResponse(500, "no columns available in system.query_log")
-	}
+	columns := supportedColumns(logColumns)
+	columnSet := topQueriesColumnSet(columns)
+	sortColumn := resolveSortColumn(params.Column("__sort"), columnSet)
 
-	cs := f.columnSet(cols)
-	sortColumn = f.mapAndValidateSortColumn(sortColumn, cs)
-
-	limit := f.cfg.Limit
-
-	groupKey := "normalized_query_hash"
-	if !availableCols[groupKey] {
-		groupKey = "query"
-	}
-
-	selectParts := make([]string, 0, len(cols))
-	for _, col := range cols {
-		selectParts = append(selectParts, fmt.Sprintf("%s AS `%s`", col.SelectExpr, col.Name))
-	}
-
-	query := fmt.Sprintf(`
-SELECT %s
-FROM system.query_log
-WHERE type = 'QueryFinish'
-GROUP BY %s
-ORDER BY `+"`%s`"+` DESC
-LIMIT %d
-FORMAT JSON
-`, strings.Join(selectParts, ", "), groupKey, sortColumn, limit)
-
-	var resp topQueriesJSONResponse
-	if err := f.deps.QueryJSON(ctx, query, &resp); err != nil {
-		if ctx.Err() == context.DeadlineExceeded {
+	var result queryResult
+	query := buildTopQueriesSQL(columns, groupColumn(logColumns), sortColumn, f.router.cfg.topQueriesLimit())
+	if err := f.router.deps.QueryJSON(ctx, query, &result); err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return funcapi.ErrorResponse(504, "query timed out")
 		}
 		return funcapi.ErrorResponse(500, "query failed: %v", err)
 	}
 
-	data := make([][]any, 0, len(resp.Data))
-	for _, rowMap := range resp.Data {
-		row := make([]any, len(cols))
-		for i, col := range cols {
-			row[i] = f.normalizeValue(col, rowMap[col.Name])
-		}
-		data = append(data, row)
-	}
-
 	return &funcapi.FunctionResponse{
 		Status:            200,
-		Help:              "Top SQL queries from ClickHouse system.query_log",
-		Columns:           cs.BuildColumns(),
-		Data:              data,
+		Help:              topQueriesHelp,
+		Columns:           columnSet.BuildColumns(),
+		Data:              result.rows(columns),
 		DefaultSortColumn: sortColumn,
-		RequiredParams:    []funcapi.ParamConfig{funcapi.BuildSortParam(cols)},
-		ChartingConfig:    cs.BuildCharting(),
+		RequiredParams:    []funcapi.ParamConfig{funcapi.BuildSortParam(columns)},
+		ChartingConfig:    columnSet.BuildCharting(),
 	}
 }
 
-func (f *funcTopQueries) columnSet(cols []topQueriesColumn) funcapi.ColumnSet[topQueriesColumn] {
-	return funcapi.Columns(cols, func(c topQueriesColumn) funcapi.ColumnMeta { return c.ColumnMeta })
-}
+func (f *funcTopQueries) Cleanup(context.Context) {}
 
-func (f *funcTopQueries) buildAvailableColumns(available map[string]bool) []topQueriesColumn {
-	var cols []topQueriesColumn
-	for _, col := range topQueriesColumns {
-		if col.DBColumn == "" || available[col.DBColumn] {
-			cols = append(cols, col)
+// queryLogColumns returns the columns of system.query_log, which depend on the server version. ClickHouse creates the
+// table after the first logged query, and lists its columns only to users with SELECT on it.
+func (f *funcTopQueries) queryLogColumns(ctx context.Context) (map[string]bool, error) {
+	const query = "SELECT name FROM system.columns WHERE database = 'system' AND table = 'query_log'"
+
+	var result queryResult
+	if err := f.router.deps.QueryJSON(ctx, query, &result); err != nil {
+		return nil, fmt.Errorf("failed to query system.columns: %w", err)
+	}
+
+	columns := make(map[string]bool, len(result.Data))
+	for _, row := range result.Data {
+		if name, ok := row["name"].(string); ok {
+			columns[name] = true
 		}
 	}
-	return cols
+	if len(columns) == 0 {
+		return nil, errors.New("the table does not exist or the user has no SELECT privilege on it")
+	}
+	return columns, nil
 }
 
-func (f *funcTopQueries) mapAndValidateSortColumn(input string, cs funcapi.ColumnSet[topQueriesColumn]) string {
-	if cs.ContainsColumn(input) {
-		return input
+// groupColumn returns the query pattern hash, or the query text on servers that do not log the hash.
+func groupColumn(logColumns map[string]bool) string {
+	if logColumns["normalized_query_hash"] {
+		return "normalized_query_hash"
 	}
-	if cs.ContainsColumn("totalTime") {
-		return "totalTime"
-	}
-	if cs.ContainsColumn("calls") {
-		return "calls"
-	}
-	names := cs.Names()
-	if len(names) > 0 {
-		return names[0]
-	}
-	return ""
+	return "query"
 }
 
-func (f *funcTopQueries) normalizeValue(col topQueriesColumn, v any) any {
-	switch col.Type {
+func resolveSortColumn(requested string, columns funcapi.ColumnSet[topQueriesColumn]) string {
+	for _, name := range []string{requested, "totalTime"} {
+		if columns.ContainsColumn(name) {
+			return name
+		}
+	}
+	return "calls" // does not need a column of system.query_log
+}
+
+func buildTopQueriesSQL(columns []topQueriesColumn, groupBy, sortBy string, limit int) string {
+	fields := make([]string, 0, len(columns))
+	for _, col := range columns {
+		fields = append(fields, fmt.Sprintf("%s AS `%s`", col.selectExpr, col.Name))
+	}
+	return fmt.Sprintf(
+		"SELECT %s FROM system.query_log WHERE type = 'QueryFinish' GROUP BY %s ORDER BY `%s` DESC LIMIT %d",
+		strings.Join(fields, ", "), groupBy, sortBy, limit,
+	)
+}
+
+// queryResult is a result in the JSON format of ClickHouse.
+type queryResult struct {
+	Data []map[string]any `json:"data"`
+}
+
+func (r queryResult) rows(columns []topQueriesColumn) [][]any {
+	rows := make([][]any, 0, len(r.Data))
+	for _, data := range r.Data {
+		row := make([]any, len(columns))
+		for i, col := range columns {
+			row[i] = col.cell(data[col.Name])
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// cell converts a JSON value to the type of the column. A value that does not fit the type becomes its zero value.
+func (c topQueriesColumn) cell(value any) any {
+	switch c.Type {
 	case funcapi.FieldTypeInteger:
-		switch val := v.(type) {
-		case float64:
-			return int64(val)
-		case json.Number:
-			if i, err := val.Int64(); err == nil {
-				return i
-			}
-		case string:
-			if i, err := strconv.ParseInt(val, 10, 64); err == nil {
-				return i
-			}
-		}
-		return int64(0)
+		return toInt(value)
 	case funcapi.FieldTypeFloat, funcapi.FieldTypeDuration:
-		switch val := v.(type) {
-		case float64:
-			return val
-		case json.Number:
-			if f, err := val.Float64(); err == nil {
-				return f
-			}
-		case string:
-			if f, err := strconv.ParseFloat(val, 64); err == nil {
-				return f
-			}
-		}
-		return float64(0)
-	default:
-		if s, ok := v.(string); ok {
-			if col.Name == "query" {
-				return strmutil.TruncateText(s, topQueriesMaxTextLength)
-			}
-			return s
-		}
-		if v == nil {
-			return ""
-		}
-		if col.Name == "query" {
-			return strmutil.TruncateText(fmt.Sprint(v), topQueriesMaxTextLength)
-		}
-		return fmt.Sprint(v)
+		return toFloat(value)
 	}
+	text, _ := value.(string)
+	if c.Name == "query" {
+		return strmutil.TruncateText(text, topQueriesMaxTextLength)
+	}
+	return text
+}
+
+// ClickHouse returns a 64-bit integer as a JSON string or as a number, depending on the server version and the
+// output_format_json_quote_64bit_integers setting.
+
+func toInt(value any) int64 {
+	switch v := value.(type) {
+	case float64:
+		return int64(v)
+	case string:
+		if i, err := strconv.ParseInt(v, 10, 64); err == nil {
+			return i
+		}
+	}
+	return 0
+}
+
+func toFloat(value any) float64 {
+	switch v := value.(type) {
+	case float64:
+		return v
+	case string:
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			return f
+		}
+	}
+	return 0
 }

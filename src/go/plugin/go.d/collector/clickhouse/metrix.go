@@ -4,73 +4,172 @@ package clickhouse
 
 import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
+// collectorMetrics has the instruments of the values that charts use.
 type collectorMetrics struct {
-	meter              metrix.SnapshotMeter
-	events             map[string]eventMetric
-	gauges             map[string]metrix.SnapshotGauge
-	asyncMetrics       map[string]metrix.SnapshotGauge
-	longestQuery       metrix.SnapshotGauge
-	diskFree, diskUsed metrix.SnapshotGauge
-	tables             map[tableID]tableMetrics
+	meter metrix.SnapshotMeter
+
+	// By the name in the system table.
+	events       map[string]metrix.SnapshotCounter // system.events
+	metrics      map[string]metrix.SnapshotGauge   // system.metrics
+	asyncMetrics map[string]metrix.SnapshotGauge   // system.asynchronous_metrics
+
+	longestQuery metrix.SnapshotGauge
+	diskFree     metrix.SnapshotGauge
+	diskUsed     metrix.SnapshotGauge
+
+	// tables has the gauges of the tables in the last poll. A server can have thousands of tables, and new gauges
+	// on every poll would take most of its allocations.
+	tables map[tableID]tableGauges
 }
 
-type eventMetric struct {
-	index   int
-	counter metrix.SnapshotCounter
-}
-
-func newCollectorMetrics(store metrix.CollectorStore) *collectorMetrics {
-	m := store.Write().SnapshotMeter("")
-	mx := &collectorMetrics{
-		meter:  m,
-		events: make(map[string]eventMetric, len(systemEvents)),
-		gauges: make(map[string]metrix.SnapshotGauge, len(systemMetrics)),
-		asyncMetrics: map[string]metrix.SnapshotGauge{
-			"Uptime":                   m.Gauge("async_metrics_Uptime"),
-			"MaxPartCountForPartition": m.Gauge("async_metrics_MaxPartCountForPartition"),
-			"ReplicasMaxAbsoluteDelay": m.Gauge("async_metrics_ReplicasMaxAbsoluteDelay"),
-		},
-		longestQuery: m.Gauge("LongestRunningQueryTime"),
-		diskFree:     m.Gauge("disk_free_space_bytes"),
-		diskUsed:     m.Gauge("disk_used_space_bytes"),
-	}
-	// These three totals include failures. The collection path subtracts them before observation.
-	for i, name := range systemEvents {
-		metric := name
-		switch name {
-		case "Query", "SelectQuery", "InsertQuery":
-			metric = "Successful" + name
-		}
-		mx.events[name] = eventMetric{index: i, counter: m.Counter("events_" + metric)}
-	}
-	for _, name := range systemMetrics {
-		mx.gauges[name] = m.Gauge("metrics_" + name)
-	}
-	return mx
-}
-
-type tableID struct {
-	database string
-	table    string
-}
-
-type tableMetrics struct {
+type tableGauges struct {
 	size  metrix.SnapshotGauge
 	parts metrix.SnapshotGauge
 	rows  metrix.SnapshotGauge
 }
 
-func (mx *collectorMetrics) table(id tableID) tableMetrics {
-	if t, ok := mx.tables[id]; ok {
-		return t
+func newCollectorMetrics(store metrix.CollectorStore) *collectorMetrics {
+	meter := store.Write().SnapshotMeter("")
+
+	m := &collectorMetrics{
+		meter: meter,
+
+		events:       make(map[string]metrix.SnapshotCounter, len(eventNames)),
+		metrics:      make(map[string]metrix.SnapshotGauge, len(metricNames)),
+		asyncMetrics: make(map[string]metrix.SnapshotGauge, len(asyncMetricNames)),
+
+		longestQuery: meter.Gauge("longest_running_query_time"),
+		diskFree:     meter.Gauge("disk_free_space_bytes"),
+		diskUsed:     meter.Gauge("disk_used_space_bytes"),
 	}
-	meter := mx.meter.WithLabels(
-		metrix.Label{Key: "database", Value: id.database},
-		metrix.Label{Key: "table", Value: id.table},
+
+	for _, name := range eventNames {
+		metric := "events_" + name
+		if _, ok := failedEvents[name]; ok {
+			metric = "events_Successful" + name
+		}
+		m.events[name] = meter.Counter(metric)
+	}
+	for _, name := range metricNames {
+		m.metrics[name] = meter.Gauge("metrics_" + name)
+	}
+	for _, name := range asyncMetricNames {
+		m.asyncMetrics[name] = meter.Gauge("async_metrics_" + name)
+	}
+
+	return m
+}
+
+func (m *collectorMetrics) newTableGauges(id tableID) tableGauges {
+	meter := m.meter.WithLabels(
+		metrix.Label{
+			Key:   "database",
+			Value: id.database,
+		},
+		metrix.Label{
+			Key:   "table",
+			Value: id.name,
+		},
 	)
-	return tableMetrics{
+	return tableGauges{
 		size:  meter.Gauge("table_size_bytes"),
 		parts: meter.Gauge("table_parts"),
 		rows:  meter.Gauge("table_rows"),
 	}
+}
+
+// failedEvents pairs the events that count all queries with the ones that count the failed queries among them.
+// The charts show successful and failed queries.
+var failedEvents = map[string]string{
+	"Query":       "FailedQuery",
+	"SelectQuery": "FailedSelectQuery",
+	"InsertQuery": "FailedInsertQuery",
+}
+
+var eventNames = []string{
+	"SlowRead",
+	"ReadBackoff",
+	"Query",
+	"FailedQuery",
+	"QueryTimeMicroseconds",
+	"SelectQuery",
+	"FailedSelectQuery",
+	"SelectQueryTimeMicroseconds",
+	"InsertQuery",
+	"FailedInsertQuery",
+	"InsertQueryTimeMicroseconds",
+	"QueryMemoryLimitExceeded",
+	"InsertedRows",
+	"InsertedBytes",
+	"DelayedInserts",
+	"DelayedInsertsMilliseconds",
+	"RejectedInserts",
+	"SelectedRows",
+	"SelectedBytes",
+	"SelectedParts",
+	"SelectedRanges",
+	"SelectedMarks",
+	"Merge",
+	"MergedRows",
+	"MergedUncompressedBytes",
+	"MergesTimeMilliseconds",
+	"MergeTreeDataWriterRows",
+	"MergeTreeDataWriterUncompressedBytes",
+	"MergeTreeDataWriterCompressedBytes",
+	"UncompressedCacheHits",
+	"UncompressedCacheMisses",
+	"MarkCacheHits",
+	"MarkCacheMisses",
+	"Seek",
+	"FileOpen",
+	"ReadBufferFromFileDescriptorReadBytes",
+	"WriteBufferFromFileDescriptorWriteBytes",
+	"ReadBufferFromFileDescriptorRead",
+	"WriteBufferFromFileDescriptorWrite",
+	"ReadBufferFromFileDescriptorReadFailed",
+	"WriteBufferFromFileDescriptorWriteFailed",
+	"DistributedConnectionTries",
+	"DistributedConnectionFailTry",
+	"DistributedConnectionFailAtAll",
+	"DistributedRejectedInserts",
+	"DistributedDelayedInserts",
+	"DistributedDelayedInsertsMilliseconds",
+	"DistributedSyncInsertionTimeoutExceeded",
+	"DistributedAsyncInsertionFailures",
+	"ReplicatedDataLoss",
+	"ReplicatedPartFetches",
+	"ReplicatedPartFailedFetches",
+	"ReplicatedPartMerges",
+	"ReplicatedPartFetchesOfMerged",
+}
+
+var metricNames = []string{
+	"Query",
+	"TCPConnection",
+	"HTTPConnection",
+	"MySQLConnection",
+	"PostgreSQLConnection",
+	"InterserverConnection",
+	"MemoryTracking",
+	"QueryPreempted",
+	"ReplicatedFetch",
+	"ReplicatedSend",
+	"ReplicatedChecks",
+	"ReadonlyReplica",
+	"PartsTemporary",
+	"PartsPreActive",
+	"PartsActive",
+	"PartsDeleting",
+	"PartsDeleteOnDestroy",
+	"PartsOutdated",
+	"PartsWide",
+	"PartsCompact",
+	"DistributedSend",
+	"DistributedFilesToInsert",
+}
+
+var asyncMetricNames = []string{
+	"Uptime",
+	"MaxPartCountForPartition",
+	replicaDelayMetric,
 }

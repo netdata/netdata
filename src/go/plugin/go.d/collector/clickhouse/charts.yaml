@@ -1,8 +1,9 @@
 version: v1
 context_namespace: clickhouse
 
-# Keep server charts across gaps. Retire disk and table charts on the first successful
-# inventory that no longer lists them.
+# A server value that is missing from a poll leaves a gap: its chart sets expire_after_cycles: 0. Events do not need it,
+# because the collector writes all of them on every poll. The charts of a disk or table go away at the first successful
+# poll that does not report it.
 groups:
   - family: conns
     metrics:
@@ -158,7 +159,7 @@ groups:
 
   - family: query latency
     metrics:
-      - LongestRunningQueryTime
+      - longest_running_query_time
       - events_QueryTimeMicroseconds
       - events_SelectQueryTimeMicroseconds
       - events_InsertQueryTimeMicroseconds
@@ -170,7 +171,7 @@ groups:
         lifecycle:
           expire_after_cycles: 0
         dimensions:
-          - selector: LongestRunningQueryTime
+          - selector: longest_running_query_time
             name: longest_query_time
             options:
               divisor: 1000
@@ -261,8 +262,8 @@ groups:
       - table_rows
     chart_defaults:
       instances:
-        # Every table has a database. Keep the _database_ separator in the ID so
-        # underscores in either name do not move the boundary between the two.
+        # Every table has a database. As an optional label, it adds "_database_" before its value in the chart ID, so
+        # names with underscores, such as b_c.a and c.a_b, do not make the ID of another table.
         by_labels: [table]
         optional_by_labels: [database]
     charts:

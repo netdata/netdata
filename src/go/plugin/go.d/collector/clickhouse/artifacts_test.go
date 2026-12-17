@@ -45,5 +45,7 @@ func TestArtifacts(t *testing.T) {
 		}
 	}
 	require.NoError(t, collecttest.CheckHealthAlertsMatchMetadataMetrics(alerts, module.Metrics,
-		collecttest.HealthAlertsCheck{ChartTemplate: template}))
+		collecttest.HealthAlertsCheck{
+			ChartTemplate: template,
+		}))
 }
