@@ -18,7 +18,7 @@ import (
 var unitStates = []string{"active", "inactive", "activating", "deactivating", "failed"}
 
 type unit struct {
-	fullName string // for example, "ssh.service"
+	fullName string // with decoded escapes, for example "ssh.service"
 	name     string // "ssh"
 	typ      string // "service"
 	state    string // "active"

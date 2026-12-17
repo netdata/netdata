@@ -55,7 +55,7 @@ modules:
           description: |
             - **Only loaded units have a chart.** systemd unloads a stopped unit if it is not enabled and no other unit needs it. Its chart then stops, and continues when the unit starts again. A failed unit stays loaded.
             - **A unit has no data while it reloads**, because its chart does not have this state.
-            - **Units of one job can share a chart** if their names differ only in dots and underscores, such as `app.web.service` and `app_web.service`. The chart then mixes the states of both units. To keep them apart, monitor them in separate jobs.
+            - **Units of one job can share a chart** if their names differ only in dots and underscores, such as `app.web.service` and `app_web.service`. The chart then mixes the states of both units. The same applies to unit files. To keep them apart, use separate jobs, and enter the exact name of only one of them in each job.
         performance_impact:
           description: |
             The default configuration has almost no impact: listing a few hundred units takes systemd about a millisecond.
@@ -143,7 +143,7 @@ modules:
               required: false
               group: Unit Files
               detailed_description: |
-                The list works like `include`. To see the names of your unit files, run `systemctl list-unit-files`.
+                The list works like `include`, but aliases also match, because each alias has its own file. To see the names of your unit files, run `systemctl list-unit-files`.
             - name: collect_unit_files_every
               description: How often to read the state of the unit files, in seconds.
               default_value: 300
@@ -163,7 +163,7 @@ modules:
               required: false
               group: Collection
               detailed_description: |
-                Set it for a job that monitors only units that can appear later. Without retries, a job that finds no loaded unit when Netdata starts stays off until you restart Netdata.
+                Set it for a job that monitors only units that can appear later. Without retries, a job that finds nothing to monitor when Netdata starts stays off until you restart Netdata or the job.
             - name: timeout
               description: D-Bus request timeout, in seconds.
               default_value: 2
@@ -238,7 +238,7 @@ modules:
               systemctl list-units --all | grep nginx
               ```
 
-              If the unit starts later than Netdata, also set `autodetection_retry`.
+              The column `LOAD` must show `loaded`. If the command prints nothing, the unit is not loaded, so start it. If it can start later than Netdata, also set `autodetection_retry`.
           - error: "parse '`file`': unknown file format: '`file`'"
             when: Netdata reads `go.d/systemdunits.conf`.
             cause: |
@@ -263,9 +263,9 @@ modules:
           - error: "connect to systemd: dial unix /run/systemd/private: connect: no such file or directory"
             when: Netdata runs in a container. The message can also end with `connection refused`.
             cause: |
-              The container has no access to the D-Bus system bus of the host.
+              The container has no access to the D-Bus system bus of the host. The directory `/run/dbus` is not mounted, or AppArmor blocks D-Bus.
             fix: |
-              Mount the directory `/run/dbus`, as described in Prerequisites, and create the container again.
+              Create the container again with both options from Prerequisites.
             source: https://github.com/netdata/netdata/issues/17099
           - error: "connect to systemd: system bus not found"
             cause: |
@@ -305,6 +305,16 @@ modules:
               systemd did not answer within `timeout`. The host is overloaded, or systemd is busy with another request.
             fix: |
               If the message appears often, increase `timeout`.
+          - error: "get systemd version: context deadline exceeded"
+            cause: |
+              systemd did not answer within `timeout` when the job started. The host is overloaded, or systemd is busy, for example while the host boots.
+            fix: |
+              Set `autodetection_retry`, so that the job tries again. If this does not help, increase `timeout`.
+          - error: "No charts appear, and the log shows no error"
+            cause: |
+              The stock job cannot start. Netdata does not log the reason for stock jobs.
+            fix: |
+              Run the collector in debug mode, as described in Diagnostics, and search for its error message on this page.
           - error: "No alert fires for a failed unit"
             cause: |
               The alerts for failed units are off by default.

@@ -7,8 +7,11 @@ package systemdunits
 import (
 	"context"
 	"os"
+	"path"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
@@ -225,6 +228,7 @@ func TestCollector_Collect(t *testing.T) {
 					installedUnitFile("l.service", "transient"),
 					installedUnitFile("m.service", "bad"),
 					installedUnitFile("n.service", "new-state"),
+					installedUnitFile("o.service", "MASKED"),
 					installedUnitFile("a.socket", "enabled"),
 				},
 			},
@@ -244,6 +248,7 @@ func TestCollector_Collect(t *testing.T) {
 				"unit file l.service": "transient",
 				"unit file m.service": "bad",
 				"unit file n.service": "none",
+				"unit file o.service": "masked",
 			},
 		},
 		"old systemd": {
@@ -406,32 +411,45 @@ func TestCollector_CanceledWhileListingUnitFiles(t *testing.T) {
 }
 
 func TestCollector_UnitFilesAreListedAtInterval(t *testing.T) {
-	systemd := &fakeSystemd{
-		version:   257,
-		unitFiles: []dbus.UnitFile{installedUnitFile("ssh.service", "enabled")},
-	}
-	c := newTestCollector(t, systemd)
-	c.CollectUnitFiles = true
-	require.NoError(t, c.Init(t.Context()))
-	charts := newTestCharts(t, c)
+	synctest.Test(t, func(t *testing.T) {
+		systemd := &fakeSystemd{
+			version:   257,
+			units:     []dbus.UnitStatus{loadedUnit("ssh.service", "active")},
+			unitFiles: []dbus.UnitFile{installedUnitFile("ssh.service", "enabled")},
+		}
+		c := newTestCollector(t, systemd)
+		c.CollectUnitFiles = true
+		require.NoError(t, c.Init(t.Context()))
+		charts := newTestCharts(t, c)
 
-	want := map[string]string{"unit file ssh.service": "enabled"}
-	assert.Equal(t, want, charts.collect())
+		require.NoError(t, c.Check(t.Context()))
+		systemd.unitFiles = []dbus.UnitFile{installedUnitFile("ssh.service", "masked")}
 
-	systemd.unitFiles = nil
-	assert.Equal(t, want, charts.collect())
-	assert.Equal(t, 1, systemd.calls[callListUnitFiles])
+		want := map[string]string{"ssh.service": "active", "unit file ssh.service": "enabled"}
+		assert.Equal(t, want, charts.collect())
+		time.Sleep(c.CollectUnitFilesEvery.Duration())
+		assert.Equal(t, want, charts.collect())
+		assert.Equal(t, 1, systemd.calls[callListUnitFiles])
 
-	c.nextUnitFileListing = c.nextUnitFileListing.Add(-c.CollectUnitFilesEvery.Duration())
-	assert.Empty(t, charts.collect())
-	assert.Equal(t, 2, systemd.calls[callListUnitFiles])
+		time.Sleep(time.Second)
+		systemd.failing = callListUnitFiles
+		want["unit file ssh.service"] = "gap"
+		assert.Equal(t, want, charts.collect())
+
+		// The next collection tries again, without waiting for the interval.
+		systemd.failing = ""
+		want["unit file ssh.service"] = "masked"
+		assert.Equal(t, want, charts.collect())
+		assert.Equal(t, want, charts.collect())
+		assert.Equal(t, 3, systemd.calls[callListUnitFiles])
+	})
 }
 
 func TestCollector_TransientPropertyIsQueriedOnce(t *testing.T) {
-	units := []dbus.UnitStatus{loadedUnit("job.service", "active")}
+	permanent, transient := loadedUnit("ssh.service", "active"), loadedUnit("job.service", "active")
 	systemd := &fakeSystemd{
 		version:   257,
-		units:     units,
+		units:     []dbus.UnitStatus{permanent, transient},
 		transient: []string{"job.service"},
 	}
 	c := newTestCollector(t, systemd)
@@ -439,17 +457,18 @@ func TestCollector_TransientPropertyIsQueriedOnce(t *testing.T) {
 	require.NoError(t, c.Init(t.Context()))
 	charts := newTestCharts(t, c)
 
+	require.NoError(t, c.Check(t.Context()))
 	for range 3 {
-		assert.Empty(t, charts.collect())
+		assert.Equal(t, map[string]string{"ssh.service": "active"}, charts.collect())
 	}
-	assert.Equal(t, 1, systemd.calls[callGetTransient])
+	assert.Equal(t, 2, systemd.calls[callGetTransient], "one request for each unit")
 
 	// A unit that comes back can be another unit with the same name.
-	systemd.units = nil
-	assert.Empty(t, charts.collect())
-	systemd.units, systemd.transient = units, nil
-	assert.Equal(t, map[string]string{"job.service": "active"}, charts.collect())
-	assert.Equal(t, 2, systemd.calls[callGetTransient])
+	systemd.units = []dbus.UnitStatus{permanent}
+	assert.Equal(t, map[string]string{"ssh.service": "active"}, charts.collect())
+	systemd.units, systemd.transient = []dbus.UnitStatus{permanent, transient}, nil
+	assert.Equal(t, map[string]string{"ssh.service": "active", "job.service": "active"}, charts.collect())
+	assert.Equal(t, 3, systemd.calls[callGetTransient])
 }
 
 func TestCollector_Cleanup(t *testing.T) {
@@ -536,7 +555,7 @@ func (tc *testCharts) collect() map[string]string {
 	for _, action := range collecttest.CollectPlan(tc.t, tc.collector, tc.engine).Actions {
 		switch action := action.(type) {
 		case chartengine.CreateChartAction:
-			tc.names[action.ChartID] = chartSubject(action)
+			tc.names[action.ChartID] = chartSubject(tc.t, action)
 		case chartengine.UpdateChartAction:
 			states[tc.names[action.ChartID]] = shownState(tc.t, action.Values)
 		case chartengine.RemoveChartAction:
@@ -547,12 +566,23 @@ func (tc *testCharts) collect() map[string]string {
 	return states
 }
 
-func chartSubject(chart chartengine.CreateChartAction) string {
-	if name, ok := chart.Labels["unit_file_name"]; ok {
+// chartSubject returns the unit or unit file of a chart, and checks that the chart has the labels for it.
+func chartSubject(t *testing.T, chart chartengine.CreateChartAction) string {
+	t.Helper()
+
+	if chart.Meta.Context == "systemd.unit_file_state" {
+		name := chart.Labels["unit_file_name"]
+		assert.Equal(t, map[string]string{
+			"unit_file_name": name,
+			"unit_file_type": strings.TrimPrefix(path.Ext(name), "."),
+		}, chart.Labels)
 		return "unit file " + name
 	}
+
+	name := chart.Labels["unit_name"]
+	assert.Equal(t, map[string]string{"unit_name": name}, chart.Labels)
 	typ := strings.TrimSuffix(strings.TrimPrefix(chart.Meta.Context, "systemd."), "_unit_state")
-	return chart.Labels["unit_name"] + "." + typ
+	return name + "." + typ
 }
 
 func shownState(t *testing.T, values []chartengine.UpdateDimensionValue) string {

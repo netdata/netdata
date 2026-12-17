@@ -124,7 +124,7 @@
       "ui:help": "Patterns work as in **Units to monitor**. Aliases are also accepted here, because each alias has its own file."
     },
     "autodetection_retry": {
-      "ui:help": "Set it if the units you monitor can appear after Netdata starts. A job cannot start while none of its units are loaded."
+      "ui:help": "Set it if the units you monitor can appear after Netdata starts. A job cannot start if it finds no loaded unit and no unit file."
     },
     "timeout": {
       "ui:help": "Each request to systemd has its own timeout. Increase it if systemd needs longer to read the unit files. You can enter decimals, for example `1.5`."
