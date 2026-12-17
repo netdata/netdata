@@ -1,0 +1,56 @@
+version: v1
+context_namespace: nginx
+
+# Keep the existing chart IDs and the default V1 display order.
+groups:
+  - family: connections
+    metrics:
+      - active
+      - reading
+      - writing
+      - waiting
+      - accepts
+      - handled
+    charts:
+      - id: connections
+        context: connections
+        title: Active Client Connections Including Waiting Connections
+        units: connections
+        dimensions:
+          - selector: active
+            name: active
+      - id: connections_statuses
+        context: connections_status
+        title: Active Connections Per Status
+        units: connections
+        priority: 70001
+        dimensions:
+          - selector: reading
+            name: reading
+          - selector: writing
+            name: writing
+          - selector: waiting
+            name: idle
+      - id: connections_accepted_handled
+        context: connections_accepted_handled
+        title: Accepted And Handled Connections
+        units: connections/s
+        priority: 70002
+        dimensions:
+          - selector: accepts
+            name: accepted
+          - selector: handled
+            name: handled
+
+  - family: requests
+    metrics:
+      - requests
+    charts:
+      - id: requests
+        context: requests
+        title: Client Requests
+        units: requests/s
+        priority: 70003
+        dimensions:
+          - selector: requests
+            name: requests

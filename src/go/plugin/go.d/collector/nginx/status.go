@@ -4,6 +4,8 @@ package nginx
 
 import (
 	"bufio"
+	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
@@ -11,137 +13,57 @@ import (
 	"strings"
 )
 
-const (
-	connActive  = "connActive"
-	connAccepts = "connAccepts"
-	connHandled = "connHandled"
-	requests    = "requests"
-	requestTime = "requestTime"
-	connReading = "connReading"
-	connWriting = "connWriting"
-	connWaiting = "connWaiting"
-)
-
-var (
-	nginxSeq = []string{
-		connActive,
-		connAccepts,
-		connHandled,
-		requests,
-		connReading,
-		connWriting,
-		connWaiting,
-	}
-	tengineSeq = []string{
-		connActive,
-		connAccepts,
-		connHandled,
-		requests,
-		requestTime,
-		connReading,
-		connWriting,
-		connWaiting,
-	}
-
-	reStatus = regexp.MustCompile(`^Active connections: ([0-9]+)\n[^\d]+([0-9]+) ([0-9]+) ([0-9]+) ?([0-9]+)?\nReading: ([0-9]+) Writing: ([0-9]+) Waiting: ([0-9]+)`)
-)
+var reStatus = regexp.MustCompile(`^Active connections: ([0-9]+)\n[^\d]+([0-9]+) ([0-9]+) ([0-9]+) ?([0-9]+)?\nReading: ([0-9]+) Writing: ([0-9]+) Waiting: ([0-9]+)`)
 
 type stubStatus struct {
-	Connections struct {
-		// The current number of active client connections including Waiting connections.
-		Active int64 `stm:"active"`
-
-		// The total number of accepted client connections.
-		Accepts int64 `stm:"accepts"`
-
-		// The total number of handled connections.
-		// Generally, the parameter value is the same as accepts unless some resource limits have been reached.
-		Handled int64 `stm:"handled"`
-
-		// The current number of connections where nginx is reading the request header.
-		Reading int64 `stm:"reading"`
-
-		// The current number of connections where nginx is writing the response back to the client.
-		Writing int64 `stm:"writing"`
-
-		// The current number of idle client connections waiting for a request.
-		Waiting int64 `stm:"waiting"`
-	} `stm:""`
-	Requests struct {
-		// The total number of client requests.
-		Total int64 `stm:"requests"`
-
-		// Note: tengine specific
-		// The total requests' response time, which is in millisecond
-		Time *int64 `stm:"request_time"`
-	} `stm:""`
+	active, reading, writing, waiting int64
+	accepts, handled, requests        int64
+	requestTime                       *int64 // Tengine only, cumulative response time in milliseconds.
 }
 
 func parseStubStatus(r io.Reader) (*stubStatus, error) {
 	sc := bufio.NewScanner(r)
-	var lines []string
-
+	// Even a Tengine line with four 64-bit totals fits in 128 bytes. Allow longer lines as before.
+	sc.Buffer(make([]byte, 128), bufio.MaxScanTokenSize)
+	var body strings.Builder
 	for sc.Scan() {
-		lines = append(lines, strings.Trim(sc.Text(), "\r\n "))
+		body.Write(bytes.Trim(sc.Bytes(), "\r\n "))
+		body.WriteByte('\n')
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("read stub status: %w", err)
 	}
 
-	parsed := reStatus.FindStringSubmatch(strings.Join(lines, "\n"))
-
-	if len(parsed) == 0 {
-		return nil, fmt.Errorf("can't parse '%v'", lines)
+	matches := reStatus.FindStringSubmatch(body.String())
+	if matches == nil {
+		return nil, errors.New("invalid stub status response")
 	}
 
-	parsed = parsed[1:]
-
-	var (
-		seq    []string
-		status stubStatus
-	)
-
-	switch len(parsed) {
-	default:
-		return nil, fmt.Errorf("invalid number of fields, got %d, expect %d or %d", len(parsed), len(nginxSeq), len(tengineSeq))
-	case len(nginxSeq):
-		seq = nginxSeq
-	case len(tengineSeq):
-		seq = tengineSeq
-	}
-
-	for i, key := range seq {
-		strValue := parsed[i]
-		if strValue == "" {
+	// The optional request_time capture is empty for NGINX. The remaining fields keep their positions.
+	fields := matches[1:]
+	var values [8]int64
+	for i, field := range fields {
+		if field == "" {
 			continue
 		}
-		value := mustParseInt(strValue)
-		switch key {
-		default:
-			return nil, fmt.Errorf("unknown key in seq : %s", key)
-		case connActive:
-			status.Connections.Active = value
-		case connAccepts:
-			status.Connections.Accepts = value
-		case connHandled:
-			status.Connections.Handled = value
-		case requests:
-			status.Requests.Total = value
-		case connReading:
-			status.Connections.Reading = value
-		case connWriting:
-			status.Connections.Writing = value
-		case connWaiting:
-			status.Connections.Waiting = value
-		case requestTime:
-			status.Requests.Time = &value
+		v, err := strconv.ParseInt(field, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("stub status field %d is out of range", i+1)
 		}
+		values[i] = v
 	}
 
-	return &status, nil
-}
-
-func mustParseInt(value string) int64 {
-	v, err := strconv.ParseInt(value, 10, 64)
-	if err != nil {
-		panic(err)
+	status := &stubStatus{
+		active:   values[0],
+		accepts:  values[1],
+		handled:  values[2],
+		requests: values[3],
+		reading:  values[5],
+		writing:  values[6],
+		waiting:  values[7],
 	}
-	return v
+	if fields[4] != "" {
+		status.requestTime = new(values[4])
+	}
+	return status, nil
 }

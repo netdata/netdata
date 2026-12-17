@@ -7,27 +7,20 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/netdata/netdata/go/plugins/pkg/stm"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
+func (c *Collector) fetchStubStatus(ctx context.Context) (*stubStatus, error) {
 	req, err := web.NewHTTPRequest(ctx, c.RequestConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create HTTP request: %w", err)
 	}
 
 	var status *stubStatus
-	var perr error
-
-	if err := web.DoHTTP(c.httpClient).Request(req, func(body io.Reader) error {
-		if status, perr = parseStubStatus(body); perr != nil {
-			return perr
-		}
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-
-	return stm.ToMap(status), nil
+	err = web.DoHTTP(c.httpClient).Request(req, func(body io.Reader) error {
+		var parseErr error
+		status, parseErr = parseStubStatus(body)
+		return parseErr
+	})
+	return status, err
 }
