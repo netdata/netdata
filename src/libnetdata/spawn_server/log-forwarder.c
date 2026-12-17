@@ -341,7 +341,7 @@ static ssize_t log_forwarder_read_entry(LOG_FORWARDER_ENTRY *entry) {
     BUFFER *wb = entry->wb;
 
     // the buffer never holds more than LOG_FORWARDER_MAX_LINE bytes: a full one is logged below and emptied
-    internal_fatal(wb->len >= LOG_FORWARDER_MAX_LINE, "Log forwarder: buffer of %zu bytes was not emptied", wb->len);
+    internal_fatal(wb->len >= LOG_FORWARDER_MAX_LINE, "Log forwarder: buffer of %zu bytes was not emptied", buffer_strlen(wb));
     size_t room = LOG_FORWARDER_MAX_LINE - wb->len;
     buffer_need_bytes(wb, room + 1); // + 1: buffer_tostring() of a full buffer must not grow it
 
