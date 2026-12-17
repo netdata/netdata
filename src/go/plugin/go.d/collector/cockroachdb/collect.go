@@ -3,159 +3,113 @@
 package cockroachdb
 
 import (
-	"errors"
-
 	"context"
+	"errors"
+	"fmt"
+
 	"github.com/netdata/netdata/go/plugins/pkg/prometheus"
-	"github.com/netdata/netdata/go/plugins/pkg/stm"
 )
 
-func validCockroachDBMetrics(scraped prometheus.Series) bool {
-	return scraped.FindByName("sql_restart_savepoint_count_internal").Len() > 0
-}
-
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
-	scraped, err := c.prom.ScrapeSeries(ctx)
+func (c *Collector) scrape(ctx context.Context) (prometheus.Series, error) {
+	series, err := c.prom.ScrapeSeries(ctx)
 	if err != nil {
+		return nil, fmt.Errorf("scrape CockroachDB metrics: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-
-	if !validCockroachDBMetrics(scraped) {
+	if len(series.FindByName("sql_restart_savepoint_count_internal")) == 0 {
 		return nil, errors.New("returned metrics aren't CockroachDB metrics")
 	}
+	if !hasMetrics(series) {
+		return nil, errors.New("no metrics collected")
+	}
+	return series, nil
+}
 
-	mx := collectScraped(scraped, metrics)
-	calcUsableCapacity(mx)
-	calcUnusableCapacity(mx)
-	calcTotalCapacityUsedPercentage(mx)
-	calcUsableCapacityUsedPercentage(mx)
-	calcRocksDBCacheHitRate(mx)
-	calcActiveReplicas(mx)
-	calcCPUUsagePercent(mx)
-
-	return stm.ToMap(mx), nil
+func hasMetrics(series prometheus.Series) bool {
+	for _, names := range [][]string{gaugeNames, counterNames} {
+		for _, name := range names {
+			if len(series.FindByName(name)) != 0 {
+				return true
+			}
+		}
+	}
+	// These two statement counts also identify a supported scrape, but have no chart.
+	return len(series.FindByName("sql_misc_count")) != 0 || len(series.FindByName("sql_misc_started_count")) != 0
 }
 
 const precision = 1000
 
-func collectScraped(scraped prometheus.Series, metricList []string) map[string]float64 {
-	mx := make(map[string]float64)
-	for _, name := range metricList {
-		for _, m := range scraped.FindByName(name) {
-			if isMetricFloat(name) {
-				mx[name] += m.Value * precision
-			} else {
-				mx[name] += m.Value
-			}
+func (m *collectorMetrics) write(series prometheus.Series) {
+	for name, gauge := range m.gauges {
+		if value, ok := sumMetric(series, name); ok {
+			gauge.Observe(value)
 		}
 	}
-	return mx
+	for name, counter := range m.counters {
+		if value, ok := sumMetric(series, name); ok {
+			counter.ObserveTotal(value)
+		}
+	}
+
+	m.writeCapacity(series)
+	hits, hasHits := sumMetric(series, "rocksdb_block_cache_hits")
+	misses, hasMisses := sumMetric(series, "rocksdb_block_cache_misses")
+	if hasHits && hasMisses {
+		m.cacheHitRate.Observe(percentage(hits, hits+misses))
+	}
+	total, _ := sumMetric(series, "replicas")
+	if quiescent, ok := sumMetric(series, "replicas_quiescent"); ok {
+		m.activeReplicas.Observe(total - quiescent)
+	}
 }
 
-func calcUsableCapacity(mx map[string]float64) {
-	if !hasAll(mx, metricCapacityAvailable, metricCapacityUsed) {
+func (m *collectorMetrics) writeCapacity(series prometheus.Series) {
+	available, hasAvailable := sumMetric(series, "capacity_available")
+	used, hasUsed := sumMetric(series, "capacity_used")
+	if !hasAvailable || !hasUsed {
 		return
 	}
-	available := mx[metricCapacityAvailable]
-	used := mx[metricCapacityUsed]
-
-	mx[metricCapacityUsable] = available + used
-}
-
-func calcUnusableCapacity(mx map[string]float64) {
-	if !hasAll(mx, metricCapacity, metricCapacityAvailable, metricCapacityUsed) {
-		return
-	}
-	total := mx[metricCapacity]
-	available := mx[metricCapacityAvailable]
-	used := mx[metricCapacityUsed]
-
-	mx[metricCapacityUnusable] = total - (available + used)
-}
-
-func calcTotalCapacityUsedPercentage(mx map[string]float64) {
-	if !hasAll(mx, metricCapacity, metricCapacityUnusable, metricCapacityUsed) {
-		return
-	}
-	total := mx[metricCapacity]
-	unusable := mx[metricCapacityUnusable]
-	used := mx[metricCapacityUsed]
-
-	if mx[metricCapacity] == 0 {
-		mx[metricCapacityUsedPercentage] = 0
-	} else {
-		mx[metricCapacityUsedPercentage] = (unusable + used) / total * 100 * precision
+	usable := available + used
+	m.usableCapacity.Observe(usable)
+	m.usableUsedPercent.Observe(percentage(used, usable))
+	if total, ok := sumMetric(series, "capacity"); ok {
+		unusable := total - usable
+		m.unusableCapacity.Observe(unusable)
+		m.usedPercent.Observe(percentage(unusable+used, total))
 	}
 }
 
-func calcUsableCapacityUsedPercentage(mx map[string]float64) {
-	if !hasAll(mx, metricCapacityUsable, metricCapacityUsed) {
-		return
+// The endpoint reports per-store series. Calculate node-wide ratios from their totals.
+func sumMetric(series prometheus.Series, name string) (float64, bool) {
+	samples := series.FindByName(name)
+	if len(samples) == 0 {
+		return 0, false
 	}
-	usable := mx[metricCapacityUsable]
-	used := mx[metricCapacityUsed]
-
-	if usable == 0 {
-		mx[metricCapacityUsableUsedPercentage] = 0
-	} else {
-		mx[metricCapacityUsableUsedPercentage] = used / usable * 100 * precision
-	}
-}
-
-func calcRocksDBCacheHitRate(mx map[string]float64) {
-	if !hasAll(mx, metricRocksDBBlockCacheHits, metricRocksDBBlockCacheMisses) {
-		return
-	}
-	hits := mx[metricRocksDBBlockCacheHits]
-	misses := mx[metricRocksDBBlockCacheMisses]
-
-	if sum := hits + misses; sum == 0 {
-		mx[metricRocksDBBlockCacheHitRate] = 0
-	} else {
-		mx[metricRocksDBBlockCacheHitRate] = hits / sum * 100 * precision
-	}
-}
-
-func calcActiveReplicas(mx map[string]float64) {
-	if !hasAll(mx, metricReplicasQuiescent) {
-		return
-	}
-	total := mx[metricReplicas]
-	quiescent := mx[metricReplicasQuiescent]
-
-	mx[metricReplicasActive] = total - quiescent
-}
-
-func calcCPUUsagePercent(mx map[string]float64) {
-	if hasAll(mx, metricSysCPUUserPercent) {
-		mx[metricSysCPUUserPercent] *= 100
-	}
-	if hasAll(mx, metricSysCPUSysPercent) {
-		mx[metricSysCPUSysPercent] *= 100
-	}
-	if hasAll(mx, metricSysCPUCombinedPercentNormalized) {
-		mx[metricSysCPUCombinedPercentNormalized] *= 100
-	}
-}
-
-func isMetricFloat(name string) bool {
-	// only Float metrics (see NewGaugeFloat64 in the cockroach repo):
-	// - GcPausePercent, CPUUserPercent, CPUCombinedPercentNorm, AverageQueriesPerSecond, AverageWritesPerSecond
+	// Scale each fractional sample before summing. The order affects truncation
+	// at integer boundaries, especially for CPU fractions converted to percent.
 	switch name {
-	case metricSysCPUUserPercent,
-		metricSysCPUSysPercent,
-		metricSysCPUCombinedPercentNormalized,
-		metricRebalancingQueriesPerSecond,
-		metricRebalancingWritesPerSecond:
-		return true
+	case "sys_cpu_user_percent", "sys_cpu_sys_percent", "sys_cpu_combined_percent_normalized":
+		return sumSamples(samples, precision) * 100, true
+	case "rebalancing_queriespersecond", "rebalancing_writespersecond":
+		return sumSamples(samples, precision), true
+	default:
+		return sumSamples(samples, 1), true
 	}
-	return false
 }
 
-func hasAll(mx map[string]float64, key string, rest ...string) bool {
-	_, ok := mx[key]
-	if len(rest) == 0 {
-		return ok
+func sumSamples(samples prometheus.Series, scale float64) float64 {
+	var total float64
+	for _, sample := range samples {
+		total += sample.Value * scale
 	}
-	return ok && hasAll(mx, rest[0], rest[1:]...)
+	return total
+}
+
+func percentage(part, total float64) float64 {
+	if total == 0 {
+		return 0
+	}
+	return part / total * 100 * precision
 }

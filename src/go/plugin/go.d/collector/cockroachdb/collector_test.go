@@ -9,95 +9,164 @@ import (
 	"os"
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
-
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-
-	dataExpectedMetrics, _   = os.ReadFile("testdata/metrics.txt")
-	dataUnexpectedMetrics, _ = os.ReadFile("testdata/non_cockroachdb.txt")
-)
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON":        dataConfigJSON,
-		"dataConfigYAML":        dataConfigYAML,
-		"dataExpectedMetrics":   dataExpectedMetrics,
-		"dataUnexpectedMetrics": dataUnexpectedMetrics,
-	} {
-		assert.NotNil(t, data, name)
-	}
+func readFile(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(name)
+	require.NoError(t, err)
+	require.NotEmpty(t, data)
+	return data
 }
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
-}
-
-func TestNew(t *testing.T) {
-	assert.Implements(t, (*collectorapi.CollectorV1)(nil), New())
+	collecttest.TestConfigurationSerialize(
+		t,
+		New(),
+		readFile(t, "testdata/config.json"),
+		readFile(t, "testdata/config.yaml"),
+	)
 }
 
 func TestCollector_Init(t *testing.T) {
-	collr := prepareCockroachDB()
-
-	assert.NoError(t, collr.Init(context.Background()))
-}
-
-func TestCollector_Init_ReturnsFalseIfConfigURLIsNotSet(t *testing.T) {
-	collr := prepareCockroachDB()
-	collr.URL = ""
-
-	assert.Error(t, collr.Init(context.Background()))
-}
-
-func TestCollector_Init_ReturnsFalseIfClientWrongTLSCA(t *testing.T) {
-	collr := prepareCockroachDB()
-	collr.ClientConfig.TLSConfig.TLSCA = "testdata/tls"
-
-	assert.Error(t, collr.Init(context.Background()))
-}
-
-func TestCollector_Check(t *testing.T) {
-	collr, srv := prepareClientServer(t)
-	defer srv.Close()
-
-	assert.NoError(t, collr.Check(context.Background()))
-}
-
-func TestCollector_Check_ReturnsFalseIfConnectionRefused(t *testing.T) {
-	collr := New()
-	collr.URL = "http://127.0.0.1:38001/metrics"
-	require.NoError(t, collr.Init(context.Background()))
-
-	assert.Error(t, collr.Check(context.Background()))
-}
-
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
+	for name, setup := range map[string]func(*Collector){
+		"empty URL":  func(c *Collector) { c.URL = "" },
+		"missing CA": func(c *Collector) { c.TLSCA = "testdata/missing.pem" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := New()
+			setup(c)
+			require.Error(t, c.Init(t.Context()))
+			c.Cleanup(t.Context())
+		})
+	}
 }
 
 func TestCollector_Cleanup(t *testing.T) {
-	assert.NotPanics(t, func() { New().Cleanup(context.Background()) })
+	c := New()
+	c.Cleanup(t.Context())
+	require.NoError(t, c.Init(t.Context()))
+	c.Cleanup(t.Context())
+	c.Cleanup(t.Context())
+}
+
+func TestArtifacts(t *testing.T) {
+	template := New().ChartTemplateYAML()
+	collecttest.AssertChartTemplateSchema(t, template)
+	spec, err := charttpl.DecodeYAML([]byte(template))
+	require.NoError(t, err)
+	require.NoError(t, spec.Validate())
+	_, err = chartengine.Compile(spec, 1)
+	require.NoError(t, err)
+
+	metadata := readFile(t, "metadata.yaml")
+	health := readFile(t, "../../../../../health/health.d/cockroachdb.conf")
+	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, template, nil)
+	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, template)
+	module, err := collecttest.DecodeMetadataModule(metadata, "")
+	require.NoError(t, err)
+	alerts := collecttest.ParseHealthAlerts(health)
+	// Alerts format ratios as percentages and range counts as numbers.
+	for i, alert := range alerts {
+		switch alert.Units {
+		case "%":
+			alerts[i].Units = "percentage"
+			if alert.Name == "cockroachdb_open_file_descriptors_limit" {
+				// The alert computes a percentage from a count and a chart variable.
+				alerts[i].Units = "fd"
+			}
+		case "num":
+			alerts[i].Units = "ranges"
+		}
+	}
+	assert.NoError(
+		t,
+		collecttest.CheckHealthAlertsMatchMetadataMetrics(
+			alerts,
+			module.Metrics,
+			collecttest.HealthAlertsCheck{
+				ChartTemplate: template,
+			},
+		),
+	)
+}
+
+const marker = "sql_restart_savepoint_count_internal 0\n"
+
+func TestCollector_Check(t *testing.T) {
+	c := testCollector(t, marker+"sys_uptime 100\n", marker+"sys_fd_open 3\n")
+	require.NoError(t, c.Check(t.Context()))
+	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]float64{"sys_fd_open": 3}, got)
+}
+
+func TestCollector_ScrapeFailure(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body    string
+		refused bool
+	}{
+		"unrecognized endpoint": {body: string(readFile(t, "testdata/non_cockroachdb.txt"))},
+		"no supported metrics":  {body: marker},
+		"malformed":             {body: "hello and\n goodbye"},
+		"not found":             {},
+		"connection refused":    {refused: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var c *Collector
+			if tc.refused {
+				srv := httptest.NewServer(http.NotFoundHandler())
+				srv.Close()
+				c = newCollectorAt(t, srv.URL)
+			} else {
+				c = testCollector(t, tc.body, tc.body)
+			}
+			require.Error(t, c.Check(t.Context()))
+			_, err := collecttest.CollectScalarSeries(c)
+			require.Error(t, err)
+			meta := c.MetricStore().Read().CollectMeta()
+			assert.Equal(t, metrix.CollectStatusFailed, meta.LastAttemptStatus)
+			assert.Zero(t, meta.LastSuccessSeq)
+		})
+	}
+}
+
+func TestCollector_Cancellation(t *testing.T) {
+	c := testCollector(t, marker+"sys_uptime 99\n")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
+	require.True(t, ok)
+	cc := store.CycleController()
+	cc.BeginCycle()
+	err := c.Collect(ctx)
+	cc.AbortCycle()
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Zero(t, store.Read().CollectMeta().LastSuccessSeq)
 }
 
 func TestCollector_Collect(t *testing.T) {
-	collr, srv := prepareClientServer(t)
-	defer srv.Close()
-
-	expected := map[string]int64{
+	c := testCollector(t, string(readFile(t, "testdata/metrics.txt")))
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	require.Equal(t, metrix.CollectStatusSuccess, c.MetricStore().Read().CollectMeta().LastAttemptStatus)
+	expected := map[string]float64{
 		"capacity":                                     64202351837184,
 		"capacity_available":                           40402062147584,
 		"capacity_unusable":                            23800157791684,
 		"capacity_usable":                              40402194045500,
-		"capacity_usable_used_percent":                 0,
+		"capacity_usable_used_percent":                 0.3264622605679772,
 		"capacity_used":                                131897916,
-		"capacity_used_percent":                        37070,
+		"capacity_used_percent":                        37070.744308490604,
 		"keybytes":                                     6730852,
 		"keycount":                                     119307,
 		"livebytes":                                    81979227,
@@ -124,8 +193,8 @@ func TestCollector_Collect(t *testing.T) {
 		"ranges_overreplicated":                        0,
 		"ranges_unavailable":                           0,
 		"ranges_underreplicated":                       0,
-		"rebalancing_queriespersecond":                 801,
-		"rebalancing_writespersecond":                  213023,
+		"rebalancing_queriespersecond":                 801.4446777604269,
+		"rebalancing_writespersecond":                  213023.61755221986,
 		"replicas":                                     34,
 		"replicas_active":                              0,
 		"replicas_leaders":                             7,
@@ -135,7 +204,7 @@ func TestCollector_Collect(t *testing.T) {
 		"requests_slow_latch":                          0,
 		"requests_slow_lease":                          0,
 		"requests_slow_raft":                           0,
-		"rocksdb_block_cache_hit_rate":                 92104,
+		"rocksdb_block_cache_hit_rate":                 92104.2407288692,
 		"rocksdb_block_cache_hits":                     94825,
 		"rocksdb_block_cache_misses":                   8129,
 		"rocksdb_block_cache_usage":                    39397184,
@@ -156,8 +225,6 @@ func TestCollector_Collect(t *testing.T) {
 		"sql_failure_count":                            0,
 		"sql_insert_count":                             0,
 		"sql_insert_started_count":                     0,
-		"sql_misc_count":                               0,
-		"sql_misc_started_count":                       0,
 		"sql_query_count":                              0,
 		"sql_query_started_count":                      0,
 		"sql_restart_savepoint_count":                  0,
@@ -181,11 +248,11 @@ func TestCollector_Collect(t *testing.T) {
 		"sql_update_started_count":                     0,
 		"sys_cgo_allocbytes":                           63363512,
 		"sys_cgocalls":                                 577778,
-		"sys_cpu_combined_percent_normalized":          851,
+		"sys_cpu_combined_percent_normalized":          851.8329571204728,
 		"sys_cpu_sys_ns":                               154420000000,
-		"sys_cpu_sys_percent":                          1403,
+		"sys_cpu_sys_percent":                          1403.0189881984256,
 		"sys_cpu_user_ns":                              227620000000,
-		"sys_cpu_user_percent":                         2004,
+		"sys_cpu_user_percent":                         2004.3128402834652,
 		"sys_fd_open":                                  47,
 		"sys_fd_softlimit":                             1048576,
 		"sys_gc_count":                                 279,
@@ -223,98 +290,145 @@ func TestCollector_Collect(t *testing.T) {
 		"valcount":                                     124081,
 	}
 
-	mx := collr.Collect(context.Background())
-
-	assert.Equal(t, expected, mx)
-
-	collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
+	require.Len(t, got, len(expected))
+	assert.InDeltaMapValues(t, expected, got, 0.000001)
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 }
 
-func TestCollector_Collect_ReturnsNilIfNotCockroachDBMetrics(t *testing.T) {
-	collr, srv := prepareClientServerNotCockroachDBMetricResponse(t)
-	defer srv.Close()
-
-	assert.Nil(t, collr.Collect(context.Background()))
+func TestCollector_Aggregation(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body string
+		want map[string]float64
+	}{
+		"sum stores before calculating ratios": {
+			body: `capacity{store="1"} 150
+capacity{store="2"} 250
+capacity_available{store="1"} 50
+capacity_available{store="2"} 100
+capacity_used{store="1"} 10
+capacity_used{store="2"} 40
+rocksdb_block_cache_hits{store="1"} 10
+rocksdb_block_cache_hits{store="2"} 20
+rocksdb_block_cache_misses{store="1"} 10
+rocksdb_block_cache_misses{store="2"} 0
+replicas{store="1"} 2
+replicas{store="2"} 8
+replicas_quiescent{store="1"} 1
+replicas_quiescent{store="2"} 2
+`,
+			want: map[string]float64{
+				"capacity": 400, "capacity_available": 150, "capacity_used": 50, "capacity_usable": 200,
+				"capacity_unusable": 200, "capacity_used_percent": 62500, "capacity_usable_used_percent": 25000,
+				"rocksdb_block_cache_hits": 30, "rocksdb_block_cache_misses": 10, "rocksdb_block_cache_hit_rate": 75000,
+				"replicas": 10, "replicas_quiescent": 3, "replicas_active": 7,
+			},
+		},
+		"fractional observations retain precision at the integer boundary": {
+			body: "sys_cpu_user_percent 0.00015\nrebalancing_queriespersecond{store=\"1\"} 0.01\nrebalancing_queriespersecond{store=\"2\"} 0.02\n",
+			want: map[string]float64{"sys_cpu_user_percent": 15, "rebalancing_queriespersecond": 30},
+		},
+		"measured zero": {
+			body: "capacity 0\ncapacity_used 0\ncapacity_available 0\nrocksdb_block_cache_hits 0\nrocksdb_block_cache_misses 0\n",
+			want: map[string]float64{
+				"capacity": 0, "capacity_available": 0, "capacity_used": 0, "capacity_usable": 0,
+				"capacity_unusable": 0, "capacity_used_percent": 0, "capacity_usable_used_percent": 0,
+				"rocksdb_block_cache_hits": 0, "rocksdb_block_cache_misses": 0, "rocksdb_block_cache_hit_rate": 0,
+			},
+		},
+		"only usable capacity known": {
+			body: "capacity_available 12\ncapacity_used 4\nrocksdb_block_cache_hits 0\nreplicas 4\n",
+			want: map[string]float64{"capacity_available": 12, "capacity_used": 4, "capacity_usable": 16, "capacity_usable_used_percent": 25000, "rocksdb_block_cache_hits": 0, "replicas": 4},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := testCollector(t, marker+tc.body)
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
 
-func TestCollector_Collect_ReturnsNilIfConnectionRefused(t *testing.T) {
-	collr := prepareCockroachDB()
-	require.NoError(t, collr.Init(context.Background()))
-
-	assert.Nil(t, collr.Collect(context.Background()))
+func TestCollector_GapsAndRecovery(t *testing.T) {
+	const full = marker + "sys_fd_open 3\nsys_fd_softlimit 100\n"
+	responses := []string{full, ""}
+	// Exceed both the default chart expiry and the store retention window.
+	for range 12 {
+		responses = append(responses, marker+"sys_uptime 1\n")
+	}
+	responses = append(responses, full)
+	c := testCollector(t, responses...)
+	engine, err := chartengine.New(chartengine.WithRuntimeStore(nil))
+	require.NoError(t, err)
+	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
+	var first, last []chartengine.UpdateChartAction
+	for i, body := range responses {
+		got, err := collecttest.CollectScalarSeries(c)
+		if body == "" {
+			require.Error(t, err)
+			assert.EqualValues(t, 1, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+			continue
+		}
+		require.NoError(t, err)
+		if body != full {
+			require.Equal(t, map[string]float64{"sys_uptime": 1}, got)
+		}
+		attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
+		require.NoError(t, err)
+		for _, action := range attempt.Plan().Actions {
+			switch a := action.(type) {
+			case chartengine.RemoveChartAction, chartengine.RemoveDimensionAction:
+				t.Fatalf("cycle %d retired a fixed series: %v", i, a)
+			case chartengine.UpdateChartAction:
+				if len(a.Variables) > 0 {
+					switch i {
+					case 0:
+						first = append(first, a)
+					case len(responses) - 1:
+						last = append(last, a)
+					default:
+						t.Fatalf("variable replayed on missing cycle %d", i)
+					}
+				}
+			}
+		}
+		require.NoError(t, attempt.Commit())
+	}
+	require.NotEmpty(t, first)
+	assert.Equal(t, []chartengine.UpdateVariableValue{{Name: "sys_fd_softlimit", Value: 100}}, first[0].Variables)
+	assert.Equal(t, first, last)
 }
 
-func TestCollector_Collect_ReturnsNilIfReceiveInvalidResponse(t *testing.T) {
-	collr, ts := prepareClientServerInvalidDataResponse(t)
-	defer ts.Close()
-
-	assert.Nil(t, collr.Collect(context.Background()))
-}
-
-func TestCollector_Collect_ReturnsNilIfReceiveResponse404(t *testing.T) {
-	collr, ts := prepareClientServerResponse404(t)
-	defer ts.Close()
-
-	assert.Nil(t, collr.Collect(context.Background()))
-}
-
-func prepareCockroachDB() *Collector {
-	collr := New()
-	collr.URL = "http://127.0.0.1:38001/metrics"
-	return collr
-}
-
-func prepareClientServer(t *testing.T) (*Collector, *httptest.Server) {
+func testCollector(t *testing.T, bodies ...string) *Collector {
 	t.Helper()
-	ts := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write(dataExpectedMetrics)
-		}))
-
-	collr := New()
-	collr.URL = ts.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, ts
+	replies := make(chan string, len(bodies))
+	for _, body := range bodies {
+		replies <- body
+	}
+	close(replies)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, ok := <-replies
+		if !ok {
+			t.Error("unexpected scrape")
+		}
+		if body == "" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return newCollectorAt(t, srv.URL)
 }
 
-func prepareClientServerNotCockroachDBMetricResponse(t *testing.T) (*Collector, *httptest.Server) {
+func newCollectorAt(t *testing.T, url string) *Collector {
 	t.Helper()
-	ts := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write(dataUnexpectedMetrics)
-		}))
-
-	collr := New()
-	collr.URL = ts.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, ts
-}
-
-func prepareClientServerInvalidDataResponse(t *testing.T) (*Collector, *httptest.Server) {
-	t.Helper()
-	ts := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte("hello and\n goodbye"))
-		}))
-
-	collr := New()
-	collr.URL = ts.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, ts
-}
-
-func prepareClientServerResponse404(t *testing.T) (*Collector, *httptest.Server) {
-	t.Helper()
-	ts := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusNotFound)
-		}))
-
-	collr := New()
-	collr.URL = ts.URL
-	require.NoError(t, collr.Init(context.Background()))
-	return collr, ts
+	creator, ok := collectorapi.DefaultRegistry.Lookup("cockroachdb")
+	require.True(t, ok)
+	c := creator.CreateV2().(*Collector)
+	c.UpdateEvery = creator.Defaults.UpdateEvery
+	c.URL = url
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c
 }

@@ -275,103 +275,117 @@ modules:
 
             Query text is truncated at 4096 characters for display purposes.
           parameters:
+            - id: __job
+              name: Instance
+              type: select
+              description: Select the CockroachDB collection job.
+              required: false
+              default: First available job
+              options: []
             - id: __sort
               name: Filter By
               description: Select the primary sort column. Options include total time, executions, rows read, rows written, and more. Defaults to total time to focus on most resource-intensive queries.
               type: select
               required: true
               default: totalTime
-              options: []
+              options:
+                - {id: executions, name: Top queries by Executions}
+                - {id: totalTime, name: Top queries by Total Time, default: true}
+                - {id: meanTime, name: Top queries by Mean Time}
+                - {id: rowsRead, name: Top queries by Rows Read}
+                - {id: rowsWritten, name: Top queries by Rows Written}
+                - {id: rowsReturned, name: Top queries by Rows Returned}
+                - {id: bytesRead, name: Top queries by Bytes Read}
           returns:
             description: Aggregated SQL statement statistics grouped by fingerprint. Each row represents a unique query pattern with cumulative metrics across all executions.
             columns:
-              - name: Fingerprint ID
+              - name: fingerprintId
                 type: string
                 unit: ""
                 visibility: hidden
                 description: "Unique hash identifier for the normalized query pattern. Queries with identical structure but different literal values share the same fingerprint."
-              - name: Query
+              - name: query
                 type: string
                 unit: ""
                 description: "Normalized SQL statement text with literals replaced. Truncated to 4096 characters."
-              - name: Database
+              - name: database
                 type: string
                 unit: ""
                 description: "Database name where the query was executed. Empty for queries without database context."
-              - name: Application
+              - name: application
                 type: string
                 unit: ""
                 description: "Application name that executed the query. Useful for identifying query sources across services."
-              - name: Statement Type
+              - name: statementType
                 type: string
                 unit: ""
                 visibility: hidden
                 description: "Type of SQL statement (SELECT, INSERT, UPDATE, DELETE, etc.)."
-              - name: Distributed
+              - name: distributed
                 type: string
                 unit: ""
                 visibility: hidden
                 description: "Whether the query used DistSQL execution (true/false). Distributed queries span multiple nodes."
-              - name: Full Scan
+              - name: fullScan
                 type: string
                 unit: ""
                 visibility: hidden
                 description: "Whether the query performed a full table scan (true/false). Full scans may indicate missing indexes."
-              - name: Implicit Txn
+              - name: implicitTxn
                 type: string
                 unit: ""
                 visibility: hidden
                 description: "Whether the statement ran in an implicit transaction (true/false)."
-              - name: Vectorized
+              - name: vectorized
                 type: string
                 unit: ""
                 visibility: hidden
                 description: "Whether the query used vectorized execution (true/false). Vectorized execution improves performance for analytical queries."
-              - name: Executions
+              - name: executions
                 type: integer
                 unit: ""
                 description: "Total number of times this query pattern has been executed. High values indicate frequently run queries."
-              - name: Total Time
+              - name: totalTime
                 type: duration
                 unit: "milliseconds"
                 description: "Cumulative service latency across all executions (mean time × executions). High values indicate queries consuming significant cluster resources."
-              - name: Mean Time
+              - name: meanTime
                 type: duration
                 unit: "milliseconds"
                 description: "Average service latency per execution. Use this to compare typical performance across query patterns."
-              - name: Run Time
+              - name: runTime
                 type: duration
                 unit: "milliseconds"
                 visibility: hidden
                 description: "Average time spent executing the query after planning. Excludes parse and plan time."
-              - name: Plan Time
+              - name: planTime
                 type: duration
                 unit: "milliseconds"
                 visibility: hidden
                 description: "Average time spent generating the query execution plan. High values may indicate complex queries or stale statistics."
-              - name: Parse Time
+              - name: parseTime
                 type: duration
                 unit: "milliseconds"
                 visibility: hidden
                 description: "Average time spent parsing the SQL statement."
-              - name: Rows Read
+              - name: rowsRead
                 type: integer
                 unit: ""
                 description: "Total rows read across all executions. High values relative to rows returned suggest missing indexes or inefficient scans."
-              - name: Rows Written
+              - name: rowsWritten
                 type: integer
                 unit: ""
                 description: "Total rows written across all executions. Indicates write workload for INSERT, UPDATE, DELETE statements."
-              - name: Rows Returned
+              - name: rowsReturned
                 type: integer
                 unit: ""
                 description: "Total rows returned to clients across all executions. Compare with rows read to assess query efficiency."
-              - name: Bytes Read
+              - name: bytesRead
                 type: integer
                 unit: ""
                 visibility: hidden
                 description: "Total bytes read from storage across all executions. Indicates I/O load for the query pattern."
-              - name: Max Retries
+              - name: maxRetries
                 type: integer
                 unit: ""
                 visibility: hidden
@@ -424,63 +438,71 @@ modules:
 
             Query text is truncated at 4096 characters for display purposes.
           parameters:
+            - id: __job
+              name: Instance
+              type: select
+              description: Select the CockroachDB collection job.
+              required: false
+              default: First available job
+              options: []
             - id: __sort
               name: Filter By
               description: Select the primary sort column. Defaults to elapsed time to show longest-running queries first.
               type: select
               required: true
               default: elapsedMs
-              options: []
+              options:
+                - {id: elapsedMs, name: Running queries by Elapsed Time, default: true}
           returns:
             description: Real-time snapshot of currently executing SQL statements across all cluster nodes. Each row represents a single active query.
             columns:
-              - name: Query ID
+              - name: queryId
                 type: string
                 unit: ""
                 visibility: hidden
                 description: "Unique identifier for this specific query execution. Can be used with CANCEL QUERY if needed."
-              - name: Query
+              - name: query
                 type: string
                 unit: ""
                 description: "The SQL statement currently being executed. Truncated to 4096 characters."
-              - name: User
+              - name: user
                 type: string
                 unit: ""
                 description: "Database user executing the query. Useful for identifying workload by user."
-              - name: Application
+              - name: application
                 type: string
                 unit: ""
                 description: "Application name from the client connection. Helps identify which service is running the query."
-              - name: Client Address
+              - name: clientAddress
                 type: string
                 unit: ""
                 visibility: hidden
                 description: "IP address of the client connection. Useful for identifying query sources."
-              - name: Node ID
+              - name: nodeId
                 type: string
                 unit: ""
                 visibility: hidden
                 description: "CockroachDB node currently executing the query. Helps identify workload distribution."
-              - name: Session ID
+              - name: sessionId
                 type: string
                 unit: ""
                 visibility: hidden
                 description: "Session identifier for the connection. Multiple queries may share a session."
-              - name: Phase
+              - name: phase
                 type: string
                 unit: ""
                 description: "Current execution phase (executing, preparing, etc.). Indicates query progress."
-              - name: Distributed
+              - name: distributed
                 type: string
                 unit: ""
                 visibility: hidden
                 description: "Whether the query is using distributed execution across multiple nodes."
-              - name: Start Time
+              - name: startTime
                 type: string
                 unit: ""
                 visibility: hidden
                 description: "Timestamp when the query started executing."
-              - name: Elapsed
+              - name: elapsedMs
                 type: duration
                 unit: "milliseconds"
                 description: "Time elapsed since query started. High values indicate long-running queries that may need investigation."
@@ -526,7 +548,7 @@ modules:
             - name: cockroachdb.process_cpu_time_combined_percentage
               description: Combined CPU Time Percentage, Normalized 0-1 by Number of Cores
               unit: percentage
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: used
             - name: cockroachdb.process_cpu_time_percentage
@@ -580,7 +602,7 @@ modules:
               unit: iops
               chart_type: line
               dimensions:
-                - name: in_progress
+                - name: in progress
             - name: cockroachdb.host_network_bandwidth
               description: Host Network Cumulative Bandwidth
               unit: kilobits
@@ -600,7 +622,7 @@ modules:
               unit: nodes
               chart_type: line
               dimensions:
-                - name: live_nodes
+                - name: live nodes
             - name: cockroachdb.node_liveness_heartbeats
               description: Node Liveness Heartbeats
               unit: heartbeats
@@ -667,55 +689,55 @@ modules:
               unit: statements
               chart_type: line
               dimensions:
-                - name: ddl
+                - name: DDL
             - name: cockroachdb.sql_executed_ddl_statements
               description: SQL Executed DDL Statements
               unit: statements
               chart_type: line
               dimensions:
-                - name: ddl
+                - name: DDL
             - name: cockroachdb.sql_started_dml_statements
               description: SQL Started DML Statements
               unit: statements
               chart_type: stacked
               dimensions:
-                - name: select
-                - name: update
-                - name: delete
-                - name: insert
+                - name: SELECT
+                - name: UPDATE
+                - name: INSERT
+                - name: DELETE
             - name: cockroachdb.sql_executed_dml_statements
               description: SQL Executed DML Statements
               unit: statements
               chart_type: stacked
               dimensions:
-                - name: select
-                - name: update
-                - name: delete
-                - name: insert
+                - name: SELECT
+                - name: UPDATE
+                - name: INSERT
+                - name: DELETE
             - name: cockroachdb.sql_started_tcl_statements
               description: SQL Started TCL Statements
               unit: statements
               chart_type: stacked
               dimensions:
-                - name: begin
-                - name: commit
-                - name: rollback
-                - name: savepoint
-                - name: savepoint_cockroach_restart
-                - name: release_savepoint_cockroach_restart
-                - name: rollback_to_savepoint_cockroach_restart
+                - name: BEGIN
+                - name: COMMIT
+                - name: ROLLBACK
+                - name: SAVEPOINT
+                - name: SAVEPOINT cockroach_restart
+                - name: RELEASE SAVEPOINT cockroach_restart
+                - name: ROLLBACK TO SAVEPOINT cockroach_restart
             - name: cockroachdb.sql_executed_tcl_statements
               description: SQL Executed TCL Statements
               unit: statements
               chart_type: stacked
               dimensions:
-                - name: begin
-                - name: commit
-                - name: rollback
-                - name: savepoint
-                - name: savepoint_cockroach_restart
-                - name: release_savepoint_cockroach_restart
-                - name: rollback_to_savepoint_cockroach_restart
+                - name: BEGIN
+                - name: COMMIT
+                - name: ROLLBACK
+                - name: SAVEPOINT
+                - name: SAVEPOINT cockroach_restart
+                - name: RELEASE SAVEPOINT cockroach_restart
+                - name: ROLLBACK TO SAVEPOINT cockroach_restart
             - name: cockroachdb.sql_active_distributed_queries
               description: Active Distributed SQL Queries
               unit: queries
@@ -763,14 +785,14 @@ modules:
               unit: restarts
               chart_type: stacked
               dimensions:
-                - name: write_too_old
-                - name: write_too_old_multiple
-                - name: forwarded_timestamp
-                - name: possible_reply
-                - name: async_consensus_failure
-                - name: read_within_uncertainty_interval
+                - name: write too old
+                - name: write too old (multiple)
+                - name: forwarded timestamp (iso=serializable)
+                - name: possible reply
+                - name: async consensus failure
+                - name: read within uncertainty interval
                 - name: aborted
-                - name: push_failure
+                - name: push failure
                 - name: unknown
             - name: cockroachdb.ranges
               description: Ranges
@@ -801,9 +823,9 @@ modules:
               chart_type: stacked
               dimensions:
                 - name: generated
-                - name: applied_raft_initiated
-                - name: applied_learner
-                - name: applied_preemptive
+                - name: applied (raft-initiated)
+                - name: applied (learner)
+                - name: applied (preemptive)
             - name: cockroachdb.rocksdb_read_amplification
               description: RocksDB Read Amplification
               unit: reads/query
@@ -835,7 +857,7 @@ modules:
               unit: percentage
               chart_type: area
               dimensions:
-                - name: hit_rate
+                - name: hit rate
             - name: cockroachdb.rocksdb_sstables
               description: RocksDB SSTables
               unit: sstables
@@ -861,7 +883,7 @@ modules:
               chart_type: area
               dimensions:
                 - name: leaders
-                - name: not_leaseholders
+                - name: not leaseholders
             - name: cockroachdb.replicas_leaseholders
               description: Number of Leaseholders
               unit: leaseholders
@@ -874,13 +896,13 @@ modules:
               chart_type: stacked
               dimensions:
                 - name: gc
-                - name: replica_gc
+                - name: replica gc
                 - name: replication
                 - name: split
                 - name: consistency
-                - name: raft_log
-                - name: raft_snapshot
-                - name: time_series_maintenance
+                - name: raft log
+                - name: raft snapshot
+                - name: time series maintenance
             - name: cockroachdb.rebalancing_queries
               description: Rebalancing Average Queries
               unit: queries/s
@@ -916,9 +938,9 @@ modules:
               unit: requests
               chart_type: stacked
               dimensions:
-                - name: acquiring_latches
-                - name: acquiring_lease
-                - name: in_raft
+                - name: acquiring latches
+                - name: acquiring lease
+                - name: in raft
             - name: cockroachdb.code_heap_memory_usage
               description: Heap Memory Usage
               unit: KiB
