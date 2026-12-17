@@ -6,10 +6,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
 // Servers leave empty databases and, after CONFIG RESETSTAT, unused commands out of INFO. Their dimensions stay, with
@@ -23,9 +22,7 @@ func TestCollector_ChartsHaveGaps(t *testing.T) {
 	c := newTestCollector(client)
 	c.PingSamples = 0
 
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
+	engine := collecttest.NewChartEngine(t, c)
 
 	want := map[string][]string{
 		"redis_commands_calls":        {"CONFIG|GET"},
@@ -34,7 +31,7 @@ func TestCollector_ChartsHaveGaps(t *testing.T) {
 		"redis_database_keys":         {"db2"},
 		"redis_database_expires_keys": {"db2"},
 	}
-	plan := collectPlan(t, c, engine)
+	plan := collecttest.CollectPlan(t, c, engine)
 	assert.Equal(t, want, collectedDimensions(plan))
 	for _, action := range plan.Actions {
 		if create, ok := action.(chartengine.CreateChartAction); ok {
@@ -45,26 +42,15 @@ func TestCollector_ChartsHaveGaps(t *testing.T) {
 	client.info["all"] = server
 	// Longer than the metric store keeps a series and a chart lives without one by default.
 	for range 25 {
-		plan = collectPlan(t, c, engine)
+		plan = collecttest.CollectPlan(t, c, engine)
 		assertNoChartChanges(t, plan)
 		assert.Empty(t, collectedDimensions(plan))
 	}
 
 	client.info["all"] = server + stats
-	plan = collectPlan(t, c, engine)
+	plan = collecttest.CollectPlan(t, c, engine)
 	assertNoChartChanges(t, plan)
 	assert.Equal(t, want, collectedDimensions(plan))
-}
-
-func collectPlan(t *testing.T, c *Collector, engine *chartengine.Engine) chartengine.Plan {
-	t.Helper()
-	collectMetrics(t, c)
-
-	attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-	require.NoError(t, err)
-	plan := attempt.Plan()
-	require.NoError(t, attempt.Commit())
-	return plan
 }
 
 // collectedDimensions returns the dimensions with a value, by chart.

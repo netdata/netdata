@@ -422,9 +422,7 @@ func TestCollector_MetadataDocumentsEmittedDimensions(t *testing.T) {
 	require.NoError(t, collr.Collect(context.Background()))
 	require.NoError(t, cc.CommitCycleSuccess())
 
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(collr.ChartTemplateYAML()), 1))
+	engine := collecttest.NewChartEngine(t, collr)
 	attempt, err := engine.PreparePlan(collr.MetricStore().Read(metrix.ReadFlatten()))
 	require.NoError(t, err)
 

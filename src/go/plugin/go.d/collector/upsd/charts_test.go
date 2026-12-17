@@ -5,7 +5,6 @@ package upsd
 import (
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
@@ -21,7 +20,7 @@ func TestCollector_FullUnitCharts(t *testing.T) {
 		units: []upsUnit{unit},
 	})
 
-	plan := collectPlan(t, collr, newChartEngine(t, collr))
+	plan := collecttest.CollectPlan(t, collr, collecttest.NewChartEngine(t, collr))
 	templates, err := collecttest.ChartTemplateCharts(collr.ChartTemplateYAML())
 	require.NoError(t, err)
 
@@ -71,9 +70,9 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 		units: []upsUnit{unit, other},
 	}
 	collr := newTestCollector(t, conn)
-	engine := newChartEngine(t, collr)
+	engine := collecttest.NewChartEngine(t, collr)
 
-	first := collectPlan(t, collr, engine)
+	first := collecttest.CollectPlan(t, collr, engine)
 	require.Empty(t, createdChartID(first, "a", "upsd.ups_load"))
 	// Battery charge and runtime are charted for every UPS, as gaps until it reports them.
 	for context, dimension := range map[string]string{
@@ -93,7 +92,7 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 	// A reading that appears later gets its chart then.
 	unit.vars[varUpsLoad] = "22.5"
 	unit.vars[varUpsRealPowerNominal] = "400"
-	late := collectPlan(t, collr, engine)
+	late := collecttest.CollectPlan(t, collr, engine)
 	load := createdChartID(late, "a", "upsd.ups_load")
 	power := createdChartID(late, "a", "upsd.ups_load_usage")
 	require.NotEmpty(t, load)
@@ -112,7 +111,7 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 	// A reading that disappears leaves gaps for longer than the chart expiry.
 	delete(unit.vars, varUpsLoad)
 	for range 12 {
-		plan := collectPlan(t, collr, engine)
+		plan := collecttest.CollectPlan(t, collr, engine)
 		assertChartValue(t, plan, load, chartengine.UpdateDimensionValue{
 			Name:    "load",
 			IsEmpty: true,
@@ -133,7 +132,7 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 
 	// The next usable poll retires the UPS that left the list.
 	unit.vars[varUpsLoad] = "0"
-	recovery := collectPlan(t, collr, engine)
+	recovery := collecttest.CollectPlan(t, collr, engine)
 	assertChartValue(t, recovery, load, chartengine.UpdateDimensionValue{
 		Name: "load",
 	})
@@ -142,13 +141,13 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 
 	// An empty list retires every UPS.
 	conn.units = []upsUnit{}
-	empty := collectPlan(t, collr, engine)
+	empty := collecttest.CollectPlan(t, collr, engine)
 	assert.Contains(t, removedChartIDs(empty), load)
 	assert.Contains(t, removedChartIDs(empty), power)
 
 	// A UPS that comes back starts from what it reports now.
 	conn.units = []upsUnit{{name: "a", vars: map[string]string{varUpsStatus: "OB"}}}
-	reappeared := collectPlan(t, collr, engine)
+	reappeared := collecttest.CollectPlan(t, collr, engine)
 	assert.NotEmpty(t, createdChartID(reappeared, "a", "upsd.ups_status"))
 	assert.Empty(t, createdChartID(reappeared, "a", "upsd.ups_load"))
 }
@@ -166,7 +165,7 @@ func TestCollector_ChartIDsDoNotCollideAcrossUPSNames(t *testing.T) {
 		units: units,
 	})
 
-	plan := collectPlan(t, collr, newChartEngine(t, collr))
+	plan := collecttest.CollectPlan(t, collr, collecttest.NewChartEngine(t, collr))
 
 	got := make(map[string][]string)
 	for _, action := range plan.Actions {
@@ -196,7 +195,7 @@ func TestCollector_CheckKeepsChartsForFirstCollection(t *testing.T) {
 	delete(unit.vars, varUpsLoad)
 	delete(unit.vars, varDeviceModel)
 	unit.vars[varUpsStatus] = "OL"
-	plan := collectPlan(t, collr, newChartEngine(t, collr))
+	plan := collecttest.CollectPlan(t, collr, collecttest.NewChartEngine(t, collr))
 
 	load := createdChartID(plan, "lab", "upsd.ups_load")
 	require.NotEmpty(t, load, "the load seen during Check has a chart")
@@ -209,25 +208,6 @@ func TestCollector_CheckKeepsChartsForFirstCollection(t *testing.T) {
 		Name:    "load",
 		IsEmpty: true,
 	})
-}
-
-func newChartEngine(t *testing.T, collr *Collector) *chartengine.Engine {
-	t.Helper()
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(collr.ChartTemplateYAML()), 1))
-	return engine
-}
-
-// collectPlan runs one successful cycle and commits the engine's plan for it.
-func collectPlan(t *testing.T, collr *Collector, engine *chartengine.Engine) chartengine.Plan {
-	t.Helper()
-	require.NoError(t, collectCycle(t, collr))
-	attempt, err := engine.PreparePlan(collr.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-	require.NoError(t, err)
-	plan := attempt.Plan()
-	require.NoError(t, attempt.Commit())
-	return plan
 }
 
 // createdChartID returns the ID of the chart the plan creates for the UPS and context, or "".

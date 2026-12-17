@@ -3,11 +3,9 @@
 package pgbouncer
 
 import (
-	"encoding/json"
 	"os"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -26,31 +24,6 @@ func TestArtifacts(t *testing.T) {
 		})
 }
 
-// The form submits every schema default, so each one must decode to the constructor's value.
 func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
-	var schema struct {
-		JSONSchema struct {
-			Properties map[string]struct {
-				Default any `json:"default"`
-			} `json:"properties"`
-		} `json:"jsonSchema"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(configSchema), &schema))
-
-	defaults := make(map[string]any)
-	for name, property := range schema.JSONSchema.Properties {
-		if property.Default != nil {
-			defaults[name] = property.Default
-		}
-	}
-	data, err := json.Marshal(defaults)
-	require.NoError(t, err)
-	var got Config
-	require.NoError(t, json.Unmarshal(data, &got))
-
-	// The framework sets update_every and autodetection_retry in every job config before the collector decodes it.
-	want := New().Config
-	want.UpdateEvery = collectorapi.UpdateEvery
-	want.AutoDetectionRetry = collectorapi.AutoDetectionRetry
-	assert.Equal(t, want, got)
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["pgbouncer"], New().Config)
 }

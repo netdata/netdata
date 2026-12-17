@@ -764,9 +764,7 @@ func collectScalarSeriesForTest(t *testing.T, collr *Collector) map[string]metri
 func buildV2PlanForTest(t *testing.T, collr *Collector) chartengine.Plan {
 	t.Helper()
 
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(collr.ChartTemplateYAML()), 1))
+	engine := collecttest.NewChartEngine(t, collr)
 
 	reader := collr.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten())
 	attempt, err := engine.PreparePlan(reader)

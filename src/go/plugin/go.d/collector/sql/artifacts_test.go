@@ -24,33 +24,11 @@ func TestArtifacts(t *testing.T) {
 		})
 }
 
-// The form submits every schema default, so each one must be the value that the code uses.
 func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
-	var schema struct {
-		JSONSchema struct {
-			Properties map[string]struct {
-				Default any `json:"default"`
-			} `json:"properties"`
-		} `json:"jsonSchema"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(configSchema), &schema))
-
-	defaults := make(map[string]any)
-	for name, property := range schema.JSONSchema.Properties {
-		if property.Default != nil {
-			defaults[name] = property.Default
-		}
-	}
-	data, err := json.Marshal(defaults)
-	require.NoError(t, err)
-	var fromSchema Config
-	require.NoError(t, json.Unmarshal(data, &fromSchema))
-
-	// The framework sets these two before it decodes a job.
 	want := New().Config
-	want.UpdateEvery = collectorapi.UpdateEvery
-	want.AutoDetectionRetry = collectorapi.AutoDetectionRetry
-	assert.Equal(t, want, fromSchema)
+	// The form names the provider the constructor leaves empty; both mean no cloud authentication.
+	want.CloudAuth.Provider = want.CloudAuth.ProviderName()
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["sql"], want)
 }
 
 // The query timing chart is the only one that the configuration does not define.

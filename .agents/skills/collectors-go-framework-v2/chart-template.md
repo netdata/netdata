@@ -210,6 +210,9 @@ a *leaf* is the innermost family that holds charts.
 - **Coverage.** `collecttest.AssertChartCoverage` (`src/go/plugin/go.d/pkg/collecttest/chart_coverage.go`) derives the
   expected charts, dimensions and chart variables from the live static or native provider and store, per host scope; do
   not add `RequiredContexts` that repeat it.
+- **Chart plans.** `collecttest.NewChartEngine` loads the collector's static template and `collecttest.CollectPlan` runs
+  one successful cycle and returns its committed plan (`src/go/plugin/go.d/pkg/collecttest/chartplan.go`). Use them
+  instead of a collector-local copy; pass the same engine to consecutive calls for lifecycle tests.
 - **Lifecycle.** Chart coverage creates a fresh planner per call. Expiry/recovery tests MUST reuse a planner across
   successful missing-data cycles beyond the configured expiry and metric-store retention, then verify retirement
   or retained gaps and recovery through plan actions or emitted protocol.

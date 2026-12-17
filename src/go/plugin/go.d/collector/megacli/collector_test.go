@@ -272,7 +272,7 @@ func TestCollector_AdapterState(t *testing.T) {
 				c := newTestCollector(&fakeMegaCLI{
 					adapters: []byte(report.String()),
 				})
-				states := chartValues(collectPlan(t, c, newTestEngine(t, c)))["megacli.adapter_health_state"]
+				states := chartValues(collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c)))["megacli.adapter_health_state"]
 				require.NotEmpty(t, states)
 				var active []string
 				for state, value := range states {
@@ -348,7 +348,7 @@ Media Error Count: 6
 Exit Code: 0x00
 `),
 	})
-	plan := collectPlan(t, c, newTestEngine(t, c))
+	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
 
 	mediaErrors := make(map[string]float64) // by WWN
 	for id, readings := range deviceReadings(c) {
@@ -437,7 +437,7 @@ Exit Code: 0x00
 	type identity struct{ adapter, enclosure, slot, wwn string }
 	drives := make(map[string]identity) // by ID of the media errors chart
 	mediaErrors := make(map[identity]int64)
-	for _, action := range collectPlan(t, c, newTestEngine(t, c)).Actions {
+	for _, action := range collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c)).Actions {
 		switch a := action.(type) {
 		case chartengine.CreateChartAction:
 			if a.Meta.Context == "megacli.phys_drive_media_errors" {
