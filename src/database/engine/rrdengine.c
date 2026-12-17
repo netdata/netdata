@@ -1978,7 +1978,9 @@ static void *populate_mrg_tp_worker(
 
         // still delete leftover temporary and orphaned summaries
         RETENTION_SUMMARY_BLOCK **blocks = NULL;
-        internal_fatal(retention_summary_claim(ctx, &blocks) != 0, "DBENGINE: claimed a retention summary without datafiles");
+        size_t claimed_blocks = retention_summary_claim(ctx, &blocks);
+        internal_fatal(claimed_blocks != 0, "DBENGINE: claimed a retention summary without datafiles");
+        (void)claimed_blocks;
         freez(blocks);
 
         __atomic_store_n(&ctx->summaries.ready, true, __ATOMIC_RELEASE);

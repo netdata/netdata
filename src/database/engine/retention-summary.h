@@ -81,7 +81,9 @@ typedef struct retention_summary_block RETENTION_SUMMARY_BLOCK;
 
 // Startup, before the per-file MRG population: deletes temporary and unusable
 // summaries, and claims (marks as populated and acquires) the datafiles of every
-// summary that matches the loaded journals. Returns the number of claimed blocks in *blocks.
+// summary that matches the loaded journals. Returns the number of claimed blocks in *blocks:
+// NULL when none, otherwise an array the caller frees with freez() (each block is freed by
+// retention_summary_apply()).
 size_t retention_summary_claim(struct rrdengine_instance *ctx, RETENTION_SUMMARY_BLOCK ***blocks);
 
 // Loads one claimed block into the MRG (falls back to the per-file walk of its
