@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
@@ -76,6 +77,11 @@ func TestCollector_Check(t *testing.T) {
 			cli: fakeMegaCLI{
 				adapters: dataAdaptersNoDrives,
 				bbus:     dataBBURecent,
+			},
+		},
+		"drives that nothing identifies": {
+			cli: fakeMegaCLI{
+				adapters: []byte("Adapter #0\nState: Offline\nPD: 0 Information\n"),
 			},
 		},
 		"failed BBU query": {
@@ -364,6 +370,100 @@ Exit Code: 0x00
 		"partially_degraded": 0,
 		"failed":             0,
 	}, chartValues(plan)["megacli.adapter_health_state"])
+}
+
+// Old MegaCLI versions have no WWN line or leave it empty. The place of a drive identifies it then.
+func TestCollector_DrivesWithoutWWN(t *testing.T) {
+	c := newTestCollector(&fakeMegaCLI{
+		adapters: []byte(`Adapter #0
+
+Virtual Disk: 0 (Target Id: 0)
+State: Optimal
+Span: 0 - Number of PDs: 3
+
+PD: 0 Information
+Enclosure Device ID: 32
+Slot Number: 0
+Media Error Count: 1
+
+PD: 1 Information
+Enclosure Device ID: 32
+Slot Number: 1
+WWN:
+Media Error Count: 2
+
+PD: 2 Information
+Enclosure Device ID: 33
+Slot Number: 0
+Media Error Count: 3
+
+Virtual Disk: 1 (Target Id: 1)
+State: Optimal
+Span: 0 - Number of PDs: 2
+
+PD: 0 Information
+Enclosure Device ID: 32
+Slot Number: 0
+Media Error Count: 1
+
+PD: 1 Information
+
+Adapter #1
+
+Virtual Disk: 0 (Target Id: 0)
+State: Optimal
+Span: 0 - Number of PDs: 3
+
+PD: 0 Information
+Enclosure Device ID: 32
+Slot Number: 0
+Media Error Count: 4
+
+PD: 1 Information
+Enclosure Device ID: N/A
+Slot Number: 0
+Media Error Count: 5
+
+PD: 2 Information
+Enclosure Device ID: 32
+Slot Number: 1
+WWN: disk1
+Media Error Count: 6
+
+Exit Code: 0x00
+`),
+	})
+
+	type identity struct{ adapter, enclosure, slot, wwn string }
+	drives := make(map[string]identity) // by ID of the media errors chart
+	mediaErrors := make(map[identity]int64)
+	for _, action := range collectPlan(t, c, newTestEngine(t, c)).Actions {
+		switch a := action.(type) {
+		case chartengine.CreateChartAction:
+			if a.Meta.Context == "megacli.phys_drive_media_errors" {
+				drives[a.ChartID] = identity{
+					adapter:   a.Labels["adapter_number"],
+					enclosure: a.Labels["enclosure_number"],
+					slot:      a.Labels["slot_number"],
+					wwn:       a.Labels["wwn"],
+				}
+			}
+		case chartengine.UpdateChartAction:
+			if drive, ok := drives[a.ChartID]; ok {
+				require.Len(t, a.Values, 1)
+				require.NotContains(t, mediaErrors, drive)
+				mediaErrors[drive] = a.Values[0].Int64
+			}
+		}
+	}
+	assert.Equal(t, map[identity]int64{
+		{adapter: "0", enclosure: "32", slot: "0"}:  1,
+		{adapter: "0", enclosure: "32", slot: "1"}:  2,
+		{adapter: "0", enclosure: "33", slot: "0"}:  3,
+		{adapter: "1", enclosure: "32", slot: "0"}:  4,
+		{adapter: "1", enclosure: "N/A", slot: "0"}: 5,
+		{adapter: "1", slot: "1", wwn: "disk1"}:     6,
+	}, mediaErrors)
 }
 
 func TestCollector_MissingReadings(t *testing.T) {

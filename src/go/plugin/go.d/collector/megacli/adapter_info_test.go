@@ -21,6 +21,7 @@ Number of Spans: 1
 Span: 0 - Number of PDs: 2
 
 PD: 0 Information
+Enclosure Device ID: 32
 Slot Number: 4
 Drive's position: DiskGroup: 0, Span: 0, Arm: 0
 WWN: disk1
@@ -45,8 +46,9 @@ Exit Code: 0x00
 			drives: []*driveInfo{
 				{
 					adapterNumber:      "1",
-					wwn:                "disk1",
+					enclosureNumber:    "32",
 					slotNumber:         "4",
+					wwn:                "disk1",
 					position:           "DiskGroup: 0, Span: 0, Arm: 0",
 					driveType:          "SATA",
 					mediaErrors:        "12",
@@ -54,8 +56,8 @@ Exit Code: 0x00
 				},
 				{
 					adapterNumber: "1",
-					wwn:           "disk2",
 					slotNumber:    "5",
+					wwn:           "disk2",
 				},
 			},
 		},

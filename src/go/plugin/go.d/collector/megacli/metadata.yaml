@@ -30,7 +30,7 @@ modules:
           Monitor MegaRAID hardware RAID with MegaCLI: adapter health, physical drive errors, and the condition of the backup battery (BBU).
 
           - **Adapters**: the worst state among the virtual drives of each adapter: optimal, partially degraded, degraded, or failed.
-          - **Physical drives**: the rates of media errors and predicted failures. The charts of each drive are labeled with its World Wide Name, slot, position, and type.
+          - **Physical drives**: the rates of media errors and predicted failures. The charts of each drive are labeled with its World Wide Name, slot, position, and type. If MegaCLI does not report the World Wide Name, as old versions do, they are labeled with the enclosure instead.
           - **BBUs**: relative charge, temperature, recharge cycles, and the share of the design capacity the battery has lost.
 
           MegaCLI supports LSI and Broadcom MegaRAID controllers and their rebranded versions, such as many Dell PERC models. StorCLI replaced it: for newer controllers that MegaCLI does not support, use the [StorCLI collector](/src/go/plugin/go.d/collector/storcli/integrations/storecli_raid.md).
@@ -58,7 +58,7 @@ modules:
         limits:
           description: |
             - Only physical drives that belong to a virtual drive are monitored. Hot spares and unconfigured drives are not.
-            - Drives are told apart by their World Wide Name. If MegaCLI does not report it, as old versions do, only one of those drives is monitored.
+            - If MegaCLI does not report the World Wide Name of a drive, the drive is identified by its adapter, enclosure, and slot. A replacement drive in the same slot then continues the charts of the old one.
             - The adapter chart and its alert do not show which virtual drive has a problem. To find it, run `megacli -LDInfo -Lall -aAll`.
             - If the BBU query fails once, for example because the adapter has no BBU, the job does not query BBUs again until Netdata restarts. Adapters and drives are still monitored.
             - A BBU has a capacity degradation chart only if it reported both its full charge capacity and its design capacity when Netdata first saw it.
@@ -193,7 +193,9 @@ modules:
             - name: adapter_number
               description: Number of the adapter the drive is connected to.
             - name: wwn
-              description: World Wide Name of the drive, for example `5002538c4002e713`.
+              description: World Wide Name of the drive, for example `5002538c4002e713`. Drives whose World Wide Name MegaCLI does not report do not have this label.
+            - name: enclosure_number
+              description: Enclosure device ID of the drive, for example `32`, or `N/A` if it has no enclosure. Only drives without the `wwn` label have it.
             - name: slot_number
               description: Enclosure slot of the drive, for example `4`.
             - name: drive_position
