@@ -25,6 +25,10 @@ func TestParseJailNames(t *testing.T) {
 			output: "Status\n|- Number of jail:\t1\n`- Jail list:\tsshd\n",
 			want:   []string{"sshd"},
 		},
+		"names with spaces and commas": {
+			output: "Status\n|- Number of jail:\t4\n`- Jail list:\t pad , a,b, my jail, sshd\n",
+			want:   []string{" pad ", "a,b", "my jail", "sshd"},
+		},
 		"no jails": {
 			output:  "Status\n|- Number of jail:\t0\n`- Jail list:\t\n",
 			wantErr: "no active jails",

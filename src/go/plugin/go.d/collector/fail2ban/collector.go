@@ -54,6 +54,7 @@ type Collector struct {
 	now    func() time.Time
 
 	jailNames     []string
+	skippedJails  []string // active jails that ndsudo refuses to query
 	nextDiscovery time.Time
 }
 

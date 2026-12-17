@@ -42,12 +42,14 @@ func (c *Collector) queryJails(ctx context.Context) ([]jailStatus, error) {
 		return nil, err
 	}
 	if now := c.now(); now.After(c.nextDiscovery) {
-		names, err := c.discoverJails()
-		if err != nil {
+		if err := c.discoverJails(); err != nil {
 			return nil, fmt.Errorf("list jails: %w", err)
 		}
-		c.jailNames = names
 		c.nextDiscovery = now.Add(discoveryInterval)
+	}
+	if len(c.skippedJails) > 0 {
+		c.Limit("fail2ban:skipped-jails", 1, time.Hour).Warningf(
+			"skipping jails with unsupported characters in their names: %q", c.skippedJails)
 	}
 
 	jails := make([]jailStatus, 0, len(c.jailNames))
@@ -69,17 +71,30 @@ func (c *Collector) queryJails(ctx context.Context) ([]jailStatus, error) {
 	return jails, ctx.Err()
 }
 
-func (c *Collector) discoverJails() ([]string, error) {
+func (c *Collector) discoverJails() error {
 	output, err := c.client.status()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	names, err := parseJailNames(output)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	c.Debugf("discovered %d jails: %v", len(names), names)
-	return names, nil
+	c.Debugf("discovered %d jails: %q", len(names), names)
+
+	var supported, skipped []string
+	for _, name := range names {
+		if reNDSudoValue.MatchString(name) {
+			supported = append(supported, name)
+		} else {
+			skipped = append(skipped, name)
+		}
+	}
+	if len(supported) == 0 {
+		return fmt.Errorf("all active jails have unsupported characters in their names: %q", skipped)
+	}
+	c.jailNames, c.skippedJails = supported, skipped
+	return nil
 }
 
 func (c *Collector) queryJail(name string) (jailStatus, error) {
