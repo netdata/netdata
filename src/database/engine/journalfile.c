@@ -1579,7 +1579,10 @@ int journalfile_v2_load(struct rrdengine_instance *ctx, struct rrdengine_journal
         if (directory_head > journal_v2_file_size)
             directory_head = journal_v2_file_size;
         madvise_willneed(data_start, directory_head);
-        size_t trailer_page = journal_v2_file_size > RRDENG_BLOCK_SIZE ? ALIGN_BYTES_FLOOR(journal_v2_file_size - RRDENG_BLOCK_SIZE) : 0;
+        // madvise() needs a page-aligned address: align to the system page, not the journal block
+        size_t page_size = os_get_system_page_size();
+        size_t trailer_start = journal_v2_file_size > RRDENG_BLOCK_SIZE ? journal_v2_file_size - RRDENG_BLOCK_SIZE : 0;
+        size_t trailer_page = trailer_start - trailer_start % page_size;
         madvise_willneed(data_start + trailer_page, journal_v2_file_size - trailer_page);
     }
 
