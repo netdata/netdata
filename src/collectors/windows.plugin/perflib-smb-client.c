@@ -249,8 +249,8 @@ static void smb_client_charts_update(
         RRDSET *st = perflib_instance_chart_update(
             &smb_client_set, &share->charts, c, id, server, inst, update_every, &created);
         if (!st) {
-            // Nothing written this collection: complete an existing chart anyway, so the missed slot is stored as a
-            // gap instead of being interpolated from the next sample.
+            // Nothing written this collection: complete the existing chart with its dimensions unset, so any due
+            // storage slots are recorded as gaps instead of being interpolated from the next sample.
             if (share->charts.st && share->charts.st[c])
                 rrdset_done(share->charts.st[c]);
             continue;
