@@ -38,7 +38,10 @@ modules:
         auto_detection:
           description: ""
         limits:
-          description: ""
+          description: |
+            Choose jail names that remain distinct when dots are replaced with underscores.
+            For example, `sshd.local` and `sshd_local` share the same charts. Netdata sums each metric across
+            both jails and shows the totals under one jail name.
         performance_impact:
           description: ""
     setup:

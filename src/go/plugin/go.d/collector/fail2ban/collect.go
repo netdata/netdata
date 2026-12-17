@@ -7,6 +7,7 @@ package fail2ban
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -14,87 +15,57 @@ import (
 	"time"
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
-	now := time.Now()
+const discoverEvery = 5 * time.Minute
 
-	if now.Sub(c.lastDiscoverTime) > c.discoverEvery || c.forceDiscover {
-		jails, err := c.discoverJails()
+type jailStatus struct {
+	name   string
+	failed int64
+	banned int64
+}
+
+func (c *Collector) collect(ctx context.Context) ([]jailStatus, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if now := c.now(); now.After(c.nextDiscovery) {
+		bs, err := c.exec.status()
+		if err != nil {
+			return nil, fmt.Errorf("listing jails: %w", err)
+		}
+		jails, err := parseFail2banStatus(bs)
 		if err != nil {
 			return nil, err
 		}
+		c.Debugf("discovered %d jails: %v", len(jails), jails)
 		c.jails = jails
-		c.lastDiscoverTime = now
-		c.forceDiscover = false
+		c.nextDiscovery = now.Add(discoverEvery)
 	}
 
-	mx := make(map[string]int64)
-
-	if err := c.collectJails(mx); err != nil {
-		return nil, err
-	}
-
-	return mx, nil
-}
-
-func (c *Collector) discoverJails() ([]string, error) {
-	bs, err := c.exec.status()
-	if err != nil {
-		return nil, err
-	}
-
-	jails, err := parseFail2banStatus(bs)
-	if err != nil {
-		return nil, err
-	}
-
-	if len(jails) == 0 {
-		return nil, errors.New("no jails found")
-	}
-
-	c.Debugf("discovered %d jails: %v", len(jails), jails)
-
-	return jails, nil
-}
-
-func (c *Collector) collectJails(mx map[string]int64) error {
-	seen := make(map[string]bool)
-
+	statuses := make([]jailStatus, 0, len(c.jails))
 	for _, jail := range c.jails {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		c.Debugf("querying status for jail '%s'", jail)
 		bs, err := c.exec.jailStatus(jail)
-		if err != nil {
-			if errors.Is(err, errJailNotExist) {
-				c.forceDiscover = true
-				continue
-			}
-			return err
+		if errors.Is(err, errJailNotExist) {
+			c.nextDiscovery = time.Time{}
+			continue
 		}
-
+		if err != nil {
+			return nil, fmt.Errorf("querying jail %q: %w", jail, err)
+		}
 		failed, banned, err := parseFail2banJailStatus(bs)
 		if err != nil {
-			return err
+			return nil, fmt.Errorf("parsing status for jail %q: %w", jail, err)
 		}
-
-		if !c.seenJails[jail] {
-			c.seenJails[jail] = true
-			c.addJailCharts(jail)
-		}
-		seen[jail] = true
-
-		px := fmt.Sprintf("jail_%s_", jail)
-
-		mx[px+"currently_failed"] = failed
-		mx[px+"currently_banned"] = banned
+		statuses = append(statuses, jailStatus{
+			name:   jail,
+			failed: failed,
+			banned: banned,
+		})
 	}
-
-	for jail := range c.seenJails {
-		if !seen[jail] {
-			delete(c.seenJails, jail)
-			c.removeJailCharts(jail)
-		}
-	}
-
-	return nil
+	return statuses, ctx.Err()
 }
 
 func parseFail2banJailStatus(jailStatus []byte) (failed, banned int64, err error) {
