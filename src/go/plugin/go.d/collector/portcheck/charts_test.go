@@ -5,7 +5,6 @@ package portcheck
 import (
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
@@ -21,13 +20,11 @@ func TestCollector_ChartsHaveGaps(t *testing.T) {
 	require.NoError(t, c.Init(t.Context()))
 	require.NoError(t, c.Check(t.Context()))
 
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
+	engine := collecttest.NewChartEngine(t, c)
 
 	// The ports answer during detection only, so even the first collection has gaps.
 	network.tcpErr, network.udpErr = errRefused, errUnavailable
-	plan := collectPlan(t, c, engine)
+	plan := collecttest.CollectPlan(t, c, engine)
 	want := createdCharts(plan, func(chart chartengine.CreateChartAction) bool {
 		return chart.Labels["port"] == "53" || chart.Meta.Context == "portcheck.latency"
 	})
@@ -36,27 +33,15 @@ func TestCollector_ChartsHaveGaps(t *testing.T) {
 
 	// Longer than the metric store keeps a series and a chart lives without one by default.
 	for range 20 {
-		plan = collectPlan(t, c, engine)
+		plan = collecttest.CollectPlan(t, c, engine)
 		assertNoChartChanges(t, plan)
 		assert.Equal(t, want, gapCharts(plan))
 	}
 
 	network.tcpErr, network.udpErr = nil, nil
-	plan = collectPlan(t, c, engine)
+	plan = collecttest.CollectPlan(t, c, engine)
 	assertNoChartChanges(t, plan)
 	assert.Empty(t, gapCharts(plan))
-}
-
-func collectPlan(t *testing.T, c *Collector, engine *chartengine.Engine) chartengine.Plan {
-	t.Helper()
-	_, err := collecttest.CollectScalarSeries(c)
-	require.NoError(t, err)
-
-	attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-	require.NoError(t, err)
-	plan := attempt.Plan()
-	require.NoError(t, attempt.Commit())
-	return plan
 }
 
 func createdCharts(plan chartengine.Plan, match func(chartengine.CreateChartAction) bool) map[string]bool {

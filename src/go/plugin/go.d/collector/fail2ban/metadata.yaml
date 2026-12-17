@@ -12,9 +12,12 @@ modules:
           - data-collection.applications
       keywords:
         - fail2ban
-        - security
-        - authentication
-        - authorization
+        - fail2ban-client
+        - jail
+        - banned ip
+        - ip ban
+        - brute force
+        - intrusion prevention
       related_resources:
         integrations:
           list: []
@@ -22,12 +25,22 @@ modules:
         description: ""
     overview:
       data_collection:
-        metrics_description: >
-          This collector tracks two main metrics for each jail: currently banned IPs and active failure incidents.
-          It relies on the [`fail2ban-client`](https://linux.die.net/man/1/fail2ban-client) CLI tool but avoids directly executing the binary.
-          Instead, it utilizes `ndsudo`, a Netdata helper specifically designed to run privileged commands securely within the Netdata environment.
-          This approach eliminates the need to use `sudo`, improving security and potentially simplifying permission management.
-        method_description: ""
+        metrics_description: |
+          Monitor Fail2ban jails: how many IP addresses each jail bans, and how many have recent failed attempts.
+
+          Each active jail has two charts:
+
+          - **Banned IPs**: the addresses that are banned now.
+          - **Active failures**: the addresses with failed attempts within the `findtime` of the jail that are not banned. Fail2ban counts addresses here, not attempts: an address with three failed logins adds one.
+        method_description: |
+          The collector runs [`fail2ban-client`](https://manpages.debian.org/stable/fail2ban/fail2ban-client.1.en.html), the command-line tool of Fail2ban:
+
+          - `fail2ban-client status <jail>` reads the counts of a jail. It runs for every jail at each collection.
+          - `fail2ban-client status` lists the active jails. It runs every 5 minutes, and after a jail is gone.
+
+          Only root can access Fail2ban. Netdata runs these commands as root through `ndsudo`, a Netdata helper that runs a fixed set of privileged commands, so no `sudo` setup is needed.
+
+          The collector only reads the status. It never changes jails or bans.
       supported_platforms:
         include: [Linux]
         exclude: []
@@ -36,39 +49,63 @@ modules:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock configuration runs one `fail2ban` job that monitors all active jails. It starts if Fail2ban is running and has at least one active jail.
+
+            If Fail2ban starts after Netdata, for example when the host boots, the job does not start. Set `autodetection_retry` to have Netdata try again on its own, or restart Netdata once Fail2ban is running.
         limits:
-          description: ""
+          description: |
+            - A new jail can take up to 5 minutes to appear. The charts of a stopped jail are removed at the next collection.
+            - If Netdata cannot read one of the jails, all of them have a gap for that collection.
+            - Jails whose names differ only in dots, spaces, and underscores, such as `sshd.local` and `sshd_local`, share their charts. The charts show the sum of both jails, under the name of one of them.
+            - A jail is monitored only if its name has no characters other than English letters, digits, spaces, and `_ - . , : / =`. For example, `web@site` is skipped, and Netdata logs a warning (see Troubleshooting).
+            - A jail with a comma followed by a space in its name, such as `web, mail`, is not monitored: Fail2ban lists it the same way as two jails.
         performance_impact:
-          description: ""
+          description: |
+            At each collection, `fail2ban-client` runs once for every jail, one after another. On a host with many jails, raise `update_every` to run it less often.
     setup:
       prerequisites:
         list:
-          - title: For Netdata running in a Docker container
+          - title: Add fail2ban-client to the Netdata container
             description: |
-              1. **Install Fail2ban client**.
-              
-                  Ensure `fail2ban-client` is available in the container by setting the environment variable `NETDATA_EXTRA_DEB_PACKAGES=fail2ban` when starting the container.
-              
-              2. **Mount host's `/var/run` directory**.
-              
-                  Mount the host machine's `/var/run` directory to `/host/var/run` inside your Netdata container. This grants Netdata access to the Fail2ban socket file, typically located at `/var/run/fail2ban/fail2ban.sock`.
+              Applies only to Agents running in a Docker container. The Netdata image does not include `fail2ban-client`. Set [`NETDATA_EXTRA_DEB_PACKAGES`](/packaging/docker/README.md#netdata_extra_deb_packages) to install it every time the container starts:
+
+              ```bash
+              -e NETDATA_EXTRA_DEB_PACKAGES=fail2ban
+              ```
+          - title: Give the Netdata container access to Fail2ban
+            description: |
+              Applies only to Agents running in a Docker container. Mount the `/var/run` directory of the host, which has the Fail2ban socket `/var/run/fail2ban/fail2ban.sock`:
+
+              ```bash
+              -v /var/run:/host/var/run:ro
+              ```
+
+              Then check that the container can list the jails of the host:
+
+              ```bash
+              docker exec netdata fail2ban-client -s /host/var/run/fail2ban/fail2ban.sock status
+              ```
       configuration:
         file:
           name: go.d/fail2ban.conf
         options:
           description: |
-            The following options can be defined globally: update_every.
+            The following options can be defined globally: update_every, autodetection_retry.
           folding:
             title: Config options
             enabled: true
           list:
             - name: update_every
-              description: Data collection frequency.
+              description: Data collection interval, in seconds.
               default_value: 10
               required: false
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
             - name: timeout
-              description: fail2ban-client binary execution timeout.
+              description: Command execution timeout, in seconds.
               default_value: 2
               required: false
         examples:
@@ -76,15 +113,72 @@ modules:
             title: Config
             enabled: true
           list:
-            - name: Custom update_every
-              description: Allows you to override the default data collection interval.
+            - name: Basic
+              description: The stock configuration. One job monitors all jails.
               config: |
                 jobs:
                   - name: fail2ban
-                    update_every: 5  # Collect Fail2Ban jails statistics every 5 seconds
+            - name: Fail2ban that starts after Netdata
+              description: Retries every 60 seconds until Fail2ban is running and has an active jail.
+              config: |
+                jobs:
+                  - name: fail2ban
+                    autodetection_retry: 60
+            - name: Host with many jails
+              description: Runs `fail2ban-client` for every jail once a minute instead of every 10 seconds.
+              config: |
+                jobs:
+                  - name: fail2ban
+                    update_every: 60
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: No Fail2ban charts appear, although Fail2ban is running
+            cause: The job started before Fail2ban was running or had an active jail. By default, it does not try again and does not log the reason.
+            fix: |
+              Restart Netdata. To avoid this in the future, set `autodetection_retry`, for example to `60`. If there are still no charts, run the collector in debug mode (see Diagnostics) and find the message it prints on this page.
+          - error: "list jails: RunNDSudo: `ndsudo` fail2ban-client-status: exit status 4 (stderr: fail2ban-client : not available in PATH.)"
+            cause: "`fail2ban-client` is not installed, or is in a directory where Netdata does not look. It looks in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, and `/usr/local/sbin`. If Netdata runs in a container, `fail2ban-client` is missing in the container."
+            fix: Install Fail2ban, or add `fail2ban-client` to the Netdata container as described in Prerequisites. Then restart Netdata.
+          - error: "list jails: RunNDSudo: `ndsudo` fail2ban-client-status: exit status 255 (stderr: `prefix` Failed to access socket path: /var/run/fail2ban/fail2ban.sock. Is fail2ban running?)"
+            when: After a crash of Fail2ban, the message ends with `Unable to contact server. Is it running?` instead.
+            cause: Fail2ban is not running. If Netdata runs in a container, the `/var/run` directory of the host is not mounted.
+            fix: |
+              Start Fail2ban, for example with `sudo systemctl start fail2ban`, and check it with `sudo fail2ban-client status`. For a containerized Agent, mount the directory as described in Prerequisites.
+          - error: "list jails: RunNDSudo: `ndsudo` fail2ban-client-status-socket: exit status 255 (stderr: `prefix` Failed to access socket path: /host/var/run/fail2ban/fail2ban.sock. Is fail2ban running?)"
+            when: Netdata runs in a container.
+            cause: Fail2ban is not running on the host, or its socket is not at the default path `/var/run/fail2ban/fail2ban.sock`.
+            fix: |
+              Start Fail2ban on the host. If it is already running, run `grep -r '^socket' /etc/fail2ban` on the host to see the path of its socket. Netdata can use only the default path in a container.
+          - error: "list jails: no active jails"
+            cause: Fail2ban is running, but no jail is active.
+            fix: |
+              Enable a jail in `/etc/fail2ban/jail.local`, for example the one for SSH, and run `sudo fail2ban-client reload`:
+
+              ```ini
+              [sshd]
+              enabled = true
+              ```
+          - error: "skipping jails with unsupported characters in their names: [\"`jail`\"]"
+            when: Netdata logs this warning once an hour while such a jail is active.
+            cause: The names of the listed jails have a character that Netdata does not allow in a command that runs as root. These jails have no charts. The other jails are not affected.
+            fix: "To monitor these jails, rename them in the Fail2ban configuration. Use only English letters, digits, spaces, and the characters `_ - . , : / =`."
+          - error: "list jails: all active jails have unsupported characters in their names: [\"`jail`\"]"
+            cause: No active jail has a name that Netdata can use in a command that runs as root, so there is nothing to monitor.
+            fix: "Rename the jails in the Fail2ban configuration. Use only English letters, digits, spaces, and the characters `_ - . , : / =`."
+          - error: "query jail \"`jail`\": RunNDSudo: `ndsudo` fail2ban-client-status-jail --jail `jail`: context deadline exceeded (stderr: )"
+            when: The message starts with `list jails` if the command that lists the jails is the slow one.
+            cause: "`fail2ban-client` did not answer within `timeout`, because the host or Fail2ban is busy."
+            fix: |
+              Run `time sudo fail2ban-client status` to see how long it takes, and set `timeout` to a higher value.
+          - error: "query jail \"`jail`\": RunNDSudo: `ndsudo` fail2ban-client-status-jail --jail `jail`: a previous run that timed out has not exited (stderr: )"
+            when: The message starts with `list jails` if the command that lists the jails is the one that still runs.
+            cause: An earlier `fail2ban-client` command timed out and still runs. It runs as root, so Netdata cannot stop it, and it does not start the same command again until it exits. The charts show gaps until then.
+            fix: |
+              Check that Fail2ban answers with `sudo fail2ban-client ping`, and restart it if it does not. If the command still runs, find it with `pgrep -a fail2ban-client` and run `sudo kill` with its process ID.
+          - error: "list jails: RunNDSudo: `ndsudo` fail2ban-client-status: exit status 7 (stderr: ndsudo: failed to acquire root privileges (is the binary setuid-root?): `error`)"
+            cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
+            fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service.
     metrics:
       folding:
         title: Metrics
@@ -93,10 +187,10 @@ modules:
       availability: []
       scopes:
         - name: jail
-          description: These metrics refer to the Jail.
+          description: One active jail. Both charts count IP addresses.
           labels:
             - name: jail
-              description: Jail's name
+              description: Name of the jail, for example `sshd`.
           metrics:
             - name: fail2ban.jail_banned_ips
               description: Fail2Ban Jail banned IPs

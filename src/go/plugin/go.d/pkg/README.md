@@ -32,6 +32,8 @@ If an existing V1 collector is being migrated, use
   `src/go/pkg/web`.
 - `src/go/pkg/tlscfg` provides TLS support.
 - `src/go/plugin/go.d/pkg/sqlquery` provides reusable SQL row/query helpers.
+- `src/go/plugin/go.d/pkg/sqlpool` opens SQL pools of one connection and
+  limits the time of their connection attempts.
 - `src/go/plugin/go.d/pkg/pgdsn` reads the server a PostgreSQL connection string
   names, without I/O, for target identities.
 - `src/go/plugin/go.d/pkg/socket` provides TCP/UDP/Unix line-protocol clients.

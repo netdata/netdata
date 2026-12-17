@@ -19,10 +19,10 @@ func TestCollector_Collect(t *testing.T) {
 	expectServer(m, "16.0", 1)
 	expectAllMetrics(m)
 
-	require.NoError(t, collectCycle(t, c, t.Context()))
+	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
 
 	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
-	for _, action := range planMetrics(t, c, newEngine(t, c)).Actions {
+	for _, action := range plan.Actions {
 		switch action := action.(type) {
 		case chartengine.CreateChartAction:
 			assert.NotEqual(t, "model_hidden", action.Labels["database"], "internal databases have no charts")

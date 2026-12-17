@@ -19,6 +19,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/relabel"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/prometheus/promprofiles"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
 func TestCollector_ProfileFallbackOnlyUsesBoundPipeline(t *testing.T) {
@@ -48,9 +49,7 @@ func TestCollector_ProfileFallbackOnlyUsesBoundPipeline(t *testing.T) {
 	require.Contains(t, collr.writer.handles, "other_requests_total")
 	assert.Equal(t, commonmodel.MetricTypeCounter, collr.writer.handles["other_requests_total"].typ)
 
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(collr.ChartTemplateYAML()), 1))
+	engine := collecttest.NewChartEngine(t, collr)
 	attempt, err := engine.PreparePlan(got)
 	require.NoError(t, err)
 	defer attempt.Abort()

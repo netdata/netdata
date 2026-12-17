@@ -7,8 +7,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -40,7 +40,7 @@ func TestCollector_ChartLabels(t *testing.T) {
 	} {
 		t.Run(format+" report format", func(t *testing.T) {
 			c := newTestCollector(fixtureArcconf(t, format, format))
-			charts := createdCharts(collectPlan(t, c, newTestEngine(t, c)))
+			charts := createdCharts(collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c)))
 
 			assert.Equal(t, []map[string]string{logical}, charts[logicalStatusContext])
 			assert.Contains(t, charts[physicalStateContext], physical)
@@ -63,7 +63,7 @@ func TestCollector_DetectionFixesChartsAndLabels(t *testing.T) {
 	arcconf.physical = []byte(
 		"Device #0\nState : Online\nModel : replaced\nS.M.A.R.T. warnings : unknown\nTemperature :\n",
 	)
-	plan := collectPlan(t, c, newTestEngine(t, c))
+	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
 
 	logical := []map[string]string{{"ld_number": "0", "ld_name": "volume", "raid_level": "5"}}
 	physical := []map[string]string{{"pd_number": "0", "location": "bay 1", "vendor": "ATA", "model": "disk"}}
@@ -91,11 +91,11 @@ func TestCollector_TemperatureChartNeedsReadingAtFirstSight(t *testing.T) {
 				physical: []byte(physicalDeviceReport(0, "Online") + reading),
 			}
 			c := newTestCollector(arcconf)
-			engine := newTestEngine(t, c)
-			assert.NotContains(t, createdCharts(collectPlan(t, c, engine)), temperatureContext)
+			engine := collecttest.NewChartEngine(t, c)
+			assert.NotContains(t, createdCharts(collecttest.CollectPlan(t, c, engine)), temperatureContext)
 
 			arcconf.physical = []byte(physicalDeviceReport(0, "Online") + "Temperature : 42 C/ 107 F\n")
-			assert.Empty(t, createdCharts(collectPlan(t, c, engine)))
+			assert.Empty(t, createdCharts(collecttest.CollectPlan(t, c, engine)))
 		})
 	}
 }
@@ -111,13 +111,13 @@ func TestCollector_MissingDevicesLeaveGaps(t *testing.T) {
 		physical: []byte(physical0 + physical1),
 	}
 	c := newTestCollector(arcconf)
-	engine := newTestEngine(t, c)
-	all := chartsWithValues(collectPlan(t, c, engine))
+	engine := collecttest.NewChartEngine(t, c)
+	all := chartsWithValues(collecttest.CollectPlan(t, c, engine))
 
 	arcconf.logical, arcconf.physical = []byte(logical1), []byte(physical1)
 	// Longer than the metric store keeps a series and a chart lives without one by default.
 	for range 20 {
-		plan := collectPlan(t, c, engine)
+		plan := collecttest.CollectPlan(t, c, engine)
 		assertNoChartChanges(t, plan)
 		assert.Equal(t, []string{
 			"adaptecraid_logical_device_status_1",
@@ -128,27 +128,9 @@ func TestCollector_MissingDevicesLeaveGaps(t *testing.T) {
 	}
 
 	arcconf.logical, arcconf.physical = []byte(logical0+logical1), []byte(physical0+physical1)
-	plan := collectPlan(t, c, engine)
+	plan := collecttest.CollectPlan(t, c, engine)
 	assertNoChartChanges(t, plan)
 	assert.Equal(t, all, chartsWithValues(plan))
-}
-
-func newTestEngine(t *testing.T, c *Collector) *chartengine.Engine {
-	t.Helper()
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
-	return engine
-}
-
-func collectPlan(t *testing.T, c *Collector, engine *chartengine.Engine) chartengine.Plan {
-	t.Helper()
-	require.NoError(t, collectCycle(t.Context(), c))
-	attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-	require.NoError(t, err)
-	plan := attempt.Plan()
-	require.NoError(t, attempt.Commit())
-	return plan
 }
 
 // createdCharts returns the labels of the created charts by context.

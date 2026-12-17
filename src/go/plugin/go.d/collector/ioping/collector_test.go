@@ -226,9 +226,7 @@ func TestCollector_ChartsSurviveMissingOperationSamples(t *testing.T) {
 	managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
 	require.True(t, ok)
 	cycles := managed.CycleController()
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
+	engine := collecttest.NewChartEngine(t, c)
 
 	// Distinct values identify each operation's chart in the plan.
 	sample := map[operation]float64{opRead: 0.001, opWrite: 0.002}

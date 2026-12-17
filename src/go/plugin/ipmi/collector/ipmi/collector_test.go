@@ -175,9 +175,7 @@ func TestCollector_Collect_NewSELRecordCounts(t *testing.T) {
 
 func TestCollector_SELChartsSurviveFailedReads(t *testing.T) {
 	c, reader := newTestCollector(t)
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), defaultUpdateEvery))
+	engine := collecttest.NewChartEngine(t, c)
 
 	healthy := healthySnapshot()
 	failed := healthySnapshot()

@@ -42,7 +42,7 @@ func TestCollector_ChartContract(t *testing.T) {
 		return true, nil
 	}
 	require.NoError(t, collectCycle(t, c))
-	plan := preparePlan(t, newEngine(t, c), c)
+	plan := preparePlan(t, collecttest.NewChartEngine(t, c), c)
 
 	// Every chart carries the labels of the certificate at its depth.
 	certLabels := map[string]map[string]string{
@@ -111,7 +111,7 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 		}
 		return false, nil
 	}
-	engine := newEngine(t, c)
+	engine := collecttest.NewChartEngine(t, c)
 	require.NoError(t, collectCycle(t, c))
 	initial := preparePlan(t, engine, c)
 	expiryContext := contextOf(t, c, "expiry")
@@ -203,14 +203,6 @@ func selectsMetric(t *testing.T, selector, metric string) bool {
 	compiled, err := metrixselector.ParseCompiled(selector)
 	require.NoErrorf(t, err, "selector %q", selector)
 	return slices.Contains(compiled.Meta().MetricNames, metric)
-}
-
-func newEngine(t *testing.T, c *Collector) *chartengine.Engine {
-	t.Helper()
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
-	return engine
 }
 
 func preparePlan(t *testing.T, engine *chartengine.Engine, c *Collector) chartengine.Plan {

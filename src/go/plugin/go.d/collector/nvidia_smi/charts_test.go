@@ -8,7 +8,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
@@ -27,7 +26,7 @@ func TestCollector_UnavailableReadingsAreGaps(t *testing.T) {
 	reference := newTestCollector(&fakeSMI{
 		data: withReadings,
 	})
-	want := createdContexts(collectPlan(t, reference, newTestEngine(t, reference)))
+	want := createdContexts(collecttest.CollectPlan(t, reference, collecttest.NewChartEngine(t, reference)))
 	require.Contains(t, want, "nvidia_smi.gpu_fan_speed_perc")
 
 	// The readings are available during detection only, so even the first collection has none.
@@ -36,21 +35,21 @@ func TestCollector_UnavailableReadingsAreGaps(t *testing.T) {
 	}
 	c := newTestCollector(smi)
 	require.NoError(t, c.Check(t.Context()))
-	engine := newTestEngine(t, c)
+	engine := collecttest.NewChartEngine(t, c)
 	smi.data = withoutReadings
-	plan := collectPlan(t, c, engine)
+	plan := collecttest.CollectPlan(t, c, engine)
 	assert.ElementsMatch(t, want, createdContexts(plan))
 	assertOnlyPerformanceStateHasValues(t, plan)
 
 	// Longer than the metric store keeps a series and a chart lives without one by default.
 	for range 20 {
-		plan = collectPlan(t, c, engine)
+		plan = collecttest.CollectPlan(t, c, engine)
 		assertNoChartChanges(t, plan)
 		assertOnlyPerformanceStateHasValues(t, plan)
 	}
 
 	smi.data = withReadings
-	plan = collectPlan(t, c, engine)
+	plan = collecttest.CollectPlan(t, c, engine)
 	assertNoChartChanges(t, plan)
 	assert.Equal(t, []string{
 		"nvidia_smi_gpu_fan_speed_perc_GPU-A",
@@ -66,7 +65,7 @@ func TestCollector_UnsupportedReadingsHaveNoCharts(t *testing.T) {
 		c := newTestCollector(&fakeSMI{
 			data: gpuListing("<gpu><uuid>GPU-A</uuid>" + body + "</gpu>"),
 		})
-		return createdContexts(collectPlan(t, c, newTestEngine(t, c)))
+		return createdContexts(collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c)))
 	}
 	unsupported := contexts(t, "")
 
@@ -132,7 +131,7 @@ func TestCollector_DeviceLifecycle(t *testing.T) {
 	}
 	c := newTestCollector(smi)
 	require.NoError(t, c.Check(t.Context()))
-	engine := newTestEngine(t, c)
+	engine := collecttest.NewChartEngine(t, c)
 	charts := make(liveCharts)
 
 	all := []string{"GPU-A index 0", "GPU-A instance 1", "GPU-B index 1", "GPU-B instance 1"}
@@ -183,7 +182,7 @@ func TestCollector_DeviceLifecycle(t *testing.T) {
 			smi.queryErr = nil
 		} else {
 			smi.data = step.listing
-			charts.apply(collectPlan(t, c, engine))
+			charts.apply(collecttest.CollectPlan(t, c, engine))
 		}
 		require.Equal(t, step.want, charts.devices(), step.name)
 	}
@@ -214,26 +213,6 @@ func deviceOf(labels map[string]string) string {
 		return labels["gpu_uuid"] + " instance " + id
 	}
 	return labels["uuid"] + " index " + labels["index"]
-}
-
-func newTestEngine(t *testing.T, c *Collector) *chartengine.Engine {
-	t.Helper()
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
-	return engine
-}
-
-func collectPlan(t *testing.T, c *Collector, engine *chartengine.Engine) chartengine.Plan {
-	t.Helper()
-	_, err := collecttest.CollectScalarSeries(c)
-	require.NoError(t, err)
-
-	attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-	require.NoError(t, err)
-	plan := attempt.Plan()
-	require.NoError(t, attempt.Commit())
-	return plan
 }
 
 func createdContexts(plan chartengine.Plan) []string {

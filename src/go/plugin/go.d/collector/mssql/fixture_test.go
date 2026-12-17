@@ -8,7 +8,6 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/stretchr/testify/require"
 )
 
@@ -44,23 +43,6 @@ func runCycle(t testing.TB, c *Collector, ctx context.Context, collect func(cont
 		return err
 	}
 	return cycle.CommitCycleSuccess()
-}
-
-func newEngine(t *testing.T, c *Collector) *chartengine.Engine {
-	t.Helper()
-	e, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, e.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
-	return e
-}
-
-func planMetrics(t *testing.T, c *Collector, e *chartengine.Engine) chartengine.Plan {
-	t.Helper()
-	attempt, err := e.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-	require.NoError(t, err)
-	plan := attempt.Plan()
-	require.NoError(t, attempt.Commit())
-	return plan
 }
 
 // The fixtures below return every column with a distinct value, so that swapped columns or

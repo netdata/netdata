@@ -515,7 +515,7 @@ static void stream_sender_move_running_to_connector_or_remove_internal(struct st
     // reconnection to another parent does not carry the old chain along
     stream_path_parent_disconnected(s->host);
 
-    sender_host_buffer_free(s->host);
+    sender_host_buffer_session_ended(s->host);
 
     pulse_host_status(s->host, PULSE_HOST_STATUS_SND_OFFLINE, reason);
 
