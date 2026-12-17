@@ -14,6 +14,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/cockroachdb/crdbfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/pgdsn"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/sqlpool"
 )
 
 // funcDeps gives the Functions the job's SQL connection without exposing the collector to them.
@@ -41,11 +42,7 @@ func (c *Collector) openDB(ctx context.Context) (*sql.DB, error) {
 		timeout = time.Second
 	}
 
-	db := sql.OpenDB(internalsConnector{Connector: connector, timeout: timeout})
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	db.SetConnMaxLifetime(10 * time.Minute)
-
+	db := sqlpool.OpenSingle(internalsConnector{connector}, timeout)
 	if err := pingDB(ctx, db, timeout); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("error pinging SQL connection: %w", err)
@@ -64,14 +61,9 @@ func pingDB(ctx context.Context, db *sql.DB, timeout time.Duration) error {
 // default. The setting belongs to a session, and the pool replaces its connections.
 type internalsConnector struct {
 	driver.Connector
-	// timeout limits the whole Connect: the pool can call it with a context that has no deadline.
-	timeout time.Duration
 }
 
 func (c internalsConnector) Connect(ctx context.Context) (driver.Conn, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
-
 	conn, err := c.Connector.Connect(ctx)
 	if err != nil {
 		return nil, err

@@ -64,6 +64,20 @@ func TestCollector_OpenDB_EverySessionCanReadInternals(t *testing.T) {
 	}
 }
 
+func TestCollector_OpenDB_SettingGetsNoAnswer(t *testing.T) {
+	node := newSQLNode(t, func(string) pgproto3.BackendMessage {
+		<-t.Context().Done()
+		return nil
+	})
+	c := New()
+	c.Functions.DSN = node.dsn()
+	c.Timeout = confopt.Duration(100 * time.Millisecond)
+
+	_, err := c.openDB(t.Context())
+
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
 func TestCollector_OpenDB_SettingFails(t *testing.T) {
 	tests := map[string]struct {
 		reply   pgproto3.BackendMessage
@@ -107,76 +121,14 @@ func TestCollector_OpenDB_SettingFails(t *testing.T) {
 	}
 }
 
-// When a connection attempt fails while another request waits, the pool connects again with a context that has no
-// deadline. That attempt must end too, or it keeps the only connection of the pool.
-func TestCollector_OpenDB_RecoversWhenNodeStopsAnswering(t *testing.T) {
-	tests := map[string]string{
-		"during the handshake": startup,
-		"after the handshake":  allowInternals,
-	}
-
-	for name, unanswered := range tests {
-		t.Run(name, func(t *testing.T) {
-			node := newSQLNode(t, func(string) pgproto3.BackendMessage {
-				return &pgproto3.CommandComplete{}
-			})
-			c := New()
-			c.Functions.DSN = node.dsn()
-			c.Timeout = confopt.Duration(time.Second)
-
-			db, err := c.openDB(t.Context())
-			require.NoError(t, err)
-			defer func() { _ = db.Close() }()
-			db.SetMaxIdleConns(-1) // the next request has to connect
-
-			request := func(ctx context.Context) <-chan error {
-				result := make(chan error, 1)
-				go func() {
-					ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-					defer cancel()
-					_, err := db.ExecContext(ctx, "SELECT 1")
-					result <- err
-				}()
-				return result
-			}
-			eventually := func(condition func() bool) {
-				t.Helper()
-				require.Eventually(t, condition, 5*time.Second, time.Millisecond)
-			}
-
-			node.stopAnswering(unanswered)
-			connectingCtx, cancelConnecting := context.WithCancel(t.Context())
-			defer cancelConnecting()
-			connecting := request(connectingCtx)
-			eventually(func() bool { return node.unansweredCount() == 1 })
-			waiting := request(t.Context())
-			eventually(func() bool { return db.Stats().WaitCount == 1 })
-			cancelConnecting()
-			require.Error(t, <-connecting)
-			eventually(func() bool { return node.unansweredCount() == 2 })
-			node.answerAgain()
-			require.Error(t, <-waiting)
-
-			assert.NoError(t, <-request(t.Context()))
-		})
-	}
-}
-
-// startup stands for the message that opens a session.
-const startup = "startup"
-
 // sqlNode is a server that speaks enough of the PostgreSQL protocol to run statements without arguments.
 type sqlNode struct {
 	listener net.Listener
 	// reply answers a statement. The node closes the connection when it returns nil.
 	reply func(statement string) pgproto3.BackendMessage
 
-	stopped chan struct{}
-
-	mu         sync.Mutex
-	sessions   [][]string
-	silentOn   string // the statement, or startup, that gets no answer
-	unanswered int
+	mu       sync.Mutex
+	sessions [][]string
 }
 
 func newSQLNode(t *testing.T, reply func(statement string) pgproto3.BackendMessage) *sqlNode {
@@ -187,7 +139,6 @@ func newSQLNode(t *testing.T, reply func(statement string) pgproto3.BackendMessa
 	node := &sqlNode{
 		listener: listener,
 		reply:    reply,
-		stopped:  make(chan struct{}),
 	}
 	var wg sync.WaitGroup
 	wg.Go(func() {
@@ -201,7 +152,6 @@ func newSQLNode(t *testing.T, reply func(statement string) pgproto3.BackendMessa
 	})
 	t.Cleanup(func() {
 		_ = listener.Close()
-		close(node.stopped)
 		wg.Wait()
 	})
 	return node
@@ -222,41 +172,11 @@ func (n *sqlNode) sessionStatements() [][]string {
 	return sessions
 }
 
-// stopAnswering makes the node keep the connection open without an answer when the message comes.
-func (n *sqlNode) stopAnswering(message string) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.silentOn = message
-}
-
-// answerAgain makes the node answer new messages. The ones before stay without an answer.
-func (n *sqlNode) answerAgain() { n.stopAnswering("") }
-
-func (n *sqlNode) unansweredCount() int {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return n.unanswered
-}
-
-func (n *sqlNode) isSilentOn(message string) bool {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.silentOn != message {
-		return false
-	}
-	n.unanswered++
-	return true
-}
-
 func (n *sqlNode) serve(conn net.Conn) {
 	defer func() { _ = conn.Close() }()
 
 	backend := pgproto3.NewBackend(conn, conn)
 	if _, err := backend.ReceiveStartupMessage(); err != nil {
-		return
-	}
-	if n.isSilentOn(startup) {
-		<-n.stopped
 		return
 	}
 	backend.Send(&pgproto3.AuthenticationOk{})
@@ -284,10 +204,6 @@ func (n *sqlNode) serve(conn net.Conn) {
 		n.sessions[session] = append(n.sessions[session], query.String)
 		n.mu.Unlock()
 
-		if n.isSilentOn(query.String) {
-			<-n.stopped
-			return
-		}
 		reply := n.reply(query.String)
 		if reply == nil {
 			return
