@@ -3,6 +3,7 @@
 package collecttest
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
+
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
 // AssertConfigSchemaMatchesMetadata checks that the DynCfg form and the generated integration doc
@@ -104,6 +107,77 @@ func AssertConfigSchemaMatchesMetadataWith(t testing.TB, schemaPath, metadataPat
 	}
 }
 
+// AssertConfigSchemaDefaults checks that a job created from an untouched DynCfg form gets the same config as a job that
+// sets no options. The form writes its defaults into every job it creates, so a default that differs from the
+// constructor changes what the job does.
+//
+// creator is the collector's registration, which has the schema, and constructor is New().Config. The framework sets
+// update_every and autodetection_retry in every job before the collector decodes it, so these two are compared with
+// what the framework sets: the creator's Defaults, or its own values without them. When the form spells a constructor
+// value differently, change that field of constructor before the call.
+//
+// formOnly names top-level properties whose form default differs from the constructor on purpose. Naming one that has
+// no default, or no longer differs, fails the check.
+func AssertConfigSchemaDefaults[C any](
+	t testing.TB,
+	creator collectorapi.Creator,
+	constructor C,
+	formOnly ...string,
+) {
+	t.Helper()
+
+	require.NotEmpty(t, creator.JobConfigSchema, "the collector is not registered or has no config schema")
+	var schema struct {
+		JSONSchema map[string]any `json:"jsonSchema"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(creator.JobConfigSchema), &schema))
+	defaults := schemaDefaults(schema.JSONSchema)
+	require.NotEmpty(t, defaults, "the config schema sets no defaults")
+
+	want := constructor
+	decodeJSONValue(t, map[string]int{
+		"update_every":        cmp.Or(creator.UpdateEvery, collectorapi.UpdateEvery),
+		"autodetection_retry": cmp.Or(creator.AutoDetectionRetry, collectorapi.AutoDetectionRetry),
+	}, &want)
+
+	if len(formOnly) > 0 {
+		var options map[string]any
+		decodeJSONValue(t, want, &options)
+		for _, name := range formOnly {
+			require.Containsf(t, defaults, name, "form-only property %q has no default in the config schema", name)
+			assert.NotEqualf(t, options[name], defaults[name], "the form default of %q equals the constructor's", name)
+			defaults[name] = options[name]
+		}
+	}
+
+	var got C
+	decodeJSONValue(t, defaults, &got)
+	assert.Equal(t, want, got, "constructor config (expected) and config schema defaults (actual)")
+}
+
+// schemaDefaults returns the defaults of an object schema's properties, nested objects included. Properties of
+// conditional sections are left out: they apply only when the form shows them.
+func schemaDefaults(object map[string]any) map[string]any {
+	defaults := make(map[string]any)
+	for name, child := range asObject(object["properties"]) {
+		property := asObject(child)
+		if value, ok := property["default"]; ok {
+			defaults[name] = value
+		} else if nested := schemaDefaults(property); len(nested) > 0 {
+			defaults[name] = nested
+		}
+	}
+	return defaults
+}
+
+// decodeJSONValue decodes the JSON form of value into out, which keeps the fields value does not have.
+func decodeJSONValue(t testing.TB, value, out any) {
+	t.Helper()
+	data, err := json.Marshal(value)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(data, out))
+}
+
 type schemaTab struct {
 	Title  string   `json:"title"`
 	Fields []string `json:"fields"`
@@ -146,7 +220,12 @@ func readConfigSchema(t testing.TB, schemaPath string) configSchemaDocument {
 		require.NoError(t, err)
 		require.NoError(t, json.Unmarshal(raw, &tabs))
 	}
-	return configSchemaDocument{SchemaResolver: NewSchemaResolver(doc.JSONSchema), path: schemaPath, tabs: tabs, ui: doc.UISchema}
+	return configSchemaDocument{
+		SchemaResolver: NewSchemaResolver(doc.JSONSchema),
+		path:           schemaPath,
+		tabs:           tabs,
+		ui:             doc.UISchema,
+	}
 }
 
 // tabOwners returns the tab title owning each top-level property, plus a per-tab "was named by a

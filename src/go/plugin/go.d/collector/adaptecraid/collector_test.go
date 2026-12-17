@@ -171,7 +171,7 @@ func TestCollector_CollectHealth(t *testing.T) {
 			if tc.healthy {
 				want = map[string]float64{"ok": 1, "critical": 0}
 			}
-			assert.Equal(t, want, chartValues(collectPlan(t, c, newTestEngine(t, c)))[chart])
+			assert.Equal(t, want, chartValues(collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c)))[chart])
 		})
 	}
 }

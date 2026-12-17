@@ -38,6 +38,7 @@ already owns the behavior.
 | Shared reverse-DNS lookup/cache | `src/go/plugin/go.d/pkg/reversedns` |
 | SQL query/scan helpers | `src/go/plugin/go.d/pkg/sqlquery` |
 | Database connections from a DSN | `src/go/plugin/go.d/pkg/mysqldsn`, `src/go/plugin/go.d/pkg/pgdsn`, `src/go/plugin/go.d/pkg/mssqldsn`, `src/go/plugin/go.d/pkg/oracledsn` |
+| Single-connection SQL pools | `src/go/plugin/go.d/pkg/sqlpool` |
 | Cloud auth config/credentials | `src/go/plugin/go.d/pkg/cloudauth` |
 | Profile-catalog loading (YAML profiles, stock/user dirs) | `src/go/plugin/go.d/pkg/profilecatalog` |
 | Ping probing | `src/go/plugin/go.d/pkg/pinger` |
@@ -625,6 +626,20 @@ Why:
   pre-login and the TLS handshake, so a server that accepts the connection and never answers would block the collector.
 
 Do not add the DSN to errors or log lines. The driver error names the address and the job log names the job.
+
+## SQL Pool Helpers
+
+Use `sqlpool.OpenSingle` from `src/go/plugin/go.d/pkg/sqlpool` when a collector keeps one connection to the database.
+Pass the connector of a DSN helper, and the timeout that limits the first ping of the job.
+
+Why:
+
+- `database/sql` makes some connection attempts with its own context, which has no deadline. If the server accepts such
+  an attempt and does not answer, a pool of one connection stays blocked, and metrics and Functions time out;
+- the helper sets the connection limit, the connection lifetime and the time limit of these attempts together.
+
+The limit works only with a driver whose connection attempts end with their context. A connector that prepares the session
+MUST pass the context to its statements.
 
 ## Cloud Auth Helpers
 

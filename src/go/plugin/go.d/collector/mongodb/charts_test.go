@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -57,22 +57,22 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			collr := newTestCollector(t, test.conn)
 			require.NoError(t, collr.Check(t.Context()))
-			engine := newChartEngine(t, collr)
+			engine := collecttest.NewChartEngine(t, collr)
 
-			charts := createdCharts(collectPlan(t, collr, engine), test.label, test.entity)
+			charts := createdCharts(collecttest.CollectPlan(t, collr, engine), test.label, test.entity)
 			require.NotEmpty(t, charts)
 
 			test.conn.failing[test.method] = true
 			// Longer than the metric store keeps a series and a chart lives without one by default.
 			for range 12 {
-				plan := collectPlan(t, collr, engine)
+				plan := collecttest.CollectPlan(t, collr, engine)
 				assertNoChartChanges(t, plan)
 				assert.Subset(t, gapCharts(plan), charts)
 			}
 
 			test.conn.failing[test.method] = false
 			test.remove(test.conn)
-			assert.ElementsMatch(t, charts, removedCharts(collectPlan(t, collr, engine)))
+			assert.ElementsMatch(t, charts, removedCharts(collecttest.CollectPlan(t, collr, engine)))
 		})
 	}
 }
@@ -81,15 +81,15 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 func TestCollector_ChartsAfterElection(t *testing.T) {
 	conn := newMockReplicaSet()
 	collr := newTestCollector(t, conn)
-	engine := newChartEngine(t, collr)
-	collectPlan(t, collr, engine)
+	engine := collecttest.NewChartEngine(t, collr)
+	collecttest.CollectPlan(t, collr, engine)
 	peerMetrics := []string{"peer_uptime", "peer_heartbeat_latency", "peer_ping_rtt"}
 
 	swapNames := func(s *documentReplSetStatus) {
 		s.Members[0].Name, s.Members[1].Name = s.Members[1].Name, s.Members[0].Name
 	}
 	conn.editReplicaSet = swapNames
-	assertNoChartChanges(t, collectPlan(t, collr, engine))
+	assertNoChartChanges(t, collecttest.CollectPlan(t, collr, engine))
 
 	newPrimary := seriesOf(collr, "repl_set_member", testSecondary)
 	assert.Equal(t, float64(1), newPrimary["member_primary"])
@@ -102,9 +102,9 @@ func TestCollector_ChartsAfterElection(t *testing.T) {
 
 	// A member that leaves and returns gets the charts of its role at that time.
 	conn.editReplicaSet = func(s *documentReplSetStatus) { s.Members = nil }
-	collectPlan(t, collr, engine)
+	collecttest.CollectPlan(t, collr, engine)
 	conn.editReplicaSet = swapNames
-	collectPlan(t, collr, engine)
+	collecttest.CollectPlan(t, collr, engine)
 
 	for _, name := range peerMetrics {
 		assert.NotContains(t, seriesOf(collr, "repl_set_member", testSecondary), name)
@@ -120,7 +120,7 @@ func TestCollector_RateChartsAreIncremental(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			collr := newTestCollector(t, conn)
-			plan := collectPlan(t, collr, newChartEngine(t, collr))
+			plan := collecttest.CollectPlan(t, collr, collecttest.NewChartEngine(t, collr))
 
 			var rates int
 			for _, action := range plan.Actions {
@@ -134,25 +134,6 @@ func TestCollector_RateChartsAreIncremental(t *testing.T) {
 			assert.NotZero(t, rates)
 		})
 	}
-}
-
-func newChartEngine(t *testing.T, collr *Collector) *chartengine.Engine {
-	t.Helper()
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(collr.ChartTemplateYAML()), 1))
-	return engine
-}
-
-// collectPlan runs one collection cycle and returns the chart changes it causes.
-func collectPlan(t *testing.T, collr *Collector, engine *chartengine.Engine) chartengine.Plan {
-	t.Helper()
-	require.NoError(t, collectCycle(t.Context(), collr))
-	attempt, err := engine.PreparePlan(collr.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-	require.NoError(t, err)
-	plan := attempt.Plan()
-	require.NoError(t, attempt.Commit())
-	return plan
 }
 
 func createdCharts(plan chartengine.Plan, label, value string) []string {

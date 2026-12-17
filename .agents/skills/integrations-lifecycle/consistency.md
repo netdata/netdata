@@ -104,6 +104,8 @@ the redesign touches them; `metrics.dynamic_collect_plugins` in `metadata.yaml` 
   over every stock profile catalogue.
 - `collecttest.AssertConfigSchemaMatchesMetadata` (opt-in, per collector test): option descriptions and tabs agree
   between `config_schema.json` and `metadata.yaml`.
+- `collecttest.AssertConfigSchemaDefaults` (opt-in, per collector test): `config_schema.json` defaults agree with the
+  collector's constructor.
 - `collecttest` artifact checks (opt-in, per collector test;
   `.agents/skills/collectors-go-framework-v2/chart-template.md#tests`): metric rows against the chart template, and
   stock alert targets, units, lookup dimensions and the dimensions their expressions read against the documented

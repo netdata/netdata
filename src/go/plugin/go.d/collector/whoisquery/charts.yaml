@@ -1,0 +1,20 @@
+version: v1
+context_namespace: whoisquery
+groups:
+  - family: expiration time
+    metrics:
+      - expiry
+      - days_until_expiration_warning
+      - days_until_expiration_critical
+    charts:
+      - title: Time Until Domain Expiration
+        context: time_until_expiration
+        units: seconds
+        dimensions:
+          - selector: expiry
+            name: expiry
+        variables:
+          - name: days_until_expiration_warning
+            selector: days_until_expiration_warning
+          - name: days_until_expiration_critical
+            selector: days_until_expiration_critical

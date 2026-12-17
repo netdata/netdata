@@ -5,30 +5,12 @@ package nvme
 import (
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func newEngine(t *testing.T, c *Collector) *chartengine.Engine {
-	t.Helper()
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
-	return engine
-}
-
-func collectPlan(t *testing.T, c *Collector, engine *chartengine.Engine) chartengine.Plan {
-	t.Helper()
-	require.NoError(t, collectCycle(t.Context(), c))
-	attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-	require.NoError(t, err)
-	plan := attempt.Plan()
-	require.NoError(t, attempt.Commit())
-	return plan
-}
 
 // Keep one planner across discovery, failed SMART reads, recovery and inventory changes.
 func TestCollector_ChartLifecycle(t *testing.T) {
@@ -42,11 +24,11 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 	require.NoError(t, c.Check(t.Context()))
 	assert.ElementsMatch(t, []string{"/dev/nvme1", "/dev/nvme10"}, cli.reads)
 	cli.reads = nil
-	engine := newEngine(t, c)
+	engine := collecttest.NewChartEngine(t, c)
 
 	// One controller becomes unreadable between detection and the first scheduled poll.
 	cli.failed = map[string]bool{"/dev/nvme1": true}
-	first := collectPlan(t, c, engine)
+	first := collecttest.CollectPlan(t, c, engine)
 	assert.Equal(t, 1, cli.lists)
 	assert.ElementsMatch(t, []string{"/dev/nvme1", "/dev/nvme10"}, cli.reads)
 	devices := map[string]string{}
@@ -92,21 +74,21 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 	checkUpdates(first, "nvme1")
 	// Longer than both chart expiry and the store's default series retention.
 	for range 12 {
-		checkUpdates(collectPlan(t, c, engine), "nvme1")
+		checkUpdates(collecttest.CollectPlan(t, c, engine), "nvme1")
 	}
 	cli.failed = nil
-	checkUpdates(collectPlan(t, c, engine), "")
+	checkUpdates(collecttest.CollectPlan(t, c, engine), "")
 	assert.Equal(t, 14, cli.lists)
 
 	// A failed read forces a new list. Retire only nvme1, even if the remaining
 	// controller is unreadable, then retire it on a successful empty inventory.
 	cli.failed = map[string]bool{"/dev/nvme1": true}
-	checkUpdates(collectPlan(t, c, engine), "nvme1")
+	checkUpdates(collecttest.CollectPlan(t, c, engine), "nvme1")
 	cli.inventory = []byte(`{"Devices":[{"DevicePath":"/dev/nvme10n1","ModelNumber":"second"}]}`)
 	cli.failed = map[string]bool{"/dev/nvme10": true}
-	assert.ElementsMatch(t, one, removedCharts(collectPlan(t, c, engine)))
+	assert.ElementsMatch(t, one, removedCharts(collecttest.CollectPlan(t, c, engine)))
 	cli.inventory = readFile(t, "testdata/nvme-list-empty.json")
-	assert.ElementsMatch(t, ten, removedCharts(collectPlan(t, c, engine)))
+	assert.ElementsMatch(t, ten, removedCharts(collecttest.CollectPlan(t, c, engine)))
 }
 
 func removedCharts(plan chartengine.Plan) []string {

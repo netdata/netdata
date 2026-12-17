@@ -66,12 +66,21 @@ func (m *raidMetrics) adapterLabels(number string) metrix.LabelSet {
 	})
 }
 
+// driveLabels gives a drive either the wwn or the enclosure_number label: it decides which of the
+// two charts of each drive context in charts.yaml the drive gets.
 func (m *raidMetrics) driveLabels(drive driveInfo) metrix.LabelSet {
+	identity := metrix.Label{
+		Key:   "wwn",
+		Value: drive.wwn,
+	}
+	if drive.wwn == "" {
+		identity = metrix.Label{
+			Key:   "enclosure_number",
+			Value: drive.enclosureNumber,
+		}
+	}
 	return m.meter.LabelSet(
-		metrix.Label{
-			Key:   "wwn",
-			Value: drive.wwn,
-		},
+		identity,
 		metrix.Label{
 			Key:   "adapter_number",
 			Value: drive.adapterNumber,
