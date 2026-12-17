@@ -542,7 +542,7 @@ modules:
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Kind of statement. Empty on CockroachDB 22.2 and later."
+                description: "Kind of statement: `DDL`, `DML`, `DCL`, or `TCL`."
               - name: distributed
                 type: string
                 unit: ""

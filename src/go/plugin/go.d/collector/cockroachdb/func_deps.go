@@ -5,8 +5,12 @@ package cockroachdb
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/cockroachdb/crdbfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/pgdsn"
@@ -32,7 +36,7 @@ func (c *Collector) openDB(ctx context.Context) (*sql.DB, error) {
 		return nil, fmt.Errorf("error opening SQL connection: %w", err)
 	}
 
-	db := sql.OpenDB(connector)
+	db := sql.OpenDB(internalsConnector{connector})
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(10 * time.Minute)
@@ -46,9 +50,6 @@ func (c *Collector) openDB(ctx context.Context) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("error pinging SQL connection: %w", err)
 	}
-	if err := allowUnsafeInternals(ctx, db, timeout); err != nil {
-		c.Debugf("unable to set allow_unsafe_internals: %v", err)
-	}
 
 	return db, nil
 }
@@ -59,11 +60,33 @@ func pingDB(ctx context.Context, db *sql.DB, timeout time.Duration) error {
 	return db.PingContext(ctx)
 }
 
-// allowUnsafeInternals lets the session read crdb_internal, which CockroachDB 26.1 and later refuse by default.
-// Versions without the setting return an error and need no permission.
-func allowUnsafeInternals(ctx context.Context, db *sql.DB, timeout time.Duration) error {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	_, err := db.ExecContext(ctx, "SET allow_unsafe_internals = on")
+// internalsConnector lets every session of the pool read crdb_internal, which CockroachDB 26.1 and later refuse by
+// default. The setting belongs to a session, and the pool replaces its connections.
+type internalsConnector struct {
+	driver.Connector
+}
+
+func (c internalsConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.Connector.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := allowUnsafeInternals(ctx, conn); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
+func allowUnsafeInternals(ctx context.Context, conn driver.Conn) error {
+	execer, ok := conn.(driver.ExecerContext)
+	if !ok {
+		return errors.New("the SQL driver cannot run a statement without preparing it")
+	}
+	_, err := execer.ExecContext(ctx, "SET allow_unsafe_internals = on", nil)
+	// Versions without the setting reject the statement. They allow the access, and the session stays usable.
+	if _, rejected := errors.AsType[*pgconn.PgError](err); rejected {
+		return nil
+	}
 	return err
 }
