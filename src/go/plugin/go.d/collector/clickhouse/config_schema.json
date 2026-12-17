@@ -28,11 +28,6 @@
         "description": "Password for HTTP basic authentication.",
         "type": "string"
       },
-      "bearer_token_file": {
-        "title": "Bearer token file",
-        "description": "Path to a file with a bearer token for HTTP authentication. It takes priority over the username and password.",
-        "type": "string"
-      },
       "tls_skip_verify": {
         "title": "Skip TLS verification",
         "description": "Skip verification of the server certificate chain and hostname.",
@@ -121,7 +116,7 @@
               },
               "timeout": {
                 "title": "Timeout",
-                "description": "Timeout of a Top Queries request, in seconds. Zero uses the job's `timeout`, and a longer one has no effect.",
+                "description": "Timeout of a Top Queries request, in seconds. Zero uses the job's `timeout`, and a value above it has no effect.",
                 "type": "number",
                 "minimum": 0
               },
@@ -182,6 +177,11 @@
             }
           }
         ]
+      },
+      "bearer_token_file": {
+        "title": "Bearer token file",
+        "description": "Path to a file with a bearer token for HTTP authentication. It takes priority over the username and password.",
+        "type": "string"
       },
       "force_http2": {
         "title": "Force HTTP/2",
@@ -258,6 +258,9 @@
         "ui:placeholder": "dc1"
       }
     },
+    "bearer_token_file": {
+      "ui:widget": "hidden"
+    },
     "force_http2": {
       "ui:widget": "hidden"
     },
@@ -281,8 +284,7 @@
           "title": "Auth",
           "fields": [
             "username",
-            "password",
-            "bearer_token_file"
+            "password"
           ]
         },
         {

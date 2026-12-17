@@ -106,8 +106,13 @@ func TestFuncTopQueries_Handle(t *testing.T) {
 			// ClickHouse quotes 64-bit integers, or not, depending on its version and settings.
 			rows: `{"queryId":"17","query":"SELECT 1","user":"app","calls":"7","totalTime":"21","avgTime":3.5,"minTime":1,` +
 				`"maxTime":9,"memoryUsage":"4096"}`,
-			sort:     "calls",
-			wantSQL:  []string{"GROUP BY normalized_query_hash", "ORDER BY `calls` DESC", "LIMIT 500"},
+			sort: "calls",
+			wantSQL: []string{
+				"type = 'QueryFinish'",
+				"GROUP BY normalized_query_hash",
+				"ORDER BY `calls` DESC",
+				"LIMIT 500",
+			},
 			wantSort: "calls",
 			wantData: [][]any{{"17", "SELECT 1", "app", int64(7), 21.0, 3.5, 1.0, 9.0, 4096.0}},
 		},

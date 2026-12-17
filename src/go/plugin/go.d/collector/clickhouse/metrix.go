@@ -78,8 +78,9 @@ func (m *collectorMetrics) newTableGauges(id tableID) tableGauges {
 	}
 }
 
-// failedEvents pairs the events that count all queries with the ones that count the failed queries among them.
-// The charts show successful and failed queries.
+// failedEvents pairs the events that count queries with the ones that count failed queries. The charts show the
+// difference as successful queries. It is too low when queries have syntax errors: ClickHouse counts those only as
+// failed.
 var failedEvents = map[string]string{
 	"Query":       "FailedQuery",
 	"SelectQuery": "FailedSelectQuery",

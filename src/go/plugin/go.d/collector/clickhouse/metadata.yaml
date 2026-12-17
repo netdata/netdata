@@ -159,11 +159,6 @@ modules:
               group: Auth
               detailed_description: |
                 To keep the password out of the configuration file, use a [secret reference](/src/collectors/SECRETS.md), for example `${env:CLICKHOUSE_PASSWORD}` or `${file:/run/secrets/clickhouse_password}`.
-            - name: bearer_token_file
-              description: Path to a file with a bearer token for HTTP authentication. It takes priority over the username and password.
-              default_value: ""
-              required: false
-              group: Auth
 
             - name: tls_skip_verify
               description: Skip verification of the server certificate chain and hostname.
@@ -230,7 +225,7 @@ modules:
               required: false
               group: Functions
             - name: functions.top_queries.timeout
-              description: Timeout of a Top Queries request, in seconds. Zero uses the job's `timeout`, and a longer one has no effect.
+              description: Timeout of a Top Queries request, in seconds. Zero uses the job's `timeout`, and a value above it has no effect.
               default_value: ""
               required: false
               group: Functions
@@ -306,12 +301,19 @@ modules:
       errors:
         list:
           - error: "system.events: GET '`url`' returned HTTP status code: 403"
-            when: Often the first message for an automatically detected server, because detected jobs have no credentials.
-            cause: ClickHouse refused the login. The username or password is wrong, or this user is not allowed to connect from the Netdata host.
-            fix: Check the credentials with the last step of [Create a monitoring user](#create-a-monitoring-user), and set them in `username` and `password`. To replace the detected job, give yours the same name, `local`.
+            when: Often the first message for an automatically detected server, because detected jobs have no credentials. The message starts with the name of the system table that Netdata was reading.
+            cause: ClickHouse refused the login. The username or password is wrong, or this user is not allowed to connect from the Netdata host. With ClickHouse 26.8 or later, it can also mean that the user has no `SELECT` permission on this table.
+            fix: |
+              Run the query yourself to see the reason. Replace `netdata` with the user of the job, and `system.events` with the table from the message:
+
+              ```bash
+              curl -u netdata 'http://127.0.0.1:8123/?query=SELECT+count()+FROM+system.events'
+              ```
+
+              Then correct `username` and `password`, or give the user the permissions from [Create a monitoring user](#create-a-monitoring-user). To replace the detected job, give yours the same name, `local`.
           - error: "system.events: GET '`url`' returned HTTP status code: 500"
             when: The message starts with the name of the system table that Netdata was reading.
-            cause: ClickHouse could not run the query. Most often, the user of the job has no `SELECT` permission on this table.
+            cause: ClickHouse could not run the query. Before ClickHouse 26.8, this usually means that the user of the job has no `SELECT` permission on this table.
             fix: |
               Give the user the permissions from [Create a monitoring user](#create-a-monitoring-user). If it has them, run the query yourself to see the reason. Replace `system.events` with the table from the message:
 
@@ -325,6 +327,7 @@ modules:
             cause: Nothing accepts connections at the address in `url`. ClickHouse is stopped, or listens on another address or port.
             fix: Check that ClickHouse is running and that `url` has its address. By default, ClickHouse accepts only connections from its own host. To reach it from another one, set `listen_host` in its configuration.
           - error: "context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
+            when: "The error can also be only `context deadline exceeded`, or start with `net/http: request canceled while waiting for connection`."
             cause: ClickHouse did not answer within `timeout`, which is 1 second by default. A firewall drops the connection, or the server is slow.
             fix: Check that the Netdata host can reach the port. If it can, raise `timeout`, for example to 5 seconds. On a server with very many parts, the query of `system.parts` can also need a higher `update_every`.
           - error: "http: server gave HTTP response to HTTPS client"
@@ -365,9 +368,9 @@ modules:
             cause: The user of the job is not allowed to read the query log, or the server does not keep one.
             fix: "[Grant access to the query log](#grant-access-to-the-query-log)."
           - error: query timed out
-            when: You open Top Queries.
+            when: "You open Top Queries. The error can also start with `query failed` and end with `Client.Timeout exceeded while awaiting headers`."
             cause: The query log is too long to sum up within the timeout, which is 1 second by default.
-            fix: Raise `timeout`, for example to 5 seconds, or keep a shorter query log with a [TTL](https://clickhouse.com/docs/en/operations/system-tables/query_log).
+            fix: Raise `timeout`, for example to 5 seconds. If the job sets `functions.top_queries.timeout`, raise it too. You can also make ClickHouse keep a shorter query log, with the [`ttl` setting](https://clickhouse.com/docs/en/operations/system-tables) of the log.
     functions:
       description: |
         Find the queries that use the most time and data without leaving Netdata.
@@ -460,7 +463,7 @@ modules:
               - name: Result Rows
                 type: integer
                 unit: ""
-                description: Rows in the results of all runs.
+                description: Rows in the results of all runs. For an `INSERT`, the rows that it wrote.
               - name: Result Bytes
                 type: integer
                 unit: ""
@@ -498,7 +501,7 @@ modules:
         title: Metrics
         enabled: false
       description: |
-        - Time charts, such as queries latency and merges latency, show how much time ClickHouse spent on this work every second, all of it together. They do not show the time of one query, and they can exceed one second when work runs in parallel.
+        - Queries latency charts add the whole run time of a query when it ends, so one long query shows as a spike. They do not show how long one query takes. To see a query that is still running, use the longest running query time chart.
         - The parts chart counts every part twice: by its state, such as active or outdated, and by its format, wide or compact.
         - The used space of a disk covers everything on its file system, not only the data of ClickHouse.
       availability: []

@@ -30,7 +30,8 @@ func (m *collectorMetrics) write(s *snapshot) {
 
 func (m *collectorMetrics) writeEvents(events map[string]float64) {
 	for name, counter := range m.events {
-		// ClickHouse does not list an event that has not happened since it started, so a missing one is 0.
+		// ClickHouse does not list an event that has not happened since it started, so a missing one is 0. An event
+		// that the server version does not have looks the same.
 		value := events[name]
 		if failed, ok := failedEvents[name]; ok {
 			value -= events[failed]

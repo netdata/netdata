@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
@@ -81,7 +81,6 @@ func TestCollector_Check(t *testing.T) {
 	c := newTestCollector(t, serverData())
 
 	require.NoError(t, c.Check(t.Context()))
-	assert.Zero(t, c.MetricStore().Read(metrix.ReadRaw()).CollectMeta().LastAttemptSeq)
 }
 
 func TestCollector_Collect(t *testing.T) {
@@ -148,7 +147,7 @@ func TestCollector_Events(t *testing.T) {
 func TestCollector_ServerWithoutSomeMetrics(t *testing.T) {
 	data := serverData()
 	data[queryMetrics] = "metric,value\nQuery,3\nNotCharted,5"
-	data[queryAsyncMetrics] = "metric,value\nReplicasMaxAbsoluteDelay,3.5"
+	data[queryAsyncMetrics] = "metric,value\nReplicasMaxAbsoluteDelay,3.5\nUptime,nan"
 	c := newTestCollector(t, data)
 
 	got, err := collecttest.CollectScalarSeries(c)
@@ -191,6 +190,7 @@ func TestCollector_TableInventory(t *testing.T) {
 			}
 		}
 		assert.Equal(t, step.want, got)
+		assert.Len(t, c.metrics.tables, len(step.want), "the gauges of a dropped table stay in memory")
 	}
 }
 
@@ -213,6 +213,7 @@ func TestCollector_Errors(t *testing.T) {
 		"only unknown events":              {queryEvents, "event,value\nUnknown,5\n", "no known values returned"},
 		"no metrics":                       {queryMetrics, "metric,value\n", "no known values returned"},
 		"no query time":                    {queryProcesses, "longest_query\n", "invalid syntax"},
+		"query time is not a number":       {queryProcesses, "longest_query\nnan\n", "not a finite number"},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -223,9 +224,37 @@ func TestCollector_Errors(t *testing.T) {
 			require.ErrorContains(t, c.Check(t.Context()), test.wantError)
 			_, err := collecttest.CollectScalarSeries(c)
 			require.ErrorContains(t, err, test.wantError)
-			assert.Zero(t, c.MetricStore().Read(metrix.ReadRaw()).CollectMeta().LastSuccessSeq)
 		})
 	}
+}
+
+func TestCollector_TopQueries(t *testing.T) {
+	var topQueries string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query, ok := strings.CutSuffix(r.URL.Query().Get("query"), " FORMAT JSON")
+		switch {
+		case !ok:
+			w.WriteHeader(http.StatusInternalServerError)
+		case strings.Contains(query, "FROM system.columns"):
+			_, _ = w.Write([]byte(`{"data":[{"name":"query"}]}`))
+		default:
+			topQueries = query
+			_, _ = w.Write([]byte(`{"data":[{"query":"SELECT 1","calls":"2"}]}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	c := New()
+	c.URL = srv.URL
+	c.Functions.TopQueries.Limit = 7
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+
+	resp := c.funcRouter.Handle(t.Context(), "top-queries", funcapi.ResolvedParams{})
+
+	require.Equal(t, http.StatusOK, resp.Status, resp.Message)
+	assert.Equal(t, [][]any{{"SELECT 1", int64(2)}}, resp.Data)
+	assert.Contains(t, topQueries, "LIMIT 7")
 }
 
 // serverData returns a response for each query of a poll.

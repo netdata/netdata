@@ -5,6 +5,8 @@ package clickhouse
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math"
 	"strconv"
 )
 
@@ -50,7 +52,7 @@ func readValues[T any](
 		if _, ok := instruments[name]; !ok {
 			return
 		}
-		if v, err := strconv.ParseFloat(row[1], 64); err == nil {
+		if v, err := parseFloat(row[1]); err == nil {
 			values[name] = v
 		}
 	})
@@ -97,8 +99,20 @@ func (c *Collector) readProcesses(ctx context.Context, s *snapshot) error {
 	if err != nil {
 		return err
 	}
-	s.longestQuery, err = strconv.ParseFloat(value, 64)
+	s.longestQuery, err = parseFloat(value)
 	return err
+}
+
+// parseFloat rejects NaN and infinity, which metrics cannot have.
+func parseFloat(s string) (float64, error) {
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return 0, err
+	}
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, fmt.Errorf("not a finite number: %s", s)
+	}
+	return v, nil
 }
 
 // parseInt returns the largest int64 for a UInt64 value above it.
