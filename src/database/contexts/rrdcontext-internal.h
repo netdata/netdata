@@ -332,7 +332,8 @@ typedef struct rrdinstance {
     // down. It also serializes the metadata the conflict callbacks swap (the instance's name, title, units, family,
     // chart_type, priority, update_every, uuid, and the name of each of its metrics) against their readers: the
     // context worker's merge, the *_dup() and *_name_get() helpers that take references, the walks that only match a
-    // name while holding this lock, and the loader of the own labels (load_instance_labels_on_demand()). The algorithm
+    // name while holding this lock, the loader of the own labels (load_instance_labels_on_demand()) and the readers
+    // of the uuid (rrdinstance_uuid_copy()). The algorithm
     // of a metric is written under it together with the owner check; its readers use the atomic accessor.
     // Only leaf locks are taken while holding it: the labels locks (rrdlabels_flush(), rrdlabels_replace(),
     // rrdlabels_migrate_to_these()) and the uuidmap partition lock.

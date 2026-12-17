@@ -1039,7 +1039,8 @@ static int ctx_labels_on_demand_unittest(void) {
     }
 
     // 6. the label summary of a query prints the values it walked, though a walked set changes before the print:
-    //    reading the labels of the second instance changes the value of the first, already walked
+    //    reading the labels of the second instance changes the value of the first, already walked. Without a
+    //    reference the old value is freed before the print: ASAN reports it; other builds may print reused memory.
     {
         nd_uuid_t uuid_x, uuid_y;
         uuid_generate(uuid_x);
@@ -1181,9 +1182,11 @@ static int ctx_instance_uuid_unittest(void) {
     st.context = string_strdupz("test.uuids");
     st.id = string_strdupz("swapper");
 
-    int ready = 0, go = 0, started = 0;
-    struct ctx_uuid_test_reader readers[CTX_UUID_TEST_READERS];
-    ND_THREAD *threads[CTX_UUID_TEST_READERS];
+    // static: a reader that cannot be joined may still use them after this returns
+    static int ready, go, started;
+    static struct ctx_uuid_test_reader readers[CTX_UUID_TEST_READERS];
+    static ND_THREAD *threads[CTX_UUID_TEST_READERS];
+    ready = go = started = 0;
     for(int t = 0; t < CTX_UUID_TEST_READERS; t++) {
         readers[t] = (struct ctx_uuid_test_reader){
             .host = &host, .st = &st, .json = (t % 2 == 0), .ready = &ready, .go = &go };
@@ -1199,6 +1202,11 @@ static int ctx_instance_uuid_unittest(void) {
     usec_t wait_ut = now_monotonic_usec();
     while(__atomic_load_n(&ready, __ATOMIC_ACQUIRE) < started && now_monotonic_usec() - wait_ut < CTX_UUID_TEST_START_UT)
         tinysleep();
+    if(__atomic_load_n(&ready, __ATOMIC_ACQUIRE) < started) {
+        errors++;
+        netdata_log_error("CONTEXT UUID TEST: FAILED: only %d of %d readers started in time",
+                          __atomic_load_n(&ready, __ATOMIC_ACQUIRE), started);
+    }
     __atomic_store_n(&go, 1, __ATOMIC_RELEASE);
 
     size_t swaps = 0;
