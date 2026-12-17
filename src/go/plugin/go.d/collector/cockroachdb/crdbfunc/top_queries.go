@@ -13,14 +13,29 @@ WHERE s.metadata->>'query' IS NOT NULL
 ORDER BY %s DESC NULLS LAST
 LIMIT $1`
 
+const topQueriesHelp = "Top SQL statements from crdb_internal.cluster_statement_statistics, with literals shown as `_`. " +
+	"CockroachDB flushes these statistics every 10 minutes by default, so they cover only the time since the last flush."
+
 func topQueriesFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
 		ID:             topQueriesMethodID,
 		Name:           "Top Queries",
 		UpdateEvery:    10,
-		Help:           "Top SQL statements from crdb_internal.cluster_statement_statistics. WARNING: Query text may contain unmasked literals (potential PII).",
+		Help:           topQueriesHelp,
 		RequireCloud:   true,
 		RequiredParams: []funcapi.ParamConfig{funcapi.BuildSortParam(topQueriesColumns)},
+	}
+}
+
+func newFuncTopQueries(db *lazyDB, cfg FunctionsConfig) *queryTable {
+	return &queryTable{
+		db:       db,
+		function: topQueriesFunctionConfig(),
+		columns:  topQueriesColumns,
+		sql:      topQueriesSQL,
+		disabled: cfg.TopQueries.Disabled,
+		timeout:  cfg.TopQueries.timeoutOr(cfg.Timeout),
+		limit:    cfg.TopQueries.rowLimit(),
 	}
 }
 
@@ -38,7 +53,7 @@ var topQueriesColumns = []queryColumn{
 			Sort:      funcapi.FieldSortAscending,
 			Summary:   funcapi.FieldSummaryCount,
 		},
-		SelectExpr: "s.fingerprint_id::STRING",
+		sqlExpr: "s.fingerprint_id::STRING",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -53,7 +68,7 @@ var topQueriesColumns = []queryColumn{
 			FullWidth: true,
 			Wrap:      true,
 		},
-		SelectExpr: "s.metadata->>'query'",
+		sqlExpr: "s.metadata->>'query'",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -70,7 +85,7 @@ var topQueriesColumns = []queryColumn{
 				IsDefault: true,
 			},
 		},
-		SelectExpr: "s.metadata->>'db'",
+		sqlExpr: "s.metadata->>'db'",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -85,7 +100,7 @@ var topQueriesColumns = []queryColumn{
 			Summary:   funcapi.FieldSummaryCount,
 			GroupBy:   &funcapi.GroupByOptions{},
 		},
-		SelectExpr: "s.app_name",
+		sqlExpr: "s.app_name",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -100,7 +115,7 @@ var topQueriesColumns = []queryColumn{
 			Summary:   funcapi.FieldSummaryCount,
 			GroupBy:   &funcapi.GroupByOptions{},
 		},
-		SelectExpr: "s.metadata->>'stmtTyp'",
+		sqlExpr: "s.metadata->>'stmtTyp'",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -114,7 +129,7 @@ var topQueriesColumns = []queryColumn{
 			Sort:      funcapi.FieldSortAscending,
 			Summary:   funcapi.FieldSummaryCount,
 		},
-		SelectExpr: "s.metadata->>'distsql'",
+		sqlExpr: "s.metadata->>'distsql'",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -128,7 +143,7 @@ var topQueriesColumns = []queryColumn{
 			Sort:      funcapi.FieldSortAscending,
 			Summary:   funcapi.FieldSummaryCount,
 		},
-		SelectExpr: "s.metadata->>'fullScan'",
+		sqlExpr: "s.metadata->>'fullScan'",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -142,7 +157,7 @@ var topQueriesColumns = []queryColumn{
 			Sort:      funcapi.FieldSortAscending,
 			Summary:   funcapi.FieldSummaryCount,
 		},
-		SelectExpr: "s.metadata->>'implicitTxn'",
+		sqlExpr: "s.metadata->>'implicitTxn'",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -156,7 +171,7 @@ var topQueriesColumns = []queryColumn{
 			Sort:      funcapi.FieldSortAscending,
 			Summary:   funcapi.FieldSummaryCount,
 		},
-		SelectExpr: "s.metadata->>'vec'",
+		sqlExpr: "s.metadata->>'vec'",
 	},
 
 	{
@@ -176,9 +191,9 @@ var topQueriesColumns = []queryColumn{
 				IsDefault: true,
 			},
 		},
-		SelectExpr: "COALESCE((s.statistics->'statistics'->>'cnt')::INT8, 0)",
-		sortOpt:    true,
-		sortLbl:    "Top queries by Executions",
+		sqlExpr: "COALESCE((s.statistics->'statistics'->>'cnt')::INT8, 0)",
+		sortOpt: true,
+		sortLbl: "Top queries by Executions",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -200,7 +215,7 @@ var topQueriesColumns = []queryColumn{
 				IsDefault: true,
 			},
 		},
-		SelectExpr:  "COALESCE((s.statistics->'statistics'->'svcLat'->>'mean')::FLOAT8, 0) * COALESCE((s.statistics->'statistics'->>'cnt')::FLOAT8, 0) * 1000",
+		sqlExpr:     "COALESCE((s.statistics->'statistics'->'svcLat'->>'mean')::FLOAT8, 0) * COALESCE((s.statistics->'statistics'->>'cnt')::FLOAT8, 0) * 1000",
 		sortOpt:     true,
 		defaultSort: true,
 		sortLbl:     "Top queries by Total Time",
@@ -224,9 +239,9 @@ var topQueriesColumns = []queryColumn{
 				Title: "Execution Time",
 			},
 		},
-		SelectExpr: "COALESCE((s.statistics->'statistics'->'svcLat'->>'mean')::FLOAT8, 0) * 1000",
-		sortOpt:    true,
-		sortLbl:    "Top queries by Mean Time",
+		sqlExpr: "COALESCE((s.statistics->'statistics'->'svcLat'->>'mean')::FLOAT8, 0) * 1000",
+		sortOpt: true,
+		sortLbl: "Top queries by Mean Time",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -247,7 +262,7 @@ var topQueriesColumns = []queryColumn{
 				Title: "Execution Time",
 			},
 		},
-		SelectExpr: "COALESCE((s.statistics->'statistics'->'runLat'->>'mean')::FLOAT8, 0) * 1000",
+		sqlExpr: "COALESCE((s.statistics->'statistics'->'runLat'->>'mean')::FLOAT8, 0) * 1000",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -268,7 +283,7 @@ var topQueriesColumns = []queryColumn{
 				Title: "Execution Time",
 			},
 		},
-		SelectExpr: "COALESCE((s.statistics->'statistics'->'planLat'->>'mean')::FLOAT8, 0) * 1000",
+		sqlExpr: "COALESCE((s.statistics->'statistics'->'planLat'->>'mean')::FLOAT8, 0) * 1000",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -289,7 +304,7 @@ var topQueriesColumns = []queryColumn{
 				Title: "Execution Time",
 			},
 		},
-		SelectExpr: "COALESCE((s.statistics->'statistics'->'parseLat'->>'mean')::FLOAT8, 0) * 1000",
+		sqlExpr: "COALESCE((s.statistics->'statistics'->'parseLat'->>'mean')::FLOAT8, 0) * 1000",
 	},
 
 	{
@@ -308,9 +323,9 @@ var topQueriesColumns = []queryColumn{
 				Title: "Rows",
 			},
 		},
-		SelectExpr: "CAST(ROUND(COALESCE((s.statistics->'statistics'->'rowsRead'->>'mean')::FLOAT8, 0) * COALESCE((s.statistics->'statistics'->>'cnt')::FLOAT8, 0)) AS INT8)",
-		sortOpt:    true,
-		sortLbl:    "Top queries by Rows Read",
+		sqlExpr: "CAST(ROUND(COALESCE((s.statistics->'statistics'->'rowsRead'->>'mean')::FLOAT8, 0) * COALESCE((s.statistics->'statistics'->>'cnt')::FLOAT8, 0)) AS INT8)",
+		sortOpt: true,
+		sortLbl: "Top queries by Rows Read",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -328,9 +343,9 @@ var topQueriesColumns = []queryColumn{
 				Title: "Rows",
 			},
 		},
-		SelectExpr: "CAST(ROUND(COALESCE((s.statistics->'statistics'->'rowsWritten'->>'mean')::FLOAT8, 0) * COALESCE((s.statistics->'statistics'->>'cnt')::FLOAT8, 0)) AS INT8)",
-		sortOpt:    true,
-		sortLbl:    "Top queries by Rows Written",
+		sqlExpr: "CAST(ROUND(COALESCE((s.statistics->'statistics'->'rowsWritten'->>'mean')::FLOAT8, 0) * COALESCE((s.statistics->'statistics'->>'cnt')::FLOAT8, 0)) AS INT8)",
+		sortOpt: true,
+		sortLbl: "Top queries by Rows Written",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -348,9 +363,9 @@ var topQueriesColumns = []queryColumn{
 				Title: "Rows",
 			},
 		},
-		SelectExpr: "CAST(ROUND(COALESCE((s.statistics->'statistics'->'numRows'->>'mean')::FLOAT8, 0) * COALESCE((s.statistics->'statistics'->>'cnt')::FLOAT8, 0)) AS INT8)",
-		sortOpt:    true,
-		sortLbl:    "Top queries by Rows Returned",
+		sqlExpr: "CAST(ROUND(COALESCE((s.statistics->'statistics'->'numRows'->>'mean')::FLOAT8, 0) * COALESCE((s.statistics->'statistics'->>'cnt')::FLOAT8, 0)) AS INT8)",
+		sortOpt: true,
+		sortLbl: "Top queries by Rows Returned",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -368,9 +383,9 @@ var topQueriesColumns = []queryColumn{
 				Title: "Bytes",
 			},
 		},
-		SelectExpr: "CAST(ROUND(COALESCE((s.statistics->'statistics'->'bytesRead'->>'mean')::FLOAT8, 0) * COALESCE((s.statistics->'statistics'->>'cnt')::FLOAT8, 0)) AS INT8)",
-		sortOpt:    true,
-		sortLbl:    "Top queries by Bytes Read",
+		sqlExpr: "CAST(ROUND(COALESCE((s.statistics->'statistics'->'bytesRead'->>'mean')::FLOAT8, 0) * COALESCE((s.statistics->'statistics'->>'cnt')::FLOAT8, 0)) AS INT8)",
+		sortOpt: true,
+		sortLbl: "Top queries by Bytes Read",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -388,6 +403,6 @@ var topQueriesColumns = []queryColumn{
 				Title: "Retries",
 			},
 		},
-		SelectExpr: "COALESCE((s.statistics->'statistics'->>'maxRetries')::INT8, 0)",
+		sqlExpr: "COALESCE((s.statistics->'statistics'->>'maxRetries')::INT8, 0)",
 	},
 }

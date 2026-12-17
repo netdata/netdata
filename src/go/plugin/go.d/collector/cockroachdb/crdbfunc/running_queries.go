@@ -12,14 +12,29 @@ FROM [SHOW CLUSTER STATEMENTS] AS s
 ORDER BY %s DESC NULLS LAST
 LIMIT $1`
 
+const runningQueriesHelp = "Currently running SQL statements from SHOW CLUSTER STATEMENTS. " +
+	"WARNING: Query text may contain unmasked literals (potential PII)."
+
 func runningQueriesFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
 		ID:             runningQueriesMethodID,
 		Name:           "Running Queries",
 		UpdateEvery:    10,
-		Help:           "Currently running SQL statements from SHOW CLUSTER STATEMENTS. WARNING: Query text may contain unmasked literals (potential PII).",
+		Help:           runningQueriesHelp,
 		RequireCloud:   true,
 		RequiredParams: []funcapi.ParamConfig{funcapi.BuildSortParam(runningQueriesColumns)},
+	}
+}
+
+func newFuncRunningQueries(db *lazyDB, cfg FunctionsConfig) *queryTable {
+	return &queryTable{
+		db:       db,
+		function: runningQueriesFunctionConfig(),
+		columns:  runningQueriesColumns,
+		sql:      runningQueriesSQL,
+		disabled: cfg.RunningQueries.Disabled,
+		timeout:  cfg.RunningQueries.timeoutOr(cfg.Timeout),
+		limit:    cfg.RunningQueries.rowLimit(),
 	}
 }
 
@@ -37,7 +52,7 @@ var runningQueriesColumns = []queryColumn{
 			Sort:      funcapi.FieldSortAscending,
 			Summary:   funcapi.FieldSummaryCount,
 		},
-		SelectExpr: "s.query_id::STRING",
+		sqlExpr: "s.query_id::STRING",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -52,7 +67,7 @@ var runningQueriesColumns = []queryColumn{
 			FullWidth: true,
 			Wrap:      true,
 		},
-		SelectExpr: "s.query",
+		sqlExpr: "s.query",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -66,7 +81,7 @@ var runningQueriesColumns = []queryColumn{
 			Sort:      funcapi.FieldSortAscending,
 			Summary:   funcapi.FieldSummaryCount,
 		},
-		SelectExpr: "s.user_name",
+		sqlExpr: "s.user_name",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -80,7 +95,7 @@ var runningQueriesColumns = []queryColumn{
 			Sort:      funcapi.FieldSortAscending,
 			Summary:   funcapi.FieldSummaryCount,
 		},
-		SelectExpr: "s.application_name",
+		sqlExpr: "s.application_name",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -94,7 +109,7 @@ var runningQueriesColumns = []queryColumn{
 			Sort:      funcapi.FieldSortAscending,
 			Summary:   funcapi.FieldSummaryCount,
 		},
-		SelectExpr: "s.client_address",
+		sqlExpr: "s.client_address",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -108,7 +123,7 @@ var runningQueriesColumns = []queryColumn{
 			Sort:      funcapi.FieldSortAscending,
 			Summary:   funcapi.FieldSummaryCount,
 		},
-		SelectExpr: "s.node_id::STRING",
+		sqlExpr: "s.node_id::STRING",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -122,7 +137,7 @@ var runningQueriesColumns = []queryColumn{
 			Sort:      funcapi.FieldSortAscending,
 			Summary:   funcapi.FieldSummaryCount,
 		},
-		SelectExpr: "s.session_id::STRING",
+		sqlExpr: "s.session_id::STRING",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -136,7 +151,7 @@ var runningQueriesColumns = []queryColumn{
 			Sort:      funcapi.FieldSortAscending,
 			Summary:   funcapi.FieldSummaryCount,
 		},
-		SelectExpr: "s.phase",
+		sqlExpr: "s.phase",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -150,7 +165,7 @@ var runningQueriesColumns = []queryColumn{
 			Sort:      funcapi.FieldSortAscending,
 			Summary:   funcapi.FieldSummaryCount,
 		},
-		SelectExpr: "s.distributed::STRING",
+		sqlExpr: "s.distributed::STRING",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -164,7 +179,7 @@ var runningQueriesColumns = []queryColumn{
 			Sort:      funcapi.FieldSortDescending,
 			Summary:   funcapi.FieldSummaryMax,
 		},
-		SelectExpr: "TO_CHAR(s.start, 'YYYY-MM-DD\"T\"HH24:MI:SS.FF3')",
+		sqlExpr: "TO_CHAR(s.start, 'YYYY-MM-DD\"T\"HH24:MI:SS.FF3')",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -181,7 +196,7 @@ var runningQueriesColumns = []queryColumn{
 			Sort:          funcapi.FieldSortDescending,
 			Summary:       funcapi.FieldSummaryMax,
 		},
-		SelectExpr:  "EXTRACT(EPOCH FROM (clock_timestamp() - s.start)) * 1000",
+		sqlExpr:     "EXTRACT(EPOCH FROM (clock_timestamp() - s.start)) * 1000",
 		sortOpt:     true,
 		defaultSort: true,
 		sortLbl:     "Running queries by Elapsed Time",

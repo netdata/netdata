@@ -21,24 +21,28 @@ import (
 var configSchema string
 
 //go:embed "charts.yaml"
-var chartsYAML string
+var chartTemplateYAML string
 
-// CockroachDB samples runtime metrics every ten seconds.
+// metricsSampleInterval is how often, in seconds, CockroachDB refreshes its runtime metrics by default.
 // https://github.com/cockroachdb/cockroach/blob/d5ffbf76fb4c4ef802836529188e4628476879bd/pkg/server/config.go#L56-L58
-const dbSamplingInterval = 10
-
-const defaultQueryLimit = 500
+const metricsSampleInterval = 10
 
 func init() {
 	collectorapi.Register("cockroachdb", collectorapi.Creator{
 		JobConfigSchema: configSchema,
 		Defaults: collectorapi.Defaults{
-			UpdateEvery: dbSamplingInterval,
+			UpdateEvery: metricsSampleInterval,
 		},
-		SharedFunctions: crdbfunc.Methods,
-		MethodHandler:   cockroachFunctionHandler,
 		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
+		SharedFunctions: crdbfunc.Methods,
+		MethodHandler: func(job collectorapi.RuntimeJob) funcapi.MethodHandler {
+			c, ok := job.Collector().(*Collector)
+			if !ok {
+				return nil
+			}
+			return c.funcRouter
+		},
 	})
 }
 
@@ -54,57 +58,18 @@ func New() *Collector {
 					Timeout: confopt.Duration(time.Second),
 				},
 			},
-			Functions: FunctionsConfig{
-				TopQueries: TopQueriesConfig{
-					Limit: defaultQueryLimit,
+			Functions: crdbfunc.FunctionsConfig{
+				TopQueries: crdbfunc.QueryConfig{
+					Limit: crdbfunc.DefaultQueryLimit,
 				},
-				RunningQueries: RunningQueriesConfig{
-					Limit: defaultQueryLimit,
+				RunningQueries: crdbfunc.QueryConfig{
+					Limit: crdbfunc.DefaultQueryLimit,
 				},
 			},
 		},
+
 		store:   store,
 		metrics: newCollectorMetrics(store),
-	}
-}
-
-type Config struct {
-	Vnode              string          `yaml:"vnode,omitempty"               json:"vnode"`
-	UpdateEvery        int             `yaml:"update_every,omitempty"        json:"update_every"`
-	AutoDetectionRetry int             `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	Functions          FunctionsConfig `yaml:"functions,omitempty"           json:"functions"`
-	web.HTTPConfig     `                yaml:",inline"                       json:""`
-}
-
-type FunctionsConfig struct {
-	DSN            string               `yaml:"dsn,omitempty"             json:"dsn,omitempty"`
-	TopQueries     TopQueriesConfig     `yaml:"top_queries,omitempty"     json:"top_queries"`
-	RunningQueries RunningQueriesConfig `yaml:"running_queries,omitempty" json:"running_queries"`
-}
-
-type TopQueriesConfig struct {
-	Disabled bool             `yaml:"disabled"          json:"disabled"`
-	Timeout  confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	Limit    int              `yaml:"limit,omitempty"   json:"limit"`
-}
-
-type RunningQueriesConfig struct {
-	Disabled bool             `yaml:"disabled"          json:"disabled"`
-	Timeout  confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	Limit    int              `yaml:"limit,omitempty"   json:"limit"`
-}
-
-func queryConfig(disabled bool, limit int, timeout, fallback confopt.Duration) crdbfunc.QueryConfig {
-	if timeout == 0 {
-		timeout = fallback
-	}
-	if limit <= 0 {
-		limit = defaultQueryLimit
-	}
-	return crdbfunc.QueryConfig{
-		Disabled: disabled,
-		Limit:    limit,
-		Timeout:  timeout.Duration(),
 	}
 }
 
@@ -117,7 +82,7 @@ type Collector struct {
 
 	prom prometheus.Prometheus
 
-	funcRouter *crdbfunc.Router
+	funcRouter funcapi.MethodHandler
 }
 
 func (c *Collector) Configuration() any {
@@ -135,15 +100,13 @@ func (c *Collector) Init(ctx context.Context) error {
 	}
 	c.prom = prom
 
-	top, running := c.Functions.TopQueries, c.Functions.RunningQueries
-	c.funcRouter = crdbfunc.NewRouter(functionDeps{c}, crdbfunc.Config{
-		TopQueries:     queryConfig(top.Disabled, top.Limit, top.Timeout, c.Timeout),
-		RunningQueries: queryConfig(running.Disabled, running.Limit, running.Timeout, c.Timeout),
-	})
+	funcCfg := c.Functions
+	funcCfg.Timeout = c.Timeout
+	c.funcRouter = crdbfunc.NewRouter(funcDeps{c}, funcCfg)
 
-	if c.UpdateEvery < dbSamplingInterval {
-		c.Warningf("'update_every'(%d) is lower than CockroachDB default sampling interval (%d)",
-			c.UpdateEvery, dbSamplingInterval)
+	if c.UpdateEvery < metricsSampleInterval {
+		c.Warningf("'update_every' (%d) is lower than the default CockroachDB sampling interval (%d)",
+			c.UpdateEvery, metricsSampleInterval)
 	}
 
 	return nil
@@ -156,15 +119,10 @@ func (c *Collector) Check(ctx context.Context) error {
 
 func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 
-func (c *Collector) ChartTemplateYAML() string { return chartsYAML }
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	series, err := c.scrape(ctx)
-	if err != nil {
-		return err
-	}
-	c.metrics.write(series)
-	return ctx.Err()
+	return c.collect(ctx)
 }
 
 func (c *Collector) Cleanup(ctx context.Context) {
@@ -174,12 +132,4 @@ func (c *Collector) Cleanup(ctx context.Context) {
 	if c.funcRouter != nil {
 		c.funcRouter.Cleanup(ctx)
 	}
-}
-
-func cockroachFunctionHandler(job collectorapi.RuntimeJob) funcapi.MethodHandler {
-	c, ok := job.Collector().(*Collector)
-	if !ok {
-		return nil
-	}
-	return c.funcRouter
 }

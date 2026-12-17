@@ -1,7 +1,8 @@
 version: v1
 context_namespace: cockroachdb
 
-# Keep the original display order and retain fixed charts across partial scrapes.
+# Every chart sets expire_after_cycles: 0, so it has a gap when a scrape has none of its metrics, instead of
+# disappearing.
 groups:
   - family: process
     metrics:
@@ -19,51 +20,62 @@ groups:
         title: Combined CPU Time Percentage, Normalized 0-1 by Number of Cores
         units: percentage
         type: stacked
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sys_cpu_combined_percent_normalized
             name: used
-            options: {divisor: 1000}
+            options:
+              divisor: 1000
       - context: process_cpu_time_percentage
         title: CPU Time Percentage
         units: percentage
         type: stacked
         priority: 70001
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sys_cpu_user_percent
             name: user
-            options: {divisor: 1000}
+            options:
+              divisor: 1000
           - selector: sys_cpu_sys_percent
             name: sys
-            options: {divisor: 1000}
+            options:
+              divisor: 1000
       - context: process_cpu_time
         title: CPU Time
         units: ms
         type: stacked
         priority: 70002
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sys_cpu_user_ns
             name: user
-            options: {divisor: 1000000}
+            options:
+              divisor: 1000000
           - selector: sys_cpu_sys_ns
             name: sys
-            options: {divisor: 1000000}
+            options:
+              divisor: 1000000
       - context: process_memory
         title: Memory Usage
         units: KiB
         priority: 70003
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sys_rss
             name: rss
-            options: {divisor: 1024}
+            options:
+              divisor: 1024
       - context: process_file_descriptors
         title: File Descriptors
         units: fd
         priority: 70004
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sys_fd_open
             name: open
@@ -74,7 +86,8 @@ groups:
         title: Uptime
         units: seconds
         priority: 70005
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sys_uptime
             name: uptime
@@ -96,30 +109,36 @@ groups:
         units: KiB
         type: area
         priority: 70006
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sys_host_disk_read_bytes
             name: read
-            options: {divisor: 1024}
+            options:
+              divisor: 1024
           - selector: sys_host_disk_write_bytes
             name: write
-            options: {divisor: -1024}
+            options:
+              divisor: -1024
       - context: host_disk_operations
         title: Host Disk Cumulative Operations
         units: operations
         priority: 70007
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sys_host_disk_read_count
             name: reads
           - selector: sys_host_disk_write_count
             name: writes
-            options: {multiplier: -1}
+            options:
+              multiplier: -1
       - context: host_disk_iops_in_progress
         title: Host Disk Cumulative IOPS In Progress
         units: iops
         priority: 70008
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sys_host_disk_iopsinprogress
             name: in progress
@@ -128,25 +147,32 @@ groups:
         units: kilobits
         type: area
         priority: 70009
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sys_host_net_recv_bytes
             name: received
-            options: {multiplier: 8, divisor: 1000}
+            options:
+              multiplier: 8
+              divisor: 1000
           - selector: sys_host_net_send_bytes
             name: sent
-            options: {multiplier: 8, divisor: -1000}
+            options:
+              multiplier: 8
+              divisor: -1000
       - context: host_network_packets
         title: Host Network Cumulative Packets
         units: packets
         priority: 70010
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sys_host_net_recv_packets
             name: received
           - selector: sys_host_net_send_packets
             name: sent
-            options: {multiplier: -1}
+            options:
+              multiplier: -1
 
   - family: liveness
     metrics:
@@ -158,7 +184,8 @@ groups:
         title: Live Nodes in the Cluster
         units: nodes
         priority: 70011
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: liveness_livenodes
             name: live nodes
@@ -167,7 +194,8 @@ groups:
         units: heartbeats
         type: stacked
         priority: 70012
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: liveness_heartbeatsuccesses
             name: successful
@@ -188,49 +216,60 @@ groups:
         title: Total Storage Capacity
         units: KiB
         priority: 70013
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: capacity
             name: total
-            options: {divisor: 1024}
+            options:
+              divisor: 1024
       - context: storage_capacity_usability
         title: Storage Capacity Usability
         units: KiB
         type: stacked
         priority: 70014
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: capacity_usable
             name: usable
-            options: {divisor: 1024}
+            options:
+              divisor: 1024
           - selector: capacity_unusable
             name: unusable
-            options: {divisor: 1024}
+            options:
+              divisor: 1024
       - context: storage_usable_capacity
         title: Storage Usable Capacity
         units: KiB
         type: stacked
         priority: 70015
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: capacity_available
             name: available
-            options: {divisor: 1024}
+            options:
+              divisor: 1024
           - selector: capacity_used
             name: used
-            options: {divisor: 1024}
+            options:
+              divisor: 1024
       - context: storage_used_capacity_percentage
         title: Storage Used Capacity Utilization
         units: percentage
         priority: 70016
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: capacity_used_percent
             name: total
-            options: {divisor: 1000}
+            options:
+              divisor: 1000
           - selector: capacity_usable_used_percent
             name: usable
-            options: {divisor: 1000}
+            options:
+              divisor: 1000
 
   - family: sql
     metrics:
@@ -273,7 +312,8 @@ groups:
         title: Active SQL Connections
         units: connections
         priority: 70017
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sql_conns
             name: active
@@ -282,20 +322,24 @@ groups:
         units: KiB
         type: area
         priority: 70018
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sql_bytesin
             name: received
-            options: {divisor: 1024}
+            options:
+              divisor: 1024
           - selector: sql_bytesout
             name: sent
-            options: {divisor: -1024}
+            options:
+              divisor: -1024
       - context: sql_statements_total
         title: SQL Statements Total
         units: statements
         type: area
         priority: 70019
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sql_query_started_count
             name: started
@@ -305,7 +349,8 @@ groups:
         title: SQL Statements and Transaction Errors
         units: errors
         priority: 70020
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sql_failure_count
             name: statement
@@ -315,7 +360,8 @@ groups:
         title: SQL Started DDL Statements
         units: statements
         priority: 70021
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sql_ddl_started_count
             name: DDL
@@ -323,7 +369,8 @@ groups:
         title: SQL Executed DDL Statements
         units: statements
         priority: 70022
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sql_ddl_count
             name: DDL
@@ -332,7 +379,8 @@ groups:
         units: statements
         type: stacked
         priority: 70023
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sql_select_started_count
             name: SELECT
@@ -347,7 +395,8 @@ groups:
         units: statements
         type: stacked
         priority: 70024
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sql_select_count
             name: SELECT
@@ -362,7 +411,8 @@ groups:
         units: statements
         type: stacked
         priority: 70025
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sql_txn_begin_started_count
             name: BEGIN
@@ -383,7 +433,8 @@ groups:
         units: statements
         type: stacked
         priority: 70026
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sql_txn_begin_count
             name: BEGIN
@@ -403,7 +454,8 @@ groups:
         title: Active Distributed SQL Queries
         units: queries
         priority: 70027
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sql_distsql_queries_active
             name: active
@@ -412,7 +464,8 @@ groups:
         units: flows
         type: stacked
         priority: 70028
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sql_distsql_flows_active
             name: active
@@ -432,33 +485,40 @@ groups:
         title: Used Live Data
         units: KiB
         priority: 70029
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: livebytes
             name: applications
-            options: {divisor: 1024}
+            options:
+              divisor: 1024
           - selector: sysbytes
             name: system
-            options: {divisor: 1024}
+            options:
+              divisor: 1024
       - context: logical_data
         title: Logical Data
         units: KiB
         type: stacked
         priority: 70030
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: keybytes
             name: keys
-            options: {divisor: 1024}
+            options:
+              divisor: 1024
           - selector: valbytes
             name: values
-            options: {divisor: 1024}
+            options:
+              divisor: 1024
       - context: logical_data_count
         title: Logical Data Count
         units: num
         type: stacked
         priority: 70031
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: keycount
             name: keys
@@ -485,7 +545,8 @@ groups:
         units: transactions
         type: area
         priority: 70032
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: txn_commits
             name: committed
@@ -498,7 +559,8 @@ groups:
         units: restarts
         type: stacked
         priority: 70033
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: txn_restarts_writetooold
             name: write too old
@@ -538,7 +600,8 @@ groups:
         title: Ranges
         units: ranges
         priority: 70034
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: ranges
             name: ranges
@@ -547,7 +610,8 @@ groups:
         units: ranges
         type: stacked
         priority: 70035
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: ranges_unavailable
             name: unavailable
@@ -560,7 +624,8 @@ groups:
         units: events
         type: stacked
         priority: 70036
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: range_splits
             name: split
@@ -575,7 +640,8 @@ groups:
         units: events
         type: stacked
         priority: 70037
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: range_snapshots_generated
             name: generated
@@ -601,7 +667,8 @@ groups:
         title: RocksDB Read Amplification
         units: reads/query
         priority: 70038
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: rocksdb_read_amplification
             name: reads
@@ -609,7 +676,8 @@ groups:
         title: RocksDB Table Operations
         units: operations
         priority: 70039
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: rocksdb_compactions
             name: compactions
@@ -620,17 +688,20 @@ groups:
         units: KiB
         type: area
         priority: 70040
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: rocksdb_block_cache_usage
             name: used
-            options: {divisor: 1024}
+            options:
+              divisor: 1024
       - context: rocksdb_cache_operations
         title: RocksDB Block Cache Operations
         units: operations
         type: stacked
         priority: 70041
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: rocksdb_block_cache_hits
             name: hits
@@ -641,16 +712,19 @@ groups:
         units: percentage
         type: area
         priority: 70042
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: rocksdb_block_cache_hit_rate
             name: hit rate
-            options: {divisor: 1000}
+            options:
+              divisor: 1000
       - context: rocksdb_sstables
         title: RocksDB SSTables
         units: sstables
         priority: 70043
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: rocksdb_num_sstables
             name: sstables
@@ -668,7 +742,8 @@ groups:
         title: Number of Replicas
         units: replicas
         priority: 70044
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: replicas
             name: replicas
@@ -677,7 +752,8 @@ groups:
         units: replicas
         type: stacked
         priority: 70045
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: replicas_quiescent
             name: quiescent
@@ -688,7 +764,8 @@ groups:
         units: replicas
         type: area
         priority: 70046
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: replicas_leaders
             name: leaders
@@ -698,7 +775,8 @@ groups:
         title: Number of Leaseholders
         units: leaseholders
         priority: 70047
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: replicas_leaseholders
             name: leaseholders
@@ -719,7 +797,8 @@ groups:
         units: failures
         type: stacked
         priority: 70048
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: queue_gc_process_failure
             name: gc
@@ -747,20 +826,24 @@ groups:
         title: Rebalancing Average Queries
         units: queries/s
         priority: 70049
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: rebalancing_queriespersecond
             name: avg
-            options: {divisor: 1000}
+            options:
+              divisor: 1000
       - context: rebalancing_writes
         title: Rebalancing Average Writes
         units: writes/s
         priority: 70050
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: rebalancing_writespersecond
             name: avg
-            options: {divisor: 1000}
+            options:
+              divisor: 1000
 
   - family: time series
     metrics:
@@ -772,7 +855,8 @@ groups:
         title: Time Series Written Samples
         units: samples
         priority: 70051
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: timeseries_write_samples
             name: written
@@ -780,7 +864,8 @@ groups:
         title: Time Series Write Errors
         units: errors
         priority: 70052
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: timeseries_write_errors
             name: write
@@ -788,7 +873,8 @@ groups:
         title: Time Series Bytes Written
         units: KiB
         priority: 70053
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: timeseries_write_bytes
             name: written
@@ -804,7 +890,8 @@ groups:
         units: requests
         type: stacked
         priority: 70054
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: requests_slow_latch
             name: acquiring latches
@@ -826,7 +913,8 @@ groups:
         title: Number of Goroutines
         units: goroutines
         priority: 70055
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sys_goroutines
             name: goroutines
@@ -835,19 +923,23 @@ groups:
         units: KiB
         type: stacked
         priority: 70056
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sys_go_allocbytes
             name: go
-            options: {divisor: 1024}
+            options:
+              divisor: 1024
           - selector: sys_cgo_allocbytes
             name: cgo
-            options: {divisor: 1024}
+            options:
+              divisor: 1024
       - context: cgo_calls
         title: Cgo Calls
         units: calls
         priority: 70057
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sys_cgocalls
             name: cgo
@@ -855,7 +947,8 @@ groups:
         title: GC Runs
         units: invokes
         priority: 70058
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sys_gc_count
             name: gc
@@ -863,8 +956,10 @@ groups:
         title: GC Pause Time
         units: us
         priority: 70059
-        lifecycle: {expire_after_cycles: 0}
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: sys_gc_pause_ns
             name: pause
-            options: {divisor: 1000}
+            options:
+              divisor: 1000
