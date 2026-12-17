@@ -4,31 +4,15 @@ package apache
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
-	"strings"
 
-	"github.com/netdata/netdata/go/plugins/pkg/stm"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
-
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
-	status, err := c.scrapeStatus(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	mx := stm.ToMap(status)
-	if len(mx) == 0 {
-		return nil, fmt.Errorf("nothing was collected from %s", c.RedactedURL())
-	}
-
-	c.once.Do(func() { c.charts = newCharts(status) })
-
-	return mx, nil
-}
 
 func (c *Collector) scrapeStatus(ctx context.Context) (*serverStatus, error) {
 	req, err := web.NewHTTPRequest(ctx, c.RequestConfig)
@@ -36,123 +20,101 @@ func (c *Collector) scrapeStatus(ctx context.Context) (*serverStatus, error) {
 		return nil, err
 	}
 
-	var stats *serverStatus
-	var perr error
-
+	var status *serverStatus
 	if err := web.DoHTTP(c.httpClient).Request(req, func(body io.Reader) error {
-		if stats, perr = parseResponse(body); perr != nil {
-			return perr
-		}
-		return nil
+		var err error
+		status, err = parseResponse(body)
+		return err
 	}); err != nil {
 		return nil, err
 	}
-
-	return stats, nil
+	if *status == (serverStatus{}) {
+		return nil, fmt.Errorf("nothing was collected from %s", c.RedactedURL())
+	}
+	if c.charts == nil {
+		c.charts = newChartSelection(status)
+	}
+	return status, nil
 }
 
 func parseResponse(r io.Reader) (*serverStatus, error) {
 	s := bufio.NewScanner(r)
+	// The scoreboard is a single line with one byte per worker slot. Allow
+	// the whole HTTP body plus room for the scanner to observe EOF.
+	s.Buffer(nil, web.DefaultResponseBodyLimit+1)
 	var status serverStatus
 
 	for s.Scan() {
-		parts := strings.Split(s.Text(), ":")
-		if len(parts) != 2 {
+		key, value, ok := bytes.Cut(s.Bytes(), []byte(":"))
+		if !ok || bytes.IndexByte(value, ':') >= 0 {
 			continue
 		}
-
-		key, value := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
-
-		switch key {
-		default:
+		value = bytes.TrimSpace(value)
+		key = bytes.TrimSpace(key)
+		switch string(key) {
 		case "BusyServers", "IdleServers":
 			return nil, fmt.Errorf("found '%s', Lighttpd data", key)
 		case "BusyWorkers":
-			status.Workers.Busy = parseInt(value)
+			status.BusyWorkers = parseInt(value)
 		case "IdleWorkers":
-			status.Workers.Idle = parseInt(value)
+			status.IdleWorkers = parseInt(value)
 		case "ConnsTotal":
-			status.Connections.Total = parseInt(value)
+			status.ConnsTotal = parseInt(value)
 		case "ConnsAsyncWriting":
-			status.Connections.Async.Writing = parseInt(value)
+			status.ConnsAsyncWriting = parseInt(value)
 		case "ConnsAsyncKeepAlive":
-			status.Connections.Async.KeepAlive = parseInt(value)
+			status.ConnsAsyncKeepAlive = parseInt(value)
 		case "ConnsAsyncClosing":
-			status.Connections.Async.Closing = parseInt(value)
+			status.ConnsAsyncClosing = parseInt(value)
 		case "Total Accesses":
-			status.Total.Accesses = parseInt(value)
+			status.TotalAccesses = parseInt(value)
 		case "Total kBytes":
-			status.Total.KBytes = parseInt(value)
+			status.TotalKBytes = parseInt(value)
 		case "Uptime":
 			status.Uptime = parseInt(value)
 		case "ReqPerSec":
-			status.Averages.ReqPerSec = parseFloat(value)
+			status.ReqPerSec = parseAverage(value)
 		case "BytesPerSec":
-			status.Averages.BytesPerSec = parseFloat(value)
+			status.BytesPerSec = parseAverage(value)
 		case "BytesPerReq":
-			status.Averages.BytesPerReq = parseFloat(value)
+			status.BytesPerReq = parseAverage(value)
 		case "Scoreboard":
 			status.Scoreboard = parseScoreboard(value)
 		}
 	}
 
+	if err := s.Err(); err != nil {
+		return nil, fmt.Errorf("read server status: %w", err)
+	}
 	return &status, nil
 }
 
-func parseScoreboard(line string) *scoreboard {
-	//  “_” Waiting for Connection
-	// “S” Starting up
-	// “R” Reading Request
-	// “W” Sending Reply
-	// “K” Keepalive (read)
-	// “D” DNS Lookup
-	// “C” Closing connection
-	// “L” Logging
-	// “G” Gracefully finishing
-	// “I” Idle cleanup of worker
-	// “.” Open slot with no current process
-	var sb scoreboard
-	for s := range strings.SplitSeq(line, "") {
-		switch s {
-		case "_":
-			sb.Waiting++
-		case "S":
-			sb.Starting++
-		case "R":
-			sb.Reading++
-		case "W":
-			sb.Sending++
-		case "K":
-			sb.KeepAlive++
-		case "D":
-			sb.DNSLookup++
-		case "C":
-			sb.Closing++
-		case "L":
-			sb.Logging++
-		case "G":
-			sb.Finishing++
-		case "I":
-			sb.IdleCleanup++
-		case ".":
-			sb.Open++
-		}
+func parseScoreboard(line []byte) *scoreboard {
+	var counts [256]int
+	for _, symbol := range line {
+		counts[symbol]++
 	}
-	return &sb
+	var result scoreboard
+	for i, state := range scoreboardStates {
+		result[i] = float64(counts[state.symbol])
+	}
+	return &result
 }
 
-func parseInt(value string) *int64 {
-	v, err := strconv.ParseInt(value, 10, 64)
+func parseInt(value []byte) *int64 {
+	v, err := strconv.ParseInt(string(value), 10, 64)
 	if err != nil {
 		return nil
 	}
 	return &v
 }
 
-func parseFloat(value string) *float64 {
-	v, err := strconv.ParseFloat(value, 64)
-	if err != nil {
+// Keep the five decimal places used by the integer dimensions in charts.yaml.
+func parseAverage(value []byte) *int64 {
+	v, err := strconv.ParseFloat(string(value), 64)
+	scaled := v * 100000
+	if err != nil || math.IsNaN(scaled) || scaled >= 1<<63 || scaled < -1<<63 {
 		return nil
 	}
-	return &v
+	return new(int64(scaled))
 }

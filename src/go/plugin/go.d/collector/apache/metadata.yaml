@@ -250,7 +250,7 @@ modules:
               availability:
                 - Basic
                 - Extended
-              description: Active Connections
+              description: Async Connections
               unit: connections
               chart_type: stacked
               dimensions:
@@ -298,7 +298,7 @@ modules:
               availability:
                 - Extended
               description: Bandwidth
-              unit: kilobit/s
+              unit: kilobits/s
               chart_type: area
               dimensions:
                 - name: sent

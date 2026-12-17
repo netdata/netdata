@@ -1,0 +1,169 @@
+version: v1
+context_namespace: apache
+
+# Keep the existing chart IDs and priorities across the migration.
+groups:
+  - chart_defaults:
+      # measure_field identifies a reading within the snapshot, not the server.
+      label_promotion: []
+    groups:
+      - family: requests
+        metrics: [extended_accesses]
+        charts:
+          - id: requests
+            context: requests
+            title: Requests
+            units: requests/s
+            algorithm: incremental
+            dimensions:
+              - selector: extended_accesses
+                name: requests
+
+      - family: connections
+        metrics:
+          - connections_total
+          - async_keepalive
+          - async_closing
+          - async_writing
+          - scoreboard_waiting
+          - scoreboard_starting
+          - scoreboard_reading
+          - scoreboard_sending
+          - scoreboard_keepalive
+          - scoreboard_dns_lookup
+          - scoreboard_closing
+          - scoreboard_logging
+          - scoreboard_finishing
+          - scoreboard_idle_cleanup
+          - scoreboard_open
+        charts:
+          - id: connections
+            context: connections
+            title: Connections
+            units: connections
+            priority: 70001
+            dimensions:
+              - selector: connections_total
+                name: connections
+          - id: conns_async
+            context: conns_async
+            title: Async Connections
+            units: connections
+            type: stacked
+            priority: 70002
+            dimensions:
+              - selector: async_keepalive
+                name: keepalive
+              - selector: async_closing
+                name: closing
+              - selector: async_writing
+                name: writing
+          - id: scoreboard
+            context: scoreboard
+            title: Scoreboard
+            units: connections
+            priority: 70003
+            dimensions:
+              - selector: scoreboard_waiting
+                name: waiting
+              - selector: scoreboard_starting
+                name: starting
+              - selector: scoreboard_reading
+                name: reading
+              - selector: scoreboard_sending
+                name: sending
+              - selector: scoreboard_keepalive
+                name: keepalive
+              - selector: scoreboard_dns_lookup
+                name: dns_lookup
+              - selector: scoreboard_closing
+                name: closing
+              - selector: scoreboard_logging
+                name: logging
+              - selector: scoreboard_finishing
+                name: finishing
+              - selector: scoreboard_idle_cleanup
+                name: idle_cleanup
+              - selector: scoreboard_open
+                name: open
+
+      - family: bandwidth
+        metrics: [extended_kbytes]
+        charts:
+          - id: net
+            context: net
+            title: Bandwidth
+            units: kilobits/s
+            type: area
+            priority: 70004
+            algorithm: incremental
+            dimensions:
+              - selector: extended_kbytes
+                name: sent
+                options:
+                  multiplier: 8
+
+      - family: workers
+        metrics: [workers_idle, workers_busy]
+        charts:
+          - id: workers
+            context: workers
+            title: Workers Threads
+            units: workers
+            type: stacked
+            priority: 70005
+            dimensions:
+              - selector: workers_idle
+                name: idle
+              - selector: workers_busy
+                name: busy
+
+      - family: statistics
+        metrics: [extended_req_per_sec, extended_bytes_per_sec, extended_bytes_per_req]
+        charts:
+          - id: reqpersec
+            context: reqpersec
+            title: Lifetime Average Number Of Requests Per Second
+            units: requests/s
+            type: area
+            priority: 70006
+            dimensions:
+              - selector: extended_req_per_sec
+                name: requests
+                options:
+                  divisor: 100000
+          - id: bytespersec
+            context: bytespersec
+            title: Lifetime Average Number Of Bytes Served Per Second
+            units: KiB/s
+            type: area
+            priority: 70007
+            dimensions:
+              - selector: extended_bytes_per_sec
+                name: served
+                options:
+                  multiplier: 8
+                  divisor: 102400000
+          - id: bytesperreq
+            context: bytesperreq
+            title: Lifetime Average Response Size
+            units: KiB
+            type: area
+            priority: 70008
+            dimensions:
+              - selector: extended_bytes_per_req
+                name: size
+                options:
+                  divisor: 102400000
+
+      - family: availability
+        metrics: [extended_uptime]
+        charts:
+          - id: uptime
+            context: uptime
+            title: Uptime
+            units: seconds
+            priority: 70009
+            dimensions:
+              - selector: extended_uptime
+                name: uptime
