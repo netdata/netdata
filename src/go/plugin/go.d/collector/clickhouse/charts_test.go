@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
@@ -60,15 +59,5 @@ func TestCollector_CounterChartsShowRates(t *testing.T) {
 // chartActions returns what the chart engine does after the first poll.
 func chartActions(t *testing.T, c *Collector) []chartengine.EngineAction {
 	t.Helper()
-	_, err := collecttest.CollectScalarSeries(c)
-	require.NoError(t, err)
-
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
-	attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-	require.NoError(t, err)
-	t.Cleanup(attempt.Abort)
-
-	return attempt.Plan().Actions
+	return collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c)).Actions
 }
