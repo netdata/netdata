@@ -10,23 +10,21 @@ type collectorMetrics struct {
 	writing metrix.SnapshotGauge
 	waiting metrix.SnapshotGauge
 
-	accepts     metrix.SnapshotCounter
-	handled     metrix.SnapshotCounter
-	requests    metrix.SnapshotCounter
-	requestTime metrix.SnapshotCounter
+	accepts  metrix.SnapshotCounter
+	handled  metrix.SnapshotCounter
+	requests metrix.SnapshotCounter
 }
 
 func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 	meter := store.Write().SnapshotMeter("")
 	return collectorMetrics{
-		active:      meter.Gauge("active"),
-		reading:     meter.Gauge("reading"),
-		writing:     meter.Gauge("writing"),
-		waiting:     meter.Gauge("waiting"),
-		accepts:     meter.Counter("accepts"),
-		handled:     meter.Counter("handled"),
-		requests:    meter.Counter("requests"),
-		requestTime: meter.Counter("request_time"),
+		active:   meter.Gauge("connections_active"),
+		reading:  meter.Gauge("connections_reading"),
+		writing:  meter.Gauge("connections_writing"),
+		waiting:  meter.Gauge("connections_waiting"),
+		accepts:  meter.Counter("connections_accepted_total"),
+		handled:  meter.Counter("connections_handled_total"),
+		requests: meter.Counter("requests_total"),
 	}
 }
 
@@ -39,7 +37,4 @@ func (m *collectorMetrics) observe(s *stubStatus) {
 	m.accepts.ObserveTotal(float64(s.accepts))
 	m.handled.ObserveTotal(float64(s.handled))
 	m.requests.ObserveTotal(float64(s.requests))
-	if s.requestTime != nil {
-		m.requestTime.ObserveTotal(float64(*s.requestTime))
-	}
 }

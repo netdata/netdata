@@ -17,10 +17,13 @@ func (c *Collector) fetchStubStatus(ctx context.Context) (*stubStatus, error) {
 	}
 
 	var status *stubStatus
-	err = web.DoHTTP(c.httpClient).Request(req, func(body io.Reader) error {
-		var parseErr error
-		status, parseErr = parseStubStatus(body)
-		return parseErr
+	err = web.DoHTTP(c.httpClient).Request(req, func(body io.Reader) (err error) {
+		status, err = parseStubStatus(body)
+		return err
 	})
-	return status, err
+	if err != nil {
+		return nil, err
+	}
+
+	return status, nil
 }

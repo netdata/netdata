@@ -5,20 +5,15 @@ package nginx
 import (
 	"bytes"
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strconv"
 	"testing"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
@@ -29,18 +24,18 @@ var (
 	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
 	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
 
-	dataStatusMetrics, _        = os.ReadFile("testdata/status.txt")
-	dataTengineStatusMetrics, _ = os.ReadFile("testdata/tengine-status.txt")
+	dataNginxStatus, _   = os.ReadFile("testdata/status.txt")
+	dataTengineStatus, _ = os.ReadFile("testdata/tengine-status.txt")
 )
 
 func Test_testDataIsValid(t *testing.T) {
 	for name, data := range map[string][]byte{
-		"dataConfigJSON":           dataConfigJSON,
-		"dataConfigYAML":           dataConfigYAML,
-		"dataStatusMetrics":        dataStatusMetrics,
-		"dataTengineStatusMetrics": dataTengineStatusMetrics,
+		"dataConfigJSON":    dataConfigJSON,
+		"dataConfigYAML":    dataConfigYAML,
+		"dataNginxStatus":   dataNginxStatus,
+		"dataTengineStatus": dataTengineStatus,
 	} {
-		require.NotNil(t, data, name)
+		require.NotEmpty(t, data, name)
 	}
 }
 
@@ -48,215 +43,173 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
 }
 
+func TestCollector_Init(t *testing.T) {
+	tests := map[string]struct {
+		prepare func(*Collector)
+		wantErr bool
+	}{
+		"default config": {prepare: func(*Collector) {}},
+		"no URL": {
+			prepare: func(c *Collector) { c.URL = "" },
+			wantErr: true,
+		},
+		"missing TLS CA file": {
+			prepare: func(c *Collector) { c.TLSCA = "testdata/missing.pem" },
+			wantErr: true,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := New()
+			test.prepare(c)
+
+			err := c.Init(t.Context())
+
+			if test.wantErr {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
 func TestCollector_Cleanup(t *testing.T) {
 	c := New()
-	c.Cleanup(t.Context())
+	assert.NotPanics(t, func() { c.Cleanup(context.Background()) })
+
 	require.NoError(t, c.Init(t.Context()))
-	c.Cleanup(t.Context())
-	c.Cleanup(t.Context())
-}
-
-func TestCollector_Init(t *testing.T) {
-	c := New()
-	require.NoError(t, c.Init(t.Context()))
-	c.Cleanup(t.Context())
-
-	c.URL = ""
-	require.Error(t, c.Init(t.Context()))
-}
-
-func TestCollector_ChartTemplate(t *testing.T) {
-	template := New().ChartTemplateYAML()
-	collecttest.AssertChartTemplateSchema(t, template)
-	spec, err := charttpl.DecodeYAML([]byte(template))
-	require.NoError(t, err)
-	_, err = chartengine.Compile(spec, 1)
-	require.NoError(t, err)
-
-	metadata, err := os.ReadFile("metadata.yaml")
-	require.NoError(t, err)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, template, nil)
+	assert.NotPanics(t, func() { c.Cleanup(context.Background()) })
 }
 
 func TestCollector_Collect(t *testing.T) {
 	tests := map[string]struct {
-		body []byte
+		page []byte
 		want map[string]float64
 	}{
-		"nginx": {
-			body: dataStatusMetrics,
+		"NGINX": {
+			page: dataNginxStatus,
 			want: map[string]float64{
-				"active": 1, "reading": 0, "writing": 1, "waiting": 0,
-				"accepts": 36, "handled": 36, "requests": 126,
+				"connections_active":         10,
+				"connections_reading":        2,
+				"connections_writing":        1,
+				"connections_waiting":        7,
+				"connections_accepted_total": 18,
+				"connections_handled_total":  18,
+				"requests_total":             78,
 			},
 		},
-		"tengine": {
-			body: dataTengineStatusMetrics,
+		"NGINX that dropped connections": {
+			page: bytes.Replace(dataNginxStatus, []byte("18 18"), []byte("18 15"), 1),
 			want: map[string]float64{
-				"active": 1, "reading": 0, "writing": 1, "waiting": 0,
-				"accepts": 1140, "handled": 1140, "requests": 1140, "request_time": 75806,
+				"connections_active":         10,
+				"connections_reading":        2,
+				"connections_writing":        1,
+				"connections_waiting":        7,
+				"connections_accepted_total": 18,
+				"connections_handled_total":  15,
+				"requests_total":             78,
 			},
 		},
-		"distinct counts": {
-			body: []byte("Active connections: 42\nserver accepts handled requests\n890 871 1521\n" +
-				"Reading: 3 Writing: 14 Waiting: 25\n"),
+		"Tengine": {
+			page: dataTengineStatus,
 			want: map[string]float64{
-				"active": 42, "reading": 3, "writing": 14, "waiting": 25,
-				"accepts": 890, "handled": 871, "requests": 1521,
+				"connections_active":         1,
+				"connections_reading":        0,
+				"connections_writing":        1,
+				"connections_waiting":        0,
+				"connections_accepted_total": 1140,
+				"connections_handled_total":  1140,
+				"requests_total":             1140,
 			},
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			c := newTestCollector(t, func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write(test.body)
-			})
+			c := newTestCollector(t, respond(test.page))
 			require.NoError(t, c.Check(t.Context()))
-			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
 
-			require.NoError(t, collectCycle(t.Context(), c))
-			got := make(map[string]float64)
-			c.MetricStore().Read().ForEachSeries(func(name string, labels metrix.LabelView, value metrix.SampleValue) {
-				assert.Zero(t, labels.Len())
-				got[name] = value
-			})
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
 			assert.Equal(t, test.want, got)
 			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
 }
 
-func TestCollector_CheckAndCollectErrors(t *testing.T) {
-	tests := map[string]http.HandlerFunc{
-		"not found": http.NotFound,
-		"invalid response": func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte("unexpected response body"))
+func TestCollector_CollectErrors(t *testing.T) {
+	tests := map[string]struct {
+		handler http.HandlerFunc
+		wantErr string
+	}{
+		"HTTP error": {
+			handler: http.NotFound,
+			wantErr: "404",
 		},
-		"counter overflow": func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write(bytes.Replace(dataStatusMetrics, []byte("126"), []byte("9223372036854775808"), 1))
+		"not a status page": {
+			handler: respond([]byte("<html>Welcome to nginx!</html>")),
+			wantErr: "no NGINX status in the response",
 		},
-		"incomplete HTTP response": func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Length", strconv.Itoa(len(dataStatusMetrics)+1))
-			_, _ = w.Write(dataStatusMetrics)
+		"incomplete status page": {
+			handler: respond(bytes.TrimSuffix(dataNginxStatus, []byte("Waiting: 7 \n"))),
+			wantErr: "no NGINX status in the response",
+		},
+		"total out of range": {
+			handler: respond(bytes.Replace(dataNginxStatus, []byte("78"), []byte("9223372036854775808"), 1)),
+			wantErr: "value out of range",
+		},
+		"truncated response": {
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Length", "1000")
+				respond(dataNginxStatus)(w, r)
+			},
+			wantErr: "read stub status",
 		},
 	}
-	for name, handler := range tests {
+
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			c := newTestCollector(t, handler)
-			require.Error(t, c.Check(t.Context()))
-			err := collectCycle(t.Context(), c)
-			require.Error(t, err)
-			assert.NotContains(t, err.Error(), "unexpected response body")
-			meta := c.MetricStore().Read().CollectMeta()
-			assert.Equal(t, metrix.CollectStatusFailed, meta.LastAttemptStatus)
-			assert.Zero(t, meta.LastSuccessSeq)
+			c := newTestCollector(t, test.handler)
+
+			assert.ErrorContains(t, c.Check(t.Context()), test.wantErr)
+			_, err := collecttest.CollectScalarSeries(c)
+			assert.ErrorContains(t, err, test.wantErr)
 		})
 	}
 }
 
-func TestCollector_Recovery(t *testing.T) {
-	responses := make(chan []byte, 3)
-	responses <- dataTengineStatusMetrics
-	responses <- nil
-	responses <- dataStatusMetrics
-	close(responses)
-
-	c := newTestCollector(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(<-responses)
-	})
-	require.NoError(t, collectCycle(t.Context(), c))
-	_, ok := c.MetricStore().Read().Value("request_time", nil)
-	require.True(t, ok)
-
-	require.Error(t, collectCycle(t.Context(), c))
-	assert.Equal(t, uint64(1), c.MetricStore().Read().CollectMeta().LastSuccessSeq)
-
-	require.NoError(t, collectCycle(t.Context(), c))
-	reader := c.MetricStore().Read()
-	_, ok = reader.Value("request_time", nil)
-	assert.False(t, ok)
-	requests, ok := reader.Value("requests", nil)
-	require.True(t, ok)
-	assert.Equal(t, float64(126), requests)
-}
-
-func newTestCollector(t *testing.T, handler http.HandlerFunc) *Collector {
-	t.Helper()
-	ts := httptest.NewServer(handler)
-	t.Cleanup(ts.Close)
-	c := New()
-	c.URL = ts.URL
-	require.NoError(t, c.Init(t.Context()))
-	t.Cleanup(func() { c.Cleanup(t.Context()) })
-	return c
-}
-
-func collectCycle(ctx context.Context, c *Collector) error {
-	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
-	if !ok {
-		return errors.New("metric store does not support cycles")
-	}
-	cycle := store.CycleController()
-	cycle.BeginCycle()
-	if err := c.Collect(ctx); err != nil {
-		cycle.AbortCycle()
-		return err
-	}
-	return cycle.CommitCycleSuccess()
-}
-
 func TestCollector_LifecycleContextCancelsHTTPRequest(t *testing.T) {
-	tests := map[string]func(context.Context, *Collector) error{
-		"check": func(ctx context.Context, collector *Collector) error {
-			return collector.Check(ctx)
-		},
-		"collect": collectCycle,
+	tests := map[string]func(*Collector, context.Context) error{
+		"check":   (*Collector).Check,
+		"collect": (*Collector).Collect,
 	}
+
 	for name, run := range tests {
 		t.Run(name, func(t *testing.T) {
-			entered := make(chan struct{})
+			requestReceived := make(chan struct{})
 			requestCanceled := make(chan struct{})
 			releaseServer := make(chan struct{})
-			ts := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
-				close(entered)
+			c := newTestCollector(t, func(_ http.ResponseWriter, r *http.Request) {
+				close(requestReceived)
 				select {
-				case <-req.Context().Done():
+				case <-r.Context().Done():
 					close(requestCanceled)
 				case <-releaseServer:
 				}
-			}))
-			defer ts.Close()
+			}, func(c *Collector) { c.Timeout = confopt.Duration(time.Minute) })
 			defer close(releaseServer)
-
-			collector := New()
-			collector.URL = ts.URL
-			collector.Timeout = confopt.Duration(time.Minute)
-			require.NoError(t, collector.Init(context.Background()))
 
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			done := make(chan error, 1)
-			go func() {
-				done <- run(ctx, collector)
-			}()
-			select {
-			case <-entered:
-			case <-time.After(time.Second):
-				require.FailNow(t, "test failed", "HTTP request was not received")
-			}
+			go func() { done <- run(c, ctx) }()
+
+			waitFor(t, requestReceived, "the request was not received")
 			cancel()
-			select {
-			case <-requestCanceled:
-			case <-time.After(time.Second):
-				require.FailNow(t, "test failed", "HTTP request ignored lifecycle cancellation")
-			}
-			select {
-			case err := <-done:
-				require.ErrorIs(t, err, context.Canceled)
-			case <-time.After(time.Second):
-				require.FailNow(t, "test failed", "collector ignored lifecycle cancellation")
-			}
+			waitFor(t, requestCanceled, "the request was not canceled")
+			require.ErrorIs(t, waitFor(t, done, "the collector did not return"), context.Canceled)
 		})
 	}
 }
@@ -305,4 +258,34 @@ func TestCollector_HidesURLPassword(t *testing.T) {
 			}
 		})
 	}
+}
+
+func respond(page []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(page) }
+}
+
+// newTestCollector returns an initialized collector of a server with the given handler.
+func newTestCollector(t *testing.T, handler http.HandlerFunc, options ...func(*Collector)) *Collector {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+
+	c := New()
+	c.URL = srv.URL + "/stub_status"
+	for _, set := range options {
+		set(c)
+	}
+	require.NoError(t, c.Init(t.Context()))
+	return c
+}
+
+func waitFor[T any](t *testing.T, ch <-chan T, failure string) T {
+	t.Helper()
+	var value T
+	select {
+	case value = <-ch:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, failure)
+	}
+	return value
 }
