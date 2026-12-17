@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/pgdsn"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/sqlpool"
 )
 
 func (c *Collector) openPrimaryConnection() (*sql.DB, error) {
@@ -96,35 +97,11 @@ func (c *Collector) ping(db *sql.DB) error {
 	return db.PingContext(ctx)
 }
 
-// connMaxLifetime is the age at which a pool closes a connection and opens a new one on next use.
-const connMaxLifetime = 10 * time.Minute
-
 // newPool opens a single-connection pool over connector, without dialing. Its sessions mark every statement they
-// send (markedConn). timeout limits the connection attempts that have no deadline (limitedConnector).
+// send (markedConn). timeout limits the connection attempts that have no deadline, including their Azure AD token
+// request.
 func newPool(connector driver.Connector, timeout time.Duration) *sql.DB {
-	db := sql.OpenDB(limitedConnector{Connector: markingConnector{connector}, timeout: timeout})
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	db.SetConnMaxLifetime(connMaxLifetime)
-	return db
-}
-
-// limitedConnector limits the whole connection attempt when it has no deadline: the token request, the dial and the
-// handshake. database/sql connects with a context of its own when a connection ends while a request waits for it. If
-// the server accepts that attempt and does not answer, it would keep the only connection of the pool. An attempt with
-// the deadline of a request keeps it: a Function timeout can be longer than the job timeout.
-type limitedConnector struct {
-	driver.Connector
-	timeout time.Duration
-}
-
-func (c limitedConnector) Connect(ctx context.Context) (driver.Conn, error) {
-	if _, ok := ctx.Deadline(); !ok {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, c.timeout)
-		defer cancel()
-	}
-	return c.Connector.Connect(ctx)
+	return sqlpool.OpenSingle(markingConnector{connector}, timeout)
 }
 
 func (c *Collector) azureADBeforeConnect(ctx context.Context, cfg *pgx.ConnConfig) error {
