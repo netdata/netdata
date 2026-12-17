@@ -1,0 +1,36 @@
+version: v1
+context_namespace: fail2ban
+
+# expire_after_cycles: 1 is safe here: a successful collection omits a jail only when Fail2ban does not have it anymore.
+groups:
+  - family: bans
+    metrics:
+      - jail_currently_banned
+    charts:
+      - context: jail_banned_ips
+        title: Fail2Ban Jail banned IPs
+        units: addresses
+        instances:
+          by_labels: [jail]
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: jail_currently_banned
+            name: banned
+
+  - family: failures
+    chart_defaults:
+      priority: 70001
+    metrics:
+      - jail_currently_failed
+    charts:
+      - context: jail_active_failures
+        title: Fail2Ban Jail active failures
+        units: failures
+        instances:
+          by_labels: [jail]
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: jail_currently_failed
+            name: active_failures

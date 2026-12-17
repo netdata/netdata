@@ -143,7 +143,7 @@ func TestQueryPlanMetricsPriorityPostgreSQL(t *testing.T) {
 			assert.NoError(t, err)
 			c.functionConns.sharedUntil.Store(previousSharing)
 			deps.afterListingConn = nil
-			c.db.SetConnMaxLifetime(connMaxLifetime)
+			c.db.SetConnMaxLifetime(0)
 		})
 		require.Equal(t, id, info(t)) // A refused Function connection starts the ordinary sharing window.
 		require.Greater(t, c.functionConns.sharedUntil.Load(), time.Now().UnixNano())
@@ -153,7 +153,7 @@ func TestQueryPlanMetricsPriorityPostgreSQL(t *testing.T) {
 		assert.Equal(t, opens, deps.targetOpens, "planning must leave the single slot to metrics")
 		assert.Zero(t, c.db.Stats().OpenConnections, "the metrics lease was retired")
 		deps.afterListingConn = nil
-		c.db.SetConnMaxLifetime(connMaxLifetime)
+		c.db.SetConnMaxLifetime(0)
 		require.NoError(t, collectCycle(t, c), "the scheduled collection replaces the retired lease")
 	})
 }

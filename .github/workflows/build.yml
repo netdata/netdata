@@ -71,7 +71,7 @@ jobs:
           submodules: recursive
       - name: Check source files
         id: check-source-files
-        uses: step-security/changed-files@2e07db73e5ccdb319b9a6c7766bd46d39d304bad # v47.0.5
+        uses: step-security/changed-files@4f22382816c0c1e409ad3ef837abbb6e44e4da99 # v47.0.6
         with:
           since_last_remote_commit: ${{ github.event_name != 'pull_request' }}
           output_renamed_files_as_deleted_and_added: true
@@ -90,7 +90,7 @@ jobs:
             **/*.md
       - name: Check build files
         id: check-build-files
-        uses: step-security/changed-files@2e07db73e5ccdb319b9a6c7766bd46d39d304bad # v47.0.5
+        uses: step-security/changed-files@4f22382816c0c1e409ad3ef837abbb6e44e4da99 # v47.0.6
         with:
           since_last_remote_commit: ${{ github.event_name != 'pull_request' }}
           output_renamed_files_as_deleted_and_added: true
@@ -129,7 +129,7 @@ jobs:
             src/go/tools/topology-ip-intel-downloader/stock/README.md
       - name: Check static build files
         id: check-static-build-files
-        uses: step-security/changed-files@2e07db73e5ccdb319b9a6c7766bd46d39d304bad # v47.0.5
+        uses: step-security/changed-files@4f22382816c0c1e409ad3ef837abbb6e44e4da99 # v47.0.6
         with:
           since_last_remote_commit: ${{ github.event_name != 'pull_request' }}
           output_renamed_files_as_deleted_and_added: true

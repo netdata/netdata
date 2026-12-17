@@ -47,14 +47,16 @@ func TestCollector_ConnectionErrorsDoNotShowPassword(t *testing.T) {
 			c.DSN = test.dsn
 			require.NoError(t, c.Init(t.Context()))
 
-			err := c.Check(t.Context())
+			t.Cleanup(func() { c.Cleanup(t.Context()) })
 
-			require.Error(t, err)
+			err := c.Check(t.Context())
+			require.ErrorContains(t, err, test.wantError)
 			assert.NotContains(t, err.Error(), passwordSentinel)
-			assert.ErrorContains(t, err, test.wantError)
-			assert.Nil(t, c.Collect(t.Context()))
+
+			err = collectCycle(t, c, t.Context())
+			require.ErrorContains(t, err, test.wantError)
+			assert.NotContains(t, err.Error(), passwordSentinel)
 			assert.NotContains(t, logs.String(), passwordSentinel)
-			assert.Contains(t, logs.String(), test.wantError)
 		})
 	}
 }

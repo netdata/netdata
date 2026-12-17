@@ -1,6 +1,6 @@
 ### Understand the alert
 
-This alert indicates that your domain name registration is close to its expiration date. It will trigger a warning when there are less than 90 days remaining and a critical alert when there are less than 30 days remaining. If you do not renew the domain registration, it will be deactivated, and you might lose ownership of the domain.
+This alert indicates that your domain name registration is close to its expiration date. By default, it triggers a warning when fewer than 30 days remain and becomes critical when fewer than 15 days remain. You can change both thresholds for each domain with `days_until_expiration_warning` and `days_until_expiration_critical` in `go.d/whoisquery.conf`. If you do not renew the domain registration, it will be deactivated, and you might lose ownership of the domain.
 
 ### What does domain name expiration mean?
 

@@ -3,135 +3,165 @@
 package whoisquery
 
 import (
-	"context"
-	"errors"
 	"os"
 	"testing"
+	"testing/synctest"
+	"time"
 
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
-
+	whoisparser "github.com/likexian/whois-parser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-)
 
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON": dataConfigJSON,
-		"dataConfigYAML": dataConfigYAML,
-	} {
-		require.NotNil(t, data, name)
-	}
-}
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
-}
+	configJSON, err := os.ReadFile("testdata/config.json")
+	require.NoError(t, err)
+	configYAML, err := os.ReadFile("testdata/config.yaml")
+	require.NoError(t, err)
 
-func TestCollector_Cleanup(t *testing.T) {
-	New().Cleanup(context.Background())
-}
-
-func TestCollector_Charts(t *testing.T) {
-	collr := New()
-	collr.Source = "example.com"
-	require.NoError(t, collr.Init(context.Background()))
-
-	assert.NotNil(t, collr.Charts())
+	collecttest.TestConfigurationSerialize(t, New(), configJSON, configYAML)
 }
 
 func TestCollector_Init(t *testing.T) {
-	const net = iota
 	tests := map[string]struct {
-		config       Config
-		providerType int
-		err          bool
+		config  Config
+		wantErr bool
 	}{
-		"ok from net": {
-			config:       Config{Source: "example.org"},
-			providerType: net,
+		"domain and timeout": {
+			config: Config{
+				Source:  testDomain,
+				Timeout: confopt.Duration(time.Second),
+			},
 		},
-		"empty source": {
-			config: Config{Source: ""},
-			err:    true,
+		"no domain": {
+			config: Config{
+				Timeout: confopt.Duration(time.Second),
+			},
+			wantErr: true,
+		},
+		"no timeout": {
+			config: Config{
+				Source: testDomain,
+			},
+			wantErr: true,
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
+			c := New()
+			c.Config = test.config
 
-			if test.err {
-				assert.Error(t, collr.Init(context.Background()))
+			err := c.Init(t.Context())
+
+			if test.wantErr {
+				require.Error(t, err)
 			} else {
-				require.NoError(t, collr.Init(context.Background()))
-
-				var typeOK bool
-				if test.providerType == net {
-					_, typeOK = collr.prov.(*whoisClient)
-				}
-
-				assert.True(t, typeOK)
+				require.NoError(t, err)
 			}
+			c.Cleanup(t.Context())
+			c.Cleanup(t.Context())
 		})
 	}
 }
 
 func TestCollector_Check(t *testing.T) {
-	collr := New()
-	collr.prov = &mockProvider{remTime: 12345.678}
+	tests := map[string]struct {
+		reply   string
+		wantErr string
+	}{
+		"domain has an expiration date": {
+			reply: recordWithDate("2030-03-04T10:20:30Z"),
+		},
+		"domain is not registered": {
+			reply:   "No match for EXAMPLE.TEST\n",
+			wantErr: whoisparser.ErrNotFoundDomain.Error() + " (source: example.test)",
+		},
+	}
 
-	assert.NoError(t, collr.Check(context.Background()))
-}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(t, &fakeWhoisNetwork{
+				replies: map[string]string{
+					registryServer + " example.test": test.reply,
+				},
+			})
 
-func TestCollector_Check_ReturnsFalseOnProviderError(t *testing.T) {
-	collr := New()
-	collr.prov = &mockProvider{err: true}
+			err := c.Check(t.Context())
 
-	assert.Error(t, collr.Check(context.Background()))
+			if test.wantErr != "" {
+				require.EqualError(t, err, test.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+		})
+	}
 }
 
 func TestCollector_Collect(t *testing.T) {
-	collr := New()
-	collr.Source = "example.com"
-	require.NoError(t, collr.Init(context.Background()))
-	collr.prov = &mockProvider{remTime: 12345}
-
-	mx := collr.Collect(context.Background())
-
-	expected := map[string]int64{
-		"expiry":                         12345,
-		"days_until_expiration_warning":  30,
-		"days_until_expiration_critical": 15,
+	// The clock of every test starts at 2000-01-01T00:00:00Z.
+	tests := map[string]struct {
+		expirationDate string
+		want           float64
+	}{
+		"registered":                     {expirationDate: "2000-01-31T00:00:00Z", want: 30 * 24 * 60 * 60},
+		"expires now":                    {expirationDate: "2000-01-01T00:00:00Z", want: 0},
+		"expired":                        {expirationDate: "1999-12-31T00:00:00Z", want: -24 * 60 * 60},
+		"part of a second before expiry": {expirationDate: "2000-01-01T00:00:10.9Z", want: 10},
+		"part of a second after expiry":  {expirationDate: "1999-12-31T23:59:49.1Z", want: -10},
 	}
 
-	assert.NotZero(t, mx)
-	assert.Equal(t, expected, mx)
-	collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
-}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := newTestCollector(t, &fakeWhoisNetwork{
+					replies: map[string]string{
+						registryServer + " example.test": recordWithDate(test.expirationDate),
+					},
+				})
 
-func TestCollector_Collect_ReturnsNilOnProviderError(t *testing.T) {
-	collr := New()
-	collr.Source = "example.com"
-	require.NoError(t, collr.Init(context.Background()))
-	collr.prov = &mockProvider{err: true}
+				got, err := collecttest.CollectScalarSeries(c)
 
-	assert.Nil(t, collr.Collect(context.Background()))
-}
-
-type mockProvider struct {
-	remTime float64
-	err     bool
-}
-
-func (m mockProvider) remainingTime() (float64, error) {
-	if m.err {
-		return 0, errors.New("mock remaining time error")
+				require.NoError(t, err)
+				assert.Equal(t, map[string]float64{
+					`expiry{domain="example.test"}`:                         test.want,
+					`days_until_expiration_warning{domain="example.test"}`:  45,
+					`days_until_expiration_critical{domain="example.test"}`: 7,
+				}, got)
+				collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+			})
+		})
 	}
-	return m.remTime, nil
+}
+
+func TestCollector_CollectRecoversAfterFailedLookup(t *testing.T) {
+	network := &fakeWhoisNetwork{
+		replies: map[string]string{
+			registryServer + " example.test": "Number of allowed queries exceeded.\n",
+		},
+	}
+	c := newTestCollector(t, network)
+
+	_, err := collecttest.CollectScalarSeries(c)
+	require.ErrorIs(t, err, whoisparser.ErrDomainLimitExceed)
+
+	network.replies[registryServer+" example.test"] = recordWithDate("2030-03-04T10:20:30Z")
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Contains(t, got, `expiry{domain="example.test"}`)
+}
+
+func newTestCollector(t *testing.T, network *fakeWhoisNetwork) *Collector {
+	t.Helper()
+	c := New()
+	c.Source = testDomain
+	c.DaysUntilWarn = 45
+	c.DaysUntilCrit = 7
+	require.NoError(t, c.Init(t.Context()))
+	c.whois.client.SetDialer(network)
+	return c
 }

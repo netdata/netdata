@@ -148,15 +148,8 @@ func TestNamedArrayChartIdentity(t *testing.T) {
 	c.arrays.open = func() (probe.Reader, error) { return &counts{values: make(map[probe.Device]uint64)}, nil }
 	addArray(t, c.arrays.path, "md_work.data", "9:512")
 	addArray(t, c.arrays.path, "md_work_data", "9:513")
-	_, err := collecttest.CollectScalarSeries(c)
-	require.NoError(t, err)
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
-	attempt, err := engine.PreparePlan(c.MetricStore().Read())
-	require.NoError(t, err)
 	var names []string
-	for _, action := range attempt.Plan().Actions {
+	for _, action := range collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c)).Actions {
 		if chart, ok := action.(chartengine.CreateChartAction); ok {
 			names = append(names, chart.Labels["device"])
 		}

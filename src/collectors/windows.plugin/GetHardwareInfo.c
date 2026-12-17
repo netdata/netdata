@@ -85,7 +85,7 @@ static void netdata_stop_driver()
     CloseServiceHandle(scm);
 }
 
-int netdata_install_driver()
+static int netdata_install_driver()
 {
     SC_HANDLE scm = OpenSCManager(NULL, NULL, SC_MANAGER_CREATE_SERVICE);
 
@@ -169,7 +169,7 @@ static inline void log_invalid_image_hash_error(void)
         "The driver binary may be corrupted, unsigned, or signed with an untrusted certificate.\n");
 }
 
-int netdata_start_driver()
+static int netdata_start_driver()
 {
     SC_HANDLE scm = OpenSCManagerA(NULL, NULL, SC_MANAGER_CONNECT);
     if (unlikely(!scm)) {
@@ -323,7 +323,7 @@ static collected_number netdata_amd_cpu_temp(MSR_REQUEST *req)
     return temp;
 }
 
-void netdata_collect_cpu_chart()
+static void netdata_collect_cpu_chart()
 {
     if (!netdata_reopen_device_if_needed()) {
         consecutive_errors++;

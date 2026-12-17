@@ -760,7 +760,7 @@ done:
     InterlockedExchange(&sensors_thread_finished, 1);
 }
 
-void dict_sensor_insert(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
+static void dict_sensor_insert(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
 {
     struct sensor_data *sd = value;
 
@@ -772,7 +772,7 @@ void dict_sensor_insert(const DICTIONARY_ITEM *item __maybe_unused, void *value,
     sd->add_factor = 0.0;
 }
 
-void dict_sensor_delete(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
+static void dict_sensor_delete(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
 {
     struct sensor_data *sd = value;
     netdata_sensor_cleanup(sd);
@@ -938,7 +938,7 @@ static void sensors_data_chart(struct sensor_data *sd, int update_every)
 // cross-OS temperature histogram - contract in common-contexts/hw-sensors.h
 static HW_SENSORS_TEMPERATURE_HISTOGRAM sensors_temperature_histogram = {0};
 
-int dict_sensors_charts_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
+static int dict_sensors_charts_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
 {
     int *update_every = data;
     struct sensor_data *sd = value;
