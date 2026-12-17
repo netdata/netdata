@@ -26,11 +26,11 @@ func parseJailNames(output []byte) ([]string, error) {
 	if !ok {
 		return nil, errors.New(`no "Jail list" in the fail2ban-client output`)
 	}
-	names := strings.Fields(strings.ReplaceAll(list, ",", ""))
-	if len(names) == 0 {
+	if list == "" {
 		return nil, errNoJails
 	}
-	return names, nil
+	// A name can have spaces and commas. One with ", " inside looks like two jails here.
+	return strings.Split(list, ", "), nil
 }
 
 // parseJailStatus reads the output of "fail2ban-client status <jail>".
@@ -55,7 +55,7 @@ func statusCount(output []byte, field string) (int64, error) {
 	if !ok {
 		return 0, fmt.Errorf("no %q in the fail2ban-client output", field)
 	}
-	count, err := strconv.ParseInt(value, 10, 64)
+	count, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
 	if err != nil {
 		return 0, fmt.Errorf("parse %q: %w", field, err)
 	}
@@ -66,7 +66,8 @@ func statusCount(output []byte, field string) (int64, error) {
 func statusField(output []byte, field string) (string, bool) {
 	for line := range bytes.Lines(output) {
 		if _, value, ok := bytes.Cut(line, []byte(field+":")); ok {
-			return string(bytes.TrimSpace(value)), true
+			// Spaces stay: they can be part of a jail name.
+			return string(bytes.Trim(value, "\t\r\n")), true
 		}
 	}
 	return "", false

@@ -7,6 +7,7 @@ package fail2ban
 import (
 	"bytes"
 	"errors"
+	"regexp"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/logger"
@@ -14,6 +15,10 @@ import (
 )
 
 var errJailNotFound = errors.New("jail does not exist")
+
+// reNDSudoValue matches the argument values that ndsudo accepts. Keep it in line with check_string_with_extra_chars() in
+// src/collectors/utils/ndsudo.c.
+var reNDSudoValue = regexp.MustCompile(`^[A-Za-z0-9 _/.,:=-]+$`)
 
 // fail2banClient returns the output of the fail2ban-client status commands.
 type fail2banClient interface {

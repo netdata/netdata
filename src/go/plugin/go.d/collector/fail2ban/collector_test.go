@@ -5,6 +5,7 @@
 package fail2ban
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
@@ -84,6 +86,13 @@ func TestCollector_Check(t *testing.T) {
 			setup:   func(f *fakeFail2ban) { f.stop("sshd", "dovecot") },
 			wantErr: "list jails: no active jails",
 		},
+		"only a jail that ndsudo rejects": {
+			setup: func(f *fakeFail2ban) {
+				f.stop("sshd", "dovecot")
+				f.addRejected("web@site")
+			},
+			wantErr: `list jails: all active jails have unsupported characters in their names: ["web@site"]`,
+		},
 		"failed list command": {
 			setup:   func(f *fakeFail2ban) { f.statusErr = errors.New("command failed") },
 			wantErr: "list jails: command failed",
@@ -136,6 +145,30 @@ func TestCollector_Collect_FailedJailFailsCollection(t *testing.T) {
 
 	delete(f2b.jailErrs, "sshd")
 	assert.Len(t, collectSeries(t, c), 4)
+}
+
+func TestCollector_Collect_UnusualJailNames(t *testing.T) {
+	var log bytes.Buffer
+	f2b := newFakeFail2ban()
+	c := newTestCollector(f2b)
+	c.Logger = logger.NewWithWriter(&log)
+
+	for _, name := range []string{" pad ", "-dash", "a,b", "k=v:1/2.3_4", "my jail"} {
+		f2b.jails[name] = jailOutput(1, 2)
+	}
+	f2b.addRejected("café", "web@site")
+
+	for range 2 {
+		assert.Equal(
+			t,
+			[]string{" pad ", "-dash", "a,b", "dovecot", "k=v:1/2.3_4", "my jail", "sshd"},
+			collectedJails(t, c),
+		)
+	}
+	assert.Equal(t, 1, f2b.lists, "known jails need no new list")
+	assert.Equal(t, 1, strings.Count(log.String(), "skipping jails"), log.String())
+	assert.Contains(t, log.String(), "web@site")
+	assert.Contains(t, log.String(), "café")
 }
 
 func TestCollector_Collect_JailDiscovery(t *testing.T) {
@@ -341,6 +374,14 @@ func newFakeFail2ban() *fakeFail2ban {
 func (f *fakeFail2ban) stop(jails ...string) {
 	for _, jail := range jails {
 		delete(f.jails, jail)
+	}
+}
+
+// addRejected adds jails whose status ndsudo refuses to read.
+func (f *fakeFail2ban) addRejected(jails ...string) {
+	for _, jail := range jails {
+		f.jails[jail] = jailOutput(1, 2)
+		f.jailErrs[jail] = errors.New("exit status 2 (stderr: invalid characters in parameters)")
 	}
 }
 
