@@ -99,6 +99,92 @@ static bool exchange_ldap_operations_values(
     return true;
 }
 
+// How an LDAP rate counter is charted, from its counter type.
+enum exchange_ldap_rate_format {
+    EXCHANGE_LDAP_RATE_UNSUPPORTED = 0, // also: not decided yet
+    EXCHANGE_LDAP_RATE_CUMULATIVE,      // a running count: incremental
+    EXCHANGE_LDAP_RATE_RAW,             // the provider's own rate: absolute
+};
+
+static enum exchange_ldap_rate_format exchange_ldap_rate_format_of(const COUNTER_DATA *counter)
+{
+    switch (counter->current.CounterType) {
+        case PERF_COUNTER_COUNTER:
+        case PERF_COUNTER_BULK_COUNT:
+        case PERF_SAMPLE_COUNTER:
+            return EXCHANGE_LDAP_RATE_CUMULATIVE;
+
+        case PERF_COUNTER_RAWCOUNT:
+        case PERF_COUNTER_LARGE_RAWCOUNT:
+            return EXCHANGE_LDAP_RATE_RAW;
+
+        default:
+            return EXCHANGE_LDAP_RATE_UNSUPPORTED;
+    }
+}
+
+// The dictionary value of every per-instance object.
+struct exchange_instance {
+    usec_t last_collected;
+    struct perflib_instance_charts charts;
+    // ADAccess processes: the long running operations row that owns the chart (see below)
+    enum exchange_ldap_rate_format ldap_long_running_format;
+};
+
+// The timeout errors dimension is typed: its counter type picks the algorithm (divisor 1 for both formats) and the
+// helper charts its counter, ignoring values[]. This hook only gates: unsupported types never create the chart.
+static bool exchange_ldap_timeout_errors_values(
+    const struct perflib_chart *chart __maybe_unused,
+    const struct perflib_instance *inst __maybe_unused,
+    COUNTER_DATA *counters,
+    collected_number *values __maybe_unused)
+{
+    return exchange_ldap_rate_format_of(&counters[0]) != EXCHANGE_LDAP_RATE_UNSUPPORTED;
+}
+
+// The long running operations chart needs divisor 1 for a running count and 60 for the provider's per-minute rate,
+// so it has one row per format, both with the same chart id. The first supported read latches the format of the
+// instance: only the matching row creates and updates the chart, for every supported type from then on, as the
+// format of a chart is fixed when it is created.
+static bool exchange_ldap_long_running_values(
+    const struct perflib_instance *inst,
+    enum exchange_ldap_rate_format row_format,
+    const COUNTER_DATA *counter,
+    collected_number *value)
+{
+    struct exchange_instance *ei = inst->data;
+    enum exchange_ldap_rate_format format = exchange_ldap_rate_format_of(counter);
+    if (format == EXCHANGE_LDAP_RATE_UNSUPPORTED)
+        return false;
+
+    if (ei->ldap_long_running_format == EXCHANGE_LDAP_RATE_UNSUPPORTED && format == row_format)
+        ei->ldap_long_running_format = format;
+
+    if (ei->ldap_long_running_format != row_format)
+        return false;
+
+    *value = (collected_number)counter->current.Data;
+    return true;
+}
+
+static bool exchange_ldap_long_running_cumulative_values(
+    const struct perflib_chart *chart __maybe_unused,
+    const struct perflib_instance *inst,
+    COUNTER_DATA *counters,
+    collected_number *values)
+{
+    return exchange_ldap_long_running_values(inst, EXCHANGE_LDAP_RATE_CUMULATIVE, &counters[0], &values[0]);
+}
+
+static bool exchange_ldap_long_running_raw_values(
+    const struct perflib_chart *chart __maybe_unused,
+    const struct perflib_instance *inst,
+    COUNTER_DATA *counters,
+    collected_number *values)
+{
+    return exchange_ldap_long_running_values(inst, EXCHANGE_LDAP_RATE_RAW, &counters[0], &values[0]);
+}
+
 // dimensions: active, paused
 static bool exchange_workload_activity_values(
     const struct perflib_chart *chart __maybe_unused,
@@ -184,6 +270,43 @@ static const struct perflib_chart exchange_ad_access_charts[] = {
         .instance_values = exchange_ldap_operations_values,
         PERFLIB_DIMS(
             PERFLIB_DIM("LDAP Write Time", "operations", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
+    },
+    {
+        .id = "ldap_timeout_errors_total",
+        .family = "ad_access",
+        .context = "exchange.ldap_timeout_errors_total",
+        .title = "LDAP timeout errors.",
+        .units = "errors/s",
+        .priority = PRIO_EXCHANGE_LDAP_TIMEOUT_ERRORS,
+        .chart_type = RRDSET_TYPE_LINE,
+        .instance_values = exchange_ldap_timeout_errors_values,
+        PERFLIB_DIMS(
+            PERFLIB_DIM_TYPED("LDAP Timeout Errors/sec", "timeouts", NULL, 1, 1)),
+    },
+    // the next two rows are one chart: see exchange_ldap_long_running_values()
+    {
+        .id = "ldap_long_running_ops_per_sec",
+        .family = "ad_access",
+        .context = "exchange.ldap_long_running_ops_per_sec",
+        .title = "Long running LDAP operations.",
+        .units = "operations/s",
+        .priority = PRIO_EXCHANGE_LDAP_LONG_RUNNING_OPS,
+        .chart_type = RRDSET_TYPE_LINE,
+        .instance_values = exchange_ldap_long_running_cumulative_values,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Long Running LDAP Operations/min", "operations", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
+    },
+    {
+        .id = "ldap_long_running_ops_per_sec",
+        .family = "ad_access",
+        .context = "exchange.ldap_long_running_ops_per_sec",
+        .title = "Long running LDAP operations.",
+        .units = "operations/s",
+        .priority = PRIO_EXCHANGE_LDAP_LONG_RUNNING_OPS,
+        .chart_type = RRDSET_TYPE_LINE,
+        .instance_values = exchange_ldap_long_running_raw_values,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Long Running LDAP Operations/min", "operations", 1, 60, RRD_ALGORITHM_ABSOLUTE)),
     },
 };
 
@@ -546,161 +669,6 @@ static const struct perflib_instance_chart_set exchange_workload_set =
 static const struct perflib_instance_chart_set exchange_queue_set =
     EXCHANGE_INSTANCE_CHART_SET(exchange_queue_charts, "transport_queues", "priority");
 
-// The dictionary value of every per-instance object.
-struct exchange_instance {
-    usec_t last_collected;
-    struct perflib_instance_charts charts;
-};
-
-// ADAccess processes also keep two charts outside the table: their algorithm and divisor follow the counter type,
-// decided when the chart is created.
-struct exchange_ad_access_process {
-    struct exchange_instance instance; // first: the shared instance loop sees it as struct exchange_instance
-
-    RRDSET *st_exchange_ldap_timeout_errors;
-    RRDSET *st_exchange_ldap_long_running_ops;
-
-    RRDDIM *rd_exchange_ldap_timeout_errors;
-    RRDDIM *rd_exchange_ldap_long_running_ops;
-
-    COUNTER_DATA exchangeLDAPTimeoutErrors;
-    COUNTER_DATA exchangeLDAPLongRunningOps;
-};
-
-static bool exchange_ldap_rate_format(
-    const COUNTER_DATA *counter, bool source_per_minute, RRD_ALGORITHM *algorithm, collected_number *divider)
-{
-    switch (counter->current.CounterType) {
-        case PERF_COUNTER_COUNTER:
-        case PERF_COUNTER_BULK_COUNT:
-        case PERF_SAMPLE_COUNTER:
-            *algorithm = RRD_ALGORITHM_INCREMENTAL;
-            *divider = 1;
-            return true;
-
-        case PERF_COUNTER_RAWCOUNT:
-        case PERF_COUNTER_LARGE_RAWCOUNT:
-            *algorithm = RRD_ALGORITHM_ABSOLUTE;
-            // Raw values retain the provider's per-minute unit; cumulative values above become per-second rates.
-            *divider = source_per_minute ? 60 : 1;
-            return true;
-
-        default:
-            return false;
-    }
-}
-
-static void netdata_exchange_ldap_timeout_errors(struct exchange_ad_access_process *ea, char *process, int update_every)
-{
-    RRD_ALGORITHM algorithm;
-    collected_number divider;
-    if (!exchange_ldap_rate_format(&ea->exchangeLDAPTimeoutErrors, false, &algorithm, &divider))
-        return;
-
-    if (unlikely(!ea->st_exchange_ldap_timeout_errors)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "ad_access", process, "ldap_timeout_errors_total");
-
-        ea->st_exchange_ldap_timeout_errors = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "ad_access",
-            "exchange.ldap_timeout_errors_total",
-            "LDAP timeout errors.",
-            "errors/s",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_LDAP_TIMEOUT_ERRORS,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        ea->rd_exchange_ldap_timeout_errors =
-            rrddim_add(ea->st_exchange_ldap_timeout_errors, "timeouts", NULL, 1, divider, algorithm);
-
-        rrdlabels_add(ea->st_exchange_ldap_timeout_errors->rrdlabels, "process", process, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        ea->st_exchange_ldap_timeout_errors,
-        ea->rd_exchange_ldap_timeout_errors,
-        (collected_number)ea->exchangeLDAPTimeoutErrors.current.Data);
-    rrdset_done(ea->st_exchange_ldap_timeout_errors);
-}
-
-static void netdata_exchange_ldap_long_running_ops(
-    struct exchange_ad_access_process *ea, char *process, int update_every)
-{
-    RRD_ALGORITHM algorithm;
-    collected_number divider;
-    if (!exchange_ldap_rate_format(&ea->exchangeLDAPLongRunningOps, true, &algorithm, &divider))
-        return;
-
-    if (unlikely(!ea->st_exchange_ldap_long_running_ops)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "ad_access", process, "ldap_long_running_ops_per_sec");
-
-        ea->st_exchange_ldap_long_running_ops = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "ad_access",
-            "exchange.ldap_long_running_ops_per_sec",
-            "Long running LDAP operations.",
-            "operations/s",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_LDAP_LONG_RUNNING_OPS,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        ea->rd_exchange_ldap_long_running_ops =
-            rrddim_add(ea->st_exchange_ldap_long_running_ops, "operations", NULL, 1, divider, algorithm);
-
-        rrdlabels_add(ea->st_exchange_ldap_long_running_ops->rrdlabels, "process", process, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        ea->st_exchange_ldap_long_running_ops,
-        ea->rd_exchange_ldap_long_running_ops,
-        (collected_number)ea->exchangeLDAPLongRunningOps.current.Data);
-    rrdset_done(ea->st_exchange_ldap_long_running_ops);
-}
-
-static void exchange_ad_access_rates(
-    void *value,
-    PERF_DATA_BLOCK *pDataBlock,
-    PERF_OBJECT_TYPE *pObjectType,
-    PERF_INSTANCE_DEFINITION *pi,
-    char *process,
-    int update_every)
-{
-    struct exchange_ad_access_process *ea = value;
-
-    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ea->exchangeLDAPTimeoutErrors))
-        netdata_exchange_ldap_timeout_errors(ea, process, update_every);
-
-    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ea->exchangeLDAPLongRunningOps))
-        netdata_exchange_ldap_long_running_ops(ea, process, update_every);
-}
-
-static void dict_exchange_insert_ad_access_cb(
-    const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
-{
-    struct exchange_ad_access_process *ea = value;
-    ea->exchangeLDAPTimeoutErrors.key = "LDAP Timeout Errors/sec";
-    ea->exchangeLDAPLongRunningOps.key = "Long Running LDAP Operations/min";
-}
-
-static void dict_exchange_delete_ad_access_cb(
-    const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
-{
-    struct exchange_ad_access_process *ea = value;
-    perflib_instance_charts_release(&ea->instance.charts);
-    rrdset_is_obsolete___safe_from_collector_thread(ea->st_exchange_ldap_timeout_errors);
-    rrdset_is_obsolete___safe_from_collector_thread(ea->st_exchange_ldap_long_running_ops);
-}
-
 static void dict_exchange_delete_instance_cb(
     const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
 {
@@ -711,46 +679,25 @@ static void dict_exchange_delete_instance_cb(
 // One per-instance perflib object: its chart set and the dictionary of its instances.
 struct exchange_instances {
     const struct perflib_instance_chart_set *set;
-    size_t value_size;
     const char *skip; // an instance name skipped besides _Total; NULL: none
-    void (*insert_cb)(const DICTIONARY_ITEM *item, void *value, void *data);
-    void (*delete_cb)(const DICTIONARY_ITEM *item, void *value, void *data);
-    // charts outside the set, after the set's charts of each instance
-    void (*extra)(
-        void *value,
-        PERF_DATA_BLOCK *pDataBlock,
-        PERF_OBJECT_TYPE *pObjectType,
-        PERF_INSTANCE_DEFINITION *pi,
-        char *name,
-        int update_every);
     DICTIONARY *dict;
 };
 
 static struct exchange_instances exchange_ad_access = {
     .set = &exchange_ad_access_set,
-    .value_size = sizeof(struct exchange_ad_access_process),
-    .insert_cb = dict_exchange_insert_ad_access_cb,
-    .delete_cb = dict_exchange_delete_ad_access_cb,
-    .extra = exchange_ad_access_rates,
 };
 
 static struct exchange_instances exchange_proxies = {
     .set = &exchange_proxy_set,
-    .value_size = sizeof(struct exchange_instance),
-    .delete_cb = dict_exchange_delete_instance_cb,
 };
 
 static struct exchange_instances exchange_workloads = {
     .set = &exchange_workload_set,
-    .value_size = sizeof(struct exchange_instance),
-    .delete_cb = dict_exchange_delete_instance_cb,
 };
 
 static struct exchange_instances exchange_queues = {
     .set = &exchange_queue_set,
-    .value_size = sizeof(struct exchange_instance),
     .skip = "total",
-    .delete_cb = dict_exchange_delete_instance_cb,
 };
 
 static void exchange_instances_collect(
@@ -760,11 +707,9 @@ static void exchange_instances_collect(
     int update_every)
 {
     if (unlikely(!ex->dict)) {
-        ex->dict =
-            dictionary_create_advanced(DICT_OPTION_DONT_OVERWRITE_VALUE | DICT_OPTION_FIXED_SIZE, NULL, ex->value_size);
-        if (ex->insert_cb)
-            dictionary_register_insert_callback(ex->dict, ex->insert_cb, NULL);
-        dictionary_register_delete_callback(ex->dict, ex->delete_cb, NULL);
+        ex->dict = dictionary_create_advanced(
+            DICT_OPTION_DONT_OVERWRITE_VALUE | DICT_OPTION_FIXED_SIZE, NULL, sizeof(struct exchange_instance));
+        dictionary_register_delete_callback(ex->dict, dict_exchange_delete_instance_cb, NULL);
     }
 
     usec_t now_ut = now_monotonic_usec();
@@ -786,7 +731,8 @@ static void exchange_instances_collect(
             (ex->skip && strcasecmp(windows_shared_buffer, ex->skip) == 0))
             continue;
 
-        struct exchange_instance *ei = dictionary_set(ex->dict, windows_shared_buffer, NULL, ex->value_size);
+        struct exchange_instance *ei =
+            dictionary_set(ex->dict, windows_shared_buffer, NULL, sizeof(struct exchange_instance));
         if (!ei) {
             complete = false;
             continue;
@@ -796,9 +742,6 @@ static void exchange_instances_collect(
         struct perflib_instance inst = {.pDataBlock = pDataBlock, .pObjectType = pObjectType, .pi = pi, .data = ei};
         perflib_instance_charts_collect(
             ex->set, &ei->charts, windows_shared_buffer, windows_shared_buffer, &inst, update_every);
-
-        if (ex->extra)
-            ex->extra(ei, pDataBlock, pObjectType, pi, windows_shared_buffer, update_every);
     }
 
     if (complete)
