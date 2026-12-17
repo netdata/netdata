@@ -3,12 +3,16 @@
 package storcli
 
 import (
+	"bytes"
 	"context"
+	_ "embed"
 	"errors"
-	"os"
+	"fmt"
+	"math"
+	"strings"
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
@@ -16,305 +20,770 @@ import (
 )
 
 var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-
-	dataMegaControllerInfo, _ = os.ReadFile("testdata/megaraid-controllers-info.json")
-	dataMegaDrivesInfo, _     = os.ReadFile("testdata/megaraid-drives-info.json")
-
-	dataSasControllerInfo, _ = os.ReadFile("testdata/mpt3sas-controllers-info.json")
+	//go:embed testdata/config.json
+	dataConfigJSON []byte
+	//go:embed testdata/config.yaml
+	dataConfigYAML []byte
+	//go:embed testdata/megaraid-controllers-info.json
+	dataMegaRAIDControllers []byte
+	//go:embed testdata/megaraid-drives-info.json
+	dataMegaRAIDDrives []byte
+	//go:embed testdata/mpt3sas-controllers-info.json
+	dataSASControllers []byte
 )
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON":         dataConfigJSON,
-		"dataConfigYAML":         dataConfigYAML,
-		"dataMegaControllerInfo": dataMegaControllerInfo,
-		"dataMegaDrivesInfo":     dataMegaDrivesInfo,
-		"dataSasControllerInfo":  dataSasControllerInfo,
-	} {
-		require.NotNil(t, data, name)
-	}
-}
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
 	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
 }
 
 func TestCollector_Init(t *testing.T) {
-	tests := map[string]struct {
-		config   Config
-		prepare  func(t *testing.T)
-		wantFail bool
-	}{
-		"success with default config": {
-			wantFail: false,
-			config:   New().Config,
-			// Init on Windows resolves the storcli binary; elsewhere storcli runs through ndsudo.
-			prepare: func(t *testing.T) { collecttest.InstallFakeExecutable(t, "storcli") },
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			if test.prepare != nil {
-				test.prepare(t)
-			}
-			collr := New()
-			collr.Config = test.config
-
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
-			} else {
-				assert.NoError(t, collr.Init(context.Background()))
-			}
-		})
-	}
+	// Only Windows looks for the binary in Init.
+	collecttest.InstallFakeExecutable(t, "storcli")
+	require.NoError(t, New().Init(t.Context()))
 }
 
 func TestCollector_Cleanup(t *testing.T) {
-	tests := map[string]struct {
-		prepare func() *Collector
-	}{
-		"not initialized exec": {
-			prepare: func() *Collector {
-				return New()
-			},
-		},
-		"after check": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.exec = prepareMockMegaRaidOK()
-				_ = collr.Check(context.Background())
-				return collr
-			},
-		},
-		"after collect": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.exec = prepareMockMegaRaidOK()
-				_ = collr.Collect(context.Background())
-				return collr
-			},
-		},
-	}
+	c := New()
+	c.Cleanup(t.Context())
 
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := test.prepare()
-
-			assert.NotPanics(t, func() { collr.Cleanup(context.Background()) })
-		})
-	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
-}
-
-func TestPhysDriveCounterChartsAreIncremental(t *testing.T) {
-	tests := map[string]collectorapi.Chart{
-		"media errors":        physDriveMediaErrorsRateChartTmpl,
-		"predictive failures": physDrivePredictiveFailuresRateChartTmpl,
-	}
-
-	for name, chart := range tests {
-		t.Run(name, func(t *testing.T) {
-			for _, dim := range chart.Dims {
-				assert.Equal(t, collectorapi.Incremental, dim.Algo, dim.ID)
-			}
-		})
-	}
+	c = newTestCollector(&fakeStorCLI{
+		controllers: dataSASControllers,
+	})
+	require.NoError(t, collectCycle(t.Context(), t, c))
+	c.Cleanup(t.Context())
+	c.Cleanup(t.Context())
 }
 
 func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		prepareMock func() *mockStorCliExec
-		wantFail    bool
+	for name, tc := range map[string]struct {
+		cli              fakeStorCLI
+		wantDriveQueries int
+		wantErr          string
 	}{
-		"success MegaRAID controller": {
-			wantFail:    false,
-			prepareMock: prepareMockMegaRaidOK,
+		"MegaRAID controller with drives": {
+			cli: fakeStorCLI{
+				controllers: dataMegaRAIDControllers,
+				drives:      dataMegaRAIDDrives,
+			},
+			wantDriveQueries: 1,
 		},
-		"err on exec": {
-			wantFail:    true,
-			prepareMock: prepareMockErr,
+		"MegaRAID controller without drives": {
+			cli: fakeStorCLI{
+				controllers: bytes.ReplaceAll(dataMegaRAIDControllers, []byte(`"PD LIST"`), []byte(`"Other"`)),
+			},
 		},
-		"unexpected response": {
-			wantFail:    true,
-			prepareMock: prepareMockUnexpectedResponse,
+		"SAS HBA": {
+			cli: fakeStorCLI{
+				controllers: dataSASControllers,
+			},
 		},
-		"empty response": {
-			wantFail:    true,
-			prepareMock: prepareMockEmptyResponse,
+		"failed controllers query": {
+			cli: fakeStorCLI{
+				controllersErr: errors.New("query failed"),
+			},
+			wantErr: "query controllers: query failed",
 		},
-	}
-
-	for name, test := range tests {
+		"no output": {
+			wantErr: "query controllers: StorCLI returned no output",
+		},
+		"output is not JSON": {
+			cli: fakeStorCLI{
+				controllers: []byte("Failure"),
+			},
+			wantErr: "query controllers: decode the StorCLI output: invalid character 'F' looking for beginning of value",
+		},
+		"no replies": {
+			cli: fakeStorCLI{
+				controllers: output(),
+			},
+			wantErr: "query controllers: StorCLI reported no controllers",
+		},
+		"StorCLI failure": {
+			cli: fakeStorCLI{
+				controllers: output(`{"Command Status":{"Status":"Failure","Description":"No Controller found"}}`),
+			},
+			wantErr: `query controllers: StorCLI reported status "Failure", description "No Controller found"`,
+		},
+		"unsupported driver": {
+			cli: fakeStorCLI{
+				controllers: bytes.ReplaceAll(dataSASControllers, []byte("mpt3sas"), []byte("megasas2.sys")),
+			},
+			wantErr: `unsupported controller driver "megasas2.sys", expected megaraid_sas or mpt3sas`,
+		},
+		"failed drives query": {
+			cli: fakeStorCLI{
+				controllers: dataMegaRAIDControllers,
+				drivesErr:   errors.New("query failed"),
+			},
+			wantDriveQueries: 1,
+			wantErr:          "query physical drives: query failed",
+		},
+		"StorCLI failure in the drives query": {
+			cli: fakeStorCLI{
+				controllers: dataMegaRAIDControllers,
+				drives:      output(`{"Command Status":{"Status":"Failure","Description":"No drive found!"}}`),
+			},
+			wantDriveQueries: 1,
+			wantErr:          `query physical drives: StorCLI reported status "Failure", description "No drive found!"`,
+		},
+		"drive without state": {
+			cli: fakeStorCLI{
+				controllers: dataMegaRAIDControllers,
+				drives:      bytes.ReplaceAll(dataMegaRAIDDrives, []byte("/s3 State"), []byte("/s3 Other")),
+			},
+			wantDriveQueries: 1,
+			wantErr:          `query physical drives: StorCLI output has no section "Drive /c0/e252/s3 State"`,
+		},
+		"drive without summary": {
+			cli: fakeStorCLI{
+				controllers: dataMegaRAIDControllers,
+				drives: output(`{"Command Status":{"Status":"Success"},"Response Data":{
+					"Drive /c0/e252/s0":[],"Drive /c0/e252/s0 - Detailed Information":{}}}`),
+			},
+			wantDriveQueries: 1,
+			wantErr:          `query physical drives: StorCLI output section "Drive /c0/e252/s0" is empty`,
+		},
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			mock := test.prepareMock()
-			collr.exec = mock
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
+			c := newTestCollector(&tc.cli)
+			err := c.Check(t.Context())
+			if tc.wantErr != "" {
+				require.EqualError(t, err, tc.wantErr)
 			} else {
-				assert.NoError(t, collr.Check(context.Background()))
+				require.NoError(t, err)
 			}
+			assert.Equal(t, tc.wantDriveQueries, tc.cli.driveQueries)
+			assert.Empty(t, deviceReadings(c), "Check must not publish readings")
 		})
 	}
 }
 
 func TestCollector_Collect(t *testing.T) {
-	tests := map[string]struct {
-		prepareMock func() *mockStorCliExec
-		wantMetrics map[string]int64
-		wantCharts  int
-	}{
-		"success MegaRAID controller": {
-			prepareMock: prepareMockMegaRaidOK,
-			wantCharts:  len(controllerMegaraidChartsTmpl)*1 + len(physDriveChartsTmpl)*6 + len(bbuChartsTmpl)*1,
-			wantMetrics: map[string]int64{
-				"bbu_0_cntrl_0_temperature":                                       34,
-				"cntrl_0_bbu_status_healthy":                                      1,
-				"cntrl_0_bbu_status_na":                                           0,
-				"cntrl_0_bbu_status_unhealthy":                                    0,
-				"cntrl_0_health_status_healthy":                                   1,
-				"cntrl_0_health_status_unhealthy":                                 0,
-				"cntrl_0_status_degraded":                                         0,
-				"cntrl_0_status_failed":                                           0,
-				"cntrl_0_status_optimal":                                          1,
-				"cntrl_0_status_partially_degraded":                               0,
-				"phys_drive_5000C500C36C8BCD_cntrl_0_media_error_count":           0,
-				"phys_drive_5000C500C36C8BCD_cntrl_0_other_error_count":           0,
-				"phys_drive_5000C500C36C8BCD_cntrl_0_predictive_failure_count":    0,
-				"phys_drive_5000C500C36C8BCD_cntrl_0_smart_alert_status_active":   0,
-				"phys_drive_5000C500C36C8BCD_cntrl_0_smart_alert_status_inactive": 1,
-				"phys_drive_5000C500C36C8BCD_cntrl_0_temperature":                 28,
-				"phys_drive_5000C500D59840FE_cntrl_0_media_error_count":           0,
-				"phys_drive_5000C500D59840FE_cntrl_0_other_error_count":           0,
-				"phys_drive_5000C500D59840FE_cntrl_0_predictive_failure_count":    0,
-				"phys_drive_5000C500D59840FE_cntrl_0_smart_alert_status_active":   0,
-				"phys_drive_5000C500D59840FE_cntrl_0_smart_alert_status_inactive": 1,
-				"phys_drive_5000C500D59840FE_cntrl_0_temperature":                 28,
-				"phys_drive_5000C500D6061539_cntrl_0_media_error_count":           0,
-				"phys_drive_5000C500D6061539_cntrl_0_other_error_count":           0,
-				"phys_drive_5000C500D6061539_cntrl_0_predictive_failure_count":    0,
-				"phys_drive_5000C500D6061539_cntrl_0_smart_alert_status_active":   0,
-				"phys_drive_5000C500D6061539_cntrl_0_smart_alert_status_inactive": 1,
-				"phys_drive_5000C500D6061539_cntrl_0_temperature":                 28,
-				"phys_drive_5000C500DC79B194_cntrl_0_media_error_count":           0,
-				"phys_drive_5000C500DC79B194_cntrl_0_other_error_count":           0,
-				"phys_drive_5000C500DC79B194_cntrl_0_predictive_failure_count":    0,
-				"phys_drive_5000C500DC79B194_cntrl_0_smart_alert_status_active":   0,
-				"phys_drive_5000C500DC79B194_cntrl_0_smart_alert_status_inactive": 1,
-				"phys_drive_5000C500DC79B194_cntrl_0_temperature":                 28,
-				"phys_drive_5000C500E54F4EBB_cntrl_0_media_error_count":           0,
-				"phys_drive_5000C500E54F4EBB_cntrl_0_other_error_count":           0,
-				"phys_drive_5000C500E54F4EBB_cntrl_0_predictive_failure_count":    0,
-				"phys_drive_5000C500E54F4EBB_cntrl_0_smart_alert_status_active":   0,
-				"phys_drive_5000C500E54F4EBB_cntrl_0_smart_alert_status_inactive": 1,
-				"phys_drive_5000C500E54F4EBB_cntrl_0_temperature":                 28,
-				"phys_drive_5000C500E5659BA7_cntrl_0_media_error_count":           0,
-				"phys_drive_5000C500E5659BA7_cntrl_0_other_error_count":           0,
-				"phys_drive_5000C500E5659BA7_cntrl_0_predictive_failure_count":    0,
-				"phys_drive_5000C500E5659BA7_cntrl_0_smart_alert_status_active":   0,
-				"phys_drive_5000C500E5659BA7_cntrl_0_smart_alert_status_inactive": 1,
-				"phys_drive_5000C500E5659BA7_cntrl_0_temperature":                 27,
-			},
-		},
-		"success SAS controller": {
-			prepareMock: prepareMockSasOK,
-			wantCharts:  len(controllerMpt3sasChartsTmpl) * 1,
-			wantMetrics: map[string]int64{
-				"cntrl_0_health_status_healthy":   1,
-				"cntrl_0_health_status_unhealthy": 0,
-				"cntrl_0_roc_temperature_celsius": 44,
-			},
-		},
-		"err on exec": {
-			prepareMock: prepareMockErr,
-			wantMetrics: nil,
-		},
-		"unexpected response": {
-			prepareMock: prepareMockUnexpectedResponse,
-			wantMetrics: nil,
-		},
-		"empty response": {
-			prepareMock: prepareMockEmptyResponse,
-			wantMetrics: nil,
-		},
+	healthyDrive := func(temperature float64) map[string]float64 {
+		return map[string]float64{
+			"phys_drive_errors_media":               0,
+			"phys_drive_errors_other":               0,
+			"phys_drive_errors_predictive_failures": 0,
+			"phys_drive_smart_alert_active":         0,
+			"phys_drive_smart_alert_inactive":       1,
+			"phys_drive_temperature":                temperature,
+		}
 	}
 
-	for name, test := range tests {
+	for name, tc := range map[string]struct {
+		cli  fakeStorCLI
+		want map[string]map[string]float64
+	}{
+		"MegaRAID controller": {
+			cli: fakeStorCLI{
+				controllers: dataMegaRAIDControllers,
+				drives:      dataMegaRAIDDrives,
+			},
+			want: map[string]map[string]float64{
+				"controller 0": megaRAIDReadings(
+					"controller_health_healthy", "controller_status_optimal", "controller_bbu_status_healthy",
+				),
+				"controller 0 BBU 0":  {"bbu_temperature": 34},
+				"controller 0 slot 0": healthyDrive(28),
+				"controller 0 slot 1": healthyDrive(27),
+				"controller 0 slot 3": healthyDrive(28),
+				"controller 0 slot 4": healthyDrive(28),
+				"controller 0 slot 5": healthyDrive(28),
+				"controller 0 slot 7": healthyDrive(28),
+			},
+		},
+		"drive with errors": {
+			cli: fakeStorCLI{
+				controllers: output(megaRAIDReply(0)),
+				drives:      output(drivesReply(0, "drive1")),
+			},
+			want: map[string]map[string]float64{
+				"controller 0": megaRAIDReadings(
+					"controller_health_healthy", "controller_status_optimal", "controller_bbu_status_healthy",
+				),
+				"controller 0 BBU 0": {"bbu_temperature": 34},
+				"controller 0 slot 0": {
+					"phys_drive_errors_media":               3,
+					"phys_drive_errors_other":               5,
+					"phys_drive_errors_predictive_failures": 7,
+					"phys_drive_smart_alert_active":         1,
+					"phys_drive_smart_alert_inactive":       0,
+					"phys_drive_temperature":                28,
+				},
+			},
+		},
+		"SAS HBA": {
+			cli: fakeStorCLI{
+				controllers: dataSASControllers,
+			},
+			want: map[string]map[string]float64{
+				"controller 0": {
+					"controller_health_healthy":   1,
+					"controller_health_unhealthy": 0,
+					"controller_roc_temperature":  44,
+				},
+			},
+		},
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			mock := test.prepareMock()
-			collr.exec = mock
-
-			mx := collr.Collect(context.Background())
-
-			assert.Equal(t, test.wantMetrics, mx)
-
-			assert.Len(t, *collr.Charts(), test.wantCharts, "wantCharts")
-
-			collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
+			c := newTestCollector(&tc.cli)
+			require.NoError(t, collectCycle(t.Context(), t, c))
+			assert.Equal(t, tc.want, deviceReadings(c))
+			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
 }
 
-func prepareMockMegaRaidOK() *mockStorCliExec {
-	return &mockStorCliExec{
-		controllersInfoData: dataMegaControllerInfo,
-		drivesInfoData:      dataMegaDrivesInfo,
+func TestCollector_ControllerStatus(t *testing.T) {
+	for name, tc := range map[string]struct {
+		driver    string
+		status    string
+		bbuStatus int
+		want      map[string]float64
+	}{
+		"optimal": {
+			driver: driverMegaRAID,
+			status: "Optimal",
+			want: megaRAIDReadings(
+				"controller_health_healthy", "controller_status_optimal", "controller_bbu_status_healthy",
+			),
+		},
+		"degraded": {
+			driver: driverMegaRAID,
+			status: "Degraded",
+			want: megaRAIDReadings(
+				"controller_health_unhealthy", "controller_status_degraded", "controller_bbu_status_healthy",
+			),
+		},
+		"partially degraded in upper case": {
+			driver: driverMegaRAID,
+			status: "PARTIALLY_DEGRADED",
+			want: megaRAIDReadings(
+				"controller_health_unhealthy", "controller_status_partially_degraded", "controller_bbu_status_healthy",
+			),
+		},
+		"failed": {
+			driver: driverMegaRAID,
+			status: "Failed",
+			want: megaRAIDReadings(
+				"controller_health_unhealthy", "controller_status_failed", "controller_bbu_status_healthy",
+			),
+		},
+		"status without a state of its own": {
+			driver: driverMegaRAID,
+			status: "Needs Attention",
+			want:   megaRAIDReadings("controller_health_unhealthy", "controller_bbu_status_healthy"),
+		},
+		"charging BBU": {
+			driver:    driverMegaRAID,
+			status:    "Optimal",
+			bbuStatus: 8,
+			want: megaRAIDReadings(
+				"controller_health_healthy", "controller_status_optimal", "controller_bbu_status_healthy",
+			),
+		},
+		"BBU status 4096": {
+			driver:    driverMegaRAID,
+			status:    "Optimal",
+			bbuStatus: 4096,
+			want: megaRAIDReadings(
+				"controller_health_healthy", "controller_status_optimal", "controller_bbu_status_healthy",
+			),
+		},
+		"BBU that needs attention": {
+			driver:    driverMegaRAID,
+			status:    "Optimal",
+			bbuStatus: 32,
+			want: megaRAIDReadings(
+				"controller_health_healthy", "controller_status_optimal", "controller_bbu_status_unhealthy",
+			),
+		},
+		"SAS HBA": {
+			driver: driverSAS,
+			status: "OK",
+			want: map[string]float64{
+				"controller_health_healthy":   1,
+				"controller_health_unhealthy": 0,
+			},
+		},
+		"failed SAS HBA": {
+			driver: driverSAS,
+			status: "Failed",
+			want: map[string]float64{
+				"controller_health_healthy":   0,
+				"controller_health_unhealthy": 1,
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(&fakeStorCLI{
+				controllers: output(fmt.Sprintf(`{
+					"Command Status":{"Status":"Success"},
+					"Response Data":{
+						"Version":{"Driver Name":%q},
+						"Status":{"Controller Status":%q,"BBU Status":%d}
+					}
+				}`, tc.driver, tc.status, tc.bbuStatus)),
+			})
+			require.NoError(t, collectCycle(t.Context(), t, c))
+			assert.Equal(t, map[string]map[string]float64{
+				"controller 0": tc.want,
+			}, deviceReadings(c))
+		})
 	}
 }
 
-func prepareMockSasOK() *mockStorCliExec {
-	return &mockStorCliExec{
-		controllersInfoData: dataSasControllerInfo,
-		drivesInfoData:      nil,
+func TestCollector_ControllerWithoutBBU(t *testing.T) {
+	c := newTestCollector(&fakeStorCLI{
+		controllers: output(`{
+			"Command Status":{"Status":"Success"},
+			"Response Data":{
+				"Version":{"Driver Name":"megaraid_sas"},
+				"Status":{"BBU Status":"NA","Controller Status":"Optimal"},
+				"HwCfg":{"BBU":"Absent"}
+			}
+		}`),
+	})
+	require.NoError(t, collectCycle(t.Context(), t, c))
+	assert.Equal(t, map[string]map[string]float64{
+		"controller 0": megaRAIDReadings(
+			"controller_health_healthy", "controller_status_optimal", "controller_bbu_status_na",
+		),
+	}, deviceReadings(c))
+}
+
+// The first controller decides how all of them are read.
+func TestCollector_MixedControllers(t *testing.T) {
+	sasReplyWithBBU := func(controllerNumber int) string {
+		return strings.Replace(sasReply(controllerNumber), `"HwCfg"`, `"BBU_Info":[{"Temp":"34C"}],"HwCfg"`, 1)
+	}
+	unreadMegaRAID := megaRAIDReadings("controller_health_unhealthy")
+	for metric := range unreadMegaRAID {
+		if !strings.HasPrefix(metric, "controller_health_") {
+			unreadMegaRAID[metric] = gap
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		cli  fakeStorCLI
+		want map[string]map[string]float64
+	}{
+		"MegaRAID controller first": {
+			cli: fakeStorCLI{
+				controllers: output(megaRAIDReply(0), sasReplyWithBBU(1)),
+				drives:      output(drivesReply(0)),
+			},
+			want: map[string]map[string]float64{
+				"controller 0": megaRAIDReadings(
+					"controller_health_healthy", "controller_status_optimal", "controller_bbu_status_healthy",
+				),
+				"controller 0 BBU 0": {"bbu_temperature": 34},
+				"controller 1": {
+					"controller_health_healthy":   0,
+					"controller_health_unhealthy": 1,
+					"controller_roc_temperature":  gap,
+				},
+			},
+		},
+		"SAS HBA first": {
+			cli: fakeStorCLI{
+				controllers: output(sasReply(0), megaRAIDReply(1)),
+				drives:      output(drivesReply(1, "drive1")),
+			},
+			want: map[string]map[string]float64{
+				"controller 0": {
+					"controller_health_healthy":   1,
+					"controller_health_unhealthy": 0,
+					"controller_roc_temperature":  44,
+				},
+				"controller 1": unreadMegaRAID,
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(&tc.cli)
+			require.NoError(t, collectCycle(t.Context(), t, c))
+			assert.Equal(t, tc.want, deviceReadings(c))
+		})
 	}
 }
 
-func prepareMockErr() *mockStorCliExec {
-	return &mockStorCliExec{
-		errOnInfo: true,
+func TestCollector_MissingReadings(t *testing.T) {
+	cli := &fakeStorCLI{
+		controllers: output(megaRAIDReply(0)),
+		drives:      output(drivesReply(0, "drive1")),
+	}
+	c := newTestCollector(cli)
+	require.NoError(t, c.Check(t.Context()))
+
+	cli.controllers = bytes.ReplaceAll(cli.controllers, []byte(`"BBU Status":0,`), nil)
+	cli.controllers = bytes.ReplaceAll(cli.controllers, []byte(`"34C"`), []byte(`"N/A"`))
+	cli.drives = bytes.ReplaceAll(cli.drives, []byte(`"Media Error Count":3`), []byte(`"Media Error Count":"N/A"`))
+	cli.drives = bytes.ReplaceAll(cli.drives, []byte(`" 28C (82.40 F)"`), []byte(`"N/A"`))
+	require.NoError(t, collectCycle(t.Context(), t, c))
+	assert.Equal(t, map[string]map[string]float64{
+		"controller 0": {
+			"controller_health_healthy":            1,
+			"controller_health_unhealthy":          0,
+			"controller_status_optimal":            1,
+			"controller_status_degraded":           0,
+			"controller_status_partially_degraded": 0,
+			"controller_status_failed":             0,
+			"controller_bbu_status_healthy":        gap,
+			"controller_bbu_status_unhealthy":      gap,
+			"controller_bbu_status_na":             gap,
+		},
+		"controller 0 BBU 0": {"bbu_temperature": gap},
+		"controller 0 slot 0": {
+			"phys_drive_errors_media":               gap,
+			"phys_drive_errors_other":               5,
+			"phys_drive_errors_predictive_failures": 7,
+			"phys_drive_smart_alert_active":         1,
+			"phys_drive_smart_alert_inactive":       0,
+			"phys_drive_temperature":                gap,
+		},
+	}, deviceReadings(c))
+}
+
+// The first report decides whether a controller or a drive has a temperature chart.
+func TestCollector_TemperatureUnknownAtDetection(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cli        fakeStorCLI
+		old, new   string // what changes in the output after the first report
+		device     string
+		metric     string
+		wantCharts bool
+	}{
+		"ROC sensor appears": {
+			cli: fakeStorCLI{
+				controllers: bytes.ReplaceAll(dataSASControllers, []byte(`"Present"`), []byte(`"Absent"`)),
+			},
+			old:    `"Absent"`,
+			new:    `"Present"`,
+			device: "controller 0",
+			metric: "controller_roc_temperature",
+		},
+		"ROC sensor disappears": {
+			cli: fakeStorCLI{
+				controllers: dataSASControllers,
+			},
+			old:        `"Present"`,
+			new:        `"Absent"`,
+			device:     "controller 0",
+			metric:     "controller_roc_temperature",
+			wantCharts: true,
+		},
+		"drive temperature appears": {
+			cli: fakeStorCLI{
+				controllers: output(megaRAIDReply(0)),
+				drives:      bytes.ReplaceAll(output(drivesReply(0, "drive1")), []byte(" 28C (82.40 F)"), []byte("N/A")),
+			},
+			old:    "N/A",
+			new:    " 28C (82.40 F)",
+			device: "controller 0 slot 0",
+			metric: "phys_drive_temperature",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(&tc.cli)
+			require.NoError(t, c.Check(t.Context()))
+
+			tc.cli.controllers = bytes.ReplaceAll(tc.cli.controllers, []byte(tc.old), []byte(tc.new))
+			tc.cli.drives = bytes.ReplaceAll(tc.cli.drives, []byte(tc.old), []byte(tc.new))
+			require.NoError(t, collectCycle(t.Context(), t, c))
+			readings := deviceReadings(c)[tc.device]
+			require.NotEmpty(t, readings)
+			if tc.wantCharts {
+				assert.Equal(t, gap, readings[tc.metric])
+			} else {
+				assert.NotContains(t, readings, tc.metric)
+			}
+		})
 	}
 }
 
-func prepareMockUnexpectedResponse() *mockStorCliExec {
-	resp := []byte(`
-Lorem ipsum dolor sit amet, consectetur adipiscing elit.
-Nulla malesuada erat id magna mattis, eu viverra tellus rhoncus.
-Fusce et felis pulvinar, posuere sem non, porttitor eros.
-`)
-	return &mockStorCliExec{
-		controllersInfoData: resp,
-		drivesInfoData:      resp,
+// The reply of a failed controller has no data, so it changes only the status of controller 0.
+func TestCollector_FailedControllerReply(t *testing.T) {
+	failed := `{"Command Status":{"Controller":1,"Status":"Failure"}}`
+	for name, tc := range map[string]struct {
+		cli  fakeStorCLI
+		want map[string]map[string]float64
+	}{
+		"MegaRAID controller": {
+			cli: fakeStorCLI{
+				controllers: output(megaRAIDReply(0), failed),
+				drives:      output(drivesReply(0)),
+			},
+			want: map[string]map[string]float64{
+				"controller 0":       megaRAIDReadings("controller_health_unhealthy", "controller_bbu_status_healthy"),
+				"controller 0 BBU 0": {"bbu_temperature": 34},
+			},
+		},
+		"SAS HBA": {
+			cli: fakeStorCLI{
+				controllers: output(sasReply(0), failed),
+			},
+			want: map[string]map[string]float64{
+				"controller 0": {
+					"controller_health_healthy":   0,
+					"controller_health_unhealthy": 1,
+					"controller_roc_temperature":  44,
+				},
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(&tc.cli)
+			require.NoError(t, collectCycle(t.Context(), t, c))
+			assert.Equal(t, tc.want, deviceReadings(c))
+		})
 	}
 }
 
-func prepareMockEmptyResponse() *mockStorCliExec {
-	return &mockStorCliExec{}
-}
-
-type mockStorCliExec struct {
-	errOnInfo           bool
-	controllersInfoData []byte
-	drivesInfoData      []byte
-}
-
-func (m *mockStorCliExec) controllersInfo() ([]byte, error) {
-	if m.errOnInfo {
-		return nil, errors.New("mock.controllerInfo() error")
+// A drive with two paths is reported by two controllers. It has one set of charts, from the first of them.
+func TestCollector_DriveBehindTwoControllers(t *testing.T) {
+	cli := &fakeStorCLI{
+		controllers: output(megaRAIDReply(0), megaRAIDReply(1)),
+		drives:      output(drivesReply(0, "shared"), drivesReply(1, "shared", "drive2")),
 	}
-	return m.controllersInfoData, nil
+	c := newTestCollector(cli)
+	require.NoError(t, collectCycle(t.Context(), t, c))
+	devices := deviceReadings(c)
+	assert.Equal(t, 28.0, devices["controller 0 slot 0"]["phys_drive_temperature"])
+	assert.NotContains(t, devices, "controller 1 slot 0")
+	assert.Equal(t, 28.0, devices["controller 1 slot 1"]["phys_drive_temperature"])
+
+	cli.drives = output(drivesReply(1, "shared", "drive2"))
+	require.NoError(t, collectCycle(t.Context(), t, c))
+	devices = deviceReadings(c)
+	assert.Equal(t, gap, devices["controller 0 slot 0"]["phys_drive_temperature"])
+	assert.NotContains(t, devices, "controller 1 slot 0")
+	assert.Equal(t, 28.0, devices["controller 1 slot 1"]["phys_drive_temperature"])
 }
 
-func (m *mockStorCliExec) drivesInfo() ([]byte, error) {
-	if m.errOnInfo {
-		return nil, errors.New("mock.drivesInfo() error")
+func TestCollector_DriveWithoutWWN(t *testing.T) {
+	c := newTestCollector(&fakeStorCLI{
+		controllers: output(megaRAIDReply(0)),
+		drives:      output(drivesReply(0, "drive1", "")),
+	})
+	require.NoError(t, collectCycle(t.Context(), t, c))
+	devices := deviceReadings(c)
+	assert.Contains(t, devices, "controller 0 slot 0")
+	assert.NotContains(t, devices, "controller 0 slot 1")
+}
+
+// A failed poll does not decide the labels of the hardware it saw.
+func TestCollector_FailedDrivesQuery(t *testing.T) {
+	cli := &fakeStorCLI{
+		controllers: bytes.ReplaceAll(output(megaRAIDReply(0)), []byte("MegaRAID 9361-8i"), []byte("Unknown")),
+		drives:      output(drivesReply(0, "drive1")),
+		drivesErr:   errors.New("query failed"),
 	}
-	return m.drivesInfoData, nil
+	c := newTestCollector(cli)
+	require.ErrorIs(t, collectCycle(t.Context(), t, c), cli.drivesErr)
+	assert.Empty(t, deviceReadings(c))
+
+	cli.controllers, cli.drivesErr = output(megaRAIDReply(0)), nil
+	require.NoError(t, collectCycle(t.Context(), t, c))
+	models := make(map[string]bool)
+	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(_ string, labels metrix.LabelView, _ float64) {
+		if _, ok := labels.Get("driver_name"); ok {
+			model, _ := labels.Get("model")
+			models[model] = true
+		}
+	})
+	assert.Equal(t, map[string]bool{
+		"MegaRAID 9361-8i": true,
+	}, models)
+}
+
+func TestCollector_Cancellation(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cancelOn              string
+		queryErr              error
+		wantControllerQueries int
+		wantDriveQueries      int
+	}{
+		"before the queries": {
+			cancelOn: "start",
+		},
+		"during the controllers query": {
+			cancelOn:              "controllers",
+			wantControllerQueries: 1,
+		},
+		"during the drives query": {
+			cancelOn:              "drives",
+			wantControllerQueries: 1,
+			wantDriveQueries:      1,
+		},
+		"during the drives query, which fails": {
+			cancelOn:              "drives",
+			queryErr:              errors.New("query failed"),
+			wantControllerQueries: 1,
+			wantDriveQueries:      1,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			cli := &fakeStorCLI{
+				controllers: dataMegaRAIDControllers,
+				drives:      dataMegaRAIDDrives,
+				drivesErr:   tc.queryErr,
+			}
+			switch tc.cancelOn {
+			case "start":
+				cancel()
+			case "controllers":
+				cli.onControllerQuery = cancel
+			case "drives":
+				cli.onDriveQuery = cancel
+			}
+			c := newTestCollector(cli)
+			require.ErrorIs(t, collectCycle(ctx, t, c), context.Canceled)
+			assert.Equal(t, tc.wantControllerQueries, cli.controllerQueries)
+			assert.Equal(t, tc.wantDriveQueries, cli.driveQueries)
+			assert.Empty(t, deviceReadings(c))
+		})
+	}
+}
+
+func newTestCollector(cli *fakeStorCLI) *Collector {
+	c := New()
+	c.cli = cli
+	return c
+}
+
+func collectCycle(ctx context.Context, t *testing.T, c *Collector) error {
+	t.Helper()
+	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
+	require.True(t, ok)
+	cycle := store.CycleController()
+	cycle.BeginCycle()
+	if err := c.Collect(ctx); err != nil {
+		cycle.AbortCycle()
+		return err
+	}
+	return cycle.CommitCycleSuccess()
+}
+
+// gap stands for NaN, which is not equal to itself.
+const gap = -1.0
+
+// deviceReadings returns the published readings by controller, BBU ("controller 0 BBU 0") and drive
+// ("controller 0 slot 0").
+func deviceReadings(c *Collector) map[string]map[string]float64 {
+	devices := make(map[string]map[string]float64)
+	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(
+		func(name string, labels metrix.LabelView, value float64) {
+			controllerNumber, _ := labels.Get("controller_number")
+			device := "controller " + controllerNumber
+			if bbuNumber, ok := labels.Get("bbu_number"); ok {
+				device += " BBU " + bbuNumber
+			}
+			if slotNumber, ok := labels.Get("slot_number"); ok {
+				device += " slot " + slotNumber
+			}
+			if devices[device] == nil {
+				devices[device] = make(map[string]float64)
+			}
+			if math.IsNaN(value) {
+				value = gap
+			}
+			devices[device][name] = value
+		})
+	return devices
+}
+
+// megaRAIDReadings returns the readings of a MegaRAID controller with 1 for the active states and 0 for the others.
+func megaRAIDReadings(active ...string) map[string]float64 {
+	readings := map[string]float64{
+		"controller_health_healthy":            0,
+		"controller_health_unhealthy":          0,
+		"controller_status_optimal":            0,
+		"controller_status_degraded":           0,
+		"controller_status_partially_degraded": 0,
+		"controller_status_failed":             0,
+		"controller_bbu_status_healthy":        0,
+		"controller_bbu_status_unhealthy":      0,
+		"controller_bbu_status_na":             0,
+	}
+	for _, metric := range active {
+		readings[metric] = 1
+	}
+	return readings
+}
+
+type fakeStorCLI struct {
+	controllers, drives             []byte
+	controllersErr, drivesErr       error
+	onControllerQuery, onDriveQuery func()
+	controllerQueries, driveQueries int
+}
+
+func (f *fakeStorCLI) showControllers() ([]byte, error) {
+	f.controllerQueries++
+	if f.onControllerQuery != nil {
+		f.onControllerQuery()
+	}
+	return f.controllers, f.controllersErr
+}
+
+func (f *fakeStorCLI) showDrives() ([]byte, error) {
+	f.driveQueries++
+	if f.onDriveQuery != nil {
+		f.onDriveQuery()
+	}
+	return f.drives, f.drivesErr
+}
+
+// output returns the output of a StorCLI query with the given controller replies.
+func output(replies ...string) []byte {
+	return []byte(`{"Controllers":[` + strings.Join(replies, ",") + `]}`)
+}
+
+func megaRAIDReply(controllerNumber int) string {
+	return fmt.Sprintf(`{
+		"Command Status":{"Controller":%[1]d,"Status":"Success"},
+		"Response Data":{
+			"Basics":{"Controller":%[1]d,"Model":"MegaRAID 9361-8i "},
+			"Version":{"Driver Name":"megaraid_sas"},
+			"Status":{"BBU Status":0,"Controller Status":"Optimal"},
+			"BBU_Info":[{"Model":"iBBU08","Temp":"34C"}],
+			"PD LIST":[{}]
+		}
+	}`, controllerNumber)
+}
+
+func sasReply(controllerNumber int) string {
+	return fmt.Sprintf(`{
+		"Command Status":{"Controller":%[1]d,"Status":"Success"},
+		"Response Data":{
+			"Basics":{"Controller":%[1]d,"Model":"HBA 9400-8i"},
+			"Version":{"Driver Name":"mpt3sas"},
+			"Status":{"Controller Status":"OK"},
+			"HwCfg":{"Temperature Sensor for ROC":"Present","ROC temperature(Degree Celsius)":44}
+		}
+	}`, controllerNumber)
+}
+
+// drivesReply returns the drives with these WWNs, in slots 0, 1 and so on.
+func drivesReply(controllerNumber int, wwns ...string) string {
+	var sections []string
+	for slot, wwn := range wwns {
+		sections = append(sections, fmt.Sprintf(`
+			"Drive /c%[1]d/e252/s%[2]d":[{"EID:Slt":"252:%[2]d","Med":"SSD"}],
+			"Drive /c%[1]d/e252/s%[2]d - Detailed Information":{
+				"Drive /c%[1]d/e252/s%[2]d State":{
+					"Media Error Count":3,
+					"Other Error Count":5,
+					"Drive Temperature":" 28C (82.40 F)",
+					"Predictive Failure Count":7,
+					"S.M.A.R.T alert flagged by drive":"Yes"
+				},
+				"Drive /c%[1]d/e252/s%[2]d Device attributes":{"WWN":%[3]q}
+			}`, controllerNumber, slot, wwn))
+	}
+	return fmt.Sprintf(`{"Command Status":{"Controller":%d,"Status":"Success"},"Response Data":{%s}}`,
+		controllerNumber, strings.Join(sections, ","))
 }

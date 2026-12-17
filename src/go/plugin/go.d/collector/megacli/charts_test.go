@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -19,7 +20,7 @@ import (
 
 func TestCollector_ChartLabels(t *testing.T) {
 	c := newTestCollector(&fakeMegaCLI{
-		adapters: adapterReport(1),
+		adapters: append(adapterReport(1), withoutWWN(adapterReport(2))...),
 		bbus:     bbuReport(1),
 	})
 	labels := make(map[string]map[string]string)
@@ -40,6 +41,16 @@ func TestCollector_ChartLabels(t *testing.T) {
 			"drive_type":     "SAS",
 		},
 		{
+			"adapter_number": "2",
+		},
+		{
+			"adapter_number":   "2",
+			"enclosure_number": "32",
+			"slot_number":      "2",
+			"drive_position":   "DiskGroup: 0, Span: 0, Arm: 3",
+			"drive_type":       "SAS",
+		},
+		{
 			"adapter_number": "1",
 			"battery_type":   "iBBU08",
 		},
@@ -49,7 +60,7 @@ func TestCollector_ChartLabels(t *testing.T) {
 // MegaCLI reports error totals. A chart in units per second must turn them into a rate.
 func TestCollector_RateCharts(t *testing.T) {
 	c := newTestCollector(&fakeMegaCLI{
-		adapters: adapterReport(1),
+		adapters: append(adapterReport(1), withoutWWN(adapterReport(2))...),
 		bbus:     bbuReport(1),
 	})
 	for _, action := range collectPlan(t, c, newTestEngine(t, c)).Actions {
@@ -192,6 +203,7 @@ func adapterReport(adapter int) []byte {
 	return fmt.Appendf(nil, `Adapter #%[1]d
 State               : Optimal
 PD: 0 Information
+Enclosure Device ID: 32
 Slot Number: 2
 Drive's position: DiskGroup: 0, Span: 0, Arm: 3
 WWN: disk%[1]d
@@ -199,6 +211,11 @@ Media Error Count: 3
 Predictive Failure Count: 7
 PD Type: SAS
 `, adapter)
+}
+
+// withoutWWN turns a report into that of an old MegaCLI version.
+func withoutWWN(report []byte) []byte {
+	return regexp.MustCompile(`(?m)^WWN:.*\n`).ReplaceAll(report, nil)
 }
 
 func bbuReport(adapter int) []byte {

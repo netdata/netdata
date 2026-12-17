@@ -33,7 +33,7 @@ SD_COLLECTORS_WITHOUT_METADATA = frozenset({'bind'})
 # needs the exemption, so the list can only shrink.
 SD_AUTO_DETECTION_BACKLOG = frozenset({
     'cockroachdb', 'coredns', 'couchbase', 'couchdb', 'dnsdist', 'dnsmasq', 'fluentd', 'hdfs', 'k8s_kubelet',
-    'k8s_kubeproxy', 'logstash', 'ntpd', 'openvpn', 'pgbouncer', 'pika', 'powerdns', 'powerdns_recursor',
+    'k8s_kubeproxy', 'logstash', 'ntpd', 'openvpn', 'pika', 'powerdns', 'powerdns_recursor',
     'proxysql', 'rabbitmq', 'supervisord', 'tengine', 'traefik', 'unbound', 'vernemq',
 })
 

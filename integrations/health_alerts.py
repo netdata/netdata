@@ -121,8 +121,8 @@ CHART_VARIABLES = {
     'postgres.table_bloat_size_perc': {'table_size': ('src/go/plugin/go.d/collector/postgres/charts.yaml',)},
     'postgres.index_bloat_size_perc': {'index_size': ('src/go/plugin/go.d/collector/postgres/charts.yaml',)},
     'whoisquery.time_until_expiration': {
-        'days_until_expiration_warning': ('src/go/plugin/go.d/collector/whoisquery/charts.go',),
-        'days_until_expiration_critical': ('src/go/plugin/go.d/collector/whoisquery/charts.go',),
+        'days_until_expiration_warning': ('src/go/plugin/go.d/collector/whoisquery/charts.yaml',),
+        'days_until_expiration_critical': ('src/go/plugin/go.d/collector/whoisquery/charts.yaml',),
     },
 }
 
