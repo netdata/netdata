@@ -9,6 +9,7 @@ void sender_buffer_destroy(struct sender_buffer *commit) {
     buffer_free(commit->wb);
     commit->wb = NULL;
     commit->used = false;
+    commit->discard = false;
     commit->reused = 0;
     commit->our_recreates = 0;
     commit->sender_recreates = 0;
@@ -21,6 +22,24 @@ void sender_thread_buffer_free(void) {
 
 void sender_host_buffer_free(RRDHOST *host) {
     sender_buffer_destroy(&host->stream.snd.commit);
+}
+
+// The upstream session of the host ended (called by the dispatcher of the host).
+// The receiver of the host runs on the same dispatcher and may have the host buffer checked out
+// between BEGIN2 and END2, across socket reads: then it is freed when the receiver releases it.
+void sender_host_buffer_session_ended(RRDHOST *host) {
+    struct sender_buffer *commit = &host->stream.snd.commit;
+    if(commit->used)
+        commit->discard = true;
+    else
+        sender_buffer_destroy(commit);
+}
+
+// The receiver of the host is exiting with an update it never finished: release its checkout.
+void sender_host_buffer_abandon(RRDHOST *host, BUFFER *wb) {
+    struct sender_buffer *commit = &host->stream.snd.commit;
+    if(wb && wb == commit->wb && commit->used)
+        sender_buffer_destroy(commit);
 }
 
 // Collector thread starting a transmission
@@ -280,6 +299,12 @@ void sender_thread_commit_with_trace(struct sender_state *s, BUFFER *wb, STREAM_
         fatal("STREAM SND '%s' [to %s]: function '%s()' is committing a sender buffer twice.",
               rrdhost_hostname(s->host), s->remote_ip, func);
 
+    if(unlikely(commit->discard)) {
+        // it was started for an upstream session that has ended: drop it, with any DATA staged in it
+        sender_buffer_destroy(commit);
+        return;
+    }
+
     if(!is_receiver ||
         type != STREAM_TRAFFIC_TYPE_DATA ||
         commit->reused >= 100 ||
@@ -392,6 +417,38 @@ int stream_sender_commit_unittest(void) {
     SENDER_COMMIT_UNITTEST_CHECK(queued == sizeof(filler),
                                  "the clean payload was queued although the staged DATA before it was not");
     SENDER_COMMIT_UNITTEST_CHECK(commit->reused == 0, "the dropped DATA is still marked as staged");
+
+    // 4. the upstream session ends while the receiver has the host buffer checked out:
+    //    the buffer stays valid until it is released, and then it is dropped, not sent
+    //    (undo the replication flag of case 3 first, or a later commit decrements the global counter of full senders)
+    stream_sender_replication_buffer_full_set(s, false);
+    sender_commit_unittest_reset(s);
+    sender_commit_unittest_stage(host, "BEGIN2 e\nEND2\n");
+    wb = sender_host_buffer(host);
+    buffer_strcat(wb, "BEGIN2 f\n");
+    sender_host_buffer_session_ended(host);
+    SENDER_COMMIT_UNITTEST_CHECK(commit->wb == wb && commit->used && commit->discard,
+                                 "the session end released a checked out host buffer");
+    buffer_strcat(wb, "SET2 x\nEND2\n");
+    sender_commit(s, wb, STREAM_TRAFFIC_TYPE_DATA);
+    SENDER_COMMIT_UNITTEST_CHECK(!commit->wb && !commit->used && !commit->discard && commit->reused == 0,
+                                 "the host buffer of the ended session was not dropped on release");
+    sender_commit_unittest_clean(s, "CHART f\n");
+    SENDER_COMMIT_UNITTEST_CHECK(sender_commit_unittest_queued(s, "CHART f\n"),
+                                 "DATA of the ended session was sent");
+
+    // 5. a host buffer that is not checked out is freed when the session ends
+    sender_commit_unittest_stage(host, "BEGIN2 g\nEND2\n");
+    sender_host_buffer_session_ended(host);
+    SENDER_COMMIT_UNITTEST_CHECK(!commit->wb && commit->reused == 0, "the idle host buffer was not freed");
+
+    // 6. a receiver exiting with the host buffer checked out releases it
+    wb = sender_host_buffer(host);
+    buffer_strcat(wb, "BEGIN2 h\n");
+    sender_host_buffer_abandon(host, wb);
+    SENDER_COMMIT_UNITTEST_CHECK(!commit->wb && !commit->used, "the abandoned checkout was not released");
+    wb = sender_host_buffer(host);
+    sender_commit(s, wb, STREAM_TRAFFIC_TYPE_DATA);
 
     sender_host_buffer_free(host);
     stream_circular_buffer_destroy(s->scb);

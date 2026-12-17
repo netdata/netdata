@@ -2,7 +2,20 @@
 
 package storcli
 
-import "strings"
+import (
+	"cmp"
+	"math"
+	"strings"
+)
+
+// controllerKind tells which readings a controller has.
+type controllerKind string
+
+const (
+	kindUnknown  controllerKind = ""
+	kindMegaRAID controllerKind = "MegaRAID"
+	kindHBA      controllerKind = "HBA"
+)
 
 // controllerInfo is one controller in the output of storcli-controllers-info (/cALL show all).
 type controllerInfo struct {
@@ -14,12 +27,13 @@ type controllerInfo struct {
 		DriverName string `json:"Driver Name"`
 	} `json:"Version"`
 	Status struct {
-		Controller string     `json:"Controller Status"`
+		Controller *string    `json:"Controller Status"` // newer StorCLI versions do not report it for HBAs
 		BBU        *textValue `json:"BBU Status"`
 	} `json:"Status"`
 	Hardware struct {
-		ROCSensor      string `json:"Temperature Sensor for ROC"`
-		ROCTemperature int    `json:"ROC temperature(Degree Celsius)"`
+		ROCSensor         string `json:"Temperature Sensor for ROC"`
+		ROCTemperature    *int   `json:"ROC temperature(Degree Celsius)"`
+		ROCTemperatureOld *int   `json:"ROC temperature(Degree Celcius)"` // as older StorCLI versions spell it
 	} `json:"HwCfg"`
 	BBUs           []bbuInfo  `json:"BBU_Info"`
 	PhysicalDrives []struct{} `json:"PD LIST"`
@@ -43,8 +57,44 @@ func parseControllers(output []byte) ([]*controllerInfo, error) {
 	return controllers, nil
 }
 
+// kind is decided by the driver. Each operating system has its own drivers, and Windows has one per generation.
+func (c *controllerInfo) kind() controllerKind {
+	driver := strings.ToLower(c.Version.DriverName)
+	switch {
+	case driver == "megaraid_sas", // Linux
+		driver == "mrsas",                    // FreeBSD
+		strings.HasPrefix(driver, "megasas"), // Windows: megasas2.sys, megasas35.sys
+		strings.HasPrefix(driver, "percsas"): // Windows, Dell PERC: PercSas3.sys
+		return kindMegaRAID
+	case driver == "mpt3sas", // Linux
+		driver == "mpr",                       // FreeBSD
+		strings.HasPrefix(driver, "lsi_sas3"), // Windows: lsi_sas3.sys
+		strings.HasPrefix(driver, "itsas35"):  // Windows: ItSas35
+		return kindHBA
+	default:
+		return kindUnknown
+	}
+}
+
+// status returns an empty string if the controller did not report its status.
+func (c *controllerInfo) status() string {
+	if c.Status.Controller == nil {
+		return ""
+	}
+	return *c.Status.Controller
+}
+
 func (c *controllerInfo) hasROCSensor() bool {
 	return strings.EqualFold(c.Hardware.ROCSensor, "present")
+}
+
+// rocTemperature returns NaN if the controller did not report it.
+func (c *controllerInfo) rocTemperature() float64 {
+	temperature := cmp.Or(c.Hardware.ROCTemperature, c.Hardware.ROCTemperatureOld)
+	if !c.hasROCSensor() || temperature == nil {
+		return math.NaN()
+	}
+	return float64(*temperature)
 }
 
 // bbuState returns the state of the BBU status chart, or "" if the controller did not report a BBU status.

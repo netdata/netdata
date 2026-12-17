@@ -20,7 +20,7 @@ type trackedHardware struct {
 
 type trackedController struct {
 	labels       metrix.LabelSet
-	driver       string
+	kind         controllerKind
 	hasROCSensor bool
 	bbus         []metrix.LabelSet // by BBU number
 }
@@ -40,7 +40,7 @@ func newTrackedHardware() trackedHardware {
 
 func (c *Collector) trackHardware(report *raidReport) {
 	for _, controller := range report.controllers {
-		c.trackController(controller, report.driver)
+		c.trackController(controller, report.kind)
 	}
 	// The first controller that reports a drive owns its charts, so a drive with two paths has one set of them.
 	ids := slices.SortedFunc(maps.Keys(report.drives), func(a, b driveID) int {
@@ -51,21 +51,21 @@ func (c *Collector) trackHardware(report *raidReport) {
 	}
 }
 
-func (c *Collector) trackController(controller *controllerInfo, reportDriver string) {
-	number, driver := controller.Basics.Number, controller.Version.DriverName
+func (c *Collector) trackController(controller *controllerInfo, reportKind controllerKind) {
+	number, kind := controller.Basics.Number, controller.kind()
 	tracked, ok := c.hardware.controllers[number]
 	if !ok {
-		if driver != driverMegaRAID && driver != driverSAS {
+		if kind == kindUnknown {
 			return
 		}
 		tracked = &trackedController{
 			labels:       c.metrics.controllerLabels(controller),
-			driver:       driver,
+			kind:         kind,
 			hasROCSensor: controller.hasROCSensor(),
 		}
 		c.hardware.controllers[number] = tracked
 	}
-	if reportDriver == driverMegaRAID {
+	if reportKind == kindMegaRAID {
 		for bbuNumber := len(tracked.bbus); bbuNumber < len(controller.BBUs); bbuNumber++ {
 			labels := c.metrics.bbuLabels(number, bbuNumber, controller.BBUs[bbuNumber])
 			tracked.bbus = append(tracked.bbus, labels)

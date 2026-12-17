@@ -5,64 +5,47 @@
 package fail2ban
 
 import (
+	"bytes"
 	"errors"
-	"os"
-	"strings"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 )
 
-var errJailNotExist = errors.New("jail not exist")
+var errJailNotFound = errors.New("jail does not exist")
 
-type fail2banClientCli interface {
+// fail2banClient returns the output of the fail2ban-client status commands.
+type fail2banClient interface {
 	status() ([]byte, error)
-	jailStatus(s string) ([]byte, error)
+	// jailStatus returns errJailNotFound for a jail that Fail2ban does not have.
+	jailStatus(jail string) ([]byte, error)
 }
 
-func newFail2BanClientCliExec(timeout time.Duration, log *logger.Logger) *fail2banClientCliExec {
-	_, err := os.Stat("/host/var/run")
-
-	return &fail2banClientCliExec{
-		Logger:         log,
-		timeout:        timeout,
-		isInsideDocker: err == nil,
-	}
-}
-
-type fail2banClientCliExec struct {
+// ndsudoFail2banClient runs fail2ban-client through ndsudo: only root can access the Fail2ban socket.
+type ndsudoFail2banClient struct {
 	*logger.Logger
 
-	timeout        time.Duration
-	isInsideDocker bool
+	timeout       time.Duration
+	useHostSocket bool // use the socket of the host, mounted into the container of the Agent
 }
 
-func (e *fail2banClientCliExec) status() ([]byte, error) {
-	if e.isInsideDocker {
-		return e.execute("fail2ban-client-status-socket")
+func (f *ndsudoFail2banClient) status() ([]byte, error) {
+	cmd := "fail2ban-client-status"
+	if f.useHostSocket {
+		cmd = "fail2ban-client-status-socket"
 	}
-	return e.execute("fail2ban-client-status")
+	return ndexec.RunNDSudo(f.Logger, f.timeout, cmd)
 }
 
-func (e *fail2banClientCliExec) jailStatus(jail string) ([]byte, error) {
-	if e.isInsideDocker {
-		return e.execute("fail2ban-client-status-jail-socket",
-			"--jail", jail,
-		)
+func (f *ndsudoFail2banClient) jailStatus(jail string) ([]byte, error) {
+	cmd := "fail2ban-client-status-jail"
+	if f.useHostSocket {
+		cmd = "fail2ban-client-status-jail-socket"
 	}
-	return e.execute("fail2ban-client-status-jail",
-		"--jail", jail,
-	)
-}
-
-func (e *fail2banClientCliExec) execute(cmd string, args ...string) ([]byte, error) {
-	bs, err := ndexec.RunNDSudo(e.Logger, e.timeout, cmd, args...)
-	if err != nil {
-		if strings.HasPrefix(strings.TrimSpace(string(bs)), "Sorry but the jail") {
-			return nil, errJailNotExist
-		}
-		return nil, err
+	output, err := ndexec.RunNDSudo(f.Logger, f.timeout, cmd, "--jail", jail)
+	if err != nil && bytes.HasPrefix(bytes.TrimSpace(output), []byte("Sorry but the jail")) {
+		return nil, errJailNotFound
 	}
-	return bs, err
+	return output, err
 }

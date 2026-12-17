@@ -24,7 +24,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/apache"
+	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/apache"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp/ddsnmp"
 	govnode "github.com/netdata/netdata/go/plugins/plugin/go.d/vnode"
@@ -181,7 +181,10 @@ func TestSNMPVnodeFileAcquisitionAndNamedJobs(t *testing.T) {
 			config := testProductionProcessConfig(reader, output)
 			config.InitialVnodes, config.SNMPVnodeAcquirer = initial, govnode.SNMP{}
 			config.AutoEnable = true
-			config.Modules = collectorapi.Registry{"apache": {Create: func() collectorapi.CollectorV1 { return apache.New() }, Config: func() any { return &apache.Config{} }}, "snmp": snmp.Creator(store, nil)}
+			config.Modules = collectorapi.Registry{
+				"apache": collectorapi.DefaultRegistry["apache"],
+				"snmp":   snmp.Creator(store, nil),
+			}
 			config.Defaults = confgroup.Registry{"apache": {}, "snmp": {}}
 			config.DiscoveryProviders = []agentdiscovery.ProviderFactory{agentdiscovery.NewProviderFactory("test", func(agentdiscovery.BuildContext) (agentdiscovery.Discoverer, bool, error) {
 				return runTestDiscoverer{configs: jobs}, true, nil
