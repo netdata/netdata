@@ -53,7 +53,7 @@ func (c *Collector) newConnectionPool() (*sql.DB, error) {
 // connections the server refuses because of a connection limit (shareMetricsConnAfterRefusal): a Function session
 // can be what took the slot.
 func (c *Collector) newDSNPool(connector driver.Connector) *sql.DB {
-	return newPool(refusalObserver{Connector: connector, refused: c.shareMetricsConnAfterRefusal})
+	return newPool(refusalObserver{Connector: connector, refused: c.shareMetricsConnAfterRefusal}, c.Timeout.Duration())
 }
 
 func (c *Collector) openSecondaryConnection(dbname string) (*sql.DB, error) {
@@ -74,7 +74,7 @@ func (c *Collector) openSecondaryConnection(dbname string) (*sql.DB, error) {
 	} else {
 		connector = stdlib.GetConnector(*cfg)
 	}
-	db := newPool(connector)
+	db := newPool(connector, c.Timeout.Duration())
 	if err := c.ping(db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("error on pinging the %s: %w", target, err)
@@ -100,13 +100,31 @@ func (c *Collector) ping(db *sql.DB) error {
 const connMaxLifetime = 10 * time.Minute
 
 // newPool opens a single-connection pool over connector, without dialing. Its sessions mark every statement they
-// send (markedConn).
-func newPool(connector driver.Connector) *sql.DB {
-	db := sql.OpenDB(markingConnector{connector})
+// send (markedConn). timeout limits the connection attempts that have no deadline (limitedConnector).
+func newPool(connector driver.Connector, timeout time.Duration) *sql.DB {
+	db := sql.OpenDB(limitedConnector{Connector: markingConnector{connector}, timeout: timeout})
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(connMaxLifetime)
 	return db
+}
+
+// limitedConnector limits the whole connection attempt when it has no deadline: the token request, the dial and the
+// handshake. database/sql connects with a context of its own when a connection ends while a request waits for it. If
+// the server accepts that attempt and does not answer, it would keep the only connection of the pool. An attempt with
+// the deadline of a request keeps it: a Function timeout can be longer than the job timeout.
+type limitedConnector struct {
+	driver.Connector
+	timeout time.Duration
+}
+
+func (c limitedConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.timeout)
+		defer cancel()
+	}
+	return c.Connector.Connect(ctx)
 }
 
 func (c *Collector) azureADBeforeConnect(ctx context.Context, cfg *pgx.ConnConfig) error {
