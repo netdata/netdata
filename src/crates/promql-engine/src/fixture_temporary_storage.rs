@@ -10,13 +10,12 @@ mod disk {
     use super::*;
     use crate::{
         accounting::{AccountedVec, MemoryKind, QueryAccounting},
-        storage::{ProviderResources, temporary_storage_error},
+        storage::ProviderResources,
     };
     use std::{
         fs::{File, OpenOptions},
         io::{Read, Seek, SeekFrom, Write},
         os::unix::fs::OpenOptionsExt,
-        path::Path,
     };
 
     // glibc target fcntl headers define __O_TMPFILE | __O_DIRECTORY.
@@ -109,20 +108,14 @@ mod disk {
         ) -> Result<Self, StorageError> {
             control.check()?;
             let bytes = request.extent_bytes()?;
-            let directory = Path::new(DIRECTORY);
-            if !directory.is_absolute() || directory.components().count() < 4 || !directory.is_dir()
-            {
-                return Err(temporary_storage_error(
-                    request.accounting,
-                    b"temporary float storage fixture directory unavailable",
-                ));
-            }
+            std::fs::create_dir_all(DIRECTORY)
+                .map_err(|cause| error(request, "fixture directory", cause))?;
             let file = OpenOptions::new()
                 .read(true)
                 .write(true)
                 .custom_flags(O_TMPFILE)
                 .mode(0o600)
-                .open(directory)
+                .open(DIRECTORY)
                 .map_err(|cause| error(request, "create", cause))?;
             file.set_len(bytes)
                 .map_err(|cause| error(request, "extent", cause))?;

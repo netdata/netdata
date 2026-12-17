@@ -229,7 +229,7 @@ def source_binding():
     sources += sorted((REPO / "src/database/contexts").glob("*"))
     library = REPO / "src/crates/promql-engine"
     sources += sorted((library / "src").rglob("*.rs"))
-    sources += [library / "Cargo.toml", library / "Cargo.lock", library / "include/netdata-promql.h"]
+    sources += [library / "Cargo.toml", library.parent / "Cargo.toml", library.parent / "Cargo.lock", library / "include/netdata-promql.h"]
     sources += [
         REPO / name
         for name in [

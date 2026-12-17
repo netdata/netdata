@@ -12,13 +12,13 @@ Alertmanager remains outside this work.
 
 ## Source and build ownership
 
-- The independent engine lives in `src/crates/promql-engine` as ordinary tracked files. Its C header, Cargo lock,
+- The independent engine lives in `src/crates/promql-engine` as ordinary tracked files. Its C header,
   notices and generic conformance harness ship in the same branch as the C/storage/API integration. There is one
-  edited source authority. Repository separation is postponed; the independent Cargo workspace and C interface
-  preserve the library boundary for that later move.
+  edited source authority. The engine is a member of the Cargo workspace in `src/crates`, so it shares the
+  other crates' dependency lock, toolchain minimum, profiles and CI. The C interface is the library boundary.
 - Netdata supplies the typed storage and output callbacks. ABI 4 tables reject mismatched versions and layouts.
 - PromQL is enabled by default when DBengine is enabled. Custom CMake or installer builds can explicitly opt out.
-- Rust 1.91 is the minimum. Cargo builds use the lockfile and an independent unwind profile, including MinSizeRel.
+- Rust 1.91 is the minimum. Cargo builds use the workspace lockfile. Every build unwinds on panic, including MinSizeRel.
   Ordinary Rust panics are contained at the C boundary; an actual allocator OOM can remain process-fatal.
 - The pinned engine targets the retained Go AMD64/FMA-on arithmetic route on all supported devices. The library
   design records numerical tolerance, deterministic ordering and explicit upstream-bug exceptions.

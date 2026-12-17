@@ -48,8 +48,8 @@ git submodule update --init --depth 1 src/aclk/aclk-schemas
 test -f src/crates/promql-engine/Cargo.toml
 ```
 
-This branch contains the complete Rust engine, C header, Cargo lockfile and conformance suite as ordinary files.
-The library keeps its own Cargo workspace; a separate PromQL repository or repository access is not required.
+This branch contains the complete Rust engine, C header and conformance suite as ordinary files.
+The library is a member of the Cargo workspace in `src/crates`; a separate PromQL repository or repository access is not required.
 The existing ACLK schemas still need the submodule command above. Downloading only the Netdata GitHub ZIP omits
 those schemas.
 

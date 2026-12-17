@@ -38,7 +38,8 @@ def digest(path):
 def source_hashes(root, crate):
     files = [
         crate / "Cargo.toml",
-        crate / "Cargo.lock",
+        crate.parent / "Cargo.toml",
+        crate.parent / "Cargo.lock",
         HERE / "build.py",
         HERE / "c_embedding.c",
         HERE / "abi3-header.h",
@@ -49,7 +50,7 @@ def source_hashes(root, crate):
     files += list((crate / "include").glob("*.h"))
     if digest(HERE / "abi3-header.h") != PREVIOUS_HEADER_SHA256:
         raise ValueError("previous interface header differs from its pinned source")
-    return {str(path.relative_to(root)): digest(path) for path in sorted(files)}
+    return {os.path.relpath(path, root): digest(path) for path in sorted(files)}
 
 
 def command(task, name, args, root, env, expect_failure=False):
@@ -497,6 +498,8 @@ def qualify(profiles, sanitizers, abort_check, cross_target=None):
         CARGO_TARGET_DIR=str(target),
         NETDATA_PROMQL_FIXTURE_SCRATCH=str(task),
         CARGO_BUILD_JOBS="4",
+        # The workspace's release-min profile aborts on panic, which the engine rejects.
+        CARGO_PROFILE_RELEASE_MIN_PANIC="unwind",
     )
     common = ["--manifest-path", crate / "Cargo.toml", "--offline", "--locked", "--lib"]
     runner = []

@@ -38,8 +38,8 @@ then compile [control_poll.c](control_poll.c) against that exact archive and the
 ```sh
 cargo build --locked --features fixtures --profile release --lib
 cc -O2 -I include tests/promql-conformance/control_poll.c \
-  target/release/libnetdata_promql_engine.a -ldl -lpthread -lm -o target/control-poll
-./target/control-poll 1 2000000
+  ../target/release/libnetdata_promql_engine.a -ldl -lpthread -lm -o ../target/control-poll
+../target/control-poll 1 2000000
 ```
 
 Run from the crate directory; substitute the actual target directory if `CARGO_TARGET_DIR` is set. Modes 0/1/2/3

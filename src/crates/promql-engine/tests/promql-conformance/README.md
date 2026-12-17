@@ -1,7 +1,7 @@
 # PromQL conformance foundation
 
 In the Netdata checkout, run this guide's commands from `src/crates/promql-engine`. This directory's
-"repository root" means that independent Cargo workspace, which contains both the engine and this harness.
+"repository root" means that crate directory, which contains both the engine and this harness.
 
 ## Netdata query evaluator
 
@@ -480,8 +480,8 @@ execution architecture: bounded raw pages, sufficient operator state, exact repl
 
 ## Owned Rust frontend
 
-`the repository root` is a standalone Cargo workspace, edition 2024 with an MSRV declaration of 1.91.
-It is outside the Agent/plugin default build. The library uses pinned `regex-automata` and `regex-syntax`;
+`the repository root` is a member of the main Cargo workspace in `src/crates`, which sets its edition and MSRV (1.91)
+and locks its dependencies. The library uses `regex-automata` and `regex-syntax`;
 the optional `fixtures` feature adds `serde_json` for the test binary's projections.
 The checked toolchains are Rust 1.97.1 and the declared MSRV, Rust 1.91.0.
 
@@ -2303,11 +2303,12 @@ query gate compares nine original execution witnesses at page sizes 1/17/1024. B
 expectations, source/binary identities and new receipts; neither executes an HTTP router or live storage.
 
 ```sh
-python tests/promql-conformance/protocol_primitives.py --binary target/release/promql-protocol-fixture
-python tests/promql-conformance/precision.py --binary target/release/promql-query-fixture
+python tests/promql-conformance/protocol_primitives.py --binary ../target/release/promql-protocol-fixture
+python tests/promql-conformance/precision.py --binary ../target/release/promql-query-fixture
 ```
 
-Repeat with the `target/release-min/` fixture binaries. Build them with the `fixtures` feature first.
+Repeat with the `../target/release-min/` fixture binaries. Build them with the `fixtures` feature first, and set
+`CARGO_PROFILE_RELEASE_MIN_PANIC=unwind` for `release-min`.
 
 Metadata discovery uses the actual provider and provisional output callbacks, validates one series at a time,
 and fetches no samples. Library units cover selector unions, malformed nonmatching labels, provider/output failures
@@ -2329,7 +2330,7 @@ complete original api.go hash before extracting its helper. It installs or downl
 
 ```sh
 python tests/promql-conformance/protocol_primitives.py \
-  --binary target/release/promql-protocol-fixture \
+  --binary ../target/release/promql-protocol-fixture \
   --reference tests/promql-conformance/api-limit-original.json
 ```
 
@@ -9114,14 +9115,14 @@ replayable default-profile originals: `hour()` and `hour(vector(1136239445))`. T
 upstream-test instant/range outcomes. Across midnight, the implicit range returns 23, 0, 0; the explicit timestamp
 returns 22 at each step. These queries use the unchanged captured dataset and fetch no samples or pages.
 
-From the crate root, with a query fixture built in `target/release/promql-query-fixture`:
+From the crate root, with a query fixture built in `../target/release/promql-query-fixture`:
 
 ```sh
 mkdir -p tests/promql-conformance/.tmp
 python tests/promql-conformance/public_hour_calls.py --packets --page-size 17 \
   > tests/promql-conformance/.tmp/public-hour-inputs.jsonl
 set -o pipefail
-target/release/promql-query-fixture < tests/promql-conformance/.tmp/public-hour-inputs.jsonl \
+../target/release/promql-query-fixture < tests/promql-conformance/.tmp/public-hour-inputs.jsonl \
   | gzip -1 > tests/promql-conformance/.tmp/public-hour-results.jsonl.gz
 python tests/promql-conformance/public_hour_calls.py \
   --results tests/promql-conformance/.tmp/public-hour-results.jsonl.gz

@@ -4,12 +4,11 @@ A standalone Rust PromQL evaluator with a versioned C interface. The library own
 expression evaluation. Its caller supplies metadata, paged samples, temporary backing and output handling.
 
 The complete library and generic conformance suite are included as ordinary files in the Netdata branch.
-The independent Cargo workspace and C interface remain intact; separate repository publication is postponed.
+The engine is a member of the main Cargo workspace in `src/crates` and keeps its C interface as the library boundary.
 Run the commands below from `src/crates/promql-engine` in the Netdata checkout. The
 [Agent installation guide](../../../tests/promql-integration/GETTING_STARTED.md) covers the live DBengine API.
 
 - Build: `cargo build --locked --release`.
-- Prepare fixture backing: `mkdir -p tests/promql-conformance/.tmp`.
 - Test: `cargo test --locked --features fixtures --release`.
 - C interface: [include/netdata-promql.h](include/netdata-promql.h), ABI 4.
 - Design: [approved decisions](tests/promql-conformance/DESIGN.md).
@@ -35,7 +34,8 @@ Basic query statistics report actual execution phases, logical sample participat
 the peak of owned sample values. They use fixed-size observations; per-step arrays remain disabled.
 The enlarged statistics layout requires rebuilding ABI 3 callers and checking the library version before use.
 
-The C boundary contains ordinary Rust panics. Build the library with `panic=unwind`, including size-optimized builds.
+The C boundary contains ordinary Rust panics. Build the library with `panic=unwind`, including size-optimized builds:
+the workspace's `release-min` profile aborts on panic, so set `CARGO_PROFILE_RELEASE_MIN_PANIC=unwind` for it.
 Rust 1.91 or later is required. Registry dependencies are locked; builds need an existing Cargo cache or network access.
 
 [IMPORT.json](IMPORT.json) binds the historical extraction to the original Netdata source paths and hashes. The

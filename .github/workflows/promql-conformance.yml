@@ -5,11 +5,15 @@ on:
     paths:
       - '.github/workflows/promql-conformance.yml'
       - 'src/crates/promql-engine/**'
+      - 'src/crates/Cargo.toml'
+      - 'src/crates/Cargo.lock'
   push:
     branches: [master]
     paths:
       - '.github/workflows/promql-conformance.yml'
       - 'src/crates/promql-engine/**'
+      - 'src/crates/Cargo.toml'
+      - 'src/crates/Cargo.lock'
 permissions:
   contents: read
 jobs:
@@ -18,6 +22,7 @@ jobs:
     timeout-minutes: 45
     env:
       NETDATA_PROMQL_TESTDATA_REQUIRED: '1'
+      CARGO_PROFILE_RELEASE_LTO: 'off' # Fat LTO would dominate the job's build time.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Fetch PromQL testdata
@@ -34,5 +39,5 @@ jobs:
           python3 "$cases/reference_json.py"
           cargo test --release --locked --features fixtures original_upstream_all_bucket_expectations_match_exact_bits
           cargo build --release --locked --features fixtures,qualification --bin promql-query-fixture
-          python3 "$cases/netdata_composition.py" target/release/promql-query-fixture --evaluator streaming
-          python3 "$cases/netdata_nesting.py" target/release/promql-query-fixture
+          python3 "$cases/netdata_composition.py" ../target/release/promql-query-fixture --evaluator streaming
+          python3 "$cases/netdata_nesting.py" ../target/release/promql-query-fixture

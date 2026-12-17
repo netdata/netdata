@@ -2362,6 +2362,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "netdata-promql-engine"
+version = "0.1.0"
+dependencies = [
+ "regex-automata",
+ "regex-syntax",
+ "serde_json",
+]
+
+[[package]]
 name = "netflow-plugin"
 version = "0.1.3"
 dependencies = [

@@ -28,13 +28,10 @@ if(ENABLE_PROMQL OR ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR 
     endif()
 
     set(_nd_rust_manifests "")
-    if(ENABLE_PROMQL)
-        list(APPEND _nd_rust_manifests "src/crates/promql-engine/Cargo.toml")
-    endif()
     if(ENABLE_NETDATA_JOURNAL_FILE_READER)
         list(APPEND _nd_rust_manifests "src/crates/jf/Cargo.toml")
     endif()
-    if(ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NETFLOW)
+    if(ENABLE_PROMQL OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NETFLOW)
         list(APPEND _nd_rust_manifests "src/crates/Cargo.toml")
     endif()
     set(_nd_min_rust_version "0")
@@ -90,12 +87,13 @@ if(ENABLE_PROMQL OR ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR 
 
     if(ENABLE_PROMQL)
         corrosion_import_crate(
-                MANIFEST_PATH src/crates/promql-engine/Cargo.toml
+                MANIFEST_PATH src/crates/Cargo.toml
                 CRATES netdata-promql-engine
                 CRATE_TYPES staticlib
                 PROFILE "$<IF:$<CONFIG:MinSizeRel>,release-min,$<IF:$<OR:$<CONFIG:Debug>,$<CONFIG:>>,dev,release>>"
                 LOCKED)
-        # This crate contains panics before returning through the C interface.
+        # This crate contains panics before returning through the C interface. The flag overrides the
+        # workspace's release-min profile, which aborts on panic.
         corrosion_add_target_rustflags(netdata_promql_engine "-C" "panic=unwind")
         set(_nd_promql_features netdata-provider)
         if(ENABLE_PROMQL_QUALIFICATION)
@@ -140,9 +138,9 @@ if(ENABLE_PROMQL OR ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR 
         endif()
     endif()
 
-    # Cargo release-profile overrides, applied to every Rust plugin below. The
-    # workspace release profile (src/crates/Cargo.toml) uses fat LTO with one
-    # codegen unit.
+    # Cargo release-profile overrides, applied to the PromQL engine and every Rust
+    # plugin below. The workspace release profile (src/crates/Cargo.toml) uses fat
+    # LTO with one codegen unit.
     set(_nd_rust_release_env "")
     if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
       # On 32-bit targets that profile makes rustc-LLVM exhaust the ~3 GB process
@@ -153,7 +151,7 @@ if(ENABLE_PROMQL OR ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR 
               "CARGO_PROFILE_RELEASE_LTO=off"
               "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8")
     elseif(NOT USE_LTO AND NETDATA_PACKAGE_KIND STREQUAL "bundle")
-      # A build that asked for no LTO builds otel-plugin and netflow-plugin
+      # A build that asked for no LTO builds the main workspace's crates
       # without it too: fat LTO is a several-minute single-core step on every
       # clean build and Rust rebuild. src/crates/jf keeps its own profile.
       # Native packages keep the workspace profile even with USE_LTO off
@@ -161,6 +159,10 @@ if(ENABLE_PROMQL OR ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR 
       set(_nd_rust_release_env
               "CARGO_PROFILE_RELEASE_LTO=off"
               "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16")
+    endif()
+
+    if(ENABLE_PROMQL AND _nd_rust_release_env)
+      corrosion_set_env_vars(netdata_promql_engine ${_nd_rust_release_env})
     endif()
 
     if(ENABLE_PLUGIN_OTEL)

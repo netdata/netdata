@@ -44,6 +44,9 @@ members = [
     # NetFlow plugin.
     "netflow-plugin",
 
+    # PromQL engine, a static library linked into the daemon.
+    "promql-engine",
+
     # Plugin IPC library, Rust implementation (the C one is src/libnetdata/netipc).
     "netipc",
 ]
