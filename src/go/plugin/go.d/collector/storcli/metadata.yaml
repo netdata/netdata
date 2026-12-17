@@ -41,11 +41,11 @@ modules:
           - `storcli /cALL show all J nolog` reads the controllers and their BBUs.
           - `storcli /cALL/eALL/sALL show all J nolog` reads the physical drives. It runs only if the first controller is a MegaRAID controller with drives.
 
-          StorCLI runs as root through `ndsudo`, a Netdata helper that runs a fixed set of privileged commands, so no `sudo` setup is needed.
+          On Linux and BSD, StorCLI runs as root through `ndsudo`, a Netdata helper that runs a fixed set of privileged commands, so no `sudo` setup is needed. On Windows, Netdata runs it directly.
 
           The collector only reads status information. It never changes the configuration of controllers or drives.
       supported_platforms:
-        include: [Linux, BSD]
+        include: [Linux, BSD, Windows]
         exclude: []
       multi_instance: false
       additional_permissions:
@@ -58,7 +58,8 @@ modules:
             The job does not start when StorCLI is missing, fails, does not answer in time, or reports a controller driver that is not supported. It does not log the reason: to see it, run the collector in debug mode (see Diagnostics). After you fix the cause, for example by installing StorCLI, restart Netdata.
         limits:
           description: |
-            - Only controllers with the driver `megaraid_sas` (MegaRAID) or `mpt3sas` (SAS HBA) are supported. The job does not start if StorCLI reports another `Driver Name` for the first controller. On FreeBSD, MegaRAID controllers can have the `mrsas` driver, which is not supported.
+            - The job does not start if the first controller has a driver that is not in the table below.
+            - Some newer StorCLI versions, such as 007.3503, do not report the status of HBAs. These HBAs have no health status, so the health alert does not cover them.
             - The first controller decides how all of them are read. On a host with both MegaRAID controllers and HBAs, the controllers of the other kind show as unhealthy. If the first controller is an HBA or has no drives, the drives of the other controllers are not monitored.
             - The BBU temperature is collected only for batteries, not for CacheVault modules.
             - If StorCLI cannot read one of the controllers after the first, that controller has gaps and controller `0` shows as unhealthy.
@@ -66,6 +67,14 @@ modules:
             - A drive connected to two controllers has one set of charts, from the first controller that reported it.
             - A drive or an HBA has a temperature chart only if it reported a temperature when Netdata first saw it.
             - A controller, drive, or BBU that StorCLI no longer reports keeps its charts, with gaps, until Netdata restarts. It also keeps its first labels until then, such as the slot of a drive.
+
+            These controller drivers are supported. StorCLI shows the driver of a controller as `Driver Name`.
+
+            | Platform | MegaRAID controllers | SAS HBAs |
+            |----------|----------------------|----------|
+            | Linux | `megaraid_sas` | `mpt3sas` |
+            | FreeBSD | `mrsas` | `mpr` |
+            | Windows | Names that start with `megasas` or `PercSas` | Names that start with `lsi_sas3` or `ItSas35` |
         performance_impact:
           description: ""
     setup:
@@ -75,7 +84,13 @@ modules:
             description: |
               Netdata does not include StorCLI. Get it from [Broadcom](https://www.broadcom.com/support/download-search) or your server vendor. If Netdata runs in a container, StorCLI must be installed in the container and have access to the controller.
 
-              Netdata looks for an executable named `storcli` in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, and `/usr/local/sbin`.
+              Netdata looks for it in these places:
+
+              | Platform | Executable name | Directories |
+              |----------|-----------------|-------------|
+              | Linux, BSD | `storcli` | `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin` |
+              | Windows | `storcli.exe` or `storcli64.exe` | The directories in `PATH` |
+              | Windows | `storcli64.exe` | `%ProgramFiles%\Broadcom\StorCLI`, `%ProgramFiles%\LSI\StorCLI`, `%ProgramFiles(x86)%\StorCLI` |
 
               The Linux package installs it as `/opt/MegaRAID/storcli/storcli64`, where Netdata does not look. Add a link:
 
@@ -127,33 +142,39 @@ modules:
       errors:
         list:
           - error: "query controllers: RunNDSudo: `ndsudo` storcli-controllers-info: exit status 4 (stderr: storcli : not available in PATH.)"
+            when: On Linux or BSD.
             cause: StorCLI is not installed, has another name such as `storcli64`, or is in a directory where Netdata does not look, such as `/opt/MegaRAID/storcli`. If Netdata runs in a container, StorCLI is missing in the container.
             fix: Install StorCLI or add a link to it as described in Prerequisites, then restart Netdata.
+          - error: "find the StorCLI binary: executable not found in PATH (storcli, storcli64, StorCLI, StorCLI64) or default locations"
+            when: On Windows.
+            cause: StorCLI is not installed, or it is in a directory where Netdata does not look.
+            fix: Install StorCLI in one of the directories listed in Prerequisites, or add its directory to the system `PATH`, then restart Netdata.
           - error: "query controllers: RunNDSudo: `ndsudo` storcli-controllers-info: exit status 7 (stderr: ndsudo: failed to acquire root privileges (is the binary setuid-root?): `error`)"
+            when: On Linux or BSD.
             cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
             fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service.
           - error: "query controllers: RunNDSudo: `ndsudo` storcli-controllers-info: context deadline exceeded (stderr: `message`)"
-            when: The message starts with `query physical drives` if the query of the drives is the slow one.
+            when: The message starts with `query physical drives` if the query of the drives is the slow one. On Windows, it has the StorCLI command instead of `RunNDSudo`.
             cause: StorCLI did not answer within `timeout`. Controllers with many drives, busy controllers, and failing drives can make it slow.
             fix: Raise `timeout`, for example to `10`. If StorCLI still does not answer, check the drives and the system log for controller errors.
           - error: "query controllers: RunNDSudo: `ndsudo` storcli-controllers-info: a previous run that timed out has not exited (stderr: )"
-            when: The message starts with `query physical drives` if the query of the drives is the one that still runs.
+            when: On Linux or BSD. The message starts with `query physical drives` if the query of the drives is the one that still runs.
             cause: An earlier StorCLI command timed out and still runs. It runs as root, so Netdata cannot stop it, and it does not start another one until it exits. The charts show gaps until then.
             fix: Check the kernel log (`dmesg`) for controller errors. To stop the command, find it with `ps aux | grep -i storcli` and run `sudo kill` with its process ID. If StorCLI is only slow, raise `timeout`.
           - error: "query controllers: RunNDSudo: `ndsudo` storcli-controllers-info: exit status `code` (stderr: `message`)"
-            when: Without one of the messages above. The message starts with `query physical drives` if the query of the drives failed.
+            when: Without one of the messages above. The message starts with `query physical drives` if the query of the drives failed. On Windows, it has the StorCLI command instead of `RunNDSudo`.
             cause: StorCLI ran but could not read the controllers or the drives.
-            fix: Run the query that failed as root, `storcli /cALL show all nolog` or `storcli /cALL/eALL/sALL show all nolog`, and follow the message it prints.
+            fix: Run the query that failed as root, or as Administrator on Windows, `storcli /cALL show all nolog` or `storcli /cALL/eALL/sALL show all nolog`, and follow the message it prints.
           - error: "query controllers: StorCLI reported status \"Failure\", description \"`description`\""
             when: The message starts with `query physical drives` if the query of the drives failed.
             cause: StorCLI works but could not answer for the first controller. The description tells why, for example that it found no controller. The host has none that StorCLI supports, or the driver of the controller is not loaded.
-            fix: Run `storcli show nolog` as root to check that it lists the controller. If it does not, check that the operating system detects it, for example with `lspci | grep -iE 'raid|sas'` on Linux. For an older MegaRAID controller, use MegaCLI and the MegaCLI collector.
-          - error: unsupported controller driver "`name`", expected megaraid_sas or mpt3sas
-            cause: StorCLI works, but the first controller uses a driver whose output the collector does not read, for example `mrsas` on FreeBSD.
+            fix: Run `storcli show nolog` as root, or as Administrator on Windows, to check that it lists the controller. If it does not, check that the operating system detects it, for example with `lspci | grep -iE 'raid|sas'` on Linux. For an older MegaRAID controller, use MegaCLI and the MegaCLI collector.
+          - error: unsupported controller driver "`name`"
+            cause: StorCLI works, but the first controller has a driver that the collector does not know. The supported drivers are listed in Limits.
             fix: This collector cannot monitor the controllers of this host. To monitor their drives, use the S.M.A.R.T. collector.
           - error: "query physical drives: StorCLI output has no section \"`name`\""
             cause: StorCLI returned incomplete data for a drive, so this collection has no data for any controller.
-            fix: Run `storcli /cALL/eALL/sALL show all nolog` as root and check the drive named in the message. If the message is there at every collection, update StorCLI.
+            fix: Run `storcli /cALL/eALL/sALL show all nolog` as root, or as Administrator on Windows, and check the drive named in the message. If the message is there at every collection, update StorCLI.
     metrics:
       folding:
         title: Metrics
@@ -171,7 +192,7 @@ modules:
             - name: model
               description: Controller model, for example `MegaRAID 9361-8i`.
             - name: driver_name
-              description: "Controller driver: `megaraid_sas` or `mpt3sas`."
+              description: Controller driver as StorCLI reports it, for example `megaraid_sas`.
           metrics:
             - name: storcli.controller_health_status
               description: Controller health status

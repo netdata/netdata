@@ -32,19 +32,17 @@ func (c *Collector) poll(ctx context.Context) (*raidReport, error) {
 	}
 
 	report := newRAIDReport(controllers)
-	switch report.driver {
-	case driverMegaRAID:
+	switch report.kind {
+	case kindMegaRAID:
 		if len(controllers[0].PhysicalDrives) > 0 {
 			if report.drives, err = c.queryDrives(ctx); err != nil {
 				return nil, err
 			}
 		}
-	case driverSAS:
+	case kindHBA:
 		// The drives of these controllers are not monitored.
 	default:
-		return nil, fmt.Errorf(
-			"unsupported controller driver %q, expected %s or %s", report.driver, driverMegaRAID, driverSAS,
-		)
+		return nil, fmt.Errorf("unsupported controller driver %q", controllers[0].Version.DriverName)
 	}
 	c.Debugf("found %d controllers, %d physical drives", len(report.controllers), len(report.drives))
 
