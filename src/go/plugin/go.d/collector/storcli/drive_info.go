@@ -29,11 +29,11 @@ type driveSummary struct {
 }
 
 type driveState struct {
-	MediaErrors        rawValue `json:"Media Error Count"`
-	OtherErrors        rawValue `json:"Other Error Count"`
-	PredictiveFailures rawValue `json:"Predictive Failure Count"`
-	Temperature        string   `json:"Drive Temperature"`
-	SMARTAlert         string   `json:"S.M.A.R.T alert flagged by drive"`
+	MediaErrors        textValue `json:"Media Error Count"`
+	OtherErrors        textValue `json:"Other Error Count"`
+	PredictiveFailures textValue `json:"Predictive Failure Count"`
+	Temperature        string    `json:"Drive Temperature"`
+	SMARTAlert         string    `json:"S.M.A.R.T alert flagged by drive"`
 }
 
 type driveAttributes struct {

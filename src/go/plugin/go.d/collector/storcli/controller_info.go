@@ -14,8 +14,8 @@ type controllerInfo struct {
 		DriverName string `json:"Driver Name"`
 	} `json:"Version"`
 	Status struct {
-		Controller string    `json:"Controller Status"`
-		BBU        *rawValue `json:"BBU Status"`
+		Controller string     `json:"Controller Status"`
+		BBU        *textValue `json:"BBU Status"`
 	} `json:"Status"`
 	Hardware struct {
 		ROCSensor      string `json:"Temperature Sensor for ROC"`
@@ -56,7 +56,7 @@ func (c *controllerInfo) bbuState() string {
 	switch *c.Status.BBU {
 	case "0", "8", "4096": // 0 is optimal, 8 is charging
 		return "healthy"
-	case "NA", "N/A":
+	case "NA", "N/A": // no BBU
 		return "na"
 	default:
 		return "unhealthy"

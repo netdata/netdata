@@ -333,6 +333,25 @@ func TestCollector_ControllerStatus(t *testing.T) {
 	}
 }
 
+func TestCollector_ControllerWithoutBBU(t *testing.T) {
+	c := newTestCollector(&fakeStorCLI{
+		controllers: output(`{
+			"Command Status":{"Status":"Success"},
+			"Response Data":{
+				"Version":{"Driver Name":"megaraid_sas"},
+				"Status":{"BBU Status":"NA","Controller Status":"Optimal"},
+				"HwCfg":{"BBU":"Absent"}
+			}
+		}`),
+	})
+	require.NoError(t, collectCycle(t.Context(), t, c))
+	assert.Equal(t, map[string]map[string]float64{
+		"controller 0": megaRAIDReadings(
+			"controller_health_healthy", "controller_status_optimal", "controller_bbu_status_na",
+		),
+	}, deviceReadings(c))
+}
+
 // The first controller decides how all of them are read.
 func TestCollector_MixedControllers(t *testing.T) {
 	sasReplyWithBBU := func(controllerNumber int) string {
