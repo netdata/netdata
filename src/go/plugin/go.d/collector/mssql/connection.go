@@ -6,10 +6,10 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/cloudauth/sqladapter"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/mssqldsn"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/sqlpool"
 )
 
 // ensureConnection connects the metrics pool and reads the server properties once.
@@ -54,11 +54,5 @@ func (c *Collector) newConnectionPool() (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("error opening connection: %w", err)
 	}
-
-	db := sql.OpenDB(connector)
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	db.SetConnMaxLifetime(10 * time.Minute)
-
-	return db, nil
+	return sqlpool.OpenSingle(connector, c.Timeout.Duration()), nil
 }
