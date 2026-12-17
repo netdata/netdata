@@ -16,9 +16,9 @@ import (
 
 // refusedConnRetryInterval is how long the collector waits before it opens a connection of the same kind again after
 // the server refused one because of a connection limit: Functions share the metrics connection meanwhile, and a
-// refused per-database connection waits. It equals the connection lifetime, so on a role limited to one connection
-// the Functions try their own connection once per lifetime while they are in use.
-const refusedConnRetryInterval = connMaxLifetime
+// refused per-database connection waits. So on a role limited to one connection, Functions in use try their own
+// connection once per interval.
+const refusedConnRetryInterval = 10 * time.Minute
 
 // functionConns owns how Function requests connect to the DSN database. A Function session is only ever a second
 // session, opened beside the metrics one: on a server or role that allows one session, a Function must not take it
