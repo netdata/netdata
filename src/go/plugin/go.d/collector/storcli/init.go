@@ -11,19 +11,14 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 )
 
-func (c *Collector) initStorCliExec() (storCli, error) {
-	if runtime.GOOS == "windows" {
-		return c.initDirectStorCliExec()
+func (c *Collector) initStorCLI() (storCLI, error) {
+	if runtime.GOOS != "windows" {
+		return &ndsudoStorCLI{
+			Logger:  c.Logger,
+			timeout: c.Timeout.Duration(),
+		}, nil
 	}
-	return c.initNdsudoStorCliExec()
-}
 
-func (c *Collector) initNdsudoStorCliExec() (storCli, error) {
-	storExec := newNdsudoStorCliExec(c.Timeout.Duration(), c.Logger)
-	return storExec, nil
-}
-
-func (c *Collector) initDirectStorCliExec() (storCli, error) {
 	path, err := ndexec.FindBinary(
 		[]string{"storcli", "storcli64", "StorCLI", "StorCLI64"},
 		[]string{
@@ -33,10 +28,13 @@ func (c *Collector) initDirectStorCliExec() (storCli, error) {
 		},
 	)
 	if err != nil {
-		return nil, fmt.Errorf("storcli: %w", err)
+		return nil, fmt.Errorf("find the StorCLI binary: %w", err)
 	}
+	c.Debugf("found StorCLI at: %s", path)
 
-	c.Debugf("found storcli at: %s", path)
-
-	return newDirectStorCliExec(path, c.Timeout.Duration(), c.Logger), nil
+	return &directStorCLI{
+		Logger:     c.Logger,
+		binaryPath: path,
+		timeout:    c.Timeout.Duration(),
+	}, nil
 }

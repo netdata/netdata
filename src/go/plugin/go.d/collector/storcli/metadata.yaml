@@ -11,9 +11,15 @@ modules:
         categories:
           - data-collection.storage
       keywords:
-        - storage
-        - raid-controller
-        - manage-disks
+        - storcli
+        - storcli64
+        - megaraid
+        - hardware raid
+        - raid controller
+        - hba
+        - broadcom
+        - lsi
+        - bbu
       related_resources:
         integrations:
           list: []
@@ -22,15 +28,22 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          Monitors the health of StoreCLI Hardware RAID by tracking the status of RAID adapters, physical drives, and backup batteries in your storage system.
-          It relies on the [`storcli`](https://docs.broadcom.com/doc/12352476) CLI tool but avoids directly executing the binary.
-          Instead, it utilizes `ndsudo`, a Netdata helper specifically designed to run privileged commands securely within the Netdata environment.
-          This approach eliminates the need to use `sudo`, improving security and potentially simplifying permission management.
+          Monitor Broadcom and LSI storage controllers with StorCLI: controller health, physical drive errors, and temperatures.
 
-          Executed commands:
-          -  `storcli /cALL show all J nolog`
-          -  `storcli /cALL/eALL/sALL show all J nolog`
-        method_description: ""
+          - **MegaRAID controllers**: health, status, and the condition of the backup battery (BBU), with its temperature.
+          - **Physical drives** of MegaRAID controllers: the rates of media errors, other errors, and predicted failures, the S.M.A.R.T. alert status, and the temperature. The charts of each drive are labeled with its World Wide Name, enclosure, slot, and media type.
+          - **SAS host bus adapters (HBAs)**: health and the temperature of the controller chip. Their drives are not monitored: use the [S.M.A.R.T. collector](/src/go/plugin/go.d/collector/smartctl/integrations/s.m.a.r.t..md) for them.
+
+          For older MegaRAID controllers that StorCLI does not support, use the [MegaCLI collector](/src/go/plugin/go.d/collector/megacli/integrations/megacli_megaraid.md).
+        method_description: |
+          Every collection runs up to two StorCLI queries on all controllers:
+
+          - `storcli /cALL show all J nolog` reads the controllers and their BBUs.
+          - `storcli /cALL/eALL/sALL show all J nolog` reads the physical drives. It runs only if the first controller is a MegaRAID controller with drives.
+
+          StorCLI runs as root through `ndsudo`, a Netdata helper that runs a fixed set of privileged commands, so no `sudo` setup is needed.
+
+          The collector only reads status information. It never changes the configuration of controllers or drives.
       supported_platforms:
         include: [Linux, BSD]
         exclude: []
@@ -39,14 +52,43 @@ modules:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock configuration runs one `storcli` job that queries all controllers of the host.
+
+            The job does not start when StorCLI is missing, fails, does not answer in time, or reports a controller driver that is not supported. It does not log the reason: to see it, run the collector in debug mode (see Diagnostics). After you fix the cause, for example by installing StorCLI, restart Netdata.
         limits:
-          description: ""
+          description: |
+            - Only controllers with the driver `megaraid_sas` (MegaRAID) or `mpt3sas` (SAS HBA) are supported. The job does not start if StorCLI reports another `Driver Name` for the first controller. On FreeBSD, MegaRAID controllers can have the `mrsas` driver, which is not supported.
+            - The first controller decides how all of them are read. On a host with both MegaRAID controllers and HBAs, the controllers of the other kind show as unhealthy. If the first controller is an HBA or has no drives, the drives of the other controllers are not monitored.
+            - A MegaRAID controller without a BBU can show its BBU as `unhealthy` and raise the `storcli_controller_bbu_status` alert. If StorCLI reports `BBU Status` as `NA` on your host, silence this alert.
+            - The BBU temperature is collected only for batteries, not for CacheVault modules.
+            - If StorCLI cannot read one of the controllers after the first, that controller has gaps and controller `0` shows as unhealthy.
+            - Drives without a World Wide Name in the StorCLI output are not monitored.
+            - A drive connected to two controllers has one set of charts, from the first controller that reported it.
+            - A drive or an HBA has a temperature chart only if it reported a temperature when Netdata first saw it.
+            - A controller, drive, or BBU that StorCLI no longer reports keeps its charts, with gaps, until Netdata restarts. It also keeps its first labels until then, such as the slot of a drive.
         performance_impact:
           description: ""
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Install StorCLI
+            description: |
+              Netdata does not include StorCLI. Get it from [Broadcom](https://www.broadcom.com/support/download-search) or your server vendor. If Netdata runs in a container, StorCLI must be installed in the container and have access to the controller.
+
+              Netdata looks for an executable named `storcli` in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, and `/usr/local/sbin`.
+
+              The Linux package installs it as `/opt/MegaRAID/storcli/storcli64`, where Netdata does not look. Add a link:
+
+              ```bash
+              sudo ln -s /opt/MegaRAID/storcli/storcli64 /usr/local/sbin/storcli
+              ```
+
+              Then check that it lists your controllers:
+
+              ```bash
+              sudo /usr/local/sbin/storcli /cALL show all nolog
+              ```
       configuration:
         file:
           name: go.d/storcli.conf
@@ -58,11 +100,11 @@ modules:
             enabled: true
           list:
             - name: update_every
-              description: Data collection frequency.
+              description: Data collection interval, in seconds.
               default_value: 10
               required: false
             - name: timeout
-              description: storcli binary execution timeout.
+              description: Command execution timeout, in seconds.
               default_value: 2
               required: false
         examples:
@@ -70,31 +112,67 @@ modules:
             title: Config
             enabled: true
           list:
-            - name: Custom update_every
-              description: Allows you to override the default data collection interval.
+            - name: Basic
+              description: The stock configuration. One job monitors all controllers of the host.
               config: |
                 jobs:
                   - name: storcli
-                    update_every: 5  # Collect StorCLI RAID statistics every 5 seconds
+            - name: Slow controllers
+              description: Use this when StorCLI needs more than 2 seconds to answer, for example on controllers with many drives. The longer interval leaves time for two slow queries.
+              config: |
+                jobs:
+                  - name: storcli
+                    update_every: 30
+                    timeout: 10
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "query controllers: RunNDSudo: `ndsudo` storcli-controllers-info: exit status 4 (stderr: storcli : not available in PATH.)"
+            cause: StorCLI is not installed, has another name such as `storcli64`, or is in a directory where Netdata does not look, such as `/opt/MegaRAID/storcli`. If Netdata runs in a container, StorCLI is missing in the container.
+            fix: Install StorCLI or add a link to it as described in Prerequisites, then restart Netdata.
+          - error: "query controllers: RunNDSudo: `ndsudo` storcli-controllers-info: exit status 7 (stderr: ndsudo: failed to acquire root privileges (is the binary setuid-root?): `error`)"
+            cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
+            fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service.
+          - error: "query controllers: RunNDSudo: `ndsudo` storcli-controllers-info: context deadline exceeded (stderr: `message`)"
+            when: The message starts with `query physical drives` if the query of the drives is the slow one.
+            cause: StorCLI did not answer within `timeout`. Controllers with many drives, busy controllers, and failing drives can make it slow.
+            fix: Raise `timeout`, for example to `10`. If StorCLI still does not answer, check the drives and the system log for controller errors.
+          - error: "query controllers: RunNDSudo: `ndsudo` storcli-controllers-info: a previous run that timed out has not exited (stderr: )"
+            when: The message starts with `query physical drives` if the query of the drives is the one that still runs.
+            cause: An earlier StorCLI command timed out and still runs. It runs as root, so Netdata cannot stop it, and it does not start another one until it exits. The charts show gaps until then.
+            fix: Check the kernel log (`dmesg`) for controller errors. To stop the command, find it with `ps aux | grep -i storcli` and run `sudo kill` with its process ID. If StorCLI is only slow, raise `timeout`.
+          - error: "query controllers: RunNDSudo: `ndsudo` storcli-controllers-info: exit status `code` (stderr: `message`)"
+            when: Without one of the messages above. The message starts with `query physical drives` if the query of the drives failed.
+            cause: StorCLI ran but could not read the controllers or the drives.
+            fix: Run the query that failed as root, `storcli /cALL show all nolog` or `storcli /cALL/eALL/sALL show all nolog`, and follow the message it prints.
+          - error: "query controllers: StorCLI reported status \"Failure\", description \"`description`\""
+            when: The message starts with `query physical drives` if the query of the drives failed.
+            cause: StorCLI works but could not answer for the first controller. The description tells why, for example that it found no controller. The host has none that StorCLI supports, or the driver of the controller is not loaded.
+            fix: Run `storcli show nolog` as root to check that it lists the controller. If it does not, check that the operating system detects it, for example with `lspci | grep -iE 'raid|sas'` on Linux. For an older MegaRAID controller, use MegaCLI and the MegaCLI collector.
+          - error: unsupported controller driver "`name`", expected megaraid_sas or mpt3sas
+            cause: StorCLI works, but the first controller uses a driver whose output the collector does not read, for example `mrsas` on FreeBSD.
+            fix: This collector cannot monitor the controllers of this host. To monitor their drives, use the S.M.A.R.T. collector.
+          - error: "query physical drives: StorCLI output has no section \"`name`\""
+            cause: StorCLI returned incomplete data for a drive, so this collection has no data for any controller.
+            fix: Run `storcli /cALL/eALL/sALL show all nolog` as root and check the drive named in the message. If the message is there at every collection, update StorCLI.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        A reading that StorCLI does not report leaves a gap, not a zero.
       availability: []
       scopes:
         - name: controller
-          description: These metrics refer to the Controller.
+          description: |
+            One controller. The status and BBU charts exist only for MegaRAID controllers, the ROC (RAID-on-Chip) temperature chart only for HBAs. With a status other than the four below, such as `Needs Attention`, all dimensions of the status chart are zero and the controller is unhealthy.
           labels:
             - name: controller_number
-              description: Controller number (index)
+              description: Number of the controller, starting at `0`.
             - name: model
-              description: Controller model
+              description: Controller model, for example `MegaRAID 9361-8i`.
             - name: driver_name
-              description: Controller driver (megaraid_sas or mpt3sas)
+              description: "Controller driver: `megaraid_sas` or `mpt3sas`."
           metrics:
             - name: storcli.controller_health_status
               description: Controller health status
@@ -127,16 +205,18 @@ modules:
               dimensions:
                 - name: temperature
         - name: physical drive
-          description: These metrics refer to the Physical Drive.
+          description: One physical drive of a MegaRAID controller.
           labels:
             - name: controller_number
-              description: Controller number (index)
+              description: Number of the controller the drive is connected to.
+            - name: wwn
+              description: World Wide Name of the drive, for example `5002538C4002E713`.
             - name: enclosure_number
-              description: Enclosure number (index)
+              description: Number of the enclosure of the drive, for example `252`.
             - name: slot_number
-              description: Slot number (index)
-            - name: media type
-              description: Media type (e.g. HDD)
+              description: Enclosure slot of the drive, for example `4`.
+            - name: media_type
+              description: Media type of the drive, for example `HDD` or `SSD`.
           metrics:
             - name: storcli.phys_drive_errors
               description: Physical Drive media errors rate
@@ -164,15 +244,15 @@ modules:
               chart_type: line
               dimensions:
                 - name: temperature
-        - name: bbu
-          description: These metrics refer to the Backup Battery Unit.
+        - name: backup battery unit
+          description: One backup battery unit (BBU) of a MegaRAID controller.
           labels:
             - name: controller_number
-              description: Controller number (index)
+              description: Number of the controller the BBU belongs to.
             - name: bbu_number
-              description: BBU number (index)
+              description: Number of the BBU on its controller, starting at `0`.
             - name: model
-              description: BBU model
+              description: BBU model, for example `iBBU08`.
           metrics:
             - name: storcli.bbu_temperature
               description: BBU temperature
