@@ -31,7 +31,7 @@ modules:
 
           | Area | What you get |
           |:---|:---|
-          | Queries | Running, successful, and failed queries, the time they take, and the longest running query. |
+          | Queries | Running, started, and failed queries, the time they take, and the longest running query. |
           | Inserts and reads | Rows and data that queries insert and select, and the inserts that ClickHouse delays or rejects. |
           | Parts and merges | Data parts by state, the most parts in one partition, and background merges. |
           | Replication | Replication delay, read-only tables, lost data, and fetched parts. |
@@ -502,7 +502,7 @@ modules:
         enabled: false
       description: |
         - Queries latency charts add the whole run time of a query when it ends, so one long query shows as a spike. They do not show how long one query takes. To see a query that is still running, use the longest running query time chart. Since ClickHouse 24.8, the time spent for background merges is also added only when a stage of a merge ends.
-        - A query that ClickHouse rejects before it runs, for example because of a syntax error or too many running queries, counts only as failed. Each one also lowers the number of successful queries, so that number is too low while queries are rejected.
+        - A query that fails after it starts counts as started and as failed. A query that ClickHouse rejects before it runs, for example because of a syntax error or too many running queries, counts only as failed. ClickHouse does not count successful queries, and started minus failed does not give that number.
         - The parts chart counts every part twice: by its state, such as active or outdated, and by its format, wide or compact.
         - The used space of a disk covers everything on its file system, not only the data of ClickHouse.
       availability: []
@@ -554,23 +554,23 @@ modules:
             - name: clickhouse.queries
               description: Queries
               unit: queries/s
-              chart_type: stacked
+              chart_type: line
               dimensions:
-                - name: successful
+                - name: started
                 - name: failed
             - name: clickhouse.select_queries
               description: Select queries
               unit: selects/s
-              chart_type: stacked
+              chart_type: line
               dimensions:
-                - name: successful
+                - name: started
                 - name: failed
             - name: clickhouse.insert_queries
               description: Insert queries
               unit: inserts/s
-              chart_type: stacked
+              chart_type: line
               dimensions:
-                - name: successful
+                - name: started
                 - name: failed
             - name: clickhouse.queries_memory_limit_exceeded
               description: Memory limit exceeded for query

@@ -44,11 +44,7 @@ func newCollectorMetrics(store metrix.CollectorStore) *collectorMetrics {
 	}
 
 	for _, name := range eventNames {
-		metric := "events_" + name
-		if _, ok := failedEvents[name]; ok {
-			metric = "events_Successful" + name
-		}
-		m.events[name] = meter.Counter(metric)
+		m.events[name] = meter.Counter("events_" + name)
 	}
 	for _, name := range metricNames {
 		m.metrics[name] = meter.Gauge("metrics_" + name)
@@ -76,15 +72,6 @@ func (m *collectorMetrics) newTableGauges(id tableID) tableGauges {
 		parts: meter.Gauge("table_parts"),
 		rows:  meter.Gauge("table_rows"),
 	}
-}
-
-// failedEvents pairs the events that count queries with the ones that count failed queries. The charts show the
-// difference as successful queries. It is too low when ClickHouse rejects queries before it runs them, for example
-// because of a syntax error or too many running queries: it counts those only as failed.
-var failedEvents = map[string]string{
-	"Query":       "FailedQuery",
-	"SelectQuery": "FailedSelectQuery",
-	"InsertQuery": "FailedInsertQuery",
 }
 
 // renamedEvents has the old names of events, for servers from before the rename.

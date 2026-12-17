@@ -112,22 +112,23 @@ func TestCollector_Events(t *testing.T) {
 	data := serverData()
 	c := newTestCollector(t, data)
 
-	// ClickHouse counts failed queries in the totals, and starts over without the events after a restart.
+	// ClickHouse counts a query that it rejects before it runs only as failed, so there can be more failed queries than
+	// started ones. After a restart it starts over, without the events.
 	for _, step := range []struct {
 		events string
 		want   map[string]float64
 	}{
 		{
-			events: "Query,120\nSelectQuery,100\nInsertQuery,20\nFailedQuery,9\nFailedSelectQuery,7\nFailedInsertQuery,2",
+			events: "Query,8\nSelectQuery,3\nInsertQuery,5\nFailedQuery,42\nFailedSelectQuery,40\nFailedInsertQuery,2",
 			want: map[string]float64{
-				"events_SuccessfulQuery": 111, "events_FailedQuery": 9,
-				"events_SuccessfulSelectQuery": 93, "events_FailedSelectQuery": 7,
-				"events_SuccessfulInsertQuery": 18, "events_FailedInsertQuery": 2,
+				"events_Query": 8, "events_FailedQuery": 42,
+				"events_SelectQuery": 3, "events_FailedSelectQuery": 40,
+				"events_InsertQuery": 5, "events_FailedInsertQuery": 2,
 			},
 		},
 		{
 			events: "Query,1\nNotCharted,5",
-			want:   map[string]float64{"events_SuccessfulQuery": 1},
+			want:   map[string]float64{"events_Query": 1},
 		},
 	} {
 		data[queryEvents] = "event,value\n" + step.events
