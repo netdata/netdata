@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/iprange"
 )
@@ -17,25 +18,29 @@ import (
 //go:embed "config_schema.json"
 var configSchema string
 
+//go:embed "charts.yaml"
+var chartTemplateYAML string
+
 func init() {
 	collectorapi.Register("ntpd", collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
 		Config: Config{
 			Address:      "127.0.0.1:123",
 			Timeout:      confopt.Duration(time.Second),
 			CollectPeers: false,
 		},
-		charts:         systemCharts.Copy(),
-		newClient:      newNTPClient,
-		findPeersEvery: time.Minute * 3,
-		peerAddr:       make(map[string]bool),
+		store:     store,
+		metrics:   newNTPMetrics(store),
+		newClient: newNTPClient,
+		now:       time.Now,
 	}
 }
 
@@ -52,14 +57,15 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts *collectorapi.Charts
+	store   metrix.CollectorStore
+	metrics ntpMetrics
 
 	client    ntpConn
 	newClient func(c Config) (ntpConn, error)
 
 	findPeersTime    time.Time
-	findPeersEvery   time.Duration
-	peerAddr         map[string]bool
+	now              func() time.Time
+	peers            map[string]*peer
 	peerIDs          []uint16
 	peerIPAddrFilter *iprange.Pool
 }
@@ -84,31 +90,20 @@ func (c *Collector) Init(context.Context) error {
 	return nil
 }
 
-func (c *Collector) Check(context.Context) error {
-	mx, err := c.collect()
-	if err != nil {
-		return err
-	}
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-	}
-	return nil
+func (c *Collector) MetricStore() metrix.CollectorStore {
+	return c.store
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
+func (c *Collector) ChartTemplateYAML() string {
+	return chartTemplateYAML
 }
 
-func (c *Collector) Collect(context.Context) map[string]int64 {
-	mx, err := c.collect()
-	if err != nil {
-		c.Error(err)
-	}
+func (c *Collector) Check(ctx context.Context) error {
+	return c.collect(ctx, true)
+}
 
-	if len(mx) == 0 {
-		return nil
-	}
-	return mx
+func (c *Collector) Collect(ctx context.Context) error {
+	return c.collect(ctx, false)
 }
 
 func (c *Collector) Cleanup(context.Context) {

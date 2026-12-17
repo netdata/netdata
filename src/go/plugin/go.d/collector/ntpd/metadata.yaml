@@ -270,7 +270,7 @@ modules:
               unit: log2
               chart_type: line
               dimensions:
-                - name: ppoll
+                - name: hpoll
             - name: ntpd.peer_precision
               description: Peer precision
               unit: log2
