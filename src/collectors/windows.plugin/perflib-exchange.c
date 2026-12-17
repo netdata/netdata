@@ -127,8 +127,11 @@ static enum exchange_ldap_rate_format exchange_ldap_rate_format_of(const COUNTER
 struct exchange_instance {
     usec_t last_collected;
     struct perflib_instance_charts charts;
-    // ADAccess processes: the long running operations row that owns the chart (see below)
-    enum exchange_ldap_rate_format ldap_long_running_format;
+
+    // ADAccess processes: the long running operations counter, read by the first of its two rows (see below)
+    enum exchange_ldap_rate_format ldap_long_running_format; // the row owning the chart; unset until a supported read
+    bool ldap_long_running_sampled;                          // the cumulative row read a supported sample this pass
+    collected_number ldap_long_running_value;
 };
 
 // The timeout errors dimension is typed: its counter type picks the algorithm (divisor 1 for both formats) and the
@@ -143,46 +146,48 @@ static bool exchange_ldap_timeout_errors_values(
 }
 
 // The long running operations chart needs divisor 1 for a running count and 60 for the provider's per-minute rate,
-// so it has one row per format, both with the same chart id. The first supported read latches the format of the
-// instance: only the matching row creates and updates the chart, for every supported type from then on, as the
+// so it has one row per format, both with the same chart id. Only the first (cumulative) row reads the counter, so
+// there is one lookup and one retry state, as with a single chart: the first supported read latches the format of
+// the instance, and the raw row, keyless and after it in the table, charts that row's sample of the same pass.
+// Only the row matching the latch creates and updates the chart, for every supported type from then on, as the
 // format of a chart is fixed when it is created.
-static bool exchange_ldap_long_running_values(
-    const struct perflib_instance *inst,
-    enum exchange_ldap_rate_format row_format,
-    const COUNTER_DATA *counter,
-    collected_number *value)
-{
-    struct exchange_instance *ei = inst->data;
-    enum exchange_ldap_rate_format format = exchange_ldap_rate_format_of(counter);
-    if (format == EXCHANGE_LDAP_RATE_UNSUPPORTED)
-        return false;
-
-    if (ei->ldap_long_running_format == EXCHANGE_LDAP_RATE_UNSUPPORTED && format == row_format)
-        ei->ldap_long_running_format = format;
-
-    if (ei->ldap_long_running_format != row_format)
-        return false;
-
-    *value = (collected_number)counter->current.Data;
-    return true;
-}
-
 static bool exchange_ldap_long_running_cumulative_values(
     const struct perflib_chart *chart __maybe_unused,
     const struct perflib_instance *inst,
     COUNTER_DATA *counters,
     collected_number *values)
 {
-    return exchange_ldap_long_running_values(inst, EXCHANGE_LDAP_RATE_CUMULATIVE, &counters[0], &values[0]);
+    struct exchange_instance *ei = inst->data;
+    enum exchange_ldap_rate_format format = exchange_ldap_rate_format_of(&counters[0]);
+    if (format == EXCHANGE_LDAP_RATE_UNSUPPORTED)
+        return false;
+
+    if (ei->ldap_long_running_format == EXCHANGE_LDAP_RATE_UNSUPPORTED)
+        ei->ldap_long_running_format = format;
+
+    ei->ldap_long_running_sampled = true;
+    ei->ldap_long_running_value = (collected_number)counters[0].current.Data;
+
+    values[0] = ei->ldap_long_running_value;
+    return ei->ldap_long_running_format == EXCHANGE_LDAP_RATE_CUMULATIVE;
 }
 
 static bool exchange_ldap_long_running_raw_values(
     const struct perflib_chart *chart __maybe_unused,
     const struct perflib_instance *inst,
-    COUNTER_DATA *counters,
+    COUNTER_DATA *counters __maybe_unused,
     collected_number *values)
 {
-    return exchange_ldap_long_running_values(inst, EXCHANGE_LDAP_RATE_RAW, &counters[0], &values[0]);
+    struct exchange_instance *ei = inst->data;
+
+    // consumed on every pass, so a pass whose read failed never charts an older sample
+    bool sampled = ei->ldap_long_running_sampled;
+    ei->ldap_long_running_sampled = false;
+    if (!sampled || ei->ldap_long_running_format != EXCHANGE_LDAP_RATE_RAW)
+        return false;
+
+    values[0] = ei->ldap_long_running_value;
+    return true;
 }
 
 // dimensions: active, paused
@@ -283,7 +288,7 @@ static const struct perflib_chart exchange_ad_access_charts[] = {
         PERFLIB_DIMS(
             PERFLIB_DIM_TYPED("LDAP Timeout Errors/sec", "timeouts", NULL, 1, 1)),
     },
-    // the next two rows are one chart: see exchange_ldap_long_running_values()
+    // the next two rows are one chart, in this order: see exchange_ldap_long_running_cumulative_values()
     {
         .id = "ldap_long_running_ops_per_sec",
         .family = "ad_access",
@@ -306,7 +311,7 @@ static const struct perflib_chart exchange_ad_access_charts[] = {
         .chart_type = RRDSET_TYPE_LINE,
         .instance_values = exchange_ldap_long_running_raw_values,
         PERFLIB_DIMS(
-            PERFLIB_DIM("Long Running LDAP Operations/min", "operations", 1, 60, RRD_ALGORITHM_ABSOLUTE)),
+            PERFLIB_DIM(NULL, "operations", 1, 60, RRD_ALGORITHM_ABSOLUTE)),
     },
 };
 
