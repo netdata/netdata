@@ -273,7 +273,7 @@ modules:
             - Find frequently executed queries that may benefit from optimization
             - Analyze row read/write patterns to detect inefficient queries
 
-            Query text is truncated at 4096 characters for display purposes.
+            The collector limits displayed query text to 4096 bytes without splitting UTF-8 characters.
           parameters:
             - id: __job
               name: Instance
@@ -307,7 +307,7 @@ modules:
               - name: query
                 type: string
                 unit: ""
-                description: "Normalized SQL statement text with literals replaced. Truncated to 4096 characters."
+                description: "Normalized SQL statement text with literals replaced. Limited to 4096 bytes."
               - name: database
                 type: string
                 unit: ""
@@ -436,7 +436,7 @@ modules:
             - Monitor active workload distribution across the cluster
             - Debug stuck or slow queries in real-time
 
-            Query text is truncated at 4096 characters for display purposes.
+            The collector limits displayed query text to 4096 bytes without splitting UTF-8 characters.
           parameters:
             - id: __job
               name: Instance
@@ -464,7 +464,7 @@ modules:
               - name: query
                 type: string
                 unit: ""
-                description: "The SQL statement currently being executed. Truncated to 4096 characters."
+                description: "The SQL statement currently being executed. Limited to 4096 bytes."
               - name: user
                 type: string
                 unit: ""
