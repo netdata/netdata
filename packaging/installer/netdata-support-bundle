@@ -1476,18 +1476,14 @@ collect_logs() {
 # =============================================================================
 # 06-state
 # =============================================================================
-# newest_status_file <name>: the agent writes to the first writable of these; newest mtime wins (status-file-io.c)
+# newest_status_file <name>: the agent keeps these in its lib directory, or its cache directory when the lib directory
+# cannot be written; newest mtime wins (status-file-io.c). Its last-resort copy in the shared /tmp is not collected:
+# other accounts can create files there.
 newest_status_file() {
   _newest=""
-  _status_candidates=""
-  [ -n "$LIBDIR" ] && _status_candidates="$_status_candidates $LIBDIR/$1"
-  [ -n "$CACHEDIR" ] && _status_candidates="$_status_candidates $CACHEDIR/$1"
-  # Shared /tmp is not trusted crash evidence. Restrict transient fallbacks to
-  # service runtime directories and only when an installation is present.
-  if [ -n "$CONFDIR$LIBDIR" ] || [ -n "${NETDATA_PID:-}" ]; then
-    _status_candidates="$_status_candidates /run/$1 /var/run/$1"
-  fi
-  for sf in $_status_candidates; do
+  for _dir in "$LIBDIR" "$CACHEDIR"; do
+    [ -n "$_dir" ] || continue
+    sf="$_dir/$1"
     # Skip empty copies: a power loss can leave one, and the agent ignores them too.
     if [ ! -f "$sf" ] || [ ! -r "$sf" ] || [ -h "$sf" ] || [ ! -s "$sf" ]; then continue; fi
     # shellcheck disable=SC3013  # supported by dash, BusyBox, bash and FreeBSD sh
