@@ -36,7 +36,7 @@
       "ui:help": "Accepts decimals for precise control (e.g., type 1.5 for 1.5 seconds)."
     },
     "instance_name": {
-      "ui:help": "This corresponds to the `-n` argument used with the [varnishstat](https://varnish-cache.org/docs/trunk/reference/varnishstat.html) command. If not provided, the hostname will be used."
+      "ui:help": "Leave empty to use the default Varnish instance. For a named instance, enter the value you pass to `varnishstat -n`."
     }
   }
 }

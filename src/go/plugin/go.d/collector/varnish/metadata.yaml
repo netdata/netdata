@@ -26,12 +26,12 @@ modules:
         metrics_description: |
           This collector monitors Varnish instances, supporting both the open-source Varnish-Cache and the commercial Varnish-Plus.
 
-          It tracks key performance metrics, along with detailed statistics for Backends (VBE) and Storages (SMF, SMA, MSE).
-
-          It relies on the [`varnishstat`](https://varnish-cache.org/docs/trunk/reference/varnishstat.html) CLI tool but avoids directly executing the binary.
-          Instead, it utilizes `ndsudo`, a Netdata helper specifically designed to run privileged commands securely within the Netdata environment.
-          This approach eliminates the need to use `sudo`, improving security and potentially simplifying permission management.
-        method_description: ""
+          Track client requests, cache hit ratios, thread activity and storage usage. Backend traffic charts separate
+          request and response bytes for each backend.
+        method_description: |
+          The collector reads one snapshot per poll with [`varnishstat`](https://varnish-cache.org/docs/trunk/reference/varnishstat.html).
+          On the host, Netdata runs the command through `ndsudo`. For a Docker job, Netdata uses the Docker API to run
+          the command inside the container.
       supported_platforms:
         include: []
         exclude: []
@@ -41,7 +41,10 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            Automatically detects and monitors Varnish instances running on the host or inside Docker containers.
+            The stock job checks the default Varnish instance on the host.
+
+            Docker service discovery creates a job for each container whose image matches `varnish` or `varnish:*`.
+            You can edit the rule in `go.d/sd/docker.conf`.
         limits:
           description: ""
         performance_impact:
@@ -54,32 +57,31 @@ modules:
           name: go.d/varnish.conf
         options:
           description: |
-            The following options can be defined globally: update_every.
+            You can set `update_every` globally or per job. Set the other options per job.
           folding:
             title: Config options
             enabled: true
           list:
             - name: update_every
-              description: Data collection frequency.
+              description: Data collection interval, measured in seconds.
               default_value: 10
               required: false
-              group: Collection
             - name: timeout
               description: Timeout for executing the binary, specified in seconds.
               default_value: 2
               required: false
-              group: Collection
 
             - name: instance_name
-              description: "Specifies the name of the Varnish instance to collect metrics from. This corresponds to the `-n` argument used with the [varnishstat](https://varnish-cache.org/docs/trunk/reference/varnishstat.html) command."
+              description: Specifies the name of the Varnish instance to collect metrics from.
+              detailed_description: |
+                If several instances run on the same host, create a job for each and set `instance_name` to the value
+                you pass to `varnishstat -n`.
               default_value: ""
               required: false
-              group: Target
             - name: docker_container
               description: "Specifies the name of the Docker container where the Varnish instance is running. If set, the `varnishstat` command will be executed within this container."
               default_value: ""
               required: false
-              group: Target
         examples:
           folding:
             title: ""
@@ -106,7 +108,7 @@ modules:
           labels: []
           metrics:
             - name: varnish.client_session_connections
-              description: Connections Statistics
+              description: Client Session Connections
               unit: "connections/s"
               chart_type: line
               dimensions:
@@ -166,10 +168,22 @@ modules:
                 - name: limited
             - name: varnish.thread_queue_len
               description: Session Queue Length
-              unit: "threads"
+              unit: "requests"
               chart_type: line
               dimensions:
-                - name: queue_length
+                - name: queue_len
+            - name: varnish.backends_connections
+              description: Backend Connections
+              unit: "connections/s"
+              chart_type: line
+              dimensions:
+                - name: successful
+                - name: unhealthy
+                - name: busy
+                - name: failed
+                - name: reused
+                - name: recycled
+                - name: retry
             - name: varnish.backends_requests
               description: Backend Requests
               unit: "requests/s"
@@ -196,8 +210,10 @@ modules:
               dimensions:
                 - name: uptime
         - name: Backend
-          description: "These metrics refer to the Backend (VBE)."
-          labels: []
+          description: "Each backend that reports traffic counters through `varnishstat` has its own chart."
+          labels:
+            - name: backend
+              description: "VCL and backend names, for example `boot.default`."
           metrics:
             - name: varnish.backend_data_transfer
               description: Backend Data Transfer
@@ -209,8 +225,10 @@ modules:
                 - name: resp_header
                 - name: resp_body
         - name: Storage
-          description: "These metrics refer to the Storage (SMA, SMF, MSE)."
-          labels: []
+          description: "Each storage instance reported by Varnish has its own space and allocation charts."
+          labels:
+            - name: storage
+              description: "Storage type (SMA, SMF or MSE) and name, for example `SMA.s0`."
           metrics:
             - name: varnish.storage_space_usage
               description: Storage Space Usage

@@ -3,180 +3,134 @@
 package varnish
 
 import (
-	"bufio"
 	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
-	bs, err := c.exec.statistics()
+type statistics struct {
+	main     readings
+	mgt      readings
+	backends map[string]readings
+	storages map[string]readings
+}
+
+type readings map[string]metrix.SampleValue
+
+func newReadings(fields []string) readings {
+	values := make(readings, len(fields))
+	for _, field := range fields {
+		values[field] = math.NaN()
+	}
+	return values
+}
+
+func (c *Collector) readStatistics(ctx context.Context) (*statistics, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	data, err := c.exec.statistics(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("run varnishstat: %w", err)
 	}
 
-	mx := make(map[string]int64)
-
-	if err := c.collectStatistics(mx, bs); err != nil {
-		return nil, err
+	stats := &statistics{
+		main:     newReadings(mainFields),
+		mgt:      newReadings(mgtFields),
+		backends: make(map[string]readings),
+		storages: make(map[string]readings),
 	}
-
-	return mx, nil
-}
-
-func (c *Collector) collectStatistics(mx map[string]int64, bs []byte) error {
-	seenBackends, seenStorages := make(map[string]bool), make(map[string]bool)
-
-	sc := bufio.NewScanner(bytes.NewReader(bs))
-
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-
-		parts := strings.Fields(line)
-		if len(parts) < 4 {
-			c.Debugf("invalid line format: '%s'. Expected at least 4 fields, skipping line.", line)
-			continue
-		}
-
-		fullMetric := parts[0]
-		valueStr := parts[1]
-
-		category, metric, ok := strings.Cut(fullMetric, ".")
+	var found bool
+	for line := range bytes.Lines(data) {
+		name, value, ok := parseStatistic(line)
 		if !ok {
-			c.Debugf("invalid metric format: '%s'. Expected 'category.metric', skipping metric.", fullMetric)
 			continue
 		}
-		value, err := strconv.ParseInt(valueStr, 10, 64)
-		if err != nil {
-			c.Debugf("failed to parse metric '%s' value '%s': %v, skipping metric", fullMetric, valueStr, err)
-			continue
-		}
-
-		switch category {
-		case "MGT":
-			if mgtMetrics[metric] {
-				mx[fullMetric] = value
-			}
-		case "MAIN":
-			if mainMetrics[metric] {
-				mx[fullMetric] = value
-			}
-		case "SMA", "SMF", "MSE":
-			storage, sMetric, ok := strings.Cut(metric, ".")
-			if !ok {
-				c.Debugf("invalid metric format: '%s'. Expected 'type.storage.metric', skipping metric.", fullMetric)
-				continue
-			}
-
-			fullStorage := category + "." + storage
-
-			if storageMetrics[sMetric] {
-				seenStorages[fullStorage] = true
-				mx[fullMetric] = value
-			}
-		case "VBE":
-			// Varnish 4.0.x is not supported (values are 'VBE.default(127.0.0.1,,81).happy')
-			parts := strings.Split(metric, ".")
-			if len(parts) != 3 {
-				c.Debugf("invalid metric format: '%s'. Expected 'VBE.vcl.backend.metric', skipping metric.", fullMetric)
-				continue
-			}
-
-			vcl, backend, bMetric := parts[0], parts[1], parts[2]
-
-			if backendMetrics[bMetric] {
-				seenBackends[vcl+"."+backend] = true
-				mx[fullMetric] = value
-			}
+		if stats.record(name, value) {
+			found = true
 		}
 	}
-
-	if len(mx) == 0 {
-		return nil
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-
-	for name := range seenStorages {
-		if !c.seenStorages[name] {
-			c.seenStorages[name] = true
-			c.addStorageCharts(name)
-		}
+	if !found {
+		return nil, errors.New("varnishstat: no metrics collected")
 	}
-	for name := range c.seenStorages {
-		if !seenStorages[name] {
-			delete(c.seenStorages, name)
-			c.removeStorageCharts(name)
-		}
-	}
-
-	for fullName := range seenBackends {
-		if !c.seenBackends[fullName] {
-			c.seenBackends[fullName] = true
-			c.addBackendCharts(fullName)
-		}
-	}
-	for fullName := range c.seenBackends {
-		if !seenBackends[fullName] {
-			delete(c.seenBackends, fullName)
-			c.removeBackendCharts(fullName)
-		}
-	}
-
-	return nil
+	return stats, nil
 }
 
-var mgtMetrics = map[string]bool{
-	"uptime":      true,
-	"child_start": true,
-	"child_exit":  true,
-	"child_stop":  true,
-	"child_died":  true,
-	"child_dump":  true,
-	"child_panic": true,
+// varnishstat -1 prints a name, an integer value, a rate (or dot) and a description.
+func parseStatistic(line []byte) (string, float64, bool) {
+	var name, value []byte
+	column := 0
+	for field := range bytes.FieldsSeq(line) {
+		column++
+		switch column {
+		case 1:
+			name = field
+		case 2:
+			value = field
+		case 4:
+			n, err := strconv.ParseInt(string(value), 10, 64)
+			return string(name), float64(n), err == nil
+		}
+	}
+	return "", 0, false
 }
 
-var mainMetrics = map[string]bool{
-	"sess_conn":         true,
-	"sess_dropped":      true,
-	"client_req":        true,
-	"cache_hit":         true,
-	"cache_hitpass":     true,
-	"cache_miss":        true,
-	"cache_hitmiss":     true,
-	"n_expired":         true,
-	"n_lru_nuked":       true,
-	"n_lru_moved":       true,
-	"n_lru_limited":     true,
-	"threads":           true,
-	"threads_limited":   true,
-	"threads_created":   true,
-	"threads_destroyed": true,
-	"threads_failed":    true,
-	"thread_queue_len":  true,
-	"backend_conn":      true,
-	"backend_unhealthy": true,
-	"backend_busy":      true,
-	"backend_fail":      true,
-	"backend_reuse":     true,
-	"backend_recycle":   true,
-	"backend_retry":     true,
-	"backend_req":       true,
-	"esi_errors":        true,
-	"esi_warnings":      true,
-	"uptime":            true,
+func (s *statistics) record(name string, value float64) bool {
+	category, field, ok := strings.Cut(name, ".")
+	if !ok {
+		return false
+	}
+
+	var values readings
+	switch category {
+	case "MAIN":
+		values = s.main
+	case "MGT":
+		values = s.mgt
+	case "SMA", "SMF", "MSE":
+		storage, metric, ok := strings.Cut(field, ".")
+		if !ok || storage == "" {
+			return false
+		}
+		return recordInstance(s.storages, category+"."+storage, storageFields, metric, value)
+	case "VBE":
+		// Varnish 4.0's VBE.<backend>(...).<metric> format has no VCL.
+		vcl, rest, ok := strings.Cut(field, ".")
+		if !ok || vcl == "" {
+			return false
+		}
+		backend, metric, ok := strings.Cut(rest, ".")
+		if !ok || backend == "" {
+			return false
+		}
+		return recordInstance(s.backends, vcl+"."+backend, backendFields, metric, value)
+	default:
+		return false
+	}
+	if _, ok := values[field]; !ok {
+		return false
+	}
+	values[field] = value
+	return true
 }
 
-var storageMetrics = map[string]bool{
-	"g_space": true,
-	"g_bytes": true,
-	"g_alloc": true,
-}
-
-var backendMetrics = map[string]bool{
-	"bereq_hdrbytes":   true,
-	"bereq_bodybytes":  true,
-	"beresp_hdrbytes":  true,
-	"beresp_bodybytes": true,
+func recordInstance(instances map[string]readings, id string, fields []string, field string, value float64) bool {
+	if !slices.Contains(fields, field) {
+		return false
+	}
+	if instances[id] == nil {
+		instances[id] = newReadings(fields)
+	}
+	instances[id][field] = value
+	return true
 }

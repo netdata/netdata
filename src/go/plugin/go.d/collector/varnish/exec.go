@@ -13,7 +13,7 @@ import (
 )
 
 type varnishstatBinary interface {
-	statistics() ([]byte, error)
+	statistics(context.Context) ([]byte, error)
 }
 
 func newVarnishstatExecBinary(cfg Config, log *logger.Logger) varnishstatBinary {
@@ -31,7 +31,7 @@ type varnishstatExec struct {
 	instanceName string
 }
 
-func (e *varnishstatExec) statistics() ([]byte, error) {
+func (e *varnishstatExec) statistics(context.Context) ([]byte, error) {
 	return ndexec.RunNDSudo(e.Logger, e.timeout, "varnishstat-stats", "--instanceName", e.instanceName)
 }
 
@@ -52,8 +52,8 @@ type varnishstatDockerExec struct {
 	container    string
 }
 
-func (e *varnishstatDockerExec) statistics() ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), e.timeout)
+func (e *varnishstatDockerExec) statistics(ctx context.Context) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, e.timeout)
 	defer cancel()
 
 	timeS := strconv.Itoa(max(int(e.timeout.Seconds()), 1))

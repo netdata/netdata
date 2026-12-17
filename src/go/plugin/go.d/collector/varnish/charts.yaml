@@ -1,0 +1,276 @@
+version: v1
+context_namespace: varnish
+
+# A missing field is a gap, even on the first poll. Only backend and storage instances expire.
+groups:
+  - chart_defaults:
+      # Keep the measure_field label off the charts.
+      label_promotion: []
+    groups:
+      - family: client connections
+        metrics:
+          - main_sess_conn
+          - main_sess_dropped
+        charts:
+          - context: client_session_connections
+            title: Client Session Connections
+            units: connections/s
+            algorithm: incremental
+            dimensions:
+              - selector: main_sess_conn
+                name: accepted
+              - selector: main_sess_dropped
+                name: dropped
+
+      - family: client requests
+        metrics:
+          - main_client_req
+        charts:
+          - context: client_requests
+            title: Client Requests
+            units: requests/s
+            priority: 70001
+            algorithm: incremental
+            dimensions:
+              - selector: main_client_req
+                name: received
+
+      - family: backend connections
+        metrics:
+          - main_backend_conn
+          - main_backend_unhealthy
+          - main_backend_busy
+          - main_backend_fail
+          - main_backend_reuse
+          - main_backend_recycle
+          - main_backend_retry
+        charts:
+          - context: backends_connections
+            title: Backend Connections
+            units: connections/s
+            priority: 70002
+            algorithm: incremental
+            dimensions:
+              - selector: main_backend_conn
+                name: successful
+              - selector: main_backend_unhealthy
+                name: unhealthy
+              - selector: main_backend_busy
+                name: busy
+              - selector: main_backend_fail
+                name: failed
+              - selector: main_backend_reuse
+                name: reused
+              - selector: main_backend_recycle
+                name: recycled
+              - selector: main_backend_retry
+                name: retry
+
+      - family: backend requests
+        metrics:
+          - main_backend_req
+        charts:
+          - context: backends_requests
+            title: Backend Requests
+            units: requests/s
+            priority: 70003
+            algorithm: incremental
+            dimensions:
+              - selector: main_backend_req
+                name: sent
+
+      - family: backend traffic
+        chart_defaults:
+          instances:
+            by_labels: [backend]
+        metrics:
+          - backend_bereq_hdrbytes
+          - backend_bereq_bodybytes
+          - backend_beresp_hdrbytes
+          - backend_beresp_bodybytes
+        charts:
+          - context: backend_data_transfer
+            title: Backend Data Transfer
+            units: bytes/s
+            type: area
+            priority: 70004
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: backend_bereq_hdrbytes
+                name: req_header
+              - selector: backend_bereq_bodybytes
+                name: req_body
+              - selector: backend_beresp_hdrbytes
+                name: resp_header
+                options:
+                  multiplier: -1
+              - selector: backend_beresp_bodybytes
+                name: resp_body
+                options:
+                  multiplier: -1
+
+      - family: cache activity
+        metrics:
+          - main_cache_hit
+          - main_cache_miss
+          - main_cache_hitpass
+          - main_cache_hitmiss
+          - main_n_expired
+          - main_n_lru_nuked
+          - main_n_lru_moved
+        charts:
+          - context: cache_hit_ratio_total
+            title: Cache Hit Ratio Total
+            units: percent
+            type: stacked
+            priority: 70005
+            algorithm: percentage-of-absolute-row
+            dimensions:
+              - selector: main_cache_hit
+                name: hit
+              - selector: main_cache_miss
+                name: miss
+              - selector: main_cache_hitpass
+                name: hitpass
+              - selector: main_cache_hitmiss
+                name: hitmiss
+          - context: cache_hit_ratio_delta
+            title: Cache Hit Ratio Current Poll
+            units: percent
+            type: stacked
+            priority: 70006
+            algorithm: percentage-of-incremental-row
+            dimensions:
+              - selector: main_cache_hit
+                name: hit
+              - selector: main_cache_miss
+                name: miss
+              - selector: main_cache_hitpass
+                name: hitpass
+              - selector: main_cache_hitmiss
+                name: hitmiss
+          - context: cache_expired_objects
+            title: Cache Expired Objects
+            units: objects/s
+            priority: 70007
+            algorithm: incremental
+            dimensions:
+              - selector: main_n_expired
+                name: expired
+          - context: cache_lru_activity
+            title: Cache LRU Activity
+            units: objects/s
+            priority: 70008
+            algorithm: incremental
+            dimensions:
+              - selector: main_n_lru_nuked
+                name: nuked
+              - selector: main_n_lru_moved
+                name: moved
+
+      - family: threads
+        metrics:
+          - main_threads
+          - main_threads_created
+          - main_threads_failed
+          - main_threads_destroyed
+          - main_threads_limited
+          - main_thread_queue_len
+        charts:
+          - context: threads
+            title: Threads In All Pools
+            units: threads
+            priority: 70009
+            dimensions:
+              - selector: main_threads
+                name: threads
+          - context: thread_management_activity
+            title: Thread Management Activity
+            units: threads/s
+            priority: 70010
+            algorithm: incremental
+            dimensions:
+              - selector: main_threads_created
+                name: created
+              - selector: main_threads_failed
+                name: failed
+              - selector: main_threads_destroyed
+                name: destroyed
+              - selector: main_threads_limited
+                name: limited
+          - context: thread_queue_len
+            title: Session Queue Length
+            units: requests
+            priority: 70011
+            dimensions:
+              - selector: main_thread_queue_len
+                name: queue_len
+
+      - family: esi
+        metrics:
+          - main_esi_errors
+          - main_esi_warnings
+        charts:
+          - context: esi_parsing_issues
+            title: ESI Parsing Issues
+            units: issues/s
+            priority: 70012
+            algorithm: incremental
+            dimensions:
+              - selector: main_esi_errors
+                name: errors
+              - selector: main_esi_warnings
+                name: warnings
+
+      - family: storage usage
+        chart_defaults:
+          instances:
+            by_labels: [storage]
+        metrics:
+          - storage_g_space
+          - storage_g_bytes
+          - storage_g_alloc
+        charts:
+          - context: storage_space_usage
+            title: Storage Space Usage
+            units: bytes
+            type: stacked
+            priority: 70013
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: storage_g_space
+                name: free
+              - selector: storage_g_bytes
+                name: used
+          - context: storage_allocated_objects
+            title: Storage Allocated Objects
+            units: objects
+            priority: 70014
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: storage_g_alloc
+                name: allocated
+
+      - family: uptime
+        metrics:
+          - mgt_uptime
+          - main_uptime
+        charts:
+          - context: mgmt_process_uptime
+            title: Management Process Uptime
+            units: seconds
+            priority: 70015
+            dimensions:
+              - selector: mgt_uptime
+                name: uptime
+          - context: child_process_uptime
+            title: Child Process Uptime
+            units: seconds
+            priority: 70016
+            dimensions:
+              - selector: main_uptime
+                name: uptime
