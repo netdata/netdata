@@ -969,8 +969,8 @@ bool apps_os_read_pid_cgroup_linux(struct pid_stat *p, void *ptr);
 
 // /proc/PID/cgroup feeds Functions and APPS_LOOKUP, not charts. It is read on every iteration while unknown, for
 // APPS_PID_CGROUP_BURST_READS iterations starting with the one that sees a new process instance or comm change, and
-// otherwise at least every APPS_PID_CGROUP_REFRESH_SECONDS (every iteration when update_every is longer), spread over
-// the PIDs.
+// otherwise every APPS_PID_CGROUP_REFRESH_SECONDS / update_every iterations (at least one), spread over the PIDs.
+// Reads happen only on iterations whose stat and status reads succeed.
 #define APPS_PID_CGROUP_BURST_READS 3
 #define APPS_PID_CGROUP_REFRESH_SECONDS 30
 #endif
