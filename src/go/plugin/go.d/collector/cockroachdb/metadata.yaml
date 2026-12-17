@@ -60,7 +60,7 @@ modules:
 
           | Function | What the user needs |
           |:---|:---|
-          | Top Queries | Permission to connect. |
+          | Top Queries | The `VIEWACTIVITYREDACTED` or `VIEWACTIVITY` system privilege. CockroachDB 26.4 requires it, and older versions such as 24.1 do not. |
           | Running Queries | The `VIEWACTIVITYREDACTED` or `VIEWACTIVITY` system privilege. Without it, the Function lists only the statements of the user itself. |
       default_behavior:
         auto_detection:
@@ -437,6 +437,15 @@ modules:
               The user in `functions.dsn` does not exist, or its password is wrong or missing.
             fix: |
               Check the user with the last step of [Create a SQL user](#create-a-sql-user), and correct `functions.dsn`.
+          - error: "ERROR: user `user` does not have VIEWACTIVITY or VIEWACTIVITYREDACTED privilege (SQLSTATE 42501)"
+            when: |
+              Someone opens Top Queries. CockroachDB 26.4 returns this error, and older versions such as 24.1 do not.
+            cause: |
+              The user in `functions.dsn` has no privilege to see the statements of the cluster.
+            fix: |
+              ```sql
+              GRANT SYSTEM VIEWACTIVITYREDACTED TO netdata;
+              ```
           - error: "ERROR: node is running secure mode, SSL connection required (SQLSTATE 08P01)"
             when: |
               Someone opens a Function.
