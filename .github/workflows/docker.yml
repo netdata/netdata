@@ -81,7 +81,7 @@ jobs:
       - name: Check source files
         id: check-source-files
         if: github.event_name != 'workflow_dispatch'
-        uses: step-security/changed-files@2e07db73e5ccdb319b9a6c7766bd46d39d304bad # v47.0.5
+        uses: step-security/changed-files@4f22382816c0c1e409ad3ef837abbb6e44e4da99 # v47.0.6
         with:
           since_last_remote_commit: ${{ github.event_name != 'pull_request' }}
           output_renamed_files_as_deleted_and_added: true
@@ -101,7 +101,7 @@ jobs:
       - name: Check build system files
         id: check-build-files
         if: github.event_name != 'workflow_dispatch'
-        uses: step-security/changed-files@2e07db73e5ccdb319b9a6c7766bd46d39d304bad # v47.0.5
+        uses: step-security/changed-files@4f22382816c0c1e409ad3ef837abbb6e44e4da99 # v47.0.6
         with:
           since_last_remote_commit: ${{ github.event_name != 'pull_request' }}
           output_renamed_files_as_deleted_and_added: true
@@ -128,7 +128,7 @@ jobs:
       - name: Check Docker files
         id: check-docker-files
         if: github.event_name != 'workflow_dispatch'
-        uses: step-security/changed-files@2e07db73e5ccdb319b9a6c7766bd46d39d304bad # v47.0.5
+        uses: step-security/changed-files@4f22382816c0c1e409ad3ef837abbb6e44e4da99 # v47.0.6
         with:
           since_last_remote_commit: ${{ github.event_name != 'pull_request' }}
           output_renamed_files_as_deleted_and_added: true
@@ -146,7 +146,7 @@ jobs:
       - name: Check complete DEM image inputs
         id: check-dem-files
         if: github.event_name != 'workflow_dispatch'
-        uses: step-security/changed-files@2e07db73e5ccdb319b9a6c7766bd46d39d304bad # v47.0.5
+        uses: step-security/changed-files@4f22382816c0c1e409ad3ef837abbb6e44e4da99 # v47.0.6
         with:
           since_last_remote_commit: ${{ github.event_name != 'pull_request' }}
           output_renamed_files_as_deleted_and_added: true
@@ -201,7 +201,7 @@ jobs:
       - name: Check shipped GeoIP attribution
         id: check-stock-files
         if: github.event_name != 'workflow_dispatch'
-        uses: step-security/changed-files@2e07db73e5ccdb319b9a6c7766bd46d39d304bad # v47.0.5
+        uses: step-security/changed-files@4f22382816c0c1e409ad3ef837abbb6e44e4da99 # v47.0.6
         with:
           since_last_remote_commit: ${{ github.event_name != 'pull_request' }}
           output_renamed_files_as_deleted_and_added: true
