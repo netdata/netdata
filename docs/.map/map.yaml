@@ -1078,6 +1078,14 @@ sidebar:
                 - Slack
                 - slash commands
                 - /netdata room
+          - meta:
+              label: Microsoft Teams
+              edit_url: https://github.com/netdata/netdata/edit/master/docs/netdata-ai/messaging-apps/microsoft-teams.md
+              description: Connect Microsoft Teams to Netdata AI, ask questions in channels, group chats and a personal chat, and choose a Room with the room command.
+              keywords:
+                - Microsoft Teams
+                - Teams
+                - room
       - meta:
           label: Infrastructure Knowledge
           edit_url: https://github.com/netdata/netdata/edit/master/docs/netdata-ai/infrastructure-knowledge.md

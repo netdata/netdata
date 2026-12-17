@@ -12,5 +12,6 @@ In Netdata Cloud, select your Space and open **Settings → AI → Messaging App
 ## Provider guides
 
 - [Slack](/docs/netdata-ai/messaging-apps/slack.md) covers workspace setup, channel mentions, direct messages, Room selection, and disconnecting the app.
+- [Microsoft Teams](/docs/netdata-ai/messaging-apps/microsoft-teams.md) covers connecting your Microsoft 365 organization, channel mentions, group and personal chats, Room selection, and disconnecting.
 
 To ask questions directly in Netdata Cloud, see [Conversations](/docs/netdata-ai/conversations.md).
