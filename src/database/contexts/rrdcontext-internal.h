@@ -347,6 +347,16 @@ static ALWAYS_INLINE void rrdinstance_rrdset_atomic_store(RRDINSTANCE *ri, RRDSE
     __atomic_store_n(&ri->rrdset, st, __ATOMIC_RELEASE);
 }
 
+// copy the uuid of an instance; rrdinstance_conflict_callback() swaps it under the instance spinlock and the
+// object that got the old one frees it afterwards: under the lock the id is the instance's own, which it holds a
+// reference on, so the copy finds it
+static inline bool rrdinstance_uuid_copy(RRDINSTANCE *ri, nd_uuid_t out) {
+    spinlock_lock(&ri->spinlock);
+    bool found = uuidmap_uuid(ri->uuid, out);
+    spinlock_unlock(&ri->spinlock);
+    return found;
+}
+
 RRDSET_ACQUIRED *rrdinstance_rrdset_acquire(RRDINSTANCE_ACQUIRED *ria);
 
 typedef struct rrdcontext {
