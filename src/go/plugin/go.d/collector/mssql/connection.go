@@ -5,6 +5,7 @@ package mssql
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"time"
 
@@ -55,10 +56,31 @@ func (c *Collector) newConnectionPool() (*sql.DB, error) {
 		return nil, fmt.Errorf("error opening connection: %w", err)
 	}
 
-	db := sql.OpenDB(connector)
+	db := sql.OpenDB(limitedConnector{
+		Connector: connector,
+		timeout:   c.Timeout.Duration(),
+	})
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(10 * time.Minute)
 
 	return db, nil
+}
+
+// limitedConnector limits a connection attempt that has no deadline. When an attempt fails while another request waits,
+// database/sql connects again with the context of the pool. If the server accepts that attempt and does not answer, it
+// would keep the only connection. An attempt with the deadline of a request keeps it: a Function timeout can be longer
+// than the job timeout.
+type limitedConnector struct {
+	driver.Connector
+	timeout time.Duration
+}
+
+func (c limitedConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.timeout)
+		defer cancel()
+	}
+	return c.Connector.Connect(ctx)
 }
