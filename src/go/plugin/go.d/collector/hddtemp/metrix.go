@@ -2,67 +2,54 @@
 
 package hddtemp
 
-import (
-	"math"
+import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-)
+// sensorStatuses are the fields of the sensor status metric.
+var sensorStatuses = []string{
+	statusOK,
+	statusError,
+	statusNotApplicable,
+	statusUnknown,
+	statusNoSensor,
+	statusSleeping,
+}
 
-var sensorStates = [...]string{"ok", "err", "na", "unk", "nos", "slp"}
-
-// Both charts need gaps, including every status dimension when a disk is absent.
-// A StateSet cannot represent an unavailable sensor with all dimensions empty.
+// diskMetrics are measure sets because they can leave a gap for a missing disk or temperature. A state set cannot: it
+// would show a missing disk as having none of the statuses.
 type diskMetrics struct {
-	meter       metrix.SnapshotMeter
-	status      metrix.SnapshotMeasureSetGauge
-	temperature metrix.SnapshotMeasureSetGauge
+	meter metrix.SnapshotMeter
+
+	temperature  metrix.SnapshotMeasureSetGauge
+	sensorStatus metrix.SnapshotMeasureSetGauge
 }
 
 func newDiskMetrics(store metrix.CollectorStore) diskMetrics {
 	meter := store.Write().SnapshotMeter("")
-	fields := make([]metrix.MeasureFieldSpec, len(sensorStates))
-	for i, state := range sensorStates {
-		fields[i].Name = state
+
+	measureSet := func(name string, fields ...string) metrix.SnapshotMeasureSetGauge {
+		specs := make([]metrix.MeasureFieldSpec, len(fields))
+		for i, field := range fields {
+			specs[i].Name = field
+		}
+		return meter.MeasureSetGauge(name, metrix.WithMeasureSetFields(specs...))
 	}
 
-	celsius := metrix.WithMeasureSetFields(metrix.MeasureFieldSpec{
-		Name: "celsius",
-	})
 	return diskMetrics{
-		meter:       meter,
-		status:      meter.MeasureSetGauge("disk_sensor_status", metrix.WithMeasureSetFields(fields...)),
-		temperature: meter.MeasureSetGauge("disk_temperature", celsius),
+		meter:        meter,
+		temperature:  measureSet("disk_temperature", "celsius"),
+		sensorStatus: measureSet("disk_sensor_status", sensorStatuses...),
 	}
 }
 
-func (c *Collector) writeMetrics(readings map[string]diskReading) {
-	// ObservePoint copies its values, so the same two buffers serve every disk in this poll.
-	status := metrix.MeasureSetPoint{
-		Values: make([]float64, len(sensorStates)),
-	}
-	temperature := metrix.MeasureSetPoint{
-		Values: make([]float64, 1),
-	}
-	for id, charts := range c.disks {
-		reading, present := readings[id]
-		for i, state := range sensorStates {
-			switch {
-			case !present:
-				status.Values[i] = math.NaN()
-			case reading.status == state:
-				status.Values[i] = 1
-			default:
-				status.Values[i] = 0
-			}
-		}
-		c.metrics.status.ObservePoint(status, charts.statusLabels...)
-
-		if charts.temperatureLabels != nil {
-			temperature.Values[0] = math.NaN()
-			if reading.hasTemperature {
-				temperature.Values[0] = float64(reading.temperature)
-			}
-			c.metrics.temperature.ObservePoint(temperature, charts.temperatureLabels...)
-		}
-	}
+func (m *diskMetrics) diskLabels(id, model string) metrix.LabelSet {
+	return m.meter.LabelSet(
+		metrix.Label{
+			Key:   "disk_id",
+			Value: id,
+		},
+		metrix.Label{
+			Key:   "model",
+			Value: model,
+		},
+	)
 }

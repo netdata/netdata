@@ -16,6 +16,9 @@ import (
 //go:embed "config_schema.json"
 var configSchema string
 
+//go:embed "charts.yaml"
+var chartTemplateYAML string
+
 func init() {
 	collectorapi.Register("hddtemp", collectorapi.Creator{
 		JobConfigSchema: configSchema,
@@ -31,56 +34,27 @@ func New() *Collector {
 			Address: "127.0.0.1:7634",
 			Timeout: confopt.Duration(time.Second),
 		},
-		store:   store,
-		metrics: newDiskMetrics(store),
-		disks:   make(map[string]*diskCharts),
+		store: store,
+		mx:    newDiskMetrics(store),
+		disks: make(map[string]*trackedDisk),
 	}
-}
-
-type Config struct {
-	UpdateEvery        int              `yaml:"update_every" json:"update_every"`
-	Address            string           `yaml:"address" json:"address"`
-	AutoDetectionRetry int              `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	Timeout            confopt.Duration `yaml:"timeout" json:"timeout"`
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	conn hddtempConn
+	store metrix.CollectorStore
+	mx    diskMetrics
 
-	store   metrix.CollectorStore
-	metrics diskMetrics
-	disks   map[string]*diskCharts
+	daemon daemonClient
+
+	// The disks seen since the job started, by disk ID. See trackDisks.
+	disks map[string]*trackedDisk
 }
 
 func (c *Collector) Configuration() any {
 	return c.Config
-}
-
-func (c *Collector) Init(context.Context) error {
-	if c.Address == "" {
-		return fmt.Errorf("config: 'address' not set")
-	}
-
-	c.conn = newHddTempConn(c.Config)
-
-	return nil
-}
-
-func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.readDisks(ctx)
-	return err
-}
-
-func (c *Collector) Collect(ctx context.Context) error {
-	readings, err := c.readDisks(ctx)
-	if err != nil {
-		return err
-	}
-	c.writeMetrics(readings)
-	return nil
 }
 
 func (c *Collector) MetricStore() metrix.CollectorStore {
@@ -89,6 +63,24 @@ func (c *Collector) MetricStore() metrix.CollectorStore {
 
 func (c *Collector) ChartTemplateYAML() string {
 	return chartTemplateYAML
+}
+
+func (c *Collector) Init(context.Context) error {
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
+	}
+
+	c.daemon = newDaemonClient(c.Config)
+
+	return nil
+}
+
+func (c *Collector) Check(ctx context.Context) error {
+	return c.check(ctx)
+}
+
+func (c *Collector) Collect(ctx context.Context) error {
+	return c.collect(ctx)
 }
 
 func (c *Collector) Cleanup(context.Context) {}

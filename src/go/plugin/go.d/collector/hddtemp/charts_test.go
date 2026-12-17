@@ -3,151 +3,120 @@
 package hddtemp
 
 import (
+	"maps"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestCollector_ChartTemplate(t *testing.T) {
-	tmpl := New().ChartTemplateYAML()
-	collecttest.AssertChartTemplateSchema(t, tmpl)
-	spec, err := charttpl.DecodeYAML([]byte(tmpl))
-	require.NoError(t, err)
-	_, err = chartengine.Compile(spec, 1)
-	require.NoError(t, err)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, readFile(t, "metadata.yaml"), tmpl, nil)
-}
+// The ID of a chart ends with the disk ID, so a disk name can complete the chart ID of another disk.
+func TestCollector_ChartIDsDoNotCollide(t *testing.T) {
+	c := newTestCollector(&fakeDaemon{
+		response: "|/dev/sda|A|30|C||/dev/sensor_status_sda|B|40|C|",
+	})
 
-func TestCollector_DiskChartIdentity(t *testing.T) {
-	c := New()
-	c.conn = &mockHddTempConn{
-		message: "|/dev/sda|First|30|C||/dev/sensor_status_sda|Second|40|C|",
-	}
-	plan := collectPlan(t, c, newEngine(t, c))
-
-	// Chart coverage alone cannot detect an ID collision between the two disks.
-	got := make(map[string][]map[string]string)
-	for _, a := range plan.Actions {
-		if ch, ok := a.(chartengine.CreateChartAction); ok {
-			got[ch.Meta.Context] = append(got[ch.Meta.Context], ch.Labels)
-		}
-	}
 	charts, err := collecttest.ChartTemplateCharts(c.ChartTemplateYAML())
 	require.NoError(t, err)
-	for ctx := range charts {
-		assert.ElementsMatch(t, []map[string]string{
-			{"disk_id": "sda", "model": "First"},
-			{"disk_id": "sensor_status_sda", "model": "Second"},
-		}, got[ctx], ctx)
+	want := make(map[string][]map[string]string)
+	for context := range charts {
+		want[context] = []map[string]string{
+			{"disk_id": "sda", "model": "A"},
+			{"disk_id": "sensor_status_sda", "model": "B"},
+		}
+	}
+
+	got := make(map[string][]map[string]string) // labels by context
+	for _, chart := range createdCharts(collectPlan(t, c, newTestEngine(t, c))) {
+		got[chart.Meta.Context] = append(got[chart.Meta.Context], chart.Labels)
+	}
+	require.Len(t, got, len(want))
+	for context := range want {
+		assert.ElementsMatch(t, want[context], got[context], context)
 	}
 }
 
-func TestCollector_DetectionGapsAndRecovery(t *testing.T) {
-	conn := &mockHddTempConn{
-		message: "|/dev/a|A|30|C||/dev/b|B|SLP|*||/dev/c|C|20|C|",
+// Detection decides which charts exist, even when the first collection reports less.
+func TestCollector_DetectedDisksHaveChartsFromFirstCollection(t *testing.T) {
+	daemon := &fakeDaemon{
+		response: "|/dev/asleep|A|30|C||/dev/gone|B|20|C|",
 	}
-	c := New()
-	c.conn = conn
+	c := newTestCollector(daemon)
 	require.NoError(t, c.Check(t.Context()))
-	engine := newEngine(t, c)
 
-	// Disk a sleeps, b first reports a temperature, and c disappears before the first poll.
-	conn.message = "|/dev/a|Changed|SLP|*||/dev/b|Awake|0|C|"
-	first := collectPlan(t, c, engine)
-	labels := make(map[string]map[string]string)
-	for _, action := range first.Actions {
-		if create, ok := action.(chartengine.CreateChartAction); ok {
-			labels[create.ChartID] = create.Labels
-		}
+	daemon.response = "|/dev/asleep|replaced|SLP|*|"
+	plan := collectPlan(t, c, newTestEngine(t, c))
+
+	assert.Equal(t, map[string]string{
+		"hddtemp_disk_sensor_status_asleep": "A",
+		"hddtemp_disk_sensor_status_gone":   "B",
+		"hddtemp_disk_temperature_asleep":   "A",
+		"hddtemp_disk_temperature_gone":     "B",
+	}, createdChartModels(plan))
+	assert.Equal(t, map[string]map[string]int64{
+		"hddtemp_disk_sensor_status_asleep": sensorStatusValues("slp"),
+		"hddtemp_disk_sensor_status_gone":   {},
+		"hddtemp_disk_temperature_asleep":   {},
+		"hddtemp_disk_temperature_gone":     {},
+	}, chartValues(plan))
+}
+
+// The daemon reports "???" as the model of a disk that it cannot open.
+func TestCollector_TemperatureChartAppearsWithFirstTemperature(t *testing.T) {
+	daemon := &fakeDaemon{
+		response: "|/dev/sda|???|ERR|*|",
 	}
+	c := newTestCollector(daemon)
+	engine := newTestEngine(t, c)
+	assert.Equal(t, map[string]string{
+		"hddtemp_disk_sensor_status_sda": "???",
+	}, createdChartModels(collectPlan(t, c, engine)))
 
-	gaps := map[string]chartReading{
-		"a": {statusModel: "A", temperatureModel: "A", status: "slp"},
-		"b": {statusModel: "B", temperatureModel: "Awake", status: "ok", celsius: new(int64(0))},
-		"c": {statusModel: "C", temperatureModel: "C"},
+	daemon.response = "|/dev/sda|A|0|C|"
+	plan := collectPlan(t, c, engine)
+	assert.Equal(t, map[string]string{
+		"hddtemp_disk_temperature_sda": "A",
+	}, createdChartModels(plan))
+	assert.Equal(t, map[string]map[string]int64{
+		"hddtemp_disk_sensor_status_sda": sensorStatusValues("ok"),
+		"hddtemp_disk_temperature_sda":   {"temperature": 0},
+	}, chartValues(plan))
+}
+
+// A missing disk has gaps in every sensor status, so it is shown neither as working nor as failed.
+func TestCollector_MissingReadingsLeaveGaps(t *testing.T) {
+	daemon := &fakeDaemon{
+		response: "|/dev/sda|A|30|C||/dev/sdb|B|40|C|",
 	}
-	assert.Equal(t, gaps, chartReadings(t, first, labels))
+	c := newTestCollector(daemon)
+	engine := newTestEngine(t, c)
+	want := chartValues(collectPlan(t, c, engine))
 
-	next := func() map[string]chartReading {
-		t.Helper()
-		plan := collectPlan(t, c, engine)
-		for _, action := range plan.Actions {
-			require.IsType(t, chartengine.UpdateChartAction{}, action)
-		}
-		return chartReadings(t, plan, labels)
-	}
-
-	// Keep using one planner past both the default chart expiry and the store's series retention.
+	daemon.response = "|/dev/sda|A|SLP|*|"
+	// Longer than the metric store keeps a series and a chart lives without one by default.
 	for range 20 {
-		assert.Equal(t, gaps, next())
+		plan := collectPlan(t, c, engine)
+		assertNoChartChanges(t, plan)
+		assert.Equal(t, map[string]map[string]int64{
+			"hddtemp_disk_sensor_status_sda": sensorStatusValues("slp"),
+			"hddtemp_disk_sensor_status_sdb": {},
+			"hddtemp_disk_temperature_sda":   {},
+			"hddtemp_disk_temperature_sdb":   {},
+		}, chartValues(plan))
 	}
-	conn.message = "|/dev/a|A|41|C||/dev/b|B|42|C||/dev/c|C|43|C|"
-	assert.Equal(t, map[string]chartReading{
-		"a": {statusModel: "A", temperatureModel: "A", status: "ok", celsius: new(int64(41))},
-		"b": {statusModel: "B", temperatureModel: "Awake", status: "ok", celsius: new(int64(42))},
-		"c": {statusModel: "C", temperatureModel: "C", status: "ok", celsius: new(int64(43))},
-	}, next())
+
+	// A replaced disk continues the charts of the old one, with the old model.
+	daemon.response = "|/dev/sda|A|30|C||/dev/sdb|replaced|40|C|"
+	plan := collectPlan(t, c, engine)
+	assertNoChartChanges(t, plan)
+	assert.Equal(t, want, chartValues(plan))
 }
 
-// A chart that receives a gap still contributes its model. A missing update does not.
-type chartReading struct {
-	statusModel      string
-	temperatureModel string
-	status           string
-	celsius          *int64
-}
-
-func chartReadings(t *testing.T, plan chartengine.Plan, labels map[string]map[string]string) map[string]chartReading {
-	t.Helper()
-	got := make(map[string]chartReading)
-	for _, action := range plan.Actions {
-		update, ok := action.(chartengine.UpdateChartAction)
-		if !ok {
-			continue
-		}
-		label := labels[update.ChartID]
-		id := label["disk_id"]
-		reading := got[id]
-		require.NotEmpty(t, update.Values)
-		if v := update.Values[0]; v.Name == "temperature" {
-			reading.temperatureModel = label["model"]
-			if !v.IsEmpty {
-				reading.celsius = new(v.Int64)
-			}
-		} else {
-			reading.statusModel = label["model"]
-			reading.status = activeState(t, update)
-		}
-		got[id] = reading
-	}
-	return got
-}
-
-func activeState(t *testing.T, update chartengine.UpdateChartAction) string {
-	t.Helper()
-	var active string
-	missing := update.Values[0].IsEmpty
-	for _, v := range update.Values {
-		require.Equal(t, missing, v.IsEmpty, "partial status on %s", update.ChartID)
-		if !v.IsEmpty && v.Int64 != 0 {
-			require.Equal(t, int64(1), v.Int64)
-			require.Empty(t, active, "multiple active states on %s", update.ChartID)
-			active = v.Name
-		}
-	}
-	if !missing {
-		require.NotEmpty(t, active, "no active state on %s", update.ChartID)
-	}
-	return active
-}
-
-func newEngine(t *testing.T, c *Collector) *chartengine.Engine {
+func newTestEngine(t *testing.T, c *Collector) *chartengine.Engine {
 	t.Helper()
 	engine, err := chartengine.New()
 	require.NoError(t, err)
@@ -163,4 +132,59 @@ func collectPlan(t *testing.T, c *Collector, engine *chartengine.Engine) charten
 	plan := attempt.Plan()
 	require.NoError(t, attempt.Commit())
 	return plan
+}
+
+// createdCharts returns the created charts by chart ID.
+func createdCharts(plan chartengine.Plan) map[string]chartengine.CreateChartAction {
+	charts := make(map[string]chartengine.CreateChartAction)
+	for _, action := range plan.Actions {
+		if create, ok := action.(chartengine.CreateChartAction); ok {
+			create.Labels = maps.Clone(create.Labels)
+			charts[create.ChartID] = create
+		}
+	}
+	return charts
+}
+
+// createdChartModels returns the model label of the created charts by chart ID.
+func createdChartModels(plan chartengine.Plan) map[string]string {
+	models := make(map[string]string)
+	for id, chart := range createdCharts(plan) {
+		models[id] = chart.Labels["model"]
+	}
+	return models
+}
+
+// chartValues returns the dimension values of the updated charts by chart ID, without gaps.
+func chartValues(plan chartengine.Plan) map[string]map[string]int64 {
+	charts := make(map[string]map[string]int64)
+	for _, action := range plan.Actions {
+		update, ok := action.(chartengine.UpdateChartAction)
+		if !ok {
+			continue
+		}
+		charts[update.ChartID] = make(map[string]int64)
+		for _, v := range update.Values {
+			if !v.IsEmpty {
+				charts[update.ChartID][v.Name] = v.Int64
+			}
+		}
+	}
+	return charts
+}
+
+func sensorStatusValues(active string) map[string]int64 {
+	values := make(map[string]int64)
+	for _, status := range sensorStatuses {
+		values[status] = 0
+	}
+	values[active] = 1
+	return values
+}
+
+func assertNoChartChanges(t *testing.T, plan chartengine.Plan) {
+	t.Helper()
+	for _, action := range plan.Actions {
+		assert.IsType(t, chartengine.UpdateChartAction{}, action)
+	}
 }

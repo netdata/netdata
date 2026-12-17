@@ -4,7 +4,7 @@ groups:
   - chart_defaults:
       instances:
         by_labels: [disk_id]
-      # Keep the measure_field label of flattened gauges off the charts.
+      # Keeps the field label of the measure sets (measure_field) off the charts.
       label_promotion: [model]
     groups:
       - family: temperature
@@ -29,7 +29,8 @@ groups:
           - disk_sensor_status_slp
         charts:
           - context: disk_temperature_sensor_status
-            # The derived ID for sda would collide with the temperature of sensor_status_sda.
+            # With the derived ID, the sensor status of disk "sda" and the temperature of a disk named
+            # "sensor_status_sda" would be one chart.
             id: hddtemp_disk_sensor_status
             title: Disk temperature sensor status
             units: status
