@@ -3,7 +3,6 @@
 package hddtemp
 
 import (
-	"encoding/json"
 	"maps"
 	"slices"
 	"testing"
@@ -52,38 +51,13 @@ func TestMetadataDocumentsChartLabels(t *testing.T) {
 		response: "|/dev/sda|A|30|C|",
 	})
 	created := make(map[string][]string)
-	for _, chart := range createdCharts(collectPlan(t, c, newTestEngine(t, c))) {
+	for _, chart := range createdCharts(collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))) {
 		created[chart.Meta.Context] = slices.Sorted(maps.Keys(chart.Labels))
 	}
 
 	assert.Equal(t, documented, created)
 }
 
-// The form submits every schema default, so each one must decode to the value of a job that does not set the option.
 func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
-	var schema struct {
-		JSONSchema struct {
-			Properties map[string]struct {
-				Default any `json:"default"`
-			} `json:"properties"`
-		} `json:"jsonSchema"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(configSchema), &schema))
-
-	defaults := make(map[string]any)
-	for name, property := range schema.JSONSchema.Properties {
-		if property.Default != nil {
-			defaults[name] = property.Default
-		}
-	}
-	data, err := json.Marshal(defaults)
-	require.NoError(t, err)
-	var got Config
-	require.NoError(t, json.Unmarshal(data, &got))
-
-	// The framework sets these two in every job before the collector decodes it.
-	want := New().Config
-	want.UpdateEvery = collectorapi.UpdateEvery
-	want.AutoDetectionRetry = collectorapi.AutoDetectionRetry
-	assert.Equal(t, want, got)
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["hddtemp"], New().Config)
 }

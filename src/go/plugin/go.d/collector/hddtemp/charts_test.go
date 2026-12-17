@@ -6,7 +6,6 @@ import (
 	"maps"
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
@@ -31,7 +30,7 @@ func TestCollector_ChartIDsDoNotCollide(t *testing.T) {
 	}
 
 	got := make(map[string][]map[string]string) // labels by context
-	for _, chart := range createdCharts(collectPlan(t, c, newTestEngine(t, c))) {
+	for _, chart := range createdCharts(collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))) {
 		got[chart.Meta.Context] = append(got[chart.Meta.Context], chart.Labels)
 	}
 	require.Len(t, got, len(want))
@@ -49,7 +48,7 @@ func TestCollector_DetectedDisksHaveChartsFromFirstCollection(t *testing.T) {
 	require.NoError(t, c.Check(t.Context()))
 
 	daemon.response = "|/dev/asleep|replaced|SLP|*|"
-	plan := collectPlan(t, c, newTestEngine(t, c))
+	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
 
 	assert.Equal(t, map[string]string{
 		"hddtemp_disk_sensor_status_asleep": "A",
@@ -71,13 +70,13 @@ func TestCollector_TemperatureChartAppearsWithFirstTemperature(t *testing.T) {
 		response: "|/dev/sda|???|ERR|*|",
 	}
 	c := newTestCollector(daemon)
-	engine := newTestEngine(t, c)
+	engine := collecttest.NewChartEngine(t, c)
 	assert.Equal(t, map[string]string{
 		"hddtemp_disk_sensor_status_sda": "???",
-	}, createdChartModels(collectPlan(t, c, engine)))
+	}, createdChartModels(collecttest.CollectPlan(t, c, engine)))
 
 	daemon.response = "|/dev/sda|A|0|C|"
-	plan := collectPlan(t, c, engine)
+	plan := collecttest.CollectPlan(t, c, engine)
 	assert.Equal(t, map[string]string{
 		"hddtemp_disk_temperature_sda": "A",
 	}, createdChartModels(plan))
@@ -93,13 +92,13 @@ func TestCollector_MissingReadingsLeaveGaps(t *testing.T) {
 		response: "|/dev/sda|A|30|C||/dev/sdb|B|40|C|",
 	}
 	c := newTestCollector(daemon)
-	engine := newTestEngine(t, c)
-	want := chartValues(collectPlan(t, c, engine))
+	engine := collecttest.NewChartEngine(t, c)
+	want := chartValues(collecttest.CollectPlan(t, c, engine))
 
 	daemon.response = "|/dev/sda|A|SLP|*|"
 	// Longer than the metric store keeps a series and a chart lives without one by default.
 	for range 20 {
-		plan := collectPlan(t, c, engine)
+		plan := collecttest.CollectPlan(t, c, engine)
 		assertNoChartChanges(t, plan)
 		assert.Equal(t, map[string]map[string]int64{
 			"hddtemp_disk_sensor_status_sda": sensorStatusValues("slp"),
@@ -111,27 +110,9 @@ func TestCollector_MissingReadingsLeaveGaps(t *testing.T) {
 
 	// A replaced disk continues the charts of the old one, with the old model.
 	daemon.response = "|/dev/sda|A|30|C||/dev/sdb|replaced|40|C|"
-	plan := collectPlan(t, c, engine)
+	plan := collecttest.CollectPlan(t, c, engine)
 	assertNoChartChanges(t, plan)
 	assert.Equal(t, want, chartValues(plan))
-}
-
-func newTestEngine(t *testing.T, c *Collector) *chartengine.Engine {
-	t.Helper()
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
-	return engine
-}
-
-func collectPlan(t *testing.T, c *Collector, engine *chartengine.Engine) chartengine.Plan {
-	t.Helper()
-	require.NoError(t, collectCycle(t.Context(), c))
-	attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-	require.NoError(t, err)
-	plan := attempt.Plan()
-	require.NoError(t, attempt.Commit())
-	return plan
 }
 
 // createdCharts returns the created charts by chart ID.

@@ -363,16 +363,7 @@ app_latency_seconds_count 4
 	require.NoError(t, collector.Init(context.Background()))
 	require.NoError(t, collector.Check(context.Background()))
 
-	cc, ok := metrix.AsCycleManagedStore(collector.MetricStore())
-	require.True(t, ok)
-	cc.CycleController().BeginCycle()
-	require.NoError(t, collector.Collect(context.Background()))
-	require.NoError(t, cc.CycleController().CommitCycleSuccess())
-
-	engine := collecttest.NewChartEngine(t, collector)
-	attempt, err := engine.PreparePlan(collector.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-	require.NoError(t, err)
-	defer attempt.Abort()
+	plan := collecttest.CollectPlan(t, collector, collecttest.NewChartEngine(t, collector))
 
 	type chart struct {
 		Title     string
@@ -381,7 +372,7 @@ app_latency_seconds_count 4
 	}
 	contexts := make(map[string]string)
 	got := make(map[string]chart)
-	for _, action := range attempt.Plan().Actions {
+	for _, action := range plan.Actions {
 		switch action := action.(type) {
 		case chartengine.CreateChartAction:
 			contexts[action.ChartID] = action.Meta.Context

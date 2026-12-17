@@ -3,7 +3,6 @@
 package synthetic
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,29 +13,34 @@ import (
 	model "github.com/netdata/netdata/go/plugins/plugin/dem/synthetic"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 )
 
-// shippedModules pairs each module with its kind, integration card, form and constructor defaults.
+// shippedModules pairs each module with its kind, integration card, form and the check of the form defaults.
 var shippedModules = map[string]struct {
-	kind          model.Kind
-	card          string
-	schema        string
-	configuration func() any
+	kind               model.Kind
+	card               string
+	schema             string
+	assertFormDefaults func(*testing.T)
 }{
 	"journey": {
-		kind:          model.Journey,
-		card:          "collector-dem.plugin-journey",
-		schema:        "config_schema_journey.json",
-		configuration: func() any { return NewJourney(Dependencies{}).Configuration() },
+		kind:   model.Journey,
+		card:   "collector-dem.plugin-journey",
+		schema: "config_schema_journey.json",
+		assertFormDefaults: func(t *testing.T) {
+			var deps Dependencies
+			collecttest.AssertConfigSchemaDefaults(t, JourneyCreator(deps), NewJourney(deps).JourneyConfig)
+		},
 	},
 	"lighthouse": {
-		kind:          model.Lighthouse,
-		card:          "collector-dem.plugin-lighthouse",
-		schema:        "config_schema_lighthouse.json",
-		configuration: func() any { return NewLighthouse(Dependencies{}).Configuration() },
+		kind:   model.Lighthouse,
+		card:   "collector-dem.plugin-lighthouse",
+		schema: "config_schema_lighthouse.json",
+		assertFormDefaults: func(t *testing.T) {
+			var deps Dependencies
+			collecttest.AssertConfigSchemaDefaults(t, LighthouseCreator(deps), NewLighthouse(deps).LighthouseConfig)
+		},
 	},
 }
 
@@ -74,7 +78,7 @@ func TestShippedArtifacts(t *testing.T) {
 				collecttest.ConfigSchemaCheck{
 					Defaults: true,
 				})
-			assertFormDefaultsMatchConstructor(t, module.schema, module.configuration())
+			module.assertFormDefaults(t)
 		})
 	}
 }
@@ -108,30 +112,4 @@ func cardMetadata(t *testing.T, metadata []byte, id string) string {
 	path := filepath.Join(t.TempDir(), "metadata.yaml")
 	require.NoError(t, os.WriteFile(path, raw, 0o600))
 	return path
-}
-
-// assertFormDefaultsMatchConstructor requires every form default to equal the constructor's effective configuration,
-// because the form materializes its defaults into every submitted job.
-func assertFormDefaultsMatchConstructor(t *testing.T, schemaPath string, configuration any) {
-	t.Helper()
-	raw, err := os.ReadFile(schemaPath)
-	require.NoError(t, err)
-	var form struct {
-		JSONSchema struct {
-			Properties map[string]map[string]any `json:"properties"`
-		} `json:"jsonSchema"`
-	}
-	require.NoError(t, json.Unmarshal(raw, &form))
-	raw, err = json.Marshal(configuration)
-	require.NoError(t, err)
-	var effective map[string]any
-	require.NoError(t, json.Unmarshal(raw, &effective))
-	defaults := 0
-	for name, property := range form.JSONSchema.Properties {
-		if value, ok := property["default"]; ok {
-			defaults++
-			assert.Equalf(t, value, effective[name], "%s: form default and constructor default", name)
-		}
-	}
-	assert.Positive(t, defaults)
 }
