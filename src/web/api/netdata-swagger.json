@@ -6716,66 +6716,6 @@
         }
       }
     },
-    "/api/v1/dbengine_stats": {
-      "get": {
-        "deprecated": true,
-        "operationId": "dbengine_stats1",
-        "tags": [
-          "management"
-        ],
-        "summary": "[DEPRECATED] Get DBEngine storage statistics",
-        "description": "**[DEPRECATED - Use Netdata Cloud or internal metrics for storage monitoring]**\n\n**DBEngine Storage Statistics**\n\nReturns detailed statistics about Netdata's DBEngine storage system for all configured storage tiers. DBEngine is Netdata's high-performance time-series database that stores metrics on disk.\n\n**Statistics Provided (per tier):**\n\n**Datafiles:**\n- Active datafiles count\n- Total datafiles (active + archived)\n- Datafile size limits\n\n**Extents:**\n- Number of extents (storage chunks)\n- Extent compression statistics\n- Extent allocation and fragmentation\n\n**Pages:**\n- Page cache statistics\n- Page types (hot, cold, compressed)\n- Page I/O statistics\n\n**Compression:**\n- Compression ratios achieved\n- Compression algorithm efficiency\n- Space saved by compression\n\n**Retention:**\n- Actual retention achieved\n- Retention limits and targets\n- Disk space usage\n\n**Performance:**\n- Read/write rates\n- Cache hit ratios\n- I/O wait times\n\n**Use Cases:**\n- **Capacity Planning:** Monitor disk space usage trends\n- **Performance Tuning:** Analyze cache efficiency and I/O patterns\n- **Storage Optimization:** Review compression ratios and retention\n- **Troubleshooting:** Diagnose DBEngine performance issues\n\n**Storage Tiers:**\nNetdata supports multiple storage tiers with different retention periods:\n- **Tier 0:** per-second\n- **Tier 1:** per-minute\n- **Tier 2:** per-hour\n\nEach tier's retention is configurable by disk size and time.\n\n**Availability:**\nThis endpoint only works if DBEngine is enabled. Returns 404 if DBEngine is disabled.\n\n**Migration:**\nModern Netdata installations should use:\n- Netdata Cloud for storage monitoring across agents\n- Internal metrics: `netdata.dbengine_*` charts\n- System info API for aggregate statistics\n\n**Security & Access Control:**\n- 📊 **Public Data API** - Bearer token optional, IP-based ACL restrictions apply\n- **Default Access:** Public (no authentication required)\n- **Bearer Protection:** When enabled via `/api/v3/bearer_protection`, requires bearer token\n- **IP Restrictions:** Subject to `allow dashboard from` in netdata.conf\n- **Access Methods:** Direct HTTP/HTTPS, Netdata Cloud, external tools\n",
-        "security": [
-          {},
-          {
-            "bearerAuth": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "DBEngine statistics for all tiers",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "description": "Object with one property per tier (tier0, tier1, tier2, etc.) containing detailed statistics",
-                  "additionalProperties": {
-                    "type": "object",
-                    "description": "Statistics for this specific tier"
-                  }
-                },
-                "example": {
-                  "tier0": {
-                    "datafiles_active": 4,
-                    "datafiles_total": 12,
-                    "extents_total": 156789,
-                    "pages_total": 8934567,
-                    "compression_ratio": 3.2,
-                    "disk_space_bytes": 524288000,
-                    "retention_seconds": 86400
-                  },
-                  "tier1": {
-                    "datafiles_active": 2,
-                    "datafiles_total": 6,
-                    "extents_total": 45678,
-                    "pages_total": 1234567,
-                    "compression_ratio": 4.1,
-                    "disk_space_bytes": 134217728,
-                    "retention_seconds": 604800
-                  }
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "DBEngine is not enabled"
-          },
-          "503": {
-            "description": "Service unavailable - Netdata not ready"
-          }
-        }
-      }
-    },
     "/api/v1/ml_info": {
       "get": {
         "deprecated": true,
