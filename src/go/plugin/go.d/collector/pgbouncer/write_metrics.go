@@ -7,13 +7,13 @@ import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 func (m *metrics) write(s *snapshot) {
 	var clientConnections int64
 	for name, db := range s.databases {
-		m.writeDatabase(name, db)
+		m.writeDatabase(name, db, s.hasServerCancelStates)
 		clientConnections += db.clActive + db.clWaiting + db.clCancelReq
 	}
 	m.clientUtilization.Observe(percentage(clientConnections, s.maxClientConn))
 }
 
-func (m *metrics) writeDatabase(name string, db *databaseSnapshot) {
+func (m *metrics) writeDatabase(name string, db *databaseSnapshot, hasServerCancelStates bool) {
 	// Every call gets the same slice. A label set passed on its own would allocate one per call.
 	labels := []metrix.LabelSet{m.meter.LabelSet(
 		metrix.Label{
@@ -35,6 +35,10 @@ func (m *metrics) writeDatabase(name string, db *databaseSnapshot) {
 	m.svUsed.Observe(float64(db.svUsed), labels...)
 	m.svTested.Observe(float64(db.svTested), labels...)
 	m.svLogin.Observe(float64(db.svLogin), labels...)
+	if hasServerCancelStates {
+		m.svActiveCancel.Observe(float64(db.svActiveCancel), labels...)
+		m.svBeingCanceled.Observe(float64(db.svBeingCanceled), labels...)
+	}
 	m.serverUtilization.Observe(percentage(db.currentConnections, db.maxConnections), labels...)
 
 	m.totalWaitTime.ObserveTotal(float64(db.totalWaitTime), labels...)

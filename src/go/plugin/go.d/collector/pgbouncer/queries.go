@@ -52,19 +52,24 @@ func (c *Collector) readStats(ctx context.Context, s *snapshot) error {
 	})
 }
 
-// readPools adds up the pools of a database: SHOW POOLS returns one for every user.
+// readPools joins the pools of a database: SHOW POOLS returns one for every user.
 func (c *Collector) readPools(ctx context.Context, s *snapshot) error {
 	return c.forEachRow(ctx, queryShowPools, func(r row) {
+		_, s.hasServerCancelStates = r["sv_active_cancel"]
+
 		db := s.database(r["database"])
 		db.clActive += r.int("cl_active")
 		db.clWaiting += r.int("cl_waiting")
-		db.clCancelReq += r.int("cl_cancel_req")
+		// PgBouncer 1.18 replaced cl_cancel_req with the other two.
+		db.clCancelReq += r.int("cl_cancel_req") + r.int("cl_active_cancel_req") + r.int("cl_waiting_cancel_req")
 		db.svActive += r.int("sv_active")
 		db.svIdle += r.int("sv_idle")
 		db.svUsed += r.int("sv_used")
 		db.svTested += r.int("sv_tested")
 		db.svLogin += r.int("sv_login")
-		db.maxWait += r.int("maxwait")*1e6 + r.int("maxwait_us")
+		db.svActiveCancel += r.int("sv_active_cancel")
+		db.svBeingCanceled += r.int("sv_being_canceled")
+		db.maxWait = max(db.maxWait, r.int("maxwait")*1e6+r.int("maxwait_us"))
 	})
 }
 
