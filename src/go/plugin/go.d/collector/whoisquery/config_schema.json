@@ -1,45 +1,52 @@
 {
   "jsonSchema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "title": "WHOIS query collector configuration.",
+    "title": "Domain expiration date collector configuration.",
     "type": "object",
     "properties": {
-      "update_every": {
-        "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
-        "type": "integer",
-        "minimum": 1,
-        "default": 60
-      },
       "source": {
         "title": "Domain",
-        "description": "The domain for which WHOIS queries will be performed.",
+        "description": "Registered domain to monitor, such as `example.com`. Not a subdomain or a URL.",
         "type": "string"
       },
       "timeout": {
         "title": "Timeout",
-        "description": "The timeout in seconds for the WHOIS query.",
+        "description": "How long to wait for each WHOIS server, in seconds.",
         "type": "number",
         "minimum": 0.5,
         "default": 5
       },
       "days_until_expiration_warning": {
-        "title": "Days until warning",
-        "description": "Number of days before the alarm status is set to warning.",
+        "title": "Warning threshold",
+        "description": "Raise a warning alert when fewer than this many days are left until the domain expires.",
         "type": "integer",
         "minimum": 1,
         "default": 30
       },
       "days_until_expiration_critical": {
-        "title": "Days until critical",
-        "description": "Number of days before the alarm status is set to critical.",
+        "title": "Critical threshold",
+        "description": "Raise a critical alert when fewer than this many days are left until the domain expires.",
         "type": "integer",
         "minimum": 1,
         "default": 15
       },
+      "update_every": {
+        "title": "Update every",
+        "description": "Data collection interval, in seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 60
+      },
+      "autodetection_retry": {
+        "title": "Detection retry",
+        "description": "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
+      },
       "vnode": {
-        "title": "Vnode",
-        "description": "Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
+        "title": "Virtual node",
+        "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
         "type": "string"
       },
       "ha": {
@@ -111,8 +118,19 @@
     ]
   },
   "uiSchema": {
+    "source": {
+      "ui:placeholder": "example.com",
+      "ui:help": "Write an international domain name in Punycode: `xn--bcher-kva.com`, not `bücher.com`.\n\nThe registry or the registrar must publish the expiration date over WHOIS. This is not the case for some top-level domains, for example `.de`, `.eu`, `.dev` and `.uk`."
+    },
+    "timeout": {
+      "ui:help": "A lookup asks up to three servers, one after another, and waits this long for each. Accepts decimals, for example `1.5`."
+    },
+    "update_every": {
+      "ui:help": "Every data collection looks the domain up again, and WHOIS servers limit how many queries they answer. An expiration date rarely changes, so `3600` (once an hour) is enough."
+    },
     "vnode": {
-      "ui:placeholder": "To use this option, first create a Virtual Node and then reference its name here."
+      "ui:placeholder": "web-server",
+      "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
     },
     "ha": {
       "ui:help": "If the job's `vnode` option names a virtual node, the job is shared through that node: set high availability on the virtual node and leave this section empty. Otherwise set it here, also for a job that creates its own node. How this collector identifies a job is on its integration page.",
@@ -125,11 +143,38 @@
         "ui:placeholder": "dc1"
       }
     },
-    "source": {
-      "ui:placeholder": "example.com"
-    },
-    "timeout": {
-      "ui:help": "Accepts decimals for precise control (e.g., type 1.5 for 1.5 seconds)."
+    "ui:flavour": "tabs",
+    "ui:options": {
+      "tabs": [
+        {
+          "title": "Target",
+          "fields": [
+            "source",
+            "timeout"
+          ]
+        },
+        {
+          "title": "Alerts",
+          "fields": [
+            "days_until_expiration_warning",
+            "days_until_expiration_critical"
+          ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every",
+            "autodetection_retry"
+          ]
+        },
+        {
+          "title": "Virtual Node",
+          "fields": [
+            "vnode",
+            "ha"
+          ]
+        }
+      ]
     }
   }
 }

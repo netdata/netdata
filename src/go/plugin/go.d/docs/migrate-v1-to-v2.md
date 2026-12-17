@@ -149,6 +149,15 @@ Unless the user approves a breaking change, the migration MUST preserve:
 - vnode behavior;
 - user-facing lifecycle behavior.
 
+### Chart Priority And First Sample
+
+When a V1 chart leaves `Priority` unset, test a job with an explicit `priority` as well as the default. V1 starts
+numbering those charts at the job priority. V2 uses the template priority or the engine default (70000) and ignores
+the job override. Record any difference in the compatibility manifest and obtain approval before changing behavior.
+
+If every V1 chart uses `StoreFirst`, set `StoreFirst: true` on the V2 `collectorapi.Creator`. This applies to every
+collector chart. See [First-sample storage](../../framework/jobruntime/README.md#first-sample-storage).
+
 ### Chart And Dimension IDs
 
 - Chart IDs and dimension IDs MAY change to the normal V2 representation. Preserve chart contexts and dimension names;
@@ -249,8 +258,10 @@ every variable an alert reads:
   recorded in the compatibility manifest and decided with the user.
 - **Missing values.** Both send nothing for a cycle without the value; the Agent keeps the last one.
 
-Known V1 go.d collectors using chart variables at the time of writing are `postgres`, `cockroachdb`, `hdfs`, `puppet`,
-`scaleio`, `whoisquery`, and `zookeeper`.
+For working examples, see the job thresholds in `whoisquery/charts.yaml` and the per-instance variables in
+`postgres/charts.yaml` under `src/go/plugin/go.d/collector/`. When a stock alert reads a variable listed in
+`integrations/health_alerts.py`, update its `CHART_VARIABLES` source path to the template. The integration tests
+check that the template declares the variable on the alert's context.
 
 ### Obsoletion Timing
 
