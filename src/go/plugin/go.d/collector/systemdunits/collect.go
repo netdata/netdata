@@ -31,7 +31,9 @@ func (c *Collector) collect(ctx context.Context, check bool) error {
 	if c.CollectUnitFiles && len(c.IncludeUnitFiles) > 0 && c.systemdVersion >= 230 {
 		if fileErr = c.refreshUnitFiles(ctx, conn); fileErr != nil {
 			c.closeConnection()
-			if check || unitCount == 0 || ctx.Err() != nil {
+			// An empty list after a populated poll must reach the chart engine
+			// so it can retire the last unit even when the file query fails.
+			if check || ctx.Err() != nil || (unitCount == 0 && !c.hadUnits) {
 				return fileErr
 			}
 			c.Limit("systemdunits:list-unit-files", 1, time.Hour).Warning(fileErr)
@@ -44,6 +46,7 @@ func (c *Collector) collect(ctx context.Context, check bool) error {
 		}
 		return nil
 	}
+	c.hadUnits = unitCount > 0
 	for _, file := range c.cachedUnitFiles {
 		c.metrics.writeUnitFile(file, fileErr == nil)
 	}

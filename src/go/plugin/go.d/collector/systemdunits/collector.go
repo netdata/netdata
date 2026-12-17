@@ -68,6 +68,7 @@ type Collector struct {
 
 	systemdVersion int
 
+	hadUnits      bool
 	unitTransient map[string]bool
 	unitSr        matcher.Matcher
 

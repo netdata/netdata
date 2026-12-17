@@ -129,22 +129,28 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 			assert.Equal(t, chartengine.ActionUpdateChart, a.Kind())
 		}
 	}
+	// A successful unit list must retire the last unit even during a file outage.
+	units := conn.units
+	conn.units = nil
+	missing := collectPlan(t, c, engine)
+	assert.Equal(t, []string{unitID}, removedCharts(missing))
+	for _, v := range updates(t, missing, fileID) {
+		assert.True(t, v.IsEmpty, v.Name)
+	}
+	require.ErrorContains(t, collectCycle(t, c), "ListUnitFilesByPatterns")
+
+	conn.units = units
 	conn.errOnListUnitFiles = false
 	conn.unitFiles[0].Type = "MASKED"
 	recovered := collectPlan(t, c, engine)
 	assert.Equal(t, []string{"masked"}, activeStates(t, recovered, fileID))
+	assert.Equal(t, map[string]string{"sample.service": "failed"}, chartStates(t, recovered))
 	assert.Equal(t, conn.closeCalls+1, conn.connectCalls)
 
-	units, files := conn.units, conn.unitFiles
+	files := conn.unitFiles
 	conn.units, conn.unitFiles = nil, nil
 	empty := collectPlan(t, c, engine)
-	var removed []string
-	for _, a := range empty.Actions {
-		if r, ok := a.(chartengine.RemoveChartAction); ok {
-			removed = append(removed, r.ChartID)
-		}
-	}
-	assert.ElementsMatch(t, []string{unitID, fileID}, removed)
+	assert.ElementsMatch(t, []string{unitID, fileID}, removedCharts(empty))
 	conn.units, conn.unitFiles = units, files
 	again := collectPlan(t, c, engine)
 	assert.Equal(t, map[string]string{"sample.service": "failed", "file:sample.service": "masked"}, chartStates(t, again))
@@ -244,6 +250,16 @@ func chartStates(t *testing.T, plan chartengine.Plan) map[string]string {
 		states[key] = strings.Join(active, ",")
 	}
 	return states
+}
+
+func removedCharts(plan chartengine.Plan) []string {
+	var removed []string
+	for _, action := range plan.Actions {
+		if a, ok := action.(chartengine.RemoveChartAction); ok {
+			removed = append(removed, a.ChartID)
+		}
+	}
+	return removed
 }
 
 func updates(t *testing.T, plan chartengine.Plan, id string) []chartengine.UpdateDimensionValue {
