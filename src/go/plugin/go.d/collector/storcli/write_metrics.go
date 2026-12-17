@@ -12,7 +12,8 @@ import (
 // writeMetrics writes the readings of all tracked hardware, with gaps for what the report lacks.
 func (c *Collector) writeMetrics(report *raidReport) {
 	for number, tracked := range c.hardware.controllers {
-		c.metrics.writeController(tracked, report.kind, report.controllers[number])
+		failed := report.failedControllers[number]
+		c.metrics.writeController(tracked, report.controllers[number], failed)
 	}
 	for _, tracked := range c.hardware.drives {
 		c.metrics.writeDrive(tracked, report.drives[tracked.id])
@@ -21,17 +22,8 @@ func (c *Collector) writeMetrics(report *raidReport) {
 
 // The writers take nil for a controller or a drive that has no readings in this poll.
 
-func (m *raidMetrics) writeController(
-	tracked *trackedController,
-	reportKind controllerKind,
-	controller *controllerInfo,
-) {
-	m.writeControllerHealth(tracked.labels, reportKind, controller)
-
-	// The kind of the report decides how it is read. A controller of the other kind has only its health.
-	if tracked.kind != reportKind {
-		controller = nil
-	}
+func (m *raidMetrics) writeController(tracked *trackedController, controller *controllerInfo, failed bool) {
+	m.writeControllerHealth(tracked.labels, controller, failed)
 	switch tracked.kind {
 	case kindMegaRAID:
 		m.writeControllerStatus(tracked.labels, controller)
@@ -46,21 +38,13 @@ func (m *raidMetrics) writeController(
 	}
 }
 
-func (m *raidMetrics) writeControllerHealth(
-	labels metrix.LabelSet,
-	reportKind controllerKind,
-	controller *controllerInfo,
-) {
+func (m *raidMetrics) writeControllerHealth(labels metrix.LabelSet, controller *controllerInfo, failed bool) {
 	var health string
-	if controller != nil && controller.Status.Controller != nil {
-		healthyStatus := "optimal"
-		if reportKind == kindHBA {
-			healthyStatus = "ok"
-		}
+	switch {
+	case failed:
 		health = "unhealthy"
-		if strings.EqualFold(controller.status(), healthyStatus) {
-			health = "healthy"
-		}
+	case controller != nil:
+		health = controller.health()
 	}
 	m.controllerHealth.ObserveFields(activeState(health != "", health, controllerHealthStates), labels)
 }
@@ -70,7 +54,7 @@ func (m *raidMetrics) writeControllerStatus(labels metrix.LabelSet, controller *
 	var status string
 	known := controller != nil && controller.Status.Controller != nil
 	if known {
-		status = strings.ToLower(controller.status())
+		status = strings.ToLower(*controller.Status.Controller)
 	}
 	m.controllerStatus.ObserveFields(activeState(known, status, controllerStates), labels)
 }

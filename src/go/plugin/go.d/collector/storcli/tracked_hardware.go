@@ -20,7 +20,7 @@ type trackedHardware struct {
 
 type trackedController struct {
 	labels       metrix.LabelSet
-	kind         controllerKind
+	kind         controllerKind // unknown until StorCLI can read the controller
 	hasROCSensor bool
 	bbus         []metrix.LabelSet // by BBU number
 }
@@ -40,7 +40,10 @@ func newTrackedHardware() trackedHardware {
 
 func (c *Collector) trackHardware(report *raidReport) {
 	for _, controller := range report.controllers {
-		c.trackController(controller, report.kind)
+		c.trackController(controller)
+	}
+	for number := range report.failedControllers {
+		c.trackFailedController(number)
 	}
 	// The first controller that reports a drive owns its charts, so a drive with two paths has one set of them.
 	ids := slices.SortedFunc(maps.Keys(report.drives), func(a, b driveID) int {
@@ -51,25 +54,34 @@ func (c *Collector) trackHardware(report *raidReport) {
 	}
 }
 
-func (c *Collector) trackController(controller *controllerInfo, reportKind controllerKind) {
-	number, kind := controller.Basics.Number, controller.kind()
-	tracked, ok := c.hardware.controllers[number]
-	if !ok {
-		if kind == kindUnknown {
-			return
-		}
+func (c *Collector) trackController(controller *controllerInfo) {
+	number := controller.Basics.Number
+	tracked := c.hardware.controllers[number]
+	if tracked == nil || tracked.kind == kindUnknown {
 		tracked = &trackedController{
 			labels:       c.metrics.controllerLabels(controller),
-			kind:         kind,
+			kind:         controller.kind(),
 			hasROCSensor: controller.hasROCSensor(),
 		}
 		c.hardware.controllers[number] = tracked
 	}
-	if reportKind == kindMegaRAID {
+	if tracked.kind == kindMegaRAID {
 		for bbuNumber := len(tracked.bbus); bbuNumber < len(controller.BBUs); bbuNumber++ {
 			labels := c.metrics.bbuLabels(number, bbuNumber, controller.BBUs[bbuNumber])
 			tracked.bbus = append(tracked.bbus, labels)
 		}
+	}
+}
+
+// trackFailedController gives a controller that StorCLI could not read yet a health chart.
+func (c *Collector) trackFailedController(number int) {
+	if c.hardware.controllers[number] != nil {
+		return
+	}
+	var controller controllerInfo
+	controller.Basics.Number = number
+	c.hardware.controllers[number] = &trackedController{
+		labels: c.metrics.controllerLabels(&controller),
 	}
 }
 

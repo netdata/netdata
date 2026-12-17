@@ -5,6 +5,7 @@ package storcli
 import (
 	"context"
 	"fmt"
+	"time"
 )
 
 func (c *Collector) check(ctx context.Context) error {
@@ -26,23 +27,14 @@ func (c *Collector) poll(ctx context.Context) (*raidReport, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	controllers, err := c.queryControllers(ctx)
+	report, err := c.queryControllers(ctx)
 	if err != nil {
 		return nil, err
 	}
-
-	report := newRAIDReport(controllers)
-	switch report.kind {
-	case kindMegaRAID:
-		if len(controllers[0].PhysicalDrives) > 0 {
-			if report.drives, err = c.queryDrives(ctx); err != nil {
-				return nil, err
-			}
+	if report.hasDrives() {
+		if report.drives, err = c.queryDrives(ctx, report); err != nil {
+			return nil, err
 		}
-	case kindHBA:
-		// The drives of these controllers are not monitored.
-	default:
-		return nil, fmt.Errorf("unsupported controller driver %q", controllers[0].Version.DriverName)
 	}
 	c.Debugf("found %d controllers, %d physical drives", len(report.controllers), len(report.drives))
 
@@ -50,7 +42,7 @@ func (c *Collector) poll(ctx context.Context) (*raidReport, error) {
 	return report, nil
 }
 
-func (c *Collector) queryControllers(ctx context.Context) ([]*controllerInfo, error) {
+func (c *Collector) queryControllers(ctx context.Context) (*raidReport, error) {
 	output, err := c.cli.showControllers()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -58,14 +50,21 @@ func (c *Collector) queryControllers(ctx context.Context) ([]*controllerInfo, er
 	if err != nil {
 		return nil, fmt.Errorf("query controllers: %w", err)
 	}
-	controllers, err := parseControllers(output)
+	replies, err := parseReplies[controllerInfo](output)
 	if err != nil {
 		return nil, fmt.Errorf("query controllers: %w", err)
 	}
-	return controllers, nil
+	for _, reply := range replies {
+		number := reply.CommandStatus.ControllerNumber
+		if err := reply.CommandStatus.err(); err != nil {
+			c.Limit(fmt.Sprintf("storcli:controller:%d", number), 1, time.Hour).
+				Warningf("query controllers: controller %d: %v", number, err)
+		}
+	}
+	return newRAIDReport(replies)
 }
 
-func (c *Collector) queryDrives(ctx context.Context) (map[driveID]*driveInfo, error) {
+func (c *Collector) queryDrives(ctx context.Context, report *raidReport) (map[driveID]*driveInfo, error) {
 	output, err := c.cli.showDrives()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -73,7 +72,20 @@ func (c *Collector) queryDrives(ctx context.Context) (map[driveID]*driveInfo, er
 	if err != nil {
 		return nil, fmt.Errorf("query physical drives: %w", err)
 	}
-	drives, err := parseDrives(output)
+	replies, err := parseReplies[jsonSections](output)
+	if err != nil {
+		return nil, fmt.Errorf("query physical drives: %w", err)
+	}
+	for _, reply := range replies {
+		number := reply.CommandStatus.ControllerNumber
+		// A controller without drives or enclosures also replies with a failure.
+		controller := report.controllers[number]
+		if err := reply.CommandStatus.err(); err != nil && controller != nil && controller.hasDrives() {
+			c.Limit(fmt.Sprintf("storcli:drives:%d", number), 1, time.Hour).
+				Warningf("query physical drives: controller %d: %v", number, err)
+		}
+	}
+	drives, err := parseDrives(replies)
 	if err != nil {
 		return nil, fmt.Errorf("query physical drives: %w", err)
 	}
