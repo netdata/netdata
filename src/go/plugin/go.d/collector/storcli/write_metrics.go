@@ -12,7 +12,7 @@ import (
 // writeMetrics writes the readings of all tracked hardware, with gaps for what the report lacks.
 func (c *Collector) writeMetrics(report *raidReport) {
 	for number, tracked := range c.hardware.controllers {
-		c.metrics.writeController(tracked, report.driver, report.controllers[number])
+		c.metrics.writeController(tracked, report.kind, report.controllers[number])
 	}
 	for _, tracked := range c.hardware.drives {
 		c.metrics.writeDrive(tracked, report.drives[tracked.id])
@@ -21,49 +21,58 @@ func (c *Collector) writeMetrics(report *raidReport) {
 
 // The writers take nil for a controller or a drive that has no readings in this poll.
 
-func (m *raidMetrics) writeController(tracked *trackedController, reportDriver string, controller *controllerInfo) {
-	m.writeControllerHealth(tracked.labels, reportDriver, controller)
+func (m *raidMetrics) writeController(
+	tracked *trackedController,
+	reportKind controllerKind,
+	controller *controllerInfo,
+) {
+	m.writeControllerHealth(tracked.labels, reportKind, controller)
 
-	// The driver of the report decides how it is read. A controller with the other driver has only its health.
-	if tracked.driver != reportDriver {
+	// The kind of the report decides how it is read. A controller of the other kind has only its health.
+	if tracked.kind != reportKind {
 		controller = nil
 	}
-	switch tracked.driver {
-	case driverMegaRAID:
+	switch tracked.kind {
+	case kindMegaRAID:
 		m.writeControllerStatus(tracked.labels, controller)
 		m.writeBBUStatus(tracked.labels, controller)
 		for bbuNumber, labels := range tracked.bbus {
 			m.writeBBUTemperature(labels, controller, bbuNumber)
 		}
-	case driverSAS:
+	case kindHBA:
 		if tracked.hasROCSensor {
 			m.writeROCTemperature(tracked.labels, controller)
 		}
 	}
 }
 
-func (m *raidMetrics) writeControllerHealth(labels metrix.LabelSet, reportDriver string, controller *controllerInfo) {
+func (m *raidMetrics) writeControllerHealth(
+	labels metrix.LabelSet,
+	reportKind controllerKind,
+	controller *controllerInfo,
+) {
 	var health string
-	if controller != nil {
+	if controller != nil && controller.Status.Controller != nil {
 		healthyStatus := "optimal"
-		if reportDriver == driverSAS {
+		if reportKind == kindHBA {
 			healthyStatus = "ok"
 		}
 		health = "unhealthy"
-		if strings.EqualFold(controller.Status.Controller, healthyStatus) {
+		if strings.EqualFold(controller.status(), healthyStatus) {
 			health = "healthy"
 		}
 	}
-	m.controllerHealth.ObserveFields(activeState(controller != nil, health, controllerHealthStates), labels)
+	m.controllerHealth.ObserveFields(activeState(health != "", health, controllerHealthStates), labels)
 }
 
 // writeControllerStatus leaves all states at zero for a status that is not one of them, such as "Needs Attention".
 func (m *raidMetrics) writeControllerStatus(labels metrix.LabelSet, controller *controllerInfo) {
 	var status string
-	if controller != nil {
-		status = strings.ToLower(controller.Status.Controller)
+	known := controller != nil && controller.Status.Controller != nil
+	if known {
+		status = strings.ToLower(controller.status())
 	}
-	m.controllerStatus.ObserveFields(activeState(controller != nil, status, controllerStates), labels)
+	m.controllerStatus.ObserveFields(activeState(known, status, controllerStates), labels)
 }
 
 func (m *raidMetrics) writeBBUStatus(labels metrix.LabelSet, controller *controllerInfo) {
@@ -76,8 +85,8 @@ func (m *raidMetrics) writeBBUStatus(labels metrix.LabelSet, controller *control
 
 func (m *raidMetrics) writeROCTemperature(labels metrix.LabelSet, controller *controllerInfo) {
 	temperature := math.NaN()
-	if controller != nil && controller.hasROCSensor() {
-		temperature = float64(controller.Hardware.ROCTemperature)
+	if controller != nil {
+		temperature = controller.rocTemperature()
 	}
 	observeTemperature(m.roc, labels, temperature)
 }

@@ -12,22 +12,16 @@ import (
 	"strings"
 )
 
-// The controller drivers whose reports the collector can read.
-const (
-	driverMegaRAID = "megaraid_sas"
-	driverSAS      = "mpt3sas"
-)
-
 // raidReport is what StorCLI reported in one poll. Looking up a controller or a drive it does not contain gives nil.
 type raidReport struct {
-	driver      string                  // of the first controller, decides how all controllers are read
+	kind        controllerKind          // of the first controller, decides how all controllers are read
 	controllers map[int]*controllerInfo // by controller number
 	drives      map[driveID]*driveInfo
 }
 
 func newRAIDReport(controllers []*controllerInfo) *raidReport {
 	report := &raidReport{
-		driver:      controllers[0].Version.DriverName,
+		kind:        controllers[0].kind(),
 		controllers: make(map[int]*controllerInfo),
 	}
 	for _, controller := range controllers {
@@ -35,7 +29,7 @@ func newRAIDReport(controllers []*controllerInfo) *raidReport {
 		// A failed controller replies without data, which reads as controller 0. Controller 0 keeps its own readings
 		// but takes the missing status, so it shows as unhealthy.
 		if known := report.controllers[number]; known != nil && controller.Version.DriverName == "" {
-			known.Status.Controller = controller.Status.Controller
+			known.Status.Controller = new(controller.status())
 			continue
 		}
 		report.controllers[number] = controller
