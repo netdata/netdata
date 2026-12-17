@@ -15,7 +15,7 @@ type systemdClient interface {
 }
 type systemdConnection interface {
 	Close()
-	GetManagerProperty(string) (string, error)
+	GetManagerPropertyContext(context.Context, string) (string, error)
 	GetUnitPropertyContext(ctx context.Context, unit string, propertyName string) (*dbus.Property, error)
 	ListUnitsContext(ctx context.Context) ([]dbus.UnitStatus, error)
 	ListUnitsByPatternsContext(ctx context.Context, states []string, patterns []string) ([]dbus.UnitStatus, error)
@@ -25,6 +25,7 @@ type systemdConnection interface {
 type systemdDBusClient struct{}
 
 func (systemdDBusClient) connect() (systemdConnection, error) {
+	// The context owns the connection for its entire lifetime, across polls.
 	return dbus.NewWithContext(context.Background())
 }
 

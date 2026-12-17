@@ -5,50 +5,66 @@
 package systemdunits
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
+	"time"
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
-	conn, err := c.getConnection()
+func (c *Collector) collect(ctx context.Context, check bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	conn, err := c.getConnection(ctx)
 	if err != nil {
-		return nil, err
+		return err
+	}
+	unitCount, err := c.collectUnits(ctx, conn, check)
+	if err != nil {
+		c.closeConnection()
+		return err
 	}
 
+	var fileErr error
+	if c.CollectUnitFiles && len(c.IncludeUnitFiles) > 0 && c.systemdVersion >= 230 {
+		if fileErr = c.refreshUnitFiles(ctx, conn); fileErr != nil {
+			c.closeConnection()
+			if check || unitCount == 0 || ctx.Err() != nil {
+				return fileErr
+			}
+			c.Limit("systemdunits:list-unit-files", 1, time.Hour).Warning(fileErr)
+		}
+	}
+
+	if check {
+		if unitCount == 0 && len(c.cachedUnitFiles) == 0 {
+			return errors.New("no metrics collected")
+		}
+		return nil
+	}
+	for _, file := range c.cachedUnitFiles {
+		c.metrics.writeUnitFile(file, fileErr == nil)
+	}
+	return nil
+}
+
+func (c *Collector) getConnection(ctx context.Context) (systemdConnection, error) {
+	if c.conn == nil {
+		conn, err := c.client.connect()
+		if err != nil {
+			return nil, fmt.Errorf("error on creating a connection: %w", err)
+		}
+		c.conn = conn
+	}
 	if c.systemdVersion == 0 {
-		ver, err := c.getSystemdVersion(conn)
+		ver, err := c.getSystemdVersion(ctx, c.conn)
 		if err != nil {
 			c.closeConnection()
 			return nil, err
 		}
 		c.systemdVersion = ver
-	}
-
-	mx := make(map[string]int64)
-
-	if err := c.collectUnits(mx, conn); err != nil {
-		c.closeConnection()
-		return nil, err
-	}
-
-	if c.CollectUnitFiles && len(c.IncludeUnitFiles) > 0 {
-		if err := c.collectUnitFiles(mx, conn); err != nil {
-			c.closeConnection()
-			return mx, err
-		}
-	}
-
-	return mx, nil
-}
-
-func (c *Collector) getConnection() (systemdConnection, error) {
-	if c.conn == nil {
-		conn, err := c.client.connect()
-		if err != nil {
-			return nil, fmt.Errorf("error on creating a connection: %v", err)
-		}
-		c.conn = conn
 	}
 	return c.conn, nil
 }
@@ -64,11 +80,13 @@ var reVersion = regexp.MustCompile(`[0-9][0-9][0-9]`)
 
 const versionProperty = "Version"
 
-func (c *Collector) getSystemdVersion(conn systemdConnection) (int, error) {
+func (c *Collector) getSystemdVersion(ctx context.Context, conn systemdConnection) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
+	defer cancel()
 	c.Debugf("calling function 'GetManagerProperty'")
-	version, err := conn.GetManagerProperty(versionProperty)
+	version, err := conn.GetManagerPropertyContext(ctx, versionProperty)
 	if err != nil {
-		return 0, fmt.Errorf("error on getting '%s' manager property: %v", versionProperty, err)
+		return 0, fmt.Errorf("error on getting '%s' manager property: %w", versionProperty, err)
 	}
 
 	c.Debugf("systemd version: %s", version)

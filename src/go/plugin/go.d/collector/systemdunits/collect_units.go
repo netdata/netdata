@@ -15,154 +15,80 @@ import (
 
 const transientProperty = "Transient"
 
-const (
-	// https://www.freedesktop.org/software/systemd/man/systemd.html
-	unitStateActive       = "active"
-	unitStateInactive     = "inactive"
-	unitStateActivating   = "activating"
-	unitStateDeactivating = "deactivating"
-	unitStateFailed       = "failed"
-)
+var unitStates = []string{"active", "inactive", "activating", "deactivating", "failed"}
 
-var unitStates = []string{
-	unitStateActive,
-	unitStateActivating,
-	unitStateFailed,
-	unitStateInactive,
-	unitStateDeactivating,
-}
-
-func (c *Collector) collectUnits(mx map[string]int64, conn systemdConnection) error {
-	var units []dbus.UnitStatus
-	var err error
-
-	if c.systemdVersion >= 230 {
-		// https://github.com/systemd/systemd/pull/3142
-		units, err = c.getLoadedUnitsByPatterns(conn)
-	} else {
-		units, err = c.getLoadedUnits(conn)
-	}
+func (c *Collector) collectUnits(ctx context.Context, conn systemdConnection, check bool) (int, error) {
+	units, err := c.listUnits(ctx, conn)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
-	seen := make(map[string]bool)
-
+	var transient map[string]bool
+	if c.SkipTransient {
+		transient = make(map[string]bool, len(units))
+	}
+	count := 0
 	for _, unit := range units {
+		if unit.LoadState != "loaded" {
+			continue
+		}
+		unit.Name = cleanUnitName(unit.Name)
+		if c.systemdVersion < 230 && !c.unitSr.MatchString(unit.Name) {
+			continue
+		}
 		name, typ, ok := extractUnitNameType(unit.Name)
 		if !ok {
 			continue
 		}
-
-		seen[unit.Name] = true
-
 		if c.SkipTransient {
-			if _, ok := c.unitTransient[unit.Name]; !ok {
-				prop, err := c.getUnitTransientProperty(conn, unit.Name)
+			skip, ok := c.unitTransient[unit.Name]
+			if !ok {
+				skip, err = c.isTransient(ctx, conn, unit.Name)
 				if err != nil {
-					return err
+					return 0, err
 				}
-				prop = strings.Trim(prop, "\"")
-				c.unitTransient[unit.Name] = prop == "true"
 			}
-			if c.unitTransient[unit.Name] {
+			transient[unit.Name] = skip
+			if skip {
 				continue
 			}
 		}
-
-		if !c.seenUnits[unit.Name] {
-			c.seenUnits[unit.Name] = true
-			c.addUnitCharts(name, typ)
-		}
-
-		for _, s := range unitStates {
-			mx[fmt.Sprintf("unit_%s_%s_state_%s", name, typ, s)] = 0
-		}
-		mx[fmt.Sprintf("unit_%s_%s_state_%s", name, typ, unit.ActiveState)] = 1
-	}
-
-	for k := range c.seenUnits {
-		if !seen[k] {
-			delete(c.seenUnits, k)
-			if name, typ, ok := extractUnitNameType(k); ok {
-				c.removeUnitCharts(name, typ)
-			}
+		count++
+		if !check {
+			c.metrics.writeUnit(name, typ, unit.ActiveState)
 		}
 	}
-
-	for k := range c.unitTransient {
-		if !seen[k] {
-			delete(c.unitTransient, k)
-		}
-	}
-
-	return nil
+	c.unitTransient = transient
+	c.Debugf("got total/selected %d/%d units", len(units), count)
+	return count, nil
 }
 
-func (c *Collector) getLoadedUnits(conn systemdConnection) ([]dbus.UnitStatus, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), c.Timeout.Duration())
+func (c *Collector) listUnits(ctx context.Context, conn systemdConnection) ([]dbus.UnitStatus, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
 	defer cancel()
-
-	c.Debugf("calling function 'ListUnits'")
+	// ListUnitsByPatterns was added in systemd 230.
+	if c.systemdVersion >= 230 {
+		units, err := conn.ListUnitsByPatternsContext(ctx, unitStates, c.Include)
+		if err != nil {
+			return nil, fmt.Errorf("error on ListUnitsByPatterns: %w", err)
+		}
+		return units, nil
+	}
 	units, err := conn.ListUnitsContext(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("error on ListUnits: %v", err)
+		return nil, fmt.Errorf("error on ListUnits: %w", err)
 	}
-
-	for i := range units {
-		units[i].Name = cleanUnitName(units[i].Name)
-	}
-
-	loaded := units[:0]
-	for _, unit := range units {
-		if unit.LoadState == "loaded" && c.unitSr.MatchString(unit.Name) {
-			loaded = append(loaded, unit)
-		}
-	}
-
-	c.Debugf("got total/loaded %d/%d units", len(units), len(loaded))
-
-	return loaded, nil
+	return units, nil
 }
 
-func (c *Collector) getLoadedUnitsByPatterns(conn systemdConnection) ([]dbus.UnitStatus, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), c.Timeout.Duration())
+func (c *Collector) isTransient(ctx context.Context, conn systemdConnection, unit string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
 	defer cancel()
-
-	c.Debugf("calling function 'ListUnitsByPatterns'")
-
-	units, err := conn.ListUnitsByPatternsContext(ctx, unitStates, c.Include)
-	if err != nil {
-		return nil, fmt.Errorf("error on ListUnitsByPatterns: %v", err)
-	}
-
-	for i := range units {
-		units[i].Name = cleanUnitName(units[i].Name)
-	}
-
-	loaded := units[:0]
-	for _, unit := range units {
-		if unit.LoadState == "loaded" {
-			loaded = append(loaded, unit)
-		}
-	}
-	c.Debugf("got total/loaded %d/%d units", len(units), len(loaded))
-
-	return loaded, nil
-}
-
-func (c *Collector) getUnitTransientProperty(conn systemdConnection, unit string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), c.Timeout.Duration())
-	defer cancel()
-
-	c.Debugf("calling function 'GetUnitProperty' for unit '%s'", unit)
-
 	prop, err := conn.GetUnitPropertyContext(ctx, unit, transientProperty)
 	if err != nil {
-		return "", fmt.Errorf("error on GetUnitProperty: %v", err)
+		return false, fmt.Errorf("error on GetUnitProperty: %w", err)
 	}
-
-	return prop.Value.String(), nil
+	return strings.Trim(prop.Value.String(), "\"") == "true", nil
 }
 
 func extractUnitNameType(name string) (string, string, bool) {
