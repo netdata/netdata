@@ -411,6 +411,13 @@ def cross_runner(task, root, env, target, cc, cxx, nm):
     return runner, tools
 
 
+def dependency_directories(output):
+    """Older Cargo collects libraries in deps; newer Cargo gives each build unit its own folder."""
+    if (output / "deps").is_dir():
+        return [output / "deps"]
+    return sorted({path.parent for path in (output / "build").glob("*/*/out/*.rlib")})
+
+
 def build_static(task, profile, common, root, env):
     built = command(
         task,
@@ -550,8 +557,12 @@ def qualify(profiles, sanitizers, abort_check, cross_target=None):
         def rust_inputs(rlib=rlib, output=output):
             return [
                 rlib,
-                *sorted((output / "deps").glob("*.rlib")),
-                *sorted((output / "deps").glob("*.so")),
+                *(
+                    path
+                    for folder in dependency_directories(output)
+                    for pattern in ("*.rlib", "*.so")
+                    for path in sorted(folder.glob(pattern))
+                ),
             ]
 
         rust_hashes = {
@@ -583,8 +594,11 @@ def qualify(profiles, sanitizers, abort_check, cross_target=None):
                 task / "layout.rs",
                 "--extern",
                 "netdata_promql_engine=" + str(rlib),
-                "-L",
-                "dependency=" + str(directory(output / "deps")),
+                *(
+                    argument
+                    for folder in dependency_directories(output)
+                    for argument in ("-L", "dependency=" + str(directory(folder)))
+                ),
                 "-o",
                 rust_probe,
             ],
