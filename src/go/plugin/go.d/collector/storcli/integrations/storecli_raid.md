@@ -62,7 +62,6 @@ The job does not start when StorCLI is missing, fails, does not answer in time, 
 
 - Only controllers with the driver `megaraid_sas` (MegaRAID) or `mpt3sas` (SAS HBA) are supported. The job does not start if StorCLI reports another `Driver Name` for the first controller. On FreeBSD, MegaRAID controllers can have the `mrsas` driver, which is not supported.
 - The first controller decides how all of them are read. On a host with both MegaRAID controllers and HBAs, the controllers of the other kind show as unhealthy. If the first controller is an HBA or has no drives, the drives of the other controllers are not monitored.
-- A MegaRAID controller without a BBU can show its BBU as `unhealthy` and raise the `storcli_controller_bbu_status` alert. If StorCLI reports `BBU Status` as `NA` on your host, silence this alert.
 - The BBU temperature is collected only for batteries, not for CacheVault modules.
 - If StorCLI cannot read one of the controllers after the first, that controller has gaps and controller `0` shows as unhealthy.
 - Drives without a World Wide Name in the StorCLI output are not monitored.
@@ -227,7 +226,7 @@ A reading that StorCLI does not report leaves a gap, not a zero.
 
 ### Per controller
 
-One controller. The status and BBU charts exist only for MegaRAID controllers, the ROC (RAID-on-Chip) temperature chart only for HBAs. With a status other than the four below, such as `Needs Attention`, all dimensions of the status chart are zero and the controller is unhealthy.
+One controller. The status and BBU charts exist only for MegaRAID controllers, the ROC (RAID-on-Chip) temperature chart only for HBAs. With a status other than the four below, such as `Needs Attention`, all dimensions of the status chart are zero and the controller is unhealthy. The BBU status is `na` when the controller has no BBU.
 
 
 Labels:

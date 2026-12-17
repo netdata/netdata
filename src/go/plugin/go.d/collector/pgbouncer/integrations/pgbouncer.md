@@ -28,7 +28,7 @@ Monitor PgBouncer: client and server connections, wait times, transactions, quer
 |:---|:---|
 | Client connections | Active and waiting clients of every database, and how much of the `max_client_conn` limit all clients use. |
 | Server connections | Connections to PostgreSQL by state, and how much of the `max_db_connections` limit every database uses. |
-| Wait times | Time that clients spend waiting for a server connection, and how long the first client in the queue has waited. |
+| Wait times | Time that clients spend waiting for a server connection, and how long the longest current wait has lasted. |
 | Transactions and queries | How many run, and how long they take. |
 | Traffic | Data received from the clients of every database and sent to them. |
 
@@ -307,7 +307,9 @@ Metrics grouped by *scope*.
 
 The scope defines the instance that the metric belongs to. An instance is uniquely identified by a set of labels.
 
-- Charts of a database add up the values of all its users.
+- Charts of a database cover all its users. Connections, transactions, queries, and traffic add up, and the max wait time is the longest wait of any user.
+- The average transaction and query times come from PgBouncer, which calculates them over its last one to two `stats_period` intervals, 60 seconds each by default. They are zero when nothing finished in that time.
+- Server connections busy with canceling a query (`active_cancel` and `being_canceled`) appear with PgBouncer 1.18 or later.
 - Server connections utilization stays at zero for a database without a limit, which is the default (`max_db_connections = 0`).
 - The `pgbouncer` database is the admin console, which Netdata itself uses.
 
@@ -342,7 +344,7 @@ Metrics:
 | Metric | Description | Dimensions | Unit |
 |:------|:------------|:----------|:----|
 | pgbouncer.db_client_connections | Database client connections | active, waiting, cancel_req | connections |
-| pgbouncer.db_server_connections | Database server connections | active, idle, used, tested, login | connections |
+| pgbouncer.db_server_connections | Database server connections | active, idle, used, tested, login, active_cancel, being_canceled | connections |
 | pgbouncer.db_server_connections_utilization | Database server connections utilization | used | percentage |
 | pgbouncer.db_clients_wait_time | Database clients wait time | time | seconds |
 | pgbouncer.db_client_max_wait_time | Database client max wait time | time | seconds |
