@@ -154,7 +154,7 @@ modules:
               unit: seconds
               chart_type: line
               dimensions:
-                - name: root_delay
+                - name: root_dispersion
             - name: chrony.last_offset
               availability: []
               description: Offset on the last clock update
