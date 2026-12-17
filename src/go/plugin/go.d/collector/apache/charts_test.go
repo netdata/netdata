@@ -72,7 +72,7 @@ func TestCollector_ChartsHaveNoLabels(t *testing.T) {
 // Apache reports the averages in requests and bytes, and the charts can have larger units.
 func TestCollector_ChartsShowReportedAverages(t *testing.T) {
 	c, _ := newTestCollector(t, dataPreforkExtendedStatus)
-	dimensions := shownDimensions(collectPlan(t, c, newTestEngine(t, c)))
+	dimensions := shownDimensions(collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c)))
 
 	reported := map[string]float64{
 		"reqpersec/requests": 169.781, // ReqPerSec
