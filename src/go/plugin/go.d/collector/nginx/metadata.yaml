@@ -73,14 +73,13 @@ modules:
         list:
           - title: Enable the NGINX status page
             description: |
-              Netdata reads its data from the status page, which NGINX does not have by default.
+              Netdata reads its data from the status page, which NGINX does not have by default. These steps add the page on its own port, 8080, so your sites are not affected.
 
-              1. Create the file `/etc/nginx/conf.d/stub_status.conf`:
+              1. Create the file `/etc/nginx/conf.d/stub_status.conf`. If NGINX or another program already uses port 8080, choose another port.
 
                  ```nginx
                  server {
-                     listen 80;
-                     server_name 127.0.0.1;
+                     listen 127.0.0.1:8080;
 
                      location = /stub_status {
                          stub_status;
@@ -91,9 +90,7 @@ modules:
                  }
                  ```
 
-                 This server block receives only the requests for `http://127.0.0.1`. If you use that address to open one of your sites, add only the `location` block to the `server` block of that site instead.
-
-                 `allow` and `deny` accept only requests from the same host. If Netdata runs on another host, or NGINX runs in a container, use other addresses: in `server_name`, the host name or address that Netdata requests, and in `allow`, the address that its requests come from.
+                 The page accepts only requests from the same host. If Netdata runs on another host, or NGINX runs in a container, change the `listen` line to `listen 8080;`, and in `allow` enter the address that the requests of Netdata come from.
 
               2. Check the configuration and reload NGINX. The reload does not interrupt requests in progress:
 
@@ -106,10 +103,12 @@ modules:
               3. Request the page from the Netdata host. It must start with `Active connections:`.
 
                  ```bash
-                 curl http://127.0.0.1/stub_status
+                 curl http://127.0.0.1:8080/stub_status
                  ```
 
-              4. Restart Netdata. A job that could not read the page before does not try again by itself.
+                 If it does not, search the NGINX error log for `bind()`. The message `Address already in use` means that another program uses the port, and NGINX still runs with its previous configuration.
+
+              4. Restart Netdata. It finds the page by itself on port 80 or 8080 of the same host. In all other cases, add a job with the address of the page in `url`.
       configuration:
         file:
           name: go.d/nginx.conf
@@ -156,7 +155,9 @@ modules:
               required: false
               group: Request
               detailed_description: |
-                By default, requests use HTTP/1.1. NGINX accepts HTTP/2 in a server block with the line [`http2 on`](https://nginx.org/en/docs/http/ngx_http_v2_module.html). HTTP/2 requests always go directly to NGINX, even if you set `proxy_url` or the proxy environment variables.
+                By default, requests use HTTP/1.1. To accept HTTP/2, NGINX 1.25.1 or later needs the line [`http2 on`](https://nginx.org/en/docs/http/ngx_http_v2_module.html), and earlier versions need the `http2` parameter in the `listen` line. If `url` starts with `http://`, put `http2 on` in the default server block of the port, because NGINX ignores it in the other ones.
+
+                HTTP/2 requests always go directly to NGINX, even if you set `proxy_url` or the proxy environment variables.
 
             - name: username
               description: Username for HTTP basic authentication.
@@ -248,17 +249,17 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: NGINX on the same host, with the status page at its usual address.
+              description: NGINX on the same host, with the status page from Prerequisites.
               config: |
                 jobs:
                   - name: local
-                    url: http://127.0.0.1/stub_status
+                    url: http://127.0.0.1:8080/stub_status
             - name: HTTP authentication
               description: Basic HTTP authentication. The password comes from the environment of the Netdata service.
               config: |
                 jobs:
                   - name: local
-                    url: http://127.0.0.1/stub_status
+                    url: http://127.0.0.1:8080/stub_status
                     username: netdata
                     password: ${env:NGINX_STATUS_PASSWORD}
             - name: Status page of one site
@@ -292,10 +293,10 @@ modules:
               config: |
                 jobs:
                   - name: local
-                    url: http://127.0.0.1/stub_status
+                    url: http://127.0.0.1:8080/stub_status
 
                   - name: remote
-                    url: http://192.0.2.1/stub_status
+                    url: http://192.0.2.1:8080/stub_status
     troubleshooting:
       errors:
         list:
@@ -310,14 +311,16 @@ modules:
               ```
 
               If NGINX starts later than Netdata, also set `autodetection_retry`.
-          - error: "error on HTTP request to '`url`': Get \"`url`\": context deadline exceeded"
+          - error: "error on HTTP request to '`url`': Get \"`url`\": net/http: request canceled (Client.Timeout exceeded while awaiting headers)"
             cause: |
-              Netdata got no answer within `timeout`. The address is wrong, a firewall drops the requests, or NGINX is too busy to answer. The message can also be `request canceled (Client.Timeout exceeded while awaiting headers)`.
+              NGINX did not answer within `timeout`. The message can also be `context deadline exceeded`.
+
+              If the message contains `while waiting for connection` or `i/o timeout`, Netdata could not even connect. The address is wrong, or a firewall drops the requests.
             fix: |
               Send the request from the Netdata host, and see how long it takes:
 
               ```bash
-              curl -w '%{time_total}\n' http://127.0.0.1/stub_status
+              curl -w '%{time_total}\n' http://127.0.0.1:8080/stub_status
               ```
 
               If it succeeds but is slow, increase `timeout`. If it never finishes, check the address and the firewall.
@@ -325,7 +328,7 @@ modules:
             cause: |
               NGINX closed the connection without an answer. The server block that received the request probably has the line `return 444`. It is often used to reject requests that do not name one of your sites.
             fix: |
-              Add the server block from Prerequisites. Requests for `127.0.0.1` then reach the status page. Reload NGINX, and then restart Netdata.
+              Follow the steps under Prerequisites. The status page then has its own port, where the rules of your sites do not apply. Set `url` to the new address, and then restart Netdata.
           - error: "error on HTTP request to '`url`': Get \"`url`\": dial tcp: lookup `host`: no such host"
             cause: |
               The Netdata host cannot resolve the host name in `url`.
@@ -335,9 +338,9 @@ modules:
             when: |
               `url` starts with `http://`, and the second address in the message starts with `https://`.
             cause: |
-              A site redirects all requests to HTTPS, so the request does not reach the status page.
+              A site redirects all requests to HTTPS, so the request does not reach the status page. With `not_follow_redirects: yes`, the message ends with `redirect` instead.
             fix: |
-              Add the server block from Prerequisites, which does not redirect. Reload NGINX, and then restart Netdata.
+              Follow the steps under Prerequisites. The status page then has its own port, where the rules of your sites do not apply. Set `url` to the new address, and then restart Netdata.
           - error: "error on HTTP request to '`url`': Get \"`url`\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
             cause: |
               NGINX uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
@@ -353,6 +356,11 @@ modules:
               `url` starts with `https://`, but NGINX uses plain HTTP on this port.
             fix: |
               Start `url` with `http://`, or use the HTTPS port of NGINX.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": http2: failed reading the frame payload: `reason`"
+            cause: |
+              The option `force_http2` is set, but NGINX does not accept HTTP/2 at this address. With an `https://` address, the message is `remote error: tls: no application protocol`.
+            fix: |
+              Remove `force_http2` from the job. NGINX accepts HTTP/1.1 at the same address. If you need HTTP/2, see the option `force_http2` for how to enable it in NGINX.
           - error: "GET '`url`' returned HTTP status code: 400"
             cause: |
               `url` starts with `http://`, but NGINX uses HTTPS on this port.
@@ -399,13 +407,15 @@ modules:
             cause: |
               NGINX answered, but with a page of one of your sites. Single-page applications do this: they return their start page for every path that does not exist.
             fix: |
-              Add the server block from Prerequisites, or correct the path in `url`. Check what NGINX returns. It must start with `Active connections:`.
+              If you already have a status page, correct its address in `url`. Otherwise, follow the steps under Prerequisites. The status page then has its own port, where the rules of your sites do not apply.
+
+              Check the address with `curl`. The answer must start with `Active connections:`.
 
               ```bash
-              curl http://127.0.0.1/stub_status
+              curl http://127.0.0.1:8080/stub_status
               ```
 
-              Then restart Netdata.
+              Then set `url` to this address, and restart Netdata.
           - error: "the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
             cause: |
               The value of `url` has no scheme, for example `127.0.0.1:8080/stub_status`, its port is not a number, or the user name or password in it contains a special character such as `/` or `%`. The message does not quote `url`, because it can contain a password.
@@ -413,7 +423,7 @@ modules:
               Start `url` with `http://` or `https://`. If it contains a user name and password, remove them and set `username` and `password` instead.
           - error: "error on HTTP request to '`url`': Get \"`url`\": unsupported protocol scheme \"`scheme`\""
             cause: |
-              The value of `url` does not start with `http://` or `https://`, for example `127.0.0.1/stub_status`.
+              The value of `url` does not start with `http://` or `https://`, for example `127.0.0.1/stub_status`. If it contains a user name and password, the message is `the URL must start with 'http://' or 'https://'`.
             fix: |
               Start `url` with `http://` or `https://`: `http://127.0.0.1/stub_status`.
           - error: "bearer token file: open \"`path`\": `reason`"
@@ -430,7 +440,7 @@ modules:
             cause: |
               The job failed, and it uses a secret reference such as `${env:NGINX_STATUS_PASSWORD}`. Netdata hides the details of every error of such a job, because they can contain the secret.
             fix: |
-              To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
+              To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). If the status page requires a login, the status code 401 is normal for the copy. Remove the copy when you have the reason.
           - error: "Requests for `/stub_status` fill the access log of NGINX"
             cause: |
               NGINX logs the request that Netdata sends every time it collects data.
