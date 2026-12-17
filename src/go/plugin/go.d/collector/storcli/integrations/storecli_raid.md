@@ -26,7 +26,7 @@ Monitor Broadcom and LSI storage controllers with StorCLI: controller health, ph
 
 - **MegaRAID controllers**: health, status, and the condition of the backup battery (BBU), with its temperature.
 - **Physical drives** of MegaRAID controllers: the rates of media errors, other errors, and predicted failures, the S.M.A.R.T. alert status, and the temperature. The charts of each drive are labeled with its World Wide Name, enclosure, slot, and media type.
-- **SAS host bus adapters (HBAs)**: health and the temperature of the controller chip. Their drives are not monitored: use the [S.M.A.R.T. collector](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/smartctl/integrations/s.m.a.r.t..md) for them.
+- **SAS host bus adapters (HBAs)**: health and the temperature of the controller chip. Their drives are usually not monitored (see Limits): use the [S.M.A.R.T. collector](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/smartctl/integrations/s.m.a.r.t..md) for them.
 
 For older MegaRAID controllers that StorCLI does not support, use the [MegaCLI collector](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/megacli/integrations/megacli_megaraid.md).
 
@@ -34,7 +34,7 @@ For older MegaRAID controllers that StorCLI does not support, use the [MegaCLI c
 Every collection runs up to two StorCLI queries on all controllers:
 
 - `storcli /cALL show all J nolog` reads the controllers and their BBUs.
-- `storcli /cALL/eALL/sALL show all J nolog` reads the physical drives. It runs only if the first controller is a MegaRAID controller with drives.
+- `storcli /cALL/eALL/sALL show all J nolog` reads the physical drives. It runs only if the host has a MegaRAID controller with drives.
 
 On Linux and BSD, StorCLI runs as root through `ndsudo`, a Netdata helper that runs a fixed set of privileged commands, so no `sudo` setup is needed. On Windows, Netdata runs it directly.
 
@@ -56,16 +56,18 @@ This collector only supports collecting metrics from a single instance of this i
 
 The stock configuration runs one `storcli` job that queries all controllers of the host.
 
-The job does not start when StorCLI is missing, fails, does not answer in time, or reports a controller driver that is not supported. It does not log the reason: to see it, run the collector in debug mode (see Diagnostics). After you fix the cause, for example by installing StorCLI, restart Netdata.
+The job does not start when StorCLI is missing, fails, does not answer in time, or reports only controllers with a driver that is not supported. It does not log the reason: to see it, run the collector in debug mode (see Diagnostics). After you fix the cause, for example by installing StorCLI, restart Netdata.
 
 
 #### Limits
 
-- The job does not start if the first controller has a driver that is not in the table below.
+- Controllers with a driver that is not in the table below are not monitored.
 - Some newer StorCLI versions, such as 007.3503, do not report the status of HBAs. These HBAs have no health status, so the health alert does not cover them.
-- The first controller decides how all of them are read. On a host with both MegaRAID controllers and HBAs, the controllers of the other kind show as unhealthy. If the first controller is an HBA or has no drives, the drives of the other controllers are not monitored.
+- If StorCLI cannot read a controller, that controller shows as unhealthy and its other charts have gaps. If StorCLI cannot read any controller, all charts have gaps.
+- A controller that StorCLI has not been able to read since Netdata started has only the health chart, without its model and driver.
+- The drives of an HBA are monitored only if they are in an enclosure and the host also has a MegaRAID controller with drives.
+- If StorCLI cannot read the drives of a controller, the charts of these drives have gaps. The charts of the controller are not affected.
 - The BBU temperature is collected only for batteries, not for CacheVault modules.
-- If StorCLI cannot read one of the controllers after the first, that controller has gaps and controller `0` shows as unhealthy.
 - Drives without a World Wide Name in the StorCLI output are not monitored.
 - A drive connected to two controllers has one set of charts, from the first controller that reported it.
 - A drive or an HBA has a temperature chart only if it reported a temperature when Netdata first saw it.
@@ -265,7 +267,7 @@ Metrics:
 
 ### Per physical drive
 
-One physical drive of a MegaRAID controller.
+One physical drive of a MegaRAID controller, or of an HBA in the case described in Limits.
 
 Labels:
 
@@ -464,23 +466,33 @@ Run the query that failed as root, or as Administrator on Windows, `storcli /cAL
 
 #### query controllers: StorCLI reported status "Failure", description "`description`"
 
-**When**
-
-The message starts with `query physical drives` if the query of the drives failed.
-
 **Cause**
 
-StorCLI works but could not answer for the first controller. The description tells why, for example that it found no controller. The host has none that StorCLI supports, or the driver of the controller is not loaded.
+StorCLI works but could not answer for any controller. The description tells why, for example that it found no controller. The host has none that StorCLI supports, or the driver of the controller is not loaded.
 
 **Fix**
 
 Run `storcli show nolog` as root, or as Administrator on Windows, to check that it lists the controller. If it does not, check that the operating system detects it, for example with `lspci | grep -iE 'raid|sas'` on Linux. For an older MegaRAID controller, use MegaCLI and the MegaCLI collector.
 
+#### query controllers: controller `number`: StorCLI reported status "Failure", description "`description`"
+
+**When**
+
+The message starts with `query physical drives` if only the drives of the controller could not be read.
+
+**Cause**
+
+StorCLI could not read this controller. It shows as unhealthy and its other charts have gaps, or only the charts of its drives have gaps. The other controllers are not affected.
+
+**Fix**
+
+Run the query that failed as root, or as Administrator on Windows, `storcli /cALL show all nolog` or `storcli /cALL/eALL/sALL show all nolog`, and follow the message it prints for this controller. Check the system log for controller errors, for example with `dmesg` on Linux.
+
 #### unsupported controller driver "`name`"
 
 **Cause**
 
-StorCLI works, but the first controller has a driver that the collector does not know. The supported drivers are listed in Limits.
+StorCLI works, but none of the controllers it can read has a driver that the collector knows. The supported drivers are listed in Limits.
 
 **Fix**
 

@@ -415,7 +415,7 @@ Metrics grouped by *scope*.
 
 The scope defines the instance that the metric belongs to. An instance is uniquely identified by a set of labels.
 
-- Every metric is per second if CockroachDB counts it since the start of the node, such as statements or bytes. The exceptions are the two charts of DDL statements, which show the total since the start.
+- Every metric is per second if CockroachDB counts it since the start of the node, such as statements or bytes.
 - The host disk and network charts cover all the traffic of the host, not only that of CockroachDB.
 - A dimension is missing when the node does not report its metric. CockroachDB 23.1 and later do not report queued distributed SQL flows, for example, and 21.1 and later do not report applied range snapshots under the names in this table.
 
@@ -539,7 +539,7 @@ One row per statement and application. Statements that differ only in their valu
 | query | string |  |  | Text of the statement, with `_` in place of the values. |
 | database | string |  |  | Database of the session that ran the statement. |
 | application | string |  |  | Name that the client set in `application_name`. Names that start with `$ internal` are CockroachDB itself. |
-| statementType | string |  | hidden | Kind of statement. Empty on CockroachDB 22.2 and later. |
+| statementType | string |  | hidden | Kind of statement: `DDL`, `DML`, `DCL`, or `TCL`. |
 | distributed | string |  | hidden | `true` when several nodes executed the statement together. |
 | fullScan | string |  | hidden | `true` when the statement read a whole table or index. An index can often avoid that. |
 | implicitTxn | string |  | hidden | `true` when the statement ran on its own, without `BEGIN`. |
