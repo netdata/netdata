@@ -6,65 +6,109 @@ package systemdunits
 
 import (
 	"math"
-	"path/filepath"
-	"slices"
 	"strings"
-
-	"github.com/coreos/go-systemd/v22/dbus"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-type metrics struct {
-	meter      metrix.SnapshotMeter
-	unit       metrix.StateSetInstrument
-	unitPoints map[string]metrix.StateSetPoint
-	file       metrix.SnapshotMeasureSetGauge
+// unitMetrics reports 1 for the current state of a unit or a unit file and 0 for its other states. A state without a
+// dimension is reported as 0 for all of them.
+type unitMetrics struct {
+	meter metrix.SnapshotMeter
+
+	unitState       metrix.StateSetInstrument
+	unitStatePoints map[string]metrix.StateSetPoint
+
+	// Unlike a state set, a measure set can report that the state is unknown.
+	unitFileState        metrix.SnapshotMeasureSetGauge
+	unitFileStatePoints  map[string]metrix.MeasureSetPoint
+	otherUnitFileState   metrix.MeasureSetPoint
+	unknownUnitFileState metrix.MeasureSetPoint
 }
 
-func newMetrics(store metrix.CollectorStore) metrics {
+func newUnitMetrics(store metrix.CollectorStore) unitMetrics {
 	meter := store.Write().SnapshotMeter("")
-	// Each poll reuses the same five immutable state points for all units.
-	points := make(map[string]metrix.StateSetPoint, len(unitStates))
+
+	// All units share these points, so that a collection does not create one for every unit.
+	unitStatePoints := make(map[string]metrix.StateSetPoint, len(unitStates))
 	for _, state := range unitStates {
-		points[state] = metrix.StateSetPoint{States: map[string]bool{state: true}}
-	}
-
-	fields := make([]metrix.MeasureFieldSpec, len(unitFileStates))
-	for i, state := range unitFileStates {
-		fields[i].Name = strings.ReplaceAll(state, "-", "_")
-	}
-	return metrics{
-		meter:      meter,
-		unit:       meter.StateSet("unit_state", metrix.WithStateSetStates(unitStates...)),
-		unitPoints: points,
-		file:       meter.MeasureSetGauge("unit_file_state", metrix.WithMeasureSetFields(fields...)),
-	}
-}
-
-func (m *metrics) writeUnit(name, typ, state string) {
-	labels := m.meter.LabelSet(
-		metrix.Label{Key: "unit_name", Value: name},
-		metrix.Label{Key: "unit_type", Value: typ},
-	)
-	// An unrecognized state leaves all the published indicators at zero.
-	m.unit.ObserveStateSet(m.unitPoints[state], labels)
-}
-
-func (m *metrics) writeUnitFile(file dbus.UnitFile, available bool) {
-	labels := m.meter.LabelSet(
-		metrix.Label{Key: "unit_file_name", Value: filepath.Base(file.Path)},
-		metrix.Label{Key: "unit_file_type", Value: strings.TrimPrefix(filepath.Ext(file.Path), ".")},
-	)
-	var values [len(unitFileStates)]float64
-	if !available {
-		// A failed refresh is a gap for every cached file. Only a successful list
-		// can retire a file, and a StateSet cannot express missing values.
-		for i := range values {
-			values[i] = math.NaN()
+		unitStatePoints[state] = metrix.StateSetPoint{
+			States: map[string]bool{state: true},
 		}
-	} else if i := slices.Index(unitFileStates[:], strings.ToLower(file.Type)); i >= 0 {
-		values[i] = 1
 	}
-	m.file.ObservePoint(metrix.MeasureSetPoint{Values: values[:]}, labels)
+
+	unitFileFields := make([]metrix.MeasureFieldSpec, len(unitFileStates))
+	unitFileStatePoints := make(map[string]metrix.MeasureSetPoint, len(unitFileStates))
+	unknown := make([]metrix.SampleValue, len(unitFileStates))
+	for i, state := range unitFileStates {
+		unitFileFields[i].Name = strings.ReplaceAll(state, "-", "_")
+
+		values := make([]metrix.SampleValue, len(unitFileStates))
+		values[i] = 1
+		unitFileStatePoints[state] = metrix.MeasureSetPoint{
+			Values: values,
+		}
+
+		unknown[i] = math.NaN()
+	}
+
+	return unitMetrics{
+		meter:               meter,
+		unitState:           meter.StateSet("unit_state", metrix.WithStateSetStates(unitStates...)),
+		unitStatePoints:     unitStatePoints,
+		unitFileState:       meter.MeasureSetGauge("unit_file_state", metrix.WithMeasureSetFields(unitFileFields...)),
+		unitFileStatePoints: unitFileStatePoints,
+		otherUnitFileState: metrix.MeasureSetPoint{
+			Values: make([]metrix.SampleValue, len(unitFileStates)),
+		},
+		unknownUnitFileState: metrix.MeasureSetPoint{
+			Values: unknown,
+		},
+	}
+}
+
+func (m *unitMetrics) writeUnits(units []unit) {
+	for _, u := range units {
+		labels := m.meter.LabelSet(
+			metrix.Label{
+				Key:   "unit_name",
+				Value: u.name,
+			},
+			metrix.Label{
+				Key:   "unit_type",
+				Value: u.typ,
+			},
+		)
+		m.unitState.ObserveStateSet(m.unitStatePoints[u.state], labels)
+	}
+}
+
+func (m *unitMetrics) writeUnitFiles(files []unitFile) {
+	for _, file := range files {
+		point, ok := m.unitFileStatePoints[file.state]
+		if !ok {
+			point = m.otherUnitFileState
+		}
+		m.unitFileState.ObservePoint(point, m.unitFileLabels(file))
+	}
+}
+
+// writeUnitFileGaps keeps the charts of the unit files and leaves gaps in them.
+func (m *unitMetrics) writeUnitFileGaps(files []unitFile) {
+	for _, file := range files {
+		m.unitFileState.ObservePoint(m.unknownUnitFileState, m.unitFileLabels(file))
+	}
+}
+
+func (m *unitMetrics) unitFileLabels(file unitFile) metrix.LabelSet {
+	return m.meter.LabelSet(
+		metrix.Label{
+			Key:   "unit_file_name",
+			Value: file.name,
+		},
+		metrix.Label{
+			Key:   "unit_file_type",
+			Value: file.typ,
+		},
+	)
 }

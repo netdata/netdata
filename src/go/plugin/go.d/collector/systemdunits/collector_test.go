@@ -6,18 +6,15 @@ package systemdunits
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"os"
-	"path/filepath"
-	"slices"
+	"strings"
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/coreos/go-systemd/v22/dbus"
-	godbus "github.com/godbus/dbus/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -32,42 +29,35 @@ func Test_testDataIsValid(t *testing.T) {
 		"dataConfigJSON": dataConfigJSON,
 		"dataConfigYAML": dataConfigYAML,
 	} {
-		require.NotNil(t, data, name)
+		require.NotEmpty(t, data, name)
 	}
 }
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, New(), dataConfigJSON, dataConfigYAML)
+	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
 }
 
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
-		config   Config
-		wantFail bool
+		include []string
+		wantErr bool
 	}{
-		"success on default config": {
-			config: New().Config,
-		},
-		"success when 'include' option set": {
-			config: Config{
-				Include: []string{"*"},
-			},
-		},
-		"fails when 'include' option not set": {
-			wantFail: true,
-			config:   Config{Include: []string{}},
-		},
+		"default patterns": {include: New().Include},
+		"no patterns":      {include: []string{}, wantErr: true},
+		"invalid pattern":  {include: []string{"ssh[.service"}, wantErr: true},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
+			c := New()
+			c.Include = test.include
 
-			if test.wantFail {
-				assert.Error(t, collr.Init(t.Context()))
+			err := c.Init(t.Context())
+
+			if test.wantErr {
+				assert.Error(t, err)
 			} else {
-				assert.NoError(t, collr.Init(t.Context()))
+				assert.NoError(t, err)
 			}
 		})
 	}
@@ -75,335 +65,528 @@ func TestCollector_Init(t *testing.T) {
 
 func TestCollector_Check(t *testing.T) {
 	tests := map[string]struct {
-		version  int
-		pattern  string
-		files    bool
-		wantFail bool
+		version          int
+		include          string
+		collectUnitFiles bool
+		wantErr          string
 	}{
-		"default selection":            {version: 230, pattern: "*.service"},
-		"local filtering":              {version: 229, pattern: "*.service"},
-		"nothing matches":              {version: 230, pattern: "*.unknown", wantFail: true},
-		"only files match":             {version: 230, pattern: "*.unknown", files: true},
-		"files unavailable before 230": {version: 229, pattern: "*.unknown", files: true, wantFail: true},
+		"units match":                  {version: 257, include: "*.service"},
+		"only unit files match":        {version: 257, include: "*.timer", collectUnitFiles: true},
+		"only unit files match on 230": {version: 230, include: "*.timer", collectUnitFiles: true},
+		"nothing matches":              {version: 257, include: "*.timer", wantErr: "no matching units or unit files"},
+		"units match on old systemd":   {version: 229, include: "*.service"},
+		"no unit files on old systemd": {
+			version:          229,
+			include:          "*.timer",
+			collectUnitFiles: true,
+			wantErr:          "no matching units or unit files",
+		},
 	}
-	for name, tt := range tests {
+
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			c, conn := newTestCollector(t, tt.version)
-			c.Include = []string{tt.pattern}
-			c.CollectUnitFiles = tt.files
+			c := newTestCollector(t, &fakeSystemd{
+				version:   test.version,
+				units:     []dbus.UnitStatus{loadedUnit("ssh.service", "active")},
+				unitFiles: []dbus.UnitFile{installedUnitFile("ssh.service", "enabled")},
+			})
+			c.Include = []string{test.include}
+			c.CollectUnitFiles = test.collectUnitFiles
 			require.NoError(t, c.Init(t.Context()))
+
 			err := c.Check(t.Context())
-			if tt.wantFail {
-				require.Error(t, err)
+
+			if test.wantErr != "" {
+				assert.EqualError(t, err, test.wantErr)
 			} else {
-				require.NoError(t, err)
+				assert.NoError(t, err)
 			}
-			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
-			assert.Equal(t, tt.files && tt.version >= 230, conn.fileCalls > 0)
 		})
 	}
 }
 
-func TestCollector_Errors(t *testing.T) {
+func TestCollector_Collect(t *testing.T) {
 	tests := map[string]struct {
-		fail      func(*mockConn)
-		operation string
+		systemd fakeSystemd
+		config  func(*Config)
+		want    map[string]string
 	}{
-		"connection":       {func(m *mockConn) { m.errOnConnect = true }, "connection"},
-		"manager property": {func(m *mockConn) { m.errOnGetManagerProperty = true }, "Version"},
-		"invalid version":  {func(m *mockConn) { m.version = 0 }, "parse systemd version"},
-		"unit list":        {func(m *mockConn) { m.errOnListUnits = true }, "ListUnitsByPatterns"},
-		"legacy unit list": {
-			fail: func(m *mockConn) {
-				m.version = 229
-				m.errOnListUnits = true
+		"default config": {
+			systemd: fakeSystemd{
+				version: 257,
+				units: []dbus.UnitStatus{
+					loadedUnit("ssh.service", "active"),
+					loadedUnit("ssh.socket", "active"),
+				},
+				unitFiles: []dbus.UnitFile{
+					installedUnitFile("ssh.service", "enabled"),
+				},
 			},
-			operation: "ListUnits",
+			want: map[string]string{
+				"ssh.service": "active",
+			},
 		},
-		"transient property": {func(m *mockConn) { m.errOnProperty = true }, "GetUnitProperty"},
-		"file list fails without units": {
-			fail: func(m *mockConn) {
-				m.units = nil
-				m.errOnListUnitFiles = true
+		"all unit types": {
+			systemd: fakeSystemd{
+				version: 257,
+				units: []dbus.UnitStatus{
+					loadedUnit("a.service", "active"),
+					loadedUnit("a.socket", "inactive"),
+					loadedUnit("a.target", "activating"),
+					loadedUnit("a.path", "deactivating"),
+					loadedUnit("a.device", "failed"),
+					loadedUnit("a.mount", "active"),
+					loadedUnit("a.automount", "active"),
+					loadedUnit("a.swap", "active"),
+					loadedUnit("a.timer", "active"),
+					loadedUnit("a.scope", "active"),
+					loadedUnit("a.slice", "active"),
+				},
 			},
-			operation: "ListUnitFilesByPatterns",
+			config: func(c *Config) { c.Include = []string{"*"} },
+			want: map[string]string{
+				"a.service":   "active",
+				"a.socket":    "inactive",
+				"a.target":    "activating",
+				"a.path":      "deactivating",
+				"a.device":    "failed",
+				"a.mount":     "active",
+				"a.automount": "active",
+				"a.swap":      "active",
+				"a.timer":     "active",
+				"a.scope":     "active",
+				"a.slice":     "active",
+			},
+		},
+		"units that are not loaded": {
+			systemd: fakeSystemd{
+				version: 257,
+				units: []dbus.UnitStatus{
+					{Name: "httpd.service", LoadState: "not-found", ActiveState: "inactive"},
+					{Name: "x11.service", LoadState: "masked", ActiveState: "inactive"},
+					loadedUnit("ssh.service", "active"),
+				},
+			},
+			want: map[string]string{
+				"ssh.service": "active",
+			},
+		},
+		"escaped and dotted names": {
+			systemd: fakeSystemd{
+				version: 257,
+				units: []dbus.UnitStatus{
+					loadedUnit(`dev-disk-by\x2duuid-DE44\x2dCEE0.device`, "active"),
+					loadedUnit("org.cups.cupsd.path", "active"),
+				},
+				unitFiles: []dbus.UnitFile{
+					installedUnitFile(`system-systemd\x2dfsck.slice`, "static"),
+				},
+			},
+			config: func(c *Config) {
+				c.Include = []string{"*"}
+				c.CollectUnitFiles = true
+				c.IncludeUnitFiles = []string{"*"}
+			},
+			want: map[string]string{
+				"dev-disk-by-uuid-DE44-CEE0.device":   "active",
+				"org.cups.cupsd.path":                 "active",
+				"unit file system-systemd-fsck.slice": "static",
+			},
+		},
+		"transient units skipped": {
+			systemd: fakeSystemd{
+				version: 257,
+				units: []dbus.UnitStatus{
+					loadedUnit("ssh.service", "active"),
+					loadedUnit("run-u42.service", "active"),
+				},
+				transient: []string{"run-u42.service"},
+			},
+			config: func(c *Config) { c.SkipTransient = true },
+			want: map[string]string{
+				"ssh.service": "active",
+			},
+		},
+		"all unit file states": {
+			systemd: fakeSystemd{
+				version: 257,
+				unitFiles: []dbus.UnitFile{
+					installedUnitFile("a.service", "enabled"),
+					installedUnitFile("b.service", "enabled-runtime"),
+					installedUnitFile("c.service", "linked"),
+					installedUnitFile("d.service", "linked-runtime"),
+					installedUnitFile("e.service", "alias"),
+					installedUnitFile("f.service", "masked"),
+					installedUnitFile("g.service", "masked-runtime"),
+					installedUnitFile("h.service", "static"),
+					installedUnitFile("i.service", "disabled"),
+					installedUnitFile("j.service", "indirect"),
+					installedUnitFile("k.service", "generated"),
+					installedUnitFile("l.service", "transient"),
+					installedUnitFile("m.service", "bad"),
+					installedUnitFile("n.service", "new-state"),
+					installedUnitFile("a.socket", "enabled"),
+				},
+			},
+			config: func(c *Config) { c.CollectUnitFiles = true },
+			want: map[string]string{
+				"unit file a.service": "enabled",
+				"unit file b.service": "enabled-runtime",
+				"unit file c.service": "linked",
+				"unit file d.service": "linked-runtime",
+				"unit file e.service": "alias",
+				"unit file f.service": "masked",
+				"unit file g.service": "masked-runtime",
+				"unit file h.service": "static",
+				"unit file i.service": "disabled",
+				"unit file j.service": "indirect",
+				"unit file k.service": "generated",
+				"unit file l.service": "transient",
+				"unit file m.service": "bad",
+				"unit file n.service": "none",
+			},
+		},
+		"old systemd": {
+			systemd: fakeSystemd{
+				version: 229,
+				units: []dbus.UnitStatus{
+					loadedUnit("ssh.service", "active"),
+					loadedUnit("nginx.service", "reloading"),
+					loadedUnit("ssh.socket", "active"),
+				},
+				unitFiles: []dbus.UnitFile{
+					installedUnitFile("ssh.service", "enabled"),
+				},
+			},
+			config: func(c *Config) { c.CollectUnitFiles = true },
+			want: map[string]string{
+				"ssh.service":   "active",
+				"nginx.service": "none",
+			},
+		},
+		"no units": {
+			systemd: fakeSystemd{
+				version: 257,
+			},
+			want: map[string]string{},
 		},
 	}
-	for name, tt := range tests {
+
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			c, conn := newTestCollector(t, 230)
-			c.CollectUnitFiles = true
-			c.SkipTransient = true
-			tt.fail(conn)
+			c := newTestCollector(t, &test.systemd)
+			if test.config != nil {
+				test.config(&c.Config)
+			}
 			require.NoError(t, c.Init(t.Context()))
-			require.ErrorContains(t, c.Check(t.Context()), tt.operation)
-			require.ErrorContains(t, collectCycle(t, c), tt.operation)
-			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
-			assert.Equal(t, 2, conn.connectCalls)
-			if !conn.errOnConnect {
-				assert.Equal(t, 2, conn.closeCalls)
+
+			assert.Equal(t, test.want, newTestCharts(t, c).collect())
+			if len(test.want) > 0 {
+				collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 			}
 		})
 	}
+}
+
+func TestCollector_CollectErrors(t *testing.T) {
+	tests := map[string]struct {
+		version int
+		failing string
+		wantErr string
+	}{
+		"no connection":           {version: 257, failing: callConnect, wantErr: "connect to systemd"},
+		"no version":              {version: 257, failing: callGetVersion, wantErr: "get systemd version"},
+		"unexpected version":      {version: 1, wantErr: "get systemd version: unexpected version format"},
+		"units not listed":        {version: 257, failing: callListUnitsByPatterns, wantErr: "list units"},
+		"units not listed on old": {version: 229, failing: callListUnits, wantErr: "list units"},
+		"transient property failed": {
+			version: 257,
+			failing: callGetTransient,
+			wantErr: `check whether unit "ssh.service" is transient`,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			systemd := &fakeSystemd{
+				version: test.version,
+				units:   []dbus.UnitStatus{loadedUnit("ssh.service", "active")},
+				failing: test.failing,
+			}
+			c := newTestCollector(t, systemd)
+			c.SkipTransient = true
+			require.NoError(t, c.Init(t.Context()))
+
+			assert.ErrorContains(t, c.Check(t.Context()), test.wantErr)
+			_, err := collecttest.CollectScalarSeries(c)
+			assert.ErrorContains(t, err, test.wantErr)
+
+			assert.Equal(t, 2, systemd.calls[callConnect], "connections after two failures")
+			if test.failing != callConnect {
+				assert.Equal(t, 2, systemd.closed, "closed connections")
+			}
+		})
+	}
+}
+
+func TestCollector_ChartsFollowUnits(t *testing.T) {
+	systemd := &fakeSystemd{
+		version: 257,
+		units: []dbus.UnitStatus{
+			loadedUnit("ssh.service", "active"),
+			loadedUnit("nginx.service", "active"),
+		},
+	}
+	c := newTestCollector(t, systemd)
+	require.NoError(t, c.Init(t.Context()))
+	charts := newTestCharts(t, c)
+
+	assert.Equal(t, map[string]string{"ssh.service": "active", "nginx.service": "active"}, charts.collect())
+
+	systemd.units = []dbus.UnitStatus{loadedUnit("ssh.service", "failed")}
+	assert.Equal(t, map[string]string{"ssh.service": "failed"}, charts.collect())
+
+	systemd.units = nil
+	assert.Empty(t, charts.collect())
+}
+
+func TestCollector_UnitFilesNotListed(t *testing.T) {
+	systemd := &fakeSystemd{
+		version:   257,
+		units:     []dbus.UnitStatus{loadedUnit("ssh.service", "active")},
+		unitFiles: []dbus.UnitFile{installedUnitFile("ssh.service", "enabled")},
+		failing:   callListUnitFiles,
+	}
+	c := newTestCollector(t, systemd)
+	c.CollectUnitFiles = true
+	c.CollectUnitFilesEvery = confopt.Duration(0)
+	require.NoError(t, c.Init(t.Context()))
+	charts := newTestCharts(t, c)
+
+	assert.ErrorContains(t, c.Check(t.Context()), "list unit files")
+	assert.Equal(t, map[string]string{"ssh.service": "active"}, charts.collect())
+
+	systemd.failing = ""
+	assert.Equal(t, map[string]string{"ssh.service": "active", "unit file ssh.service": "enabled"}, charts.collect())
+
+	// The unit is still monitored, and the chart of the unit file stays.
+	systemd.failing = callListUnitFiles
+	systemd.units = []dbus.UnitStatus{loadedUnit("ssh.service", "failed")}
+	assert.Equal(t, map[string]string{"ssh.service": "failed", "unit file ssh.service": "gap"}, charts.collect())
+
+	// The chart of the last unit is removed. After that, there is nothing to report.
+	systemd.units = nil
+	assert.Equal(t, map[string]string{"unit file ssh.service": "gap"}, charts.collect())
+	_, err := collecttest.CollectScalarSeries(c)
+	assert.ErrorContains(t, err, "list unit files")
+
+	systemd.failing = ""
+	systemd.unitFiles = []dbus.UnitFile{installedUnitFile("ssh.service", "masked")}
+	assert.Equal(t, map[string]string{"unit file ssh.service": "masked"}, charts.collect())
+	assert.Equal(t, 5, systemd.closed, "the connection is closed after each failure")
+	assert.Equal(t, 6, systemd.calls[callConnect])
+}
+
+func TestCollector_CanceledWhileListingUnitFiles(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	c := newTestCollector(t, &fakeSystemd{
+		version:         257,
+		units:           []dbus.UnitStatus{loadedUnit("ssh.service", "active")},
+		onListUnitFiles: cancel,
+	})
+	c.CollectUnitFiles = true
+	require.NoError(t, c.Init(ctx))
+
+	_, err := collecttest.CollectScalarSeries(collectWith{
+		Collector: c,
+		ctx:       ctx,
+	})
+
+	assert.ErrorIs(t, err, context.Canceled)
+}
+
+func TestCollector_UnitFilesAreListedAtInterval(t *testing.T) {
+	systemd := &fakeSystemd{
+		version:   257,
+		unitFiles: []dbus.UnitFile{installedUnitFile("ssh.service", "enabled")},
+	}
+	c := newTestCollector(t, systemd)
+	c.CollectUnitFiles = true
+	require.NoError(t, c.Init(t.Context()))
+	charts := newTestCharts(t, c)
+
+	want := map[string]string{"unit file ssh.service": "enabled"}
+	assert.Equal(t, want, charts.collect())
+
+	systemd.unitFiles = nil
+	assert.Equal(t, want, charts.collect())
+	assert.Equal(t, 1, systemd.calls[callListUnitFiles])
+
+	c.nextUnitFileListing = c.nextUnitFileListing.Add(-c.CollectUnitFilesEvery.Duration())
+	assert.Empty(t, charts.collect())
+	assert.Equal(t, 2, systemd.calls[callListUnitFiles])
+}
+
+func TestCollector_TransientPropertyIsQueriedOnce(t *testing.T) {
+	units := []dbus.UnitStatus{loadedUnit("job.service", "active")}
+	systemd := &fakeSystemd{
+		version:   257,
+		units:     units,
+		transient: []string{"job.service"},
+	}
+	c := newTestCollector(t, systemd)
+	c.SkipTransient = true
+	require.NoError(t, c.Init(t.Context()))
+	charts := newTestCharts(t, c)
+
+	for range 3 {
+		assert.Empty(t, charts.collect())
+	}
+	assert.Equal(t, 1, systemd.calls[callGetTransient])
+
+	// A unit that comes back can be another unit with the same name.
+	systemd.units = nil
+	assert.Empty(t, charts.collect())
+	systemd.units, systemd.transient = units, nil
+	assert.Equal(t, map[string]string{"job.service": "active"}, charts.collect())
+	assert.Equal(t, 2, systemd.calls[callGetTransient])
 }
 
 func TestCollector_Cleanup(t *testing.T) {
-	c, conn := newTestCollector(t, 230)
-	c.Cleanup(t.Context())
-	require.NoError(t, c.Init(t.Context()))
-	require.NoError(t, c.Check(t.Context()))
-	for range 10 {
-		require.NoError(t, collectCycle(t, c))
+	systemd := &fakeSystemd{
+		version: 257,
+		units:   []dbus.UnitStatus{loadedUnit("ssh.service", "active")},
 	}
-	assert.Equal(t, 1, conn.connectCalls)
-	assert.Equal(t, 1, conn.versionCalls)
-	c.Cleanup(t.Context())
-	c.Cleanup(t.Context())
-	assert.Equal(t, 1, conn.closeCalls)
+	c := newTestCollector(t, systemd)
+	assert.NotPanics(t, func() { c.Cleanup(context.Background()) })
+
+	require.NoError(t, c.Init(t.Context()))
+	charts := newTestCharts(t, c)
+	for range 3 {
+		charts.collect()
+	}
+	assert.Equal(t, 1, systemd.calls[callConnect])
+	assert.Equal(t, 1, systemd.calls[callGetVersion])
+	assert.Equal(t, 0, systemd.closed)
+
+	c.Cleanup(context.Background())
+	c.Cleanup(context.Background())
+	assert.Equal(t, 1, systemd.closed)
 }
 
-func TestCollector_TransientCache(t *testing.T) {
-	c, conn := newTestCollector(t, 230)
-	c.SkipTransient = true
-	conn.units = []dbus.UnitStatus{{Name: "job.service", LoadState: "loaded", ActiveState: "active"}}
-	conn.transient = map[string]bool{"job.service": true}
-	require.NoError(t, c.Init(t.Context()))
-	require.Error(t, c.Check(t.Context()))
-	require.NoError(t, collectCycle(t, c))
-	assert.Equal(t, 1, conn.propertyCalls)
-	labels := metrix.Labels{"unit_name": "job", "unit_type": "service"}
-	_, found := c.MetricStore().Read().StateSet("unit_state", labels)
-	assert.False(t, found)
-	units := conn.units
-	conn.units = nil
-	require.NoError(t, collectCycle(t, c))
-	conn.units = units
-	conn.transient = nil
-	require.NoError(t, collectCycle(t, c))
-	assert.Equal(t, 2, conn.propertyCalls)
-	point, found := c.MetricStore().Read().StateSet("unit_state", labels)
-	require.True(t, found)
-	assert.True(t, point.States["active"])
+func TestParseSystemdVersion(t *testing.T) {
+	tests := map[string]struct {
+		version string
+		want    int
+		wantErr bool
+	}{
+		"release":          {version: `"257"`, want: 257},
+		"with v":           {version: `"v255"`, want: 255},
+		"Debian package":   {version: `"257.13-1~deb13u1"`, want: 257},
+		"unknown format":   {version: `"unknown"`, wantErr: true},
+		"too short number": {version: `"42"`, wantErr: true},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, err := parseSystemdVersion(test.version)
+
+			if test.wantErr {
+				assert.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, test.want, got)
+		})
+	}
 }
 
-func TestCollector_UnitFileCache(t *testing.T) {
-	c, conn := newTestCollector(t, 230)
-	c.CollectUnitFiles = true
-	conn.units = nil
-	conn.unitFiles = []dbus.UnitFile{{Path: "/lib/systemd/system/sample.service", Type: "enabled"}}
-	require.NoError(t, c.Init(t.Context()))
-	require.NoError(t, c.Check(t.Context()))
-	conn.unitFiles = nil
-	labels := metrix.Labels{
-		"unit_file_name": "sample.service",
-		"unit_file_type": "service",
-		"measure_field":  "enabled",
-	}
-	for range 2 {
-		require.NoError(t, collectCycle(t, c))
-		value, found := c.MetricStore().Read(metrix.ReadFlatten()).Value("unit_file_state_enabled", labels)
-		require.True(t, found)
-		assert.Equal(t, float64(1), value)
-	}
-	assert.Equal(t, 1, conn.fileCalls)
-}
-
-func newTestCollector(t *testing.T, version int) (*Collector, *mockConn) {
+func newTestCollector(t *testing.T, systemd *fakeSystemd) *Collector {
 	t.Helper()
 	c := New()
-	conn := &mockConn{
-		version:   version,
-		units:     mockSystemdUnits,
-		unitFiles: mockSystemdUnitFiles,
-	}
-	c.client = conn
+	c.connect = systemd.connect
 	t.Cleanup(func() { c.Cleanup(context.Background()) })
-	return c, conn
+	return c
 }
 
-func collectCycle(t *testing.T, c *Collector) error {
+// testCharts follows the charts of a collector from one collection to the next.
+type testCharts struct {
+	t         *testing.T
+	collector *Collector
+	engine    *chartengine.Engine
+	names     map[string]string // the unit or unit file of each chart
+}
+
+func newTestCharts(t *testing.T, c *Collector) *testCharts {
 	t.Helper()
-	managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
-	require.True(t, ok)
-	cc := managed.CycleController()
-	cc.BeginCycle()
-	if err := c.Collect(t.Context()); err != nil {
-		cc.AbortCycle()
-		return err
+	return &testCharts{
+		t:         t,
+		collector: c,
+		engine:    collecttest.NewChartEngine(t, c),
+		names:     make(map[string]string),
 	}
-	return cc.CommitCycleSuccess()
 }
 
-type mockConn struct {
-	version   int
-	units     []dbus.UnitStatus
-	unitFiles []dbus.UnitFile
-	transient map[string]bool
+// collect runs one collection and returns the state that each chart shows: the dimension with the value 1, "none" if all
+// values are 0, or "gap" if there are no values.
+func (tc *testCharts) collect() map[string]string {
+	tc.t.Helper()
 
-	connectCalls  int
-	closeCalls    int
-	versionCalls  int
-	propertyCalls int
-	fileCalls     int
-
-	errOnConnect            bool
-	errOnGetManagerProperty bool
-	errOnListUnits          bool
-	errOnProperty           bool
-	errOnListUnitFiles      bool
-}
-
-func (m *mockConn) connect() (systemdConnection, error) {
-	m.connectCalls++
-	if m.errOnConnect {
-		return nil, errors.New("mock connect error")
-	}
-	return m, nil
-}
-
-func (m *mockConn) Close() { m.closeCalls++ }
-
-func (m *mockConn) GetManagerPropertyContext(_ context.Context, prop string) (string, error) {
-	m.versionCalls++
-	if m.errOnGetManagerProperty || prop != "Version" {
-		return "", errors.New("manager property error")
-	}
-	return fmt.Sprintf("%d.6-1-manjaro", m.version), nil
-}
-
-func (m *mockConn) GetUnitPropertyContext(_ context.Context, unit, prop string) (*dbus.Property, error) {
-	m.propertyCalls++
-	if m.errOnProperty || prop != "Transient" {
-		return nil, errors.New("unit property error")
-	}
-	return &dbus.Property{Name: prop, Value: godbus.MakeVariant(m.transient[unit])}, nil
-}
-
-func (m *mockConn) ListUnitsContext(context.Context) ([]dbus.UnitStatus, error) {
-	if m.errOnListUnits || m.version >= 230 {
-		return nil, errors.New("unit list error")
-	}
-	return slices.Clone(m.units), nil
-}
-
-func (m *mockConn) ListUnitsByPatternsContext(_ context.Context, states, patterns []string) ([]dbus.UnitStatus, error) {
-	if m.errOnListUnits || m.version < 230 {
-		return nil, errors.New("unit pattern error")
-	}
-	units := slices.Clone(m.units)
-	return slices.DeleteFunc(units, func(u dbus.UnitStatus) bool {
-		return !matches(patterns, u.Name) || (len(states) > 0 && !slices.Contains(states, u.ActiveState))
-	}), nil
-}
-
-func (m *mockConn) ListUnitFilesByPatternsContext(_ context.Context, _ []string, patterns []string) ([]dbus.UnitFile, error) {
-	m.fileCalls++
-	if m.errOnListUnitFiles || m.version < 230 {
-		return nil, errors.New("unit file pattern error")
-	}
-	files := slices.Clone(m.unitFiles)
-	return slices.DeleteFunc(files, func(f dbus.UnitFile) bool { return !matches(patterns, filepath.Base(f.Path)) }), nil
-}
-
-func matches(patterns []string, name string) bool {
-	for _, p := range patterns {
-		if ok, _ := filepath.Match(p, name); ok {
-			return true
+	states := make(map[string]string)
+	for _, action := range collecttest.CollectPlan(tc.t, tc.collector, tc.engine).Actions {
+		switch action := action.(type) {
+		case chartengine.CreateChartAction:
+			tc.names[action.ChartID] = chartSubject(action)
+		case chartengine.UpdateChartAction:
+			states[tc.names[action.ChartID]] = shownState(tc.t, action.Values)
+		case chartengine.RemoveChartAction:
+			delete(tc.names, action.ChartID)
 		}
 	}
-	return false
+	assert.Len(tc.t, states, len(tc.names), "every chart must be updated or removed")
+	return states
 }
 
-var mockSystemdUnits = []dbus.UnitStatus{
-	{Name: `proc-sys-fs-binfmt_misc.automount`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `dev-nvme0n1.device`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `sys-devices-virtual-net-loopback1.device`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `sys-module-fuse.device`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `dev-disk-by\x2duuid-DE44\x2dCEE0.device`, LoadState: "loaded", ActiveState: "active"},
-
-	{Name: `var-lib-nfs-rpc_pipefs.mount`, LoadState: "loaded", ActiveState: "inactive"},
-	{Name: `var.mount`, LoadState: "not-found", ActiveState: "inactive"},
-	{Name: `run-user-1000.mount`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `tmp.mount`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `run-user-1000-gvfs.mount`, LoadState: "loaded", ActiveState: "active"},
-
-	{Name: `org.cups.cupsd.path`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `systemd-ask-password-wall.path`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `systemd-ask-password-console.path`, LoadState: "loaded", ActiveState: "active"},
-
-	{Name: `init.scope`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `session-3.scope`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `session-6.scope`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `session-1.scope`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `session-2.scope`, LoadState: "loaded", ActiveState: "active"},
-
-	{Name: `systemd-fsck-root.service`, LoadState: "loaded", ActiveState: "inactive"},
-	{Name: `httpd.service`, LoadState: "not-found", ActiveState: "inactive"},
-	{Name: `user-runtime-dir@1000.service`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `systemd-ask-password-wall.service`, LoadState: "loaded", ActiveState: "inactive"},
-	{Name: `user@1000.service`, LoadState: "loaded", ActiveState: "active"},
-
-	{Name: `user.slice`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `system-getty.slice`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `system-netctl.slice`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `system.slice`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `system-systemd\x2dfsck.slice`, LoadState: "loaded", ActiveState: "active"},
-
-	{Name: `lvm2-lvmpolld.socket`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `docker.socket`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `systemd-udevd-kernel.socket`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `dbus.socket`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `lvm2-lvmetad.socket`, LoadState: "loaded", ActiveState: "active"},
-
-	{Name: `getty-pre.target`, LoadState: "loaded", ActiveState: "inactive"},
-	{Name: `rpc_pipefs.target`, LoadState: "loaded", ActiveState: "inactive"},
-	{Name: `remote-fs-pre.target`, LoadState: "loaded", ActiveState: "inactive"},
-	{Name: `sysinit.target`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `sound.target`, LoadState: "loaded", ActiveState: "active"},
-
-	{Name: `man-db.timer`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `pamac-mirrorlist.timer`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `pamac-cleancache.timer`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `shadow.timer`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `logrotate.timer`, LoadState: "loaded", ActiveState: "active"},
+func chartSubject(chart chartengine.CreateChartAction) string {
+	if name, ok := chart.Labels["unit_file_name"]; ok {
+		return "unit file " + name
+	}
+	typ := strings.TrimSuffix(strings.TrimPrefix(chart.Meta.Context, "systemd."), "_unit_state")
+	return chart.Labels["unit_name"] + "." + typ
 }
 
-var mockSystemdUnitFiles = []dbus.UnitFile{
-	{Path: "/lib/systemd/system/systemd-tmpfiles-clean.timer", Type: "static"},
-	{Path: "/lib/systemd/system/sysstat-summary.timer", Type: "disabled"},
-	{Path: "/lib/systemd/system/sysstat-collect.timer", Type: "disabled"},
-	{Path: "/lib/systemd/system/pg_dump@.timer", Type: "disabled"},
+func shownState(t *testing.T, values []chartengine.UpdateDimensionValue) string {
+	t.Helper()
+	require.NotEmpty(t, values)
 
-	{Path: "/lib/systemd/system/veritysetup.target", Type: "static"},
-	{Path: "/lib/systemd/system/veritysetup-pre.target", Type: "static"},
-	{Path: "/lib/systemd/system/usb-gadget.target", Type: "static"},
-	{Path: "/lib/systemd/system/umount.target", Type: "static"},
+	var shown []string
+	gaps := 0
+	for _, value := range values {
+		switch {
+		case value.IsEmpty:
+			gaps++
+		case value.Int64 == 1:
+			shown = append(shown, value.Name)
+		default:
+			assert.Zero(t, value.Int64, value.Name)
+		}
+	}
+	switch {
+	case gaps == len(values):
+		return "gap"
+	case len(shown) == 0 && gaps == 0:
+		return "none"
+	}
+	assert.Zero(t, gaps, "a chart with some values only")
+	return strings.Join(shown, ", ")
+}
 
-	{Path: "/lib/systemd/system/syslog.socket", Type: "static"},
-	{Path: "/lib/systemd/system/ssh.socket", Type: "disabled"},
-	{Path: "/lib/systemd/system/docker.socket", Type: "enabled"},
-	{Path: "/lib/systemd/system/dbus.socket", Type: "static"},
+// collectWith runs the collection with its own context.
+type collectWith struct {
+	*Collector
+	ctx context.Context
+}
 
-	{Path: "/lib/systemd/system/user.slice", Type: "static"},
-	{Path: "/lib/systemd/system/system-systemd\x2dcryptsetup.slice", Type: "static"},
-	{Path: "/lib/systemd/system/machine.slice", Type: "static"},
-
-	{Path: "/run/systemd/generator.late/sendmail.service", Type: "generated"},
-	{Path: "/run/systemd/generator.late/monit.service", Type: "generated"},
-	{Path: "/lib/systemd/system/x11-common.service", Type: "masked"},
-	{Path: "/lib/systemd/system/uuidd.service", Type: "indirect"},
-
-	{Path: "/run/systemd/transient/session-144.scope", Type: "transient"},
-	{Path: "/run/systemd/transient/session-139.scope", Type: "transient"},
-	{Path: "/run/systemd/transient/session-132.scope", Type: "transient"},
-
-	{Path: "/lib/systemd/system/systemd-ask-password-wall.path", Type: "static"},
-	{Path: "/lib/systemd/system/systemd-ask-password-console.path", Type: "static"},
-	{Path: "/lib/systemd/system/postfix-resolvconf.path", Type: "disabled"},
-	{Path: "/lib/systemd/system/ntpsec-systemd-netif.path", Type: "enabled"},
-
-	{Path: "/run/systemd/generator/media-cdrom0.mount", Type: "generated"},
-	{Path: "/run/systemd/generator/boot.mount", Type: "generated"},
-	{Path: "/run/systemd/generator/-.mount", Type: "generated"},
-	{Path: "/lib/systemd/system/sys-kernel-tracing.mount", Type: "static"},
+func (c collectWith) Collect(context.Context) error {
+	return c.Collector.Collect(c.ctx)
 }

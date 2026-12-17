@@ -7,102 +7,46 @@ package systemdunits
 import (
 	"context"
 	"errors"
-	"fmt"
-	"regexp"
-	"strconv"
 	"time"
 )
 
-func (c *Collector) collect(ctx context.Context, check bool) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	conn, err := c.getConnection(ctx)
+func (c *Collector) check(ctx context.Context) error {
+	units, err := c.queryUnits(ctx)
 	if err != nil {
 		return err
 	}
-	unitCount, err := c.collectUnits(ctx, conn, check)
-	if err != nil {
-		c.closeConnection()
+	if err := c.refreshUnitFiles(ctx); err != nil {
 		return err
 	}
-
-	var fileErr error
-	if c.CollectUnitFiles && len(c.IncludeUnitFiles) > 0 && c.systemdVersion >= 230 {
-		if fileErr = c.refreshUnitFiles(ctx, conn); fileErr != nil {
-			c.closeConnection()
-			// An empty list after a populated poll must reach the chart engine
-			// so it can retire the last unit even when the file query fails.
-			if check || ctx.Err() != nil || (unitCount == 0 && !c.hadUnits) {
-				return fileErr
-			}
-			c.Limit("systemdunits:list-unit-files", 1, time.Hour).Warning(fileErr)
-		}
-	}
-
-	if check {
-		if unitCount == 0 && len(c.cachedUnitFiles) == 0 {
-			return errors.New("no metrics collected")
-		}
-		return nil
-	}
-	c.hadUnits = unitCount > 0
-	for _, file := range c.cachedUnitFiles {
-		c.metrics.writeUnitFile(file, fileErr == nil)
+	if len(units) == 0 && len(c.unitFiles) == 0 {
+		return errors.New("no matching units or unit files")
 	}
 	return nil
 }
 
-func (c *Collector) getConnection(ctx context.Context) (systemdConnection, error) {
-	if c.conn == nil {
-		conn, err := c.client.connect()
-		if err != nil {
-			return nil, fmt.Errorf("error on creating a connection: %w", err)
-		}
-		c.conn = conn
-	}
-	if c.systemdVersion == 0 {
-		ver, err := c.getSystemdVersion(ctx, c.conn)
-		if err != nil {
-			c.closeConnection()
-			return nil, err
-		}
-		c.systemdVersion = ver
-	}
-	return c.conn, nil
-}
-
-func (c *Collector) closeConnection() {
-	if c.conn != nil {
-		c.conn.Close()
-		c.conn = nil
-	}
-}
-
-var reVersion = regexp.MustCompile(`[0-9][0-9][0-9]`)
-
-const versionProperty = "Version"
-
-func (c *Collector) getSystemdVersion(ctx context.Context, conn systemdConnection) (int, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
-	defer cancel()
-	c.Debugf("calling function 'GetManagerProperty'")
-	version, err := conn.GetManagerPropertyContext(ctx, versionProperty)
+func (c *Collector) collect(ctx context.Context) error {
+	units, err := c.queryUnits(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("error on getting '%s' manager property: %w", versionProperty, err)
+		return err
 	}
 
-	c.Debugf("systemd version: %s", version)
-
-	major := reVersion.FindString(version)
-	if major == "" {
-		return 0, fmt.Errorf("couldn't parse systemd version string '%s'", version)
+	unitFilesErr := c.refreshUnitFiles(ctx)
+	if unitFilesErr != nil {
+		// The units are reported without the unit files. If the last unit has just disappeared, the empty list is
+		// reported too: it removes the chart of that unit.
+		if ctx.Err() != nil || (len(units) == 0 && !c.hadUnits) {
+			return unitFilesErr
+		}
+		c.Limit("systemdunits:list-unit-files", 1, time.Hour).Warning(unitFilesErr)
 	}
 
-	ver, err := strconv.Atoi(major)
-	if err != nil {
-		return 0, fmt.Errorf("couldn't parse systemd version string '%s': %v", version, err)
-	}
+	c.metrics.writeUnits(units)
+	c.hadUnits = len(units) > 0
 
-	return ver, nil
+	if unitFilesErr == nil {
+		c.metrics.writeUnitFiles(c.unitFiles)
+	} else {
+		c.metrics.writeUnitFileGaps(c.unitFiles)
+	}
+	return nil
 }
