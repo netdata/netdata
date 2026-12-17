@@ -61,7 +61,7 @@ func (c *Collector) selectUnits(ctx context.Context, conn systemdConn) ([]unit, 
 			id:    status.Name,
 			name:  name,
 			typ:   typ,
-			state: status.ActiveState,
+			state: unitState(status.ActiveState),
 		})
 	}
 
@@ -80,7 +80,7 @@ func (c *Collector) listUnits(ctx context.Context, conn systemdConn) ([]dbus.Uni
 	defer cancel()
 
 	if c.systemdVersion >= patternQueriesVersion {
-		return conn.ListUnitsByPatternsContext(ctx, unitStates, c.Include)
+		return conn.ListUnitsByPatternsContext(ctx, nil, c.Include)
 	}
 
 	units, err := conn.ListUnitsContext(ctx)
@@ -121,6 +121,19 @@ func (c *Collector) isTransientUnit(ctx context.Context, conn systemdConn, id st
 	}
 	transient, _ := prop.Value.Value().(bool)
 	return transient, nil
+}
+
+// unitState returns the state that the chart shows for a systemd state. systemd defines a unit that is reloading or
+// refreshing as active, and a unit in maintenance as inactive.
+func unitState(activeState string) string {
+	switch activeState {
+	case "reloading", "refreshing":
+		return "active"
+	case "maintenance":
+		return "inactive"
+	default:
+		return activeState
+	}
 }
 
 // splitUnitName splits "ssh.service" into "ssh" and "service".

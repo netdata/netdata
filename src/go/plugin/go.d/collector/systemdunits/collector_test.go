@@ -213,6 +213,23 @@ func TestCollector_Collect(t *testing.T) {
 				"systemd-fsck@dev-disk-by-uuid-DE44.service": "active",
 			},
 		},
+		"unit states without a dimension": {
+			systemd: fakeSystemd{
+				version: 257,
+				units: []dbus.UnitStatus{
+					loadedUnit("a.service", "reloading"),
+					loadedUnit("b.service", "refreshing"),
+					loadedUnit("c.service", "maintenance"),
+					loadedUnit("d.service", "new-state"),
+				},
+			},
+			want: map[string]string{
+				"a.service": "active",
+				"b.service": "active",
+				"c.service": "inactive",
+				"d.service": "none",
+			},
+		},
 		"all unit file states": {
 			systemd: fakeSystemd{
 				version: 257,
@@ -269,7 +286,7 @@ func TestCollector_Collect(t *testing.T) {
 			config: func(c *Config) { c.CollectUnitFiles = true },
 			want: map[string]string{
 				"ssh.service":   "active",
-				"nginx.service": "none",
+				"nginx.service": "active",
 			},
 		},
 		"no units": {

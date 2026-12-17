@@ -89,7 +89,7 @@ func (s *fakeSystemd) ListUnitsByPatternsContext(
 		return nil, errors.New("unknown method")
 	}
 	units := slices.DeleteFunc(slices.Clone(s.units), func(u dbus.UnitStatus) bool {
-		return !slices.Contains(states, u.ActiveState) || !matchesAny(patterns, u.Name)
+		return len(states) > 0 && !slices.Contains(states, u.ActiveState) || !matchesAny(patterns, u.Name)
 	})
 	return units, s.call(callListUnitsByPatterns)
 }
