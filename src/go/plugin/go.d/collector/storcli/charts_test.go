@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -44,7 +44,7 @@ func TestCollector_ChartLabels(t *testing.T) {
 				drives:      bytes.ReplaceAll(drives, []byte(`"252:0"`), []byte(`"`+tc.enclosureSlot+`"`)),
 			})
 			labels := make(map[string]map[string]string)
-			for _, action := range collectPlan(t, c, newTestEngine(t, c)).Actions {
+			for _, action := range collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c)).Actions {
 				if a, ok := action.(chartengine.CreateChartAction); ok {
 					labels[fmt.Sprint(a.Labels)] = a.Labels
 				}
@@ -78,7 +78,7 @@ func TestCollector_RateCharts(t *testing.T) {
 		controllers: output(megaRAIDReply(0)),
 		drives:      output(drivesReply(0, "drive1")),
 	})
-	for _, action := range collectPlan(t, c, newTestEngine(t, c)).Actions {
+	for _, action := range collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c)).Actions {
 		if a, ok := action.(chartengine.CreateDimensionAction); ok {
 			isRate := strings.HasSuffix(a.ChartMeta.Units, "/s")
 			assert.Equal(t, isRate, a.Algorithm == chartengine.AlgorithmIncremental, "%s/%s", a.ChartID, a.Name)
@@ -97,12 +97,12 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 
 	bothControllers()
 	require.NoError(t, c.Check(t.Context()))
-	engine := newTestEngine(t, c)
+	engine := collecttest.NewChartEngine(t, c)
 
 	// Controller 1 disappears between detection and the first collection.
 	cli.controllers = output(megaRAIDReply(0))
 	cli.drives = output(drivesReply(0, "drive1"))
-	first := collectPlan(t, c, engine)
+	first := collecttest.CollectPlan(t, c, engine)
 	wantGaps := make(map[string]bool) // by chart ID
 	for _, action := range first.Actions {
 		if a, ok := action.(chartengine.CreateChartAction); ok {
@@ -114,7 +114,7 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 
 	// Longer than both chart expiry and the store's series retention.
 	for range 12 {
-		assert.Equal(t, wantGaps, updatedCharts(t, collectPlan(t, c, engine)))
+		assert.Equal(t, wantGaps, updatedCharts(t, collecttest.CollectPlan(t, c, engine)))
 	}
 
 	// It returns with its drive in another slot. The drive keeps its first labels.
@@ -123,7 +123,7 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 	for id := range wantGaps {
 		wantGaps[id] = false
 	}
-	assert.Equal(t, wantGaps, updatedCharts(t, collectPlan(t, c, engine)))
+	assert.Equal(t, wantGaps, updatedCharts(t, collecttest.CollectPlan(t, c, engine)))
 }
 
 // updatedCharts returns whether the update of each chart is a gap. It fails the test if the plan removes or relabels
@@ -143,22 +143,4 @@ func updatedCharts(t *testing.T, plan chartengine.Plan) map[string]bool {
 		}
 	}
 	return gaps
-}
-
-func newTestEngine(t *testing.T, c *Collector) *chartengine.Engine {
-	t.Helper()
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
-	return engine
-}
-
-func collectPlan(t *testing.T, c *Collector, engine *chartengine.Engine) chartengine.Plan {
-	t.Helper()
-	require.NoError(t, collectCycle(t.Context(), t, c))
-	attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-	require.NoError(t, err)
-	plan := attempt.Plan()
-	require.NoError(t, attempt.Commit())
-	return plan
 }

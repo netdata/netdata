@@ -5,7 +5,6 @@ package apache
 import (
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
@@ -61,7 +60,7 @@ func TestCollector_ChartsHaveNoLabels(t *testing.T) {
 	c, _ := newTestCollector(t, dataEventExtendedStatus)
 
 	created := 0
-	for _, action := range collectPlan(t, c, newTestEngine(t, c)).Actions {
+	for _, action := range collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c)).Actions {
 		if chart, ok := action.(chartengine.CreateChartAction); ok {
 			created++
 			assert.Empty(t, chart.Labels, chart.ChartID)
@@ -93,11 +92,11 @@ func TestCollector_ChartsShowReportedAverages(t *testing.T) {
 func TestCollector_ChartsHaveGaps(t *testing.T) {
 	c, setStatus := newTestCollector(t, dataEventExtendedStatus)
 	require.NoError(t, c.Check(t.Context()))
-	engine := newTestEngine(t, c)
+	engine := collecttest.NewChartEngine(t, c)
 
 	// The values disappear right after the detection, so even the first collection has gaps.
 	setStatus([]byte("BusyWorkers: 0\nIdleWorkers: unknown\n"))
-	plan := collectPlan(t, c, engine)
+	plan := collecttest.CollectPlan(t, c, engine)
 	dimensions := dimensionsWithValue(plan)
 	require.NotEmpty(t, dimensions)
 	for dimension, hasValue := range dimensions {
@@ -106,39 +105,19 @@ func TestCollector_ChartsHaveGaps(t *testing.T) {
 
 	// Longer than the metric store keeps a series and a chart lives without one by default.
 	for range 20 {
-		plan = collectPlan(t, c, engine)
+		plan = collecttest.CollectPlan(t, c, engine)
 		assertNoChartChanges(t, plan)
 		assert.Equal(t, dimensions, dimensionsWithValue(plan))
 	}
 
 	setStatus(dataEventExtendedStatus)
-	plan = collectPlan(t, c, engine)
+	plan = collecttest.CollectPlan(t, c, engine)
 	assertNoChartChanges(t, plan)
 	recovered := dimensionsWithValue(plan)
 	assert.Len(t, recovered, len(dimensions))
 	for dimension, hasValue := range recovered {
 		assert.True(t, hasValue, dimension)
 	}
-}
-
-func newTestEngine(t *testing.T, c *Collector) *chartengine.Engine {
-	t.Helper()
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
-	return engine
-}
-
-func collectPlan(t *testing.T, c *Collector, engine *chartengine.Engine) chartengine.Plan {
-	t.Helper()
-	_, err := collecttest.CollectScalarSeries(c)
-	require.NoError(t, err)
-
-	attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-	require.NoError(t, err)
-	plan := attempt.Plan()
-	require.NoError(t, attempt.Commit())
-	return plan
 }
 
 // dimensionsWithValue tells for every updated dimension whether it has a value or a gap.

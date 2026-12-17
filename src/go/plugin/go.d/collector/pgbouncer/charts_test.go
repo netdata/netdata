@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
@@ -19,21 +18,13 @@ func TestCollector_DatabaseChartsDoNotCollide(t *testing.T) {
 	c, mock := mockCollector(t)
 	mockExpect(t, mock, queryShowVersion, dataVer1170Version)
 	expectDatabases(t, mock, "app | shared\ntime_app | shared\nutilization_app | orders", "")
-	require.NoError(t, collectCycle(t, c, t.Context()))
-
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
-	attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-	require.NoError(t, err)
 
 	got := make(map[string][]string)
-	for _, action := range attempt.Plan().Actions {
+	for _, action := range collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c)).Actions {
 		if a, ok := action.(chartengine.CreateChartAction); ok {
 			got[a.Meta.Context] = append(got[a.Meta.Context], a.Labels["database"])
 		}
 	}
-	require.NoError(t, attempt.Commit())
 
 	charts, err := collecttest.ChartTemplateCharts(c.ChartTemplateYAML())
 	require.NoError(t, err)

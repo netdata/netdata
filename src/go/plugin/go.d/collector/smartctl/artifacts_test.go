@@ -3,12 +3,10 @@
 package smartctl
 
 import (
-	"encoding/json"
 	"os"
 	"strings"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
@@ -83,32 +81,7 @@ func TestConfigSchemaMatchesMetadata(t *testing.T) {
 }
 
 func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
-	var schema struct {
-		JSONSchema struct {
-			Properties map[string]struct {
-				Default any `json:"default"`
-			} `json:"properties"`
-		} `json:"jsonSchema"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(configSchema), &schema))
-
-	defaults := map[string]any{}
-	for name, prop := range schema.JSONSchema.Properties {
-		if prop.Default != nil {
-			defaults[name] = prop.Default
-		}
-	}
-	require.NotEmpty(t, defaults)
-	data, err := json.Marshal(defaults)
-	require.NoError(t, err)
-	var fromSchema Config
-	require.NoError(t, json.Unmarshal(data, &fromSchema))
-
-	// The framework sets update_every in every job config, from the module
-	// Defaults, before the collector decodes it.
-	want := New().Config
-	want.UpdateEvery = collectorapi.DefaultRegistry["smartctl"].Defaults.UpdateEvery
-	assert.Equal(t, want, fromSchema)
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["smartctl"], New().Config)
 }
 
 // The functions section mirrors the Functions: ids, parameters and returned

@@ -206,18 +206,13 @@ func TestCollector_Collect_StoppedJailCharts(t *testing.T) {
 		"sshd_extra": jailOutput(3, 4),
 	}
 	c := newTestCollector(f2b)
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
+	engine := collecttest.NewChartEngine(t, c)
 
 	// collectCharts returns the created charts by jail and the removed charts.
 	collectCharts := func() (created map[string][]string, removed []string) {
 		t.Helper()
-		collectSeries(t, c)
-		attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-		require.NoError(t, err)
 		created = make(map[string][]string)
-		for _, action := range attempt.Plan().Actions {
+		for _, action := range collecttest.CollectPlan(t, c, engine).Actions {
 			switch a := action.(type) {
 			case chartengine.CreateChartAction:
 				created[a.Labels["jail"]] = append(created[a.Labels["jail"]], a.ChartID)
@@ -225,7 +220,6 @@ func TestCollector_Collect_StoppedJailCharts(t *testing.T) {
 				removed = append(removed, a.ChartID)
 			}
 		}
-		require.NoError(t, attempt.Commit())
 		return created, removed
 	}
 

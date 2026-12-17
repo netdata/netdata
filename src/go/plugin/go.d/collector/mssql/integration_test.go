@@ -11,6 +11,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -33,10 +34,9 @@ func TestIntegration_FullCollection(t *testing.T) {
 	require.NoError(t, c.Init(t.Context()))
 	defer c.Cleanup(t.Context())
 	require.NoError(t, c.Check(t.Context()))
-	engine := newEngine(t, c)
+	engine := collecttest.NewChartEngine(t, c)
 	for range 3 {
-		require.NoError(t, collectCycle(t, c, t.Context()))
-		plan := planMetrics(t, c, engine)
+		plan := collecttest.CollectPlan(t, c, engine)
 		require.NotEmpty(t, plan.Actions)
 		reader := c.MetricStore().Read()
 		for _, metric := range []string{

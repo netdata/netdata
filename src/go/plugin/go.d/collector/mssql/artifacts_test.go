@@ -3,7 +3,6 @@
 package mssql
 
 import (
-	"encoding/json"
 	"os"
 	"testing"
 
@@ -62,33 +61,10 @@ func stateSetStates(t *testing.T) map[string][]string {
 	return states
 }
 
-// The form submits every schema default, so each one must decode to the constructor's value.
 func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
-	var schema struct {
-		JSONSchema struct {
-			Properties map[string]struct {
-				Default any `json:"default"`
-			} `json:"properties"`
-		} `json:"jsonSchema"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(configSchema), &schema))
-
-	defaults := make(map[string]any)
-	for name, property := range schema.JSONSchema.Properties {
-		if property.Default != nil {
-			defaults[name] = property.Default
-		}
-	}
-	require.NotEmpty(t, defaults)
-	data, err := json.Marshal(defaults)
-	require.NoError(t, err)
-	var got Config
-	require.NoError(t, json.Unmarshal(data, &got))
-
 	want := New().Config
-	creator, ok := collectorapi.DefaultRegistry.Lookup("mssql")
-	require.True(t, ok)
-	want.UpdateEvery = creator.UpdateEvery // the framework sets it from the registration
-	want.Functions = got.Functions         // an object without its own default
-	assert.Equal(t, want, got)
+	// The form names the provider the constructor leaves empty; both mean no cloud authentication.
+	want.CloudAuth.Provider = want.CloudAuth.ProviderName()
+	// A Function resolves the options the constructor leaves empty when it runs.
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["mssql"], want, "functions")
 }

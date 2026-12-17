@@ -3,7 +3,6 @@
 package storcli
 
 import (
-	"encoding/json"
 	"maps"
 	"os"
 	"slices"
@@ -89,7 +88,7 @@ func TestMetadataDocumentsChartLabels(t *testing.T) {
 		},
 	} {
 		c := newTestCollector(cli)
-		for _, action := range collectPlan(t, c, newTestEngine(t, c)).Actions {
+		for _, action := range collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c)).Actions {
 			if a, ok := action.(chartengine.CreateChartAction); ok {
 				created[a.Meta.Context] = slices.Sorted(maps.Keys(a.Labels))
 			}
@@ -99,30 +98,5 @@ func TestMetadataDocumentsChartLabels(t *testing.T) {
 }
 
 func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
-	var schema struct {
-		JSONSchema struct {
-			Properties map[string]struct {
-				Default any `json:"default"`
-			} `json:"properties"`
-		} `json:"jsonSchema"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(configSchema), &schema))
-
-	defaults := make(map[string]any)
-	for name, property := range schema.JSONSchema.Properties {
-		if property.Default != nil {
-			defaults[name] = property.Default
-		}
-	}
-	data, err := json.Marshal(defaults)
-	require.NoError(t, err)
-	var fromSchema Config
-	require.NoError(t, json.Unmarshal(data, &fromSchema))
-
-	// The framework sets update_every in every job config before the collector decodes it.
-	creator, ok := collectorapi.DefaultRegistry.Lookup("storcli")
-	require.True(t, ok)
-	want := New().Config
-	want.UpdateEvery = creator.Defaults.UpdateEvery
-	assert.Equal(t, want, fromSchema)
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["storcli"], New().Config)
 }
