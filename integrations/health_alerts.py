@@ -116,7 +116,7 @@ CHART_VARIABLES = {
     },
     'system.active_processes': {'pidmax': ('src/collectors/proc.plugin/proc_loadavg.c',)},
     'cockroachdb.process_file_descriptors': {
-        'sys_fd_softlimit': ('src/go/plugin/go.d/collector/cockroachdb/metrics.go',),
+        'sys_fd_softlimit': ('src/go/plugin/go.d/collector/cockroachdb/charts.yaml',),
     },
     'postgres.table_bloat_size_perc': {'table_size': ('src/go/plugin/go.d/collector/postgres/charts.yaml',)},
     'postgres.index_bloat_size_perc': {'index_size': ('src/go/plugin/go.d/collector/postgres/charts.yaml',)},

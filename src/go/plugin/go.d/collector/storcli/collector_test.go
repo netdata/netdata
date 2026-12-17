@@ -106,9 +106,9 @@ func TestCollector_Check(t *testing.T) {
 		},
 		"unsupported driver": {
 			cli: fakeStorCLI{
-				controllers: bytes.ReplaceAll(dataSASControllers, []byte("mpt3sas"), []byte("megasas2.sys")),
+				controllers: bytes.ReplaceAll(dataSASControllers, []byte("mpt3sas"), []byte("mpi3mr")),
 			},
-			wantErr: `unsupported controller driver "megasas2.sys", expected megaraid_sas or mpt3sas`,
+			wantErr: `unsupported controller driver "mpi3mr"`,
 		},
 		"failed drives query": {
 			cli: fakeStorCLI{
@@ -242,40 +242,40 @@ func TestCollector_ControllerStatus(t *testing.T) {
 		want      map[string]float64
 	}{
 		"optimal": {
-			driver: driverMegaRAID,
+			driver: "megaraid_sas",
 			status: "Optimal",
 			want: megaRAIDReadings(
 				"controller_health_healthy", "controller_status_optimal", "controller_bbu_status_healthy",
 			),
 		},
 		"degraded": {
-			driver: driverMegaRAID,
+			driver: "megaraid_sas",
 			status: "Degraded",
 			want: megaRAIDReadings(
 				"controller_health_unhealthy", "controller_status_degraded", "controller_bbu_status_healthy",
 			),
 		},
 		"partially degraded in upper case": {
-			driver: driverMegaRAID,
+			driver: "megaraid_sas",
 			status: "PARTIALLY_DEGRADED",
 			want: megaRAIDReadings(
 				"controller_health_unhealthy", "controller_status_partially_degraded", "controller_bbu_status_healthy",
 			),
 		},
 		"failed": {
-			driver: driverMegaRAID,
+			driver: "megaraid_sas",
 			status: "Failed",
 			want: megaRAIDReadings(
 				"controller_health_unhealthy", "controller_status_failed", "controller_bbu_status_healthy",
 			),
 		},
 		"status without a state of its own": {
-			driver: driverMegaRAID,
+			driver: "megaraid_sas",
 			status: "Needs Attention",
 			want:   megaRAIDReadings("controller_health_unhealthy", "controller_bbu_status_healthy"),
 		},
 		"charging BBU": {
-			driver:    driverMegaRAID,
+			driver:    "megaraid_sas",
 			status:    "Optimal",
 			bbuStatus: 8,
 			want: megaRAIDReadings(
@@ -283,7 +283,7 @@ func TestCollector_ControllerStatus(t *testing.T) {
 			),
 		},
 		"BBU status 4096": {
-			driver:    driverMegaRAID,
+			driver:    "megaraid_sas",
 			status:    "Optimal",
 			bbuStatus: 4096,
 			want: megaRAIDReadings(
@@ -291,7 +291,7 @@ func TestCollector_ControllerStatus(t *testing.T) {
 			),
 		},
 		"BBU that needs attention": {
-			driver:    driverMegaRAID,
+			driver:    "megaraid_sas",
 			status:    "Optimal",
 			bbuStatus: 32,
 			want: megaRAIDReadings(
@@ -299,7 +299,7 @@ func TestCollector_ControllerStatus(t *testing.T) {
 			),
 		},
 		"SAS HBA": {
-			driver: driverSAS,
+			driver: "mpt3sas",
 			status: "OK",
 			want: map[string]float64{
 				"controller_health_healthy":   1,
@@ -307,7 +307,7 @@ func TestCollector_ControllerStatus(t *testing.T) {
 			},
 		},
 		"failed SAS HBA": {
-			driver: driverSAS,
+			driver: "mpt3sas",
 			status: "Failed",
 			want: map[string]float64{
 				"controller_health_healthy":   0,
@@ -350,6 +350,107 @@ func TestCollector_ControllerWithoutBBU(t *testing.T) {
 			"controller_health_healthy", "controller_status_optimal", "controller_bbu_status_na",
 		),
 	}, deviceReadings(c))
+}
+
+// The driver of a controller depends on the operating system.
+func TestCollector_ControllerDrivers(t *testing.T) {
+	for name, tc := range map[string]struct {
+		drivers []string
+		reply   string
+		want    map[string]map[string]float64
+	}{
+		"MegaRAID": {
+			drivers: []string{
+				"megaraid_sas",  // Linux
+				"mrsas",         // FreeBSD
+				"megasas2.sys",  // Windows
+				"megasas35.sys", // Windows
+				"PercSas3.sys",  // Windows, Dell PERC
+			},
+			reply: megaRAIDReply(0),
+			want: map[string]map[string]float64{
+				"controller 0": megaRAIDReadings(
+					"controller_health_healthy", "controller_status_optimal", "controller_bbu_status_healthy",
+				),
+				"controller 0 BBU 0": {"bbu_temperature": 34},
+			},
+		},
+		"HBA": {
+			drivers: []string{
+				"mpt3sas",      // Linux
+				"mpr",          // FreeBSD
+				"lsi_sas3.sys", // Windows
+				"ItSas35",      // Windows
+			},
+			reply: sasReply(0),
+			want: map[string]map[string]float64{
+				"controller 0": {
+					"controller_health_healthy":   1,
+					"controller_health_unhealthy": 0,
+					"controller_roc_temperature":  44,
+				},
+			},
+		},
+	} {
+		for _, driver := range tc.drivers {
+			t.Run(name+" "+driver, func(t *testing.T) {
+				reply := strings.NewReplacer("megaraid_sas", driver, "mpt3sas", driver).Replace(tc.reply)
+				c := newTestCollector(&fakeStorCLI{
+					controllers: output(reply),
+					drives:      output(drivesReply(0)),
+				})
+				require.NoError(t, collectCycle(t.Context(), t, c))
+				assert.Equal(t, tc.want, deviceReadings(c))
+			})
+		}
+	}
+}
+
+// What StorCLI reports about an HBA depends on its version.
+func TestCollector_HBAReportVersions(t *testing.T) {
+	for name, tc := range map[string]struct {
+		old, new string // what differs from a report with all readings
+		want     map[string]float64
+	}{
+		"no controller status": {
+			old: `"Controller Status":"OK"`,
+			new: `"Package Stamp Mismatch":"No"`,
+			want: map[string]float64{
+				"controller_health_healthy":   gap,
+				"controller_health_unhealthy": gap,
+				"controller_roc_temperature":  44,
+			},
+		},
+		"misspelled temperature field": {
+			old: "Celsius",
+			new: "Celcius",
+			want: map[string]float64{
+				"controller_health_healthy":   1,
+				"controller_health_unhealthy": 0,
+				"controller_roc_temperature":  44,
+			},
+		},
+		"no temperature": {
+			old: `,"ROC temperature(Degree Celsius)":44`,
+			want: map[string]float64{
+				"controller_health_healthy":   1,
+				"controller_health_unhealthy": 0,
+				"controller_roc_temperature":  gap,
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reply := sasReply(0)
+			require.Contains(t, reply, tc.old)
+			c := newTestCollector(&fakeStorCLI{
+				controllers: output(strings.Replace(reply, tc.old, tc.new, 1)),
+			})
+			require.NoError(t, collectCycle(t.Context(), t, c))
+			assert.Equal(t, map[string]map[string]float64{
+				"controller 0": tc.want,
+			}, deviceReadings(c))
+		})
+	}
 }
 
 // The first controller decides how all of them are read.
