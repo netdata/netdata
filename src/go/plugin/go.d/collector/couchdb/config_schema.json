@@ -296,7 +296,7 @@
     },
     "databases": {
       "ui:placeholder": "orders invoices",
-      "ui:help": "Each database becomes a dimension of the database size and document count charts. Names are case-sensitive. The charts need a server admin account."
+      "ui:help": "Each database becomes a dimension of the database size and document count charts. CouchDB database names use lowercase letters only. The charts need a server admin account."
     },
     "vnode": {
       "ui:placeholder": "couchdb-cluster",

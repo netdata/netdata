@@ -30,18 +30,22 @@ modules:
 
           You see how many document reads and writes a node serves, its HTTP requests by method and its responses by status code, the indexing, compaction, and replication tasks that run, the replication jobs by state, and the memory, processes, and open files of its Erlang VM. For the databases you list, you also see their size and their number of documents and deleted documents.
 
-          The values describe one node. In a cluster, monitor every node with its own job.
+          The request, replication job, and Erlang VM values describe the node that answers. The active tasks and the databases cover the whole cluster, so every job of a cluster shows the same tasks. In a cluster, monitor every node with its own job, and list `databases` in one of them.
         method_description: |
           Every time Netdata collects data, it sends three requests to the CouchDB HTTP API, usually on port 5984: `GET /_node/_local/_stats` for the statistics of the node, `GET /_node/_local/_system` for its Erlang VM, and `GET /_active_tasks` for the tasks that run. The option `node` can replace `_local` with a node name. If you list databases in `databases`, it also sends `POST /_dbs_info` with their names. When a job starts, it requests the root URL, which must answer with the CouchDB welcome message. Netdata only reads and changes nothing in CouchDB.
 
-          It can authenticate with a user name and password, a bearer token, or a TLS client certificate. CouchDB 3.0 and later require a login for all of these requests except the root URL.
+          It logs in with a user name and password, or with a bearer token that CouchDB accepts as a JSON Web Token. CouchDB 3.0 and later require a login for all of these requests except the root URL. If CouchDB requires TLS client certificates, Netdata presents the one you configure.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
         description: |
-          The `netdata` user needs read access to the files you set in `bearer_token_file`, `tls_ca`, `tls_cert`, and `tls_key`.
+          | Permission | Needed when |
+          |---|---|
+          | CouchDB user with the `_metrics` role, or a server admin | CouchDB 3.0 and later. See Prerequisites. |
+          | CouchDB server admin | For the active tasks and database charts. |
+          | Read access of the `netdata` user to the files in `bearer_token_file`, `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
       default_behavior:
         auto_detection:
           description: |
@@ -210,7 +214,7 @@ modules:
               required: false
               group: Databases
               detailed_description: |
-                Each database becomes a dimension of the five database charts. Names are case-sensitive, as in CouchDB. These charts need a server admin account and CouchDB 2.2 or later. A database that does not exist gets a gap instead of values. To list the names, run:
+                Each database becomes a dimension of the five database charts. CouchDB database names use lowercase letters only. These charts need a server admin account and CouchDB 2.2 or later. A database that does not exist gets a gap instead of values. To list the names, run:
 
                 ```bash
                 curl -u admin http://127.0.0.1:5984/_all_dbs
@@ -255,7 +259,7 @@ modules:
                     username: netdata
                     password: ${env:COUCHDB_PASSWORD}
             - name: Database charts
-              description: Adds charts for two databases. They need a server admin account.
+              description: Adds charts for two databases. The `netdata` user must be a server admin (see Prerequisites).
               config: |
                 jobs:
                   - name: local
@@ -264,7 +268,7 @@ modules:
                     password: ${env:COUCHDB_PASSWORD}
                     databases: orders invoices
             - name: Cluster
-              description: One job for each node of a three-node cluster. Each node reports only its own statistics.
+              description: One job for each node of a three-node cluster. Each node reports its own statistics. Active tasks and databases cover the whole cluster, so list `databases` in one job only.
               config: |
                 jobs:
                   - name: db1
@@ -315,7 +319,7 @@ modules:
               If CouchDB starts later than Netdata, also set `autodetection_retry`.
           - error: "check CouchDB welcome page: error on HTTP request to '`url`': Get \"`url`\": context deadline exceeded"
             cause: |
-              CouchDB did not answer within `timeout`. The address is wrong, a firewall drops the requests, or CouchDB is too busy to answer in time. The message can also end with `(Client.Timeout exceeded while awaiting headers)`.
+              CouchDB did not answer within `timeout`. The address is wrong, a firewall drops the requests, or CouchDB is too busy to answer in time. The same problem can also read `request canceled` and end with `(Client.Timeout exceeded while awaiting headers)`.
             fix: |
               Send the request from the Netdata host, and see how long it takes:
 
@@ -338,13 +342,13 @@ modules:
             cause: |
               CouchDB uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
             fix: |
-              Set `tls_ca` to the certificate of the authority that signed the CouchDB certificate. For a self-signed certificate, set it to the certificate itself. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then no longer detects that another server answers in place of CouchDB.
+              Set `tls_ca` to the certificate of the authority that signed the CouchDB certificate. For a self-signed certificate, set it to the certificate itself. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then sends the credentials to any server that answers at `url`, even one that poses as CouchDB.
           - error: "check CouchDB welcome page: GET '`url`' returned HTTP status code: 401 (error 'unauthorized', reason 'Name or password is incorrect.')"
             cause: |
               CouchDB does not know the user in `username`, or `password` is wrong.
             fix: |
               Check the credentials with the command in Prerequisites, and correct them in the job.
-          - error: "check CouchDB welcome page: error on parsing response from '`url`': invalid character '<' looking for beginning of value"
+          - error: "check CouchDB welcome page: error on parsing response from '`url`': invalid character `'<'` looking for beginning of value"
             cause: |
               Another web server answers at `url`, with an HTML page.
             fix: |
@@ -382,7 +386,7 @@ modules:
               ```
           - error: "no info for configured databases: '`name`' (not_found)"
             cause: |
-              A database in `databases` does not exist. Its dimension in the database charts shows gaps. Names are case-sensitive.
+              A database in `databases` does not exist. Its dimension in the database charts shows gaps. CouchDB database names use lowercase letters only.
             fix: |
               Correct the name in `databases`. The command under the `databases` option lists the existing ones.
           - error: "configure databases: database \"`name`\" is listed more than once"
@@ -390,16 +394,16 @@ modules:
               `databases` lists the same name twice. The job does not start.
             fix: |
               Remove the duplicate name.
-          - error: "the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+          - error: "check configuration: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
             cause: |
               The value of `url` has no scheme, for example `127.0.0.1:5984`, its port is not a number, or the user name or password in it contains a special character such as `/` or `%`. The message does not quote `url`, because it can contain a password.
             fix: |
               Start `url` with `http://` or `https://`. If it contains a user name and password, remove them and set `username` and `password` instead.
-          - error: "bearer token file: open \"`path`\": `reason`"
+          - error: "check configuration: bearer token file: open \"`path`\": `reason`"
             cause: |
               The file in `bearer_token_file` does not exist on the Netdata host or in the Netdata container, or the `netdata` user cannot read it.
             fix: |
-              Create the file, correct the path, or give the `netdata` user read access. Then restart Netdata. If the file appears only after Netdata starts, set `autodetection_retry`.
+              Create the file, correct the path, or give the `netdata` user read access. Then restart Netdata: the job does not try again by itself.
           - error: "init HTTP client: error on creating TLS config: `reason`"
             cause: |
               A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
@@ -419,7 +423,7 @@ modules:
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the CouchDB node that the job monitors.
+          description: These metrics refer to the CouchDB node that the job monitors. Active tasks and databases cover its whole cluster.
           labels: []
           metrics:
             - name: couchdb.activity
