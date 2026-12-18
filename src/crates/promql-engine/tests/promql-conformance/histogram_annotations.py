@@ -68,7 +68,7 @@ def capture(mod_cache=None):
     (task / "requests.json").write_text(json.dumps(requests, indent=2) + "\n")
     raw = invoke([task / "annotation-go"], task, env, "source", (task / "requests.json").read_bytes())
     (task / "reference.json").write_bytes(raw)
-    source = verify_facade(prometheus, parent / "capture-1usdtup9/reference")
+    source = verify_facade(prometheus, prometheus)
     (task / "prometheus-source.sha256.json").write_text(json.dumps(source, indent=2, sort_keys=True) + "\n")
     manifest = {"schema_version": 1, "prometheus_commit": PROMETHEUS_COMMIT, "runtime_commit": COMMIT,
                 "profile": profile, "case_count": len(requests),
@@ -166,11 +166,13 @@ def main():
     parser.add_argument("--capture", action="store_true")
     parser.add_argument("--mod-cache", help="existing Go module cache for a new reference capture")
     parser.add_argument("--reference")
-    parser.add_argument("--binary", default=HERE / ".tmp/core-target/release/promql-frontend-fixture")
+    parser.add_argument("--binary", help="existing standalone Rust frontend fixture binary; required with --reference")
     args = parser.parse_args()
     if args.capture:
         capture(args.mod_cache)
     elif args.reference:
+        if args.binary is None:
+            parser.error("the following arguments are required: --binary")
         compare(args.reference, args.binary)
     else:
         parser.error("select --capture or --reference")

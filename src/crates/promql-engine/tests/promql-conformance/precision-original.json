@@ -48,7 +48,7 @@
         "profile": "server-default",
         "start_ms": 0,
         "step_ms": 0,
-        "subquery_step_ms": 0,
+        "subquery_step_ms": 60000,
         "time_ms": 0
       },
       "expected": {
@@ -115,7 +115,7 @@
         "profile": "server-default",
         "start_ms": 0,
         "step_ms": 0,
-        "subquery_step_ms": 0,
+        "subquery_step_ms": 60000,
         "time_ms": 0
       },
       "expected": {
@@ -166,7 +166,7 @@
         "profile": "upstream-tests",
         "start_ms": 0,
         "step_ms": 0,
-        "subquery_step_ms": 0,
+        "subquery_step_ms": 60000,
         "time_ms": 0
       },
       "expected": {
@@ -254,7 +254,7 @@
         "profile": "server-default",
         "start_ms": 0,
         "step_ms": 0,
-        "subquery_step_ms": 0,
+        "subquery_step_ms": 60000,
         "time_ms": 0
       },
       "expected": {
@@ -316,7 +316,7 @@
         "profile": "server-default",
         "start_ms": 0,
         "step_ms": 0,
-        "subquery_step_ms": 0,
+        "subquery_step_ms": 60000,
         "time_ms": 0
       },
       "expected": {
@@ -399,7 +399,7 @@
         "profile": "server-default",
         "start_ms": 0,
         "step_ms": 0,
-        "subquery_step_ms": 0,
+        "subquery_step_ms": 60000,
         "time_ms": 0
       },
       "expected": {
@@ -445,7 +445,7 @@
         "profile": "upstream-tests",
         "start_ms": 0,
         "step_ms": 0,
-        "subquery_step_ms": 0,
+        "subquery_step_ms": 60000,
         "time_ms": 0
       },
       "expected": {
@@ -502,7 +502,7 @@
         "profile": "upstream-tests",
         "start_ms": 0,
         "step_ms": 0,
-        "subquery_step_ms": 0,
+        "subquery_step_ms": 60000,
         "time_ms": 0
       },
       "expected": {
@@ -559,7 +559,7 @@
         "profile": "server-default",
         "start_ms": 0,
         "step_ms": 0,
-        "subquery_step_ms": 0,
+        "subquery_step_ms": 60000,
         "time_ms": 0
       },
       "expected": {

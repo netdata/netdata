@@ -23,6 +23,16 @@ def input_ledger():
     return reference_json.load(reference_json.fixture_path("histogram-statistics-original-inputs.json.gz"))
 
 
+def by_id(cases):
+    """Order cases by id: Go observes series in map iteration order, so capture order varies by run."""
+    return sorted(cases, key=lambda row: row["id"])
+
+
+def same_bindings(ledger, stored):
+    """Whether a captured ledger binds the same sources and inputs as the stored one, whatever the case order."""
+    return ledger | {"cases": by_id(ledger["cases"])} == stored | {"cases": by_id(stored["cases"])}
+
+
 def validate_outcome(mode, request, actual):
     fields(request, ("input",))
     histogram(request["input"], False)
@@ -383,4 +393,4 @@ def load(path):
     counts = validate_cases(document, ledger)
     if counts != metadata["counts"]:
         raise ValueError("statistic source expansion counts changed")
-    return document["cases"], counts
+    return by_id(document["cases"]), counts

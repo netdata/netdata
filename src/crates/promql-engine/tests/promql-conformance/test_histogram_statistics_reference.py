@@ -6,7 +6,7 @@ import unittest
 
 from compare import bits
 from histogram_statistics import compare_outcomes
-from histogram_statistics_reference import COMMIT, input_ledger, validate_cases, validate_outcome
+from histogram_statistics_reference import COMMIT, input_ledger, same_bindings, validate_cases, validate_outcome
 
 
 def outcome(value, h):
@@ -46,6 +46,17 @@ class StatisticReferenceTests(unittest.TestCase):
 
     def test_original_and_supplemental_inventory(self):
         self.assertEqual(validate_cases(self.document, self.ledger)["total"], 1270)
+
+    def test_capture_order_does_not_change_validation_or_the_ledger_comparison(self):
+        # Go map iteration decides the capture order of rows that share a source line.
+        data, captured = copy.deepcopy(self.document), copy.deepcopy(self.ledger)
+        data["cases"].reverse()
+        captured["cases"].reverse()
+        self.assertEqual(validate_cases(data, captured)["total"], 1270)
+        self.assertNotEqual(captured["cases"], self.ledger["cases"])
+        self.assertTrue(same_bindings(captured, self.ledger))
+        captured["cases"][0]["request"] = {"input": None}
+        self.assertFalse(same_bindings(captured, self.ledger))
 
     def test_missing_duplicate_extra_and_request_mutations_are_rejected(self):
         for kind in ("missing", "duplicate", "extra", "request"):

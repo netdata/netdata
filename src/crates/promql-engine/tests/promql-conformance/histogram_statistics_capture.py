@@ -127,6 +127,7 @@ def capture(mod_cache, write_input_ledger=False):
     if ({path.relative_to(facade).as_posix() for path in paths if path.is_file()} != manifest.keys() | {HOOK}
             or any(path.is_symlink() for path in paths)):
         raise ValueError("unlisted native statistic reference source")
+    from histogram_statistics_reference import by_id, same_bindings, validate_cases
     document = json.loads((task / "observations.json").read_bytes())
     ledger = {
         "schema_version": 1,
@@ -136,16 +137,16 @@ def capture(mod_cache, write_input_ledger=False):
         "definitions": sources["definitions"],
         "source_commands": sources["commands"],
         "commands": document["commands"],
-        "cases": [
+        "cases": by_id(
             {key: row[key] for key in ("id", "mode", "request", "declared", "source")} for row in document["cases"]
-        ],
+        ),
     }
     ledger_path = reference_json.fixture_path(
         "histogram-statistics-original-inputs.json.gz", for_capture=write_input_ledger
     )
-    if not write_input_ledger and ledger != reference_json.load(ledger_path):
+    stored = None if write_input_ledger else reference_json.load(ledger_path)
+    if stored is not None and not same_bindings(ledger, stored):
         raise ValueError("native statistic source/input bindings changed")
-    from histogram_statistics_reference import validate_cases
     counts = validate_cases(document, ledger)
     if write_input_ledger:
         if ledger_path.exists():
