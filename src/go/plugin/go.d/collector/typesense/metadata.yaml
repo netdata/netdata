@@ -308,7 +308,7 @@ modules:
               A reverse proxy in front of Typesense asks for a login, and the job has none or a wrong one. Typesense itself answers `/health` without authentication.
             fix: |
               Set `username` and `password` to the login that the proxy expects. If the proxy expects a token in a header, set it in `headers`.
-          - error: "request health: error on parsing response from '`url`/health': invalid character '<' looking for beginning of value"
+          - error: "request health: error on parsing response from '`url`/health': `invalid character '<' looking for beginning of value`"
             cause: |
               The server at `url` answers `/health` with an HTML page instead of JSON: `url` points at a web server or a login page, not at the Typesense API.
             fix: |
