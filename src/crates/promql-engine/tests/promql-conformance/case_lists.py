@@ -88,9 +88,9 @@ def sampler(inputs):
 
 
 def mad_order(request):
-    import mad_calls
+    import mad_cases
 
-    return mad_calls.ordered(request)
+    return mad_cases.ordered(request)
 
 
 SCHEDULED_POLICY = frozenset(f"scheduled:projection:{profile}:{index}:fold"
@@ -137,9 +137,9 @@ ROWS = [
     Row("temporary_quantile", "temporary_quantile_cases", ("cases",), **SCRIPTED),
     Row("scheduled_selector", "scheduled_selector_cases", ("cases",), **SCRIPTED | {"ordered": scheduled_order},
         extra_failures=scheduled_canonical, extra_ids=SCHEDULED_POLICY),
-    Row("logical_bucket", "logical_bucket_calls", ("cases",), **SCRIPTED, construction_errors=False),
-    Row("output_label", "output_label_calls", ("cases",), **SCRIPTED, construction_errors=False),
-    Row("scalar_trim", "scalar_trim_calls", ("cases",), **SCRIPTED),
+    Row("logical_bucket", "logical_bucket_cases", ("cases",), **SCRIPTED, construction_errors=False),
+    Row("output_label", "output_label_cases", ("cases",), **SCRIPTED, construction_errors=False),
+    Row("scalar_trim", "scalar_trim_cases", ("cases",), **SCRIPTED),
     # Producers of the same modules that no script ran.
     Row("count_values-unscripted", "count_values_cases", ("lookup_cases", "borrowed_input_cases")),
     Row("topk-unscripted", "topk_cases", ("grouped_input_cases", "capacity_cases", "capacity_timing_cases")),

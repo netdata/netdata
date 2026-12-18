@@ -5,8 +5,7 @@ import unittest
 from collections import Counter
 
 import cursor_calls
-import mad_calls
-from mad_cases import arrays, cases
+from mad_cases import arrays, cases, ordered
 
 
 class MadCases(unittest.TestCase):
@@ -14,7 +13,7 @@ class MadCases(unittest.TestCase):
         exceptions = []
         for row in cases():
             request = row["request"]
-            actual = cursor_calls.query_order(mad_calls.ordered, request)
+            actual = cursor_calls.query_order(ordered, request)
             expected = not (
                 request["mode"] == "instant"
                 and request["query"].startswith("count_values(")

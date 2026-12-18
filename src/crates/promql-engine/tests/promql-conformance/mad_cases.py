@@ -92,6 +92,11 @@ def arrays():
     return output
 
 
+def ordered(request):
+    # Pinned engine.go:4304-4311 constructs root COUNT_VALUES output by map iteration.
+    return not request["query"].startswith("count_values(")
+
+
 def cases():
     inputs = []
 
