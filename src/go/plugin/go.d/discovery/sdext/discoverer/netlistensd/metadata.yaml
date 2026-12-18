@@ -148,7 +148,7 @@ services:
         description: 'Process basename (`comm` field — kernel-truncated to 15 chars). Examples: `nginx`, `mysqld`, `redis-server`. Best for native daemons.'
       - name: '.Cmdline'
         type: 'string'
-        description: 'Full process command line. Use `glob .Cmdline "*pattern*"` or `regexFind` (from sprig) to match interpreters that hide the real service name behind `java`/`python`/`node` (e.g. RabbitMQ, Logstash, ZooKeeper, Spigot).'
+        description: 'Full process command line. Use `glob .Cmdline "*pattern*"` or `regexFind` (from sprig) to match interpreters that hide the real service name behind `java`/`python`/`node` (e.g. Cassandra, Logstash, Tomcat, Spigot).'
       - name: '.Address'
         type: 'string'
         description: 'Convenience `IPAddress:Port` — used in nearly every stock rule template.'
@@ -233,7 +233,7 @@ troubleshooting:
 
           - Is the service actually listening (`ss -tlnp | grep <name>`)?
           - Does the stock conf have a rule for it? See `/etc/netdata/go.d/sd/net_listeners.conf`.
-          - Is the service on a non-standard port? Stock rules typically gate on the canonical port. Add a rule keyed on `.Comm` or `.Cmdline` for non-default ports.
+          - Is the service on a non-standard port? Stock rules match the default port. Add a rule with your port, together with `.Comm` or `.Cmdline`, or add a job.
           - Is the process name truncated past 15 chars? `.Comm` is kernel-truncated; use `.Cmdline` instead.
       - name: 'Wrong module picked'
         description: |

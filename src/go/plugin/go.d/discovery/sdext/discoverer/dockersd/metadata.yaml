@@ -122,7 +122,7 @@ setup:
                   {{ job "name" (printf "docker_%s" .Name) "address" (printf "redis://@%s" .Address) }}
 services:
   description: |
-    A `services:` rule turns each discovered container target into one or more collector jobs. Most rules match on `.PrivatePort`, the container port the collector reads, alone or together with `.Image` (using the `match "sp"` simple-pattern helper for the typical `image image:* */image */image:*` family), and a few use `.Labels` to honor user intent.
+    A `services:` rule turns each discovered container target into one or more collector jobs. Most rules match on `.PrivatePort`, the container port the collector reads, alone or together with `.Image` (using the `match "sp"` simple-pattern helper for the typical `image image:* */image */image:*` family). Your own rules can also read `.Labels` to honor user intent.
 
     The shared rule model — function reference (`match`, `glob`, sprig, `job`), `config_template` rendering rules, and the `missingkey=error` failure semantics — lives on the [Service Discovery](/src/collectors/SERVICE-DISCOVERY.md) hub page. The notes below are Docker-specific.
   evaluation:
@@ -136,7 +136,7 @@ services:
           The simple-patterns matcher (`match "sp" .Image "nginx nginx:* */nginx */nginx:*"`) is the idiomatic way to handle the four-form image family (bare, tagged, namespaced, namespaced-tagged). Use `glob` if you only need shell-style globbing without the simple-patterns engine.
       - name: 'Match the port too'
         description: |
-          The discoverer creates a target for every port of a container, and `.Image` is the same on all of them. A rule that matches on `.Image` alone renders a job for each port, and only the port that serves the collector's endpoint works. Jobs with the same name are tried one after another until one starts, so the other ports add failed attempts and log errors, and if none starts, the job can show a wrong port. Add `(eq .PrivatePort "PORT")` with `and`, as the stock rules do.
+          The discoverer creates a target for every port of a container, and `.Image` is the same on all of them. A rule that matches on `.Image` alone renders a job for each port, and only the port that serves the collector's endpoint works. Jobs with the same name are tried one after another until one starts, so the other ports add failed attempts and log errors, and if none starts, the job can show a wrong port. Add `(eq .PrivatePort "PORT")` with `and`.
       - name: 'Module inference from rule id'
         description: 'For Docker, set `id: <module-name>` (e.g. `id: nginx`) so the rendered job inherits the module name automatically. Use a different `id` only when you also include `module:` explicitly in the template.'
   template_variables:
@@ -219,10 +219,10 @@ services:
               }}
       - name: 'Label-driven custom matching'
         description: |
-          Use container labels to override behaviour without changing rules — e.g. opt a container in or out of monitoring, or pick a non-default endpoint. The example below requires the operator to set the label `netdata.go.d/module=mymodule` on the container.
+          Use container labels to override behaviour without changing rules — e.g. opt a container in or out of monitoring, or pick a non-default endpoint. The example below requires the operator to set the label `netdata.go.d/module=mymodule` on the container, and matches only the port that serves the endpoint.
         config: |
           - id: label-routed
-            match: '{{ and (hasKey .Labels "netdata.go.d/module") (eq (index .Labels "netdata.go.d/module") "mymodule") }}'
+            match: '{{ and (eq .PrivatePort "8080") (hasKey .Labels "netdata.go.d/module") (eq (index .Labels "netdata.go.d/module") "mymodule") }}'
             config_template: |
               {{ job
                 "module" "mymodule"
@@ -266,7 +266,7 @@ troubleshooting:
           `host`-mode containers are intentionally skipped by the Docker discoverer. Enable the `net_listeners` discoverer instead — it picks up locally-listening processes, which includes `host`-mode containers.
       - name: 'Wrong module picked for an image'
         description: |
-          Stock rules that check `.Image` do not match custom forks or in-house image names, and stock rules that check only `.PrivatePort` match any image on that port. Add a rule keyed on your own image name and port (`match "sp" .Image "myorg/nginx myorg/nginx:*"`) or use a `.Labels`-driven rule.
+          Stock rules that check `.Image` do not match custom forks or in-house image names, and stock rules that check only `.PrivatePort` match any image on that port. Add a rule keyed on your own image name and port (`and (eq .PrivatePort "80") (match "sp" .Image "myorg/nginx myorg/nginx:*")`) or use a `.Labels`-driven rule.
       - name: 'Generated jobs fail to start'
         description: |
           Common causes: the rendered URL is not reachable from the agent (different network, firewall); credentials baked into the template are wrong; the module's port is not the one Docker reported. Check the rendered job YAML in the agent's debug output.
