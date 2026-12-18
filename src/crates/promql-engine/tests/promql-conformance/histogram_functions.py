@@ -1,12 +1,11 @@
-#!/usr/bin/env python3
 """Compare borrowed native histogram helpers with independently executed Go outcomes."""
-import argparse
 import json
 from pathlib import Path
 import subprocess
 import tempfile
 
-from build import directory, scratch_root
+from build import directory
+from histogram import kernel_verdict
 from histogram_reference import compare_value, fields
 from histogram_functions_reference import load, validate_declaration, validate_outcome
 
@@ -42,11 +41,11 @@ def compare_outcomes(cases, output):
             "cases": len(expected), "failures": failures, "bit_differences": bit_differences}
 
 
-def compare(capture, binary):
+def check(capture, binary, *, output):
+    """Replay a native helper capture through the kernel helper; bit differences are reported apart from failures."""
     cases, counts = load(capture)
     binary = Path(binary).resolve(strict=True)
-    parent = scratch_root()
-    task = directory(tempfile.mkdtemp(prefix="histogram-functions-compare-", dir=parent))
+    task = directory(tempfile.mkdtemp(prefix="histogram-functions-compare-", dir=output))
     inputs = [{key: row[key] for key in ("id", "mode", "request")} | {"borrowed": True} for row in cases]
     payload = "".join(json.dumps(row, separators=(",", ":")) + "\n" for row in inputs)
     (task / "requests.jsonl").write_text(payload)
@@ -54,7 +53,7 @@ def compare(capture, binary):
     (task / "candidate.jsonl").write_text(result.stdout)
     (task / "candidate.stderr").write_text(result.stderr)
     if result.returncode:
-        raise SystemExit(f"native helper candidate failed ({result.returncode}); evidence: {task}")
+        raise RuntimeError(f"native helper candidate failed ({result.returncode}); evidence: {task}")
     report = compare_outcomes(cases, [json.loads(line) for line in result.stdout.splitlines()])
     report["source_counts"] = counts
     report["declared_bit_differences"] = []
@@ -64,31 +63,4 @@ def compare(capture, binary):
             compare_value(declaration["value"], row["actual"]["value"], row["id"], "declared.value", [],
                           report["declared_bit_differences"])
     (task / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(
-        json.dumps(
-            {
-                key: value
-                for key, value in report.items()
-                if key not in {"failures", "bit_differences", "declared_bit_differences"}
-            }
-            | {
-                "bit_differences": len(report["bit_differences"]),
-                "declared_bit_differences": len(report["declared_bit_differences"]),
-                "evidence": str(task),
-            }
-        ),
-        flush=True,
-    )
-    return report
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capture", required=True, help="verified native histogram helper capture directory")
-    parser.add_argument("--binary", required=True, help="existing standalone Rust kernel fixture binary")
-    parser.add_argument(
-        "--strict-bits", action="store_true", help="also fail every reported candidate numerical bit difference"
-    )
-    args = parser.parse_args()
-    report = compare(args.capture, args.binary)
-    raise SystemExit(not report["bitwise_pass" if args.strict_bits else "semantic_pass"])
+    return kernel_verdict(report, task)

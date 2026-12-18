@@ -83,9 +83,16 @@ def check(capture, binary, *, output):
     if declared_failures:
         raise ValueError("captured Go kernel differs from its original declared assertion")
     (task / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    return Verdict.from_report(
-        report, [failure["id"] for failure in report["failures"]],
-        [difference["id"] for difference in report["bit_differences"]], cases=report["cases"], evidence=task,
-        summary={"source_counts": counts, "failures": len(report["failures"]),
-                 "bit_differences": len(report["bit_differences"]),
-                 "declared_bit_differences": len(report["declared_bit_differences"])})
+    return kernel_verdict(report, task)
+
+
+def kernel_verdict(report, task):
+    """The Verdict of a kernel comparison report: ids from its failures and bit_differences, counts as summary."""
+    summary = {"failures": len(report["failures"]), "bit_differences": len(report["bit_differences"])}
+    if "declared_bit_differences" in report:
+        summary["declared_bit_differences"] = len(report["declared_bit_differences"])
+    if "source_counts" in report:
+        summary["source_counts"] = report["source_counts"]
+    return Verdict.from_report(report, [failure["id"] for failure in report["failures"]],
+                               [difference["id"] for difference in report["bit_differences"]],
+                               cases=report["cases"], evidence=task, summary=summary)

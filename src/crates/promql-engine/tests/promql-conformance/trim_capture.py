@@ -1,7 +1,5 @@
-#!/usr/bin/env python3
 """Capture original fraction/trim assertions in two unchanged pinned Go packages."""
 import reference_json
-import argparse
 import hashlib
 import json
 import os
@@ -195,17 +193,20 @@ def generate_hook(package, definitions):
     return template.encode()
 
 
-def capture(mod_cache, write_input_ledger=False):
+def capture(mod_cache, *, output, write_input_ledger=False):
+    """Capture into a new directory below `output` and return it.
+
+    write_input_ledger rewrites the stored input ledger in the test data; only a person refreshing it passes it.
+    """
     cache = directory(mod_cache)
     source = directory(cache / MODULE)
     inventory(source)
-    parent = scratch_root()
-    task = directory(tempfile.mkdtemp(prefix="trim-capture-", dir=parent))
+    task = directory(tempfile.mkdtemp(prefix="trim-capture-", dir=output))
     private_tmp = task / "tmp"
     private_tmp.mkdir(mode=0o700)
     env = os.environ.copy()
     go = tool_path("go", env)
-    env.update(GOMODCACHE=str(cache), GOCACHE=str(parent / "go-build"), GOPROXY="off", GOSUMDB="off",
+    env.update(GOMODCACHE=str(cache), GOCACHE=str(scratch_root("go-build")), GOPROXY="off", GOSUMDB="off",
                GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="-mod=readonly", GOAMD64="v1",
                TMPDIR=str(directory(private_tmp)), GOTMPDIR=str(private_tmp))
     profile = json.loads(
@@ -213,6 +214,7 @@ def capture(mod_cache, write_input_ledger=False):
             [go, "env", "-json", "GOVERSION", "GOOS", "GOARCH", "GOAMD64", "GOEXPERIMENT"],
             cwd=HERE / "oracle",
             env=env,
+            timeout=1800,
         )
     )
     if profile != {"GOVERSION": "go1.27.1", "GOOS": "linux", "GOARCH": "amd64", "GOAMD64": "v1", "GOEXPERIMENT": ""}:
@@ -229,7 +231,7 @@ def capture(mod_cache, write_input_ledger=False):
         raise ValueError("trim reference source pin changed")
     command = [go, "run", HERE / "capture/trim_sources.go", facade]
     print(f"{HERE / 'oracle'} > {shlex.join(map(str, command))}", flush=True)
-    definitions = json.loads(subprocess.check_output(command, cwd=HERE / "oracle", env=env))
+    definitions = json.loads(subprocess.check_output(command, cwd=HERE / "oracle", env=env, timeout=1800))
     hooks = {package: generate_hook(package, definitions) for package in TESTS}
     for package, relative in HOOKS.items():
         destination = facade / relative
@@ -275,15 +277,4 @@ def capture(mod_cache, write_input_ledger=False):
         "outputs": {key: hashlib.sha256((task / (key + ".json")).read_bytes()).hexdigest() for key in TESTS},
     }
     (task / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
-    print(json.dumps({"capture": str(task), "counts": counts}), flush=True)
     return task
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mod-cache", required=True, help="existing pinned module cache; downloads disabled")
-    parser.add_argument(
-        "--write-input-ledger", action="store_true", help="explicitly generate bindings from verified Go execution"
-    )
-    args = parser.parse_args()
-    capture(args.mod_cache, args.write_input_ledger)

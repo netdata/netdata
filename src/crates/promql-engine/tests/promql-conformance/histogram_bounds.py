@@ -5,6 +5,7 @@ from pathlib import Path
 
 from build import directory, generated_rust
 from histogram_reference import COMMIT, load
+from verdict import Verdict
 
 
 def generate(capture, write=False):
@@ -27,9 +28,15 @@ def generate(capture, write=False):
     return generated_rust({directory(root / "src") / "histogram_bounds_table.rs": "\n".join(lines)}, write)
 
 
+def check(capture):
+    """The committed table equals the one generated from a histogram capture; a failing id names a file."""
+    current = generate(capture)
+    return Verdict(cases=len(current), failing=tuple(name for name, same in current.items() if not same))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capture", required=True, help="verified histogram capture directory")
     parser.add_argument("--write", action="store_true", help="replace the committed table instead of checking it")
     args = parser.parse_args()
-    raise SystemExit(0 if generate(args.capture, args.write) else 1)
+    raise SystemExit(0 if all(generate(args.capture, args.write).values()) else 1)

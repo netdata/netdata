@@ -85,4 +85,4 @@ if __name__ == "__main__":
     cli.add_argument("--mod-cache", required=True, help="existing pinned Go module cache; downloads disabled")
     cli.add_argument("--write", action="store_true", help="replace the committed tables instead of checking them")
     args = cli.parse_args()
-    raise SystemExit(0 if generate(args.mod_cache, args.write) else 1)
+    raise SystemExit(0 if all(generate(args.mod_cache, args.write).values()) else 1)

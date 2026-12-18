@@ -1,31 +1,29 @@
-#!/usr/bin/env python3
 """Compare Rust numerical primitives with independently captured public Go math."""
-import argparse
 import json
 from pathlib import Path
 import subprocess
 import tempfile
 
-from build import directory, scratch_root
-from histogram import compare_results
+from build import directory
+from histogram import compare_results, kernel_verdict
 from histogram_reference import compare_value
 from numerical_reference import load
 
 
-def compare(capture, binary):
+def check(capture, binary, *, output):
+    """Replay a numerical capture through the kernel helper; bit differences are reported apart from failures."""
     data, counts = load(capture)
     binary = Path(binary).resolve(strict=True)
     inputs = [{key: row[key] for key in ("id", "mode", "request")} | {"borrowed": False} for row in data["cases"]]
     expected = {row["id"]: row["actual"] for row in data["cases"]}
-    parent = scratch_root()
-    task = directory(tempfile.mkdtemp(prefix="numerical-compare-", dir=parent))
+    task = directory(tempfile.mkdtemp(prefix="numerical-compare-", dir=output))
     payload = "".join(json.dumps(row, separators=(",", ":")) + "\n" for row in inputs)
     (task / "requests.jsonl").write_text(payload)
     result = subprocess.run([str(binary)], input=payload, text=True, capture_output=True, timeout=600, check=False)
     (task / "candidate.jsonl").write_text(result.stdout)
     (task / "candidate.stderr").write_text(result.stderr)
     if result.returncode:
-        raise SystemExit(f"numerical candidate failed ({result.returncode}); evidence: {task}")
+        raise RuntimeError(f"numerical candidate failed ({result.returncode}); evidence: {task}")
     exact = {row["id"] for row in inputs if row["mode"] == "math-frexp"
              or row["id"].startswith(("TestLog2:power:", "TestExp2:power:"))}
     report = compare_results(expected, [json.loads(line) for line in result.stdout.splitlines()], exact)
@@ -37,29 +35,4 @@ def compare(capture, binary):
             compare_value(row["declared"]["value"], row["actual"], row["id"], "declared", [],
                           report["declared_bit_differences"])
     (task / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(
-        json.dumps(
-            {
-                key: value
-                for key, value in report.items()
-                if key not in {"failures", "bit_differences", "declared_bit_differences"}
-            }
-            | {
-                "bit_differences": len(report["bit_differences"]),
-                "declared_bit_differences": len(report["declared_bit_differences"]),
-                "evidence": str(task),
-            }
-        ),
-        flush=True,
-    )
-    return report
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capture", required=True, help="verified Go numerical capture")
-    parser.add_argument("--binary", required=True, help="existing standalone Rust kernel fixture")
-    parser.add_argument("--strict-bits", action="store_true", help="also fail reported numeric bit differences")
-    args = parser.parse_args()
-    report = compare(args.capture, args.binary)
-    raise SystemExit(not report["bitwise_pass" if args.strict_bits else "semantic_pass"])
+    return kernel_verdict(report, task)

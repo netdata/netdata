@@ -1,7 +1,5 @@
-#!/usr/bin/env python3
 """Capture pinned public Go math behavior without changing installed sources."""
 import reference_json
-import argparse
 import hashlib
 import json
 import os
@@ -32,14 +30,17 @@ def source_manifest(root):
             for path in sorted(paths)}
 
 
-def capture(histogram_capture, write_input_ledger=False):
-    parent = scratch_root()
-    task = directory(tempfile.mkdtemp(prefix="numerical-capture-", dir=parent))
+def capture(histogram_capture, *, output, write_input_ledger=False):
+    """Capture into a new directory below `output` and return it.
+
+    write_input_ledger rewrites the stored input ledger in the test data; only a person refreshing it passes it.
+    """
+    task = directory(tempfile.mkdtemp(prefix="numerical-capture-", dir=output))
     private_tmp = task / "tmp"
     private_tmp.mkdir(mode=0o700)
     env = os.environ.copy()
     go = tool_path("go", env)
-    env.update(GOCACHE=str(parent / "go-build"), GOPROXY="off", GOSUMDB="off", GOTOOLCHAIN="local",
+    env.update(GOCACHE=str(scratch_root("go-build")), GOPROXY="off", GOSUMDB="off", GOTOOLCHAIN="local",
                GOWORK="off", GOFLAGS="-mod=readonly", GOAMD64="v1",
                TMPDIR=str(directory(private_tmp)), GOTMPDIR=str(private_tmp))
     profile = json.loads(
@@ -47,6 +48,7 @@ def capture(histogram_capture, write_input_ledger=False):
             [go, "env", "-json", "GOROOT", "GOVERSION", "GOOS", "GOARCH", "GOAMD64", "GOEXPERIMENT"],
             cwd=HERE / "oracle",
             env=env,
+            timeout=1800,
         )
     )
     root = directory(profile.pop("GOROOT"))
@@ -58,7 +60,7 @@ def capture(histogram_capture, write_input_ledger=False):
         raise ValueError("Go numerical source pin changed")
     command = [go, "run", HERE / "capture/numerical_sources.go", root]
     print(f"{HERE / 'oracle'} > {shlex.join(map(str, command))}", flush=True)
-    source_data = subprocess.check_output(command, cwd=HERE / "oracle", env=env)
+    source_data = subprocess.check_output(command, cwd=HERE / "oracle", env=env, timeout=1800)
     definitions = json.loads(source_data)
     histograms, _ = load_histograms(histogram_capture)
     bounds = next(case["actual"] for case in histograms["cases"] if case["mode"] == "exponential-bound-table")
@@ -124,17 +126,4 @@ def capture(histogram_capture, write_input_ledger=False):
                 "hook_sha256": hashlib.sha256(hook).hexdigest(),
                 "generator_sha256": hashlib.sha256((HERE / "capture/numerical_sources.go").read_bytes()).hexdigest()}
     (task / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
-    print(json.dumps({"capture": str(task), "counts": counts}), flush=True)
     return task
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--histogram-capture", required=True, help="verified Go histogram capture supplies compiled bound inputs"
-    )
-    parser.add_argument(
-        "--write-input-ledger", action="store_true", help="explicitly regenerate bindings from verified Go execution"
-    )
-    args = parser.parse_args()
-    capture(args.histogram_capture, args.write_input_ledger)

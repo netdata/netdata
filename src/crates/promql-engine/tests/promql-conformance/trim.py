@@ -1,31 +1,29 @@
-#!/usr/bin/env python3
 """Compare complete Go fraction/trim outcomes with the owned Rust kernels."""
-import argparse
 import json
 from pathlib import Path
 import subprocess
 import tempfile
 
-from build import directory, scratch_root
-from histogram import compare_results
+from build import directory
+from histogram import compare_results, kernel_verdict
 from histogram_reference import compare_value
 from trim_reference import load, validate_outcome
 
 
-def compare(capture, binary):
+def check(capture, binary, *, output):
+    """Replay a fraction/trim capture through the kernel helper; bit differences are reported apart from failures."""
     cases, counts = load(capture)
     binary = Path(binary).resolve(strict=True)
     inputs = [{key: row[key] for key in ("id", "mode", "request")} | {"borrowed": False} for row in cases]
     expected = {row["id"]: row["actual"] for row in cases}
-    parent = scratch_root()
-    task = directory(tempfile.mkdtemp(prefix="trim-compare-", dir=parent))
+    task = directory(tempfile.mkdtemp(prefix="trim-compare-", dir=output))
     payload = "".join(json.dumps(row, separators=(",", ":")) + "\n" for row in inputs)
     (task / "requests.jsonl").write_text(payload)
     result = subprocess.run([str(binary)], input=payload, text=True, capture_output=True, timeout=600, check=False)
     (task / "candidate.jsonl").write_text(result.stdout)
     (task / "candidate.stderr").write_text(result.stderr)
     if result.returncode:
-        raise SystemExit(f"fraction/trim candidate failed ({result.returncode}); evidence: {task}")
+        raise RuntimeError(f"fraction/trim candidate failed ({result.returncode}); evidence: {task}")
     output = [json.loads(line) for line in result.stdout.splitlines()]
     report = compare_results(expected, output)
     by_id = {row["id"]: row for row in cases}
@@ -53,29 +51,4 @@ def compare(capture, binary):
             actual = row["actual"] if row["mode"] == "bucket-fraction" else row["actual"]["receiver_after"]["count"]
             compare_value(declared["value"], actual, row["id"], "declared", [], report["declared_bit_differences"])
     (task / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(
-        json.dumps(
-            {
-                key: value
-                for key, value in report.items()
-                if key not in {"failures", "bit_differences", "declared_bit_differences"}
-            }
-            | {
-                "bit_differences": len(report["bit_differences"]),
-                "declared_bit_differences": len(report["declared_bit_differences"]),
-                "evidence": str(task),
-            }
-        ),
-        flush=True,
-    )
-    return report
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capture", required=True, help="verified fraction/trim capture directory")
-    parser.add_argument("--binary", required=True, help="existing standalone Rust kernel fixture binary")
-    parser.add_argument("--strict-bits", action="store_true", help="also fail every candidate numerical bit difference")
-    args = parser.parse_args()
-    result = compare(args.capture, args.binary)
-    raise SystemExit(not result["bitwise_pass" if args.strict_bits else "semantic_pass"])
+    return kernel_verdict(report, task)

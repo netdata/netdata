@@ -107,12 +107,13 @@ GROUPS = [
 
     # Value kernels, compared one function at a time.
     kernel("histogram", "histogram_capture"),
-    script_kernel("trim", "trim_capture"),
-    script_kernel("histogram_functions", "histogram_functions_capture"),
-    script_kernel("histogram_statistics", "histogram_statistics_capture"),
-    script_kernel("numerical", "numerical_capture", "--histogram-capture", "{capture:histogram}"),
-    Script("numerical_bits", ("numerical.py", "--capture", "{capture:numerical}", "--binary", "{kernel}",
-                              "--strict-bits"), needs=REFERENCES),
+    kernel("trim", "trim_capture"),
+    kernel("histogram_functions", "histogram_functions_capture"),
+    kernel("histogram_statistics", "histogram_statistics_capture"),
+    kernel("numerical", "numerical_capture", source=lambda run: run.captured("histogram"), uses=("histogram",)),
+    Group("numerical_bits", check=lambda run: module("numerical").check(run.captured("numerical"), run.helper("kernel"),
+                                                                         output=run.output),
+          uses=("numerical",), strict_bits=True, needs=REFERENCES),
     script_kernel("classic", "classic_capture"),
     Script("classic_mutation", ("classic_mutation.py", "--reference", "{capture:classic}", "--binary", "{kernel}"),
            needs=REFERENCES),
@@ -147,8 +148,8 @@ GROUPS = [
     # The generated Rust tables under src/ match what the generators produce.
     Script("generated_regex_tables", ("regex_unicode.py", "--mod-cache", "{modcache}"),
            needs=("go", "prometheus", "rustfmt")),
-    Script("generated_histogram_bounds", ("histogram_bounds.py", "--capture", "{capture:histogram}"),
-           needs=REFERENCES + ("rustfmt",)),
+    Group("generated_histogram_bounds", check=lambda run: module("histogram_bounds").check(run.captured("histogram")),
+          uses=("histogram",), needs=REFERENCES + ("rustfmt",)),
 ]
 
 BY_NAME = {group.name: group for group in GROUPS}

@@ -87,16 +87,18 @@ def formatted_rust(name, text):
 
 
 def generated_rust(files, write):
-    """Check (or with write, replace) committed generated Rust files; return whether all are current.
+    """Check (or with write, replace) committed generated Rust files; return {name: whether it is current}.
 
-    files maps each target path to its generated text. Every text is formatted before any file is written.
+    files maps each target path to its generated text. Every text is formatted before any file is written. A file
+    written counts as current.
     """
     crate = directory(HERE.parent.parent)
     formatted = {target: formatted_rust(target.name, text) for target, text in files.items()}
-    current = True
+    current = {}
     for target, text in formatted.items():
         name = target.relative_to(crate).as_posix()
         committed = target.read_bytes() if target.exists() else b""
+        current[name] = True
         if committed == text:
             print(f"{name}: current", flush=True)
         elif write:
@@ -108,7 +110,7 @@ def generated_rust(files, write):
             print(f"{name}: differs from the generated text; run with --write to replace it", flush=True)
             print("\n".join(diff[:40] + ([f"... {len(diff) - 40} more diff lines"] if len(diff) > 40 else [])),
                   flush=True)
-            current = False
+            current[name] = False
     return current
 
 
