@@ -3,8 +3,9 @@
 package oracledb
 
 import (
+	"context"
 	"fmt"
-	"strconv"
+	"math"
 	"strings"
 )
 
@@ -94,106 +95,62 @@ ORDER BY
     ts.tablespace_name
 `
 
-type tablespaceInfo struct {
-	name       string
-	typ        string
-	autoExtent string
-	allocBytes float64
-	maxBytes   float64
-	usedBytes  float64
-}
-
-func (c *Collector) collectTablespace(mx map[string]int64) error {
-	q := queryTablespace
-	c.Debugf("executing query: %s", q)
-
-	var ts tablespaceInfo
-
-	seen := make(map[string]tablespaceInfo)
-
-	err := c.doQuery(q, func(column, value string, lineEnd bool) error {
-		var err error
-
-		switch column {
-		case "TABLESPACE_NAME":
-			ts.name = value
-		case "TABLESPACE_TYPE":
-			ts.typ = value
-		case "AUTOEXTEND_STATUS":
-			switch {
-			case value == "YES":
-				value = "enabled"
-			case value == "NO":
-				value = "disabled"
-			case strings.HasPrefix(value, "MIXED"):
-				value = "mixed"
-			}
-			ts.autoExtent = value
-		case "ALLOCATED_BYTES":
-			ts.allocBytes, err = strconv.ParseFloat(value, 64)
-		case "MAX_BYTES":
-			ts.maxBytes, err = strconv.ParseFloat(value, 64)
-		case "USED_BYTES":
-			ts.usedBytes, err = strconv.ParseFloat(value, 64)
-		}
+func (c *Collector) collectTablespace(ctx context.Context, s *snapshot) error {
+	return c.forEachRow(ctx, queryTablespace, func(r row) error {
+		name := r["TABLESPACE_NAME"]
+		space, err := parseTablespace(r)
 		if err != nil {
-			return fmt.Errorf("could not parse column '%s' value '%s': %w", column, value, err)
+			return fmt.Errorf("tablespace %q: %w", name, err)
 		}
-
-		if lineEnd {
-			if ts.typ == "TEMPORARY" {
-				return nil
-			}
-			seen[ts.name] = ts
-
-			limit := ts.maxBytes
-			if ts.autoExtent == "disabled" {
-				limit = ts.allocBytes
-			}
-
-			used := ts.usedBytes
-			if used > limit {
-				used = limit
-			}
-
-			avail := limit - used
-
-			var util float64
-			if limit > 0 {
-				if util = used / limit * 100; util > 100 {
-					util = 100
-				}
-			}
-
-			px := fmt.Sprintf("tablespace_%s_", ts.name)
-
-			mx[px+"max_size_bytes"] = int64(limit)
-			mx[px+"used_bytes"] = int64(used)
-			mx[px+"avail_bytes"] = int64(avail)
-			mx[px+"utilization"] = 0
-			if limit > 0 {
-				mx[px+"utilization"] = int64(util * precision)
-			}
+		if r["TABLESPACE_TYPE"] != "TEMPORARY" {
+			s.tablespaces[name] = space
 		}
-
 		return nil
 	})
+}
+
+// parseTablespace measures a tablespace against its size limit: the allocated size when none of its files can grow,
+// otherwise MAX_BYTES, which counts each file that can grow at its maximum size.
+func parseTablespace(r row) (tablespace, error) {
+	allocated, err := r.number("ALLOCATED_BYTES")
 	if err != nil {
-		return err
+		return tablespace{}, err
+	}
+	limit, err := r.number("MAX_BYTES")
+	if err != nil {
+		return tablespace{}, err
+	}
+	used, err := r.number("USED_BYTES")
+	if err != nil {
+		return tablespace{}, err
 	}
 
-	for _, ts := range seen {
-		if !c.seenTablespaces[ts.name] {
-			c.seenTablespaces[ts.name] = true
-			c.addTablespaceCharts(ts)
-		}
+	autoextend := autoextendStatus(r["AUTOEXTEND_STATUS"])
+	if autoextend == "disabled" {
+		limit = allocated
 	}
-	for name := range c.seenTablespaces {
-		if _, ok := seen[name]; !ok {
-			delete(c.seenTablespaces, name)
-			c.removeTablespaceChart(name)
-		}
+	used = min(used, limit)
+	var utilization float64
+	if limit > 0 {
+		utilization = math.Trunc(used / limit * 100 * precision)
 	}
+	return tablespace{
+		autoextend:  autoextend,
+		used:        used,
+		available:   limit - used,
+		utilization: utilization,
+	}, nil
+}
 
-	return nil
+// autoextendStatus names the AUTOEXTEND_STATUS values YES, NO and MIXED (n/m) for the autoextend_status label.
+func autoextendStatus(status string) string {
+	switch {
+	case status == "YES":
+		return "enabled"
+	case status == "NO":
+		return "disabled"
+	case strings.HasPrefix(status, "MIXED"):
+		return "mixed"
+	}
+	return status
 }

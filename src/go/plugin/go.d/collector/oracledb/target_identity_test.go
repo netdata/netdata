@@ -144,7 +144,9 @@ func TestCollector_TargetIdentityUnit(t *testing.T) {
 		Plugin: "go.d",
 		Module: "oracledb",
 		Name:   "job",
-		Option: &ownershipunit.Option{Enabled: new(true)},
+		Option: &ownershipunit.Option{
+			Enabled: new(true),
+		},
 	}, func() (ownershipunit.TargetIdentity, error) { return identity, nil })
 	require.NoError(t, err)
 	require.True(t, shared)
