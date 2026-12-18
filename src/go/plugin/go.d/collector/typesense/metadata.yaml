@@ -54,7 +54,7 @@ modules:
         limits:
           description: |
             - When Typesense rejects the API key, Netdata stops asking for statistics until the job restarts. A key you fix on the Typesense side takes effect after you restart the job.
-            - A node that is not ready, because it is still loading its data or its cluster has no leader, answers `/health` with an error. All its charts show gaps instead of an unhealthy state until it is ready.
+            - A node that is not ready, because it is still loading its data or its cluster has no leader, answers `/health` with an error. All its charts show gaps instead of an unhealthy state until it is ready. A job that fails to start this way tries again only with `autodetection_retry` set, which jobs from service discovery do not have.
         performance_impact:
           description: |
             Typesense answers two small requests every second by default, one when the job has no API key. Both count in its own request statistics. To reduce them, raise `update_every`.
@@ -196,6 +196,8 @@ modules:
               detailed_description: |
                 Typesense answers `/health` with an error until it has loaded its data, which takes longer for a large data set. Set a retry if Netdata can start before Typesense is ready. Without retries, a job that fails to start stays failed until you restart it.
 
+                Jobs that service discovery creates never retry. To give one a retry, add a job with the same name, its `url`, and `autodetection_retry` to `go.d/typesense.conf`; it replaces the discovered job.
+
             - name: vnode
               description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
@@ -282,16 +284,35 @@ modules:
               ```
 
               If it succeeds but slowly, increase `timeout`. If it never finishes, check the address and the firewall.
+          - error: "request health: error on HTTP request to '`url`/health': Get \"`url`/health\": dial tcp: lookup `host`: no such host"
+            cause: |
+              The host name in `url` does not resolve on the Netdata host: it is mistyped, or it exists only in another DNS zone or in the `/etc/hosts` file of another machine or container.
+            fix: |
+              Check the name on the Netdata host, and correct `url` or the DNS configuration:
+
+              ```bash
+              getent hosts search.example.com
+              ```
           - error: "request health: GET '`url`/health' returned HTTP status code: 503"
             cause: |
               Typesense answers, but the node is not ready: it is still loading its data after a start, or it is in a cluster that has no leader, because it cannot reach most of the nodes in its nodes file. All charts of the job show gaps while this lasts.
             fix: |
-              Wait until Typesense has loaded its data: its log shows the progress. In a cluster, make the other nodes reachable on their peering port (8107 by default). A running job recovers by itself; a job that fails to start this way tries again only with `autodetection_retry` set.
+              Wait until Typesense has loaded its data: its log shows the progress. In a cluster, make the other nodes reachable on their peering port (8107 by default). A running job recovers by itself; a job that fails to start this way tries again only with `autodetection_retry` set. Jobs from service discovery have no retry: restart Netdata once Typesense is ready, or replace the discovered job with a file job of the same name that sets `autodetection_retry`.
           - error: "request health: GET '`url`/health' returned HTTP status code: 404 (Not Found)"
             cause: |
               `url` has a path, but Typesense serves its API at the root, so it does not find `/health` under that path.
             fix: |
               Remove the path from `url`, for example `http://127.0.0.1:8108`. Behind a reverse proxy, use the path under which the proxy serves Typesense.
+          - error: "request health: GET '`url`/health' returned HTTP status code: 401"
+            cause: |
+              A reverse proxy in front of Typesense asks for a login, and the job has none or a wrong one. Typesense itself answers `/health` without authentication.
+            fix: |
+              Set `username` and `password` to the login that the proxy expects. If the proxy expects a token in a header, set it in `headers`.
+          - error: "request health: error on parsing response from '`url`/health': invalid character '<' looking for beginning of value"
+            cause: |
+              The server at `url` answers `/health` with an HTML page instead of JSON: `url` points at a web server or a login page, not at the Typesense API.
+            fix: |
+              Set `url` to the Typesense API, for example `http://127.0.0.1:8108`. Behind a reverse proxy, use the path under which the proxy serves Typesense.
           - error: "'`url`/health' returned no 'ok' field"
             cause: |
               The server at `url` answers `/health` with JSON that is not the health status of Typesense: `url` points at another service.
@@ -330,9 +351,14 @@ modules:
               Start `url` with `http://` or `https://`. If it contains a user name and password, remove them and set `username` and `password` instead.
           - error: "request health: error on HTTP request to '`address`': Get \"`address`\": unsupported protocol scheme \"`scheme`\""
             cause: |
-              The value of `url` does not start with `http://` or `https://`, for example `localhost:8108`. If it contains a user name and password, the message is `check configuration: the URL must start with 'http://' or 'https://'`.
+              The value of `url` does not start with `http://` or `https://`, for example `localhost:8108`.
             fix: |
               Start `url` with `http://` or `https://`: `http://localhost:8108`.
+          - error: "check configuration: the URL must start with 'http://' or 'https://', written once and followed by the host or 'user:password@host'"
+            cause: |
+              The value of `url` contains a user name and password but no scheme, for example `user:password@127.0.0.1:8108`, or the scheme is written twice. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://` or `https://`, once. Better, remove the user name and password from `url` and set `username` and `password` instead.
           - error: "init HTTP client: error on creating TLS config: `reason`"
             cause: |
               A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
@@ -340,9 +366,9 @@ modules:
               The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata: the job does not try again by itself.
           - error: "job output: collector lifecycle failed; resolved configuration details redacted"
             cause: |
-              The job failed, and it uses a secret reference such as `${env:TYPESENSE_STATS_KEY}`. Netdata hides the details of every error of such a job, because they can contain the secret.
+              The job failed or logged a problem, and it uses a secret reference such as `${env:TYPESENSE_STATS_KEY}`. Netdata replaces the messages of such a job with this line when they can contain the secret.
             fix: |
-              To see the full message, copy the job under another name, replace the secret reference with a made-up key, and run the collector in debug mode (see Diagnostics). The made-up key makes the copy log the 401 warning, which is expected. Remove the copy when you have the reason.
+              To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). A made-up API key makes the copy log the 401 warning, which is expected. Remove the copy when you have the reason.
     metrics:
       folding:
         title: Metrics

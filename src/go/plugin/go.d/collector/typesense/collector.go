@@ -5,12 +5,14 @@ package typesense
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"net/http"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 )
 
 //go:embed "config_schema.json"
@@ -65,7 +67,9 @@ func (c *Collector) Init(ctx context.Context) error {
 	c.httpClient = httpClient
 
 	if c.APIKey == "" {
-		c.Warning("'api_key' not set, collecting the health status only")
+		// The public message stays in the log of a job that uses a secret reference in another option.
+		noKey := errors.New("'api_key' not set, collecting the health status only")
+		c.Warning(dyncfg.NewPublicError(noKey.Error(), noKey))
 	}
 
 	return nil
