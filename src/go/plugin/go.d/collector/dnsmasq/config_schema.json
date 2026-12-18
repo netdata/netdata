@@ -151,7 +151,7 @@
       "ui:options": {
         "inline": true
       },
-      "ui:help": "dnsmasq answers over UDP and TCP on the same port. It does not serve DNS over TLS: use `tcp-tls` only with a TLS proxy in front of dnsmasq, whose certificate the Netdata host trusts for the host name in the address."
+      "ui:help": "dnsmasq answers over UDP and TCP on the same port. Choose `tcp-tls` only for a TLS proxy in front of dnsmasq."
     },
     "timeout": {
       "ui:help": "Applies to each of the six queries that Netdata sends on every collection. Accepts decimals, for example `1.5`."
