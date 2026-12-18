@@ -90,18 +90,8 @@ func TestProcessProvidersFollowModulePublication(t *testing.T) {
 	require.NoError(t, other.CloseAndDrain(ctx))
 }
 
-func TestProcessProviderPollCannotPublishAfterLastDetach(t *testing.T) {
-	// Start unavailable, then hold a positive observation until the last job leaves.
-	observations := make(chan bool, 1)
-	observations <- false
-	available := func() bool {
-		select {
-		case ready := <-observations:
-			return ready
-		case <-t.Context().Done():
-			return false
-		}
-	}
+func newProcessReadinessController(t *testing.T, available func() bool) (*Controller, *Catalog, *recordingPublicationPort) {
+	t.Helper()
 	provider := funcapi.ProcessFunctionProvider{
 		ID:               "history",
 		RunningJobModule: "module",
@@ -118,22 +108,62 @@ func TestProcessProviderPollCannotPublishAfterLastDetach(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, controller.Bind(&controllerTestMutationPort{catalog: catalog}, publication))
 	require.NoError(t, controller.Activate())
+	return controller, catalog, port
+}
+
+func TestProcessProviderRejectsExitedJobBeforeDetach(t *testing.T) {
+	controller, catalog, port := newProcessReadinessController(t, nil)
 	_, first := prepareReadinessJob(t, controller, "first")
 	require.NoError(t, first.Publish())
-	require.NoError(t, controller.ReconcileProcessProviders(t.Context()))
-	require.NoError(t, first.CloseAndDrain(t.Context()))
-	observations <- true
-	require.Eventually(t, func() bool {
-		controller.mu.Lock()
-		defer controller.mu.Unlock()
-		state := controller.availability[functionOwner{name: "history", process: true}]
-		return state != nil && !state.active
-	}, time.Second, time.Millisecond)
-	require.Empty(t, port.eventsSnapshot())
+	h := &functionInfoHarness{catalog: catalog, route: "history:read"}
+	h.call(t, nil, nil, 200)
+	// ManagedRun clears IsRunning before the queued failure transaction detaches the job.
+	first.bundle.job.(*controllerTestJob).running = false
+	h.call(t, nil, nil, 404)
+	h.call(t, []string{"info"}, nil, 404)
+	_, second := prepareReadinessJob(t, controller, "second")
+	require.NoError(t, second.Publish())
+	h.call(t, nil, nil, 200)
+	require.NoError(t, second.CloseAndDrain(t.Context()))
+	require.Equal(t, []string{"publish:history:read", "withdraw:history:read"}, port.eventsSnapshot())
+}
 
-	_, next := prepareReadinessJob(t, controller, "next")
-	require.NoError(t, next.Publish())
-	require.Equal(t, []string{"publish:history:read"}, port.eventsSnapshot())
+func TestProcessProviderPollCannotPublishAfterLastExit(t *testing.T) {
+	for name, detach := range map[string]bool{"detached": true, "awaiting detach": false} {
+		t.Run(name, func(t *testing.T) {
+			// Start unavailable, then hold a positive observation until the last job leaves.
+			observations := make(chan bool, 1)
+			observations <- false
+			controller, _, port := newProcessReadinessController(t, func() bool {
+				select {
+				case ready := <-observations:
+					return ready
+				case <-t.Context().Done():
+					return false
+				}
+			})
+			_, first := prepareReadinessJob(t, controller, "first")
+			require.NoError(t, first.Publish())
+			require.NoError(t, controller.ReconcileProcessProviders(t.Context()))
+			if detach {
+				require.NoError(t, first.CloseAndDrain(t.Context()))
+			} else {
+				first.bundle.job.(*controllerTestJob).running = false
+			}
+			observations <- true
+			require.Eventually(t, func() bool {
+				controller.mu.Lock()
+				defer controller.mu.Unlock()
+				state := controller.availability[functionOwner{name: "history", process: true}]
+				return state != nil && !state.active
+			}, time.Second, time.Millisecond)
+			require.Empty(t, port.eventsSnapshot())
+
+			_, next := prepareReadinessJob(t, controller, "next")
+			require.NoError(t, next.Publish())
+			require.Equal(t, []string{"publish:history:read"}, port.eventsSnapshot())
+		})
+	}
 }
 
 func TestContextProviderWithoutProductionComposition(t *testing.T) {

@@ -119,9 +119,10 @@ before publication. Later instance declarations are checked against the same res
 Set `RunningJobModule` to a collector module name when the provider serves a process-wide
 view of running jobs. For example, both HA providers specify `"group"`. The first job to
 reach publication after startup makes the providers eligible. Detaching the last job
-withdraws their routes. An absent or disabled module keeps them hidden. Handlers and
-name reservations survive these transitions. The dependency alone does not make
-`function_only` valid for the module.
+withdraws their routes. If the last runtime exits before detach, new requests return
+404 and a late availability result cannot republish the routes. An absent or disabled
+module keeps them hidden. Handlers and name reservations survive these transitions.
+The dependency alone does not make `function_only` valid for the module.
 
 `Available` uses the existing process tick even without scheduled jobs. It can delay
 the first publication of a method. Once published, false results do not withdraw

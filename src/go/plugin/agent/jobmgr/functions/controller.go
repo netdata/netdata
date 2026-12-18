@@ -34,10 +34,9 @@ type Controller struct {
 
 	processNames       map[string]functionOwner                // reserved public provider names
 	processOwners      []functionOwner                         // immutable provider census
-	jobDependents      map[string][]functionOwner              // immutable process providers by required module
 	availability       map[functionOwner]*ownerAvailability    // allocated for owners with polled capabilities
 	plans              map[functionOwner]controllerModulePlan  // per-owner route plans
-	jobs               map[string]map[string]controllerJob     // live jobs by module then job name
+	jobs               map[string]*moduleJobs                  // immutable module index with mutable job sets
 	groups             map[controllerGroupKey]*controllerGroup // method-generation groups by signature key
 	routes             map[string]controllerRoute              // controller's view of published routes
 	initialNames       map[string]struct{}                     // immutable initial-route public names
@@ -48,6 +47,45 @@ type Controller struct {
 	draining           bool                                    // shutdown draining has begun
 	terminated         bool                                    // controller fully torn down
 	dirty              error                                   // sticky poison error
+}
+
+// The controller lock serializes membership changes and catalog transitions.
+// Writers take the controller lock first. Dispatch takes only the module
+// read lock and releases it before calling the provider.
+type moduleJobs struct {
+	providers []functionOwner // immutable after construction
+	mu        sync.RWMutex
+	byName    map[string]controllerJob
+}
+
+func (jobs *moduleJobs) add(name string, job controllerJob) {
+	jobs.mu.Lock()
+	defer jobs.mu.Unlock()
+	if jobs.byName == nil {
+		jobs.byName = make(map[string]controllerJob)
+	}
+	jobs.byName[name] = job
+}
+
+func (jobs *moduleJobs) remove(name string) {
+	jobs.mu.Lock()
+	defer jobs.mu.Unlock()
+	delete(jobs.byName, name)
+	if len(jobs.byName) == 0 {
+		jobs.byName = nil
+	}
+}
+
+// A runtime can exit before its terminal transaction detaches the job.
+func (jobs *moduleJobs) hasRunning() bool {
+	jobs.mu.RLock()
+	defer jobs.mu.RUnlock()
+	for _, job := range jobs.byName {
+		if job.bundle.job.IsRunning() {
+			return true
+		}
+	}
+	return false
 }
 
 type controllerJob struct {
@@ -355,7 +393,7 @@ func newControllerWithPlans(
 		modules:      make(collectorapi.Registry, len(modules)),
 		plans:        plans,
 		availability: make(map[functionOwner]*ownerAvailability),
-		jobs:         make(map[string]map[string]controllerJob),
+		jobs:         make(map[string]*moduleJobs, len(modules)),
 		groups:       make(map[controllerGroupKey]*controllerGroup),
 		routes:       make(map[string]controllerRoute),
 		initialNames: make(map[string]struct{}, len(initial)),
@@ -370,6 +408,7 @@ func newControllerWithPlans(
 			)
 		}
 		controller.modules[name] = creator
+		controller.jobs[name] = &moduleJobs{}
 		names = append(names, name)
 	}
 	cleanupConstruction := func(cause error) error {
@@ -394,10 +433,12 @@ func newControllerWithPlans(
 		return nil, nil, cleanupConstruction(err)
 	}
 	controller.processOwners = sortedProcessOwners(plans)
-	controller.jobDependents = make(map[string][]functionOwner)
 	for _, owner := range controller.processOwners {
 		if module := plans[owner].runningJobModule; module != "" {
-			controller.jobDependents[module] = append(controller.jobDependents[module], owner)
+			if jobs := controller.jobs[module]; jobs != nil {
+				jobs.providers = append(jobs.providers, owner)
+			}
+			continue // no jobs have reached publication yet
 		}
 		group, err := controller.buildAgentGroup(owner)
 		if err != nil {
@@ -549,25 +590,18 @@ func (c *Controller) publishJob(
 	if !ok {
 		return errors.New("jobmgr Function controller: job module is not registered")
 	}
-	moduleJobs := c.jobs[job.ModuleName()]
-	if moduleJobs == nil {
-		moduleJobs = make(map[string]controllerJob)
-		c.jobs[job.ModuleName()] = moduleJobs
-	}
-	if _, exists := moduleJobs[job.Name()]; exists {
+	jobs := c.jobs[job.ModuleName()]
+	if _, exists := jobs.byName[job.Name()]; exists {
 		return errors.New("jobmgr Function controller: job is already published")
 	}
-	moduleJobs[job.Name()] = controllerJob{
+	jobs.add(job.Name(), controllerJob{
 		identity: identity,
 		bundle:   bundle,
 		methods:  slices.Clone(methods),
-	}
-	if err := c.reconcileModuleLocked(ctx, job.ModuleName(), len(moduleJobs) == 1); err != nil {
+	})
+	if err := c.reconcileOwnerLocked(ctx, functionOwner{name: job.ModuleName()}); err != nil {
 		if c.dirty == nil {
-			delete(moduleJobs, job.Name())
-			if len(moduleJobs) == 0 {
-				delete(c.jobs, job.ModuleName())
-			}
+			jobs.remove(job.Name())
 		}
 		return err
 	}
@@ -584,56 +618,33 @@ func (c *Controller) detachJob(
 	}
 	job := bundle.job
 	c.mu.Lock()
-	if c.draining {
-		moduleJobs := c.jobs[job.ModuleName()]
-		current, exists := moduleJobs[job.Name()]
-		if !exists {
-			c.mu.Unlock()
-			return nil
+	defer c.mu.Unlock()
+	if !c.draining {
+		if err := c.usableLocked(); err != nil {
+			return err
 		}
-		if current.identity != identity || current.bundle != bundle {
-			c.mu.Unlock()
-			return errors.New("jobmgr Function controller: stale draining job close")
-		}
-		delete(moduleJobs, job.Name())
-		if len(moduleJobs) == 0 {
-			delete(c.jobs, job.ModuleName())
-		}
-		c.mu.Unlock()
+	}
+	jobs := c.jobs[job.ModuleName()]
+	if jobs == nil {
 		return nil
 	}
-	if err := c.usableLocked(); err != nil {
-		c.mu.Unlock()
-		return err
-	}
-	moduleJobs := c.jobs[job.ModuleName()]
-	current, exists := moduleJobs[job.Name()]
+	current, exists := jobs.byName[job.Name()]
 	if !exists {
-		c.mu.Unlock()
 		return nil
 	}
 	if current.identity != identity || current.bundle != bundle {
-		c.mu.Unlock()
 		return errors.New("jobmgr Function controller: stale job close")
 	}
-	delete(moduleJobs, job.Name())
-	if len(moduleJobs) == 0 {
-		delete(c.jobs, job.ModuleName())
+	jobs.remove(job.Name())
+	if c.draining {
+		return nil
 	}
-	err := c.reconcileModuleLocked(ctx, job.ModuleName(), len(moduleJobs) == 0)
-	if err != nil {
+	if err := c.reconcileOwnerLocked(ctx, functionOwner{name: job.ModuleName()}); err != nil {
 		if c.dirty == nil {
-			moduleJobs = c.jobs[job.ModuleName()]
-			if moduleJobs == nil {
-				moduleJobs = make(map[string]controllerJob)
-				c.jobs[job.ModuleName()] = moduleJobs
-			}
-			moduleJobs[job.Name()] = current
+			jobs.add(job.Name(), current)
 		}
-		c.mu.Unlock()
 		return err
 	}
-	c.mu.Unlock()
 	return nil
 }
 
@@ -699,19 +710,28 @@ func (c *Controller) usableLocked() error {
 // TracksJobs reports whether a process provider needs this module's publication
 // and detach events even when the jobs declare no Functions of their own.
 func (c *Controller) TracksJobs(module string) bool {
-	return len(c.jobDependents[module]) != 0
+	jobs := c.jobs[module]
+	return jobs != nil && len(jobs.providers) != 0
 }
 
-func (c *Controller) reconcileModuleLocked(ctx context.Context, module string, presenceChanged bool) error {
-	owners := []functionOwner{{name: module}}
-	if presenceChanged {
-		owners = append(owners, c.jobDependents[module]...)
+// A membership change or a late availability poll uses one live observation
+// for all providers of the module, even when an exited job awaits detach.
+func (c *Controller) reconcileOwnerLocked(ctx context.Context, owner functionOwner) error {
+	owners := []functionOwner{owner}
+	module := owner.name
+	if owner.process {
+		module = c.plans[owner].runningJobModule
 	}
-	return c.reconcileOwnersLocked(ctx, owners...)
-}
+	running := false
+	if jobs := c.jobs[module]; jobs != nil && len(jobs.providers) != 0 {
+		running = jobs.hasRunning()
+		if owner.process {
+			owners = jobs.providers
+		} else {
+			owners = append(owners, jobs.providers...)
+		}
+	}
 
-// Reconcile the module and its dependent providers in one catalog transition.
-func (c *Controller) reconcileOwnersLocked(ctx context.Context, owners ...functionOwner) error {
 	unpublished := make(map[controllerGroupKey]*controllerGroup)
 	cleanupUnpublished := true
 	defer func() {
@@ -726,6 +746,9 @@ func (c *Controller) reconcileOwnersLocked(ctx context.Context, owners ...functi
 		}
 	}
 	for _, owner := range owners {
+		if c.plans[owner].runningJobModule != "" && !running {
+			continue
+		}
 		desired, err := c.buildOwnerGroups(owner, unpublished)
 		if err != nil {
 			cleanupUnpublished = false
@@ -815,7 +838,7 @@ func (c *Controller) buildOwnerGroups(
 	}
 	module := owner.name
 	creator := c.modules[module]
-	jobs := c.jobs[module]
+	jobs := c.jobs[module].byName
 	if len(jobs) == 0 {
 		return desired, nil
 	}
@@ -848,7 +871,7 @@ func (c *Controller) buildOwnerGroups(
 
 func (c *Controller) buildAgentGroup(owner functionOwner) (*controllerGroup, error) {
 	plan := c.plans[owner]
-	if len(plan.agent) == 0 || (plan.runningJobModule != "" && len(c.jobs[plan.runningJobModule]) == 0) {
+	if len(plan.agent) == 0 {
 		return nil, nil
 	}
 	methods := c.availableAgentMethods(owner)
@@ -967,6 +990,9 @@ func (c *Controller) buildGroup(
 	group.generation, err = newMethodGeneration(id, module, kind, policy, methods, bundles)
 	if err != nil {
 		return nil, err
+	}
+	if module := c.plans[owner].runningJobModule; module != "" {
+		group.generation.requiredJobs = c.jobs[module]
 	}
 	if key.method != "" && len(bundles) > 1 {
 		group.generation.selectorMu = &c.ownerAvailabilityLocked(owner).selectors
@@ -1336,7 +1362,7 @@ func (c *Controller) cleanupModuleBundles(ctx context.Context) (result error) {
 		}
 	}
 	for _, jobs := range c.jobs {
-		for _, job := range jobs {
+		for _, job := range jobs.byName {
 			if job.bundle != nil {
 				if _, ok := seen[job.bundle]; !ok {
 					seen[job.bundle] = struct{}{}

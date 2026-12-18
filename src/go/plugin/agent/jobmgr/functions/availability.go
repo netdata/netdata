@@ -139,7 +139,7 @@ func (c *Controller) finishAvailabilityPass(owner functionOwner, state *ownerAva
 		}
 		state.selectors.Unlock()
 		if changed {
-			reconcileErr = c.reconcileOwnersLocked(context.Background(), owner)
+			reconcileErr = c.reconcileOwnerLocked(context.Background(), owner)
 		}
 	}
 	state.active = false

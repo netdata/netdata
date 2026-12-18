@@ -1657,9 +1657,11 @@ callbacks finish. Agent and process Functions use `Available` to delay first pub
 
 A process provider can require a running job of one module with `RunningJobModule`. The factory then stages
 that module's jobs for publication and detach even when the collector declares no Functions. This leaves
-`function_only` eligibility unchanged. Under the controller lock, the first publication and last detach
-reconcile the module and its dependent providers in one catalog transition. Each provider keeps its own
-handler bundle and public name reservations throughout. Individual names still use separate wire frames.
+`function_only` eligibility unchanged. On membership changes and availability updates, the
+controller checks running jobs once for all dependent providers and reconciles their routes in one catalog
+transition. A runtime can exit before its queued failure detaches the job. During that interval, dispatch
+checks liveness again before both info and data requests. Each provider keeps its own handler bundle and
+public name reservations throughout. Individual names still use separate wire frames.
 See [process Function providers](../../../pkg/funcapi/README.md#process-function-providers).
 
 Availability callback, contained-attempt, and asynchronous reconciliation failures emit separate fixed diagnostic

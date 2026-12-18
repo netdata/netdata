@@ -128,7 +128,7 @@ func (c *Controller) pollableJobs(owner functionOwner) map[string]controllerJob 
 	if owner.process || (len(c.plans[owner].shared) == 0 && c.modules[owner.name].InstanceFunctions == nil) {
 		return nil
 	}
-	return c.jobs[owner.name]
+	return c.jobs[owner.name].byName
 }
 
 func sortedProcessOwners(plans map[functionOwner]controllerModulePlan) []functionOwner {
