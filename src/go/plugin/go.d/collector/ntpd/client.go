@@ -3,12 +3,14 @@
 package ntpd
 
 import (
-	"maps"
+	"cmp"
+	"encoding/binary"
+	"errors"
+	"fmt"
 	"net"
 	"slices"
+	"strings"
 	"time"
-
-	"github.com/facebook/time/ntp/control"
 )
 
 // ntpdClient reads ntpd variables with NTP control messages (mode 6), the protocol of ntpq.
@@ -23,6 +25,27 @@ type ntpdClient interface {
 	close()
 }
 
+// NTP control message layout (RFC 1305 appendix B), as ntpd and NTPsec implement it.
+const (
+	controlHeaderLen = 12
+	controlMode      = 6
+	modeMask         = 0x07
+	// controlVersion is the NTP version of the requests, ntpq's default.
+	controlVersion = 2
+
+	opReadStatus    = 1
+	opReadVariables = 2
+
+	flagResponse = 0x80
+	flagError    = 0x40
+	flagMore     = 0x20
+	opcodeMask   = 0x1f
+
+	// readBufferSize is the receive buffer of NTPsec's ntpq. A reply datagram holds at most 468 data bytes after the
+	// header, plus an optional MAC, so it never needs more.
+	readBufferSize = 4096
+)
+
 func newControlClient(cfg Config) (ntpdClient, error) {
 	conn, err := net.DialTimeout("udp", cfg.Address, cfg.Timeout.Duration())
 	if err != nil {
@@ -32,18 +55,17 @@ func newControlClient(cfg Config) (ntpdClient, error) {
 	client := &controlClient{
 		conn:    conn,
 		timeout: cfg.Timeout.Duration(),
-		ntp: &control.NTPClient{
-			Connection: conn,
-		},
+		buf:     make([]byte, readBufferSize),
 	}
 
 	return client, nil
 }
 
 type controlClient struct {
-	conn    net.Conn
-	timeout time.Duration
-	ntp     *control.NTPClient
+	conn     net.Conn
+	timeout  time.Duration
+	sequence uint16
+	buf      []byte
 }
 
 func (c *controlClient) systemVariables() (map[string]string, error) {
@@ -52,40 +74,223 @@ func (c *controlClient) systemVariables() (map[string]string, error) {
 }
 
 func (c *controlClient) associations() ([]uint16, error) {
-	resp, err := c.query(control.OpReadStatus, 0)
+	data, err := c.query(opReadStatus, 0)
 	if err != nil {
 		return nil, err
 	}
 
-	statuses, err := resp.GetAssociations()
-	if err != nil {
-		return nil, err
+	// Each association is its ID and its status word.
+	if len(data)%4 != 0 {
+		return nil, fmt.Errorf("association list has %d bytes, not a multiple of 4", len(data))
 	}
+	ids := make([]uint16, 0, len(data)/4)
+	for entry := range slices.Chunk(data, 4) {
+		ids = append(ids, binary.BigEndian.Uint16(entry))
+	}
+	slices.Sort(ids)
 
-	return slices.Sorted(maps.Keys(statuses)), nil
+	return slices.Compact(ids), nil
 }
 
 func (c *controlClient) peerVariables(assocID uint16) (map[string]string, error) {
-	resp, err := c.query(control.OpReadVariables, assocID)
+	data, err := c.query(opReadVariables, assocID)
 	if err != nil {
 		return nil, err
 	}
 
-	return resp.GetAssociationInfo()
+	vars := parseVariables(data)
+	if len(vars) == 0 {
+		return nil, errors.New("reply has no variables")
+	}
+
+	return vars, nil
 }
 
-func (c *controlClient) query(op uint8, assocID uint16) (*control.NTPControlMsg, error) {
+// query sends one request and returns the data of its reply, which ntpd can split into several datagrams. Datagrams
+// that do not answer this request are skipped, such as a late reply to an earlier query that timed out.
+func (c *controlClient) query(op uint8, assocID uint16) ([]byte, error) {
 	if err := c.conn.SetDeadline(time.Now().Add(c.timeout)); err != nil {
 		return nil, err
 	}
 
-	return c.ntp.Communicate(&control.NTPControlMsgHead{
-		VnMode:        control.MakeVnMode(2, control.Mode),
-		REMOp:         op,
-		AssociationID: assocID,
-	})
+	c.sequence++
+	if _, err := c.conn.Write(controlRequest(op, c.sequence, assocID)); err != nil {
+		return nil, err
+	}
+
+	var reply replyAssembly
+	for {
+		n, err := c.conn.Read(c.buf)
+		if err != nil {
+			return nil, err
+		}
+
+		frag, ok := parseFragment(c.buf[:n])
+		if !ok || frag.opcode() != op || frag.sequence != c.sequence {
+			continue
+		}
+		if frag.flags&flagError != 0 {
+			return nil, daemonError(frag.status >> 8)
+		}
+		if int(frag.count) > len(frag.payload) {
+			return nil, fmt.Errorf("reply fragment at offset %d claims %d data bytes but carries %d",
+				frag.offset, frag.count, len(frag.payload))
+		}
+
+		if data, done := reply.add(frag); done {
+			return data, nil
+		}
+	}
 }
 
 func (c *controlClient) close() {
 	_ = c.conn.Close()
+}
+
+func controlRequest(op uint8, sequence, assocID uint16) []byte {
+	req := make([]byte, controlHeaderLen)
+	req[0] = controlVersion<<3 | controlMode
+	req[1] = op
+	binary.BigEndian.PutUint16(req[2:], sequence)
+	binary.BigEndian.PutUint16(req[6:], assocID)
+	return req
+}
+
+// fragment is one reply datagram. Its data starts at offset in the whole reply.
+type fragment struct {
+	flags    uint8
+	sequence uint16
+	status   uint16
+	offset   uint16
+	count    uint16
+	payload  []byte // everything after the header: count data bytes, then padding and an optional MAC
+}
+
+// parseFragment decodes a reply datagram. It rejects datagrams too short for the header, of another mode, and
+// requests.
+func parseFragment(b []byte) (fragment, bool) {
+	if len(b) < controlHeaderLen || b[0]&modeMask != controlMode || b[1]&flagResponse == 0 {
+		return fragment{}, false
+	}
+	return fragment{
+		flags:    b[1],
+		sequence: binary.BigEndian.Uint16(b[2:]),
+		status:   binary.BigEndian.Uint16(b[4:]),
+		offset:   binary.BigEndian.Uint16(b[8:]),
+		count:    binary.BigEndian.Uint16(b[10:]),
+		payload:  b[controlHeaderLen:],
+	}, true
+}
+
+func (f fragment) opcode() uint8 { return f.flags & opcodeMask }
+func (f fragment) more() bool    { return f.flags&flagMore != 0 }
+func (f fragment) end() int      { return int(f.offset) + int(f.count) }
+
+// The error codes of NTP control replies, from ntp_control.h.
+var daemonErrors = []string{
+	"unspecified error",
+	"permission denied",
+	"bad request format",
+	"unknown operation",
+	"unknown association",
+	"unknown variable",
+	"bad variable value",
+	"access restricted",
+}
+
+func daemonError(code uint16) error {
+	desc := "unknown error"
+	if int(code) < len(daemonErrors) {
+		desc = daemonErrors[code]
+	}
+	return fmt.Errorf("ntpd replied with error %d (%s)", code, desc)
+}
+
+// replyAssembly joins the fragments of one reply by their offsets. They can arrive in any order, and a fragment that
+// overlaps one already received is ignored, as ntpq does. The fragment without the more flag ends the reply, which
+// is complete when the fragments cover it without gaps.
+type replyAssembly struct {
+	fragments []fragment
+	end       int
+	endSeen   bool
+}
+
+// add records a fragment and returns the reply data once the reply is complete.
+func (r *replyAssembly) add(f fragment) ([]byte, bool) {
+	for _, prev := range r.fragments {
+		if int(f.offset) < prev.end() && int(prev.offset) < f.end() {
+			return nil, false
+		}
+	}
+
+	// The read buffer is reused for the next datagram.
+	f.payload = slices.Clone(f.payload[:f.count])
+	r.fragments = append(r.fragments, f)
+	if !f.more() {
+		r.end, r.endSeen = f.end(), true
+	}
+	if !r.endSeen {
+		return nil, false
+	}
+
+	return r.join()
+}
+
+// join returns the reply data when the fragments cover it from the start to its end.
+func (r *replyAssembly) join() ([]byte, bool) {
+	// Empty fragments sort first, so a fragment at the same offset follows them.
+	slices.SortFunc(r.fragments, func(a, b fragment) int {
+		return cmp.Or(cmp.Compare(a.offset, b.offset), cmp.Compare(a.count, b.count))
+	})
+
+	data := make([]byte, 0, r.end)
+	for _, f := range r.fragments {
+		if int(f.offset) != len(data) {
+			return nil, false
+		}
+		data = append(data, f.payload...)
+	}
+
+	return data, len(data) == r.end
+}
+
+// parseVariables decodes the variable list of a read variables reply: name=value items separated by commas, with
+// line breaks between some items. A quoted value can contain commas, such as NTPsec's sys_var_list. An item without
+// a value has an empty one, and quotes around a value are removed, as ntpq shows them.
+func parseVariables(data []byte) map[string]string {
+	vars := make(map[string]string)
+	text := string(data)
+
+	inQuotes, start := false, 0
+	for i := range len(text) {
+		switch {
+		case text[i] == '"':
+			inQuotes = !inQuotes
+		case text[i] == ',' && !inQuotes:
+			addVariable(vars, text[start:i])
+			start = i + 1
+		}
+	}
+	addVariable(vars, text[start:])
+
+	return vars
+}
+
+func addVariable(vars map[string]string, item string) {
+	name, value, _ := strings.Cut(item, "=")
+	name = strings.TrimFunc(name, isBlank)
+	if name == "" {
+		return
+	}
+
+	value = strings.TrimFunc(value, isBlank)
+	if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
+		value = value[1 : len(value)-1]
+	}
+	vars[name] = value
+}
+
+// isBlank matches spaces, line breaks and other control characters, which ntpd can leave between items.
+func isBlank(r rune) bool {
+	return r <= ' ' || r == 0x7f
 }
