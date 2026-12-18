@@ -1,12 +1,8 @@
-"""Matrix/native source contracts without normalizing results: result checks, comparison, recorded runs."""
+"""Matrix/native source contracts without normalizing results: result checks and comparison."""
 
 import json
-import subprocess
-import time
 from copy import deepcopy
-from pathlib import Path
 
-from build import directory
 from compare import checked_results
 from native_matrix_cases import cases
 from query import qualify_outputs, result_base64
@@ -91,47 +87,6 @@ def result_validator(panel):
                 checked_results({"schema_version": 1, "results": [result]})
 
     return validate
-
-
-def recorded_run(command, **options):
-    """Keep child identity and completion; a deadline never sends a signal."""
-    options.pop("timeout", None)
-    check = options.pop("check", False)
-    output = Path(options["stdout"].name).resolve(strict=True)
-    task = directory(output.parent)
-    process_path = task / (output.name + ".process.json")
-    status_path = task / (output.name + ".status.json")
-    if process_path.exists() or status_path.exists():
-        raise ValueError("native matrix process evidence already exists")
-    started = time.time_ns()
-    process = subprocess.Popen(command, **options)
-    process_path.write_text(
-        json.dumps(
-            {
-                "pid": process.pid,
-                "command": list(map(str, command)),
-                "cwd": str(Path(options.get("cwd", Path.cwd())).resolve(strict=True)),
-                "started_unix_ns": started,
-                "automatic_signal": False,
-            }
-        )
-        + "\n"
-    )
-    out, err = process.communicate()
-    status_path.write_text(
-        json.dumps(
-            {
-                "pid": process.pid,
-                "returncode": process.returncode,
-                "elapsed_seconds": (time.time_ns() - started) / 1e9,
-            }
-        )
-        + "\n"
-    )
-    returned = subprocess.CompletedProcess(command, process.returncode, out, err)
-    if check:
-        returned.check_returncode()
-    return returned
 
 
 def qualify_outcomes(inputs, expected, outcomes, panel):

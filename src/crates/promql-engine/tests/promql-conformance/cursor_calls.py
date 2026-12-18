@@ -1,12 +1,10 @@
-"""Capture complete original cursor outcomes and qualify paged candidate replay."""
+"""Capture the original outcomes of a case list through the oracle's --cases mode, and load them back."""
 import reference_json
 
-import base64
 import hashlib
 import json
 import subprocess
 import tempfile
-from collections import Counter
 from copy import deepcopy
 from pathlib import Path
 
@@ -14,7 +12,7 @@ from build import directory, scratch_root
 from capture import verify_facade
 from compare import checked_results
 from histogram_reference import COMMIT, MODULE, input_ledger
-from query import checked_candidate_ids, dataset_hex, qualify_outputs, request_hex
+from query import dataset_hex, request_hex
 
 INPUT_SHA256 = "8e571234c7f841b4c89059dc2934981869968bb87bb1017cc0d1f53444b9186d"
 PROFILE = {
@@ -252,96 +250,3 @@ def candidate_packets(inputs, page_size):
         )
         rows.append(request_hex(source["request"], group["id"]))
     return groups, rows
-
-
-def query_order(ordered, request):
-    value = ordered(request) if callable(ordered) else ordered
-    if type(value) is not bool:
-        raise ValueError("cursor ordering contract must be boolean")
-    return value or request["mode"] == "range"
-
-
-def qualify(
-    reference,
-    binary,
-    page_size=1024,
-    inputs=None,
-    subject="cursor-call",
-    exact_numeric=False,
-    ordered=True,
-    *,
-    construction_errors=False,
-    process_runner=None,
-):
-    reference = directory(reference)
-    binary = Path(binary).resolve(strict=True)
-    inputs, expected = load_reference(
-        reference, inputs, construction_errors=construction_errors
-    )
-    if type(page_size) is not int or page_size < 1:
-        raise ValueError("page size must be positive")
-    task = directory(
-        tempfile.mkdtemp(prefix=subject + "-compare-", dir=scratch_root())
-    )
-    groups, rows = candidate_packets(inputs, page_size)
-    (task / "requests.jsonl").write_text(
-        "".join(json.dumps(row) + "\n" for row in rows)
-    )
-    with (
-        (task / "requests.jsonl").open("rb") as inputs_stream,
-        (task / "candidate.jsonl").open("xb") as out,
-        (task / "candidate.stderr").open("xb") as err,
-    ):
-        run = subprocess.run if process_runner is None else process_runner
-        process = run(
-            [str(binary)],
-            stdin=inputs_stream,
-            stdout=out,
-            stderr=err,
-            timeout=600,
-            check=False,
-        )
-    if process.returncode:
-        raise ValueError(f"cursor candidate failed; evidence: {task}")
-    responses = [
-        json.loads(line) for line in (task / "candidate.jsonl").read_text().splitlines()
-    ]
-    # An "unsupported" answer is an outcome of its case, not a broken replay.
-    report, _ = qualify_outputs(
-        [
-            {
-                "request": row["request"],
-                "result": result,
-                "source_command": {"ordered": query_order(ordered, row["request"])},
-                "exact_numeric": exact_numeric,
-            }
-            for row, result in zip(inputs, expected["results"], strict=True)
-        ],
-        checked_candidate_ids(responses, groups, "cursor"),
-    )
-    report.update(
-        cases=len(inputs),
-        page_size=page_size,
-        binary_sha256=sha(binary),
-        reference_sha256=sha(reference / "original.json"),
-        input_sha256=sha(task / "requests.jsonl"),
-        output_sha256=sha(task / "candidate.jsonl"),
-    )
-    (task / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(
-        json.dumps(
-            {key: report[key] for key in ("cases", "semantic_pass", "bitwise_pass")}
-            | {
-                "failures": len(report["semantic_failures"]),
-                "unsupported": len(report["open"]),
-                "unsupported_reasons": Counter(
-                    base64.b64decode(reason).decode("utf-8", errors="backslashreplace")
-                    for reason in report["open"].values()
-                ),
-                "paired_bits": len(report["bitwise_differences"]),
-                "evidence": str(task),
-            }
-        ),
-        flush=True,
-    )
-    return report

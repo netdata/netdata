@@ -3,9 +3,10 @@
 import base64
 import unittest
 from collections import Counter
+from types import SimpleNamespace
 
-import cursor_calls
-from mad_cases import arrays, cases, ordered
+import case_lists
+from mad_cases import arrays, cases
 
 
 class MadCases(unittest.TestCase):
@@ -13,7 +14,7 @@ class MadCases(unittest.TestCase):
         exceptions = []
         for row in cases():
             request = row["request"]
-            actual = cursor_calls.query_order(ordered, request)
+            actual = case_lists.order(case_lists.BY_NAME["mad"], request)
             expected = not (
                 request["mode"] == "instant"
                 and request["query"].startswith("count_values(")
@@ -24,7 +25,7 @@ class MadCases(unittest.TestCase):
         self.assertEqual(len(exceptions), 4)
         for invalid in (None, 0, 1, "false"):
             with self.assertRaisesRegex(ValueError, "must be boolean"):
-                cursor_calls.query_order(lambda request, value=invalid: value, request)
+                case_lists.order(SimpleNamespace(name="mad", ordered=lambda request, value=invalid: value), request)
 
     def test_numeric_provenance_and_permutations_are_preserved(self):
         declared = arrays()

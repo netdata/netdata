@@ -383,7 +383,10 @@ def capture(row, upstream, oracle, inputs, output=None):
 
 def order(row, request):
     value = row.ordered(request) if callable(row.ordered) else row.ordered
-    return bool(value) or request["mode"] == "range"
+    if type(value) is not bool:
+        # A truthy non-boolean would turn an undecided order contract into a strict one without anyone saying so.
+        raise ValueError(f"{row.name}: the ordering contract must be boolean, not {value!r}")
+    return value or request["mode"] == "range"
 
 
 def helper_packets(rows, page_size, encoded=None):
