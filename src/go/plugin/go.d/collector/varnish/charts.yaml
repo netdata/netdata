@@ -256,10 +256,16 @@ groups:
               - selector: storage_g_alloc
                 name: allocated
 
-      - family: uptime
+      - family: processes
         metrics:
           - mgt_uptime
           - main_uptime
+          - mgt_child_start
+          - mgt_child_exit
+          - mgt_child_stop
+          - mgt_child_died
+          - mgt_child_dump
+          - mgt_child_panic
         charts:
           - context: mgmt_process_uptime
             title: Management Process Uptime
@@ -275,3 +281,23 @@ groups:
             dimensions:
               - selector: main_uptime
                 name: uptime
+          # The dimensions overlap: a panic aborts the child, so Varnish also counts a death by signal, and the restart
+          # after a crash as a start. A varnishadm stop exits with status 0, which Varnish does not count.
+          - context: child_process_events
+            title: Child Process Events
+            units: events/s
+            priority: 70017
+            algorithm: incremental
+            dimensions:
+              - selector: mgt_child_start
+                name: started
+              - selector: mgt_child_exit
+                name: exited
+              - selector: mgt_child_stop
+                name: exited_unexpectedly
+              - selector: mgt_child_died
+                name: died
+              - selector: mgt_child_dump
+                name: core_dumped
+              - selector: mgt_child_panic
+                name: panicked

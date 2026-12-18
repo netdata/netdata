@@ -19,11 +19,14 @@ func TestParseVarnishstat(t *testing.T) {
 		"global fields": {
 			output: `
 MGT.uptime                33833         1.00 Management process uptime
+MGT.child_start               3         0.00 Child process started
+MGT.child_died                2         0.00 Child process died (signal)
+MGT.child_panic               1         0.00 Child process panic
 MAIN.uptime               33834         1.00 Child process uptime
 MAIN.threads                200          .   Total number of threads
 `,
 			want: map[string]map[string]float64{
-				"MGT":  {"uptime": 33833},
+				"MGT":  {"uptime": 33833, "child_start": 3, "child_died": 2, "child_panic": 1},
 				"MAIN": {"uptime": 33834, "threads": 200},
 			},
 		},
@@ -66,7 +69,6 @@ MAIN.threads 123 .
 MAIN.cache_miss invalid 0.00 Cache misses
 MAIN.cache_hitpass 9223372036854775808 0.00 Cache hits for pass
 MAIN.sess_fail 22 0.00 Session accept failures
-MGT.child_start 1 0.00 Child process started
 SMA.s1.c_req 1 . Allocator requests
 VBE.boot.default(127.0.0.1,,81).bereq_hdrbytes 1 . Request header bytes
 VBE.boot.default.extra.bereq_hdrbytes 1 . Request header bytes
