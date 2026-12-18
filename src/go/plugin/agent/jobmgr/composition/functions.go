@@ -180,6 +180,10 @@ type functionJobLifecycle struct {
 	controller *functionadapter.Controller
 }
 
+func (fjl *functionJobLifecycle) TracksJobs(module string) bool {
+	return fjl.controller.TracksJobs(module)
+}
+
 func (fjl *functionJobLifecycle) Stage(
 	job joboutput.RuntimeJob,
 ) (joboutput.StagedHandlerLifecycle, error) {

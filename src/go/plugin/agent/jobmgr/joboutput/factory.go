@@ -48,6 +48,9 @@ type StagedHandlerLifecycle interface {
 }
 
 type JobHandlerStager interface {
+	// TracksJobs requests lifecycle events for a process provider without
+	// making the module eligible for function_only collection.
+	TracksJobs(module string) bool
 	// Stage returns any partially constructed lifecycle even when err is
 	// non-nil. A nil lifecycle means internal rollback completed; an
 	// unprovable rollback must mark err as retained ownership.
@@ -356,6 +359,7 @@ func (f *Factory) build(
 		vnodeStage:   vnodeStage,
 		redact:       redactLifecycle,
 	}
+	trackJobs := f.config.HandlerStager != nil && f.config.HandlerStager.TracksJobs(config.Module())
 	constructed = ConstructedJob{
 		Variant:            variant,
 		CollectorCleanup:   cleanup.reject,
@@ -364,7 +368,7 @@ func (f *Factory) build(
 		retryAutoDetection: job.RetryAutoDetection,
 		finalCleanup:       cleanup.final,
 		resolvedReferences: redactLifecycle,
-		stageFunctions:     hasFunctions,
+		stageFunctions:     hasFunctions || trackJobs,
 		candidateJob:       job,
 		runtimeStage:       runtimeStage,
 		vnodeStage:         vnodeStage,

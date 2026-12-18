@@ -74,6 +74,12 @@ func TestCreatorDeclaresFunctions(t *testing.T) {
 	}
 }
 
+func TestProcessProviderDoesNotEnableFunctionOnly(t *testing.T) {
+	factory, _ := newFactoryTestHarness(t, collectorapi.Creator{}, factoryTestHooks{trackJobs: true})
+	err := factory.ValidateConfig(t.Context(), factoryTestConfig(true))
+	require.ErrorContains(t, err, "declares no Functions")
+}
+
 func TestFactoryDecodesJobNameAndIgnoresUnknownCollectorFields(t *testing.T) {
 	state := &factoryTestState{}
 	var module *factoryTestV2
@@ -1765,8 +1771,11 @@ func (fts *factoryTestState) module(
 }
 
 type factoryTestHooks struct {
-	prepare func(RuntimeJob) (StagedHandlerLifecycle, error)
+	trackJobs bool
+	prepare   func(RuntimeJob) (StagedHandlerLifecycle, error)
 }
+
+func (fth factoryTestHooks) TracksJobs(string) bool { return fth.trackJobs }
 
 func (fth factoryTestHooks) Stage(job RuntimeJob) (StagedHandlerLifecycle, error) {
 	return fth.prepare(job)
@@ -1787,6 +1796,8 @@ type factoryTypedNilLifecycleHooks struct {
 	stageErr  error
 	attachErr error
 }
+
+func (factoryTypedNilLifecycleHooks) TracksJobs(string) bool { return false }
 
 func (hooks factoryTypedNilLifecycleHooks) Stage(RuntimeJob) (StagedHandlerLifecycle, error) {
 	var handle *factoryTestHandlers
