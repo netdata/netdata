@@ -10,32 +10,6 @@ import (
 	"strings"
 )
 
-var upsStatuses = []string{
-	"CAL",
-	"TRIM",
-	"BOOST",
-	"ONLINE",
-	"ONBATT",
-	"OVERLOAD",
-	"LOWBATT",
-	"REPLACEBATT",
-	"NOBATT",
-	"SLAVE",
-	"SLAVEDOWN",
-	"COMMLOST",
-	"SHUTTING_DOWN",
-}
-
-var upsSelftestStatuses = []string{
-	"NO",
-	"NG",
-	"WN",
-	"IP",
-	"OK",
-	"BT",
-	"UNK",
-}
-
 // examples: https://github.com/therealbstern/apcupsd/tree/master/examples/status
 type apcupsdStatus struct {
 	bcharge  *float64 // battery charge level (percentage)
@@ -46,7 +20,6 @@ type apcupsdStatus struct {
 	maxlinev *float64 // max line voltage (Volts)
 	linefreq *float64 // line frequency (Hz)
 	outputv  *float64 // output voltage (Volts)
-	nomoutv  *float64 // nominal output voltage (Volts)
 	loadpct  *float64 // UPS Load (Percent Load Capacity)
 	itemp    *float64 // internal UPS temperature (Celsius)
 	nompower *float64 // nominal power (Watts)
@@ -95,7 +68,8 @@ func parseStatus(resp []byte) (*apcupsdStatus, error) {
 		case "OUTPUTV":
 			st.outputv, err = parseFloat(value)
 		case "NOMOUTV":
-			st.nomoutv, err = parseFloat(value)
+			// Validate the reported nominal output voltage even though it has no chart.
+			_, err = parseFloat(value)
 		case "LOADPCT":
 			st.loadpct, err = parseFloat(value)
 		case "ITEMP":

@@ -130,9 +130,9 @@ modules:
               unit: status
               chart_type: line
               dimensions:
+                - name: CAL
                 - name: TRIM
                 - name: BOOST
-                - name: CAL
                 - name: ONLINE
                 - name: ONBATT
                 - name: OVERLOAD
@@ -183,7 +183,7 @@ modules:
             - name: apcupsd.ups_load_capacity_utilization
               description: UPS Load Capacity Utilization
               unit: percent
-              chart_type: area
+              chart_type: line
               dimensions:
                 - name: load
             - name: apcupsd.ups_load
