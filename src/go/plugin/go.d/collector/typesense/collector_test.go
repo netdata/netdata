@@ -72,6 +72,7 @@ func TestCollector_Cleanup(t *testing.T) {
 
 func TestCollector_HealthOnly(t *testing.T) {
 	tests := map[string]struct {
+		status int
 		body   string
 		active string
 	}{
@@ -86,12 +87,21 @@ func TestCollector_HealthOnly(t *testing.T) {
 		},
 		"unknown resource error":           {body: `{"ok":true,"resource_error":"UNKNOWN"}`},
 		"unhealthy without resource error": {body: `{"ok":false}`},
+		"not ready":                        {status: http.StatusServiceUnavailable, body: `{"ok":false}`},
+		"not ready and out of disk": {
+			status: http.StatusServiceUnavailable,
+			body:   `{"ok":false,"resource_error":"OUT_OF_DISK"}`,
+			active: "out_of_disk",
+		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			c := newTestCollector(t, "", func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "/health", r.URL.Path)
+				if test.status != 0 {
+					w.WriteHeader(test.status)
+				}
 				_, _ = io.WriteString(w, test.body)
 			})
 			require.NoError(t, c.Check(t.Context()))
@@ -108,6 +118,27 @@ func TestCollector_HealthOnly(t *testing.T) {
 			assert.False(t, ok)
 		})
 	}
+}
+
+func TestCollector_NotReadyKeepsStats(t *testing.T) {
+	stats := readFile(t, "testdata/v27.0/stats.json")
+	c := newTestCollector(t, "fixture", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"ok":false}`)
+			return
+		}
+		_, _ = w.Write(stats)
+	})
+
+	require.NoError(t, c.Check(t.Context()))
+	collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+	reader := c.MetricStore().Read()
+	health, ok := reader.StateSet("health_status", nil)
+	require.True(t, ok)
+	assert.False(t, health.States["ok"])
+	_, ok = reader.MeasureSet("stats", nil)
+	assert.True(t, ok)
 }
 
 func TestCollector_Collect(t *testing.T) {
@@ -254,10 +285,20 @@ func TestCollector_Errors(t *testing.T) {
 		body    string
 		wantErr string
 	}{
-		"missing health":     {body: `{"other":true}`, wantErr: "no 'ok' field"},
-		"invalid health":     {body: "bad JSON", wantErr: "request health"},
-		"health 404":         {status: http.StatusNotFound, wantErr: "404"},
-		"health 401":         {status: http.StatusUnauthorized, wantErr: "401"},
+		"missing health": {body: `{"other":true}`, wantErr: "no 'ok' field"},
+		"invalid health": {body: "bad JSON", wantErr: "request health"},
+		"health 404":     {status: http.StatusNotFound, wantErr: "404"},
+		"health 401":     {status: http.StatusUnauthorized, wantErr: "401"},
+		"health 503 page": {
+			status:  http.StatusServiceUnavailable,
+			body:    "<html>503 Service Unavailable</html>",
+			wantErr: "returned HTTP status code: 503",
+		},
+		"health 503 without ok": {
+			status:  http.StatusServiceUnavailable,
+			body:    `{"message":"no upstream"}`,
+			wantErr: "returned HTTP status code: 503",
+		},
 		"connection refused": {closed: true, wantErr: "request health"},
 		"invalid stats":      {stats: true, body: "bad JSON", wantErr: "request stats"},
 		"stats forbidden":    {stats: true, status: http.StatusForbidden, wantErr: "403"},

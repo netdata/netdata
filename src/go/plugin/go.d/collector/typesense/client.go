@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/netdata/netdata/go/plugins/pkg/web"
@@ -19,7 +20,8 @@ const (
 	apiKeyHeader = "X-TYPESENSE-API-KEY"
 )
 
-// fetchHealth needs no API key: Typesense answers /health to anyone.
+// fetchHealth needs no API key: Typesense answers /health to anyone. A node that is not ready, because it is still
+// loading its data or its cluster has no quorum, answers with HTTP 503 and its health, such as {"ok":false}.
 func (c *Collector) fetchHealth(ctx context.Context) (*healthResponse, error) {
 	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathHealth)
 	if err != nil {
@@ -27,7 +29,22 @@ func (c *Collector) fetchHealth(ctx context.Context) (*healthResponse, error) {
 	}
 
 	var health healthResponse
-	if err := c.doJSON(req, &health); err != nil {
+	var notReady bool
+	readNotReady := func(resp *http.Response) (bool, error) {
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			return readTypesenseError(resp)
+		}
+		// The 503 of another server, such as a reverse proxy, stays a failed request.
+		notReady = json.NewDecoder(resp.Body).Decode(&health) == nil && health.OK != nil
+		return notReady, nil
+	}
+	parse := func(body io.Reader) error {
+		if notReady {
+			return nil // readNotReady has decoded the body
+		}
+		return json.NewDecoder(body).Decode(&health)
+	}
+	if err := web.DoHTTP(c.httpClient).OnNokCode(readNotReady).Request(req, parse); err != nil {
 		return nil, fmt.Errorf("request health: %w", err)
 	}
 	if health.OK == nil {
