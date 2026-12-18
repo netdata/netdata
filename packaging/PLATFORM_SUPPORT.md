@@ -74,7 +74,6 @@ Our [static builds](#static-builds) are expected to work on these platforms if a
 | Debian                   | 12.x           | x86\_64, i386, ARMv7, AArch64 |                                                                                                                |
 | Fedora                   | 45             | x86\_64, AArch64              |                                                                                                                |
 | Fedora                   | 44             | x86\_64, AArch64              |                                                                                                                |
-| Fedora                   | 43             | x86\_64, AArch64              |                                                                                                                |
 | openSUSE                 | Tumbleweed     | x86\_64, AArch64              |                                                                                                                |
 | openSUSE                 | Leap 16.1      | x86\_64, AArch64              |                                                                                                                |
 | openSUSE                 | Leap 16.0      | x86\_64, AArch64              |                                                                                                                |
@@ -178,8 +177,8 @@ This is a list of platforms that we have supported in the recent past but no lon
 | CentOS                   | 7.x       | EOL as of 2026-06-30 |
 | Debian                   | 11.x      | EOL as of 2026-08-31 |
 | Debian                   | 10.x      | EOL as of 2024-07-01 |
+| Fedora                   | 43        | EOL as of 2026-12-02 |
 | Fedora                   | 42        | EOL as of 2026-05-13 |
-| Fedora                   | 41        | EOL as of 2025-12-15 |
 | openSUSE                 | Leap 15.5 | EOL as of 2024-12-31 |
 | Red Hat Enterprise Linux | 7.x       | EOL as of 2026-06-30 |
 | Ubuntu                   | 18.04     | EOL as of 2023-04-02 |
