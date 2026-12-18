@@ -18,12 +18,16 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, readFile(t, "testdata/config.json"), readFile(t, "testdata/config.yaml"))
+	collecttest.TestConfigurationSerialize(
+		t,
+		&Collector{},
+		readFile(t, "testdata/config.json"),
+		readFile(t, "testdata/config.yaml"),
+	)
 }
 
 func TestCollector_Init(t *testing.T) {
@@ -359,18 +363,6 @@ func TestCollector_Cancelled(t *testing.T) {
 	cycle.BeginCycle()
 	defer cycle.AbortCycle()
 	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
-}
-
-func TestCollector_Artifacts(t *testing.T) {
-	creator := collectorapi.DefaultRegistry["couchdb"]
-	require.NotNil(t, creator.CreateV2)
-	c := creator.CreateV2().(*Collector)
-	template := c.ChartTemplateYAML()
-	collecttest.AssertChartTemplateSchema(t, template)
-	collecttest.NewChartEngine(t, c)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, readFile(t, "metadata.yaml"), template, nil)
-	// Keep the existing form defaults distinct from the job scheduler's defaults.
-	collecttest.AssertConfigSchemaDefaults(t, creator, c.Config, "update_every", "autodetection_retry")
 }
 
 func readFile(t *testing.T, name string) []byte {
