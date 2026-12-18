@@ -69,7 +69,6 @@ class CountValuesCaseTests(unittest.TestCase):
                             "message": base64.b64encode(b"source failure").decode(),
                         },
                     },
-                    "events": [],
                     "header": {},
                     "raw_ast": [],
                     "prepared_ast": [],

@@ -74,8 +74,18 @@ def cases():
 
 
 def helper_files():
-    files = cursor_calls.helper_files()
-    files.pop("helper/cursor_phase.go")
+    # The sampler builds inside a copy of the oracle module, for its wire types and its pinned dependencies.
+    files = {
+        f"helper/{path.relative_to(HERE / 'oracle').as_posix()}": path.read_bytes()
+        for path in sorted((HERE / "oracle").rglob("*.go"))
+        if not path.name.endswith("_test.go")
+    }
+    for name in ("go.mod", "go.sum"):
+        files[f"helper/{name}"] = (HERE / "oracle" / name).read_bytes()
+    main = files["helper/main.go"]
+    if main.count(b"func main() {") != 1:
+        raise ValueError("canonical oracle entry point changed")
+    files["helper/main.go"] = main.replace(b"func main() {", b"func oracleMain() {")
     files["helper/ratio_sampler.go"] = (HERE / "capture/ratio_sampler.go").read_bytes()
     return files
 

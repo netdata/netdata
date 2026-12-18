@@ -153,7 +153,6 @@ class NativeSourceContractTests(unittest.TestCase):
                 {
                     "request": wire_request(source["request"]),
                     "result": result,
-                    "events": [],
                     "header": {},
                     "raw_ast": [],
                     "prepared_ast": [],
@@ -172,7 +171,7 @@ class NativeSourceContractTests(unittest.TestCase):
             if mutation == "request":
                 changed["cases"][34]["request"]["time_ms"] += 1
             elif mutation == "phase":
-                changed["cases"][34]["events"] = {}
+                changed["cases"][34]["raw_ast"] = {}
             elif mutation == "result":
                 changed["cases"][34]["result"]["infos"] = ["bm90ZQ=="]
             else:

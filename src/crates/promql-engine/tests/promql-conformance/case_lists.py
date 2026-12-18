@@ -2,14 +2,14 @@
 """One table of query case lists: capture Prometheus's answers, replay them against the query helper.
 
 Each row names a case list (a module, its producer functions and their arguments) and how its answers are compared.
-A capture asks the oracle with storage hooks (`cursor_calls.capture`) for every case of a row. A replay gives the
+A capture asks the oracle's `--cases` mode (`cursor_calls.capture`) for every case of a row. A replay gives the
 cases the capture holds to the query helper at one page size and compares the answers; the producers run only at
 capture time. The replay passes when its failing ids equal the ids recorded for the row in `known_differences.json`,
 apart from class R (cases whose verdict changes with Prometheus's answer from run to run, left out of the verdict).
 The "classes" object of that file describes every class of difference it records.
 
     case_lists.py --list
-    case_lists.py --capture NAME --upstream DIR [--input NAME=DIR] [--output DIR]
+    case_lists.py --capture NAME --upstream DIR --oracle ORACLE [--input NAME=DIR] [--output DIR]
     case_lists.py --replay NAME --reference DIR --binary HELPER --oracle ORACLE --page-size N[,N...] [--output DIR]
                   [--keep]
 
@@ -371,11 +371,12 @@ def cases(row, inputs):
 
 # -- capture and replay ---------------------------------------------------------------------------------------------
 
-def capture(row, upstream, inputs, output=None):
+def capture(row, upstream, oracle, inputs, output=None):
     started = time.monotonic()
     rows = cases(row, inputs | {"upstream": str(directory(upstream))})
-    reference = cursor_calls.capture(upstream, rows, subject="case-list", construction_errors=row.construction_errors,
-                                     result_validator=row.validator, parent=output, events=False)
+    reference = cursor_calls.capture(upstream, oracle, rows, subject="case-list",
+                                     construction_errors=row.construction_errors, result_validator=row.validator,
+                                     parent=output)
     return {"list": row.name, "capture": str(reference), "cases": len(rows),
             "seconds": round(time.monotonic() - started, 1)}
 
@@ -553,14 +554,13 @@ def shared_datasets(rows):
     return rows
 
 
-def oracle_asker(reference, rows, task):
+def oracle_asker(oracle, rows, task):
     by_id = {case["request"]["id"]: case for case in rows}
 
     def ask(ids):
         path = task / "recheck-inputs.json"
         path.write_text(json.dumps([by_id[ident] for ident in ids]) + "\n")
-        done = subprocess.run([str(reference / "cursor-oracle"), "--no-events", str(path)], capture_output=True,
-                              timeout=1800, check=False)
+        done = subprocess.run([str(oracle), "--cases", str(path)], capture_output=True, timeout=1800, check=False)
         if done.returncode:
             raise RuntimeError(f"asking the oracle again failed: {done.stderr.decode(errors='replace')[-400:]}")
         return {item["result"]["id"]: item["result"] for item in json.loads(done.stdout)["cases"]}
@@ -582,12 +582,12 @@ def replay(row, reference, binary, oracle, page_sizes, output=None, keep=False):
     # The capture binds the cases to Prometheus's answers; regenerating the list here would only repeat that work.
     rows = json.loads((reference / "inputs.json").read_bytes())
     rows, expected = cursor_calls.load_reference(reference, rows, construction_errors=row.construction_errors,
-                                                 result_validator=row.validator)
+                                                 result_validator=row.validator, oracle=oracle)
     rows = shared_datasets(rows)
     stored = {result["id"]: result for result in expected["results"]}
     judge = Judge(row, rows, stored, oracle, task)
     # A row's own comparator checks the answers it is given; the others rely on the check made on arrival.
-    recheck = Recheck(stored, oracle_asker(reference, rows, task),
+    recheck = Recheck(stored, oracle_asker(oracle, rows, task),
                       (lambda document: None) if row.comparator else checked_results)
     recorded = known_differences().get(row.name, {})
     classes = {ident: name for name, members in recorded.items() for ident in members}
@@ -648,7 +648,8 @@ def main():
     parser.add_argument("--upstream", help="the pinned Prometheus sources (capture)")
     parser.add_argument("--reference", help="a capture of the same row (replay)")
     parser.add_argument("--binary", help="the query helper program (replay)")
-    parser.add_argument("--oracle", help="the oracle built by build.py, for its expression analysis (replay)")
+    parser.add_argument("--oracle", help="the oracle built by build.py: it answers the cases (capture) and analyses "
+                        "expressions and answers re-checks (replay); a replay needs the oracle of its capture")
     parser.add_argument("--page-size", default="1024", help="one page size, or several separated by commas (replay)")
     parser.add_argument("--input", action="append", default=[], help="NAME=DIR: another capture a row needs")
     parser.add_argument("--output", help="directory for the capture or the replay evidence (default: the scratch root)")
@@ -665,9 +666,9 @@ def main():
         missing = set(row.inputs) - set(inputs)
         if missing:
             parser.error(f"{name} needs --input for: {', '.join(sorted(missing))}")
-        if not args.upstream:
-            parser.error("--capture needs --upstream")
-        print(json.dumps(capture(row, args.upstream, inputs, args.output)), flush=True)
+        if not (args.upstream and args.oracle):
+            parser.error("--capture needs --upstream and --oracle")
+        print(json.dumps(capture(row, args.upstream, args.oracle, inputs, args.output)), flush=True)
         return 0
     if not (args.reference and args.binary and args.oracle):
         parser.error("--replay needs --reference, --binary and --oracle")

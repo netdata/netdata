@@ -203,7 +203,7 @@ def replayed(toolbox, row, tmp_path):
         # The evidence of this run lives in its scratch directory, removed at the end unless --promql-keep.
         scratch = re.sub(r"[^\w.-]", "_", row.name)
         capture = toolbox.capture(f"case list {row.name}", "case_lists.py", lambda: [
-            "--capture", row.name, "--upstream", values["upstream"], *inputs,
+            "--capture", row.name, "--upstream", values["upstream"], "--oracle", values["oracle"], *inputs,
             "--output", str(toolbox.scratch(f"list-{scratch}"))])
         arguments = ["--replay", row.name, "--reference", capture, "--binary", values["query"], "--oracle",
                      values["oracle"], "--page-size", ",".join(map(str, toolbox.config.promql_pages)),

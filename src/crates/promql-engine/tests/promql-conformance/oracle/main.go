@@ -244,8 +244,11 @@ func run(args []string) error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(envelope("analyses", out))
 	}
+	if len(args) == 2 && args[0] == "--cases" {
+		return runCases(args[1], os.Stdout)
+	}
 	if len(args) != 2 {
-		return fmt.Errorf("usage: oracle dataset.json requests.json | --analyze requests.json")
+		return fmt.Errorf("usage: oracle dataset.json requests.json | --analyze requests.json | --cases cases.json")
 	}
 	var data dataset
 	var requests []request

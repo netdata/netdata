@@ -4,20 +4,18 @@ import reference_json
 import base64
 import hashlib
 import json
-import os
 import subprocess
 import tempfile
 from collections import Counter
 from copy import deepcopy
 from pathlib import Path
 
-from build import directory, scratch_root, tool_path
+from build import directory, scratch_root
 from capture import verify_facade
 from compare import checked_results
 from histogram_reference import COMMIT, MODULE, input_ledger
 from query import checked_candidate_ids, dataset_hex, qualify_outputs, request_hex
 
-HERE = Path(__file__).resolve().parent
 INPUT_SHA256 = "8e571234c7f841b4c89059dc2934981869968bb87bb1017cc0d1f53444b9186d"
 PROFILE = {
     "schema_version": 1,
@@ -54,61 +52,8 @@ def cases():
     return result
 
 
-def helper_files(construction_errors=False):
-    # Reuse the canonical codec and engine options without changing its entry point.
-    files = {
-        f"helper/{path.relative_to(HERE / 'oracle').as_posix()}": path.read_bytes()
-        for path in sorted((HERE / "oracle").rglob("*.go"))
-        if not path.name.endswith("_test.go")
-    }
-    for name in ("go.mod", "go.sum"):
-        files[f"helper/{name}"] = (HERE / "oracle" / name).read_bytes()
-    main = files["helper/main.go"]
-    if main.count(b"func main() {") != 1:
-        raise ValueError("canonical oracle entry point changed")
-    files["helper/main.go"] = main.replace(b"func main() {", b"func oracleMain() {")
-    files["helper/cursor_phase.go"] = (HERE / "capture/cursor_phase.go").read_bytes()
-    if construction_errors:
-        phase = files["helper/cursor_phase.go"]
-        before = b"\t\tast, err := parser.NewParser(po).ParseExpr(text)\n\t\tif err != nil {\n\t\t\treturn err\n\t\t}"
-        after = (
-            b"\t\tast, err := parser.NewParser(po).ParseExpr(text)\n\t\tif err != nil {\n\t\t\tout = append(out, "
-            b"constructionRecord(c.Request, state.Events, []map[string]any{}, "
-            b"err))\n\t\t\teng.Close()\n\t\t\tcontinue\n\t\t}"
-        )
-        if phase.count(before) != 1:
-            raise ValueError("cursor construction-error patch site changed")
-        phase = phase.replace(before, after)
-        before = (
-            b'\t\tif err != nil {\n\t\t\titem["construction_error"] = encodeError("construction", '
-            b'err)\n\t\t\titem["events"] = state.Events\n\t\t\tout = append(out, '
-            b'item)\n\t\t\teng.Close()\n\t\t\tcontinue\n\t\t}'
-        )
-        after = (
-            b"\t\tif err != nil {\n\t\t\tout = append(out, constructionRecord(c.Request, state.Events, rawAST, "
-            b"err))\n\t\t\teng.Close()\n\t\t\tcontinue\n\t\t}"
-        )
-        if phase.count(before) != 1:
-            raise ValueError("cursor construction-error patch site changed")
-        files["helper/cursor_phase.go"] = phase.replace(before, after)
-        files["helper/cursor_errors.go"] = (
-            HERE / "capture/cursor_errors.go"
-        ).read_bytes()
-    return files
-
-
-def artifact_names(construction_errors=False):
-    return set(helper_files(construction_errors)) | {
-        "inputs.json",
-        "source.json",
-        "original.json",
-        "original.stderr",
-        "cursor-oracle",
-        "toolchain.txt",
-        "build-command.json",
-        "build.stdout",
-        "build.stderr",
-    }
+# The oracle's --cases mode writes the answers; the capture binds them to their inputs and sources.
+ARTIFACTS = ("inputs.json", "source.json", "original.json", "original.stderr")
 
 
 def wire_request(request):
@@ -119,7 +64,7 @@ def wire_request(request):
     return defaults | request
 
 
-def checked_original(document, inputs, *, result_validator=None):
+def checked_original(document, inputs, *, construction_errors=False, result_validator=None):
     if (
         type(document) is not dict
         or document.keys() != PROFILE.keys() | {"cases"}
@@ -140,7 +85,6 @@ def checked_original(document, inputs, *, result_validator=None):
             != {
                 "request",
                 "result",
-                "events",
                 "header",
                 "raw_ast",
                 "prepared_ast",
@@ -156,12 +100,21 @@ def checked_original(document, inputs, *, result_validator=None):
             or row["result"].get("id") != source["request"]["id"]
             or any(
                 type(row[key]) is not list
-                for key in ("events", "raw_ast", "prepared_ast", "executed_ast")
+                for key in ("raw_ast", "prepared_ast", "executed_ast")
             )
             or type(row["header"]) is not dict
         ):
             raise ValueError(
                 "original cursor request, identity or phase evidence changed"
+            )
+        if (
+            not construction_errors
+            and row["result"].get("kind") == "error"
+            and (row["result"].get("error") or {}).get("phase") == "construction"
+        ):
+            # A list that declares no construction errors must not gain one unnoticed.
+            raise ValueError(
+                f"original cursor case {source['request']['id']} failed to construct"
             )
         results.append(row["result"])
     expected = {"schema_version": 1, "results": results}
@@ -173,57 +126,48 @@ def checked_original(document, inputs, *, result_validator=None):
 
 
 def load_reference(
-    reference, inputs=None, *, construction_errors=False, result_validator=None
+    reference, inputs=None, *, construction_errors=False, result_validator=None, oracle=None
 ):
+    """The capture's cases and answers; with `oracle`, also check that this oracle made them."""
     reference = directory(reference)
     binding = json.loads((reference / "binding.json").read_bytes())
     inputs = cases() if inputs is None else inputs
     if (
         type(binding) is not dict
-        or binding.keys() != {"commit", "cases", "source_manifest_sha256", "files"}
+        or binding.keys()
+        != {"commit", "cases", "source_manifest_sha256", "oracle_sha256", "files"}
         or binding["commit"] != COMMIT
         or type(binding["cases"]) is not int
         or binding["cases"] != len(inputs)
         or binding["source_manifest_sha256"] != input_ledger()["source_manifest_sha256"]
         or type(binding["files"]) is not dict
-        or binding["files"].keys() != artifact_names(construction_errors)
+        or binding["files"].keys() != set(ARTIFACTS)
     ):
         raise ValueError("original cursor binding or artifact roster changed")
     for name, digest in binding["files"].items():
         path = reference / name
         if path.is_symlink() or sha(path) != digest:
             raise ValueError("original cursor artifact changed")
-    helpers = helper_files(construction_errors)
-    paths = list((reference / "helper").rglob("*"))
+    if oracle is not None and sha(Path(oracle)) != binding["oracle_sha256"]:
+        # A re-check must ask the program that gave the stored answers.
+        raise ValueError("the oracle is not the one that made this capture")
     if (
-        any(path.is_symlink() for path in paths)
-        or (reference / "helper").is_symlink()
-        or {path.relative_to(reference).as_posix() for path in paths if path.is_file()}
-        != helpers.keys()
-    ):
-        raise ValueError("original cursor helper roster changed")
-    if (
-        any((reference / name).read_bytes() != raw for name, raw in helpers.items())
-        or (reference / "toolchain.txt").read_text()
-        != "go version go1.27.1 linux/amd64\n"
-        or json.loads((reference / "build-command.json").read_bytes())
-        != ["go", "build", "-p", "4", "-o", "../cursor-oracle", "."]
-        or json.loads((reference / "inputs.json").read_bytes()) != inputs
+        json.loads((reference / "inputs.json").read_bytes()) != inputs
         or manifest_digest(json.loads((reference / "source.json").read_bytes()))
         != binding["source_manifest_sha256"]
     ):
-        raise ValueError(
-            "original cursor helper, dataset, faults or source binding changed"
-        )
+        raise ValueError("original cursor dataset, faults or source binding changed")
     return inputs, checked_original(
         json.loads((reference / "original.json").read_bytes()),
         inputs,
+        construction_errors=construction_errors,
         result_validator=result_validator,
     )
 
 
 def capture(
     upstream,
+    oracle,
     inputs=None,
     subject="cursor-call",
     *,
@@ -231,9 +175,10 @@ def capture(
     result_validator=None,
     process_runner=None,
     parent=None,
-    events=True,
 ):
+    """Ask the oracle's --cases mode for every case's answer and bind the answers to the pinned sources."""
     upstream = directory(upstream)
+    oracle = Path(oracle).resolve(strict=True)
     source = verify_facade(upstream, upstream)
     if manifest_digest(source) != input_ledger()["source_manifest_sha256"]:
         raise ValueError("original cursor source changed")
@@ -242,63 +187,25 @@ def capture(
     task = directory(
         tempfile.mkdtemp(prefix=subject + "-capture-", dir=directory(parent or scratch_root()))
     )
-    for name, raw in helper_files(construction_errors).items():
-        path = task / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        directory(path.parent)
-        path.write_bytes(raw)
-    private = task / "tmp"
-    private.mkdir(mode=0o700)
-    env = os.environ.copy() | {
-        "GOMODCACHE": str(directory(upstream.parents[2])),
-        "GOCACHE": str(scratch_root("go-build")),
-        "GOPROXY": "off",
-        "GOSUMDB": "off",
-        "GOTOOLCHAIN": "local",
-        "GOWORK": "off",
-        "GOFLAGS": "-mod=readonly",
-        "GOAMD64": "v1",
-        "TMPDIR": str(directory(private)),
-        "GOTMPDIR": str(private),
-    }
-    go = tool_path("go", env)
-    toolchain = subprocess.check_output([go, "version"], env=env, text=True).strip()
-    if toolchain != "go version go1.27.1 linux/amd64":
-        raise ValueError("original cursor compiler profile changed")
-    (task / "toolchain.txt").write_text(toolchain + "\n")
-    command = ["go", "build", "-p", "4", "-o", "../cursor-oracle", "."]
-    (task / "build-command.json").write_text(json.dumps(command) + "\n")
-    with (
-        (task / "build.stdout").open("xb") as out,
-        (task / "build.stderr").open("xb") as err,
-    ):
-        process = run(
-            command,
-            executable=go,
-            cwd=directory(task / "helper"),
-            env=env,
-            stdout=out,
-            stderr=err,
-            timeout=600,
-            check=False,
-        )
-    if process.returncode:
-        raise ValueError(f"original cursor build failed; evidence: {task}")
     for name, value in (("inputs.json", inputs), ("source.json", source)):
         (task / name).write_text(json.dumps(value, separators=(",", ":")) + "\n")
+    digest = sha(oracle)
     with (
         (task / "original.json").open("xb") as out,
         (task / "original.stderr").open("xb") as err,
     ):
         process = run(
-            [str(task / "cursor-oracle"), *(() if events else ("--no-events",)), str(task / "inputs.json")],
-            env=env,
+            [str(oracle), "--cases", str(task / "inputs.json")],
             stdout=out,
             stderr=err,
             timeout=600,
             check=False,
         )
-    if process.returncode or verify_facade(upstream, upstream) != source:
+    if (
+        process.returncode
+        or verify_facade(upstream, upstream) != source
+        or sha(oracle) != digest
+    ):
         raise ValueError(
             f"original cursor capture failed or source changed; evidence: {task}"
         )
@@ -309,10 +216,8 @@ def capture(
                 "commit": COMMIT,
                 "cases": len(inputs),
                 "source_manifest_sha256": manifest_digest(source),
-                "files": {
-                    name: sha(task / name)
-                    for name in sorted(artifact_names(construction_errors))
-                },
+                "oracle_sha256": digest,
+                "files": {name: sha(task / name) for name in ARTIFACTS},
             },
             indent=2,
         )
@@ -323,6 +228,7 @@ def capture(
         inputs,
         construction_errors=construction_errors,
         result_validator=result_validator,
+        oracle=oracle,
     )
     print(json.dumps({"capture": str(task), "cases": len(inputs)}), flush=True)
     return task

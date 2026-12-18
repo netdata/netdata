@@ -4,17 +4,17 @@ import subprocess
 import tempfile
 import unittest
 from copy import deepcopy
+from pathlib import Path
 from unittest.mock import patch
 
 from build import directory, scratch_root
 from cursor_calls import (
+    ARTIFACTS,
     COMMIT,
-    HERE,
     PROFILE,
-    artifact_names,
     candidate_packets,
+    capture,
     checked_original,
-    helper_files,
     load_reference,
     manifest_digest,
     qualify,
@@ -47,16 +47,11 @@ class CursorCaptureTests(unittest.TestCase):
         ]
         self.source = {"promql/engine.go": "0" * 64}
         self.task = directory(tempfile.mkdtemp(prefix="cursor-capture-falsification-", dir=scratch_root()))
-        for name, raw in helper_files().items():
-            path = self.task / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(raw)
         self.original = PROFILE | {
             "cases": [
                 {
                     "request": wire_request(row["request"]),
                     "result": empty_result(row["request"]["id"]),
-                    "events": [],
                     "header": {},
                     "raw_ast": [],
                     "prepared_ast": [],
@@ -66,15 +61,14 @@ class CursorCaptureTests(unittest.TestCase):
             ]
         }
         for name, value in (("inputs.json", self.inputs), ("source.json", self.source),
-                            ("original.json", self.original), ("build-command.json", [
-                                "go", "build", "-p", "4", "-o", "../cursor-oracle", "."])):
+                            ("original.json", self.original)):
             self.write(name, value)
-        for name in ("original.stderr", "build.stdout", "build.stderr"):
-            (self.task / name).write_bytes(b"")
-        (self.task / "cursor-oracle").write_bytes(b"decoder-only binary fixture")
-        (self.task / "toolchain.txt").write_text("go version go1.27.1 linux/amd64\n")
+        (self.task / "original.stderr").write_bytes(b"")
+        self.oracle = self.task / "oracle"
+        self.oracle.write_bytes(b"decoder-only binary fixture")
         self.binding = {"commit": COMMIT, "cases": 2, "source_manifest_sha256": manifest_digest(self.source),
-                        "files": {name: sha(self.task / name) for name in artifact_names()}}
+                        "oracle_sha256": sha(self.oracle),
+                        "files": {name: sha(self.task / name) for name in ARTIFACTS}}
         self.flush()
         for mock in (patch("cursor_calls.cases", return_value=self.inputs),
                      patch("cursor_calls.input_ledger", return_value={
@@ -112,7 +106,7 @@ class CursorCaptureTests(unittest.TestCase):
             stdout.write("".join(json.dumps(row) + "\n" for row in answers).encode())
             return subprocess.CompletedProcess(command, 0)
 
-        report = qualify(self.task, self.task / "cursor-oracle", 17, self.inputs, process_runner=helper)
+        report = qualify(self.task, self.oracle, 17, self.inputs, process_runner=helper)
         self.assertEqual(report["open"], {"case-0": "c2VsZWN0b3I="})
         self.assertEqual(list(report["semantic_failures"]), ["case-1"])
         self.assertEqual([row["status"] for row in report["dispositions"]], ["open", "fail"])
@@ -130,7 +124,7 @@ class CursorCaptureTests(unittest.TestCase):
 
     def test_missing_extra_and_unsafe_capture_rosters_fail(self):
         original = deepcopy(self.binding)
-        for name in ("inputs.json", "source.json", "original.json", "cursor-oracle", "helper/main.go"):
+        for name in ARTIFACTS:
             with self.subTest(missing=name):
                 self.binding = deepcopy(original)
                 self.binding["files"].pop(name)
@@ -159,19 +153,41 @@ class CursorCaptureTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     load_reference(self.task)
 
-    def test_changed_helper_and_unbound_compilation_input_fail(self):
-        original = (self.task / "helper/cursor_phase.go").read_bytes()
-        (self.task / "helper/cursor_phase.go").write_bytes(original + b"\n// altered\n")
-        self.binding["files"]["helper/cursor_phase.go"] = sha(self.task / "helper/cursor_phase.go")
+    def test_answers_bind_the_oracle_that_gave_them(self):
+        load_reference(self.task, oracle=self.oracle)
+        other = self.task / "other-oracle"
+        other.write_bytes(b"another build")
+        with self.assertRaisesRegex(ValueError, "not the one that made this capture"):
+            load_reference(self.task, oracle=other)
+        self.binding.pop("oracle_sha256")
         self.flush()
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "artifact roster"):
             load_reference(self.task)
-        (self.task / "helper/cursor_phase.go").write_bytes(original)
-        self.binding["files"]["helper/cursor_phase.go"] = sha(self.task / "helper/cursor_phase.go")
-        self.flush()
-        (self.task / "helper/extra.go").write_text("package main\n")
-        with self.assertRaises(ValueError):
+
+    def test_construction_errors_count_only_where_the_list_declares_them(self):
+        failed = deepcopy(self.original)
+        failed["cases"][1]["result"] = empty_result("case-1") | {
+            "kind": "error", "error": {"phase": "construction", "type": "parse", "message": "YmFk"}}
+        self.rebind("original.json", failed)
+        with self.assertRaisesRegex(ValueError, "case-1 failed to construct"):
             load_reference(self.task)
+        _, results = load_reference(self.task, construction_errors=True)
+        self.assertEqual(results["results"][1]["error"]["phase"], "construction")
+
+    def test_capture_asks_the_cases_mode_and_binds_its_output(self):
+        upstream = directory(Path(tempfile.mkdtemp(prefix="upstream-", dir=self.task)))
+        calls = []
+
+        def oracle(command, stdout, stderr, **options):
+            calls.append(command)
+            stdout.write(json.dumps(self.original).encode() + b"\n")
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch("cursor_calls.verify_facade", return_value=self.source):
+            task = capture(upstream, self.oracle, self.inputs, process_runner=oracle, parent=self.task)
+        self.assertEqual(calls, [[str(self.oracle.resolve()), "--cases", str(task / "inputs.json")]])
+        self.assertEqual(sorted(path.name for path in task.iterdir()), sorted({*ARTIFACTS, "binding.json"}))
+        self.assertEqual(load_reference(task, self.inputs, oracle=self.oracle)[0], self.inputs)
 
     def test_rebound_source_profile_counts_and_request_identity_fail(self):
         original = deepcopy(self.binding)
