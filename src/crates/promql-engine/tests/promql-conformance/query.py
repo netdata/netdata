@@ -305,9 +305,9 @@ def check(capture, upstream, oracle, binary, *, page_size, output):
                                      "dataset": dataset_hex(dataset)}, separators=(",", ":")) + "\n")
             for entry in group:
                 stream.write(json.dumps(request_hex(entry["request"], ident), separators=(",", ":")) + "\n")
-    with (task / "requests.jsonl").open("rb") as inputs, (task / "candidate.jsonl").open("wb") as output, \
+    with (task / "requests.jsonl").open("rb") as inputs, (task / "candidate.jsonl").open("wb") as answers, \
             (task / "candidate.stderr").open("wb") as errors:
-        process = subprocess.run([str(binary)], stdin=inputs, stdout=output, stderr=errors, timeout=600, check=False)
+        process = subprocess.run([str(binary)], stdin=inputs, stdout=answers, stderr=errors, timeout=600, check=False)
     if process.returncode:
         raise RuntimeError(f"expression candidate failed ({process.returncode}); evidence: {task.name}")
     responses = [json.loads(line) for line in (task / "candidate.jsonl").open()]

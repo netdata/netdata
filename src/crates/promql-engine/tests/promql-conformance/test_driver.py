@@ -4,7 +4,6 @@ import ast
 import gc
 import os
 from pathlib import Path
-import re
 import shutil
 import tempfile
 import time
@@ -16,7 +15,7 @@ import pytest
 
 import build
 import compare
-from conftest import Broken, ScriptFailed, Toolbox
+from conftest import Broken, KnownFailure, Toolbox
 import query
 from reference_json import MissingTestdata
 import test_conformance
@@ -24,7 +23,8 @@ from test_conformance import BY_NAME, GROUPS, Group, Run, check_table, family, k
 from verdict import Verdict
 
 HERE = Path(__file__).resolve().parent
-ENTRY = re.compile(r'^if __name__ == "__main__":', re.MULTILINE)
+# Functions of the human tools that no test reaches, by file; only their subprocess calls may run without a time limit.
+UNREACHED = {"sre_inventory.py": {"read"}, "api_limit_capture.py": {"main"}, "netdata_nesting_policy.py": {"build"}}
 
 
 class Config:
@@ -78,8 +78,8 @@ class CallTests(unittest.TestCase):
                 self.assertIn(make().__class__.__name__, raised.exception.msg.splitlines()[-1])
 
     def test_a_test_failure_passes_through(self):
-        failure = ScriptFailed("a script failed")
-        with self.assertRaises(ScriptFailed) as raised:
+        failure = KnownFailure("a recorded failure")
+        with self.assertRaises(KnownFailure) as raised:
             Toolbox(Config()).call(raising(failure))
         self.assertIs(raised.exception, failure)
 
@@ -146,7 +146,7 @@ class CaptureTests(unittest.TestCase):
         toolbox, calls = toolbox_in_scratch(self), []
         made = toolbox.scratch("capture-x")
         for _ in range(2):
-            self.assertEqual(toolbox.capture("x", lambda: calls.append(1) or str(made), toolbox.run_root()), made)
+            self.assertEqual(toolbox.capture("x", lambda: calls.append(1) or str(made)), made)
         self.assertEqual(len(calls), 1)
 
     def test_a_failed_capture_is_remembered_as_text(self):
@@ -159,7 +159,7 @@ class CaptureTests(unittest.TestCase):
         messages = []
         for _ in range(2):
             with self.assertRaises(pytest.fail.Exception) as raised:
-                toolbox.capture("x", produce, toolbox.run_root())
+                toolbox.capture("x", produce)
             messages.append(raised.exception.msg)
         self.assertEqual(len(calls), 1)
         self.assertEqual(messages[0], messages[1])
@@ -168,7 +168,7 @@ class CaptureTests(unittest.TestCase):
         self.assertIsInstance(toolbox._captures["x"], str)
 
     def test_a_wrong_result_or_a_skip_is_remembered_as_a_failed_capture(self):
-        # F2 and F3: only an existing directory below the given one is a capture.
+        # F2 and F3: only an existing directory below the run's directory is a capture.
         toolbox = toolbox_in_scratch(self)
         outside = Path(tempfile.mkdtemp(prefix="driver-test-outside-", dir=build.scratch_root()))
         self.addCleanup(shutil.rmtree, outside, True)
@@ -184,7 +184,7 @@ class CaptureTests(unittest.TestCase):
                 calls = []
                 for _ in range(2):
                     with self.assertRaises(pytest.fail.Exception) as raised:
-                        toolbox.capture(name, lambda: calls.append(1) or produce(), toolbox.run_root())
+                        toolbox.capture(name, lambda: calls.append(1) or produce())
                     self.assertIn(said, raised.exception.msg)
                 self.assertEqual(len(calls), 1)
 
@@ -204,21 +204,27 @@ class TimeLimitTests(unittest.TestCase):
             build.run(["sleep", "30"], HERE, dict(os.environ), timeout=0.5)
         self.assertLess(time.monotonic() - started, 10)
 
-    def test_harness_code_without_a_command_line_gives_every_subprocess_a_timeout(self):
-        # F1: harness code run in the test process has no other time limit.
-        missing = []
+    def test_every_subprocess_call_a_test_can_reach_has_a_timeout(self):
+        # F1 and L1: code run in the test process, a human tool's functions included, has no other time limit.
+        missing, exempt = [], set()
         for path in sorted(HERE.glob("*.py")):
-            text = path.read_text()
-            if path.name.startswith("test_") or path.name == "conftest.py" or ENTRY.search(text):
-                continue
-            for node in ast.walk(ast.parse(text)):
-                if isinstance(node, ast.Call):
+            tree = ast.parse(path.read_text())
+            skipped = set()
+            for function in ast.walk(tree):
+                if isinstance(function, ast.FunctionDef) and function.name in UNREACHED.get(path.name, ()):
+                    exempt.add((path.name, function.name))
+                    skipped.update(id(node) for node in ast.walk(function))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and id(node) not in skipped:
                     name = ast.unparse(node.func)
                     if ((name.startswith("subprocess.") and name.split(".")[1] in ("run", "call", "check_call",
                                                                                  "check_output"))
-                            or name.endswith(".communicate")) and not any(k.arg == "timeout" for k in node.keywords):
+                            or name.endswith((".communicate", ".wait"))) and not any(k.arg == "timeout"
+                                                                                       for k in node.keywords):
                         missing.append(f"{path.name}:{node.lineno} {name}")
         self.assertEqual(missing, [])
+        # Every exemption names a function that exists.
+        self.assertEqual(exempt, {(name, function) for name, functions in UNREACHED.items() for function in functions})
 
 
 class VerdictTests(unittest.TestCase):
@@ -266,7 +272,7 @@ class EnvironmentTests(unittest.TestCase):
 
 class RunTests(unittest.TestCase):
     def test_a_check_reads_only_what_its_group_declares(self):
-        group = Group("x", check=lambda run: None, uses=("histogram",), needs=("helpers",))
+        group = Group("x", check=lambda run: None, uses=("histogram",), needs=("helpers",), cases=None)
         run = Run(Toolbox(Config()), group, None, "group-x")
         for read in (lambda: run.modcache, lambda: run.upstream, lambda: run.oracle, lambda: run.page,
                      lambda: run.captured(), lambda: run.captured("classic")):
@@ -283,24 +289,32 @@ class RunGroupTests(unittest.TestCase):
     def test_the_counts_of_a_check_go_to_the_test_properties(self):
         # F7: parity between runs is read from the JUnit file.
         verdict = Verdict(cases=3, bits=("b",))
-        properties = self.run_group(Group("x", check=lambda run: verdict, needs=()))
+        properties = self.run_group(Group("x", check=lambda run: verdict, needs=(), cases=3))
         self.assertEqual(properties, [("cases", 3), ("failing", 0), ("bit_differences", 1)])
+
+    def test_a_changed_case_count_fails(self):
+        # I2: a generator that produces fewer cases must not pass with less.
+        with self.assertRaises(pytest.fail.Exception) as raised:
+            self.run_group(Group("x", check=lambda run: Verdict(cases=3), needs=(), cases=4))
+        self.assertTrue(raised.exception.msg.startswith("x: expected 4 cases, compared 3\n"), raised.exception.msg)
+        self.assertIn("-k 'test_group[x]' --promql-keep", raised.exception.msg)
+        self.run_group(Group("x", check=lambda run: Verdict(cases=3), needs=(), cases=None))
 
     def test_a_strict_group_needs_a_check_that_compared_bits(self):
         # F8: a Verdict built by hand has no bits even where there were bit differences.
         with self.assertRaises(pytest.fail.Exception) as raised:
-            self.run_group(Group("x", check=lambda run: Verdict(cases=1), strict_bits=True, needs=()))
+            self.run_group(Group("x", check=lambda run: Verdict(cases=1), strict_bits=True, needs=(), cases=1))
         self.assertIn("did not compare bit patterns", raised.exception.msg)
         report = {"semantic_pass": True, "bitwise_pass": True}
         self.run_group(Group("x", check=lambda run: Verdict.from_report(report, [], [], cases=1), strict_bits=True,
-                             needs=()))
+                             needs=(), cases=1))
 
     def test_every_failure_says_how_to_run_it_again(self):
         # F9: a harness fault carries the same rerun line as a failed check.
         failed = Verdict(cases=1, failing=("a",))
         for check in (raising(RuntimeError("helper crashed")), lambda run: None, lambda run: failed):
             with self.subTest(check), self.assertRaises(pytest.fail.Exception) as raised:
-                self.run_group(Group("x", check=check, needs=()))
+                self.run_group(Group("x", check=check, needs=(), cases=1))
             self.assertIn("-k 'test_group[x]' --promql-keep", raised.exception.msg)
 
     def test_a_failed_check_shows_its_evidence_only_when_the_run_keeps_it(self):
@@ -309,7 +323,8 @@ class RunGroupTests(unittest.TestCase):
             with self.subTest(keep=keep):
                 toolbox = toolbox_in_scratch(self, keep=keep)
                 evidence = toolbox.scratch("group-x")
-                group = Group("x", check=lambda run: Verdict(cases=1, failing=("a",), evidence=evidence), needs=())
+                group = Group("x", check=lambda run: Verdict(cases=1, failing=("a",), evidence=evidence), needs=(),
+                              cases=1)
                 with self.assertRaises(pytest.fail.Exception) as raised:
                     run_group(toolbox, group, None, [])
                 self.assertEqual(str(evidence) in raised.exception.msg, keep)
@@ -334,19 +349,19 @@ class TableTests(unittest.TestCase):
         def nothing(run):
             return None
 
-        groups = [Group("a", check=nothing, capture=nothing), Group("b", check=nothing, capture=nothing),
-                  Group("c", check=nothing, uses=("a", "b"))]
+        groups = [Group("a", check=nothing, capture=nothing, cases=1), Group("b", check=nothing, capture=nothing, cases=1),
+                  Group("c", check=nothing, uses=("a", "b"), cases=1)]
         with self.assertRaisesRegex(AssertionError, "several families"):
             check_table(groups)
-        check_table(groups[:2] + [Group("c", check=nothing, uses=("a",))])
+        check_table(groups[:2] + [Group("c", check=nothing, uses=("a",), cases=1)])
 
     def test_rows_made_in_a_loop_must_bind_their_values_early(self):
         # F9: every lambda of the first table reads the loop's last name.
-        late = [Group(name, check=lambda run: name) for name in ("a", "b")]
+        late = [Group(name, check=lambda run: name, cases=1) for name in ("a", "b")]
         with self.assertRaisesRegex(AssertionError, "share a variable"):
             check_table(late)
-        check_table([Group(name, check=lambda run, name=name: name) for name in ("a", "b")])
-        check_table([kernel(name, "producer") for name in ("a", "b")])
+        check_table([Group(name, check=lambda run, name=name: name, cases=1) for name in ("a", "b")])
+        check_table([kernel(name, "producer", cases=1) for name in ("a", "b")])
 
     def test_kernel_passes_its_helper_source_and_other_fields(self):
         # F9
@@ -367,7 +382,7 @@ class TableTests(unittest.TestCase):
                 return f"helper:{name}"
 
         group = kernel("x", "y", helper="frontend", source=lambda run: "histogram capture", uses=("histogram",),
-                       strict_bits=True)
+                       strict_bits=True, cases=1)
         self.assertEqual((group.uses, group.strict_bits, group.needs),
                          (("histogram",), True, test_conformance.REFERENCES))
         with patch.object(test_conformance, "module", lambda name: Module()):

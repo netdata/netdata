@@ -291,9 +291,9 @@ def capture(mod_cache, *, output, write_input_ledger=False):
     files = {path.relative_to(facade).as_posix() for path in facade.rglob("*") if path.is_file()}
     if files != manifest.keys() | {HOOK} or any(path.is_symlink() for path in facade.rglob("*")):
         raise ValueError("unlisted histogram facade source")
-    output = (task / "histograms.json").read_bytes()
+    captured = (task / "histograms.json").read_bytes()
     from histogram_reference import input_ledger, validate_cases
-    data = json.loads(output)
+    data = json.loads(captured)
     if write_input_ledger:
         digest = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         if digest != input_ledger()["source_manifest_sha256"]:
@@ -319,7 +319,7 @@ def capture(mod_cache, *, output, write_input_ledger=False):
                 "generator_sha256": hashlib.sha256((HERE / "capture/histogram_tables.go").read_bytes()).hexdigest(),
                 "template_sha256": hashlib.sha256((HERE / "capture/histogram_test.go.in").read_bytes()).hexdigest(),
                 "tables_sha256": hashlib.sha256((task / "tables.json").read_bytes()).hexdigest(),
-                "output_sha256": hashlib.sha256(output).hexdigest(), "counts": counts}
+                "output_sha256": hashlib.sha256(captured).hexdigest(), "counts": counts}
     (task / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
     return task
 

@@ -88,9 +88,9 @@ def capture(histogram_capture, *, output, write_input_ledger=False):
         shutil.copyfile(root / name, destination)
         if hashlib.sha256(destination.read_bytes()).hexdigest() != expected:
             raise ValueError("Go numerical source copy changed")
-    output = (task / "numerical.json").read_bytes()
+    captured = (task / "numerical.json").read_bytes()
     from numerical_reference import validate_cases
-    data = json.loads(output)
+    data = json.loads(captured)
     source = {"source_manifest_sha256": digest(manifest), "definitions": definitions,
               "histogram_source_manifest_sha256": histogram_ledger()["source_manifest_sha256"], "bounds": bounds}
     ledger = source | {
@@ -122,7 +122,7 @@ def capture(histogram_capture, *, output, write_input_ledger=False):
     (task / "definitions.json").write_text(json.dumps(definitions, indent=2) + "\n")
     metadata = {"schema_version": 1, "go_version": "go1.27.1", "profile": profile, "counts": counts,
                 "source_manifest_sha256": digest(manifest), "definitions_sha256": digest(definitions),
-                "bounds_sha256": digest(bounds), "output_sha256": hashlib.sha256(output).hexdigest(),
+                "bounds_sha256": digest(bounds), "output_sha256": hashlib.sha256(captured).hexdigest(),
                 "hook_sha256": hashlib.sha256(hook).hexdigest(),
                 "generator_sha256": hashlib.sha256((HERE / "capture/numerical_sources.go").read_bytes()).hexdigest()}
     (task / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")

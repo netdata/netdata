@@ -108,7 +108,7 @@ class Programs:
                 command = [*cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-I", str(CRATE / "include"),
                            str(HERE / f"{name}.c"), str(library.archive), *library.link, "-o", str(binary)]
                 try:
-                    done = subprocess.run(command, capture_output=True, text=True)
+                    done = subprocess.run(command, capture_output=True, text=True, timeout=600)
                 except OSError as failure:
                     return f"compiling {name}.c failed:\n$ {' '.join(command)}\n{failure}"
                 if done.returncode:
@@ -169,7 +169,7 @@ def test_row_roster(toolbox, programs):
     binary = programs("embedding_rows")
     if isinstance(binary, str):
         pytest.fail(binary, pytrace=False)
-    done = subprocess.run([str(binary), "--list"], capture_output=True, text=True, check=True)
+    done = subprocess.run([str(binary), "--list"], capture_output=True, text=True, check=True, timeout=600)
     assert done.stdout.split() == ROWS
 
 

@@ -23,6 +23,7 @@ import traceback
 import unittest
 
 import pytest
+import build
 from build import directory, scratch_root
 
 HERE = Path(__file__).resolve().parent
@@ -36,7 +37,7 @@ INPUTS = ("helpers", "go", "prometheus", "testdata", "rustfmt", "library", "cc")
 # Decoding caches of the comparison modules (module, function). A check run in this process empties them when it
 # ends; full, each holds about 300 MB, which a worker would otherwise keep for the rest of the session.
 CACHES = (("compare", "_bits"), ("compare", "_byte_value"), ("query", "_byte_base64"))
-# Variables of the scripts' environment (Toolbox.env) that harness code run in this process needs as well.
+# Variables of the driver's environment (Toolbox.env: the pinned Go, the test data) that harness code needs.
 EXPORTED = ("PATH", "GOROOT", "GOTOOLCHAIN", "GOFLAGS", "NETDATA_PROMQL_TESTDATA_DIR")
 # What harness code tried to do when it raised one of these instead of returning; only the driver decides outcomes.
 ATTEMPTS = ((pytest.xfail.Exception, "mark the test as an expected failure (pytest.xfail)"),
@@ -135,25 +136,15 @@ class KnownFailure(pytest.fail.Exception):
     """A check that is marked as broken failed with its recorded symptom."""
 
 
-class ScriptFailed(pytest.fail.Exception):
-    """A harness script exited nonzero. Carries everything it printed."""
-
-    def __init__(self, message, output=""):
-        super().__init__(message, pytrace=False)
-        self.output = output
-
-
 class Toolbox:
-    """Locates the inputs once per session and runs harness scripts and harness code with them."""
+    """Locates the inputs once per session and runs harness code with them."""
 
     def __init__(self, config):
         self.config = config
         self.env = os.environ.copy()
-        # The pinned Go decides its own root, and the scripts set the flags they need.
+        # The pinned Go decides its own root, and harness code sets the flags it needs.
         self.env.pop("GOROOT", None)
         self.env.pop("GOFLAGS", None)
-        # The driver decides what a missing input means; a script must not skip quietly by itself.
-        self.env["NETDATA_PROMQL_TESTDATA_REQUIRED"] = "1"
         self._found = {}
         self._captures = {}
         self._scratch = None
@@ -181,7 +172,7 @@ class Toolbox:
             shutil.rmtree(self._scratch, ignore_errors=True)
 
     def export_environment(self):
-        """Give harness code run in this process the scripts' Go and test data settings (EXPORTED).
+        """Give harness code run in this process the driver's Go and test data settings (EXPORTED).
 
         The pinned Go comes first on PATH, GOROOT is its root (or unset), GOTOOLCHAIN is local, GOFLAGS is unset,
         and NETDATA_PROMQL_TESTDATA_DIR names the test data found. The session fixture calls this once, before the
@@ -244,7 +235,7 @@ class Toolbox:
             build = subprocess.run(
                 ["cargo", "build", "--locked", "--features", "fixtures,qualification", "--bins",
                  "--message-format=json-render-diagnostics"],
-                cwd=CRATE, capture_output=True, text=True)
+                cwd=CRATE, capture_output=True, text=True, timeout=1800)
             if build.returncode:
                 return Broken("building the helper programs failed:\n" + build.stderr[-4000:])
             programs = {}
@@ -267,7 +258,7 @@ class Toolbox:
 
     def _go_env(self, go):
         done = subprocess.run([go, "env", "-json", "GOVERSION", "GOMODCACHE", "GOROOT"],
-                              env=dict(self.env, GOTOOLCHAIN="local"), capture_output=True, text=True)
+                              env=dict(self.env, GOTOOLCHAIN="local"), capture_output=True, text=True, timeout=600)
         try:
             return json.loads(done.stdout) if done.returncode == 0 else {}
         except ValueError:
@@ -361,10 +352,11 @@ class Toolbox:
                              for path in (HERE / "oracle").rglob("*") if path.is_file())):
             state.update(part.encode() + b"\0")
         if not oracle.is_file() or not stamp.is_file() or stamp.read_text() != state.hexdigest():
-            build = subprocess.run([sys.executable, str(HERE / "build.py"), "--mod-cache", str(go["modcache"])],
-                                   cwd=CRATE, env=self.env, capture_output=True, text=True)
-            if build.returncode:
-                return Broken("building the oracle failed:\n" + (build.stdout + build.stderr)[-4000:])
+            # Built in this process, with the Go the export put in os.environ; its commands print to this test.
+            try:
+                build.build(go["modcache"])
+            except Exception:
+                return Broken("building the oracle failed:\n" + traceback.format_exc()[-4000:])
             stamp.write_text(state.hexdigest())
         return {"source": source, "oracle": oracle, "modcache": go["modcache"]}
 
@@ -399,7 +391,7 @@ class Toolbox:
         build = subprocess.run(
             ["cargo", "rustc", "--locked", "--lib", "--message-format=json-render-diagnostics",
              "--", "--print", "native-static-libs"],
-            cwd=CRATE, capture_output=True, text=True)
+            cwd=CRATE, capture_output=True, text=True, timeout=1800)
         if build.returncode:
             return Broken("building the engine library failed:\n" + build.stderr[-4000:])
         files, dependencies = [], set()
@@ -438,46 +430,6 @@ class Toolbox:
 
     # -- running ----------------------------------------------------------------------------------------------
 
-    def values(self, needs):
-        """Placeholder values for the inputs a test group declared."""
-        values = {"here": str(HERE)}
-        if "helpers" in needs:
-            values.update({name: str(path) for name, path in self.find("helpers").items()})
-        if "go" in needs:
-            values["modcache"] = str(self.find("go")["modcache"])
-        if "prometheus" in needs:
-            prometheus = self.find("prometheus")
-            values.update(upstream=str(prometheus["source"]), oracle=str(prometheus["oracle"]))
-        return values
-
-    def run(self, script, *arguments, timeout=1800):
-        """Run one harness script from the crate directory; raise ScriptFailed when it exits nonzero."""
-        command = [sys.executable, str(HERE / script), *map(str, arguments)]
-        try:
-            done = subprocess.run(command, cwd=CRATE, env=self.env, capture_output=True, text=True, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            raise ScriptFailed(f"{script} did not finish in {timeout} seconds\n$ {' '.join(command)}") from None
-        output = done.stdout + "\n" + done.stderr
-        if done.returncode:
-            tail = "\n".join(output.strip().splitlines()[-25:])
-            raise ScriptFailed(f"{script} exited {done.returncode}\n$ {' '.join(command)}\n{tail}", output)
-        return done.stdout
-
-    def reported(self, script, arguments):
-        """Run a capture script; return the directory the last JSON line it prints reports."""
-        output = self.run(script, *arguments)
-        for line in reversed(output.splitlines()):
-            try:
-                report = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(report, dict):
-                directory = next((report[key] for key in ("capture", "capture_directory", "reference", "directory")
-                                  if isinstance(report.get(key), str)), None)
-                if directory:
-                    return directory
-        raise ScriptFailed(f"{script} did not report a capture directory", output)
-
     def call(self, function):
         """Run harness code in this process and return what it returns.
 
@@ -507,11 +459,11 @@ class Toolbox:
         # Raised outside the except clause, so the new failure does not chain to the original exception.
         pytest.fail(text, pytrace=False)
 
-    def capture(self, name, produce, inside):
+    def capture(self, name, produce):
         """Run a capture once per session and return the directory produce() returns.
 
         produce is called only when the capture has to run, so the captures it depends on run first. Its result
-        must be an existing directory below `inside`. A failed capture, a wrong result included, is remembered as
+        must be an existing directory below the run's directory. A failed capture, a wrong result included, is remembered as
         text and fails every test that needs it, with the same message.
         """
         def produced():
@@ -520,7 +472,8 @@ class Toolbox:
                 found = directory(result)
             except (TypeError, OSError, ValueError):
                 found = None
-            if found is None or not found.is_relative_to(directory(inside)):
+            inside = self.run_root()
+            if found is None or not found.is_relative_to(inside):
                 raise ValueError(f"the capture returned {result!r}, not a directory below {inside}")
             return found
 

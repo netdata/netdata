@@ -1,9 +1,6 @@
-#!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Generate the grouped-count disappearance workload without retaining raw inputs."""
 
-import argparse
-import json
 import struct
 
 STALE = "7ff0000000000002"
@@ -96,19 +93,3 @@ def expected(data, operation):
     return [{"labels": [{"name": key, "value": value} for key, value in group], "points": points}
             for group, points in sorted(output.items())]
 
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--groups", type=int, nargs="+", default=[8, 32])
-    parser.add_argument("--pages", type=int, nargs="+", default=[17, 1024])
-    args = parser.parse_args()
-    if any(value <= 0 for value in args.groups + args.pages):
-        parser.error("groups and pages must be positive")
-    for groups in args.groups:
-        for page in args.pages:
-            for request in requests(groups, page):
-                print(json.dumps(request, separators=(",", ":")))
-
-
-if __name__ == "__main__":
-    main()

@@ -6,7 +6,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from build import directory, module_cache, scratch_root, tool_path
+from build import directory, scratch_root, tool_path
 from float_literals import COMMIT, SOURCES, decode, digest, invoke
 from float_text_cases import generate
 from numerical_reference import PROFILE
@@ -62,7 +62,7 @@ def capture(mod_cache, *, output):
     task = directory(tempfile.mkdtemp(prefix="float-text-capture-", dir=output))
     private = task / "tmp"
     private.mkdir(mode=0o700)
-    cache = module_cache(mod_cache)
+    cache = directory(mod_cache)
     prometheus = directory(cache / "github.com/prometheus/prometheus@v0.315.0")
     env = os.environ.copy()
     go = tool_path("go", env)

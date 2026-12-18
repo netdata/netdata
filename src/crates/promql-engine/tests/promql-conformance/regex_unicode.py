@@ -13,7 +13,7 @@ from verdict import Verdict
 HERE = Path(__file__).resolve().parent
 
 
-def generate(mod_cache, write=False):
+def generate(mod_cache, *, output, write=False):
     root = directory(HERE.parent.parent)
     destination = directory(root / "src/frontend") / "regex_unicode.rs"
     # Both generators must use the same Go installation.
@@ -74,16 +74,17 @@ def generate(mod_cache, write=False):
         lines.append(f'    (0x{row["rune"]:x}, {row["ccc"]}, {row["leading"]}, {row["trailing"]}, &[{decomposed}]),')
     lines.append("];")
     current = generated_rust({destination: unicode_text,
-                              destination.parent / "regex_normalization_data.rs": "\n".join(lines) + "\n"}, write)
+                              destination.parent / "regex_normalization_data.rs": "\n".join(lines) + "\n"}, write,
+                             output)
     print(json.dumps({"categories": len(data["categories"]), "scripts": len(data["scripts"]),
                       "simple_fold": len(data["simple_fold"]), "lower": len(data["lower"]),
                       "normalization_entries": len(normalization["entries"])}))
     return current
 
 
-def check(mod_cache):
+def check(mod_cache, *, output):
     """The committed tables equal the ones generated from the pinned Go; a failing id names a file."""
-    current = generate(mod_cache)
+    current = generate(mod_cache, output=output)
     return Verdict(cases=len(current), failing=tuple(name for name, same in current.items() if not same))
 
 
@@ -92,4 +93,4 @@ if __name__ == "__main__":
     cli.add_argument("--mod-cache", required=True, help="existing pinned Go module cache; downloads disabled")
     cli.add_argument("--write", action="store_true", help="replace the committed tables instead of checking them")
     args = cli.parse_args()
-    raise SystemExit(0 if all(generate(args.mod_cache, args.write).values()) else 1)
+    raise SystemExit(0 if all(generate(args.mod_cache, output=scratch_root(), write=args.write).values()) else 1)

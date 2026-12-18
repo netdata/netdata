@@ -41,7 +41,7 @@ class AdaptTests(unittest.TestCase):
 class CaseRuleTests(unittest.TestCase):
     def row(self, *values):
         module = type("producers", (), {f"p{i}": staticmethod(lambda v=v: v) for i, v in enumerate(values)})
-        row = case_lists.Row("test", "test_module", tuple(f"p{i}" for i in range(len(values))))
+        row = case_lists.Row("test", "test_module", tuple(f"p{i}" for i in range(len(values))), cases=None)
         return row, patch("case_lists.import_module", return_value=module)
 
     def test_a_repeated_identical_case_is_kept_once_and_shares_its_dataset(self):
@@ -106,7 +106,7 @@ class VerdictTests(unittest.TestCase):
     """decide() with a stub helper (its answers) and a stub oracle (what asking Prometheus again returns)."""
 
     def verdict(self, stored, outcomes, recorded, asks=(), row=None):
-        row = row or case_lists.Row("test", "test_module", (), exact_numeric=True)
+        row = row or case_lists.Row("test", "test_module", (), exact_numeric=True, cases=None)
         rows = [{"request": request(ident), "dataset": DATASET, "faults": {}} for ident in stored]
         judge = case_lists.Judge(row, rows, stored, oracle=None, task=None)
         replies = iter(asks)
@@ -161,7 +161,7 @@ class VerdictTests(unittest.TestCase):
 
     def test_an_oracle_reply_that_leaves_a_case_out_is_an_error(self):
         stored = {"a": answer("a", 1)}
-        row = case_lists.Row("test", "test_module", (), exact_numeric=True)
+        row = case_lists.Row("test", "test_module", (), exact_numeric=True, cases=None)
         judge = case_lists.Judge(row, [{"request": request("a"), "dataset": DATASET, "faults": {}}], stored,
                                  oracle=None, task=None)
         recheck = case_lists.Recheck(stored, lambda ids: {})

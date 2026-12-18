@@ -1,9 +1,6 @@
-#!/usr/bin/env python3
 """Compare complete typed results and report every paired binary64 difference."""
 
-import argparse
 import base64
-import json
 import math
 import re
 import struct
@@ -409,24 +406,3 @@ def compare(reference, candidate, cases, *, reference_checked=False, candidate_c
         "bitwise_pass": not failures and not extra and not mismatches,
     }
 
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("reference")
-    parser.add_argument("candidate")
-    parser.add_argument("cases")
-    parser.add_argument("--strict-bits", action="store_true")
-    args = parser.parse_args()
-    try:
-        with open(args.reference) as f:
-            reference = json.load(f)
-        with open(args.candidate) as f:
-            candidate = json.load(f)
-        with open(args.cases) as f:
-            cases = json.load(f)
-        report = compare(reference, candidate, cases)
-        print(json.dumps(report, indent=2))
-        sys.exit(not report["bitwise_pass" if args.strict_bits else "semantic_pass"])
-    except (ValueError, KeyError, TypeError) as error:
-        print(json.dumps({"harness_error": str(error)}))
-        sys.exit(2)

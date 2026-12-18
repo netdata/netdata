@@ -46,14 +46,6 @@ def tool_path(name, env):
     return str(Path(executable).absolute())
 
 
-def module_cache(path=None):
-    if path is None:
-        env = os.environ.copy()
-        env["GOTOOLCHAIN"] = "local"
-        path = subprocess.check_output([tool_path("go", env), "env", "GOMODCACHE"], env=env, text=True).strip()
-    return directory(path)
-
-
 def run(command, cwd, env, timeout=1800):
     command = [tool_path(command[0], env), *command[1:]]
     print(f"{cwd} > {shlex.join(map(str, command))}", flush=True)
@@ -65,35 +57,35 @@ def run(command, cwd, env, timeout=1800):
         raise RuntimeError(f"command failed ({result.returncode}): {shlex.join(map(str, command))}")
 
 
-def formatted_rust(name, text):
+def formatted_rust(name, text, output):
     """Return generated Rust text in the formatting the committed files use.
 
-    Formatting runs on a scratch copy with the workspace's edition.
+    Formatting runs on a copy in a temporary directory below `output`, with the workspace's edition.
     """
     import tomllib
 
     crate = directory(HERE.parent.parent)
     with (crate.parent / "Cargo.toml").open("rb") as stream:
         edition = tomllib.load(stream)["workspace"]["package"]["edition"]
-    with tempfile.TemporaryDirectory(prefix="generated-rust-", dir=scratch_root()) as scratch:
+    with tempfile.TemporaryDirectory(prefix="generated-rust-", dir=output) as scratch:
         draft = Path(scratch) / name
         draft.write_bytes(text.encode())
         env = os.environ.copy()
         result = subprocess.run([tool_path("rustfmt", env), "--edition", edition, str(draft)], cwd=crate, env=env,
-                                capture_output=True, text=True)
+                                capture_output=True, text=True, timeout=600)
         if result.returncode:
             raise RuntimeError(f"rustfmt failed ({result.returncode}): {result.stderr}")
         return draft.read_bytes()
 
 
-def generated_rust(files, write):
+def generated_rust(files, write, output):
     """Check (or with write, replace) committed generated Rust files; return {name: whether it is current}.
 
-    files maps each target path to its generated text. Every text is formatted before any file is written. A file
-    written counts as current.
+    files maps each target path to its generated text. Every text is formatted (below `output`) before any file is
+    written. A file written counts as current.
     """
     crate = directory(HERE.parent.parent)
-    formatted = {target: formatted_rust(target.name, text) for target, text in files.items()}
+    formatted = {target: formatted_rust(target.name, text, output) for target, text in files.items()}
     current = {}
     for target, text in formatted.items():
         name = target.relative_to(crate).as_posix()
@@ -125,7 +117,7 @@ def build(mod_cache, test=True):
     oracle = HERE / "oracle"
     found = json.loads(subprocess.check_output(
         [tool_path("go", env), "env", "-json", "GOVERSION", "GOOS", "GOARCH", "GOAMD64", "GOEXPERIMENT"],
-        cwd=oracle, env=env, text=True))
+        cwd=oracle, env=env, text=True, timeout=1800))
     if found != GO_PROFILE:
         raise ValueError(f"the oracle needs the Go profile {GO_PROFILE}; this one is {found}")
     run(["go", "mod", "verify"], oracle, env)

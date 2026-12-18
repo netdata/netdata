@@ -24,10 +24,10 @@ def check(capture, binary, *, output):
     (task / "candidate.stderr").write_text(result.stderr)
     if result.returncode:
         raise RuntimeError(f"fraction/trim candidate failed ({result.returncode}); evidence: {task}")
-    output = [json.loads(line) for line in result.stdout.splitlines()]
-    report = compare_results(expected, output)
+    answers = [json.loads(line) for line in result.stdout.splitlines()]
+    report = compare_results(expected, answers)
     by_id = {row["id"]: row for row in cases}
-    for row in output:
+    for row in answers:
         source = by_id[row["id"]]
         if source["mode"] == "float-trim":
             try:

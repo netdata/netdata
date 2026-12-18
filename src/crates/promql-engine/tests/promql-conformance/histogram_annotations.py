@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from build import directory, module_cache, scratch_root, tool_path
+from build import directory, scratch_root, tool_path
 from capture import verify_facade
 from float_literals import COMMIT, decode, digest, invoke
 from float_text import GO_SOURCES, PROMETHEUS_COMMIT, PROMETHEUS_SOURCES
@@ -32,7 +32,7 @@ def capture(mod_cache, *, output):
     task = directory(tempfile.mkdtemp(prefix="histogram-annotations-capture-", dir=output))
     private = task / "tmp"
     private.mkdir(mode=0o700)
-    cache = module_cache(mod_cache)
+    cache = directory(mod_cache)
     prometheus = directory(cache / "github.com/prometheus/prometheus@v0.315.0")
     env = os.environ.copy()
     go = tool_path("go", env)

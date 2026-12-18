@@ -69,10 +69,10 @@ profile before linking and running all eight consumers. It preserves the origina
 their earlier library provenance. The Rust fixture/unit results and Netdata storage/HTTP qualification remain
 valid: their actual build logs bind the fresh Rust binaries or explicitly build and link the library.
 
-From the crate directory, build `promql-query-fixture` with the `fixtures` feature. Then pipe
-`python tests/promql-conformance/count_set_cases.py` into that executable. The generator defaults to 8/32 groups
-and pages 17/1024; `--groups` and `--pages` select another fixture size. Pipe output through gzip when retaining
-it. The module's `expected()` and `normalized()` functions provide the separate analytic result check.
+From the crate directory, run `python3 -m pytest tests/promql-conformance -k count_set`. The case-table rows
+`count_set[8]` and `count_set[32]` generate the workload with `count_set_cases.requests` (8 and 32 groups) and replay
+it through the query helper. The module's `expected()` and `normalized()` functions provide the separate analytic
+result check.
 The published generator was checked against the original private generator and all 60 retained analytic results.
 
 Run the three `grouped_count_set_discovery` unit tests and the full library suite in both profiles.

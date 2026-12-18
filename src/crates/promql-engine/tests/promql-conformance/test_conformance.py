@@ -7,16 +7,8 @@ engine through a helper program, compare the answers).
 A `Group` runs both in this process: its `capture` and `check` are functions of a `Run`, which hands them their
 inputs, a directory for their output and the captures they may read; `check` returns a `verdict.Verdict`.
 
-A `Script` runs a capture script and a replay script, until every group is a `Group`. Arguments name their inputs
-in braces:
-
-    {query} {kernel} {frontend} {protocol}   the helper programs
-    {upstream} {oracle} {modcache}           the pinned Prometheus sources, the oracle built from them, the Go cache
-    {capture}                                the directory this group's capture reported
-    {capture:NAME}                           the directory another group's capture reported
-    {page}                                   the page size of this replay
-    {output}                                 a fresh directory for this test
-    {here}                                   this directory
+Every group and every case list states how many cases it compares: a generator that produces fewer cases fails its
+test instead of passing with less.
 
 The query case lists of `case_lists.py` are captured and replayed in this process, and tested one list and page size
 at a time; a list passes when its failing cases are exactly those recorded in `known_differences.json`, whose
@@ -24,7 +16,7 @@ at a time; a list passes when its failing cases are exactly those recorded in `k
 
 Every group must pass: a known difference of a query case list is recorded per case, not as a failing group.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib import import_module
 import json
 import re
@@ -33,7 +25,6 @@ import warnings
 
 import pytest
 
-from build import scratch_root
 import case_lists
 from conftest import INPUTS, Broken, Missing, together
 from verdict import Verdict
@@ -55,16 +46,8 @@ class Group:
     paged: bool = False         # one test per page size; Run.page is set
     strict_bits: bool = False   # Verdict.bits fail the test too
     needs: tuple = PROMETHEUS
-
-
-@dataclass(frozen=True)
-class Script:
-    """A test group run through its scripts, until it becomes a Group."""
-    name: str
-    replay: tuple          # script, then its arguments
-    capture: tuple = ()    # script, then its arguments; run once per session
-    paged: bool = False    # replay once per page size, with {page}
-    needs: tuple = PROMETHEUS
+    # The cases check compares, at every page size; a changed count fails. None only where the count varies.
+    cases: int = field(kw_only=True)
 
 
 def module(name):
@@ -81,66 +64,68 @@ def kernel(name, producer, helper="kernel", source=lambda run: run.modcache, **r
 
 GROUPS = [
     # Prometheus's own test files: 2,243 eval commands, 21,442 requests.
-    Group("upstream_inventory", check=lambda run: module("upstream_inventory").check(run.upstream),
+    Group("upstream_inventory", cases=21, check=lambda run: module("upstream_inventory").check(run.upstream),
           needs=("go", "prometheus")),
-    Group("upstream_evaluation",
+    Group("upstream_evaluation", cases=21442,
           check=lambda run: module("query").check(run.captured(), run.upstream, run.oracle, run.helper("query"),
                                                   page_size=run.page, output=run.output),
           capture=lambda run: module("capture").capture(run.upstream, run.modcache, output=run.output), paged=True),
-    Group("upstream_lexer",
+    Group("upstream_lexer", cases=164,
           check=lambda run: module("frontend").check(run.captured("upstream_evaluation"), run.helper("frontend")),
           uses=("upstream_evaluation",)),
-    Group("upstream_parser",
+    Group("upstream_parser", cases=356,
           check=lambda run: module("parser").check(run.captured("upstream_evaluation"), run.helper("frontend"),
                                                    output=run.output),
           uses=("upstream_evaluation",)),
 
     # Frontend tables.
-    Group("literals", check=lambda run: module("literals").check(run.helper("frontend")), needs=HELPERS),
-    Group("parser_cases", check=lambda run: module("parser_cases").check(run.helper("frontend"), output=run.output),
-          needs=TESTDATA),
-    Group("float_literals",
+    Group("literals", cases=32, check=lambda run: module("literals").check(run.helper("frontend")), needs=HELPERS),
+    Group("parser_cases", cases=784,
+          check=lambda run: module("parser_cases").check(run.helper("frontend"), output=run.output), needs=TESTDATA),
+    Group("float_literals", cases=13087,
           check=lambda run: module("float_literals").check(run.captured(), run.helper("frontend"), output=run.output),
           capture=lambda run: module("float_literals").capture(output=run.output)),
-    Group("float_text",
+    Group("float_text", cases=80942,
           check=lambda run: module("float_text").check(run.captured(), run.helper("frontend"), output=run.output),
           capture=lambda run: module("float_text").capture(run.modcache, output=run.output)),
-    kernel("regex_cases", "regex_capture", helper="frontend"),
-    Group("histogram_annotations",
+    kernel("regex_cases", "regex_capture", helper="frontend", cases=21320),
+    Group("histogram_annotations", cases=1583,
           check=lambda run: module("histogram_annotations").check(run.captured(), run.helper("frontend"),
                                                                   output=run.output),
           capture=lambda run: module("histogram_annotations").capture(run.modcache, output=run.output)),
 
     # Value kernels, compared one function at a time.
-    kernel("histogram", "histogram_capture"),
-    kernel("trim", "trim_capture"),
-    kernel("histogram_functions", "histogram_functions_capture"),
-    kernel("histogram_statistics", "histogram_statistics_capture"),
-    kernel("numerical", "numerical_capture", source=lambda run: run.captured("histogram"), uses=("histogram",)),
-    Group("numerical_bits", check=lambda run: module("numerical").check(run.captured("numerical"), run.helper("kernel"),
-                                                                         output=run.output),
+    kernel("histogram", "histogram_capture", cases=6440),
+    kernel("trim", "trim_capture", cases=1661),
+    kernel("histogram_functions", "histogram_functions_capture", cases=7611),
+    kernel("histogram_statistics", "histogram_statistics_capture", cases=1270),
+    kernel("numerical", "numerical_capture", source=lambda run: run.captured("histogram"), uses=("histogram",),
+           cases=26446),
+    Group("numerical_bits", cases=26446,
+          check=lambda run: module("numerical").check(run.captured("numerical"), run.helper("kernel"),
+                                                      output=run.output),
           uses=("numerical",), strict_bits=True, needs=REFERENCES),
-    kernel("classic", "classic_capture"),
-    Group("classic_mutation",
+    kernel("classic", "classic_capture", cases=4176),
+    Group("classic_mutation", cases=690,
           check=lambda run: module("classic_mutation").check(run.captured("classic"), run.helper("kernel"),
                                                              output=run.output),
           uses=("classic",), strict_bits=True, needs=REFERENCES),
-    Group("classic_replay",
+    Group("classic_replay", cases=16676,
           check=lambda run: module("classic_replay").check(run.captured("classic"), run.captured(),
                                                            run.helper("kernel"), output=run.output),
           capture=lambda run: module("classic_replay").capture(run.modcache, output=run.output),
           uses=("classic",), strict_bits=True, needs=REFERENCES),
-    Group("go_sort",
+    Group("go_sort", cases=9539,
           check=lambda run: module("go_sort").check(run.captured(), run.helper("kernel"), output=run.output),
           capture=lambda run: module("go_sort").capture(output=run.output), needs=GO),
-    Group("selection_order",
+    Group("selection_order", cases=13828,
           check=lambda run: module("selection_order").check(run.captured(), run.helper("kernel"), output=run.output),
           capture=lambda run: module("selection_order").capture(run.upstream, output=run.output)),
     # Its capture is also the input of the case row `limit`.
-    Group("ratio_sampler",
+    Group("ratio_sampler", cases=450,
           check=lambda run: module("ratio_sampler").check(run.captured(), run.helper("kernel"), output=run.output),
           capture=lambda run: module("ratio_sampler").capture(run.upstream, output=run.output), needs=REFERENCES),
-    Group("portable_arithmetic",
+    Group("portable_arithmetic", cases=19214,
           check=lambda run: module("portable_arithmetic").check(run.captured(), run.helper("kernel"), run.helper("query"),
                                                                 run.helper("frontend"), page_size=run.page,
                                                                 output=run.output),
@@ -148,39 +133,39 @@ GROUPS = [
           paged=True, strict_bits=True, needs=REFERENCES),
 
     # Requests and protocol text with stored references.
-    Group("precision", check=lambda run: module("precision").check(run.helper("query"), output=run.output),
+    Group("precision", cases=27, check=lambda run: module("precision").check(run.helper("query"), output=run.output),
           needs=HELPERS),
-    Group("protocol_primitives",
+    Group("protocol_primitives", cases=230,
           check=lambda run: module("protocol_primitives").check(run.helper("protocol"), output=run.output),
           needs=TESTDATA),
-    Group("protocol_api_limits",
+    Group("protocol_api_limits", cases=34,
           check=lambda run: module("protocol_primitives").check(run.helper("protocol"), output=run.output,
                                                                 reference=module("protocol_primitives").API_LIMITS),
           needs=HELPERS),
     # These three are the CI workflow's selection (.github/workflows/promql-conformance.yml).
-    Group("testdata_digests", check=lambda run: module("reference_json").verify_digests(), needs=TESTDATA),
-    Group("netdata_composition",
+    Group("testdata_digests", cases=16, check=lambda run: module("reference_json").verify_digests(), needs=TESTDATA),
+    Group("netdata_composition", cases=2880,
           check=lambda run: module("netdata_composition").check(run.helper("query"), page_size=run.page),
           paged=True, strict_bits=True, needs=TESTDATA),
-    Group("netdata_nesting", check=lambda run: module("netdata_nesting").check(run.helper("query"), page_size=run.page),
+    Group("netdata_nesting", cases=9020,
+          check=lambda run: module("netdata_nesting").check(run.helper("query"), page_size=run.page),
           paged=True, strict_bits=True, needs=TESTDATA),
 
     # Queries with a script of their own; the other query case lists are the rows of test_case_list below.
-    Group("preprocessing_flags",
+    Group("preprocessing_flags", cases=150,
           check=lambda run: module("preprocessing_flags").check(run.captured(), run.helper("query"), output=run.output),
           capture=lambda run: module("preprocessing_flags").capture(run.upstream, output=run.output), needs=REFERENCES),
 
-    # The generated Rust tables under src/ match what the generators produce.
-    Group("generated_regex_tables", check=lambda run: module("regex_unicode").check(run.modcache),
+    # The generated Rust tables under src/ match what the generators produce (refresh.py rewrites them).
+    Group("generated_regex_tables", cases=2,
+          check=lambda run: module("regex_unicode").check(run.modcache, output=run.output),
           needs=("go", "prometheus", "rustfmt")),
-    Group("generated_histogram_bounds", check=lambda run: module("histogram_bounds").check(run.captured("histogram")),
+    Group("generated_histogram_bounds", cases=1,
+          check=lambda run: module("histogram_bounds").check(run.captured("histogram"), output=run.output),
           uses=("histogram",), needs=REFERENCES + ("rustfmt",)),
 ]
 
 BY_NAME = {group.name: group for group in GROUPS}
-PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
-PLACEHOLDERS = {"helpers": ("query", "kernel", "frontend", "protocol"), "go": ("modcache",),
-                "prometheus": ("upstream", "oracle")}
 
 
 def shared_variables(groups):
@@ -190,12 +175,11 @@ def shared_variables(groups):
     """
     owners, shared = {}, []
     for group in groups:
-        if isinstance(group, Group):
-            for function in (group.check, group.capture):
-                for cell in getattr(function, "__closure__", None) or ():
-                    owner = owners.setdefault(id(cell), group.name)
-                    if owner != group.name:
-                        shared.append((owner, group.name))
+        for function in (group.check, group.capture):
+            for cell in getattr(function, "__closure__", None) or ():
+                owner = owners.setdefault(id(cell), group.name)
+                if owner != group.name:
+                    shared.append((owner, group.name))
     return shared
 
 
@@ -207,41 +191,21 @@ def check_table(groups):
     assert not shared, f"groups whose functions share a variable (bind it early): {shared}"
     for group in groups:
         assert set(group.needs) <= set(INPUTS), f"{group.name}: unknown input in {group.needs}"
-        if isinstance(group, Group):
-            assert callable(group.check), f"{group.name}: check is not callable"
-            assert group.capture is None or callable(group.capture), f"{group.name}: capture is not callable"
-            for name in group.uses:
-                other = by_name.get(name)
-                assert other and other.capture and other is not group, f"{group.name}: no capture named {name}"
-                assert set(other.needs) <= set(group.needs), f"{group.name}: lacks the inputs of {other.name}"
-            families = {family(by_name[name], by_name) for name in group.uses}
-            assert len(families) <= 1, f"{group.name}: uses captures of several families {sorted(families)}"
-            continue
-        known = {"here", "output"} | {key for need in group.needs for key in PLACEHOLDERS.get(need, ())}
-        for part, arguments in (("capture", group.capture[1:]), ("replay", group.replay[1:])):
-            for key in PLACEHOLDER.findall(" ".join(arguments)):
-                if key == "capture":
-                    assert part == "replay" and group.capture, f"{group.name}: {{capture}} has no capture to name"
-                elif key.startswith("capture:"):
-                    other = by_name.get(key[8:])
-                    assert other and other.capture and other is not group, f"{group.name}: no capture named {key[8:]}"
-                    assert set(other.needs) <= set(group.needs), f"{group.name}: lacks the inputs of {other.name}"
-                elif key == "page":
-                    assert group.paged and part == "replay", f"{group.name}: {{page}} needs a paged replay"
-                else:
-                    assert key in known, f"{group.name}: unknown placeholder {{{key}}}"
+        assert callable(group.check), f"{group.name}: check is not callable"
+        assert group.capture is None or callable(group.capture), f"{group.name}: capture is not callable"
+        assert group.cases is None or type(group.cases) is int and group.cases > 0, f"{group.name}: cases {group.cases}"
+        for name in group.uses:
+            other = by_name.get(name)
+            assert other and other.capture and other is not group, f"{group.name}: no capture named {name}"
+            assert set(other.needs) <= set(group.needs), f"{group.name}: lacks the inputs of {other.name}"
+        families = {family(by_name[name], by_name) for name in group.uses}
+        assert len(families) <= 1, f"{group.name}: uses captures of several families {sorted(families)}"
 
 
 def family(group, by_name=None):
     """The capture a group's tests hang on; a parallel run keeps a family in one worker."""
     by_name = BY_NAME if by_name is None else by_name
-    if isinstance(group, Group):
-        return family(by_name[group.uses[0]], by_name) if group.uses else group.name
-    for arguments in (group.capture[1:], group.replay[1:]):
-        for key in PLACEHOLDER.findall(" ".join(arguments)):
-            if key.startswith("capture:"):
-                return family(by_name[key[8:]], by_name)
-    return group.name
+    return family(by_name[group.uses[0]], by_name) if group.uses else group.name
 
 
 check_table(GROUPS)
@@ -315,29 +279,9 @@ class Run:
         return captured(self._toolbox, BY_NAME[name], self._tmp_path)
 
 
-def fill(toolbox, group, arguments, tmp_path, page_size=None):
-    """Replace the placeholders in a script's arguments, running the captures they name."""
-    values = toolbox.values(group.needs) | {"output": str(tmp_path), "page": str(page_size)}
-
-    def value(match):
-        key = match.group(1)
-        if key == "capture":
-            return str(captured(toolbox, group, tmp_path))
-        if key.startswith("capture:"):
-            return str(captured(toolbox, BY_NAME[key[8:]], tmp_path))
-        return values[key]
-
-    return [PLACEHOLDER.sub(value, argument) for argument in arguments]
-
-
 def captured(toolbox, group, tmp_path):
     """The directory of a group's capture, made once per session."""
-    if isinstance(group, Group):
-        return toolbox.capture(group.name, lambda: group.capture(
-            Run(toolbox, group, tmp_path, f"capture-{group.name}")), toolbox.run_root())
-    script, *arguments = group.capture
-    return toolbox.capture(group.name, lambda: toolbox.reported(script, fill(toolbox, group, arguments, tmp_path)),
-                           scratch_root())
+    return toolbox.capture(group.name, lambda: group.capture(Run(toolbox, group, tmp_path, f"capture-{group.name}")))
 
 
 def rerun_hint(group, page_size):
@@ -363,12 +307,8 @@ def failure(group, verdict, failing, page_size, keep):
 
 
 def run_group(toolbox, group, tmp_path, properties, page_size=None):
-    """Run one test of a group; a Group's counts go to `properties` (the test's JUnit properties)."""
+    """Run one test of a group; its counts go to `properties` (the test's JUnit properties)."""
     toolbox.need(*group.needs)
-    if isinstance(group, Script):
-        script, *arguments = group.replay
-        toolbox.run(script, *fill(toolbox, group, arguments, tmp_path, page_size))
-        return
     directory = f"group-{group.name}" + ("" if page_size is None else f"-page{page_size}")
     run = Run(toolbox, group, tmp_path, directory, page_size)
     try:
@@ -384,6 +324,10 @@ def run_group(toolbox, group, tmp_path, properties, page_size=None):
         pytest.fail(f"{problem}\n{rerun_hint(group, page_size)}", pytrace=False)
     properties.extend((("cases", verdict.cases), ("failing", len(verdict.failing)),
                        ("bit_differences", len(verdict.bits))))
+    if group.cases is not None and verdict.cases != group.cases:
+        where = group.name if page_size is None else f"{group.name} at page size {page_size}"
+        pytest.fail(f"{where}: expected {group.cases} cases, compared {verdict.cases}\n{rerun_hint(group, page_size)}",
+                    pytrace=False)
     failing = verdict.failing + (verdict.bits if group.strict_bits else ())
     if failing:
         message = failure(group, verdict, failing, page_size, toolbox.config.getoption("--promql-keep"))
@@ -406,16 +350,15 @@ REPLAYS = {}  # row name -> {page size: summary}, or the replay's failure as tex
 def replayed(toolbox, row, tmp_path):
     """Replay a list at every page size of this run, once: its reference is loaded and checked once."""
     if row.name not in REPLAYS:
-        values = toolbox.values(REFERENCES)
+        prometheus, query = toolbox.find("prometheus"), toolbox.find("helpers")["query"]
         inputs = {name: captured(toolbox, BY_NAME[name], tmp_path) for name in row.inputs}
         # The evidence of this run lives in its scratch directory, removed at the end unless --promql-keep.
         scratch = re.sub(r"[^\w.-]", "_", row.name)
         reference = toolbox.capture(f"case list {row.name}", lambda: case_lists.capture(
-            row, values["upstream"], values["oracle"], inputs, toolbox.scratch(f"list-{scratch}"))["capture"],
-            toolbox.run_root())
+            row, prometheus["source"], prometheus["oracle"], inputs, toolbox.scratch(f"list-{scratch}"))["capture"])
         try:
             summaries = toolbox.call(lambda: case_lists.replay(
-                row, reference, values["query"], values["oracle"], toolbox.config.promql_pages,
+                row, reference, query, prometheus["oracle"], toolbox.config.promql_pages,
                 toolbox.scratch(f"list-{scratch}-replay"), toolbox.config.getoption("--promql-keep")))
         except pytest.fail.Exception as failure:
             REPLAYS[row.name] = failure.msg
@@ -439,6 +382,9 @@ def test_case_list(toolbox, row, page_size, tmp_path, request):
         pytest.fail(f"{problem}\n{case_lists.rerun_hint(row.name, page_size)}", pytrace=False)
     request.node.user_properties.extend((("cases", summary["cases"]), ("failing", summary["failing"]),
                                          ("bit_differences", summary["bit_differences"])))
+    if row.cases is not None and summary["cases"] != row.cases:
+        pytest.fail(f"{row.name} at page size {page_size}: expected {row.cases} cases, compared {summary['cases']}\n"
+                    f"{case_lists.rerun_hint(row.name, page_size)}", pytrace=False)
     if summary["varying"]:
         warnings.warn(f"{row.name} at page size {page_size}: the verdict of these cases changes with Prometheus's "
                       f"answer from one run to the next; record them under R in known_differences.json: "

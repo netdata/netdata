@@ -57,6 +57,10 @@ def source_hashes(root, crate):
     return {os.path.relpath(path, root): digest(path) for path in sorted(files)}
 
 
+# A compile, link or program run of the qualification; it runs inside the test process too.
+COMMAND_TIMEOUT = 1800
+
+
 def command(task, name, args, root, env, expect_failure=False):
     args = list(map(str, args))
     args[0] = tool_path(args[0], env)
@@ -78,7 +82,12 @@ def command(task, name, args, root, env, expect_failure=False):
             )
             + "\n"
         )
-        returned = process.wait()
+        try:
+            returned = process.wait(timeout=COMMAND_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=60)
+            raise RuntimeError(f"command did not finish in {COMMAND_TIMEOUT} seconds: {shlex.join(args)}") from None
     result = subprocess.CompletedProcess(
         args, returned, stdout.read_bytes(), stderr.read_bytes()
     )

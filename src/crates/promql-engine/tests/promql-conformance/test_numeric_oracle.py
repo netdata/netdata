@@ -40,7 +40,7 @@ class NumericReferenceTests(unittest.TestCase):
         folder = Path(tempfile.mkdtemp(prefix="numeric-", dir=scratch))
         path = folder / "pairs.json"
         path.write_text(json.dumps(encoded))
-        expected = json.loads(subprocess.check_output([oracle, "--numbers", path]))
+        expected = json.loads(subprocess.check_output([oracle, "--numbers", path], timeout=600))
         actual = [same_number(a, b) for a, b in encoded]
         self.assertEqual(actual, expected)
 
@@ -75,7 +75,7 @@ class NumericReferenceTests(unittest.TestCase):
         folder = Path(tempfile.mkdtemp(prefix="histograms-", dir=scratch))
         path = folder / "histograms.json"
         path.write_text(json.dumps(histograms))
-        compacted = json.loads(subprocess.check_output([oracle, "--compact-histograms", path]))
+        compacted = json.loads(subprocess.check_output([oracle, "--compact-histograms", path], timeout=600))
 
         def document(histogram):
             return {
