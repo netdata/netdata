@@ -6,8 +6,9 @@ retains one tested package and its evidence in Actions for 14 days.
 
 ## Release inputs
 
-Automatic builds are **off by default**. Pull requests run unit and syntax checks only. Manual dispatch
-and reusable workflow calls can produce downloadable artifacts without enabling automatic builds.
+Automatic builds are **off by default**. On pull requests the FreeBSD workflow runs only unit and
+syntax checks. Manual dispatch and reusable workflow calls can produce downloadable artifacts without
+enabling automatic builds.
 Before creating artifacts, have release engineering review redistribution of the dashboard and bundled
 inputs, privileged helpers and artifact retention.
 
@@ -129,8 +130,9 @@ leave files removed. Check for remaining Agent and collector processes independe
 ## Maintenance and failure diagnosis
 
 - Run `python3 -m unittest discover -s packaging/freebsd/tests` at the repository root with Python 3.12+,
-  tar and OpenSSL. Run actionlint on the workflow, Bash syntax checks on the host script and sh syntax checks on
-  the guest scripts. After changing the recipe, VM or toolchain, test both release channels on hosted runners.
+  tar and either `sha256` or `sha256sum`. Run actionlint on the workflow, Bash syntax checks on the host
+  script and sh syntax checks on the guest scripts. After changing the recipe, VM or toolchain, test
+  both release channels on hosted runners.
 - If KVM is unavailable, retry on a new runner. Install QEMU before granting the runner access to the
   device. The guest checks the installed and running kernels before starting Poudriere.
 - A signature, checksum or release identity failure blocks the build. Verify the published version and
