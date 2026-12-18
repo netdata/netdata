@@ -29,7 +29,7 @@ Monitor Varnish Cache and Varnish Enterprise: client traffic, cache efficiency, 
 - **Threads**: worker threads, threads created, destroyed, or not created because of a limit or an error, and the requests queued while waiting for a thread.
 - **Backends**: connections and requests to backends, and for each backend the bytes of request and response headers and bodies.
 - **Storage**: free and used space and allocated objects for each storage.
-- **Processes**: the uptime of the management and child processes. The child uptime starts over when the child process restarts.
+- **Processes**: the uptime of the management and child processes, and how often the child process starts, exits, dies by a signal, dumps core, or panics. A panic also counts as a death by a signal, and the automatic restart after a crash as a start. A `varnishadm stop` is not counted as an exit.
 
 
 At every collection, the collector runs [`varnishstat -1`](https://varnish-cache.org/docs/trunk/reference/varnishstat.html), which prints all Varnish counters once.
@@ -269,6 +269,7 @@ Metrics:
 | varnish.esi_parsing_issues | ESI Parsing Issues | errors, warnings | issues/s |
 | varnish.mgmt_process_uptime | Management Process Uptime | uptime | seconds |
 | varnish.child_process_uptime | Child Process Uptime | uptime | seconds |
+| varnish.child_process_events | Child Process Events | started, exited, exited_unexpectedly, died, core_dumped, panicked | events/s |
 
 
 ### Per Backend

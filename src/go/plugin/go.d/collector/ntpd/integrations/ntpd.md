@@ -484,6 +484,20 @@ The query for one server or peer failed. Its charts have a gap for that collecti
 
 If the warning repeats, raise `timeout`.
 
+#### query ntpd association `id`: ntpd replied with error 4 (unknown association)
+
+**When**
+
+The job collects peer metrics. Netdata logs it as a warning, at most once an hour.
+
+**Cause**
+
+The daemon removed the server or peer after Netdata last read the list, for example a pool server that it replaced.
+
+**Fix**
+
+None needed. Netdata reads the list again within about 3 minutes.
+
 #### A server has no peer charts
 
 **Cause**
