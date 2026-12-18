@@ -53,19 +53,22 @@ modules:
 
             These jobs log in as the `guest` user, without queue metrics. RabbitMQ creates the `guest` user with the `administrator` tag. Its packages let it log in only from localhost, while its official Docker image lets it log in from any address. If you removed the `guest` user or changed its password, the discovered jobs fail to start: add a job yourself with the user from Prerequisites.
 
-            Both rules can also match the other ports of RabbitMQ, such as the AMQP port 5672. The jobs for those ports fail to start with the `malformed HTTP response` error in Troubleshooting.
+            In a cluster, service discovery creates a job for every node that it finds, and every job charts the whole cluster. To chart each cluster once, disable the collector on all Agents but one with `rabbitmq: no` under `modules` in `go.d.conf`.
+
+            Both rules can also match other ports of RabbitMQ, such as the AMQP port 5672 or the Prometheus port 15692. The jobs for those ports fail to start, with errors such as `malformed HTTP response` or `404` (see Troubleshooting). You can ignore them when another job collects the cluster.
         limits:
           description: |
             - Netdata sends the requests in the order `/api/overview`, `/api/nodes`, `/api/vhosts`, `/api/queues`, and stops at the first one that fails during collection. The charts of that request and of the requests after it show gaps until the next successful collection.
-            - Netdata builds chart IDs from names: it replaces dots, spaces, and backslashes with `_`, and drops apostrophes. Nodes, virtual hosts, or queues whose names differ only in these characters, such as `app.one` and `app_one`, get the same chart ID: only the first one has charts, and Netdata logs a warning.
+            - Netdata builds chart IDs from names: it replaces dots, spaces, and backslashes with `_`, drops apostrophes, joins the queue, node, and virtual host names of a queue with `_`, and uses `empty` for a blank name. Nodes, virtual hosts, or queues whose names become the same chart ID this way, such as the virtual hosts `app.one` and `app_one`, share it: only the first one has charts, and Netdata logs a warning.
             - Queue charts show only the queues of the virtual hosts in which the user has permissions.
+            - Netdata reads at most 64 MiB of a response. With tens of thousands of queues, `/api/queues` can pass that, and the queue charts then show gaps.
         performance_impact:
           description: |
             Netdata sends three requests every second by default, four with queue metrics. RabbitMQ updates most of these statistics every 5 seconds (`collect_statistics_interval`), so with `update_every: 5` the charts lose little detail and RabbitMQ answers a fifth of the requests.
 
             The response of `/api/queues` grows by roughly 1 KB with every queue, and every queue adds three charts. With thousands of queues, building the response costs RabbitMQ noticeable CPU, and it can take longer than `timeout`. Enable `collect_queues_metrics` only when you need queue charts.
 
-            For a user with the `administrator` tag, the job also downloads the definitions of the whole broker once when it starts. They grow with the number of users, queues, exchanges, and bindings.
+            For a user with the `administrator` tag, the job also downloads the definitions of the whole broker once when it starts. They grow with the number of users, queues, exchanges, and bindings, and must arrive within `timeout`, or the job fails to start. On a large broker, increase `timeout`, or use a user with the `monitoring` tag.
     setup:
       prerequisites:
         list:
@@ -120,22 +123,20 @@ modules:
               required: true
               group: Target
               detailed_description: |
-                One job covers the whole cluster: the management API of any node reports every node, virtual host, and queue. If the management UI is served under a path prefix (`management.path_prefix`), include it, for example `http://127.0.0.1:15672/rabbitmq`. Netdata adds the API paths to it.
+                Netdata adds the API paths, such as `/api/overview`, to this URL. A URL with a path must end at the path prefix of the management UI that `management.path_prefix` sets, for example `http://127.0.0.1:15672/rabbitmq`.
             - name: timeout
               description: HTTP request timeout, in seconds.
               default_value: 1
               required: false
               group: Target
               detailed_description: |
-                Accepts decimals, for example `1.5`. With many queues and `collect_queues_metrics` enabled, `/api/queues` can take longer than the default.
+                With many queues and `collect_queues_metrics` enabled, `/api/queues` can take longer than the default. So can `/api/definitions`, which a job whose user has the `administrator` tag reads when it starts.
 
             - name: username
               description: Username for HTTP basic authentication.
               default_value: guest
               required: false
               group: Auth
-              detailed_description: |
-                The user needs the `monitoring` tag. With only the `management` tag, the job fails to start. RabbitMQ packages let the default `guest` user log in only from localhost. See Prerequisites.
             - name: password
               description: Password for HTTP basic authentication.
               default_value: guest
@@ -147,7 +148,7 @@ modules:
               required: false
               group: Auth
               detailed_description: |
-                RabbitMQ accepts a JSON Web Token as the bearer token when its [OAuth 2.0 plugin](https://www.rabbitmq.com/docs/oauth2) (`rabbitmq_auth_backend_oauth2`) is enabled. The token must grant the `monitoring` tag. Netdata sends the content of the file in the `Authorization` header. It reads the file before every request, so it uses a new token without a restart.
+                The token must grant the `monitoring` tag; the [OAuth 2.0 plugin](https://www.rabbitmq.com/docs/oauth2) documentation shows how a token carries tags. Netdata sends the content of the file in the `Authorization` header. It reads the file before every request, so it uses a new token without a restart.
 
                 Outside Kubernetes, a missing file under `/var/run/secrets/` is not an error: Netdata sends the request without a token.
 
@@ -215,16 +216,12 @@ modules:
               default_value: no
               required: false
               group: Queues
-              detailed_description: |
-                Each queue gets three charts, and RabbitMQ builds the list of all queues on every collection: on a broker with thousands of queues, this costs it noticeable CPU and Netdata many charts. RabbitMQ lists only the queues of the virtual hosts in which the user has permissions; an empty permission entry is enough (see Prerequisites).
 
             - name: update_every
               description: Data collection interval, in seconds.
               default_value: 1
               required: false
               group: Collection
-              detailed_description: |
-                RabbitMQ updates most statistics every 5 seconds, so `5` keeps almost all detail with a fifth of the requests.
             - name: autodetection_retry
               description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
               default_value: 0
@@ -303,14 +300,14 @@ modules:
               ```
 
               Set the port of the `http` listener in `url`. If RabbitMQ starts later than Netdata, also set `autodetection_retry`.
-          - error: "error on HTTP request to '`url`/api/whoami': Get \"`url`/api/whoami\": net/http: HTTP/1.x transport connection broken: malformed HTTP response \"AMQP\\x03\\x01\\x00\\x00\""
+          - error: "error on HTTP request to '`url`/api/whoami': Get \"`url`/api/whoami\": net/http: HTTP/1.x transport connection broken: malformed HTTP response \"AMQP`bytes`\""
             cause: |
-              `url` points at the AMQP port of RabbitMQ, 5672 by default, instead of its management API. Service discovery can create such jobs, because its rules match every port of RabbitMQ.
+              `url` points at the AMQP port of RabbitMQ, 5672 by default, instead of its management API. Service discovery can create such jobs, because its rules can match every port of RabbitMQ.
             fix: |
               Set the port of the management API in `url`, 15672 by default. You can ignore the failed jobs of service discovery when another job collects the cluster.
           - error: "error on HTTP request to '`url`/api/whoami': Get \"`url`/api/whoami\": context deadline exceeded"
             cause: |
-              RabbitMQ did not answer within `timeout`. The address is wrong, a firewall drops the requests, or RabbitMQ is too busy to answer in time. The same problem can also read `request canceled` and end with `(Client.Timeout exceeded while awaiting headers)`, and it can name the other API paths.
+              RabbitMQ did not answer within `timeout`. The address is wrong, a firewall drops the requests, or RabbitMQ is too busy to answer in time. The same problem can also read `request canceled` and end with `(Client.Timeout exceeded while awaiting headers)`, and it can name the other API paths. Jobs that service discovery creates for the inter-node port 25672 also fail this way.
             fix: |
               Send the request from the Netdata host, and see how long it takes:
 
@@ -319,6 +316,11 @@ modules:
               ```
 
               If it succeeds but is slow, increase `timeout`. If it never finishes, check the address and the firewall.
+          - error: "error on HTTP request to '`url`/api/whoami': Get \"`url`/api/whoami\": EOF"
+            cause: |
+              The server at `url` closed the connection without an HTTP answer. `url` points at a port of RabbitMQ that does not serve HTTP, such as the Erlang port mapper on 4369. Service discovery can create such jobs.
+            fix: |
+              Set the port of the management API in `url`, 15672 by default.
           - error: "error on HTTP request to '`url`/api/whoami': Get \"`url`/api/whoami\": dial tcp: lookup `host` on `resolver`: no such host"
             cause: |
               The Netdata host cannot resolve the host name in `url`.
@@ -366,7 +368,7 @@ modules:
               ```
           - error: "GET '`url`/api/whoami' returned HTTP status code: 404 (error 'not_found', reason 'Not Found')"
             cause: |
-              RabbitMQ answers at `url`, but not with the management API. `url` contains a path, or misses the path prefix that `management.path_prefix` sets.
+              RabbitMQ answers at `url`, but not with the management API. `url` points at another port of RabbitMQ, such as its Prometheus port 15692, contains a path, or misses the path prefix that `management.path_prefix` sets.
             fix: |
               Set `url` to the address of the management UI, with its path prefix if it has one, such as `http://127.0.0.1:15672/rabbitmq`.
           - error: "GET '`url`/api/whoami' returned HTTP status code: 404"
@@ -386,19 +388,19 @@ modules:
               Set `url` to the address and port of the RabbitMQ management API.
           - error: "user '`username`' has no 'administrator' tag: the cluster_id and cluster_name labels stay empty"
             cause: |
-              The user cannot read the definitions that hold the cluster ID and name. Netdata collects all metrics, without these label values.
+              The user cannot read the definitions that hold the cluster ID and name. Netdata collects all metrics, and the two labels show `[none]`.
             fix: |
               Ignore the message, or give the user the `administrator` tag, which also gives it full control of RabbitMQ.
           - error: "skipping `entity`: its chart ID is taken by `entity`"
             cause: |
-              Two nodes, virtual hosts, or queues have names that differ only in dots, spaces, backslashes, or apostrophes, such as the virtual hosts `app.one` and `app_one`. They get the same chart ID, and only the first one has charts. Netdata logs this warning at most once an hour.
+              Two nodes, virtual hosts, or queues have names that become the same chart ID, such as the virtual hosts `app.one` and `app_one` (see Limits). Only the first one has charts. Netdata logs this warning at most once an hour.
             fix: |
               Rename one of them in RabbitMQ.
           - error: "incomplete RabbitMQ poll: `reason`"
             cause: |
               A request after `/api/overview` failed during collection. The charts of that request and of the requests after it show gaps. With many queues, `/api/queues` can take longer than `timeout`. Netdata logs this warning at most once an hour.
             fix: |
-              The reason names the request. For a timeout of `/api/queues`, increase `timeout`, or disable `collect_queues_metrics`.
+              The reason usually names the request. For a timeout of `/api/queues`, increase `timeout`, or disable `collect_queues_metrics`.
           - error: "check configuration: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
             cause: |
               The value of `url` has no scheme, for example `127.0.0.1:15672`, its port is not a number, or the user name or password in it contains a special character such as `/` or `%`. The message does not quote `url`, because it can contain a password.
@@ -427,17 +429,15 @@ modules:
           RabbitMQ updates most statistics every 5 seconds, so with the default `update_every` of 1 second the values change in steps.
 
           A node that is down reports only its availability: its other charts show gaps, and its cluster link charts go away. Charts of nodes, virtual hosts, and queues that RabbitMQ no longer reports go away after the next complete collection.
-
-          The charts of a queue belong to the node that hosts it, for a replicated queue its leader. When the queue moves to another node, it gets new charts.
       availability: []
       scopes:
         - name: cluster
           description: These metrics refer to the whole RabbitMQ cluster.
           labels:
             - name: cluster_id
-              description: ID that RabbitMQ assigns to the cluster. Empty when the user has no `administrator` tag, and `unknown` when the definitions of RabbitMQ do not include it, as on RabbitMQ 4.4.
+              description: ID that RabbitMQ assigns to the cluster. `[none]` when the user has no `administrator` tag, and `unknown` when the definitions of RabbitMQ do not include it, as on RabbitMQ 4.4.
             - name: cluster_name
-              description: Name of the cluster, set with `rabbitmqctl set_cluster_name`. Empty when the user has no `administrator` tag, and `unset` when the name was never set.
+              description: Name of the cluster, set with `rabbitmqctl set_cluster_name`. `[none]` when the user has no `administrator` tag, and `unset` when the name was never set.
           metrics:
             - name: rabbitmq.messages_count
               description: Messages
@@ -500,9 +500,9 @@ modules:
           description: These metrics refer to a node of the cluster.
           labels:
             - name: cluster_id
-              description: ID that RabbitMQ assigns to the cluster. Empty when the user has no `administrator` tag, and `unknown` when the definitions of RabbitMQ do not include it, as on RabbitMQ 4.4.
+              description: ID that RabbitMQ assigns to the cluster. `[none]` when the user has no `administrator` tag, and `unknown` when the definitions of RabbitMQ do not include it, as on RabbitMQ 4.4.
             - name: cluster_name
-              description: Name of the cluster, set with `rabbitmqctl set_cluster_name`. Empty when the user has no `administrator` tag, and `unset` when the name was never set.
+              description: Name of the cluster, set with `rabbitmqctl set_cluster_name`. `[none]` when the user has no `administrator` tag, and `unset` when the name was never set.
             - name: node
               description: Name of the RabbitMQ node, such as `rabbit@host1`.
           metrics:
@@ -580,9 +580,9 @@ modules:
           description: These metrics refer to the link from a node to another node of the cluster.
           labels:
             - name: cluster_id
-              description: ID that RabbitMQ assigns to the cluster. Empty when the user has no `administrator` tag, and `unknown` when the definitions of RabbitMQ do not include it, as on RabbitMQ 4.4.
+              description: ID that RabbitMQ assigns to the cluster. `[none]` when the user has no `administrator` tag, and `unknown` when the definitions of RabbitMQ do not include it, as on RabbitMQ 4.4.
             - name: cluster_name
-              description: Name of the cluster, set with `rabbitmqctl set_cluster_name`. Empty when the user has no `administrator` tag, and `unset` when the name was never set.
+              description: Name of the cluster, set with `rabbitmqctl set_cluster_name`. `[none]` when the user has no `administrator` tag, and `unset` when the name was never set.
             - name: node
               description: Name of the RabbitMQ node, such as `rabbit@host1`.
             - name: peer
@@ -596,12 +596,12 @@ modules:
                 - name: received
                 - name: sent
         - name: vhost
-          description: These metrics refer to a virtual host. Its status is `partial` when it runs on some nodes only.
+          description: These metrics refer to a virtual host.
           labels:
             - name: cluster_id
-              description: ID that RabbitMQ assigns to the cluster. Empty when the user has no `administrator` tag, and `unknown` when the definitions of RabbitMQ do not include it, as on RabbitMQ 4.4.
+              description: ID that RabbitMQ assigns to the cluster. `[none]` when the user has no `administrator` tag, and `unknown` when the definitions of RabbitMQ do not include it, as on RabbitMQ 4.4.
             - name: cluster_name
-              description: Name of the cluster, set with `rabbitmqctl set_cluster_name`. Empty when the user has no `administrator` tag, and `unset` when the name was never set.
+              description: Name of the cluster, set with `rabbitmqctl set_cluster_name`. `[none]` when the user has no `administrator` tag, and `unset` when the name was never set.
             - name: vhost
               description: Name of the virtual host.
           metrics:
@@ -634,14 +634,14 @@ modules:
                 - name: redeliver
                 - name: return_unroutable
         - name: queue
-          description: These metrics refer to a queue. They appear when `collect_queues_metrics` is enabled.
+          description: These metrics refer to a queue, when `collect_queues_metrics` is enabled.
           labels:
             - name: cluster_id
-              description: ID that RabbitMQ assigns to the cluster. Empty when the user has no `administrator` tag, and `unknown` when the definitions of RabbitMQ do not include it, as on RabbitMQ 4.4.
+              description: ID that RabbitMQ assigns to the cluster. `[none]` when the user has no `administrator` tag, and `unknown` when the definitions of RabbitMQ do not include it, as on RabbitMQ 4.4.
             - name: cluster_name
-              description: Name of the cluster, set with `rabbitmqctl set_cluster_name`. Empty when the user has no `administrator` tag, and `unset` when the name was never set.
+              description: Name of the cluster, set with `rabbitmqctl set_cluster_name`. `[none]` when the user has no `administrator` tag, and `unset` when the name was never set.
             - name: node
-              description: Node that hosts the queue, for a replicated queue its leader.
+              description: Node that hosts the queue, for a replicated queue its leader. The queue gets new charts when it moves to another node.
             - name: vhost
               description: Name of the virtual host.
             - name: queue

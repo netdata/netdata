@@ -262,7 +262,7 @@
       ]
     },
     "url": {
-      "ui:help": "One job covers the whole cluster: the management API of any node reports every node, virtual host, and queue. If the management UI is served under a path prefix (`management.path_prefix`), include it, for example `http://127.0.0.1:15672/rabbitmq`."
+      "ui:help": "Use the address of any node: one job covers the whole cluster. If the management UI has a path prefix, add it to the URL."
     },
     "timeout": {
       "ui:help": "Accepts decimals, for example `1.5`."

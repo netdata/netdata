@@ -36,8 +36,8 @@ type entity struct {
 	seen     bool // reported by the current poll
 }
 
-// updateEntities writes the readings of a poll as its mode allows and updates the inventory. Only a complete
-// inventory adds or retires entities. A partial poll never reuses a previous reading: a known entity without a
+// updateEntities writes the readings of a poll as its mode allows and updates the inventory. Only a probe or
+// complete poll adds or retires entities. A partial poll never reuses a previous reading: a known entity without a
 // reading gets a gap.
 func (c *Collector) updateEntities(res *pollResult, mode pollMode) {
 	c.writeNodes(res.nodes, mode)

@@ -39,6 +39,10 @@ func TestCollector_Init(t *testing.T) {
 		"missing URL":    {prepare: func(c *Collector) { c.URL = "" }, wantErr: "check configuration: 'url' not set"},
 		"URL no scheme":  {prepare: func(c *Collector) { c.URL = "127.0.0.1:15672" }, wantErr: "check configuration"},
 		"invalid TLS CA": {prepare: func(c *Collector) { c.TLSCA = "testdata/missing.pem" }, wantErr: "init HTTP client"},
+		"missing bearer token file": {
+			prepare: func(c *Collector) { c.BearerTokenFile = "testdata/missing-token" },
+			wantErr: "check configuration: bearer token file",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := New()
@@ -67,32 +71,43 @@ func TestCollector_Cleanup(t *testing.T) {
 
 func TestCollector_Check(t *testing.T) {
 	for name, test := range map[string]struct {
-		path string
-		body string
+		path    string
+		status  int
+		body    string
+		wantErr string
 	}{
-		"not RabbitMQ":   {path: "/api/whoami", body: `{"other":true}`},
+		"not RabbitMQ":   {path: "/api/whoami", body: `{"other":true}`, wantErr: "'/api/whoami' returned no user name"},
 		"malformed tags": {path: "/api/whoami", body: `{"name":"reader","tags":42}`},
 		"invalid JSON":   {path: "/api/whoami", body: "invalid"},
-		"not found":      {path: "/api/whoami"},
-		"definitions":    {path: "/api/definitions"},
-		"overview":       {path: "/api/overview"},
-		"nodes":          {path: "/api/nodes"},
-		"vhosts":         {path: "/api/vhosts"},
-		"enabled queues": {path: "/api/queues"},
+		"not found":      {path: "/api/whoami", status: http.StatusNotFound, wantErr: "returned HTTP status code: 404"},
+		"error body": {
+			path:    "/api/nodes",
+			status:  http.StatusUnauthorized,
+			body:    `{"error":"not_authorised","reason":"Not monitor user"}`,
+			wantErr: "returned HTTP status code: 401 (error 'not_authorised', reason 'Not monitor user')",
+		},
+		"definitions":    {path: "/api/definitions", status: http.StatusNotFound},
+		"overview":       {path: "/api/overview", status: http.StatusNotFound},
+		"nodes":          {path: "/api/nodes", status: http.StatusNotFound},
+		"vhosts":         {path: "/api/vhosts", status: http.StatusNotFound},
+		"enabled queues": {path: "/api/queues", status: http.StatusNotFound},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := testCollector(t, true, func(w http.ResponseWriter, path string) bool {
 				if path != test.path {
 					return false
 				}
-				if test.body == "" {
-					w.WriteHeader(http.StatusNotFound)
-				} else {
-					_, _ = io.WriteString(w, test.body)
+				if test.status != 0 {
+					w.WriteHeader(test.status)
 				}
+				_, _ = io.WriteString(w, test.body)
 				return true
 			})
-			require.Error(t, c.Check(t.Context()))
+			err := c.Check(t.Context())
+			require.Error(t, err)
+			if test.wantErr != "" {
+				assert.ErrorContains(t, err, test.wantErr)
+			}
 			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
 		})
 	}
