@@ -48,35 +48,78 @@ func TestURLTarget(t *testing.T) {
 			raw:  "http://[::ffff:192.0.2.10]:8080/",
 			want: endpoint("192.0.2.10", "8080"),
 		},
-		"surrounding spaces":            {raw: "  http://192.0.2.10:8080  ", want: endpoint("192.0.2.10", "8080")},
-		"no URL falls back":             {raw: ""},
-		"whole URL as a reference":      {raw: "${env:TARGET_URL}"},
-		"reference in the host":         {raw: "http://${env:TARGET_HOST}:8080/"},
-		"opaque URL falls back":         {raw: "target.example:8080"},
-		"does not parse falls back":     {raw: "http://target.example:port/"},
-		"port out of range falls back":  {raw: "http://target.example:70000/"},
-		"reference in the port":         {raw: "http://192.0.2.10:${env:PORT}/"},
-		"localhost, port a reference":   {raw: "http://localhost:${env:PORT}/", wantLocal: true},
-		"loopback, port a reference":    {raw: "http://user:p@127.0.0.1:${env:PORT}/x", wantLocal: true},
-		"loopback name in /etc/hosts":   {raw: "http://localhost.localdomain:8080/", wantLocal: true},
-		"IPv6 loopback name":            {raw: "http://ip6-localhost/", wantLocal: true},
-		"localhost":                     {raw: "http://localhost:8080/", wantLocal: true},
-		"empty host":                    {raw: "http://:8080/", wantLocal: true},
-		"empty host, port a reference":  {raw: "http://:${env:PORT}/", wantLocal: true},
-		"user, empty host, port a ref":  {raw: "http://user@:${env:PORT}/x", wantLocal: true},
-		"localhost, any case":           {raw: "http://LocalHost./", wantLocal: true},
-		"localhost subdomain":           {raw: "http://app.localhost/", wantLocal: true},
-		"IPv4 loopback":                 {raw: "http://127.0.0.2:8080/", wantLocal: true},
-		"IPv6 loopback":                 {raw: "http://[::1]:8080/", wantLocal: true},
-		"IPv4-mapped loopback":          {raw: "http://[::ffff:127.0.0.1]/", wantLocal: true},
-		"unspecified address":           {raw: "http://0.0.0.0:8080/", wantLocal: true},
-		"unix socket":                   {raw: "unix:///run/app.sock", wantLocal: true},
-		"file":                          {raw: "file:///var/lib/app/status.json", wantLocal: true},
-		"unix socket a reference":       {raw: "unix://${env:SOCKET_PATH}", wantLocal: true},
-		"unix socket a file reference":  {raw: "unix://${file:/run/secret}", wantLocal: true},
-		"file a reference":              {raw: "file://${env:STATUS_PATH}", wantLocal: true},
-		"unix socket, any case":         {raw: "UNIX://${env:SOCKET_PATH}", wantLocal: true},
-		"local host name is not a name": {raw: "http://localhost.example/", want: endpoint("localhost.example", "80")},
+		"surrounding spaces":       {raw: "  http://192.0.2.10:8080  ", want: endpoint("192.0.2.10", "8080")},
+		"no URL falls back":        {raw: ""},
+		"whole URL as a reference": {raw: "${env:TARGET_URL}"},
+		// The command's arguments do not say what URL it prints.
+		"whole URL as a command reference": {raw: "${cmd:/usr/bin/get-url http://localhost:8080}"},
+		"reference in the host":            {raw: "http://${env:TARGET_HOST}:8080/"},
+		"opaque URL falls back":            {raw: "target.example:8080"},
+		"does not parse falls back":        {raw: "http://target.example:port/"},
+		"port out of range falls back":     {raw: "http://target.example:70000/"},
+		"reference in the port":            {raw: "http://192.0.2.10:${env:PORT}/"},
+		"localhost, port a reference":      {raw: "http://localhost:${env:PORT}/", wantLocal: true},
+		"loopback, port a reference":       {raw: "http://user:p@127.0.0.1:${env:PORT}/x", wantLocal: true},
+		"loopback name in /etc/hosts":      {raw: "http://localhost.localdomain:8080/", wantLocal: true},
+		"IPv6 loopback name":               {raw: "http://ip6-localhost/", wantLocal: true},
+		"localhost":                        {raw: "http://localhost:8080/", wantLocal: true},
+		"empty host":                       {raw: "http://:8080/", wantLocal: true},
+		"empty host, port a reference":     {raw: "http://:${env:PORT}/", wantLocal: true},
+		"user, empty host, port a ref":     {raw: "http://user@:${env:PORT}/x", wantLocal: true},
+		"localhost, any case":              {raw: "http://LocalHost./", wantLocal: true},
+		"localhost subdomain":              {raw: "http://app.localhost/", wantLocal: true},
+		"IPv4 loopback":                    {raw: "http://127.0.0.2:8080/", wantLocal: true},
+		"IPv6 loopback":                    {raw: "http://[::1]:8080/", wantLocal: true},
+		"IPv4-mapped loopback":             {raw: "http://[::ffff:127.0.0.1]/", wantLocal: true},
+		"unspecified address":              {raw: "http://0.0.0.0:8080/", wantLocal: true},
+		"unix socket":                      {raw: "unix:///run/app.sock", wantLocal: true},
+		"file":                             {raw: "file:///var/lib/app/status.json", wantLocal: true},
+		"unix socket a reference":          {raw: "unix://${env:SOCKET_PATH}", wantLocal: true},
+		"unix socket a file reference":     {raw: "unix://${file:/run/secret}", wantLocal: true},
+		"file a reference":                 {raw: "file://${env:STATUS_PATH}", wantLocal: true},
+		"unix socket, any case":            {raw: "UNIX://${env:SOCKET_PATH}", wantLocal: true},
+		"local host name is not a name":    {raw: "http://localhost.example/", want: endpoint("localhost.example", "80")},
+		"reference in user information": {
+			raw:  "http://netdata:${env+urienc:PASSWORD}@192.0.2.10:9001/RPC2",
+			want: endpoint("192.0.2.10", "9001"),
+		},
+		"file reference in user information": {
+			raw:  "https://netdata:${file+urienc:/run/secrets/password}@Target.Example/status",
+			want: endpoint("target.example", "443"),
+		},
+		"store reference with '#' as the user": {
+			raw:  "http://${store+urienc:vault:prod:secret/data/app#token}@192.0.2.10:8080/?q#f",
+			want: endpoint("192.0.2.10", "8080"),
+		},
+		"command reference with '@' in user information": {
+			raw:  "http://netdata:${cmd:/usr/bin/get-secret app@vault}@192.0.2.10:8080/",
+			want: endpoint("192.0.2.10", "8080"),
+		},
+		"user information that does not parse": {
+			raw:  "http://net data@192.0.2.10:8080/",
+			want: endpoint("192.0.2.10", "8080"),
+		},
+		"'@' in the path is not user information": {
+			raw:  "http://netdata:${env:PASSWORD}@192.0.2.10:8080/a@b",
+			want: endpoint("192.0.2.10", "8080"),
+		},
+		"reference in user information and the host": {raw: "http://u:${env:PASSWORD}@${env:TARGET_HOST}:8080/"},
+		"reference in user information and the port": {raw: "http://u:${env:PASSWORD}@192.0.2.10:${env:PORT}/"},
+		// The '/' of an unclosed "${" is URL syntax, as for the resolver,
+		// which leaves such text unresolved.
+		"unclosed reference is plain text": {raw: "http://u:${env:PASSWORD/x@192.0.2.10:8080/"},
+		"reference in user information, localhost": {
+			raw:       "http://netdata:${env+urienc:PASSWORD}@localhost:9001/RPC2",
+			wantLocal: true,
+		},
+		"file reference in user information, loopback": {
+			raw:       "http://netdata:${file+urienc:/run/secrets/password}@127.0.0.1:9001/",
+			wantLocal: true,
+		},
+		"file reference in user information, localhost, port a reference": {
+			raw:       "http://u:${file:/run/secrets/password}@localhost:${env:PORT}/",
+			wantLocal: true,
+		},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -88,6 +131,50 @@ func TestURLTarget(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, test.want, got)
+		})
+	}
+}
+
+func TestParseURL(t *testing.T) {
+	tests := map[string]struct {
+		raw       string
+		wantHost  string
+		wantPath  string
+		wantQuery string
+		wantFail  bool
+	}{
+		"parses as url.Parse": {
+			raw:       "oracle://user:password@192.0.2.10:1521/service?SID=orcl",
+			wantHost:  "192.0.2.10:1521",
+			wantPath:  "/service",
+			wantQuery: "SID=orcl",
+		},
+		"reference in user information": {
+			raw:       "sqlserver://sa:${store+urienc:vault:prod:secret/db#password}@192.0.2.10:1433?database=app",
+			wantHost:  "192.0.2.10:1433",
+			wantQuery: "database=app",
+		},
+		"reference in user information, no path": {
+			raw:      "redis://:${env+urienc:PASSWORD}@",
+			wantHost: "",
+		},
+		"does not parse without user information": {raw: "http://u:${env:PASSWORD}@192.0.2.10:${env:PORT}/", wantFail: true},
+		"does not parse, no user information":     {raw: "http://192.0.2.10:port/", wantFail: true},
+		"whole URL as a reference":                {raw: "${env:TARGET_URL}", wantFail: true},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			u, ok := ParseURL(test.raw)
+			if test.wantFail {
+				assert.False(t, ok)
+				assert.Nil(t, u)
+				return
+			}
+			require.True(t, ok)
+			assert.Nil(t, u.User)
+			assert.Equal(t, test.wantHost, u.Host)
+			assert.Equal(t, test.wantPath, u.Path)
+			assert.Equal(t, test.wantQuery, u.RawQuery)
 		})
 	}
 }

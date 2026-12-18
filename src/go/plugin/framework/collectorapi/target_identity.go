@@ -28,9 +28,11 @@ import "github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 // Return decode's error as is. A collector that names one endpoint, a URL or
 // a "host:port" address, declares it with ownershipunit.URLTarget or
 // ownershipunit.AddressTarget, which return ownershipunit.ErrLocalTarget for
-// a target local to each Agent. Once shipped, the input is a compatibility
-// contract: changing it changes the identifier, and Agents on different
-// versions stop agreeing.
+// a target local to each Agent. One that splits a URL or DSN itself reads it
+// with ownershipunit.ParseURL or ownershipunit.IndexAnyOutsideReferences, so
+// that a secret reference in the user information keeps the target. Once
+// shipped, the input is a compatibility contract: changing it changes the
+// identifier, and Agents on different versions stop agreeing.
 type TargetIdentifier interface {
 	TargetIdentity(decode func(into any) error) (ownershipunit.TargetIdentity, error)
 }
