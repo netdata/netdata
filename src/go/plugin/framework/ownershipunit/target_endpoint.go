@@ -90,13 +90,13 @@ func URLTarget(raw string, defaultPorts map[string]int) (TargetIdentity, error) 
 
 // ParseURL parses a URL as written in a job's configuration, for a target
 // identity. It is url.Parse, except that user information never fails the
-// parse and is never returned: a URL that url.Parse rejects is parsed again
-// without its user information, which url.Parse rejects when it holds a
-// secret reference, such as a password written as ${env+urienc:PASSWORD}.
-// The user information is found with secret references as single units
-// (IndexAnyOutsideReferences), so a '/', '#' or '@' inside one does not end
-// it early. It reports false, without an error that could quote the URL,
-// when the URL does not parse.
+// parse of a URL with "://" and is never returned: such a URL that url.Parse
+// rejects is parsed again without its user information, which url.Parse
+// rejects when it holds a secret reference, such as a password written as
+// ${env+urienc:PASSWORD}. The user information is found with secret
+// references as single units (IndexAnyOutsideReferences), so a '/', '#' or
+// '@' inside one does not end it early. It reports false, without an error
+// that could quote the URL, when the URL does not parse.
 func ParseURL(raw string) (*url.URL, bool) {
 	u, err := url.Parse(raw)
 	if err != nil {

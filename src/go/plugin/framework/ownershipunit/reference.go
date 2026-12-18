@@ -10,10 +10,10 @@ import (
 // IndexAnyOutsideReferences is strings.IndexAny for configuration text as
 // written, which can hold secret references: it returns the index of the
 // first byte of s that is one of chars and is not inside a reference, or -1.
-// A reference becomes one value before the job reads the text, so a '/', '?',
-// '#' or '@' inside it, such as in a file path, a command line or a store
-// path, separates nothing. A collector that reads a URL or DSN as written
-// uses it to find the parts its driver will see.
+// It compares bytes, so chars holds ASCII delimiters. A reference stands for
+// one value, so a '/', '?', '#' or '@' inside it, such as in a file path, a
+// command line or a store path, separates nothing. A collector that reads a
+// URL or DSN as written uses it to find the parts its driver will see.
 func IndexAnyOutsideReferences(s, chars string) int {
 	for i := range outsideReferences(s) {
 		if strings.IndexByte(chars, s[i]) >= 0 {

@@ -79,10 +79,11 @@ creator, which holds only the collector's defaults, and passes a decoder (`Confi
 - Secret references are not resolved: a reference is hashed as written. Agents that share a job MUST share its
   configuration text, not only what it resolves to. A typed identifying value, such as a port, SHOULD decode into a
   string so that a reference decodes too.
-- A reference (`${` to the next `}`, as the secret resolver reads it) becomes one value before the job reads it, so a
-  collector that splits a URL or DSN itself MUST treat it as one unit: `ParseURL` parses a URL whose user information
-  holds a reference, and `IndexAnyOutsideReferences` finds a delimiter outside references. Otherwise a password
-  written as a file or store reference, whose path holds `/` or `#`, moves where the user information ends.
+- A reference (`${` to the next `}`, as the secret resolver scans it) stands for one value, so a collector that finds
+  the user information of a URL or DSN itself MUST find its end outside references: `ParseURL` parses a URL whose
+  user information holds a reference, and `IndexAnyOutsideReferences` finds a delimiter outside references. Otherwise
+  a password written as a file or store reference, whose path holds `/` or `#`, moves where the user information
+  ends.
 - Nothing is derived from a value that is not literal: a collector that normalizes a host, or derives a node GUID from
   it, does so only when `LiteralHost` says the host is an IP address or a host name as written; anything else, such as
   a secret reference, is kept as written. A reference does not fail the job, so the shape check is not a validation.
@@ -115,7 +116,7 @@ the input `host` and `port`:
 - A URL's scheme, user information, path, query and fragment are left out: they do not name another server, and user
   information and queries can hold credentials. Jobs that reach different targets through one endpoint, such as
   exporter probes selected by a query, share a unit and so move together.
-- User information never fails a URL (`ParseURL`), so a password written as a secret reference, such as
+- User information never fails a URL with a scheme (`ParseURL`), so a password written as a secret reference, such as
   `http://netdata:${env+urienc:PASSWORD}@host:9001/`, keeps the host and port as the target.
 - A value that does not parse, or whose host is not literal (`LiteralHost`) or whose port is not a number, such as a
   secret reference, declares nothing: the job falls back to its name.

@@ -85,6 +85,12 @@ func TestTarget(t *testing.T) {
 			dsn:       "postgres://netdata:${file+urienc:/run/secrets/pg}@localhost/app",
 			wantLocal: true,
 		},
+		// libpq ends the user information at the first '@' before a '/' of
+		// the resolved DSN, so the '@' in the query ends it here.
+		"url '@' after a reference without a path": {
+			dsn:  "postgres://192.0.2.10?sslrootcert=${file:/etc/ssl/root.crt}&user=netdata@192.0.2.11",
+			want: endpoint("192.0.2.11", "5432"),
+		},
 
 		"keywords": {
 			dsn:  "host=192.0.2.10 port=5433 user=netdata password=sentinel-a",
