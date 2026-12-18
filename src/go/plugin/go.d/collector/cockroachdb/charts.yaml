@@ -1,0 +1,965 @@
+version: v1
+context_namespace: cockroachdb
+
+# Every chart sets expire_after_cycles: 0, so it has a gap when a scrape has none of its metrics, instead of
+# disappearing.
+groups:
+  - family: process
+    metrics:
+      - sys_cpu_combined_percent_normalized
+      - sys_cpu_user_percent
+      - sys_cpu_sys_percent
+      - sys_cpu_user_ns
+      - sys_cpu_sys_ns
+      - sys_rss
+      - sys_fd_open
+      - sys_fd_softlimit
+      - sys_uptime
+    charts:
+      - context: process_cpu_time_combined_percentage
+        title: Combined CPU Time Percentage, Normalized 0-1 by Number of Cores
+        units: percentage
+        type: stacked
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sys_cpu_combined_percent_normalized
+            name: used
+            options:
+              divisor: 1000
+      - context: process_cpu_time_percentage
+        title: CPU Time Percentage
+        units: percentage
+        type: stacked
+        priority: 70001
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sys_cpu_user_percent
+            name: user
+            options:
+              divisor: 1000
+          - selector: sys_cpu_sys_percent
+            name: sys
+            options:
+              divisor: 1000
+      - context: process_cpu_time
+        title: CPU Time
+        units: ms
+        type: stacked
+        priority: 70002
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sys_cpu_user_ns
+            name: user
+            options:
+              divisor: 1000000
+          - selector: sys_cpu_sys_ns
+            name: sys
+            options:
+              divisor: 1000000
+      - context: process_memory
+        title: Memory Usage
+        units: KiB
+        priority: 70003
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sys_rss
+            name: rss
+            options:
+              divisor: 1024
+      - context: process_file_descriptors
+        title: File Descriptors
+        units: fd
+        priority: 70004
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sys_fd_open
+            name: open
+        variables:
+          - name: sys_fd_softlimit
+            selector: sys_fd_softlimit
+      - context: process_uptime
+        title: Uptime
+        units: seconds
+        priority: 70005
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sys_uptime
+            name: uptime
+
+  - family: host
+    metrics:
+      - sys_host_disk_read_bytes
+      - sys_host_disk_write_bytes
+      - sys_host_disk_read_count
+      - sys_host_disk_write_count
+      - sys_host_disk_iopsinprogress
+      - sys_host_net_recv_bytes
+      - sys_host_net_send_bytes
+      - sys_host_net_recv_packets
+      - sys_host_net_send_packets
+    charts:
+      - context: host_disk_bandwidth
+        title: Host Disk Cumulative Bandwidth
+        units: KiB
+        type: area
+        priority: 70006
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sys_host_disk_read_bytes
+            name: read
+            options:
+              divisor: 1024
+          - selector: sys_host_disk_write_bytes
+            name: write
+            options:
+              divisor: -1024
+      - context: host_disk_operations
+        title: Host Disk Cumulative Operations
+        units: operations
+        priority: 70007
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sys_host_disk_read_count
+            name: reads
+          - selector: sys_host_disk_write_count
+            name: writes
+            options:
+              multiplier: -1
+      - context: host_disk_iops_in_progress
+        title: Host Disk Cumulative IOPS In Progress
+        units: iops
+        priority: 70008
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sys_host_disk_iopsinprogress
+            name: in progress
+      - context: host_network_bandwidth
+        title: Host Network Cumulative Bandwidth
+        units: kilobits
+        type: area
+        priority: 70009
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sys_host_net_recv_bytes
+            name: received
+            options:
+              multiplier: 8
+              divisor: 1000
+          - selector: sys_host_net_send_bytes
+            name: sent
+            options:
+              multiplier: 8
+              divisor: -1000
+      - context: host_network_packets
+        title: Host Network Cumulative Packets
+        units: packets
+        priority: 70010
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sys_host_net_recv_packets
+            name: received
+          - selector: sys_host_net_send_packets
+            name: sent
+            options:
+              multiplier: -1
+
+  - family: liveness
+    metrics:
+      - liveness_livenodes
+      - liveness_heartbeatsuccesses
+      - liveness_heartbeatfailures
+    charts:
+      - context: live_nodes
+        title: Live Nodes in the Cluster
+        units: nodes
+        priority: 70011
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: liveness_livenodes
+            name: live nodes
+      - context: node_liveness_heartbeats
+        title: Node Liveness Heartbeats
+        units: heartbeats
+        type: stacked
+        priority: 70012
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: liveness_heartbeatsuccesses
+            name: successful
+          - selector: liveness_heartbeatfailures
+            name: failed
+
+  - family: capacity
+    metrics:
+      - capacity
+      - capacity_usable
+      - capacity_unusable
+      - capacity_available
+      - capacity_used
+      - capacity_used_percent
+      - capacity_usable_used_percent
+    charts:
+      - context: total_storage_capacity
+        title: Total Storage Capacity
+        units: KiB
+        priority: 70013
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: capacity
+            name: total
+            options:
+              divisor: 1024
+      - context: storage_capacity_usability
+        title: Storage Capacity Usability
+        units: KiB
+        type: stacked
+        priority: 70014
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: capacity_usable
+            name: usable
+            options:
+              divisor: 1024
+          - selector: capacity_unusable
+            name: unusable
+            options:
+              divisor: 1024
+      - context: storage_usable_capacity
+        title: Storage Usable Capacity
+        units: KiB
+        type: stacked
+        priority: 70015
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: capacity_available
+            name: available
+            options:
+              divisor: 1024
+          - selector: capacity_used
+            name: used
+            options:
+              divisor: 1024
+      - context: storage_used_capacity_percentage
+        title: Storage Used Capacity Utilization
+        units: percentage
+        priority: 70016
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: capacity_used_percent
+            name: total
+            options:
+              divisor: 1000
+          - selector: capacity_usable_used_percent
+            name: usable
+            options:
+              divisor: 1000
+
+  - family: sql
+    metrics:
+      - sql_conns
+      - sql_bytesin
+      - sql_bytesout
+      - sql_query_started_count
+      - sql_query_count
+      - sql_failure_count
+      - sql_txn_abort_count
+      - sql_ddl_started_count
+      - sql_ddl_count
+      - sql_select_started_count
+      - sql_update_started_count
+      - sql_insert_started_count
+      - sql_delete_started_count
+      - sql_select_count
+      - sql_update_count
+      - sql_insert_count
+      - sql_delete_count
+      - sql_txn_begin_started_count
+      - sql_txn_commit_started_count
+      - sql_txn_rollback_started_count
+      - sql_savepoint_started_count
+      - sql_restart_savepoint_started_count
+      - sql_restart_savepoint_release_started_count
+      - sql_restart_savepoint_rollback_started_count
+      - sql_txn_begin_count
+      - sql_txn_commit_count
+      - sql_txn_rollback_count
+      - sql_savepoint_count
+      - sql_restart_savepoint_count
+      - sql_restart_savepoint_release_count
+      - sql_restart_savepoint_rollback_count
+      - sql_distsql_queries_active
+      - sql_distsql_flows_active
+      - sql_distsql_flows_queued
+    charts:
+      - context: sql_connections
+        title: Active SQL Connections
+        units: connections
+        priority: 70017
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sql_conns
+            name: active
+      - context: sql_bandwidth
+        title: SQL Bandwidth
+        units: KiB
+        type: area
+        priority: 70018
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sql_bytesin
+            name: received
+            options:
+              divisor: 1024
+          - selector: sql_bytesout
+            name: sent
+            options:
+              divisor: -1024
+      - context: sql_statements_total
+        title: SQL Statements Total
+        units: statements
+        type: area
+        priority: 70019
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sql_query_started_count
+            name: started
+          - selector: sql_query_count
+            name: executed
+      - context: sql_errors
+        title: SQL Statements and Transaction Errors
+        units: errors
+        priority: 70020
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sql_failure_count
+            name: statement
+          - selector: sql_txn_abort_count
+            name: transaction
+      - context: sql_started_ddl_statements
+        title: SQL Started DDL Statements
+        units: statements
+        priority: 70021
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sql_ddl_started_count
+            name: DDL
+      - context: sql_executed_ddl_statements
+        title: SQL Executed DDL Statements
+        units: statements
+        priority: 70022
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sql_ddl_count
+            name: DDL
+      - context: sql_started_dml_statements
+        title: SQL Started DML Statements
+        units: statements
+        type: stacked
+        priority: 70023
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sql_select_started_count
+            name: SELECT
+          - selector: sql_update_started_count
+            name: UPDATE
+          - selector: sql_insert_started_count
+            name: INSERT
+          - selector: sql_delete_started_count
+            name: DELETE
+      - context: sql_executed_dml_statements
+        title: SQL Executed DML Statements
+        units: statements
+        type: stacked
+        priority: 70024
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sql_select_count
+            name: SELECT
+          - selector: sql_update_count
+            name: UPDATE
+          - selector: sql_insert_count
+            name: INSERT
+          - selector: sql_delete_count
+            name: DELETE
+      - context: sql_started_tcl_statements
+        title: SQL Started TCL Statements
+        units: statements
+        type: stacked
+        priority: 70025
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sql_txn_begin_started_count
+            name: BEGIN
+          - selector: sql_txn_commit_started_count
+            name: COMMIT
+          - selector: sql_txn_rollback_started_count
+            name: ROLLBACK
+          - selector: sql_savepoint_started_count
+            name: SAVEPOINT
+          - selector: sql_restart_savepoint_started_count
+            name: SAVEPOINT cockroach_restart
+          - selector: sql_restart_savepoint_release_started_count
+            name: RELEASE SAVEPOINT cockroach_restart
+          - selector: sql_restart_savepoint_rollback_started_count
+            name: ROLLBACK TO SAVEPOINT cockroach_restart
+      - context: sql_executed_tcl_statements
+        title: SQL Executed TCL Statements
+        units: statements
+        type: stacked
+        priority: 70026
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sql_txn_begin_count
+            name: BEGIN
+          - selector: sql_txn_commit_count
+            name: COMMIT
+          - selector: sql_txn_rollback_count
+            name: ROLLBACK
+          - selector: sql_savepoint_count
+            name: SAVEPOINT
+          - selector: sql_restart_savepoint_count
+            name: SAVEPOINT cockroach_restart
+          - selector: sql_restart_savepoint_release_count
+            name: RELEASE SAVEPOINT cockroach_restart
+          - selector: sql_restart_savepoint_rollback_count
+            name: ROLLBACK TO SAVEPOINT cockroach_restart
+      - context: sql_active_distributed_queries
+        title: Active Distributed SQL Queries
+        units: queries
+        priority: 70027
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sql_distsql_queries_active
+            name: active
+      - context: sql_distributed_flows
+        title: Distributed SQL Flows
+        units: flows
+        type: stacked
+        priority: 70028
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sql_distsql_flows_active
+            name: active
+          - selector: sql_distsql_flows_queued
+            name: queued
+
+  - family: storage
+    metrics:
+      - livebytes
+      - sysbytes
+      - keybytes
+      - valbytes
+      - keycount
+      - valcount
+    charts:
+      - context: live_bytes
+        title: Used Live Data
+        units: KiB
+        priority: 70029
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: livebytes
+            name: applications
+            options:
+              divisor: 1024
+          - selector: sysbytes
+            name: system
+            options:
+              divisor: 1024
+      - context: logical_data
+        title: Logical Data
+        units: KiB
+        type: stacked
+        priority: 70030
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: keybytes
+            name: keys
+            options:
+              divisor: 1024
+          - selector: valbytes
+            name: values
+            options:
+              divisor: 1024
+      - context: logical_data_count
+        title: Logical Data Count
+        units: num
+        type: stacked
+        priority: 70031
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: keycount
+            name: keys
+          - selector: valcount
+            name: values
+
+  - family: kv transactions
+    metrics:
+      - txn_commits
+      - txn_commits1PC
+      - txn_aborts
+      - txn_restarts_writetooold
+      - txn_restarts_writetoooldmulti
+      - txn_restarts_serializable
+      - txn_restarts_possiblereplay
+      - txn_restarts_asyncwritefailure
+      - txn_restarts_readwithinuncertainty
+      - txn_restarts_txnaborted
+      - txn_restarts_txnpush
+      - txn_restarts_unknown
+    charts:
+      - context: kv_transactions
+        title: KV Transactions
+        units: transactions
+        type: area
+        priority: 70032
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: txn_commits
+            name: committed
+          - selector: txn_commits1PC
+            name: fast-path_committed
+          - selector: txn_aborts
+            name: aborted
+      - context: kv_transaction_restarts
+        title: KV Transaction Restarts
+        units: restarts
+        type: stacked
+        priority: 70033
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: txn_restarts_writetooold
+            name: write too old
+          - selector: txn_restarts_writetoooldmulti
+            name: write too old (multiple)
+          - selector: txn_restarts_serializable
+            name: forwarded timestamp (iso=serializable)
+          - selector: txn_restarts_possiblereplay
+            name: possible reply
+          - selector: txn_restarts_asyncwritefailure
+            name: async consensus failure
+          - selector: txn_restarts_readwithinuncertainty
+            name: read within uncertainty interval
+          - selector: txn_restarts_txnaborted
+            name: aborted
+          - selector: txn_restarts_txnpush
+            name: push failure
+          - selector: txn_restarts_unknown
+            name: unknown
+
+  - family: ranges
+    metrics:
+      - ranges
+      - ranges_unavailable
+      - ranges_underreplicated
+      - ranges_overreplicated
+      - range_splits
+      - range_adds
+      - range_removes
+      - range_merges
+      - range_snapshots_generated
+      - range_snapshots_normal_applied
+      - range_snapshots_learner_applied
+      - range_snapshots_preemptive_applied
+    charts:
+      - context: ranges
+        title: Ranges
+        units: ranges
+        priority: 70034
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ranges
+            name: ranges
+      - context: ranges_replication_problem
+        title: Ranges Replication Problems
+        units: ranges
+        type: stacked
+        priority: 70035
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ranges_unavailable
+            name: unavailable
+          - selector: ranges_underreplicated
+            name: under_replicated
+          - selector: ranges_overreplicated
+            name: over_replicated
+      - context: range_events
+        title: Range Events
+        units: events
+        type: stacked
+        priority: 70036
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: range_splits
+            name: split
+          - selector: range_adds
+            name: add
+          - selector: range_removes
+            name: remove
+          - selector: range_merges
+            name: merge
+      - context: range_snapshot_events
+        title: Range Snapshot Events
+        units: events
+        type: stacked
+        priority: 70037
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: range_snapshots_generated
+            name: generated
+          - selector: range_snapshots_normal_applied
+            name: applied (raft-initiated)
+          - selector: range_snapshots_learner_applied
+            name: applied (learner)
+          - selector: range_snapshots_preemptive_applied
+            name: applied (preemptive)
+
+  - family: rocksdb
+    metrics:
+      - rocksdb_read_amplification
+      - rocksdb_compactions
+      - rocksdb_flushes
+      - rocksdb_block_cache_usage
+      - rocksdb_block_cache_hits
+      - rocksdb_block_cache_misses
+      - rocksdb_block_cache_hit_rate
+      - rocksdb_num_sstables
+    charts:
+      - context: rocksdb_read_amplification
+        title: RocksDB Read Amplification
+        units: reads/query
+        priority: 70038
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: rocksdb_read_amplification
+            name: reads
+      - context: rocksdb_table_operations
+        title: RocksDB Table Operations
+        units: operations
+        priority: 70039
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: rocksdb_compactions
+            name: compactions
+          - selector: rocksdb_flushes
+            name: flushes
+      - context: rocksdb_cache_usage
+        title: RocksDB Block Cache Usage
+        units: KiB
+        type: area
+        priority: 70040
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: rocksdb_block_cache_usage
+            name: used
+            options:
+              divisor: 1024
+      - context: rocksdb_cache_operations
+        title: RocksDB Block Cache Operations
+        units: operations
+        type: stacked
+        priority: 70041
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: rocksdb_block_cache_hits
+            name: hits
+          - selector: rocksdb_block_cache_misses
+            name: misses
+      - context: rocksdb_cache_hit_rate
+        title: RocksDB Block Cache Hit Rate
+        units: percentage
+        type: area
+        priority: 70042
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: rocksdb_block_cache_hit_rate
+            name: hit rate
+            options:
+              divisor: 1000
+      - context: rocksdb_sstables
+        title: RocksDB SSTables
+        units: sstables
+        priority: 70043
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: rocksdb_num_sstables
+            name: sstables
+
+  - family: replication
+    metrics:
+      - replicas
+      - replicas_quiescent
+      - replicas_active
+      - replicas_leaders
+      - replicas_leaders_not_leaseholders
+      - replicas_leaseholders
+    charts:
+      - context: replicas
+        title: Number of Replicas
+        units: replicas
+        priority: 70044
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: replicas
+            name: replicas
+      - context: replicas_quiescence
+        title: Replicas Quiescence
+        units: replicas
+        type: stacked
+        priority: 70045
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: replicas_quiescent
+            name: quiescent
+          - selector: replicas_active
+            name: active
+      - context: replicas_leaders
+        title: Number of Raft Leaders
+        units: replicas
+        type: area
+        priority: 70046
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: replicas_leaders
+            name: leaders
+          - selector: replicas_leaders_not_leaseholders
+            name: not leaseholders
+      - context: replicas_leaseholders
+        title: Number of Leaseholders
+        units: leaseholders
+        priority: 70047
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: replicas_leaseholders
+            name: leaseholders
+
+  - family: queues
+    metrics:
+      - queue_gc_process_failure
+      - queue_replicagc_process_failure
+      - queue_replicate_process_failure
+      - queue_split_process_failure
+      - queue_consistency_process_failure
+      - queue_raftlog_process_failure
+      - queue_raftsnapshot_process_failure
+      - queue_tsmaintenance_process_failure
+    charts:
+      - context: queue_processing_failures
+        title: Queues Processing Failures
+        units: failures
+        type: stacked
+        priority: 70048
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: queue_gc_process_failure
+            name: gc
+          - selector: queue_replicagc_process_failure
+            name: replica gc
+          - selector: queue_replicate_process_failure
+            name: replication
+          - selector: queue_split_process_failure
+            name: split
+          - selector: queue_consistency_process_failure
+            name: consistency
+          - selector: queue_raftlog_process_failure
+            name: raft log
+          - selector: queue_raftsnapshot_process_failure
+            name: raft snapshot
+          - selector: queue_tsmaintenance_process_failure
+            name: time series maintenance
+
+  - family: rebalancing
+    metrics:
+      - rebalancing_queriespersecond
+      - rebalancing_writespersecond
+    charts:
+      - context: rebalancing_queries
+        title: Rebalancing Average Queries
+        units: queries/s
+        priority: 70049
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: rebalancing_queriespersecond
+            name: avg
+            options:
+              divisor: 1000
+      - context: rebalancing_writes
+        title: Rebalancing Average Writes
+        units: writes/s
+        priority: 70050
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: rebalancing_writespersecond
+            name: avg
+            options:
+              divisor: 1000
+
+  - family: time series
+    metrics:
+      - timeseries_write_samples
+      - timeseries_write_errors
+      - timeseries_write_bytes
+    charts:
+      - context: timeseries_samples
+        title: Time Series Written Samples
+        units: samples
+        priority: 70051
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: timeseries_write_samples
+            name: written
+      - context: timeseries_write_errors
+        title: Time Series Write Errors
+        units: errors
+        priority: 70052
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: timeseries_write_errors
+            name: write
+      - context: timeseries_write_bytes
+        title: Time Series Bytes Written
+        units: KiB
+        priority: 70053
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: timeseries_write_bytes
+            name: written
+
+  - family: slow requests
+    metrics:
+      - requests_slow_latch
+      - requests_slow_lease
+      - requests_slow_raft
+    charts:
+      - context: slow_requests
+        title: Slow Requests
+        units: requests
+        type: stacked
+        priority: 70054
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: requests_slow_latch
+            name: acquiring latches
+          - selector: requests_slow_lease
+            name: acquiring lease
+          - selector: requests_slow_raft
+            name: in raft
+
+  - family: go/cgo
+    metrics:
+      - sys_goroutines
+      - sys_go_allocbytes
+      - sys_cgo_allocbytes
+      - sys_cgocalls
+      - sys_gc_count
+      - sys_gc_pause_ns
+    charts:
+      - context: goroutines
+        title: Number of Goroutines
+        units: goroutines
+        priority: 70055
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sys_goroutines
+            name: goroutines
+      - context: code_heap_memory_usage
+        title: Heap Memory Usage
+        units: KiB
+        type: stacked
+        priority: 70056
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sys_go_allocbytes
+            name: go
+            options:
+              divisor: 1024
+          - selector: sys_cgo_allocbytes
+            name: cgo
+            options:
+              divisor: 1024
+      - context: cgo_calls
+        title: Cgo Calls
+        units: calls
+        priority: 70057
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sys_cgocalls
+            name: cgo
+      - context: gc_count
+        title: GC Runs
+        units: invokes
+        priority: 70058
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sys_gc_count
+            name: gc
+      - context: gc_pause
+        title: GC Pause Time
+        units: us
+        priority: 70059
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sys_gc_pause_ns
+            name: pause
+            options:
+              divisor: 1000

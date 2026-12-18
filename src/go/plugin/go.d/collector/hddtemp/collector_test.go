@@ -5,274 +5,284 @@ package hddtemp
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"testing"
 
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-
-	dataAllOK, _    = os.ReadFile("testdata/hddtemp-all-ok.txt")
-	dataAllSleep, _ = os.ReadFile("testdata/hddtemp-all-sleep.txt")
-)
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON": dataConfigJSON,
-		"dataConfigYAML": dataConfigYAML,
-
-		"dataAllOK":    dataAllOK,
-		"dataAllSleep": dataAllSleep,
-	} {
-		require.NotNil(t, data, name)
-	}
-}
-
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+	collecttest.TestConfigurationSerialize(
+		t,
+		New(),
+		readFile(t, "testdata/config.json"),
+		readFile(t, "testdata/config.yaml"),
+	)
 }
 
 func TestCollector_Init(t *testing.T) {
-	tests := map[string]struct {
-		config   Config
-		wantFail bool
-	}{
-		"success with default config": {
-			wantFail: false,
-			config:   New().Config,
-		},
-		"fails if address not set": {
-			wantFail: true,
-			config: func() Config {
-				conf := New().Config
-				conf.Address = ""
-				return conf
-			}(),
-		},
-	}
+	c := New()
+	require.NoError(t, c.Init(t.Context()))
 
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
+	c = New()
+	c.Address = ""
+	assert.EqualError(t, c.Init(t.Context()), "config validation: address is not set")
+}
 
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
-			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+func TestCollector_CollectFromDaemon(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = listener.Close() }()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
 			}
-		})
-	}
-}
+			// Like the daemon, send the response at once, without a line break.
+			_, _ = conn.Write([]byte("|/dev/sda|A|30|C|"))
+			_ = conn.Close()
+		}
+	}()
 
-func TestCollector_Cleanup(t *testing.T) {
-	tests := map[string]struct {
-		prepare func() *Collector
-	}{
-		"not initialized": {
-			prepare: func() *Collector {
-				return New()
-			},
-		},
-		"after check": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.conn = prepareMockAllDisksOk()
-				_ = collr.Check(context.Background())
-				return collr
-			},
-		},
-		"after collect": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.conn = prepareMockAllDisksOk()
-				_ = collr.Collect(context.Background())
-				return collr
-			},
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := test.prepare()
-
-			assert.NotPanics(t, func() { collr.Cleanup(context.Background()) })
-		})
-	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
-}
-
-func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		prepareMock func() *mockHddTempConn
-		wantFail    bool
-	}{
-		"all disks ok": {
-			wantFail:    false,
-			prepareMock: prepareMockAllDisksOk,
-		},
-		"all disks sleep": {
-			wantFail:    false,
-			prepareMock: prepareMockAllDisksSleep,
-		},
-		"unexpected response": {
-			wantFail:    true,
-			prepareMock: prepareMockUnexpectedResponse,
-		},
-		"empty response": {
-			wantFail:    true,
-			prepareMock: prepareMockEmptyResponse,
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.conn = test.prepareMock()
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
-			} else {
-				assert.NoError(t, collr.Check(context.Background()))
-			}
-		})
-	}
+	c := New()
+	c.Address = listener.Addr().String()
+	require.NoError(t, c.Init(t.Context()))
+	require.NoError(t, c.Check(t.Context()))
+	require.NoError(t, collectCycle(t.Context(), c))
+	assert.Equal(t, map[string]diskValues{
+		"sda": {status: "ok", temperature: new(30.0)},
+	}, collectedDisks(t, c))
+	c.Cleanup(t.Context())
 }
 
 func TestCollector_Collect(t *testing.T) {
-	tests := map[string]struct {
-		prepareMock    func() *mockHddTempConn
-		wantMetrics    map[string]int64
-		wantDisconnect bool
-		wantCharts     int
+	for name, tc := range map[string]struct {
+		response string
+		want     map[string]diskValues
 	}{
-		"all disks ok": {
-			prepareMock:    prepareMockAllDisksOk,
-			wantDisconnect: true,
-			wantCharts:     2 * 4,
-			wantMetrics: map[string]int64{
-				"disk_sda_temp_sensor_status_err": 0,
-				"disk_sda_temp_sensor_status_na":  0,
-				"disk_sda_temp_sensor_status_nos": 0,
-				"disk_sda_temp_sensor_status_ok":  1,
-				"disk_sda_temp_sensor_status_slp": 0,
-				"disk_sda_temp_sensor_status_unk": 0,
-				"disk_sda_temperature":            50,
-				"disk_sdb_temp_sensor_status_err": 0,
-				"disk_sdb_temp_sensor_status_na":  0,
-				"disk_sdb_temp_sensor_status_nos": 0,
-				"disk_sdb_temp_sensor_status_ok":  1,
-				"disk_sdb_temp_sensor_status_slp": 0,
-				"disk_sdb_temp_sensor_status_unk": 0,
-				"disk_sdb_temperature":            49,
-				"disk_sdc_temp_sensor_status_err": 0,
-				"disk_sdc_temp_sensor_status_na":  0,
-				"disk_sdc_temp_sensor_status_nos": 0,
-				"disk_sdc_temp_sensor_status_ok":  1,
-				"disk_sdc_temp_sensor_status_slp": 0,
-				"disk_sdc_temp_sensor_status_unk": 0,
-				"disk_sdc_temperature":            27,
-				"disk_sdd_temp_sensor_status_err": 0,
-				"disk_sdd_temp_sensor_status_na":  0,
-				"disk_sdd_temp_sensor_status_nos": 0,
-				"disk_sdd_temp_sensor_status_ok":  1,
-				"disk_sdd_temp_sensor_status_slp": 0,
-				"disk_sdd_temp_sensor_status_unk": 0,
-				"disk_sdd_temperature":            29,
+		"temperatures": {
+			response: string(readFile(t, "testdata/hddtemp-all-ok.txt")),
+			want: map[string]diskValues{
+				"sda": {status: "ok", temperature: new(50.0)}, // 122 F
+				"sdb": {status: "ok", temperature: new(49.0)},
+				"sdc": {status: "ok", temperature: new(27.0)},
+				"sdd": {status: "ok", temperature: new(29.0)},
 			},
 		},
-		"all disks sleep": {
-			prepareMock:    prepareMockAllDisksSleep,
-			wantDisconnect: true,
-			wantCharts:     3,
-			wantMetrics: map[string]int64{
-				"disk_ata-HUP722020APA330_BFGWU7WF_temp_sensor_status_err":            0,
-				"disk_ata-HUP722020APA330_BFGWU7WF_temp_sensor_status_na":             0,
-				"disk_ata-HUP722020APA330_BFGWU7WF_temp_sensor_status_nos":            0,
-				"disk_ata-HUP722020APA330_BFGWU7WF_temp_sensor_status_ok":             0,
-				"disk_ata-HUP722020APA330_BFGWU7WF_temp_sensor_status_slp":            1,
-				"disk_ata-HUP722020APA330_BFGWU7WF_temp_sensor_status_unk":            0,
-				"disk_ata-HUP722020APA330_BFJ0WS3F_temp_sensor_status_err":            0,
-				"disk_ata-HUP722020APA330_BFJ0WS3F_temp_sensor_status_na":             0,
-				"disk_ata-HUP722020APA330_BFJ0WS3F_temp_sensor_status_nos":            0,
-				"disk_ata-HUP722020APA330_BFJ0WS3F_temp_sensor_status_ok":             0,
-				"disk_ata-HUP722020APA330_BFJ0WS3F_temp_sensor_status_slp":            1,
-				"disk_ata-HUP722020APA330_BFJ0WS3F_temp_sensor_status_unk":            0,
-				"disk_ata-WDC_WD10EARS-00Y5B1_WD-WCAV5R693922_temp_sensor_status_err": 0,
-				"disk_ata-WDC_WD10EARS-00Y5B1_WD-WCAV5R693922_temp_sensor_status_na":  0,
-				"disk_ata-WDC_WD10EARS-00Y5B1_WD-WCAV5R693922_temp_sensor_status_nos": 0,
-				"disk_ata-WDC_WD10EARS-00Y5B1_WD-WCAV5R693922_temp_sensor_status_ok":  0,
-				"disk_ata-WDC_WD10EARS-00Y5B1_WD-WCAV5R693922_temp_sensor_status_slp": 1,
-				"disk_ata-WDC_WD10EARS-00Y5B1_WD-WCAV5R693922_temp_sensor_status_unk": 0,
+		"sleeping disks": {
+			response: string(readFile(t, "testdata/hddtemp-all-sleep.txt")),
+			want: map[string]diskValues{
+				"ata-HUP722020APA330_BFJ0WS3F":            {status: "slp"},
+				"ata-HUP722020APA330_BFGWU7WF":            {status: "slp"},
+				"ata-WDC_WD10EARS-00Y5B1_WD-WCAV5R693922": {status: "slp"},
 			},
 		},
-		"unexpected response": {
-			prepareMock:    prepareMockUnexpectedResponse,
-			wantDisconnect: true,
+		"status codes": {
+			response: "|/dev/a|A|ERR|*||/dev/b|B|NA|*||/dev/c|C|UNK|*||/dev/d|D|NOS|*||/dev/e|E|SLP|*|",
+			want: map[string]diskValues{
+				"a": {status: "err"},
+				"b": {status: "na"},
+				"c": {status: "unk"},
+				"d": {status: "nos"},
+				"e": {status: "slp"},
+			},
 		},
-		"empty response": {
-			prepareMock:    prepareMockEmptyResponse,
-			wantDisconnect: true,
+		"value that is neither a temperature nor a status code": {
+			response: "|/dev/a|A|bad|C|",
+			want: map[string]diskValues{
+				"a": {status: "unk"},
+			},
 		},
-	}
-
-	for name, test := range tests {
+		"Fahrenheit is truncated to whole degrees Celsius": {
+			response: "|/dev/a|A|35|F||/dev/b|B|29|F|",
+			want: map[string]diskValues{
+				"a": {status: "ok", temperature: new(1.0)},
+				"b": {status: "ok", temperature: new(-1.0)},
+			},
+		},
+		"zero and blanks around fields": {
+			response: "| /dev/a | A | 0 | C |",
+			want: map[string]diskValues{
+				"a": {status: "ok", temperature: new(0.0)},
+			},
+		},
+		"disks without a name in their path are skipped": {
+			response: "|sda|A|30|C||/dev/|B|30|C||/dev/c|C|30|C|",
+			want: map[string]diskValues{
+				"c": {status: "ok", temperature: new(30.0)},
+			},
+		},
+		"a disk listed twice keeps its last status and last temperature": {
+			response: "|/dev/a|A|25|C||/dev/a|A|32|C||/dev/a|A|SLP|*|",
+			want: map[string]diskValues{
+				"a": {status: "slp", temperature: new(32.0)},
+			},
+		},
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.conn = test.prepareMock()
+			c := newTestCollector(&fakeDaemon{
+				response: tc.response,
+			})
 
-			mx := collr.Collect(context.Background())
-
-			assert.Equal(t, test.wantMetrics, mx)
-
-			assert.Len(t, *collr.Charts(), test.wantCharts, "wantCharts")
-
-			collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
+			require.NoError(t, c.Check(t.Context()))
+			require.NoError(t, collectCycle(t.Context(), c))
+			assert.Equal(t, tc.want, collectedDisks(t, c))
+			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
 }
 
-func prepareMockAllDisksOk() *mockHddTempConn {
-	return &mockHddTempConn{
-		hddTempLine: string(dataAllOK),
+func TestCollector_CheckAndCollectErrors(t *testing.T) {
+	for name, tc := range map[string]struct {
+		daemon  fakeDaemon
+		wantErr string
+	}{
+		"connection fails": {
+			daemon: fakeDaemon{
+				err: errors.New("connection refused"),
+			},
+			wantErr: "read from the hddtemp daemon: connection refused",
+		},
+		"empty response": {
+			wantErr: "the hddtemp daemon reports no disks",
+		},
+		"response of another service": {
+			daemon: fakeDaemon{
+				response: "220 ready",
+			},
+			wantErr: "invalid response from the hddtemp daemon",
+		},
+		"incomplete second disk": {
+			daemon: fakeDaemon{
+				response: "|/dev/sda|A|10|C||/dev/sdb|B|",
+			},
+			wantErr: "invalid response from the hddtemp daemon",
+		},
+		"no disk with a name in its path": {
+			daemon: fakeDaemon{
+				response: "|sda|A|10|C||/dev/|B|NA|*|",
+			},
+			wantErr: "the hddtemp daemon reports no disks with a device path",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(&tc.daemon)
+
+			assert.EqualError(t, c.Check(t.Context()), tc.wantErr)
+			assert.EqualError(t, collectCycle(t.Context(), c), tc.wantErr)
+			assert.Empty(t, collectedDisks(t, c))
+		})
 	}
 }
 
-func prepareMockAllDisksSleep() *mockHddTempConn {
-	return &mockHddTempConn{
-		hddTempLine: string(dataAllSleep),
+func TestCollector_CollectRecoversAfterFailure(t *testing.T) {
+	daemon := &fakeDaemon{
+		response: "|/dev/sda|A|30|C|",
 	}
+	c := newTestCollector(daemon)
+	require.NoError(t, collectCycle(t.Context(), c))
+
+	daemon.err = errors.New("connection refused")
+	require.ErrorIs(t, collectCycle(t.Context(), c), daemon.err)
+
+	daemon.err = nil
+	daemon.response = "|/dev/sda|A|41|C|"
+	require.NoError(t, collectCycle(t.Context(), c))
+	assert.Equal(t, map[string]diskValues{
+		"sda": {status: "ok", temperature: new(41.0)},
+	}, collectedDisks(t, c))
 }
 
-func prepareMockUnexpectedResponse() *mockHddTempConn {
-	return &mockHddTempConn{
-		hddTempLine: "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+func TestCollector_CollectStopsWhenCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	daemon := &fakeDaemon{
+		response: "|/dev/sda|A|30|C|",
+		onRead:   cancel,
 	}
+	c := newTestCollector(daemon)
+
+	require.ErrorIs(t, collectCycle(ctx, c), context.Canceled)
+	assert.Equal(t, 1, daemon.reads)
+	assert.Empty(t, c.disks, "a response that arrives after the cancellation is not used")
+
+	require.ErrorIs(t, collectCycle(ctx, c), context.Canceled)
+	assert.Equal(t, 1, daemon.reads, "no connection with a canceled context")
 }
 
-func prepareMockEmptyResponse() *mockHddTempConn {
-	return &mockHddTempConn{
-		hddTempLine: "",
-	}
+func newTestCollector(daemon daemonClient) *Collector {
+	c := New()
+	c.daemon = daemon
+	return c
 }
 
-type mockHddTempConn struct {
-	errOnQueryHddTemp bool
-	hddTempLine       string
+type fakeDaemon struct {
+	response string
+	err      error
+
+	onRead func()
+	reads  int
 }
 
-func (m *mockHddTempConn) queryHddTemp() (string, error) {
-	if m.errOnQueryHddTemp {
-		return "", errors.New("mock.queryHddTemp() error")
+func (f *fakeDaemon) readResponse() (string, error) {
+	f.reads++
+	if f.onRead != nil {
+		f.onRead()
 	}
-	return m.hddTempLine, nil
+	return f.response, f.err
+}
+
+func collectCycle(ctx context.Context, c *Collector) error {
+	store, _ := metrix.AsCycleManagedStore(c.MetricStore())
+	cycle := store.CycleController()
+	cycle.BeginCycle()
+	if err := c.Collect(ctx); err != nil {
+		cycle.AbortCycle()
+		return err
+	}
+	return cycle.CommitCycleSuccess()
+}
+
+type diskValues struct {
+	status      string
+	temperature *float64
+}
+
+// collectedDisks returns the values of the last successful collection by disk ID.
+func collectedDisks(t *testing.T, c *Collector) map[string]diskValues {
+	t.Helper()
+	disks := make(map[string]diskValues)
+	reader := c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten())
+	reader.ForEachSeries(func(name string, labels metrix.LabelView, value float64) {
+		id, ok := labels.Get("disk_id")
+		require.True(t, ok, name)
+		field, ok := labels.Get(metrix.MeasureSetFieldLabel)
+		require.True(t, ok, name)
+
+		disk := disks[id]
+		switch {
+		case field == "celsius":
+			disk.temperature = new(value)
+		case value == 1:
+			require.Empty(t, disk.status, "disk %s has more than one status", id)
+			disk.status = field
+		default:
+			require.Zero(t, value, name)
+		}
+		disks[id] = disk
+	})
+	return disks
+}
+
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NotEmpty(t, data)
+	return data
 }

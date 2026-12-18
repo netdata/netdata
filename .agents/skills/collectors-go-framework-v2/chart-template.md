@@ -41,6 +41,10 @@ a *leaf* is the innermost family that holds charts.
   underscores (`src/go/plugin/framework/chartengine/compiler.go`). An existing collector whose
   ids differ from the derived value keeps them; V1-to-V2 migrations follow
   `src/go/plugin/go.d/docs/migrate-v1-to-v2.md#chart-and-dimension-ids` instead.
+- **One chart per context.** The exception is a context whose instances are identified by different labels, such as
+  drives with and without a WWN: repeat the chart in the same group with other `instances` and nothing else changed,
+  and give each series the identity labels of only one of them. `collecttest.ChartTemplateCharts` rejects any other
+  repeat. Exemplar: `src/go/plugin/go.d/collector/megacli/charts.yaml`.
 - **What is a contract.** Contexts, chart ids, dimension names and instance labels are public. Metric names in the
   store and family paths are internal or display metadata and MAY be renamed when a V2 template is reworked; a
   migration follows the compatibility requirements and ID exception in its guide.
@@ -206,6 +210,9 @@ a *leaf* is the innermost family that holds charts.
 - **Coverage.** `collecttest.AssertChartCoverage` (`src/go/plugin/go.d/pkg/collecttest/chart_coverage.go`) derives the
   expected charts, dimensions and chart variables from the live static or native provider and store, per host scope; do
   not add `RequiredContexts` that repeat it.
+- **Chart plans.** `collecttest.NewChartEngine` loads the collector's static template and `collecttest.CollectPlan` runs
+  one successful cycle and returns its committed plan (`src/go/plugin/go.d/pkg/collecttest/chartplan.go`). Use them
+  instead of a collector-local copy; pass the same engine to consecutive calls for lifecycle tests.
 - **Lifecycle.** Chart coverage creates a fresh planner per call. Expiry/recovery tests MUST reuse a planner across
   successful missing-data cycles beyond the configured expiry and metric-store retention, then verify retirement
   or retained gaps and recovery through plan actions or emitted protocol.

@@ -417,21 +417,12 @@ func TestCollector_ChartCoverage(t *testing.T) {
 // so the documented dimensions of every chart are compared with the emitted ones.
 func TestCollector_MetadataDocumentsEmittedDimensions(t *testing.T) {
 	collr, _ := casePingSuccess(t)
-	cc := mustCycleController(t, collr.MetricStore())
-	cc.BeginCycle()
-	require.NoError(t, collr.Collect(context.Background()))
-	require.NoError(t, cc.CommitCycleSuccess())
-
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(collr.ChartTemplateYAML()), 1))
-	attempt, err := engine.PreparePlan(collr.MetricStore().Read(metrix.ReadFlatten()))
-	require.NoError(t, err)
+	plan := collecttest.CollectPlan(t, collr, collecttest.NewChartEngine(t, collr))
 
 	// The dimensions of the first chart instance of each context, in creation order.
 	emitted := make(map[string][]string)
 	firstChartID := make(map[string]string)
-	for _, action := range attempt.Plan().Actions {
+	for _, action := range plan.Actions {
 		dim, ok := action.(chartengine.CreateDimensionAction)
 		if !ok {
 			continue

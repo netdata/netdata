@@ -110,9 +110,7 @@ func TestHistogramAndDeviceLifetime(t *testing.T) {
 	assert.Equal(t, metrix.BucketPoint{UpperBound: 4, CumulativeCount: 3}, h.Buckets[1])
 	assert.Equal(t, metrix.BucketPoint{UpperBound: 8388608, CumulativeCount: 3}, h.Buckets[22])
 
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
+	engine := collecttest.NewChartEngine(t, c)
 	attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadFlatten()))
 	require.NoError(t, err)
 	charts := make(map[string]string)
@@ -196,14 +194,7 @@ func TestChartIdentityAcrossBoots(t *testing.T) {
 		defer cancel()
 		var id string
 		err := c.Run(ctx, func() {
-			_, err := collecttest.CollectScalarSeries(c)
-			require.NoError(t, err)
-			engine, err := chartengine.New()
-			require.NoError(t, err)
-			require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
-			attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadFlatten()))
-			require.NoError(t, err)
-			for _, action := range attempt.Plan().Actions {
+			for _, action := range collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c)).Actions {
 				if chart, ok := action.(chartengine.CreateChartAction); ok {
 					require.Empty(t, id)
 					require.Equal(t, bootID, chart.Labels["boot_id"])

@@ -5,6 +5,7 @@ package collecttest
 import (
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
@@ -84,6 +85,110 @@ groups:
 
 	_, err = ChartTemplateCharts(template + "      - title: Requests Again\n        context: requests\n        units: requests/s\n        dimensions:\n          - selector: requests_total\n            name: total\n")
 	require.ErrorContains(t, err, `duplicate chart context "app.requests"`)
+}
+
+// A group may repeat a chart for instances that other labels identify. Any other repeated context is
+// a mistake.
+func TestChartTemplateCharts_RepeatedContext(t *testing.T) {
+	const template = `
+version: v1
+context_namespace: app
+groups:
+  - family: Root
+    metrics: [requests_total, errors_total]
+    charts:
+      - title: Requests
+        context: requests
+        units: requests/s
+        instances:
+          by_labels: [id]
+        dimensions:
+          - selector: requests_total
+            name: total
+`
+	const repeated = `
+      - title: Requests
+        context: requests
+        units: requests/s
+        instances:
+          by_labels: [slot]
+        dimensions:
+          - selector: requests_total
+            name: total
+`
+	for name, tc := range map[string]struct {
+		added   string
+		wantErr bool
+	}{
+		"other instances": {
+			added: repeated,
+		},
+		"other instances and ID": {
+			added: strings.Replace(repeated, "context:", "id: by_slot\n        context:", 1),
+		},
+		"twice with other instances": {
+			added: repeated + strings.Replace(repeated, "[slot]", "[port]", 1),
+		},
+		"same instances": {
+			added:   strings.Replace(repeated, "[slot]", "[id]", 1),
+			wantErr: true,
+		},
+		"same instances as an earlier repeat": {
+			added:   repeated + repeated,
+			wantErr: true,
+		},
+		"another group": {
+			added:   "  - family: Root\n    metrics: [requests_total]\n    charts:" + repeated,
+			wantErr: true,
+		},
+		"nested group": {
+			added:   "    groups:\n      - family: Nested\n        charts:" + strings.ReplaceAll(repeated, "\n  ", "\n      "),
+			wantErr: true,
+		},
+		"another title": {
+			added:   strings.Replace(repeated, "title: Requests", "title: Other", 1),
+			wantErr: true,
+		},
+		"another family": {
+			added:   strings.Replace(repeated, "context:", "family: Other\n        context:", 1),
+			wantErr: true,
+		},
+		"other units": {
+			added:   strings.Replace(repeated, "requests/s", "events/s", 1),
+			wantErr: true,
+		},
+		"another type": {
+			added:   strings.Replace(repeated, "context:", "type: area\n        context:", 1),
+			wantErr: true,
+		},
+		"another priority": {
+			added:   strings.Replace(repeated, "context:", "priority: 80000\n        context:", 1),
+			wantErr: true,
+		},
+		"another algorithm": {
+			added:   strings.Replace(repeated, "context:", "algorithm: incremental\n        context:", 1),
+			wantErr: true,
+		},
+		"another dimension name": {
+			added:   strings.Replace(repeated, "name: total", "name: all", 1),
+			wantErr: true,
+		},
+		"another metric": {
+			added:   strings.Replace(repeated, "selector: requests_total", "selector: errors_total", 1),
+			wantErr: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			charts, err := ChartTemplateCharts(template + strings.TrimPrefix(tc.added, "\n"))
+			if tc.wantErr {
+				require.EqualError(t, err, `duplicate chart context "app.requests"`)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, charts, 1)
+			assert.Equal(t, []string{"id"}, charts["app.requests"].Instances.ByLabels, "the first chart")
+		})
+	}
 }
 
 func TestV1ChartsByContext(t *testing.T) {

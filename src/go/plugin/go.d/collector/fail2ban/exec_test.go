@@ -5,94 +5,89 @@
 package fail2ban
 
 import (
-	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/logger"
-	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestFail2banClientCliExec_NDSudoArgs(t *testing.T) {
-	ndsudoPath := prepareNDSudoArgEcho(t)
-	ndexec.SetRunnerPathsForTests("", ndsudoPath)
-	t.Cleanup(func() {
-		ndexec.SetRunnerPathsForTests("", filepath.Join(buildinfo.PluginsDir, "ndsudo"))
-	})
+func TestNDSudoFail2banClient_Arguments(t *testing.T) {
+	useFakeNDSudo(t, `printf '%s|' "$@"`)
 
-	tests := map[string]struct {
-		isInsideDocker bool
-		call           func(*fail2banClientCliExec) ([]byte, error)
-		wantArgs       []string
+	for name, tc := range map[string]struct {
+		useHostSocket  bool
+		wantStatus     string
+		wantJailStatus string
 	}{
-		"host status": {
-			call: func(exec *fail2banClientCliExec) ([]byte, error) {
-				return exec.status()
-			},
-			wantArgs: []string{"fail2ban-client-status"},
+		"Agent on the host": {
+			wantStatus:     "fail2ban-client-status|",
+			wantJailStatus: "fail2ban-client-status-jail|--jail|sshd|",
 		},
-		"docker status": {
-			isInsideDocker: true,
-			call: func(exec *fail2banClientCliExec) ([]byte, error) {
-				return exec.status()
-			},
-			wantArgs: []string{"fail2ban-client-status-socket"},
+		"Agent in a container": {
+			useHostSocket:  true,
+			wantStatus:     "fail2ban-client-status-socket|",
+			wantJailStatus: "fail2ban-client-status-jail-socket|--jail|sshd|",
 		},
-		"host jail status": {
-			call: func(exec *fail2banClientCliExec) ([]byte, error) {
-				return exec.jailStatus("sshd")
-			},
-			wantArgs: []string{"fail2ban-client-status-jail", "--jail", "sshd"},
-		},
-		"docker jail status": {
-			isInsideDocker: true,
-			call: func(exec *fail2banClientCliExec) ([]byte, error) {
-				return exec.jailStatus("sshd")
-			},
-			wantArgs: []string{"fail2ban-client-status-jail-socket", "--jail", "sshd"},
-		},
-	}
-
-	for name, test := range tests {
+	} {
 		t.Run(name, func(t *testing.T) {
-			exec := &fail2banClientCliExec{
-				Logger:         logger.NewWithWriter(io.Discard),
-				timeout:        time.Second,
-				isInsideDocker: test.isInsideDocker,
-			}
+			client := newTestClient()
+			client.useHostSocket = tc.useHostSocket
 
-			bs, err := test.call(exec)
-
+			output, err := client.status()
 			require.NoError(t, err)
-			assert.Equal(t, test.wantArgs, splitLines(bs))
+			assert.Equal(t, tc.wantStatus, string(output))
+
+			output, err = client.jailStatus("sshd")
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantJailStatus, string(output))
 		})
 	}
 }
 
-func prepareNDSudoArgEcho(t *testing.T) string {
-	t.Helper()
+func TestNDSudoFail2banClient_JailStatusErrors(t *testing.T) {
+	for name, tc := range map[string]struct {
+		script       string
+		wantNotFound bool
+	}{
+		"unknown jail": {
+			script: `echo "ERROR   NOK: ('sshd',)" >&2
+echo "Sorry but the jail 'sshd' does not exist"
+exit 255`,
+			wantNotFound: true,
+		},
+		"Fail2ban is not running": {
+			script: `echo "ERROR   Failed to access socket path: /var/run/fail2ban/fail2ban.sock. Is fail2ban running?" >&2
+exit 255`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			useFakeNDSudo(t, tc.script)
 
-	path := filepath.Join(t.TempDir(), "ndsudo")
-	require.NoError(t, os.WriteFile(path, []byte(`#!/bin/sh
-for arg do
-  printf '%s\n' "$arg"
-done
-`), 0o755))
-
-	return path
+			_, err := newTestClient().jailStatus("sshd")
+			if tc.wantNotFound {
+				require.ErrorIs(t, err, errJailNotFound)
+				return
+			}
+			require.ErrorContains(t, err, "Is fail2ban running?")
+			assert.NotErrorIs(t, err, errJailNotFound)
+		})
+	}
 }
 
-func splitLines(bs []byte) []string {
-	s := strings.TrimSuffix(string(bs), "\n")
-	if s == "" {
-		return nil
+func newTestClient() *ndsudoFail2banClient {
+	return &ndsudoFail2banClient{
+		timeout: 5 * time.Second,
 	}
-	return strings.Split(s, "\n")
+}
+
+func useFakeNDSudo(t *testing.T, script string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "ndsudo")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+script+"\n"), 0o755))
+	t.Cleanup(ndexec.SetRunnerPathsForTests("", path))
 }

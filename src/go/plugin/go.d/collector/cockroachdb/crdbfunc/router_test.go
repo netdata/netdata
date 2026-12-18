@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package crdbfunc
+
+import (
+	"context"
+	"database/sql"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+)
+
+func TestMetadataDocumentsFunctions(t *testing.T) {
+	metadata, err := os.ReadFile("../metadata.yaml")
+	require.NoError(t, err)
+	router, mock, _ := newTestRouter(t, FunctionsConfig{})
+	mock.MatchExpectationsInOrder(false)
+	mock.ExpectQuery("crdb_internal.cluster_statement_statistics").WillReturnRows(sqlmock.NewRows(nil))
+	mock.ExpectQuery("SHOW CLUSTER STATEMENTS").WillReturnRows(sqlmock.NewRows(nil))
+
+	collecttest.AssertMetadataDocumentsFunctions(t, metadata, collecttest.MetadataFunctionsCheck{
+		Module:        "cockroachdb",
+		Methods:       Methods(),
+		Handler:       router,
+		JobSelectable: true,
+	})
+}
+
+func TestRouter_UnknownMethod(t *testing.T) {
+	router, _, deps := newTestRouter(t, FunctionsConfig{})
+
+	_, err := router.MethodParams(t.Context(), "no-such-method")
+	assert.Error(t, err)
+	assert.Equal(t, 404, router.Handle(t.Context(), "no-such-method", nil).Status)
+	assert.Zero(t, deps.opened)
+}
+
+func TestRouter_FunctionsShareOnePool(t *testing.T) {
+	router, mock, deps := newTestRouter(t, FunctionsConfig{})
+	for range 2 {
+		mock.ExpectQuery("crdb_internal.cluster_statement_statistics").WillReturnRows(sqlmock.NewRows(nil))
+		mock.ExpectQuery("SHOW CLUSTER STATEMENTS").WillReturnRows(sqlmock.NewRows(nil))
+	}
+	mock.ExpectClose()
+
+	for range 2 {
+		for _, method := range Methods() {
+			resp := router.Handle(t.Context(), method.ID, nil)
+			require.Equal(t, 200, resp.Status, resp.Message)
+		}
+	}
+	assert.Equal(t, 1, deps.opened)
+
+	router.Cleanup(t.Context())
+	router.Cleanup(t.Context())
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// testDeps opens a mock pool, or fails with err.
+type testDeps struct {
+	db     *sql.DB
+	err    error
+	opened int
+}
+
+func (d *testDeps) OpenDB(context.Context) (*sql.DB, error) {
+	if d.err != nil {
+		return nil, d.err
+	}
+	d.opened++
+	return d.db, nil
+}
+
+func newTestRouter(t *testing.T, cfg FunctionsConfig) (funcapi.MethodHandler, sqlmock.Sqlmock, *testDeps) {
+	t.Helper()
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	if cfg.Timeout == 0 {
+		cfg.Timeout = confopt.Duration(5 * time.Second)
+	}
+	deps := &testDeps{
+		db: db,
+	}
+	return NewRouter(deps, cfg), mock, deps
+}

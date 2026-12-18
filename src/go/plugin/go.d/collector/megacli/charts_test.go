@@ -6,12 +6,13 @@ import (
 	"bytes"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,11 +20,11 @@ import (
 
 func TestCollector_ChartLabels(t *testing.T) {
 	c := newTestCollector(&fakeMegaCLI{
-		adapters: adapterReport(1),
+		adapters: append(adapterReport(1), withoutWWN(adapterReport(2))...),
 		bbus:     bbuReport(1),
 	})
 	labels := make(map[string]map[string]string)
-	for _, action := range collectPlan(t, c, newTestEngine(t, c)).Actions {
+	for _, action := range collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c)).Actions {
 		if a, ok := action.(chartengine.CreateChartAction); ok {
 			labels[fmt.Sprint(a.Labels)] = a.Labels
 		}
@@ -40,6 +41,16 @@ func TestCollector_ChartLabels(t *testing.T) {
 			"drive_type":     "SAS",
 		},
 		{
+			"adapter_number": "2",
+		},
+		{
+			"adapter_number":   "2",
+			"enclosure_number": "32",
+			"slot_number":      "2",
+			"drive_position":   "DiskGroup: 0, Span: 0, Arm: 3",
+			"drive_type":       "SAS",
+		},
+		{
 			"adapter_number": "1",
 			"battery_type":   "iBBU08",
 		},
@@ -49,10 +60,10 @@ func TestCollector_ChartLabels(t *testing.T) {
 // MegaCLI reports error totals. A chart in units per second must turn them into a rate.
 func TestCollector_RateCharts(t *testing.T) {
 	c := newTestCollector(&fakeMegaCLI{
-		adapters: adapterReport(1),
+		adapters: append(adapterReport(1), withoutWWN(adapterReport(2))...),
 		bbus:     bbuReport(1),
 	})
-	for _, action := range collectPlan(t, c, newTestEngine(t, c)).Actions {
+	for _, action := range collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c)).Actions {
 		if a, ok := action.(chartengine.CreateDimensionAction); ok {
 			isRate := strings.HasSuffix(a.ChartMeta.Units, "/s")
 			assert.Equal(t, isRate, a.Algorithm == chartengine.AlgorithmIncremental, "%s/%s", a.ChartID, a.Name)
@@ -67,7 +78,7 @@ func TestCollector_SingleDimensionCharts(t *testing.T) {
 		bbus:     bbuReport(1),
 	})
 	want, got := make(map[string]float64), make(map[string]float64) // by metric
-	for chartContext, values := range chartValues(collectPlan(t, c, newTestEngine(t, c))) {
+	for chartContext, values := range chartValues(collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))) {
 		if len(values) == 1 {
 			metric := strings.TrimPrefix(chartContext, "megacli.")
 			got[metric] = slices.Collect(maps.Values(values))[0]
@@ -97,11 +108,11 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 
 	report(0, 1)
 	require.NoError(t, c.Check(t.Context()))
-	engine := newTestEngine(t, c)
+	engine := collecttest.NewChartEngine(t, c)
 
 	// Adapter 1 disappears between detection and the first collection.
 	report(0)
-	first := collectPlan(t, c, engine)
+	first := collecttest.CollectPlan(t, c, engine)
 	wantGaps := make(map[string]bool) // by chart ID
 	for _, action := range first.Actions {
 		if a, ok := action.(chartengine.CreateChartAction); ok {
@@ -113,7 +124,7 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 
 	// Longer than both chart expiry and the store's series retention.
 	for range 12 {
-		assert.Equal(t, wantGaps, updatedCharts(t, collectPlan(t, c, engine)))
+		assert.Equal(t, wantGaps, updatedCharts(t, collecttest.CollectPlan(t, c, engine)))
 	}
 
 	// It returns with its drive in another slot. The drive keeps its first labels.
@@ -122,7 +133,7 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 	for id := range wantGaps {
 		wantGaps[id] = false
 	}
-	assert.Equal(t, wantGaps, updatedCharts(t, collectPlan(t, c, engine)))
+	assert.Equal(t, wantGaps, updatedCharts(t, collecttest.CollectPlan(t, c, engine)))
 }
 
 // updatedCharts returns whether the update of each chart is a gap. It fails the test if the plan
@@ -170,28 +181,11 @@ func chartValues(plan chartengine.Plan) map[string]map[string]float64 {
 	return values
 }
 
-func newTestEngine(t *testing.T, c *Collector) *chartengine.Engine {
-	t.Helper()
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
-	return engine
-}
-
-func collectPlan(t *testing.T, c *Collector, engine *chartengine.Engine) chartengine.Plan {
-	t.Helper()
-	require.NoError(t, collectCycle(t.Context(), t, c))
-	attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-	require.NoError(t, err)
-	plan := attempt.Plan()
-	require.NoError(t, attempt.Commit())
-	return plan
-}
-
 func adapterReport(adapter int) []byte {
 	return fmt.Appendf(nil, `Adapter #%[1]d
 State               : Optimal
 PD: 0 Information
+Enclosure Device ID: 32
 Slot Number: 2
 Drive's position: DiskGroup: 0, Span: 0, Arm: 3
 WWN: disk%[1]d
@@ -199,6 +193,11 @@ Media Error Count: 3
 Predictive Failure Count: 7
 PD Type: SAS
 `, adapter)
+}
+
+// withoutWWN turns a report into that of an old MegaCLI version.
+func withoutWWN(report []byte) []byte {
+	return regexp.MustCompile(`(?m)^WWN:.*\n`).ReplaceAll(report, nil)
 }
 
 func bbuReport(adapter int) []byte {
