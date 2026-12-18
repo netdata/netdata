@@ -47,7 +47,10 @@ func newMetrics(store metrix.CollectorStore) metrics {
 			"memory_atom", "memory_binary", "memory_code", "memory_ets", "memory_processes", "memory_other",
 			"os_proc_count", "process_count", "peak_msg_queue", "reductions", "internal_replication_jobs",
 		)),
-		tasks: meter.MeasureSetGauge("tasks", fields("indexer", "database_compaction", "replication", "view_compaction")),
+		tasks: meter.MeasureSetGauge(
+			"tasks",
+			fields("indexer", "database_compaction", "replication", "view_compaction"),
+		),
 		database: meter.Vec("database").MeasureSetGauge("db", fields(
 			"sizes_file", "sizes_external", "sizes_active", "doc_count", "doc_del_count",
 		)),

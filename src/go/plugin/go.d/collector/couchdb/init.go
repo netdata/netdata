@@ -3,41 +3,30 @@
 package couchdb
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"strings"
-
-	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
-func (c *Collector) validateConfig(ctx context.Context) error {
-	if c.URL == "" {
-		return errors.New("URL not set")
-	}
-	if c.Node == "" {
-		return errors.New("'node' not set")
-	}
-	_, err := web.NewHTTPRequest(ctx, c.RequestConfig)
-	return err
-}
-
+// initDatabases splits the configured database names and builds the body of the database info request.
 func (c *Collector) initDatabases() error {
-	c.databases = strings.Fields(c.Databases)
-	seen := make(map[string]bool, len(c.databases))
-	for _, name := range c.databases {
+	names := strings.Fields(c.Databases)
+	seen := make(map[string]bool, len(names))
+	for _, name := range names {
 		if seen[name] {
-			return errors.New("duplicate database name")
+			return fmt.Errorf("database %q is listed more than once", name)
 		}
 		seen[name] = true
 	}
 
 	body, err := json.Marshal(struct {
 		Keys []string `json:"keys"`
-	}{Keys: c.databases})
+	}{Keys: names})
 	if err != nil {
 		return err
 	}
-	c.dbRequestBody = string(body)
+
+	c.databases = names
+	c.dbsInfoBody = string(body)
 	return nil
 }

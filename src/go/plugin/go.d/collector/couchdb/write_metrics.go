@@ -8,13 +8,14 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-func (m *metrics) write(ms *cdbMetrics, databases []string) {
-	m.writeNodeStats(ms.NodeStats)
-	m.writeSystemStats(ms.NodeSystem)
-	m.writeActiveTasks(ms.ActiveTasks)
-	m.writeDatabases(ms.DBStats, databases)
+func (m *metrics) write(res *scrapeResult, databases []string) {
+	m.writeNodeStats(res.stats)
+	m.writeNodeSystem(res.system)
+	m.writeActiveTasks(res.tasks)
+	m.writeDatabases(res.dbs, databases)
 }
 
+// observe writes the fields, or marks all of them unavailable, so the charts get a gap instead of a zero.
 func observe(gauge metrix.SnapshotMeasureSetGauge, available bool, fields map[string]metrix.SampleValue) {
 	if !available {
 		for name := range fields {
@@ -24,10 +25,10 @@ func observe(gauge metrix.SnapshotMeasureSetGauge, available bool, fields map[st
 	gauge.ObserveFields(fields)
 }
 
-func (m *metrics) writeNodeStats(stats *cdbNodeStats) {
+func (m *metrics) writeNodeStats(stats *nodeStats) {
 	available := stats != nil
 	if !available {
-		stats = &cdbNodeStats{}
+		stats = &nodeStats{}
 	}
 
 	node := stats.CouchDB
@@ -60,27 +61,29 @@ func (m *metrics) writeNodeStats(stats *cdbNodeStats) {
 	observe(m.classes, available, classes)
 }
 
-func (m *metrics) writeSystemStats(stats *cdbNodeSystem) {
-	available := stats != nil
+func (m *metrics) writeNodeSystem(system *nodeSystem) {
+	available := system != nil
 	if !available {
-		stats = &cdbNodeSystem{}
+		system = &nodeSystem{}
 	}
 	observe(m.system, available, map[string]metrix.SampleValue{
-		"memory_atom":               stats.Memory.Atom,
-		"memory_binary":             stats.Memory.Binary,
-		"memory_code":               stats.Memory.Code,
-		"memory_ets":                stats.Memory.Ets,
-		"memory_processes":          stats.Memory.Processes,
-		"memory_other":              stats.Memory.Other,
-		"os_proc_count":             stats.OSProcCount,
-		"process_count":             stats.ProcessCount,
-		"peak_msg_queue":            findMaxMQSize(stats.MessageQueues),
-		"reductions":                stats.Reductions,
-		"internal_replication_jobs": stats.InternalReplicationJobs,
+		"memory_atom":               system.Memory.Atom,
+		"memory_binary":             system.Memory.Binary,
+		"memory_code":               system.Memory.Code,
+		"memory_ets":                system.Memory.Ets,
+		"memory_processes":          system.Memory.Processes,
+		"memory_other":              system.Memory.Other,
+		"os_proc_count":             system.OSProcCount,
+		"process_count":             system.ProcessCount,
+		"peak_msg_queue":            peakMessageQueue(system.MessageQueues),
+		"reductions":                system.Reductions,
+		"internal_replication_jobs": system.InternalReplicationJobs,
 	})
 }
 
-func findMaxMQSize(queues map[string]any) float64 {
+// peakMessageQueue returns the longest message queue. CouchDB reports a queue as a number, or as an object with a
+// count for a group of processes.
+func peakMessageQueue(queues map[string]any) float64 {
 	var peak float64
 	for _, queue := range queues {
 		switch v := queue.(type) {
@@ -95,7 +98,7 @@ func findMaxMQSize(queues map[string]any) float64 {
 	return peak
 }
 
-func (m *metrics) writeActiveTasks(tasks []cdbActiveTask) {
+func (m *metrics) writeActiveTasks(tasks []activeTask) {
 	counts := map[string]metrix.SampleValue{
 		"indexer":             0,
 		"database_compaction": 0,
@@ -110,22 +113,22 @@ func (m *metrics) writeActiveTasks(tasks []cdbActiveTask) {
 	observe(m.tasks, tasks != nil, counts)
 }
 
-func (m *metrics) writeDatabases(stats []cdbDBStats, databases []string) {
-	byName := make(map[string]cdbDBInfo, len(stats))
-	for _, db := range stats {
+func (m *metrics) writeDatabases(dbs []dbInfoResult, databases []string) {
+	infoByName := make(map[string]dbInfo, len(dbs))
+	for _, db := range dbs {
 		if db.Error == "" {
-			byName[db.Key] = db.Info
+			infoByName[db.Key] = db.Info
 		}
 	}
 	// Only configured names become dimensions, including when a key is missing or returns an error.
 	for _, name := range databases {
-		db, ok := byName[name]
+		info, ok := infoByName[name]
 		observe(m.database.WithLabelValues(name), ok, map[string]metrix.SampleValue{
-			"sizes_file":     db.Sizes.File,
-			"sizes_external": db.Sizes.External,
-			"sizes_active":   db.Sizes.Active,
-			"doc_count":      db.DocCount,
-			"doc_del_count":  db.DocDelCount,
+			"sizes_file":     info.Sizes.File,
+			"sizes_external": info.Sizes.External,
+			"sizes_active":   info.Sizes.Active,
+			"doc_count":      info.DocCount,
+			"doc_del_count":  info.DocDelCount,
 		})
 	}
 }

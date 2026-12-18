@@ -31,11 +31,17 @@ func TestCollector_Init(t *testing.T) {
 		prepare func(*Collector)
 		wantErr string
 	}{
-		"default":            {},
-		"missing URL":        {prepare: func(c *Collector) { c.URL = "" }, wantErr: "URL not set"},
-		"missing node":       {prepare: func(c *Collector) { c.Node = "" }, wantErr: "'node' not set"},
-		"invalid TLS CA":     {prepare: func(c *Collector) { c.TLSCA = "testdata/missing.pem" }, wantErr: "init HTTP client"},
-		"duplicate database": {prepare: func(c *Collector) { c.Databases = "db1 db2\tdb1" }, wantErr: "duplicate database"},
+		"default":      {},
+		"missing URL":  {prepare: func(c *Collector) { c.URL = "" }, wantErr: "'url' not set"},
+		"missing node": {prepare: func(c *Collector) { c.Node = "" }, wantErr: "'node' not set"},
+		"invalid TLS CA": {
+			prepare: func(c *Collector) { c.TLSCA = "testdata/missing.pem" },
+			wantErr: "init HTTP client",
+		},
+		"duplicate database": {
+			prepare: func(c *Collector) { c.Databases = "db1 db2\tdb1" },
+			wantErr: `database "db1" is listed more than once`,
+		},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -64,18 +70,29 @@ func TestCollector_Cleanup(t *testing.T) {
 }
 
 func TestCollector_Check(t *testing.T) {
+	const notAdmin = `{"error":"unauthorized","reason":"You are not a server admin."}`
 	tests := map[string]struct {
 		root    string
 		tasks   string
+		denied  bool
 		closed  bool
-		wantErr bool
+		wantErr string
 	}{
 		"one working endpoint": {root: `{"couchdb":"Welcome"}`, tasks: "[]"},
-		"not CouchDB":          {root: `{"couchdb":"other"}`, tasks: "[]", wantErr: true},
-		"welcome only":         {root: `{"couchdb":"Welcome"}`, wantErr: true},
-		"invalid data":         {root: "hello", wantErr: true},
-		"404":                  {wantErr: true},
-		"connection refused":   {closed: true, wantErr: true},
+		"not CouchDB":          {root: `{"couchdb":"other"}`, tasks: "[]", wantErr: "not a CouchDB endpoint"},
+		"welcome only": {
+			root:    `{"couchdb":"Welcome"}`,
+			wantErr: "no CouchDB metrics collected: GET",
+		},
+		"null task list": {root: `{"couchdb":"Welcome"}`, tasks: "null", wantErr: "returned null"},
+		"not an admin": {
+			root:    `{"couchdb":"Welcome"}`,
+			denied:  true,
+			wantErr: "returned HTTP status code: 401 (error 'unauthorized', reason 'You are not a server admin.')",
+		},
+		"invalid data":       {root: "hello", wantErr: "check CouchDB welcome page"},
+		"404":                {wantErr: "returned HTTP status code: 404"},
+		"connection refused": {closed: true, wantErr: "connection refused"},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -85,6 +102,9 @@ func TestCollector_Check(t *testing.T) {
 					_, _ = io.WriteString(w, test.root)
 				case r.URL.Path == "/_active_tasks" && test.tasks != "":
 					_, _ = io.WriteString(w, test.tasks)
+				case test.denied:
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = io.WriteString(w, notAdmin)
 				default:
 					w.WriteHeader(http.StatusNotFound)
 				}
@@ -98,8 +118,9 @@ func TestCollector_Check(t *testing.T) {
 			require.NoError(t, c.Init(t.Context()))
 			t.Cleanup(func() { c.Cleanup(context.Background()) })
 			err := c.Check(t.Context())
-			if test.wantErr {
-				assert.Error(t, err)
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				assert.NotContains(t, err.Error(), "\n", "a line break splits the log entry")
 			} else {
 				assert.NoError(t, err)
 			}
@@ -265,7 +286,10 @@ func TestCollector_DatabaseDimensions(t *testing.T) {
 		body, err := io.ReadAll(r.Body)
 		assert.NoError(t, err)
 		assert.JSONEq(t, `{"keys":["db/one","db_one","missing"]}`, string(body))
-		_, _ = io.WriteString(w, `[{"key":"db_one","info":{"doc_count":5}},{"key":"unrequested","info":{"doc_count":9}},{"key":"db/one","info":{"doc_count":3}}]`)
+		_, _ = io.WriteString(
+			w,
+			`[{"key":"db_one","info":{"doc_count":5}},{"key":"unrequested","info":{"doc_count":9}},{"key":"db/one","info":{"doc_count":3}}]`,
+		)
 		return true
 	})
 	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
@@ -357,7 +381,11 @@ func readFile(t *testing.T, name string) []byte {
 	return data
 }
 
-func newTestCollector(t *testing.T, databases string, override func(http.ResponseWriter, *http.Request) bool) *Collector {
+func newTestCollector(
+	t *testing.T,
+	databases string,
+	override func(http.ResponseWriter, *http.Request) bool,
+) *Collector {
 	t.Helper()
 	fixtures := map[string][]byte{
 		"/":                     readFile(t, "testdata/v3.1.1/root.json"),
@@ -390,12 +418,14 @@ func newTestCollector(t *testing.T, databases string, override func(http.Respons
 
 func readings(c *Collector, opts ...metrix.ReadOption) map[string]float64 {
 	values := map[string]float64{}
-	c.MetricStore().Read(append(opts, metrix.ReadFlatten())...).ForEachSeries(func(name string, labels metrix.LabelView, v float64) {
-		if db, ok := labels.Get("database"); ok {
-			name = db + "/" + name
-		}
-		values[name] = v
-	})
+	c.MetricStore().
+		Read(append(opts, metrix.ReadFlatten())...).
+		ForEachSeries(func(name string, labels metrix.LabelView, v float64) {
+			if db, ok := labels.Get("database"); ok {
+				name = db + "/" + name
+			}
+			values[name] = v
+		})
 	return values
 }
 

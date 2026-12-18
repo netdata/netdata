@@ -4,118 +4,70 @@ package couchdb
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net/http"
+	"strings"
 	"sync"
 	"time"
-
-	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
-const (
-	urlPathActiveTasks   = "/_active_tasks"
-	urlPathOverviewStats = "/_node/%s/_stats"
-	urlPathSystemStats   = "/_node/%s/_system"
-	urlPathDatabases     = "/_dbs_info"
-)
-
-func (c *Collector) scrapeCouchDB(ctx context.Context) (*cdbMetrics, error) {
-	var ms cdbMetrics
-	var nodeErr, systemErr, taskErr, dbErr error
+// scrape sends the requests of one poll in parallel. It fails only when none of them succeeds; a failed request
+// leaves its part of the result nil and logs a warning at most once an hour.
+func (c *Collector) scrape(ctx context.Context) (*scrapeResult, error) {
+	var res scrapeResult
+	var statsErr, systemErr, tasksErr, dbsErr error
 	var wg sync.WaitGroup
 
-	wg.Go(func() {
-		ms.NodeStats, nodeErr = fetch[*cdbNodeStats](ctx, c, fmt.Sprintf(urlPathOverviewStats, c.Node))
-	})
-	wg.Go(func() {
-		ms.NodeSystem, systemErr = fetch[*cdbNodeSystem](ctx, c, fmt.Sprintf(urlPathSystemStats, c.Node))
-	})
-	wg.Go(func() {
-		ms.ActiveTasks, taskErr = fetch[[]cdbActiveTask](ctx, c, urlPathActiveTasks)
-	})
+	wg.Go(func() { res.stats, statsErr = c.fetchNodeStats(ctx) })
+	wg.Go(func() { res.system, systemErr = c.fetchNodeSystem(ctx) })
+	wg.Go(func() { res.tasks, tasksErr = c.fetchActiveTasks(ctx) })
 	if len(c.databases) > 0 {
-		wg.Go(func() {
-			ms.DBStats, dbErr = fetch[[]cdbDBStats](ctx, c, urlPathDatabases)
-		})
+		wg.Go(func() { res.dbs, dbsErr = c.fetchDBsInfo(ctx) })
 	}
 	wg.Wait()
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if ms.NodeStats == nil && ms.NodeSystem == nil && ms.ActiveTasks == nil && ms.DBStats == nil {
-		return nil, fmt.Errorf("no CouchDB metrics collected: %w", errors.Join(nodeErr, systemErr, taskErr, dbErr))
+	if res.empty() {
+		return nil, fmt.Errorf("no CouchDB metrics collected: %s", joinErrors(statsErr, systemErr, tasksErr, dbsErr))
 	}
-	c.warnPartial("node stats", nodeErr)
-	c.warnPartial("node system", systemErr)
-	c.warnPartial("active tasks", taskErr)
-	c.warnPartial("database info", dbErr)
-	for _, db := range ms.DBStats {
-		if db.Error != "" {
-			c.Limit("couchdb:database-error", 1, time.Hour).Warning("CouchDB returned an error for a configured database")
-			break
+
+	c.warnRequestFailed("node stats", statsErr)
+	c.warnRequestFailed("node system", systemErr)
+	c.warnRequestFailed("active tasks", tasksErr)
+	c.warnRequestFailed("database info", dbsErr)
+	c.warnDatabaseErrors(res.dbs)
+
+	return &res, nil
+}
+
+// joinErrors keeps the errors on one line: errors.Join separates them with line breaks, which split the log entry.
+func joinErrors(errs ...error) string {
+	var msgs []string
+	for _, err := range errs {
+		if err != nil {
+			msgs = append(msgs, err.Error())
 		}
 	}
-	return &ms, nil
+	return strings.Join(msgs, "; ")
 }
 
-func (c *Collector) warnPartial(operation string, err error) {
+func (c *Collector) warnRequestFailed(what string, err error) {
 	if err != nil {
-		c.Limit("couchdb:"+operation, 1, time.Hour).Warningf("failed to collect %s: %v", operation, err)
+		c.Limit("couchdb:"+what, 1, time.Hour).Warningf("failed to collect %s: %v", what, err)
 	}
 }
 
-// Decode into a temporary value so a failed request cannot publish a partially decoded response.
-func fetch[T any](ctx context.Context, c *Collector, path string) (T, error) {
-	var zero T
-	cfg := c.RequestConfig
-	if path == urlPathDatabases {
-		cfg.Method = http.MethodPost
-		cfg.Body = c.dbRequestBody
+// warnDatabaseErrors names the configured databases that CouchDB has no info for, usually because they do not exist.
+func (c *Collector) warnDatabaseErrors(dbs []dbInfoResult) {
+	var failed []string
+	for _, db := range dbs {
+		if db.Error != "" {
+			failed = append(failed, fmt.Sprintf("'%s' (%s)", db.Key, db.Error))
+		}
 	}
-	req, err := web.NewHTTPRequestWithPath(ctx, cfg, path)
-	if err != nil {
-		return zero, err
+	if len(failed) > 0 {
+		c.Limit("couchdb:database errors", 1, time.Hour).
+			Warningf("no info for configured databases: %s", strings.Join(failed, ", "))
 	}
-	if path == urlPathDatabases {
-		req.Header.Set("Accept", "application/json")
-		req.Header.Set("Content-Type", "application/json")
-	}
-
-	var result *T
-	if err := requestJSON(c.httpClient, req, &result); err != nil {
-		return zero, err
-	}
-	if result == nil {
-		return zero, errors.New("null CouchDB response")
-	}
-	return *result, nil
-}
-
-func (c *Collector) pingCouchDB(ctx context.Context) error {
-	req, err := web.NewHTTPRequest(ctx, c.RequestConfig)
-	if err != nil {
-		return err
-	}
-
-	var info struct {
-		CouchDB string `json:"couchdb"`
-	}
-	if err := requestJSON(c.httpClient, req, &info); err != nil {
-		return fmt.Errorf("check CouchDB welcome page: %w", err)
-	}
-	if info.CouchDB != "Welcome" {
-		return errors.New("not a CouchDB endpoint")
-	}
-	return nil
-}
-
-func requestJSON(client *http.Client, req *http.Request, dst any) error {
-	err := web.DoHTTP(client).RequestJSON(req, dst)
-	if err != nil && (req.URL.RawQuery != "" || req.URL.User != nil) {
-		// HTTP errors can echo the request URL, including credentials in the query.
-		return errors.New("CouchDB request failed")
-	}
-	return err
 }
