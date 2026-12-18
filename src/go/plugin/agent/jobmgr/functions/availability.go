@@ -88,7 +88,7 @@ func (c *Controller) beginAvailabilityPass(owner functionOwner) (*ownerAvailabil
 	if bundle := plan.agentBundle; bundle != nil && bundle.pollable {
 		members = append(members, availabilityPollMember{bundle: bundle})
 	}
-	for name, job := range c.ownerJobs(owner) {
+	for name, job := range c.pollableJobs(owner) {
 		if job.bundle.pollable {
 			members = append(members, availabilityPollMember{jobName: name, bundle: job.bundle})
 		}
@@ -130,7 +130,7 @@ func (c *Controller) finishAvailabilityPass(owner functionOwner, state *ownerAva
 		state.selectors.Lock()
 		changed := false
 		for _, m := range members {
-			if m.jobName != "" && c.ownerJobs(owner)[m.jobName].bundle != m.bundle {
+			if m.jobName != "" && c.pollableJobs(owner)[m.jobName].bundle != m.bundle {
 				continue // detached or replaced while the pass was settling
 			}
 			if m.bundle.commitAvailability(m.result.availability) {
@@ -139,7 +139,7 @@ func (c *Controller) finishAvailabilityPass(owner functionOwner, state *ownerAva
 		}
 		state.selectors.Unlock()
 		if changed {
-			reconcileErr = c.reconcileOwnerLocked(context.Background(), owner)
+			reconcileErr = c.reconcileOwnersLocked(context.Background(), owner)
 		}
 	}
 	state.active = false

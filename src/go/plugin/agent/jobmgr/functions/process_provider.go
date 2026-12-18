@@ -60,8 +60,9 @@ func buildProcessProviderPlan(provider funcapi.ProcessFunctionProvider) (control
 		return controllerModulePlan{}, err
 	}
 	return controllerModulePlan{
-		agent:       methods,
-		agentBundle: bundle,
+		runningJobModule: provider.RunningJobModule,
+		agent:            methods,
+		agentBundle:      bundle,
 	}, nil
 }
 
@@ -122,8 +123,9 @@ func (c *Controller) validateProcessNames(initial []InitialRoute) error {
 	return nil
 }
 
-func (c *Controller) ownerJobs(owner functionOwner) map[string]controllerJob {
-	if owner.process {
+// Skip jobs tracked solely for provider visibility. They have no methods to poll.
+func (c *Controller) pollableJobs(owner functionOwner) map[string]controllerJob {
+	if owner.process || (len(c.plans[owner].shared) == 0 && c.modules[owner.name].InstanceFunctions == nil) {
 		return nil
 	}
 	return c.jobs[owner.name]

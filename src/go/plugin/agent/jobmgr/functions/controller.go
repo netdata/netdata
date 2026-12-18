@@ -34,6 +34,7 @@ type Controller struct {
 
 	processNames       map[string]functionOwner                // reserved public provider names
 	processOwners      []functionOwner                         // immutable provider census
+	jobDependents      map[string][]functionOwner              // immutable process providers by required module
 	availability       map[functionOwner]*ownerAvailability    // allocated for owners with polled capabilities
 	plans              map[functionOwner]controllerModulePlan  // per-owner route plans
 	jobs               map[string]map[string]controllerJob     // live jobs by module then job name
@@ -56,10 +57,11 @@ type controllerJob struct {
 }
 
 type controllerModulePlan struct {
-	agent       []funcapi.FunctionConfig
-	shared      []funcapi.FunctionConfig
-	agentBundle *functionBundle
-	owner       *modulePlanOwner
+	runningJobModule string
+	agent            []funcapi.FunctionConfig
+	shared           []funcapi.FunctionConfig
+	agentBundle      *functionBundle
+	owner            *modulePlanOwner
 }
 
 type controllerGroup struct {
@@ -392,7 +394,11 @@ func newControllerWithPlans(
 		return nil, nil, cleanupConstruction(err)
 	}
 	controller.processOwners = sortedProcessOwners(plans)
+	controller.jobDependents = make(map[string][]functionOwner)
 	for _, owner := range controller.processOwners {
+		if module := plans[owner].runningJobModule; module != "" {
+			controller.jobDependents[module] = append(controller.jobDependents[module], owner)
+		}
 		group, err := controller.buildAgentGroup(owner)
 		if err != nil {
 			return nil, nil, cleanupConstruction(err)
@@ -556,7 +562,7 @@ func (c *Controller) publishJob(
 		bundle:   bundle,
 		methods:  slices.Clone(methods),
 	}
-	if err := c.reconcileModuleLocked(ctx, job.ModuleName()); err != nil {
+	if err := c.reconcileModuleLocked(ctx, job.ModuleName(), len(moduleJobs) == 1); err != nil {
 		if c.dirty == nil {
 			delete(moduleJobs, job.Name())
 			if len(moduleJobs) == 0 {
@@ -614,7 +620,7 @@ func (c *Controller) detachJob(
 	if len(moduleJobs) == 0 {
 		delete(c.jobs, job.ModuleName())
 	}
-	err := c.reconcileModuleLocked(ctx, job.ModuleName())
+	err := c.reconcileModuleLocked(ctx, job.ModuleName(), len(moduleJobs) == 0)
 	if err != nil {
 		if c.dirty == nil {
 			moduleJobs = c.jobs[job.ModuleName()]
@@ -690,14 +696,22 @@ func (c *Controller) usableLocked() error {
 	return nil
 }
 
-func (c *Controller) reconcileModuleLocked(
-	ctx context.Context,
-	module string,
-) error {
-	return c.reconcileOwnerLocked(ctx, functionOwner{name: module})
+// TracksJobs reports whether a process provider needs this module's publication
+// and detach events even when the jobs declare no Functions of their own.
+func (c *Controller) TracksJobs(module string) bool {
+	return len(c.jobDependents[module]) != 0
 }
 
-func (c *Controller) reconcileOwnerLocked(ctx context.Context, owner functionOwner) error {
+func (c *Controller) reconcileModuleLocked(ctx context.Context, module string, presenceChanged bool) error {
+	owners := []functionOwner{{name: module}}
+	if presenceChanged {
+		owners = append(owners, c.jobDependents[module]...)
+	}
+	return c.reconcileOwnersLocked(ctx, owners...)
+}
+
+// Reconcile the module and its dependent providers in one catalog transition.
+func (c *Controller) reconcileOwnersLocked(ctx context.Context, owners ...functionOwner) error {
 	unpublished := make(map[controllerGroupKey]*controllerGroup)
 	cleanupUnpublished := true
 	defer func() {
@@ -705,19 +719,20 @@ func (c *Controller) reconcileOwnerLocked(ctx context.Context, owner functionOwn
 			_ = c.cleanupUnpublishedGroups(context.WithoutCancel(ctx), unpublished)
 		}
 	}()
-	desired, err := c.buildOwnerGroups(owner, unpublished)
-	if err != nil {
-		cleanupUnpublished = false
-		return errors.Join(err, c.cleanupUnpublishedGroups(context.WithoutCancel(ctx), unpublished))
-	}
-
-	nextGroups := make(map[controllerGroupKey]*controllerGroup, len(c.groups)+len(desired))
+	nextGroups := make(map[controllerGroupKey]*controllerGroup, len(c.groups))
 	for key, group := range c.groups {
-		if key.owner != owner {
+		if !slices.Contains(owners, key.owner) {
 			nextGroups[key] = group
 		}
 	}
-	maps.Copy(nextGroups, desired)
+	for _, owner := range owners {
+		desired, err := c.buildOwnerGroups(owner, unpublished)
+		if err != nil {
+			cleanupUnpublished = false
+			return errors.Join(err, c.cleanupUnpublishedGroups(context.WithoutCancel(ctx), unpublished))
+		}
+		maps.Copy(nextGroups, desired)
+	}
 	nextRoutes, err := indexControllerRoutes(nextGroups, c.initialNames)
 	if err != nil {
 		return err
@@ -814,6 +829,9 @@ func (c *Controller) buildOwnerGroups(
 			return nil, err
 		}
 	}
+	if creator.InstanceFunctions == nil {
+		return desired, nil
+	}
 	for _, name := range slices.Sorted(maps.Keys(jobs)) {
 		job := jobs[name]
 		if len(job.methods) == 0 {
@@ -829,7 +847,8 @@ func (c *Controller) buildOwnerGroups(
 }
 
 func (c *Controller) buildAgentGroup(owner functionOwner) (*controllerGroup, error) {
-	if len(c.plans[owner].agent) == 0 {
+	plan := c.plans[owner]
+	if len(plan.agent) == 0 || (plan.runningJobModule != "" && len(c.jobs[plan.runningJobModule]) == 0) {
 		return nil, nil
 	}
 	methods := c.availableAgentMethods(owner)
@@ -838,7 +857,7 @@ func (c *Controller) buildAgentGroup(owner functionOwner) (*controllerGroup, err
 		methodGenerationAgent,
 		collectorapi.InstancePolicyPerJob,
 		methods,
-		map[string]*functionBundle{"": c.plans[owner].agentBundle},
+		map[string]*functionBundle{"": plan.agentBundle},
 		true,
 	)
 }

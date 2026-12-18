@@ -1653,7 +1653,14 @@ establish readiness while its detach is pending. The controller reconciles publi
 Failed or busy polls of live jobs keep their previous capability. Ticks during an active pass skip
 that owner. A contained callback can delay its pass until the attempt deadline, even if the physical callback
 continues running afterward. Temporary callback quarantine controls dispatch and clears when the retained
-callbacks finish. Agent and process Functions retain their existing first-publication policy.
+callbacks finish. Agent and process Functions use `Available` to delay first publication.
+
+A process provider can require a running job of one module with `RunningJobModule`. The factory then stages
+that module's jobs for publication and detach even when the collector declares no Functions. This leaves
+`function_only` eligibility unchanged. Under the controller lock, the first publication and last detach
+reconcile the module and its dependent providers in one catalog transition. Each provider keeps its own
+handler bundle and public name reservations throughout. Individual names still use separate wire frames.
+See [process Function providers](../../../pkg/funcapi/README.md#process-function-providers).
 
 Availability callback, contained-attempt, and asynchronous reconciliation failures emit separate fixed diagnostic
 categories through the process observer. Events contain the run generation, sanitized bundle identity, and a safe
