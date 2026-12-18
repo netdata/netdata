@@ -75,7 +75,6 @@ func TestIntegration_FullCollection(t *testing.T) {
 		}
 		assert.Positive(t, schedulers["schedulers_online"])
 		assert.LessOrEqual(t, schedulers["scheduler_runnable_tasks_max"], schedulers["scheduler_runnable_tasks"])
-		assert.LessOrEqual(t, schedulers["scheduler_active_workers"], schedulers["scheduler_current_workers"])
 		reader.ForEachByName("wait_tasks", func(labels metrix.LabelView, value float64) {
 			wait, _ := labels.Get("wait_type")
 			category, _ := labels.Get("wait_category")

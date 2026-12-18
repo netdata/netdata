@@ -167,10 +167,9 @@ func TestCollector_FailedCycleIsDiscarded(t *testing.T) {
 
 func TestCollector_Schedulers(t *testing.T) {
 	tests := map[string]struct {
-		rows    *sqlmock.Rows
-		err     error
-		wantErr string
-		want    map[string]float64
+		rows *sqlmock.Rows
+		err  error
+		want map[string]float64
 	}{
 		"idle instance has empty queues": {
 			rows: schedulerRows().AddRow(4, 0, 0, 0, 5, 12),
@@ -184,8 +183,7 @@ func TestCollector_Schedulers(t *testing.T) {
 			},
 		},
 		"denied query discards the cycle": {
-			err:     errors.New("permission denied"),
-			wantErr: "schedulers query failed: permission denied",
+			err: errors.New("permission denied"),
 			want: map[string]float64{
 				"schedulers_online":            8,
 				"scheduler_runnable_tasks":     19,
@@ -208,7 +206,7 @@ func TestCollector_Schedulers(t *testing.T) {
 			query := m.ExpectQuery(querySchedulers)
 			if tc.err != nil {
 				query.WillReturnError(tc.err)
-				require.ErrorContains(t, collectCycle(t, c, t.Context()), tc.wantErr)
+				require.ErrorIs(t, collectCycle(t, c, t.Context()), tc.err)
 			} else {
 				query.WillReturnRows(tc.rows)
 				expectDatabases(m)

@@ -36,9 +36,9 @@ modules:
       data_collection:
         metrics_description: |
           Monitor Microsoft SQL Server performance, databases, SQL Server Agent jobs, replication, and Always On
-          Availability Groups. Charts cover connections, throughput, buffer and memory pressure, waits and locks,
-          per-database transactions and transaction logs, and the health of every job, publication, and availability
-          group.
+          Availability Groups. Charts cover connections, throughput, buffer and memory pressure, scheduler queues, waits
+          and locks, per-database transactions and transaction logs, and the health of every job, publication, and
+          availability group.
 
           All SQL Server editions (Express, Web, Standard, Enterprise, Developer) and Azure SQL Managed Instance are
           supported. Azure SQL Database is not supported: required instance-level memory and file views are unavailable,
@@ -55,10 +55,11 @@ modules:
 
           The scheduler charts add up the schedulers that run user requests (one per online logical CPU; the dedicated
           admin connection and internal schedulers are left out), sampled at each collection. Runnable tasks have
-          everything they need except a CPU: a queue that stays above zero on many schedulers means CPU pressure, while
-          `max_per_scheduler` well above the average shows work piled on a few schedulers. Tasks waiting for a worker
-          mean the instance is out of worker threads. Active workers include workers that are suspended on a wait,
-          and both queues can include internal work that runs on the same schedulers.
+          everything they need except a CPU: a runnable queue that stays above zero can indicate CPU pressure, and a
+          `max_per_scheduler` well above the average (`total` divided by the online schedulers) indicates uneven load.
+          A sustained queue of tasks waiting for a worker can indicate worker thread starvation. Active workers
+          include workers that are suspended on a wait; current workers also include idle workers kept for reuse.
+          Both queues can include internal work that runs on the same schedulers.
 
           Four Functions add on-demand troubleshooting from the dashboard: `top-queries` lists the most expensive query
           patterns from Query Store or the plan cache, `query-history` lists the queries that ran in the timeframe you
