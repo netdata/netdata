@@ -23,15 +23,17 @@ JSON_PATH = HERE / "netdata-swagger.json"
 class StrictLoader(yaml.SafeLoader):
     """SafeLoader with YAML 1.2 core scalars, rejecting duplicate and non-string keys.
 
-    PyYAML follows YAML 1.1, where plain `yes`, `no`, `on`, `off`, `012` and `1:20`
-    become booleans and numbers. Here only `true`/`false`, decimal integers and
-    plain floats are typed; everything else stays a string.
+    PyYAML follows YAML 1.1, where plain `yes`, `no`, `on`, `off`, `012`, `1:20` and
+    `2026-01-01` become booleans, numbers and dates. Here only `true`/`false`,
+    `null`/`~`, decimal integers and plain floats are typed; everything else stays
+    a string.
     """
 
 
 StrictLoader.yaml_implicit_resolvers = {
     first: [(tag, regexp) for tag, regexp in resolvers
-            if tag not in ("tag:yaml.org,2002:bool", "tag:yaml.org,2002:int", "tag:yaml.org,2002:float")]
+            if tag not in ("tag:yaml.org,2002:bool", "tag:yaml.org,2002:int",
+                           "tag:yaml.org,2002:float", "tag:yaml.org,2002:timestamp")]
     for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
 }
 StrictLoader.add_implicit_resolver(
@@ -61,7 +63,7 @@ def _construct_mapping(loader, node, deep=False):
 
 StrictLoader.add_constructor(
     yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping)
-# YAML 1.1 reads a leading 0 as octal; YAML 1.2 (and JSON) read it as decimal.
+# YAML 1.1 reads a leading 0 as octal; YAML 1.2 reads it as decimal.
 StrictLoader.add_constructor(
     "tag:yaml.org,2002:int", lambda loader, node: int(loader.construct_scalar(node), 10))
 

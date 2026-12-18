@@ -730,10 +730,6 @@ paths:
               - disable
               - restart
               - remove
-              - userconfig
-              - add
-              - test
-              - update
             default: tree
         - name: id
           in: query
@@ -2099,8 +2095,6 @@ paths:
 
             Common causes:
             - Unknown `format` value
-            - Unsupported format value
-            - Invalid filter pattern syntax
   /api/v3/alerts:
     get:
       operationId: alerts3
@@ -2299,16 +2293,12 @@ paths:
             **Response Characteristics:**
             - JSON format
             - Not cacheable (alerts change frequently)
-            - Cardinality-limited if specified
+            - Cardinality-limited only with `options=mcp`
           content:
             application/json:
               schema:
                 type: object
                 description: Multi-node alert status information
-        "400":
-          description: |
-            Bad request. Common causes:
-            - Invalid parameter values
         "404":
           description: The `transition` ID is malformed or unknown.
         "504":
@@ -2371,7 +2361,6 @@ paths:
 
         **Performance Considerations:**
         - Use time ranges (after/before) to limit query scope
-        - Use cardinality limits for large result sets
         - Timeout parameter prevents long-running queries
         - Use anchor_gi to fetch only new transitions when polling
 
@@ -2464,26 +2453,20 @@ paths:
             - `nginx.*` - All Nginx metrics
 
             **Examples:**
-            - `scope_contexts=system.cpu` - Only CPU alerts
+            - `scope_contexts=system.cpu` - Nodes that have the `system.cpu` context
             - `scope_contexts=disk.*,net.*` - Nodes with disk or network contexts
-            - `scope_contexts=!system.ip*,*` - All contexts except IP-related
 
-            **Use Cases:**
-            - Focus on specific subsystem (e.g., storage, network)
-            - Exclude noisy alert types
-            - Component-specific incident investigation
-
-            When not specified, transitions from all contexts are included.
+            When not specified, all nodes are included.
           required: false
           schema:
             type: string
           examples:
             disk_alerts:
               value: "disk.*"
-              summary: All disk-related alerts
+              summary: Nodes with disk contexts
             critical_systems:
               value: "system.*,disk.*,net.*"
-              summary: System, disk, and network alerts
+              summary: Nodes with system, disk or network contexts
         - name: contexts
           in: query
           description: |
@@ -2567,7 +2550,7 @@ paths:
             - API clients with pagination
             - Limiting response size for performance
 
-            To read older transitions, use an earlier `before` bound rather than `anchor_gi`, which only selects transitions newer than the anchor. Time bounds have one-second resolution, so use overlapping windows and deduplicate by `transition_id` when complete coverage matters.
+            To read older transitions, use an earlier `before` bound rather than `anchor_gi`, which only selects transitions newer than the anchor. Time bounds have one-second resolution, so use overlapping windows and deduplicate by `transition_id`; coverage can still be incomplete when more than `last` transitions fall within the same second.
 
             **Performance Note:** Smaller values of `last` result in faster queries and smaller responses.
 
@@ -2585,7 +2568,7 @@ paths:
 
             The global ID, returned as `gi` (`global_id` with the `long-json-keys` option), is the wall-clock time of the transition in microseconds. It is not guaranteed to be unique or strictly increasing (for example after a clock change).
 
-            **Use it for polling:** remember the highest `gi` you have seen and pass it as `anchor_gi` to get only newer transitions. If more than `last` new transitions arrived, only the newest `last` are returned and the older ones in between are skipped, so use a `last` large enough for your polling interval. For reliable polling, overlap requests and deduplicate by `transition_id`.
+            **Use it for polling:** remember the highest `gi` you have seen and pass it as `anchor_gi` to get only newer transitions. If more than `last` new transitions arrived, only the newest `last` are returned and the older ones in between are skipped, so use a `last` large enough for your polling interval. For reliable polling, overlap requests and deduplicate by `transition_id` (present in the ordinary JSON output, not with `options=mcp`).
 
             It does not page backwards: passing the lowest `gi` of a page returns the newest transitions again. To read older history, use an earlier `before` bound.
 
@@ -2894,7 +2877,6 @@ paths:
             **Response Characteristics:**
             - JSON format
             - Not cacheable (new transitions constantly added)
-            - May be cardinality-limited if specified
 
             **Example Usage:**
             ```
@@ -3554,9 +3536,6 @@ paths:
         # Get info for specific nodes
         GET /api/v3/info?nodes=web-server-01,db-server-01
 
-        # Get info for nodes matching pattern
-        GET /api/v3/info?scope_nodes=prod-*
-
         # Minified output
         GET /api/v3/info?options=minify
         ```
@@ -3570,53 +3549,6 @@ paths:
         - **Connection/IP Admission:** Direct HTTP remains subject to `allow connections from`, listener/port ACLs, and coarse API admission
         - **Callback:** No additional authorization check is applied after the route gates
       parameters:
-        - name: scope_nodes
-          in: query
-          description: |
-            Filter to specific nodes using simple pattern matching.
-
-            **Pattern Syntax:**
-            - `*` matches any characters
-            - Comma or pipe separated list for multiple patterns (a space is not a separator)
-            - `!` prefix to exclude; the first match decides, so put exclusions first
-            - Combine with: `!web-test*,web*`
-
-            **Examples:**
-            - `scope_nodes=web*` - All web servers
-            - `scope_nodes=prod-*` - All production nodes
-            - `scope_nodes=!test*,*` - All except test nodes
-
-            **Use Cases:**
-            - Focus on specific infrastructure tiers
-            - Exclude development/test environments
-            - Group by naming conventions
-
-            When not specified, returns info for all nodes.
-          required: false
-          schema:
-            type: string
-          example: "prod-*"
-        - name: nodes
-          in: query
-          description: |
-            Filter to specific nodes. A simple pattern (comma or pipe separated, first match decides) matched against each node's hostname, machine GUID and node ID.
-
-            **Format:** Comma or pipe-separated list
-
-            **Examples:**
-            - `nodes=web-server-01` - Single node
-            - `nodes=web-server-01,db-server-01` - Multiple nodes
-            - `nodes=web-01|web-02` - Pipe separator
-
-            **Best Practice:**
-            - Use `nodes` when you know exact names
-            - Use `scope_nodes` for pattern-based filtering
-
-            When not specified, returns info for all nodes matching scope_nodes.
-          required: false
-          schema:
-            type: string
-          example: "web-server-01,db-server-01"
         - $ref: '#/components/parameters/contextsQueryOptions'
         - $ref: '#/components/parameters/timeoutMS'
       responses:
@@ -3723,7 +3655,7 @@ paths:
             - Lightweight and fast to generate
 
             **Filtering:**
-            Response respects scope_nodes/nodes filters and cardinality limits.
+            Response describes this Agent; node filters do not apply.
           content:
             application/json:
               schema:
@@ -3796,9 +3728,6 @@ paths:
 
         # Get instances for nodes matching pattern
         GET /api/v3/node_instances?scope_nodes=prod-*
-
-        # Limit response size
-        GET /api/v3/node_instances?cardinality=100
         ```
 
         **Response Includes:**
@@ -3955,7 +3884,7 @@ paths:
             - Organized hierarchically for easy navigation
 
             **Filtering:**
-            Response respects scope_nodes/nodes filters and cardinality limits.
+            Response respects scope_nodes/nodes filters.
           content:
             application/json:
               schema:
@@ -4578,7 +4507,7 @@ paths:
 
             **Timeout Behavior:**
             - If execution completes before timeout: Returns results immediately
-            - If the Agent's wait for the result expires (timeout plus a one-second grace period): HTTP 504 is returned. The function itself may keep running; functions handled inside the Agent enforce their own timeouts
+            - If the Agent's wait for the result expires (timeout plus a one-second grace period; progress updates from the function can extend it): HTTP 504 is returned. The function itself may keep running; functions handled inside the Agent enforce their own timeouts
             - Omitted or `0`: the timeout the function registered with the Agent is used
             - The request always waits for the result; there is no asynchronous mode
 
@@ -5111,10 +5040,11 @@ paths:
 
             - **`userconfig`**: Get user-editable configuration file
               - Required params: `id`, `name`
+              - Request body: JSON configuration (POST only)
               - Returns: Configuration in user-editable format
           schema:
             type: string
-            enum: [tree, get, schema, update, add, remove, enable, disable, test, restart, userconfig]
+            enum: [tree, get, schema, remove, enable, disable, restart]
             default: "tree"
           example: "tree"
         - name: path
@@ -7014,8 +6944,6 @@ paths:
         - **Connection/IP Admission:** Direct HTTP remains subject to `allow connections from`, listener/port ACLs, and coarse API admission
         - **Callback:** No additional authorization check is applied after the route gates
       parameters:
-        - $ref: '#/components/parameters/scopeNodes'
-        - $ref: '#/components/parameters/filterNodes'
         - $ref: '#/components/parameters/contextsQueryOptions'
         - $ref: '#/components/parameters/timeoutMS'
       responses:
@@ -8530,7 +8458,7 @@ components:
         Options that affect data generation. Given options are added to the endpoint's built-in defaults; they cannot remove them.
         * `/api/v1/data`, `/api/v1/badge.svg` and `/api/v3/badge.svg`: no options by default.
         * `/api/v2/data` and `/api/v3/data`: `virtual-points`, `jsonwrap` and `jw-anomaly-rates` are always set.
-        * weights endpoints: `unaligned` and `null2zero` are always set; `nonzero` is set only when no recognised option and no valid `tier` is given.
+        * weights endpoints: `unaligned` and `null2zero` are always set; `nonzero` is added implicitly only when no recognised option and no valid `tier` is given (it can always be requested explicitly).
 
         * `jsonwrap` - Wrap the output in a JSON object with metadata about the query.
         * `raw` - change the output so that it is aggregatable across multiple such queries. Supported by `/api/v2` data queries and `json2` format.
@@ -8896,7 +8824,7 @@ components:
       name: timeout
       in: query
       description: |
-        Timeout in seconds. When it expires the Agent returns HTTP 504. Omitted or `0` uses the timeout the function registered with the Agent. There is no upper limit.
+        Timeout in seconds. Omitted or `0` uses the timeout the function registered with the Agent. The Agent returns HTTP 504 when its wait for the result expires (the timeout plus a one-second grace; progress updates from the function can extend it). The function itself may keep running.
       required: false
       schema:
         type: integer
