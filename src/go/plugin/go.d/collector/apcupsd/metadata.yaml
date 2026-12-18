@@ -30,7 +30,7 @@ modules:
 
           apcupsd is the daemon that talks to the UPS over USB, a serial cable or the network, and shuts the host down when the battery runs low. Each job reads one apcupsd daemon, local or remote, so you see when the UPS switches to battery, how long the battery would last, and when the battery needs replacing. For UPS units managed by Network UPS Tools, use the [UPS (NUT) collector](/src/go/plugin/go.d/collector/upsd/integrations/ups_nut.md).
         method_description: |
-          On every collection, Netdata connects to the network information server of apcupsd over TCP, by default `127.0.0.1:3551`, and requests its status report, the same report that `apcaccess status` prints. It keeps the connection open between collections. The server only reports and needs no credentials; it takes no commands that change the UPS.
+          On every collection, Netdata connects to the network information server of apcupsd over TCP, by default `127.0.0.1:3551`, and requests its status report, the same report that `apcaccess status` prints. Like `apcaccess`, it opens a new connection for every collection. The server only reports and needs no credentials; it takes no commands that change the UPS.
       supported_platforms:
         include: []
         exclude: []
