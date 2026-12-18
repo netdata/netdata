@@ -289,6 +289,84 @@ func TestStockTypesenseRulesPreserveAPIKeyAsString(t *testing.T) {
 	}
 }
 
+func TestStockRabbitMQRulesMatchOnlyTheManagementPort(t *testing.T) {
+	// The ports that the official rabbitmq:4-management image exposes. Only 15672
+	// serves the management API that the collector reads.
+	ports := []string{"4369", "5671", "5672", "15671", "15672", "15691", "15692", "25672"}
+
+	tests := map[string]struct {
+		file    string
+		target  func(port string) model.Target
+		wantJob confgroup.Config
+	}{
+		"docker": {
+			file: "docker.conf",
+			target: func(port string) model.Target {
+				return &dockerStockTarget{
+					Name:         "rabbitmq",
+					Image:        "rabbitmq:4-management",
+					Command:      "docker-entrypoint.sh rabbitmq-server",
+					PrivatePort:  port,
+					PortProtocol: "tcp",
+					NetworkMode:  "bridge",
+					IPAddress:    "172.17.0.2",
+					Address:      "172.17.0.2:" + port,
+				}
+			},
+			wantJob: confgroup.Config{
+				"module": "rabbitmq",
+				"name":   "docker_rabbitmq",
+				"url":    "http://172.17.0.2:15672",
+			},
+		},
+		"network listener": {
+			file: "net_listeners.conf",
+			target: func(port string) model.Target {
+				return &netListenersStockTarget{
+					Protocol:  "TCP",
+					IPAddress: "127.0.0.1",
+					Port:      port,
+					Comm:      "beam.smp",
+					Cmdline:   "/usr/lib/erlang/erts-15.2/bin/beam.smp -W w -- -root /usr/lib/erlang -progname erl -- -home /var/lib/rabbitmq -- -noshell -noinput -s rabbit boot",
+					Address:   "127.0.0.1:" + port,
+				}
+			},
+			wantJob: confgroup.Config{
+				"module":                 "rabbitmq",
+				"name":                   "local",
+				"url":                    "http://127.0.0.1:15672",
+				"username":               "guest",
+				"password":               "guest",
+				"collect_queues_metrics": false,
+			},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			bs, err := os.ReadFile(filepath.Join("../../../../go.d/config/go.d/sd", test.file))
+			require.NoError(t, err)
+
+			var cfg Config
+			require.NoError(t, yaml.Unmarshal(bs, &cfg))
+
+			// All rules of the file, as the pipeline runs them, so a port that the
+			// rabbitmq rule leaves alone cannot reach a job through another rule.
+			svr, err := newServiceEngine(cfg.Services)
+			require.NoError(t, err)
+
+			got := make(map[string][]confgroup.Config)
+			for _, port := range ports {
+				if configs := svr.compose(test.target(port)); len(configs) > 0 {
+					got[port] = configs
+				}
+			}
+
+			assert.Equal(t, map[string][]confgroup.Config{"15672": {test.wantJob}}, got)
+		})
+	}
+}
+
 type itemTarget struct {
 	model.Base
 	Item any
@@ -318,3 +396,42 @@ type typesenseStockTarget struct {
 
 func (t *typesenseStockTarget) TUID() string { return "typesense" }
 func (t *typesenseStockTarget) Hash() uint64 { return 1 }
+
+// dockerStockTarget has the fields of a docker discoverer target, so every rule
+// of the stock docker.conf can run against it.
+type dockerStockTarget struct {
+	model.Base
+
+	ID            string
+	Name          string
+	Image         string
+	Command       string
+	Labels        map[string]any
+	PrivatePort   string
+	PublicPort    string
+	PublicPortIP  string
+	PortProtocol  string
+	NetworkMode   string
+	NetworkDriver string
+	IPAddress     string
+	Address       string
+}
+
+func (t *dockerStockTarget) TUID() string { return t.Name + "_" + t.PrivatePort }
+func (t *dockerStockTarget) Hash() uint64 { return 1 }
+
+// netListenersStockTarget has the fields of a net_listeners discoverer target,
+// so every rule of the stock net_listeners.conf can run against it.
+type netListenersStockTarget struct {
+	model.Base
+
+	Protocol  string
+	IPAddress string
+	Port      string
+	Comm      string
+	Cmdline   string
+	Address   string
+}
+
+func (t *netListenersStockTarget) TUID() string { return t.Comm + "_" + t.Port }
+func (t *netListenersStockTarget) Hash() uint64 { return 1 }

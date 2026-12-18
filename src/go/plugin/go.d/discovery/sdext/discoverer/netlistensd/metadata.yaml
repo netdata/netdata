@@ -120,7 +120,7 @@ services:
           The idiomatic stock pattern is `{{ and (eq .Port "PORT") (eq .Comm "PROCESS") }}` — porty + processy. This avoids picking up the wrong process on the right port (e.g. an HTTP exporter listening on `:80` is not Apache).
       - name: 'For services with non-standard ports, use .Cmdline + glob'
         description: |
-          Some services (Logstash, RabbitMQ, ZooKeeper, Tomcat, …) listen on default ports but identify themselves through their command line, not their `.Comm` (which is a generic `java`, `python`, …). Stock rules for these use `glob .Cmdline "*tomcat*"` or `glob .Cmdline "*rabbitmq*"`.
+          Some services (Logstash, ZooKeeper, Tomcat, …) listen on default ports but identify themselves through their command line, not their `.Comm` (which is a generic `java`, `python`, …). Stock rules for these use `glob .Cmdline "*tomcat*"` or `glob .Cmdline "*logstash*"`.
       - name: 'Use `match "sp"` for variant patterns'
         description: |
           When you want to match any of several short patterns, simple-patterns (`match "sp" .Comm "mysqld mariadbd"`) is shorter than nested `or (eq ...) (eq ...)`. See the hub page for matcher types.
@@ -160,19 +160,13 @@ services:
             match: '{{ or (eq .Port "6379") (eq .Comm "redis-server") }}'
             config_template: |
               {{ job "name" "local" "address" (printf "redis://@%s" .Address) }}
-      - name: 'Comm + Cmdline glob (for interpreted services)'
+      - name: 'Port + Cmdline glob (for interpreted services)'
         description: 'When the process is `java`/`python`/`node` and the real service name lives in the command line.'
         config: |
-          - id: rabbitmq
-            match: '{{ or (eq .Port "15672") (glob .Cmdline "*rabbitmq*") }}'
+          - id: logstash
+            match: '{{ and (eq .Port "9600") (glob .Cmdline "*logstash*") }}'
             config_template: |
-              {{ job
-                "name" "local"
-                "url" (printf "http://%s" .Address)
-                "username" "guest"
-                "password" "guest"
-                "collect_queues_metrics" false
-              }}
+              {{ job "name" "local" "url" (printf "http://%s" .Address) }}
       - name: 'Multiple jobs from one target'
         description: |
           When one running service should produce multiple collector jobs — for example, MySQL exposing both a Unix-socket DSN and a TCP DSN. Call `job` once for each collector job, in the desired order.
