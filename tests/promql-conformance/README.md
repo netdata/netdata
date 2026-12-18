@@ -13,10 +13,11 @@ Historical private captures under this directory's ignored `.tmp/` remain in pla
 source and binary identities. The original experiment remains in `tests/promql-prototype/`. These
 captures do not qualify a different source revision or live dbengine integration.
 
-From the Netdata root, run generic tools through the library, for example:
+Run the generic checks from the library's directory:
 
 ```sh
-python src/crates/promql-engine/tests/promql-conformance/c_embedding.py --profiles release release-min --abort-check
+cd src/crates/promql-engine
+python3 -m pytest tests/promql-conformance
 ```
 
 For commands shown inside the library's conformance guide, first change into `src/crates/promql-engine`;

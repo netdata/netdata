@@ -22,7 +22,7 @@ import re
 
 import pytest
 
-from conftest import INPUTS, ScriptFailed
+from conftest import INPUTS, KnownFailure, ScriptFailed
 
 HELPERS = ("helpers",)
 GO = ("helpers", "go")
@@ -183,10 +183,6 @@ BY_NAME = {group.name: group for group in GROUPS}
 PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 PLACEHOLDERS = {"helpers": ("query", "kernel", "frontend", "protocol"), "go": ("modcache",),
                 "prometheus": ("upstream", "oracle")}
-
-
-class KnownFailure(pytest.fail.Exception):
-    """A group marked broken failed with its recorded symptom."""
 
 
 def check_table():

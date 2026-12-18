@@ -10,6 +10,8 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -24,7 +26,7 @@ GO_VERSION = CONTRACT["rust_frontend"]["reference_go"]
 PROMETHEUS_MODULE = CONTRACT["reference"]["module"]
 HELPERS = ("query", "kernel", "frontend", "protocol")
 # What a run can lack. Each maps to the checks that need it through the `needs` of a test group.
-INPUTS = ("helpers", "go", "prometheus", "testdata", "rustfmt")
+INPUTS = ("helpers", "go", "prometheus", "testdata", "rustfmt", "library", "cc")
 
 
 def pytest_addoption(parser):
@@ -35,6 +37,14 @@ def pytest_addoption(parser):
     group.addoption("--promql-helpers", default=os.environ.get("NETDATA_PROMQL_HELPERS"),
                     help="directory holding the promql-*-fixture helper programs; "
                          "default: build them with cargo in the dev profile")
+    group.addoption("--promql-library", default=os.environ.get("NETDATA_PROMQL_LIBRARY"),
+                    help="the engine's static library (libnetdata_promql_engine.a) the C programs link; "
+                         "default: build it with cargo in the dev profile. Needs --promql-link-libraries")
+    group.addoption("--promql-link-libraries", default=os.environ.get("NETDATA_PROMQL_LINK_LIBRARIES"),
+                    help="the native libraries --promql-library needs, as rustc prints them for "
+                         "--print native-static-libs; write it as --promql-link-libraries='-lm -ldl ...'")
+    group.addoption("--promql-keep", action="store_true",
+                    help="keep what this run builds under .tmp (compiled C programs, their evidence)")
     group.addoption("--promql-pages", default="1,17,1024",
                     help="page sizes the query replays use (default: 1,17,1024)")
 
@@ -76,6 +86,10 @@ class Broken:
     reason: str
 
 
+class KnownFailure(pytest.fail.Exception):
+    """A check that is marked as broken failed with its recorded symptom."""
+
+
 class ScriptFailed(pytest.fail.Exception):
     """A harness script exited nonzero. Carries everything it printed."""
 
@@ -97,6 +111,19 @@ class Toolbox:
         self.env["NETDATA_PROMQL_TESTDATA_REQUIRED"] = "1"
         self._found = {}
         self._captures = {}
+        self._scratch = None
+
+    def scratch(self, name):
+        """A fresh directory for what this run builds; removed when the run ends, unless --promql-keep."""
+        if self._scratch is None:
+            self._scratch = Path(tempfile.mkdtemp(prefix="run-", dir=HERE / ".tmp"))
+        directory = self._scratch / name
+        directory.mkdir()
+        return directory
+
+    def close(self):
+        if self._scratch is not None and not self.config.getoption("--promql-keep"):
+            shutil.rmtree(self._scratch, ignore_errors=True)
 
     # -- inputs -----------------------------------------------------------------------------------------------
 
@@ -254,6 +281,62 @@ class Toolbox:
     def _find_rustfmt(self):
         return {} if shutil.which("rustfmt") else Missing("rustfmt is not installed")
 
+    def _find_library(self):
+        """The engine's static library, the native libraries it needs, and the same build as an rlib."""
+        from c_embedding import Library
+
+        archive = self.config.getoption("--promql-library")
+        link = self.config.getoption("--promql-link-libraries")
+        if (archive is None) != (link is None):
+            return Broken("--promql-library and --promql-link-libraries go together")
+        if archive is not None:
+            if not Path(archive).is_file():
+                return Broken(f"--promql-library: {archive} is not a file")
+            return Library.beside(archive, shlex.split(link))
+        if shutil.which("cargo") is None:
+            return Missing("cargo is not installed and --promql-library was not given")
+        # One command builds the library and reports its native libraries. Cargo replays the report when the
+        # build is fresh.
+        build = subprocess.run(
+            ["cargo", "rustc", "--locked", "--lib", "--message-format=json-render-diagnostics",
+             "--", "--print", "native-static-libs"],
+            cwd=CRATE, capture_output=True, text=True)
+        if build.returncode:
+            return Broken("building the engine library failed:\n" + build.stderr[-4000:])
+        files, dependencies = [], set()
+        for line in build.stdout.splitlines():
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            if message.get("reason") != "compiler-artifact":
+                continue
+            if message["target"]["name"] == "netdata_promql_engine":
+                files = [Path(name) for name in message["filenames"]]
+            else:
+                dependencies.update(Path(name).parent for name in message["filenames"] if name.endswith(".rlib"))
+        archive = next((path for path in files if path.suffix == ".a"), None)
+        rlib = next((path for path in files if path.suffix == ".rlib"), None)
+        link = re.search(r"native-static-libs: (.*)", build.stderr)
+        if archive is None or rlib is None or link is None:
+            return Broken("cargo did not report the engine's static library, rlib and native libraries:\n"
+                          + build.stderr[-4000:])
+        # Another cargo command in the same target directory replaces these two files while the tests run.
+        # Links in this run's directory keep the build that was just made.
+        kept = self.scratch("library")
+        for path in (archive, rlib):
+            try:
+                os.link(path, kept / path.name)
+            except OSError:
+                shutil.copy2(path, kept / path.name)
+        return Library(kept / archive.name, shlex.split(link[1]), kept / rlib.name, sorted(dependencies))
+
+    def _find_cc(self):
+        command = shlex.split(os.environ.get("CC") or "cc")
+        if not command or shutil.which(command[0]) is None:
+            return Missing(f"no C compiler: {command[0] if command else 'CC'} is not installed (set CC)")
+        return {"command": command}
+
     # -- running ----------------------------------------------------------------------------------------------
 
     def values(self, needs):
@@ -315,7 +398,9 @@ class Toolbox:
 @pytest.fixture(scope="session")
 def toolbox(pytestconfig):
     (HERE / ".tmp").mkdir(exist_ok=True)
-    return Toolbox(pytestconfig)
+    toolbox = Toolbox(pytestconfig)
+    yield toolbox
+    toolbox.close()
 
 
 @pytest.fixture(autouse=True)
