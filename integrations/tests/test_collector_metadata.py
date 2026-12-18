@@ -27,14 +27,31 @@ SD_NON_COLLECTOR_RULE_IDS = frozenset({'skip', 'passthrough'})
 # Remove an entry when the collector gains its metadata; the test fails if a listed collector no longer needs it.
 SD_COLLECTORS_WITHOUT_METADATA = frozenset({'bind'})
 
-# Collectors covered by a service-discovery rule whose `auto_detection` field is still empty. Their pages render the
-# placeholder "This integration doesn't support auto-detection.", which is false for them. Filling the field is fleet
-# work tracked separately; remove a module here when its field is written. The test fails if a listed module no longer
-# needs the exemption, so the list can only shrink.
+# Collectors covered by a service-discovery rule whose `auto_detection` field was empty when they were listed. Their
+# pages render the placeholder "This integration doesn't support auto-detection.", which is false for them. Filling
+# the field is fleet work tracked separately. A PR that fills it need not remove the name: the test does not fail on
+# a listed collector whose field is filled, so parallel collector PRs do not conflict here. Never add a name; write the
+# field instead.
 SD_AUTO_DETECTION_BACKLOG = frozenset({
-    'coredns', 'dnsdist', 'dnsmasq', 'fluentd', 'hdfs', 'k8s_kubelet', 'k8s_kubeproxy',
-    'logstash', 'openvpn', 'pika', 'powerdns', 'powerdns_recursor',
-    'proxysql', 'rabbitmq', 'supervisord', 'tengine', 'traefik', 'unbound', 'vernemq',
+    'coredns',
+    'dnsdist',
+    'dnsmasq',
+    'fluentd',
+    'hdfs',
+    'k8s_kubelet',
+    'k8s_kubeproxy',
+    'logstash',
+    'openvpn',
+    'pika',
+    'powerdns',
+    'powerdns_recursor',
+    'proxysql',
+    'rabbitmq',
+    'supervisord',
+    'tengine',
+    'traefik',
+    'unbound',
+    'vernemq',
 })
 
 # Fields whose text reaches the page as Markdown or as a heading or table cell that the generator does not escape
@@ -206,9 +223,6 @@ class ServiceDiscoveryClaimsTest(unittest.TestCase):
             'service-discovery covers these collectors but their auto_detection is empty, so the page claims they are '
             'not auto-detected; describe the discoverer and the rule file (see '
             '.agents/skills/collectors-metadata-yaml/overview.md, section 6)')
-        self.assertEqual(
-            SD_AUTO_DETECTION_BACKLOG - empty, set(),
-            'SD_AUTO_DETECTION_BACKLOG lists a collector whose auto_detection is now filled; remove it')
 
 
 class CollectorLimitsRenderingTest(unittest.TestCase):
