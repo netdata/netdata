@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import traceback
 
 import pytest
 from build import scratch_root
@@ -31,6 +32,9 @@ PROMETHEUS_MODULE = CONTRACT["reference"]["module"]
 HELPERS = ("query", "kernel", "frontend", "protocol")
 # What a run can lack. Each maps to the checks that need it through the `needs` of a test group.
 INPUTS = ("helpers", "go", "prometheus", "testdata", "rustfmt", "library", "cc")
+# Decoding caches of the comparison modules (module, function). A check run in this process empties them when it
+# ends; full, each holds about 300 MB, which a worker would otherwise keep for the rest of the session.
+CACHES = (("compare", "_bits"), ("compare", "_byte_value"), ("query", "_byte_base64"))
 
 
 def pytest_addoption(parser):
@@ -132,7 +136,7 @@ class ScriptFailed(pytest.fail.Exception):
 
 
 class Toolbox:
-    """Locates the inputs once per session and runs harness scripts with them."""
+    """Locates the inputs once per session and runs harness scripts and harness code with them."""
 
     def __init__(self, config):
         self.config = config
@@ -423,34 +427,54 @@ class Toolbox:
             raise ScriptFailed(f"{script} exited {done.returncode}\n$ {' '.join(command)}\n{tail}", output)
         return done.stdout
 
-    def capture(self, name, script, arguments):
-        """Run a capture once per session and return the directory it reports.
+    def reported(self, script, arguments):
+        """Run a capture script; return the directory the last JSON line it prints reports."""
+        output = self.run(script, *arguments)
+        for line in reversed(output.splitlines()):
+            try:
+                report = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(report, dict):
+                directory = next((report[key] for key in ("capture", "capture_directory", "reference", "directory")
+                                  if isinstance(report.get(key), str)), None)
+                if directory:
+                    return directory
+        raise ScriptFailed(f"{script} did not report a capture directory", output)
 
-        arguments is called only when the capture has to run, so the captures it depends on run first.
-        A failed capture is remembered and fails every test that needs it, with the same message.
+    def call(self, function):
+        """Run harness code in this process and return what it returns.
+
+        An exception from it, SkipTest and SystemExit included, fails the calling test with the formatted traceback.
+        The exception is not kept: its frames would keep the data the code loaded alive. With --pdb it is raised as
+        is, for post-mortem debugging.
+        """
+        try:
+            return function()
+        except (Exception, SystemExit) as error:
+            if self.config.getoption("usepdb"):
+                raise
+            text = "".join(traceback.format_exception(error)).rstrip()
+        finally:
+            for module, name in CACHES:
+                if module in sys.modules:
+                    getattr(sys.modules[module], name).cache_clear()
+        # Raised outside the except clause, so the new failure does not chain to the original exception.
+        pytest.fail(text, pytrace=False)
+
+    def capture(self, name, produce):
+        """Run a capture once per session and return the directory produce() returns.
+
+        produce is called only when the capture has to run, so the captures it depends on run first.
+        A failed capture is remembered as text and fails every test that needs it, with the same message.
         """
         if name not in self._captures:
             try:
-                output = self.run(script, *arguments())
-            except ScriptFailed as failure:
-                self._captures[name] = ScriptFailed(f"the capture for {name} failed: {failure}", failure.output)
-            else:
-                self._captures[name] = ScriptFailed(
-                    f"the capture for {name} ({script}) did not report a capture directory", output)
-                for line in reversed(output.splitlines()):
-                    try:
-                        report = json.loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(report, dict):
-                        directory = next((report[key] for key in ("capture", "capture_directory", "reference",
-                                                                  "directory")
-                                          if isinstance(report.get(key), str)), None)
-                        if directory:
-                            self._captures[name] = directory
-                            break
-        if isinstance(self._captures[name], ScriptFailed):
-            raise self._captures[name]
+                self._captures[name] = Path(self.call(produce))
+            except pytest.fail.Exception as failure:
+                self._captures[name] = f"the capture for {name} failed: {failure.msg}"
+        if isinstance(self._captures[name], str):
+            pytest.fail(self._captures[name], pytrace=False)
         return self._captures[name]
 
 

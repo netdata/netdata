@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """One table of query case lists: capture Prometheus's answers, replay them against the query helper.
 
 Each row names a case list (a module, its producer functions and their arguments) and how its answers are compared.
@@ -6,17 +5,12 @@ A capture asks the oracle's `--cases` mode (`cursor_calls.capture`) for every ca
 cases the capture holds to the query helper at one page size and compares the answers; the producers run only at
 capture time. The replay passes when its failing ids equal the ids recorded for the row in `known_differences.json`,
 apart from class R (cases whose verdict changes with Prometheus's answer from run to run, left out of the verdict).
-The "classes" object of that file describes every class of difference it records.
-
-    case_lists.py --list
-    case_lists.py --capture NAME --upstream DIR --oracle ORACLE [--input NAME=DIR] [--output DIR]
-    case_lists.py --replay NAME --reference DIR --binary HELPER --oracle ORACLE --page-size N[,N...] [--output DIR]
-                  [--keep]
+The "classes" object of that file describes every class of difference it records. The test driver
+(`test_conformance.py`) calls `capture` and `replay` in its own process.
 
 A failing id is a case whose answer differs, a case the helper answers "unsupported", and, for a row with
 `strict_bits`, a case with a paired binary64 difference.
 """
-import argparse
 import base64
 import hashlib
 import json
@@ -372,7 +366,11 @@ def cases(row, inputs):
 # -- capture and replay ---------------------------------------------------------------------------------------------
 
 def capture(row, upstream, oracle, inputs, output=None):
+    """Capture one row; `inputs` maps each name in `row.inputs` to the directory of that capture."""
     started = time.monotonic()
+    if set(inputs) != set(row.inputs):
+        raise ValueError(f"{row.name} needs the inputs {sorted(row.inputs)}, got {sorted(inputs)}")
+    inputs = {name: str(directory(path)) for name, path in inputs.items()}
     rows = cases(row, inputs | {"upstream": str(directory(upstream))})
     reference = cursor_calls.capture(upstream, oracle, rows, subject="case-list",
                                      construction_errors=row.construction_errors, result_validator=row.validator,
@@ -584,6 +582,9 @@ def rerun_hint(name, page_size):
 def replay(row, reference, binary, oracle, page_sizes, output=None, keep=False):
     """Replay one capture at each page size, from one loaded reference; one summary per page size."""
     started = time.monotonic()
+    if not page_sizes or any(type(size) is not int or size < 1 for size in page_sizes) or (
+            len(set(page_sizes)) != len(page_sizes)):
+        raise ValueError(f"page sizes must be distinct positive integers, got {page_sizes}")
     reference = directory(reference)
     binary = Path(binary).resolve(strict=True)
     task = directory(tempfile.mkdtemp(prefix="case-list-replay-", dir=directory(output or scratch_root())))
@@ -635,65 +636,3 @@ def replay(row, reference, binary, oracle, page_sizes, output=None, keep=False):
                 (page / name).unlink(missing_ok=True)
         summaries.append(summary)
     return summaries
-
-
-def parse_inputs(values):
-    out = {}
-    for value in values:
-        name, _, path = value.partition("=")
-        if not name or not path:
-            raise SystemExit(f"--input expects NAME=DIR, got {value!r}")
-        out[name] = str(directory(path))
-    return out
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    action = parser.add_mutually_exclusive_group(required=True)
-    action.add_argument("--list", action="store_true", help="print the row names")
-    action.add_argument("--capture", metavar="NAME")
-    action.add_argument("--replay", metavar="NAME")
-    parser.add_argument("--upstream", help="the pinned Prometheus sources (capture)")
-    parser.add_argument("--reference", help="a capture of the same row (replay)")
-    parser.add_argument("--binary", help="the query helper program (replay)")
-    parser.add_argument("--oracle", help="the oracle built by build.py: it answers the cases (capture) and analyses "
-                        "expressions and answers re-checks (replay); a replay needs the oracle of its capture")
-    parser.add_argument("--page-size", default="1024", help="one page size, or several separated by commas (replay)")
-    parser.add_argument("--input", action="append", default=[], help="NAME=DIR: another capture a row needs")
-    parser.add_argument("--output", help="directory for the capture or the replay evidence (default: the scratch root)")
-    parser.add_argument("--keep", action="store_true", help="keep the helper's input and output of a passing replay")
-    args = parser.parse_args()
-    if args.list:
-        print("\n".join(row.name for row in ROWS))
-        return 0
-    name = args.capture or args.replay
-    if name not in BY_NAME:
-        parser.error(f"no row named {name}; see --list")
-    row, inputs = BY_NAME[name], parse_inputs(args.input)
-    if args.capture:
-        missing = set(row.inputs) - set(inputs)
-        if missing:
-            parser.error(f"{name} needs --input for: {', '.join(sorted(missing))}")
-        if not (args.upstream and args.oracle):
-            parser.error("--capture needs --upstream and --oracle")
-        print(json.dumps(capture(row, args.upstream, args.oracle, inputs, args.output)), flush=True)
-        return 0
-    if not (args.reference and args.binary and args.oracle):
-        parser.error("--replay needs --reference, --binary and --oracle")
-    try:
-        page_sizes = [int(size) for size in args.page_size.split(",")]
-    except ValueError:
-        parser.error("--page-size expects integers separated by commas")
-    if not page_sizes or min(page_sizes) < 1 or len(set(page_sizes)) != len(page_sizes):
-        parser.error("--page-size expects distinct positive integers")
-    summaries = replay(row, args.reference, args.binary, args.oracle, page_sizes, args.output, args.keep)
-    for summary in summaries:
-        print(json.dumps(summary), flush=True)
-    for summary in summaries:
-        if "message" in summary:
-            print(summary["message"], flush=True)
-    return int(any("message" in summary for summary in summaries))
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Every conformance test group, driven through its capture and replay scripts.
+"""Every conformance test group, driven through its capture and replay scripts, and the query case lists.
 
 A test group has a capture (run Prometheus, store what it answers) and a replay (give the same inputs to the Rust
 engine through a helper program, compare the answers). Arguments name their inputs in braces:
@@ -12,20 +12,20 @@ engine through a helper program, compare the answers). Arguments name their inpu
     {output}                                 a fresh directory for this test
     {here}                                   this directory
 
-The query case lists of `case_lists.py` are tested one list and page size at a time; a list passes when its failing
-cases are exactly those recorded in `known_differences.json`, whose "classes" object describes each kind of difference.
+The query case lists of `case_lists.py` are captured and replayed in this process, and tested one list and page size
+at a time; a list passes when its failing cases are exactly those recorded in `known_differences.json`, whose
+"classes" object describes each kind of difference.
 
 Every group must pass: a known difference of a query case list is recorded per case, not as a failing group.
 """
 from dataclasses import dataclass
-import json
 import re
 import warnings
 
 import pytest
 
 import case_lists
-from conftest import INPUTS, ScriptFailed, together
+from conftest import INPUTS, together
 
 HELPERS = ("helpers",)
 GO = ("helpers", "go")
@@ -163,9 +163,9 @@ def fill(toolbox, group, arguments, tmp_path, page_size=None):
     def value(match):
         key = match.group(1)
         if key == "capture":
-            return captured(toolbox, group, tmp_path)
+            return str(captured(toolbox, group, tmp_path))
         if key.startswith("capture:"):
-            return captured(toolbox, BY_NAME[key[8:]], tmp_path)
+            return str(captured(toolbox, BY_NAME[key[8:]], tmp_path))
         return values[key]
 
     return [PLACEHOLDER.sub(value, argument) for argument in arguments]
@@ -173,7 +173,7 @@ def fill(toolbox, group, arguments, tmp_path, page_size=None):
 
 def captured(toolbox, group, tmp_path):
     script, *arguments = group.capture
-    return toolbox.capture(group.name, script, lambda: fill(toolbox, group, arguments, tmp_path))
+    return toolbox.capture(group.name, lambda: toolbox.reported(script, fill(toolbox, group, arguments, tmp_path)))
 
 
 def replay(toolbox, group, tmp_path, page_size=None):
@@ -192,33 +192,29 @@ def test_group(toolbox, group, tmp_path):
     replay(toolbox, group, tmp_path)
 
 
-REPLAYS = {}  # row name -> ({page size: summary}, the replay's ScriptFailed or None)
+REPLAYS = {}  # row name -> {page size: summary}, or the replay's failure as text
 
 
 def replayed(toolbox, row, tmp_path):
-    """Replay a list at every page size of this run, once: one process loads and checks its reference once."""
+    """Replay a list at every page size of this run, once: its reference is loaded and checked once."""
     if row.name not in REPLAYS:
         values = toolbox.values(REFERENCES)
-        inputs = [f"--input={name}={captured(toolbox, BY_NAME[name], tmp_path)}" for name in row.inputs]
+        inputs = {name: captured(toolbox, BY_NAME[name], tmp_path) for name in row.inputs}
         # The evidence of this run lives in its scratch directory, removed at the end unless --promql-keep.
         scratch = re.sub(r"[^\w.-]", "_", row.name)
-        capture = toolbox.capture(f"case list {row.name}", "case_lists.py", lambda: [
-            "--capture", row.name, "--upstream", values["upstream"], "--oracle", values["oracle"], *inputs,
-            "--output", str(toolbox.scratch(f"list-{scratch}"))])
-        arguments = ["--replay", row.name, "--reference", capture, "--binary", values["query"], "--oracle",
-                     values["oracle"], "--page-size", ",".join(map(str, toolbox.config.promql_pages)),
-                     "--output", str(toolbox.scratch(f"list-{scratch}-replay")),
-                     *(["--keep"] if toolbox.config.getoption("--promql-keep") else [])]
-        failure = None
+        reference = toolbox.capture(f"case list {row.name}", lambda: case_lists.capture(
+            row, values["upstream"], values["oracle"], inputs, toolbox.scratch(f"list-{scratch}"))["capture"])
         try:
-            output = toolbox.run("case_lists.py", *arguments)
-        except ScriptFailed as error:
-            # An unexpected verdict exits 1 after printing every page's summary; a page without one is a crash.
-            output, failure = error.output, error
-        summaries = [json.loads(line) for line in output.splitlines() if line.startswith('{"list": ')]
-        REPLAYS[row.name] = ({summary["page_size"]: summary for summary in summaries}, failure)
-    summaries, failure = REPLAYS[row.name]
-    return summaries, failure
+            summaries = toolbox.call(lambda: case_lists.replay(
+                row, reference, values["query"], values["oracle"], toolbox.config.promql_pages,
+                toolbox.scratch(f"list-{scratch}-replay"), toolbox.config.getoption("--promql-keep")))
+        except pytest.fail.Exception as failure:
+            REPLAYS[row.name] = failure.msg
+        else:
+            REPLAYS[row.name] = {summary["page_size"]: summary for summary in summaries}
+    if isinstance(REPLAYS[row.name], str):
+        pytest.fail(REPLAYS[row.name], pytrace=False)
+    return REPLAYS[row.name]
 
 
 @pytest.mark.parametrize("row", [
@@ -226,10 +222,7 @@ def replayed(toolbox, row, tmp_path):
     for row in case_lists.ROWS])
 def test_case_list(toolbox, row, page_size, tmp_path):
     toolbox.need(*REFERENCES)
-    summaries, failure = replayed(toolbox, row, tmp_path)
-    if page_size not in summaries:
-        raise failure or ScriptFailed(f"case_lists.py printed no summary for page size {page_size}")
-    summary = summaries[page_size]
+    summary = replayed(toolbox, row, tmp_path)[page_size]
     if summary["varying"]:
         warnings.warn(f"{row.name} at page size {page_size}: the verdict of these cases changes with Prometheus's "
                       f"answer from one run to the next; record them under R in known_differences.json: "
