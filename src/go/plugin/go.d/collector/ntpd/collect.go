@@ -6,123 +6,95 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/netip"
-	"time"
 )
 
-const findPeersEvery = 3 * time.Minute
-
-// Check discovers the same peer inventory as Collect, but only needs to read
-// peer measurements if the system response alone cannot establish readiness.
-func (c *Collector) collect(ctx context.Context, checkOnly bool) error {
-	if err := ctx.Err(); err != nil {
+// check succeeds when ntpd reports at least one usable system or peer variable. It writes no metrics, and the
+// first collection reads the peers it discovers.
+func (c *Collector) check(ctx context.Context) error {
+	system, err := c.readSystem(ctx)
+	if err != nil {
 		return err
 	}
-	if c.client == nil {
-		client, err := c.newClient(c.Config)
-		if err != nil {
-			return fmt.Errorf("creating NTP client: %w", err)
-		}
-		c.client = client
-	}
-
-	info, err := c.client.systemInfo()
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if err != nil {
-		return fmt.Errorf("querying NTP system info: %w", err)
-	}
-	system := emptyReadings(systemVariables)
-	measured := system.read(systemVariables, info)
 
 	if c.CollectPeers {
-		if now := c.now(); now.Sub(c.findPeersTime) > findPeersEvery {
-			if err := c.findPeers(ctx); err != nil {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				c.Limit("ntpd:peer-list", 1, time.Hour).Warning(err)
-			}
-			c.findPeersTime = now
+		if err := c.discoverPeersIfDue(ctx); err != nil {
+			return err
 		}
-		if checkOnly && measured {
-			return nil
-		}
-		if c.readPeers(ctx) {
-			measured = true
+		// Usable system variables confirm the daemon without reading its peers.
+		if !system.measured() {
+			c.readPeers(ctx)
 		}
 	}
 
+	return c.requireReadings(ctx, system)
+}
+
+func (c *Collector) collect(ctx context.Context) error {
+	system, err := c.readSystem(ctx)
+	if err != nil {
+		return err
+	}
+
+	if c.CollectPeers {
+		if err := c.discoverPeersIfDue(ctx); err != nil {
+			return err
+		}
+		c.readPeers(ctx)
+	}
+
+	if err := c.requireReadings(ctx, system); err != nil {
+		return err
+	}
+
+	c.writeMetrics(system)
+
+	return nil
+}
+
+func (c *Collector) readSystem(ctx context.Context) (readings, error) {
+	if err := c.connect(ctx); err != nil {
+		return nil, err
+	}
+
+	vars, err := c.client.systemVariables()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("query ntpd system variables: %w", err)
+	}
+
+	system := newReadings(len(systemFields))
+	system.update(systemFields, vars)
+
+	return system, nil
+}
+
+// connect creates the client on first use. It is kept until Cleanup.
+func (c *Collector) connect(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !measured {
-		return errors.New("no metrics collected")
+	if c.client != nil {
+		return nil
 	}
-	if !checkOnly {
-		c.writeMetrics(system)
-	}
-	return nil
-}
 
-func (c *Collector) findPeers(ctx context.Context) error {
-	ids, err := c.client.peerIDs()
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
+	client, err := c.newClient(c.Config)
 	if err != nil {
-		// Suspend polling until the next refresh, but keep the known peers as gaps.
-		c.peerIDs = nil
-		return fmt.Errorf("querying NTP peers: %w", err)
+		return fmt.Errorf("connect to ntpd: %w", err)
 	}
+	c.client = client
 
-	peers := make(map[string]*peer)
-	var active []uint16
-	for _, id := range ids {
-		info, err := c.client.peerInfo(id)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err != nil {
-			c.Debugf("querying NTP peer %d during discovery: %v", id, err)
-			continue
-		}
-		addr, err := netip.ParseAddr(info["srcadr"])
-		if err != nil || c.peerIPAddrFilter.Contains(addr) {
-			continue
-		}
-
-		key := addr.String()
-		if peers[key] == nil {
-			peers[key] = c.newPeer(key)
-		}
-		active = append(active, id)
-	}
-
-	c.peers, c.peerIDs = peers, active
 	return nil
 }
 
-func (c *Collector) readPeers(ctx context.Context) bool {
-	for _, p := range c.peers {
-		p.values.reset()
+// requireReadings fails a cycle that was canceled or has no usable value.
+func (c *Collector) requireReadings(ctx context.Context, system readings) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	var measured bool
-	for _, id := range c.peerIDs {
-		if ctx.Err() != nil {
-			break
-		}
-		info, err := c.client.peerInfo(id)
-		if err != nil {
-			c.Limit("ntpd:peer-info", 1, time.Hour).Warningf("querying NTP peer %d: %v", id, err)
-			continue
-		}
-		// An association can change address between discoveries. Only publish
-		// measurements for addresses in the current inventory.
-		if p := c.peers[info["srcadr"]]; p != nil && p.values.read(peerVariables, info) {
-			measured = true
-		}
+	if !system.measured() && !c.peersMeasured() {
+		return errors.New("ntpd reports no usable system or peer variables")
 	}
-	return measured
+	return nil
 }
