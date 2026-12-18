@@ -15,7 +15,10 @@ var (
 		"backend_reuse", "backend_recycle", "backend_retry", "backend_req",
 		"esi_errors", "esi_warnings", "uptime",
 	}
-	mgtFields     = []string{"uptime"}
+	mgtFields = []string{
+		"uptime",
+		"child_start", "child_exit", "child_stop", "child_died", "child_dump", "child_panic",
+	}
 	backendFields = []string{"bereq_hdrbytes", "bereq_bodybytes", "beresp_hdrbytes", "beresp_bodybytes"}
 	storageFields = []string{"g_space", "g_bytes", "g_alloc"}
 )
