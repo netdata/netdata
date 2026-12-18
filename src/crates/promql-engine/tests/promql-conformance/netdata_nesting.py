@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Generate typed aggregate/function/operator compositions on fixed single- and multi-series inputs."""
 import reference_json
 
@@ -6,6 +5,8 @@ from itertools import product
 from pathlib import Path
 import random
 import re
+
+from verdict import Verdict
 
 
 AGGREGATES = "sum avg min max count group stddev stdvar topk bottomk quantile count_values limitk limit_ratio".split()
@@ -202,18 +203,18 @@ def capture_references(original, insertion, scratch):
     (scratch / "netdata-nesting-capture.json.gz").write_bytes(gzip.compress(data, mtime=0))
 
 
-def main():
-    import argparse
+def check(binary, *, page_size):
+    """Replay the generated compositions through the query helper `binary` against the stored nesting capture.
+
+    The insertion-order answers decide, and a bit difference or an answer that became an error fails too; the
+    comparison with the unmodified oracle's answers is only counted in the summary.
+    """
     import gzip
     import json
     from netdata_composition import execute
     from query import qualify_outputs
     from upstream_inventory import REFERENCE
 
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("fixture", type=Path)
-    parser.add_argument("--page-size", type=int, default=17)
-    args = parser.parse_args()
     with gzip.open(reference_json.fixture_path("netdata-composition-capture.json.gz"), "rt") as source:
         groups = requests(json.load(source)["datasets"])
     with gzip.open(reference_json.fixture_path("netdata-nesting-capture.json.gz"), "rt") as source:
@@ -235,17 +236,15 @@ def main():
             policy.append(entry | {"result": alternatives[0] if alternatives else original})
     if len(raw) != len(capture["results"]):
         raise ValueError("reference contains stale cases")
-    responses = execute(args.fixture, groups, args.page_size)
+    responses = execute(Path(binary), groups, page_size)
     original, actual = qualify_outputs(raw, responses)
     inserted, _ = qualify_outputs(policy, responses)
     lost = [e["request"]["id"] for e in raw if e["result"]["kind"] != "error"
             and actual.get(e["request"]["id"], {}).get("kind", "error") == "error"]
-    print(json.dumps(dict(required=len(raw), raw_failures=original["semantic_failures"],
-                          raw_bits=original["bitwise_differences"], insertion_failures=inserted["semantic_failures"],
-                          insertion_bits=inserted["bitwise_differences"], open=inserted["open"],
-                          success_to_error=lost)))
-    return 0 if inserted["semantic_pass"] and inserted["bitwise_pass"] and not lost else 1
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+    decided = {"semantic_pass": inserted["semantic_pass"] and not lost,
+               "bitwise_pass": inserted["bitwise_pass"] and not lost}
+    return Verdict.from_report(decided, [*inserted["semantic_failures"], *inserted["open"], *lost],
+                               [difference["id"] for difference in inserted["bitwise_differences"]], cases=len(raw),
+                               summary={"raw_failures": len(original["semantic_failures"]),
+                                        "raw_bit_differences": len(original["bitwise_differences"]),
+                                        "success_to_error": len(lost)})

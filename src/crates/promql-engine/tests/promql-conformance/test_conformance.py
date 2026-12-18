@@ -157,11 +157,13 @@ GROUPS = [
           check=lambda run: module("protocol_primitives").check(run.helper("protocol"), output=run.output,
                                                                 reference=module("protocol_primitives").API_LIMITS),
           needs=HELPERS),
-    Script("testdata_digests", ("reference_json.py",), needs=TESTDATA),
-    Script("netdata_composition", ("netdata_composition.py", "{query}", "--page-size", "{page}"), paged=True,
-           needs=TESTDATA),
-    Script("netdata_nesting", ("netdata_nesting.py", "{query}", "--page-size", "{page}"), paged=True,
-           needs=TESTDATA),
+    # These three are the CI workflow's selection (.github/workflows/promql-conformance.yml).
+    Group("testdata_digests", check=lambda run: module("reference_json").verify_digests(), needs=TESTDATA),
+    Group("netdata_composition",
+          check=lambda run: module("netdata_composition").check(run.helper("query"), page_size=run.page),
+          paged=True, strict_bits=True, needs=TESTDATA),
+    Group("netdata_nesting", check=lambda run: module("netdata_nesting").check(run.helper("query"), page_size=run.page),
+          paged=True, strict_bits=True, needs=TESTDATA),
 
     # Queries with a script of their own; the other query case lists are the rows of test_case_list below.
     Group("preprocessing_flags",

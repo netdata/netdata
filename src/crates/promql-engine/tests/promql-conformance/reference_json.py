@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Read conformance reference documents in their stored representation."""
 import gzip
 import hashlib
@@ -7,6 +6,8 @@ import os
 from pathlib import Path
 import sys
 from unittest import SkipTest
+
+from verdict import Verdict
 
 
 class MissingTestdata(SystemExit, SkipTest):
@@ -50,11 +51,9 @@ def store(path, document):
     Path(path).write_bytes(gzip.compress(data, compresslevel=9, mtime=0))
 
 
-if __name__ == "__main__":
-    pins = Path(__file__).with_name("testdata.sha256").read_text().splitlines()
-    for pin in pins:
-        expected, name = pin.split()
-        path = fixture_path(name)
-        if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
-            raise ValueError(f"PromQL fixture digest changed: {path}")
-    print(f"Verified {len(pins)} external PromQL fixtures")
+def verify_digests():
+    """Check every test data file pinned in testdata.sha256 against its digest; a changed file fails by name."""
+    pins = [pin.split() for pin in Path(__file__).with_name("testdata.sha256").read_text().splitlines()]
+    changed = [name for expected, name in pins
+               if hashlib.sha256(fixture_path(name).read_bytes()).hexdigest() != expected]
+    return Verdict(cases=len(pins), failing=tuple(changed))

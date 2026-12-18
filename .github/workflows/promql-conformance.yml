@@ -22,7 +22,6 @@ jobs:
     timeout-minutes: 45
     env:
       NETDATA_PROMQL_TESTDATA_REQUIRED: '1'
-      CARGO_PROFILE_RELEASE_LTO: 'off' # Fat LTO would dominate the job's build time.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Fetch PromQL testdata
@@ -32,12 +31,16 @@ jobs:
           ref: 7699996d92025ae061e6f8bc21ae0229f28bd194 # netdata/testdata#28
           path: src/go/testdata
           sparse-checkout: promql
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install pytest
+        run: python3 -m pip install pytest==9.1.1
       - name: Verify and replay external references
         working-directory: src/crates/promql-engine
         run: |
-          cases=tests/promql-conformance
-          python3 "$cases/reference_json.py"
-          cargo test --release --locked --features fixtures original_upstream_all_bucket_expectations_match_exact_bits
-          cargo build --release --locked --features fixtures,qualification --bin promql-query-fixture
-          python3 "$cases/netdata_composition.py" ../target/release/promql-query-fixture
-          python3 "$cases/netdata_nesting.py" ../target/release/promql-query-fixture
+          cargo test --locked --features fixtures original_upstream_all_bucket_expectations_match_exact_bits
+          cargo build --locked --features fixtures,qualification --bins
+          python3 -m pytest tests/promql-conformance/test_conformance.py --promql-require helpers,testdata \
+            -k 'testdata_digests or netdata_composition or netdata_nesting'

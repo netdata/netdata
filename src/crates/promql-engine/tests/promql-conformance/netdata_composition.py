@@ -1,14 +1,13 @@
-#!/usr/bin/env python3
 """Replay the private HTTP composition sweep on deterministic Netdata-shaped series."""
 import reference_json
 
-import argparse
 import gzip
 import json
 from pathlib import Path
 import subprocess
 
 from query import checked_candidate_ids, dataset_hex, qualify_outputs, request_hex
+from verdict import Verdict
 
 
 def execute(fixture, groups, page_size):
@@ -23,11 +22,8 @@ def execute(fixture, groups, page_size):
     return checked_candidate_ids([json.loads(line) for line in result.stdout.splitlines()], groups.values())
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("fixture", type=Path)
-    parser.add_argument("--page-size", type=int, default=17)
-    args = parser.parse_args()
+def check(binary, *, page_size):
+    """Replay the stored sweep through the query helper `binary`; a bit difference fails too."""
     queries = json.loads(reference_json.fixture_path("netdata-composition-queries.json").read_bytes())
     with gzip.open(reference_json.fixture_path("netdata-composition-capture.json.gz"), "rt") as source:
         capture = json.load(source)
@@ -50,14 +46,10 @@ def main():
     if len(capture["expected"]) != len(entries):
         raise ValueError("composition reference roster changed")
 
-    responses = execute(args.fixture, groups, args.page_size)
+    responses = execute(Path(binary), groups, page_size)
     report, actual = qualify_outputs(entries, responses)
     lost = [entry["request"]["id"] for entry in entries if entry["result"]["kind"] != "error"
             and actual.get(entry["request"]["id"], {}).get("kind", "error") == "error"]
-    print(json.dumps({key: report[key] for key in ("required", "passed", "open", "semantic_failures",
-                                                   "bitwise_differences")} | {"success_to_error": lost}))
-    return 0 if report["semantic_pass"] and report["bitwise_pass"] else 1
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+    return Verdict.from_report(report, [*report["semantic_failures"], *report["open"]],
+                               [difference["id"] for difference in report["bitwise_differences"]],
+                               cases=report["required"], summary={"passed": report["passed"], "success_to_error": lost})
