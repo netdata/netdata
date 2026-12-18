@@ -24,12 +24,29 @@ func TestArtifacts(t *testing.T) {
 	collecttest.AssertChartTemplateSchema(t, template)
 	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, template, nil)
 	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, template)
-	collecttest.AssertHealthAlertsMatchMetadataWith(t, health, metadata, collecttest.HealthAlertsCheck{ChartTemplate: template})
+	collecttest.AssertHealthAlertsMatchMetadataWith(
+		t,
+		health,
+		metadata,
+		collecttest.HealthAlertsCheck{
+			ChartTemplate: template,
+		},
+	)
 }
 
 func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
-	// The form already sets a nonzero retry interval for jobs added in the UI.
-	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["proxysql"], New().Config, "autodetection_retry")
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["proxysql"], New().Config)
+}
+
+func TestConfigSchemaMatchesMetadata(t *testing.T) {
+	collecttest.AssertConfigSchemaMatchesMetadataWith(
+		t,
+		"config_schema.json",
+		"metadata.yaml",
+		collecttest.ConfigSchemaCheck{
+			Defaults: true,
+		},
+	)
 }
 
 // Check the labels the planner actually promotes, including single-dimension measure sets.

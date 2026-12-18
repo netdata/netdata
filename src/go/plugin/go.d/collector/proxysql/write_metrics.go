@@ -9,18 +9,18 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
+// writeVariable writes a stats_mysql_global or stats_memory_metrics row when its variable is charted.
 func (m *metrics) writeVariable(r row) {
 	name := r["Variable_Name"]
-	if g := m.gauges[name]; g != nil {
+	if g := m.variableGauges[name]; g != nil {
 		g.Observe(number(r["Variable_Value"]))
-	} else if c := m.counters[name]; c != nil {
+	} else if c := m.variableCounters[name]; c != nil {
 		c.ObserveTotal(number(r["Variable_Value"]))
 	}
 }
 
+// writeCommand writes a stats_mysql_commands_counters row. A row without every known column is skipped.
 func (m *metrics) writeCommand(r row) {
-	command := r["Command"]
-	// Declare and populate fields from the same column list, independent of SQL column order.
 	var values [len(commandColumns)]metrix.SampleValue
 	for i, column := range commandColumns {
 		v, ok := r[column]
@@ -29,15 +29,22 @@ func (m *metrics) writeCommand(r row) {
 		}
 		values[i] = number(v)
 	}
-	m.commands.WithLabelValues(command).ObserveTotalPoint(metrix.MeasureSetPoint{Values: values[:]})
+	m.commands.WithLabelValues(r["Command"]).ObserveTotalPoint(metrix.MeasureSetPoint{
+		Values: values[:],
+	})
 }
 
+// writeUser writes a stats_mysql_users row.
 func (m *metrics) writeUser(r row) {
-	labels := []metrix.LabelSet{m.meter.LabelSet(metrix.Label{Key: "user", Value: r["username"]})}
 	used, ok := r["frontend_connections"]
 	if !ok {
 		return
 	}
+	// One slice for every observation of the row: a variadic argument per call would allocate each time.
+	labels := []metrix.LabelSet{m.meter.LabelSet(metrix.Label{
+		Key:   "user",
+		Value: r["username"],
+	})}
 	count := parseInt(used)
 	m.userConnections.Observe(float64(count), labels...)
 	if limit, ok := r["frontend_max_connections"]; ok {
@@ -45,22 +52,35 @@ func (m *metrics) writeUser(r row) {
 	}
 }
 
-type statusCounts [len(backendStatuses)]metrix.SampleValue
+// backendStatusCounts counts the backends of a hostgroup in each of backendStatuses.
+type backendStatusCounts [len(backendStatuses)]metrix.SampleValue
 
-func (m *metrics) writeBackend(r row, groups map[string]*statusCounts) {
+// writeBackend writes a stats_mysql_connection_pool row and counts its status for its hostgroup.
+func (m *metrics) writeBackend(r row, hostgroups map[string]*backendStatusCounts) {
+	// The hostgroup column is "hostgroup" or "hg".
 	hg := r["hostgroup"]
 	if hg == "" {
 		hg = r["hg"]
 	}
 	labels := []metrix.LabelSet{m.meter.LabelSet(
-		metrix.Label{Key: "hostgroup", Value: hg},
-		metrix.Label{Key: "host", Value: r["srv_host"]},
-		metrix.Label{Key: "port", Value: r["srv_port"]},
+		metrix.Label{
+			Key:   "hostgroup",
+			Value: hg,
+		},
+		metrix.Label{
+			Key:   "host",
+			Value: r["srv_host"],
+		},
+		metrix.Label{
+			Key:   "port",
+			Value: r["srv_port"],
+		},
 	)}
-	counts := groups[hg]
+
+	counts := hostgroups[hg]
 	if counts == nil {
-		counts = &statusCounts{}
-		groups[hg] = counts
+		counts = &backendStatusCounts{}
+		hostgroups[hg] = counts
 	}
 	if status, ok := r["status"]; ok {
 		status = strings.ToLower(status)
@@ -101,10 +121,16 @@ func (m *metrics) writeBackend(r row, groups map[string]*statusCounts) {
 	}
 }
 
-func (m *metrics) writeHostgroups(groups map[string]*statusCounts) {
-	for group, counts := range groups {
-		labels := m.meter.LabelSet(metrix.Label{Key: "hostgroup", Value: group})
-		m.hostgroupBackends.ObservePoint(metrix.MeasureSetPoint{Values: counts[:]}, labels)
+// writeHostgroups writes the backend status counts of every hostgroup seen in this collection.
+func (m *metrics) writeHostgroups(hostgroups map[string]*backendStatusCounts) {
+	for hg, counts := range hostgroups {
+		labels := m.meter.LabelSet(metrix.Label{
+			Key:   "hostgroup",
+			Value: hg,
+		})
+		m.hostgroupBackends.ObservePoint(metrix.MeasureSetPoint{
+			Values: counts[:],
+		}, labels)
 	}
 }
 
@@ -115,7 +141,7 @@ func parseInt(s string) int64 {
 	return n
 }
 
-// Preserve whole percentages and the zero reading for a zero connection limit.
+// calcPercentage returns a whole percentage, and zero for a zero limit.
 func calcPercentage(value, total int64) int64 {
 	if total == 0 {
 		return 0

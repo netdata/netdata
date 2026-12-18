@@ -3,6 +3,7 @@
 package proxysql
 
 import (
+	"errors"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
@@ -23,12 +24,12 @@ func defaultConfig() Config {
 }
 
 type Config struct {
-	Vnode              string           `yaml:"vnode,omitempty" json:"vnode"`
-	UpdateEvery        int              `yaml:"update_every,omitempty" json:"update_every"`
+	Vnode              string           `yaml:"vnode,omitempty"               json:"vnode"`
+	UpdateEvery        int              `yaml:"update_every,omitempty"        json:"update_every"`
 	AutoDetectionRetry int              `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	DSN                string           `yaml:"dsn" json:"dsn"`
-	Timeout            confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	Functions          FunctionsConfig  `yaml:"functions,omitempty" json:"functions"`
+	DSN                string           `yaml:"dsn"                           json:"dsn"`
+	Timeout            confopt.Duration `yaml:"timeout,omitempty"             json:"timeout"`
+	Functions          FunctionsConfig  `yaml:"functions,omitempty"           json:"functions"`
 }
 
 type FunctionsConfig struct {
@@ -36,9 +37,16 @@ type FunctionsConfig struct {
 }
 
 type TopQueriesConfig struct {
-	Disabled bool             `yaml:"disabled" json:"disabled"`
+	Disabled bool             `yaml:"disabled"          json:"disabled"`
 	Timeout  confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	Limit    int              `yaml:"limit,omitempty" json:"limit"`
+	Limit    int              `yaml:"limit,omitempty"   json:"limit"`
+}
+
+func (c Config) validateConfig() error {
+	if c.DSN == "" {
+		return errors.New("'dsn' not set")
+	}
+	return nil
 }
 
 func (c Config) topQueriesTimeout() time.Duration {

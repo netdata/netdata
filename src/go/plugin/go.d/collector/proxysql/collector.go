@@ -6,7 +6,7 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
-	"errors"
+	"fmt"
 	"sync"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
@@ -54,6 +54,7 @@ type Collector struct {
 	metrics *metrics
 	handler funcapi.MethodHandler
 
+	// dbMu guards db against the Top Queries Function, which reads it from another goroutine.
 	dbMu           sync.Mutex
 	db             *sql.DB
 	versionChecked bool
@@ -62,8 +63,8 @@ type Collector struct {
 func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(context.Context) error {
-	if c.DSN == "" {
-		return errors.New("dsn not set")
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
 	}
 	c.handler = proxysqlfunc.New(funcDeps{c}, proxysqlfunc.Config{
 		Disabled: c.Functions.TopQueries.Disabled,
@@ -73,17 +74,19 @@ func (c *Collector) Init(context.Context) error {
 	return nil
 }
 
+// Check reads the same tables as Collect and discards the rows: the metric store takes writes only inside a
+// collection cycle.
 func (c *Collector) Check(ctx context.Context) error {
 	return c.collect(ctx, false)
+}
+
+func (c *Collector) Collect(ctx context.Context) error {
+	return c.collect(ctx, true)
 }
 
 func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 
 func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
-
-func (c *Collector) Collect(ctx context.Context) error {
-	return c.collect(ctx, true)
-}
 
 func (c *Collector) Cleanup(ctx context.Context) {
 	if c.handler != nil {
@@ -96,7 +99,7 @@ func (c *Collector) Cleanup(ctx context.Context) {
 	c.versionChecked = false
 	if db != nil {
 		if err := db.Close(); err != nil {
-			c.Errorf("cleanup: error on closing the ProxySQL instance: %v", err)
+			c.Warningf("cleanup: close the ProxySQL connection: %v", err)
 		}
 	}
 }

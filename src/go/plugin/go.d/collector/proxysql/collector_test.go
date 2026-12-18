@@ -23,14 +23,19 @@ import (
 )
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, readFile(t, "testdata/config.json"), readFile(t, "testdata/config.yaml"))
+	collecttest.TestConfigurationSerialize(
+		t,
+		&Collector{},
+		readFile(t, "testdata/config.json"),
+		readFile(t, "testdata/config.yaml"),
+	)
 }
 
 func TestCollector_Init(t *testing.T) {
 	c := New()
 	require.NoError(t, c.Init(t.Context()))
 	c.DSN = ""
-	require.ErrorContains(t, c.Init(t.Context()), "dsn not set")
+	require.ErrorContains(t, c.Init(t.Context()), "'dsn' not set")
 }
 
 func TestCollector_Cleanup(t *testing.T) {
@@ -122,29 +127,49 @@ func TestCollector_Collect(t *testing.T) {
 	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 
 	reader := c.MetricStore().Read(metrix.ReadFlatten())
-	backend := metrix.Labels{"hostgroup": "10", "host": "back001-db-master", "port": "6001"}
+	backend := metrix.Labels{
+		"hostgroup": "10",
+		"host":      "back001-db-master",
+		"port":      "6001",
+	}
 	for name, tc := range map[string]struct {
 		labels metrix.Labels
 		want   float64
 	}{
-		"client_connections_connected":                {nil, 3},
-		"questions":                                   {nil, 100638067},
-		"queries_frontends_bytes_recv":                {nil, 7434816962},
-		"jemalloc_resident":                           {nil, 403759104},
-		"mysql_user_frontend_connections":             {metrix.Labels{"user": "second_user"}, 3},
-		"mysql_user_frontend_connections_utilization": {metrix.Labels{"user": "second_user"}, 20},
-		"mysql_command_total_cnt":                     {metrix.Labels{"command": "SELECT", "measure_field": "total_cnt"}, 68490650},
-		"mysql_command_total_time_us":                 {metrix.Labels{"command": "SELECT", "measure_field": "total_time_us"}, 4673958076637},
-		"mysql_command_cnt_100us":                     {metrix.Labels{"command": "SELECT", "measure_field": "cnt_100us"}, 32185976},
-		"mysql_command_cnt_infs":                      {metrix.Labels{"command": "SELECT", "measure_field": "cnt_infs"}, 1870},
-		"backend_connections_free":                    {backend, 423},
-		"backend_connections_used":                    {backend, 69},
-		"backend_connections_ok":                      {backend, 524},
-		"backend_connections_err":                     {backend, 0},
-		"backend_bytes_sent":                          {backend, 9858463664},
-		"backend_bytes_recv":                          {backend, 145193069937},
-		"backend_queries":                             {backend, 8970367},
-		"backend_latency_us":                          {backend, 17684},
+		"client_connections_connected": {nil, 3},
+		"questions":                    {nil, 100638067},
+		"queries_frontends_bytes_recv": {nil, 7434816962},
+		"jemalloc_resident":            {nil, 403759104},
+		"mysql_user_frontend_connections": {metrix.Labels{
+			"user": "second_user",
+		}, 3},
+		"mysql_user_frontend_connections_utilization": {metrix.Labels{
+			"user": "second_user",
+		}, 20},
+		"mysql_command_total_cnt": {metrix.Labels{
+			"command":       "SELECT",
+			"measure_field": "total_cnt",
+		}, 68490650},
+		"mysql_command_total_time_us": {metrix.Labels{
+			"command":       "SELECT",
+			"measure_field": "total_time_us",
+		}, 4673958076637},
+		"mysql_command_cnt_100us": {metrix.Labels{
+			"command":       "SELECT",
+			"measure_field": "cnt_100us",
+		}, 32185976},
+		"mysql_command_cnt_infs": {metrix.Labels{
+			"command":       "SELECT",
+			"measure_field": "cnt_infs",
+		}, 1870},
+		"backend_connections_free": {backend, 423},
+		"backend_connections_used": {backend, 69},
+		"backend_connections_ok":   {backend, 524},
+		"backend_connections_err":  {backend, 0},
+		"backend_bytes_sent":       {backend, 9858463664},
+		"backend_bytes_recv":       {backend, 145193069937},
+		"backend_queries":          {backend, 8970367},
+		"backend_latency_us":       {backend, 17684},
 	} {
 		v, ok := reader.Value(name, tc.labels)
 		assert.True(t, ok, name)
@@ -293,7 +318,7 @@ var statsQueries = []struct{ query, file string }{
 	{queryStatsMySQLMemoryMetrics, "stats_memory_metrics.txt"},
 	{queryStatsMySQLCommandsCounters, "stats_mysql_commands_counters.txt"},
 	{queryStatsMySQLUsers, "stats_mysql_users.txt"},
-	{queryStatsMySQLConnectionPool, "stats_mysql_connection_pool .txt"},
+	{queryStatsMySQLConnectionPool, "stats_mysql_connection_pool.txt"},
 }
 
 func mockCollector(t *testing.T) (*Collector, sqlmock.Sqlmock) {

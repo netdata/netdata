@@ -19,59 +19,58 @@ const (
 	queryStatsMySQLConnectionPool   = "SELECT * FROM stats_mysql_connection_pool;"
 )
 
-// Check reads the same required tables as Collect without publishing observations.
-func (c *Collector) collect(ctx context.Context, publish bool) error {
-	if c.db == nil {
-		if err := c.openConnection(ctx); err != nil {
-			return err
-		}
-	}
-	if !c.versionChecked {
-		c.checkVersion(ctx)
-		c.versionChecked = true
+// row is one result row by column name.
+type row map[string]string
+
+// collect reads every statistics table and, when write is set, writes the rows to the metric store. An error on any
+// table fails the whole collection.
+func (c *Collector) collect(ctx context.Context, write bool) error {
+	if err := c.ensureConnection(ctx); err != nil {
+		return err
 	}
 
-	var seen bool
-	groups := make(map[string]*statusCounts)
-	for _, q := range []struct {
+	hostgroups := make(map[string]*backendStatusCounts)
+	var rows int
+	for _, table := range []struct {
+		name  string
 		query string
 		write func(row)
 	}{
-		{queryStatsMySQLGlobal, c.metrics.writeVariable},
-		{queryStatsMySQLMemoryMetrics, c.metrics.writeVariable},
-		{queryStatsMySQLCommandsCounters, c.metrics.writeCommand},
-		{queryStatsMySQLUsers, c.metrics.writeUser},
-		{queryStatsMySQLConnectionPool, func(r row) { c.metrics.writeBackend(r, groups) }},
+		{"stats_mysql_global", queryStatsMySQLGlobal, c.metrics.writeVariable},
+		{"stats_memory_metrics", queryStatsMySQLMemoryMetrics, c.metrics.writeVariable},
+		{"stats_mysql_commands_counters", queryStatsMySQLCommandsCounters, c.metrics.writeCommand},
+		{"stats_mysql_users", queryStatsMySQLUsers, c.metrics.writeUser},
+		{"stats_mysql_connection_pool", queryStatsMySQLConnectionPool, func(r row) { c.metrics.writeBackend(r, hostgroups) }},
 	} {
-		err := c.forEachRow(ctx, q.query, func(r row) {
-			seen = true
-			if publish {
-				q.write(r)
+		err := c.forEachRow(ctx, table.query, func(r row) {
+			rows++
+			if write {
+				table.write(r)
 			}
 		})
 		if err != nil {
-			return fmt.Errorf("query %s: %w", q.query, err)
+			return fmt.Errorf("query %s: %w", table.name, err)
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !seen {
+	if rows == 0 {
 		return errors.New("no metrics collected")
 	}
-	if publish {
-		c.metrics.writeHostgroups(groups)
+	if write {
+		c.metrics.writeHostgroups(hostgroups)
 	}
 	return nil
 }
 
-type row map[string]string
-
-// Each result set has fixed columns. Reuse the row and read fields by name regardless of column order.
+// forEachRow runs query and calls handle for every row. handle gets the same map for every row: each result set has
+// fixed columns, so a row overwrites every value of the previous one.
 func (c *Collector) forEachRow(ctx context.Context, query string, handle func(row)) error {
 	c.Debugf("executing query: %s", query)
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
 	defer cancel()
+
 	r := make(row)
 	_, err := sqlquery.QueryRows(ctx, c.db, query, func(column, value string, rowEnd bool) {
 		r[column] = value

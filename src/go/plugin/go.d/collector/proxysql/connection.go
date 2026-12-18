@@ -13,17 +13,35 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/mysqldsn"
 )
 
-func (c *Collector) openConnection(ctx context.Context) error {
+// ensureConnection opens the connection pool when the job has none and logs the ProxySQL version once.
+func (c *Collector) ensureConnection(ctx context.Context) error {
+	if c.db == nil {
+		db, err := c.openConnection(ctx)
+		if err != nil {
+			return err
+		}
+		c.dbMu.Lock()
+		c.db = db
+		c.dbMu.Unlock()
+	}
+	if !c.versionChecked {
+		c.logVersion(ctx)
+		c.versionChecked = true
+	}
+	return nil
+}
+
+// openConnection opens a pool for the admin interface and checks that it accepts the job's user.
+func (c *Collector) openConnection(ctx context.Context) (*sql.DB, error) {
 	cfg, err := mysqldsn.Parse(c.DSN)
 	if err != nil {
-		return fmt.Errorf("error on opening a connection with the proxysql instance: %w", err)
+		return nil, fmt.Errorf("parse 'dsn': %w", err)
 	}
 	connector, err := mysql.NewConnector(cfg)
 	if err != nil {
-		return fmt.Errorf("error on opening a connection with the proxysql instance: %w", err)
+		return nil, fmt.Errorf("parse 'dsn': %w", err)
 	}
 	db := sql.OpenDB(connector)
-
 	db.SetConnMaxLifetime(10 * time.Minute)
 
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
@@ -31,23 +49,20 @@ func (c *Collector) openConnection(ctx context.Context) error {
 
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
-		return fmt.Errorf("error on pinging the proxysql instance: %w", err)
+		return nil, fmt.Errorf("connect to ProxySQL: %w", err)
 	}
-
-	c.dbMu.Lock()
-	c.db = db
-	c.dbMu.Unlock()
-	return nil
+	return db, nil
 }
 
-func (c *Collector) checkVersion(ctx context.Context) {
+// logVersion logs the ProxySQL version for debugging. Collection does not depend on it.
+func (c *Collector) logVersion(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
 	defer cancel()
 
 	var version string
 	if err := c.db.QueryRowContext(ctx, queryVersion).Scan(&version); err != nil {
-		c.Warningf("error on querying version: %v", err)
-	} else {
-		c.Debugf("connected to ProxySQL version: %s", version)
+		c.Warningf("query the ProxySQL version: %v", err)
+		return
 	}
+	c.Debugf("connected to ProxySQL version %s", version)
 }

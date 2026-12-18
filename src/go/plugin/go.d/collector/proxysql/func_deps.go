@@ -17,7 +17,7 @@ func (d funcDeps) DB() (*sql.DB, error) {
 	c.dbMu.Lock()
 	defer c.dbMu.Unlock()
 	if c.db == nil {
-		return nil, errors.New("ProxySQL connection unavailable")
+		return nil, errors.New("not connected to ProxySQL")
 	}
 	return c.db, nil
 }
