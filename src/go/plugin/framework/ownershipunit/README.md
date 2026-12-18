@@ -79,14 +79,18 @@ creator, which holds only the collector's defaults, and passes a decoder (`Confi
 - Secret references are not resolved: a reference is hashed as written. Agents that share a job MUST share its
   configuration text, not only what it resolves to. A typed identifying value, such as a port, SHOULD decode into a
   string so that a reference decodes too.
-- A reference (`${` to the next `}`, as the secret resolver scans it) stands for one value, so a collector that finds
-  the user information of a URL or DSN itself MUST find its end outside references: `ParseURL` parses a URL whose
-  user information holds a reference, and `IndexAnyOutsideReferences` finds a delimiter outside references. Otherwise
-  a password written as a file or store reference, whose path holds `/` or `#`, moves where the user information
-  ends.
+- A reference (`${` to the next `}`, as the secret resolver scans it) stands for one value. A collector that reads a
+  URL or DSN itself MUST find every delimiter outside references, and MUST keep a value that holds one as written,
+  without unescaping, validating or normalizing it. Otherwise a password written as a file, store or command
+  reference, whose text holds `/`, `#`, `&`, `;`, `=`, a quote or a space, moves where a part ends or fails the parse.
+  The helpers: `ParseURL` (user information, path, query and fragment), `ParseQuery` (a query, instead of
+  `URL.Query`), `IndexAnyOutsideReferences`, `SplitOutsideReferences` and `HasReference`.
+- A key that holds a reference may resolve to any setting, such as the host, so a URL or DSN with one declares nothing.
 - Nothing is derived from a value that is not literal: a collector that normalizes a host, or derives a node GUID from
   it, does so only when `LiteralHost` says the host is an IP address or a host name as written; anything else, such as
-  a secret reference, is kept as written. A reference does not fail the job, so the shape check is not a validation.
+  a secret reference, is kept as written. A name it lowercases, such as a database service or instance name, is kept
+  as written when it holds a reference (`HasReference`). A reference does not fail the job, so the shape check is not
+  a validation.
 - The configuration goes through YAML text once. A job file and the same job submitted as JSON through DynCfg decode
   alike, and a number is compared by value: a port written `161`, `0xA1`, `161.0` or JSON `161` is `161`. A quoted
   `'161'` is `161` too, although the collector itself rejects a quoted port.
@@ -117,7 +121,8 @@ the input `host` and `port`:
   information and queries can hold credentials. Jobs that reach different targets through one endpoint, such as
   exporter probes selected by a query, share a unit and so move together.
 - User information never fails a URL with a scheme (`ParseURL`), so a password written as a secret reference, such as
-  `http://netdata:${env+urienc:PASSWORD}@host:9001/`, keeps the host and port as the target.
+  `http://netdata:${env+urienc:PASSWORD}@host:9001/`, keeps the host and port as the target. Nor does a `%`, `?` or
+  `#` inside a reference in the path, query or fragment.
 - A value that does not parse, or whose host is not literal (`LiteralHost`) or whose port is not a number, such as a
   secret reference, declares nothing: the job falls back to its name.
 - A local host, an empty host with a port (`http://:8080`, `:8080`), a `unix` or `file` URL, or a socket path address
@@ -161,8 +166,8 @@ from the hostname.
 | go.d `portcheck` | `host` alone (empty `port`): the checked ports are what a job collects |
 | go.d `mysql`, `proxysql` | `network` and `address` of the DSN without its parameters (`mysqldsn.Target`); nothing for `my.cnf`, an empty DSN or a DSN that does not parse; a Unix socket or a local host is local |
 | go.d `postgres`, `pgbouncer` | `host` and `port` of a URL or keyword DSN (`pgdsn.Target`, default port 5432); no host or a socket directory is local; nothing for several hosts, `hostaddr` or `service`, nor when the DSN leaves the host or port to a set `PGHOST`, `PGPORT` or `PGSERVICE` |
-| go.d `mssql` | `host`, `port` (1433 without an instance) and, without a port (a port of 0 counts as none), `instance` of a `sqlserver://` URL or ADO DSN; `.`, `(local)` and `lpc` are local; nothing for ODBC, named pipes or quoted values |
-| go.d `oracledb` | `host`, `port` (default 1521) and `sid` (as written) or, without a SID, `service` (lowercased) of the `oracle://` DSN; a `UNIX SOCKET` is local; nothing for `connStr` or a server list |
+| go.d `mssql` | `host`, `port` (1433 without an instance) and, without a port (a port of 0 counts as none), `instance` (lowercased) of a `sqlserver://` URL or ADO DSN; `.`, `(local)` and `lpc` are local; nothing for ODBC, named pipes or quoted values outside references |
+| go.d `oracledb` | `host`, `port` (default 1521) and `sid` (as written) or, without a SID, `service` (lowercased) of the `oracle://` DSN; a `UNIX SOCKET` is local, even with `connStr`; nothing for `connStr` or a server list |
 | go.d `mongodb` | `host` and `port` of one host (default 27017), `hosts` (the sorted seed list) or `srv` (the `mongodb+srv` name, with `srv_service` for an `srvServiceName` other than `mongodb`) |
 | go.d `cato_networks`, `meraki` | `host` and `port` of the API URL and `account_id` or `organization_id` |
 | go.d `whoisquery` | `domain`: the source, lowercased without a trailing dot |

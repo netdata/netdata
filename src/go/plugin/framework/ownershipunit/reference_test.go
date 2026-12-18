@@ -3,6 +3,9 @@
 package ownershipunit
 
 import (
+	"net/url"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,6 +31,84 @@ func TestIndexAnyOutsideReferences(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, test.want, IndexAnyOutsideReferences(test.s, test.chars))
+		})
+	}
+}
+
+func TestSplitOutsideReferences(t *testing.T) {
+	tests := map[string]struct {
+		s    string
+		seps string
+		want []string
+	}{
+		"no reference":               {s: "a=1&b=2", seps: "&", want: []string{"a=1", "b=2"}},
+		"empty":                      {s: "", seps: "&", want: []string{""}},
+		"no separator":               {s: "a=1", seps: "&", want: []string{"a=1"}},
+		"empty pieces kept":          {s: "&a&&", seps: "&", want: []string{"", "a", "", ""}},
+		"any of several separators":  {s: "a;b&c", seps: ";&", want: []string{"a", "b", "c"}},
+		"separator inside reference": {s: "p=${cmd:/bin/get a;b&c}&x=1", seps: ";&", want: []string{"p=${cmd:/bin/get a;b&c}", "x=1"}},
+		"only a reference":           {s: "${cmd:/bin/get a;b}", seps: ";", want: []string{"${cmd:/bin/get a;b}"}},
+		"unclosed reference is text": {s: "p=${cmd:/bin/get a;b", seps: ";", want: []string{"p=${cmd:/bin/get a", "b"}},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, test.want, slices.Collect(SplitOutsideReferences(test.s, test.seps)))
+			if !HasReference(test.s) && len(test.seps) == 1 {
+				assert.Equal(t, strings.Split(test.s, test.seps), test.want, "strings.Split")
+			}
+		})
+	}
+}
+
+func TestParseQuery(t *testing.T) {
+	tests := map[string]struct {
+		query string
+		want  url.Values
+	}{
+		"empty":        {query: "", want: url.Values{}},
+		"no reference": {query: "a=1&b=%41&a=2", want: url.Values{"a": {"1", "2"}, "b": {"A"}}},
+		"reference with '&', ';' and '='": {
+			query: "password=${cmd:/usr/bin/get-secret a&b;c=d}&port=1434",
+			want:  url.Values{"password": {"${cmd:/usr/bin/get-secret a&b;c=d}"}, "port": {"1434"}},
+		},
+		"reference with '%' and '+' kept as written": {
+			query: "ca=${file:/run/50%+x}&b=%41+c",
+			want:  url.Values{"ca": {"${file:/run/50%+x}"}, "b": {"A c"}},
+		},
+		"key a reference": {query: "${env:KEY}=x", want: url.Values{"${env:KEY}": {"x"}}},
+		"pairs url.ParseQuery skips": {
+			query: "${env:A}=1&a;b=2&c=%zz&&d",
+			want:  url.Values{"${env:A}": {"1"}, "d": {""}},
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, test.want, ParseQuery(test.query))
+			if !HasReference(test.query) {
+				values, _ := url.ParseQuery(test.query)
+				assert.Equal(t, values, test.want, "url.ParseQuery")
+			}
+		})
+	}
+}
+
+func TestHasReference(t *testing.T) {
+	tests := map[string]struct {
+		s    string
+		want bool
+	}{
+		"empty":                       {s: "", want: false},
+		"plain text":                  {s: "netdata", want: false},
+		"a reference":                 {s: "${env:PASSWORD}", want: true},
+		"inside text":                 {s: "prod_${env:SUFFIX}_db", want: true},
+		"unclosed":                    {s: "a${env:PASSWORD", want: false},
+		"'}' before '${' only":        {s: "}a${env", want: false},
+		"unclosed, then a reference":  {s: "${a ${env:B}", want: true},
+		"'$' and braces not adjacent": {s: "$ {a}", want: false},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, test.want, HasReference(test.s))
 		})
 	}
 }

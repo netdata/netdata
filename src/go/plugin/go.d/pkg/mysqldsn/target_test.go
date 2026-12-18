@@ -33,6 +33,23 @@ func TestTarget(t *testing.T) {
 			dsn:  "netdata:a/b?c@tcp(192.0.2.10:3306)/app?loc=UTC",
 			want: server("tcp", "192.0.2.10:3306"),
 		},
+		// A reference resolves first: a '/' or '?' inside it ends nothing.
+		"param a file reference": {
+			dsn:  "netdata:${env:MYSQL_PASSWORD}@tcp(192.0.2.10:3306)/app?tls=custom&x=${file:/run/secrets/mysql/x}",
+			want: server("tcp", "192.0.2.10:3306"),
+		},
+		"database a file reference": {
+			dsn:  "netdata@tcp(192.0.2.10:3306)/${file:/run/secrets/mysql/db}?timeout=5s",
+			want: server("tcp", "192.0.2.10:3306"),
+		},
+		"password a store reference with '/' and '?'": {
+			dsn:  "netdata:${store:vault:prod:secret/mysql?v=2#password}@tcp(192.0.2.10:3306)/app",
+			want: server("tcp", "192.0.2.10:3306"),
+		},
+		"param a file reference, localhost": {
+			dsn:       "netdata@tcp(localhost:3306)/?x=${file:/run/secrets/mysql/x}",
+			wantLocal: true,
+		},
 		"empty":           {dsn: ""},
 		"no slash":        {dsn: "netdata@tcp(192.0.2.10:3306)"},
 		"whole reference": {dsn: "${store:vault:mysql:dsn}"},

@@ -19,7 +19,8 @@ var defaultPorts = map[string]int{"oracle": 1521}
 // service name. Credentials and other parameters are not part of it. A DSN
 // that names its servers in a connect descriptor (connStr) or a server list
 // declares nothing: the job falls back to its name. A DSN with a UNIX SOCKET,
-// which go-ora dials instead of the host, is local to each Agent.
+// which go-ora dials instead of the host, is local to each Agent. A service
+// name that holds a secret reference is kept as written, not lowercased.
 func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.TargetIdentity, error) {
 	cfg := struct {
 		DSN string `yaml:"dsn"`
@@ -32,14 +33,22 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 		return ownershipunit.TargetIdentity{}, nil
 	}
 	service, sid := strings.Trim(u.Path, "/"), ""
-	for key, values := range u.Query() {
+	query := ownershipunit.ParseQuery(u.RawQuery)
+	// go-ora dials a UNIX SOCKET instead of every server the DSN names, so it
+	// is read first: the query is a map, whose order must not decide.
+	for key, values := range query {
+		if strings.ToUpper(key) == "UNIX SOCKET" && values[0] != "" {
+			return ownershipunit.TargetIdentity{}, ownershipunit.ErrLocalTarget
+		}
+	}
+	for key, values := range query {
+		// A key that holds a reference could name the server.
+		if ownershipunit.HasReference(key) {
+			return ownershipunit.TargetIdentity{}, nil
+		}
 		switch strings.ToUpper(key) {
 		case "CONNSTR", "SERVER":
 			return ownershipunit.TargetIdentity{}, nil
-		case "UNIX SOCKET":
-			if values[0] != "" {
-				return ownershipunit.TargetIdentity{}, ownershipunit.ErrLocalTarget
-			}
 		case "SERVICE NAME":
 			service = values[0]
 		case "SID":
@@ -54,6 +63,8 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 		// A SID is kept as written: whether the listener matches it
 		// regardless of case depends on the platform.
 		identity.Input["sid"] = sid
+	} else if ownershipunit.HasReference(service) {
+		identity.Input["service"] = service
 	} else {
 		identity.Input["service"] = strings.ToLower(service)
 	}

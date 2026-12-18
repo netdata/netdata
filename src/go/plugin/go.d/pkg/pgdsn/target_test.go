@@ -91,6 +91,17 @@ func TestTarget(t *testing.T) {
 			dsn:  "postgres://192.0.2.10?sslrootcert=${file:/etc/ssl/root.crt}&user=netdata@192.0.2.11",
 			want: endpoint("192.0.2.11", "5432"),
 		},
+		// A reference in a query value is one value: its spaces, '&' and
+		// '=' neither split nor fail the query.
+		"url query password a command reference": {
+			dsn:  "postgres://netdata@192.0.2.10/app?password=${cmd+urienc:/usr/bin/get-secret pg}",
+			want: endpoint("192.0.2.10", "5432"),
+		},
+		"url query password a command reference with '&' and '='": {
+			dsn:  "postgres://netdata@192.0.2.10:5433/app?password=${cmd:/usr/bin/get-secret --db=pg&host=192.0.2.11}&sslmode=require",
+			want: endpoint("192.0.2.10", "5433"),
+		},
+		"url query host a command reference": {dsn: "postgres://netdata@/app?host=${cmd:/usr/bin/get-host pg}"},
 
 		"keywords": {
 			dsn:  "host=192.0.2.10 port=5433 user=netdata password=sentinel-a",
@@ -115,7 +126,35 @@ func TestTarget(t *testing.T) {
 		"keywords unclosed quote": {dsn: "host='192.0.2.10"},
 		"keywords without =":      {dsn: "host 192.0.2.10"},
 		"keywords reference":      {dsn: "host=${env:PGHOST}"},
-		"whole DSN a reference":   {dsn: "${store:vault:postgres:dsn}"},
+		// A reference in a value is copied whole: a space, quote or
+		// backslash inside it ends or escapes nothing.
+		"keywords password a command reference": {
+			dsn:  "host=192.0.2.10 port=5433 user=netdata password=${cmd:/usr/bin/get-secret pg host=192.0.2.11}",
+			want: endpoint("192.0.2.10", "5433"),
+		},
+		"keywords password a command reference first": {
+			dsn:  "password=${cmd:/usr/bin/get-secret pg} host=192.0.2.10",
+			want: endpoint("192.0.2.10", "5432"),
+		},
+		"keywords quoted password a command reference with a quote": {
+			dsn:  "password='${cmd:/usr/bin/get-secret 'pg'}' host=192.0.2.10",
+			want: endpoint("192.0.2.10", "5432"),
+		},
+		"keywords password a reference with a backslash": {
+			dsn:  "password=${cmd:/usr/bin/get-secret a\\ host=192.0.2.11} host=192.0.2.10",
+			want: endpoint("192.0.2.10", "5432"),
+		},
+		"keywords password a command reference, localhost": {
+			dsn:       "host=localhost password=${cmd:/usr/bin/get-secret pg}",
+			wantLocal: true,
+		},
+		"keywords host a command reference": {dsn: "host=${cmd:/usr/bin/get-host pg} port=5432"},
+		// A key that holds a reference could set the host.
+		"keywords key a reference":                   {dsn: "${env:PGKEY}=192.0.2.10"},
+		"keywords key a reference with '='":          {dsn: "host=192.0.2.10 ${cmd:/usr/bin/get-key--a=b}=c"},
+		"keywords setting a reference without a key": {dsn: "host=192.0.2.10 ${env:PGEXTRA}"},
+		"url query key a reference":                  {dsn: "postgres://netdata@/app?${env:PGKEY}=192.0.2.10"},
+		"whole DSN a reference":                      {dsn: "${store:vault:postgres:dsn}"},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {

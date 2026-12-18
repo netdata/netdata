@@ -141,6 +141,7 @@ func TestParseURL(t *testing.T) {
 		wantHost  string
 		wantPath  string
 		wantQuery string
+		wantFrag  string
 		wantFail  bool
 	}{
 		"parses as url.Parse": {
@@ -158,6 +159,41 @@ func TestParseURL(t *testing.T) {
 			raw:      "redis://:${env+urienc:PASSWORD}@",
 			wantHost: "",
 		},
+		// A '?' or '#' inside a reference ends neither the path nor the
+		// query, as the reference resolves first.
+		"query a store reference with '#'": {
+			raw:       "sqlserver://192.0.2.10:1433?password=${store:vault:prod:secret/mssql#password}&port=1434",
+			wantHost:  "192.0.2.10:1433",
+			wantQuery: "password=${store:vault:prod:secret/mssql#password}&port=1434",
+		},
+		"path a reference with '?'": {
+			raw:       "oracle://192.0.2.10:1521/${cmd:/usr/bin/get-service --name=a?b}?SID=orcl",
+			wantHost:  "192.0.2.10:1521",
+			wantPath:  "/${cmd:/usr/bin/get-service --name=a?b}",
+			wantQuery: "SID=orcl",
+		},
+		"path a reference with '%'": {
+			raw:      "http://192.0.2.10/status/${file:/run/50%full}",
+			wantHost: "192.0.2.10",
+			wantPath: "/status/${file:/run/50%full}",
+		},
+		"path escapes around a reference": {
+			raw:      "http://192.0.2.10/a%20b/${env:NAME}",
+			wantHost: "192.0.2.10",
+			wantPath: "/a b/${env:NAME}",
+		},
+		"fragment a reference": {
+			raw:      "http://192.0.2.10/status#${env:ANCHOR}?x",
+			wantHost: "192.0.2.10",
+			wantPath: "/status",
+			wantFrag: "${env:ANCHOR}?x",
+		},
+		"references in user information and query": {
+			raw:       "sqlserver://sa:${env+urienc:PASSWORD}@192.0.2.10?app=${cmd:/usr/bin/get-app a&b}",
+			wantHost:  "192.0.2.10",
+			wantQuery: "app=${cmd:/usr/bin/get-app a&b}",
+		},
+		"reference in the host":                   {raw: "http://${env:HOST}/status?x=${env:X}", wantFail: true},
 		"does not parse without user information": {raw: "http://u:${env:PASSWORD}@192.0.2.10:${env:PORT}/", wantFail: true},
 		"does not parse, no user information":     {raw: "http://192.0.2.10:port/", wantFail: true},
 		"whole URL as a reference":                {raw: "${env:TARGET_URL}", wantFail: true},
@@ -175,6 +211,7 @@ func TestParseURL(t *testing.T) {
 			assert.Equal(t, test.wantHost, u.Host)
 			assert.Equal(t, test.wantPath, u.Path)
 			assert.Equal(t, test.wantQuery, u.RawQuery)
+			assert.Equal(t, test.wantFrag, u.Fragment)
 		})
 	}
 }

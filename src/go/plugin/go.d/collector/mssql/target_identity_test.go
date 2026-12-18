@@ -47,6 +47,33 @@ func TestCollector_TargetIdentity(t *testing.T) {
 			config:    "dsn: 'sqlserver://netdata:${env+urienc:MSSQL_PASSWORD}@localhost:1433'\n",
 			wantLocal: true,
 		},
+		// A reference in an ADO value is one value: its ';', '=', ',' and
+		// '"' split nothing.
+		"ado password a command reference": {
+			config: "dsn: 'server=192.0.2.10,1434;user id=netdata;password=${cmd:/usr/bin/get-secret \"mssql\";server=192.0.2.11}'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "1434"},
+		},
+		"ado password a command reference, local": {
+			config:    "dsn: 'server=(local);password=${cmd:/usr/bin/get-secret a;b}'\n",
+			wantLocal: true,
+		},
+		"ado server a command reference with ','": {
+			config: "dsn: 'server=${cmd:/usr/bin/get-host a,b};user id=netdata'\n",
+		},
+		"ado part a reference": {
+			config: "dsn: 'server=192.0.2.10;${env:MSSQL_EXTRA}'\n",
+		},
+		"url query password a store reference, then a port": {
+			config: "dsn: 'sqlserver://netdata@192.0.2.10?password=${store:vault:prod:secret/mssql#password}&port=1434'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "1434"},
+		},
+		"url query key a reference": {
+			config: "dsn: 'sqlserver://netdata@192.0.2.10?${env:MSSQL_KEY}=1434'\n",
+		},
+		"ado instance a reference": {
+			config: "dsn: 'server=192.0.2.10\\${env:MSSQL_INSTANCE};user id=netdata'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "", "instance": "${env:MSSQL_INSTANCE}"},
+		},
 		"url instance": {
 			config: "dsn: sqlserver://netdata@192.0.2.10/SQLEXPRESS\n",
 			want:   map[string]string{"host": "192.0.2.10", "port": "", "instance": "sqlexpress"},

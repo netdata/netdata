@@ -4,6 +4,7 @@ package ownershipunit
 
 import (
 	"iter"
+	"net/url"
 	"strings"
 )
 
@@ -23,20 +24,145 @@ func IndexAnyOutsideReferences(s, chars string) int {
 	return -1
 }
 
+// SplitOutsideReferences is strings.Split around each byte of seps that is
+// not inside a secret reference: it yields the text between separators, empty
+// pieces included, and s itself when no separator is outside references. Like
+// IndexAnyOutsideReferences, it compares bytes, so seps holds ASCII
+// separators. A collector that splits a DSN or its options as written uses it
+// so that a reference, such as a command line with ';' or '&', stays in one
+// piece.
+func SplitOutsideReferences(s, seps string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for {
+			i := IndexAnyOutsideReferences(s, seps)
+			if i < 0 {
+				yield(s)
+				return
+			}
+			if !yield(s[:i]) {
+				return
+			}
+			s = s[i+1:]
+		}
+	}
+}
+
+// HasReference reports whether s holds a secret reference. Its value, and so
+// its length, case and encoding, is known only once it resolves, so a
+// collector keeps a value that holds one as written: it neither decodes,
+// validates nor normalizes it.
+func HasReference(s string) bool {
+	for range referenceSpans(s) {
+		return true
+	}
+	return false
+}
+
+// ParseQuery is url.ParseQuery, without its error, for a query as written: a
+// '&', ';' or '=' inside a secret reference separates nothing, and a key or
+// value that holds a reference is kept as written, not unescaped. A query
+// without references is read by url.ParseQuery itself. A collector reads the
+// query of a ParseURL result with it, not with URL.Query.
+func ParseQuery(query string) url.Values {
+	if !HasReference(query) {
+		values, _ := url.ParseQuery(query)
+		return values
+	}
+	values := url.Values{}
+	for pair := range SplitOutsideReferences(query, "&") {
+		// As url.ParseQuery does, skip an empty pair, one with ';' and one
+		// that does not unescape.
+		if pair == "" || IndexAnyOutsideReferences(pair, ";") >= 0 {
+			continue
+		}
+		rawKey, rawValue := pair, ""
+		if eq := IndexAnyOutsideReferences(pair, "="); eq >= 0 {
+			rawKey, rawValue = pair[:eq], pair[eq+1:]
+		}
+		key, err := unescapeQueryPart(rawKey)
+		if err != nil {
+			continue
+		}
+		value, err := unescapeQueryPart(rawValue)
+		if err != nil {
+			continue
+		}
+		values[key] = append(values[key], value)
+	}
+	return values
+}
+
+// unescapeQueryPart is url.QueryUnescape for a part that holds no secret
+// reference; a part that holds one is kept as written.
+func unescapeQueryPart(part string) (string, error) {
+	if HasReference(part) {
+		return part, nil
+	}
+	return url.QueryUnescape(part)
+}
+
+// escapeInsideReferences percent-encodes each '%', '?' and '#' inside a
+// secret reference, so that url.Parse reads a reference in a URL path as path
+// text and gives it back unescaped.
+func escapeInsideReferences(s string) string {
+	var b strings.Builder
+	prev := 0
+	for start, end := range referenceSpans(s) {
+		b.WriteString(s[prev:start])
+		for i := start; i < end; i++ {
+			switch c := s[i]; c {
+			case '%', '?', '#':
+				b.WriteString(url.PathEscape(string(c)))
+			default:
+				b.WriteByte(c)
+			}
+		}
+		prev = end
+	}
+	b.WriteString(s[prev:])
+	return b.String()
+}
+
 // outsideReferences yields the index of each byte of s that is not inside a
-// secret reference. A reference runs from "${" to the next '}', as the secret
-// resolver scans it (secretresolver's visitAtomicReferenceSpans, which the
-// framework does not import); a "${" without a closing '}' is plain text.
+// secret reference.
 func outsideReferences(s string) iter.Seq[int] {
 	return func(yield func(int) bool) {
-		for i := 0; i < len(s); i++ {
-			if strings.HasPrefix(s[i:], "${") {
-				if end := strings.IndexByte(s[i+2:], '}'); end >= 0 {
-					i += 2 + end
-					continue
+		i := 0
+		for start, end := range referenceSpans(s) {
+			for ; i < start; i++ {
+				if !yield(i) {
+					return
 				}
 			}
+			i = end
+		}
+		for ; i < len(s); i++ {
 			if !yield(i) {
+				return
+			}
+		}
+	}
+}
+
+// referenceSpans yields the start and end (exclusive) of each secret
+// reference in s. A reference runs from "${" to the next '}', as the secret
+// resolver scans it (secretresolver's visitAtomicReferenceSpans, which the
+// framework does not import); a "${" without a closing '}' is plain text, and
+// so is the rest of s, since no later "${" can close either.
+func referenceSpans(s string) iter.Seq2[int, int] {
+	return func(yield func(int, int) bool) {
+		for i := 0; ; {
+			open := strings.Index(s[i:], "${")
+			if open < 0 {
+				return
+			}
+			start := i + open
+			closing := strings.IndexByte(s[start+2:], '}')
+			if closing < 0 {
+				return
+			}
+			i = start + 2 + closing + 1
+			if !yield(start, i) {
 				return
 			}
 		}

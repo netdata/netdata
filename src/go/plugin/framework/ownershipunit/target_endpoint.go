@@ -93,14 +93,20 @@ func URLTarget(raw string, defaultPorts map[string]int) (TargetIdentity, error) 
 // parse of a URL with "://" and is never returned: such a URL that url.Parse
 // rejects is parsed again without its user information, which url.Parse
 // rejects when it holds a secret reference, such as a password written as
-// ${env+urienc:PASSWORD}. The user information is found with secret
-// references as single units (IndexAnyOutsideReferences), so a '/', '#' or
-// '@' inside one does not end it early. It reports false, without an error
-// that could quote the URL, when the URL does not parse.
+// ${env+urienc:PASSWORD}. The parts of such a URL are found with secret
+// references as single units (IndexAnyOutsideReferences), so a '/', '?', '#'
+// or '@' inside one, such as the key of a store reference, ends nothing: a
+// path that holds a reference is unescaped around it, and a query or fragment
+// that holds one is kept as written (read the query with ParseQuery). It
+// reports false, without an error that could quote the URL, when the URL does
+// not parse.
 func ParseURL(raw string) (*url.URL, bool) {
+	start, host, end, found := urlAuthority(raw)
+	if found && HasReference(raw[end:]) {
+		return parseReferencedTail(raw[:start]+raw[host:end], raw[end:])
+	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		start, host, _, found := urlAuthority(raw)
 		if !found || host == start {
 			return nil, false
 		}
@@ -109,6 +115,30 @@ func ParseURL(raw string) (*url.URL, bool) {
 		}
 	}
 	u.User = nil
+	return u, true
+}
+
+// parseReferencedTail parses a URL whose path, query or fragment holds a
+// secret reference: authority is its "scheme://host:port", tail the rest.
+// url.Parse would end the path or query at a '?' or '#' inside the reference.
+func parseReferencedTail(authority, tail string) (*url.URL, bool) {
+	path, fragment, hasFragment := tail, "", false
+	if i := IndexAnyOutsideReferences(tail, "#"); i >= 0 {
+		path, fragment, hasFragment = tail[:i], tail[i+1:], true
+	}
+	query, hasQuery := "", false
+	if i := IndexAnyOutsideReferences(path, "?"); i >= 0 {
+		path, query, hasQuery = path[:i], path[i+1:], true
+	}
+	u, err := url.Parse(authority + escapeInsideReferences(path))
+	if err != nil {
+		return nil, false
+	}
+	u.RawPath = ""
+	u.RawQuery, u.ForceQuery = query, hasQuery && query == ""
+	if hasFragment {
+		u.Fragment, u.RawFragment = fragment, ""
+	}
 	return u, true
 }
 

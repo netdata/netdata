@@ -74,6 +74,25 @@ func TestCollector_TargetIdentity(t *testing.T) {
 			config:    "dsn: 'oracle://netdata:${env+urienc:ORACLE_PASSWORD}@localhost:1521/xe'\n",
 			wantLocal: true,
 		},
+		"unix socket and a connect descriptor": {
+			config:    "dsn: 'oracle://netdata@192.0.2.10:1521/xe?connStr=(DESCRIPTION=(ADDRESS=(HOST=192.0.2.11)))&unix socket=/run/oracle/listener.sock'\n",
+			wantLocal: true,
+		},
+		"unix socket and a query key a reference": {
+			config:    "dsn: 'oracle://netdata@192.0.2.10:1521/xe?${env:ORACLE_KEY}=x&unix socket=/run/oracle/listener.sock'\n",
+			wantLocal: true,
+		},
+		"query a store reference, then a sid": {
+			config: "dsn: 'oracle://netdata@192.0.2.10:1521/xe?wallet password=${store:vault:prod:secret/ora#wallet}&SID=ORCL'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "1521", "sid": "ORCL"},
+		},
+		"query key a reference": {
+			config: "dsn: 'oracle://netdata@192.0.2.10:1521/xe?${env:ORACLE_KEY}=x'\n",
+		},
+		"service a reference": {
+			config: "dsn: 'oracle://netdata@192.0.2.10:1521/${env:ORACLE_SERVICE}'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "1521", "service": "${env:ORACLE_SERVICE}"},
+		},
 		"connect descriptor": {
 			config: "dsn: 'oracle://netdata@:0/?connStr=(DESCRIPTION=(ADDRESS=(HOST=192.0.2.10)(PORT=1521)))'\n",
 		},
