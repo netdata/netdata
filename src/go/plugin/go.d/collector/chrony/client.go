@@ -10,19 +10,21 @@ import (
 	"github.com/facebook/time/ntp/chrony"
 )
 
-type chronyConn interface {
+// chronydClient sends monitoring requests to the command port of chronyd, as `chronyc tracking` and
+// `chronyc activity` do.
+type chronydClient interface {
 	tracking() (*chrony.ReplyTracking, error)
 	activity() (*chrony.ReplyActivity, error)
 	close()
 }
 
-func newChronyConn(cfg Config) (chronyConn, error) {
+func newUDPClient(cfg Config) (chronydClient, error) {
 	conn, err := net.DialTimeout("udp", cfg.Address, cfg.Timeout.Duration())
 	if err != nil {
 		return nil, err
 	}
 
-	client := &chronyClient{
+	client := &udpClient{
 		conn: conn,
 		client: &chrony.Client{
 			Connection: &connWithTimeout{
@@ -35,15 +37,13 @@ func newChronyConn(cfg Config) (chronyConn, error) {
 	return client, nil
 }
 
-type chronyClient struct {
+type udpClient struct {
 	conn   net.Conn
 	client *chrony.Client
 }
 
-func (c *chronyClient) tracking() (*chrony.ReplyTracking, error) {
-	req := chrony.NewTrackingPacket()
-
-	reply, err := c.client.Communicate(req)
+func (c *udpClient) tracking() (*chrony.ReplyTracking, error) {
+	reply, err := c.client.Communicate(chrony.NewTrackingPacket())
 	if err != nil {
 		return nil, err
 	}
@@ -56,10 +56,8 @@ func (c *chronyClient) tracking() (*chrony.ReplyTracking, error) {
 	return tracking, nil
 }
 
-func (c *chronyClient) activity() (*chrony.ReplyActivity, error) {
-	req := chrony.NewActivityPacket()
-
-	reply, err := c.client.Communicate(req)
+func (c *udpClient) activity() (*chrony.ReplyActivity, error) {
+	reply, err := c.client.Communicate(chrony.NewActivityPacket())
 	if err != nil {
 		return nil, err
 	}
@@ -72,13 +70,14 @@ func (c *chronyClient) activity() (*chrony.ReplyActivity, error) {
 	return activity, nil
 }
 
-func (c *chronyClient) close() {
+func (c *udpClient) close() {
 	if c.conn != nil {
 		_ = c.conn.Close()
 		c.conn = nil
 	}
 }
 
+// connWithTimeout limits every read and write to the timeout.
 type connWithTimeout struct {
 	net.Conn
 	timeout time.Duration

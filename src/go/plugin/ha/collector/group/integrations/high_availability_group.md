@@ -325,7 +325,7 @@ The Members view shows each member's state, role and takeover epoch as this Agen
 | Require Cloud | no |
 | Performance | Reads the plugin's own state; no network requests. |
 | Security | Shows member host names and addresses of the groups on this Agent. |
-| Availability | Available while the plugin runs; lists groups whose job is running. |
+| Availability | Available while at least one group runs on this Agent. |
 
 #### Prerequisites
 
@@ -372,7 +372,7 @@ For a planned handover, run `ha-resume` on the new member if it is in forced sta
 | Require Cloud | yes |
 | Performance | Saves the takeover to the group's state file and informs the members. |
 | Security | Changes which Agent collects the group's targets. Needs permission to edit the Agent's configuration. |
-| Availability | Available while the plugin runs. A chosen group applies once; choose it again to repeat. |
+| Availability | Available while at least one group runs on this Agent. A choice applies once. Select the group again to repeat. |
 
 #### Prerequisites
 
@@ -404,7 +404,7 @@ For a planned handover, follow the [High Availability Takeover](#high-availabili
 | Require Cloud | yes |
 | Performance | Saves the hold to the group's state file. |
 | Security | Stops this Agent collecting units the group coordinates. Needs permission to edit the Agent's configuration. |
-| Availability | Available while the plugin runs. A chosen group applies once; choose it again to repeat. |
+| Availability | Available while at least one group runs on this Agent. A choice applies once. Select the group again to repeat. |
 
 #### Prerequisites
 
@@ -434,7 +434,7 @@ Ends a forced standby in the chosen group. The member stands by when it sees an 
 | Require Cloud | yes |
 | Performance | Saves the end of the hold to the group's state file. |
 | Security | Lets this Agent collect the group's targets again. Needs permission to edit the Agent's configuration. |
-| Availability | Available while the plugin runs. A chosen group applies once; choose it again to repeat. |
+| Availability | Available while at least one group runs on this Agent. A choice applies once. Select the group again to repeat. |
 
 #### Prerequisites
 

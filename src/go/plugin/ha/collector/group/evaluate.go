@@ -10,27 +10,37 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/decision"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/ownersvc"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/peer"
+	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/status"
 )
 
-// evaluate makes one decision and acts on it, in the order the group's guarantees need: a new takeover epoch is
+// evaluate updates an already running group's public snapshot.
+func (r *groupRuntime) evaluate() error {
+	snapshot, err := r.decide()
+	if err != nil {
+		return err
+	}
+	r.publication.Update(snapshot.Members, snapshot.Units)
+	return nil
+}
+
+// decide makes one decision and acts on it, in the order the group's guarantees need: a new takeover epoch is
 // durable before it is advertised, logged or answered, and the consumers get their answers before the status rows and
 // the report show the decision.
-func (r *groupRuntime) evaluate() error {
+func (r *groupRuntime) decide() (status.Group, error) {
 	now := r.c.now()
 	view, peers := r.observe()
 	units := r.ownership.Units(now)
 	r.core.SetUnits(units.IDs())
 	d := r.core.Evaluate(now, peers)
 	if err := r.persistEpoch(d); err != nil {
-		return err
+		return status.Group{}, err
 	}
 	r.advertise(d, units)
 	r.trackRole(d, now)
 	r.ownership.Publish(units.Version, answers(d, units))
 	r.decision = d
 	r.units = units
-	r.publishStatus(view, now)
-	return nil
+	return r.statusSnapshot(view, now), nil
 }
 
 // observe returns the group as this member sees it and the alive peers' advertisements; nothing for a group without
@@ -101,14 +111,17 @@ func (r *groupRuntime) trackRole(d decision.Decision, now time.Time) {
 		d.Self.Role, d.Self.Epoch))
 }
 
-// publishStatus publishes the latest decision's status rows and the report Collect reads, and logs units that share a
-// node.
-func (r *groupRuntime) publishStatus(view peer.View, now time.Time) {
+// statusSnapshot builds the Function rows and updates the report Collect reads.
+func (r *groupRuntime) statusSnapshot(view peer.View, now time.Time) status.Group {
 	shared := sharedNodeUnits(r.units, view)
 	r.logSharedNodes(shared)
 	r.rememberNames(view)
-	r.publication.Update(r.memberRows(view), r.unitRows(view))
 	r.c.setReport(r.buildReport(view, entryStates(view), shared, trackNoOwner(r.noOwnerSince, r.decision.Units, now)))
+	return status.Group{
+		Name:    r.c.Name,
+		Members: r.memberRows(view),
+		Units:   r.unitRows(view),
+	}
 }
 
 // answers maps the decision to the answer every local consumer of a unit gets. In forced standby every local unit is

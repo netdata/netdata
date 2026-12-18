@@ -5,6 +5,7 @@ package sql
 import (
 	"context"
 	"errors"
+	"net"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/cloudauth"
 )
 
@@ -140,6 +142,41 @@ func TestCollector_ConnectionErrorsHideCredentials(t *testing.T) {
 			assert.NotContains(t, err.Error(), secret)
 			assert.ErrorContains(t, err, tc.wantErr)
 			assert.Nil(t, c.db)
+		})
+	}
+}
+
+// The server accepts the connection and never answers.
+func TestCollector_Check_ServerDoesNotAnswer(t *testing.T) {
+	tests := map[string]struct {
+		driver    string
+		cloudAuth cloudauth.Config
+	}{
+		"sqlserver":  {driver: driverSQLServer},
+		"azuresql":   {driver: driverAzureSQL},
+		"cloud auth": {driver: driverSQLServer, cloudAuth: azureDefaultAuth()},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0") // the system accepts the connections
+			require.NoError(t, err)
+			defer func() { _ = listener.Close() }()
+			c := New()
+			c.Driver, c.CloudAuth = tc.driver, tc.cloudAuth
+			c.DSN = "sqlserver://netdata:password@" + listener.Addr().String()
+			c.Timeout = confopt.Duration(100 * time.Millisecond)
+			c.FunctionOnly = true
+
+			result := make(chan error, 1)
+			go func() { result <- c.Check(t.Context()) }()
+
+			select {
+			case err := <-result:
+				assert.ErrorIs(t, err, context.DeadlineExceeded)
+			case <-time.After(10 * time.Second):
+				assert.Fail(t, "still blocked after 10 seconds")
+			}
 		})
 	}
 }

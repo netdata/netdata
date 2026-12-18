@@ -5,83 +5,48 @@
 package systemdunits
 
 import (
-	"fmt"
-	"regexp"
-	"strconv"
+	"context"
+	"errors"
+	"time"
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
-	conn, err := c.getConnection()
+func (c *Collector) check(ctx context.Context) error {
+	units, err := c.queryUnits(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
-
-	if c.systemdVersion == 0 {
-		ver, err := c.getSystemdVersion(conn)
-		if err != nil {
-			c.closeConnection()
-			return nil, err
-		}
-		c.systemdVersion = ver
+	if err := c.refreshUnitFiles(ctx); err != nil {
+		return err
 	}
-
-	mx := make(map[string]int64)
-
-	if err := c.collectUnits(mx, conn); err != nil {
-		c.closeConnection()
-		return nil, err
+	if len(units) == 0 && len(c.unitFiles) == 0 {
+		return errors.New("no matching units or unit files")
 	}
-
-	if c.CollectUnitFiles && len(c.IncludeUnitFiles) > 0 {
-		if err := c.collectUnitFiles(mx, conn); err != nil {
-			c.closeConnection()
-			return mx, err
-		}
-	}
-
-	return mx, nil
+	return nil
 }
 
-func (c *Collector) getConnection() (systemdConnection, error) {
-	if c.conn == nil {
-		conn, err := c.client.connect()
-		if err != nil {
-			return nil, fmt.Errorf("error on creating a connection: %v", err)
+func (c *Collector) collect(ctx context.Context) error {
+	units, err := c.queryUnits(ctx)
+	if err != nil {
+		return err
+	}
+
+	unitFilesErr := c.refreshUnitFiles(ctx)
+	if unitFilesErr != nil {
+		// The units are reported without the unit files. If the last unit has just disappeared, the empty list is
+		// reported too: it removes the chart of that unit.
+		if ctx.Err() != nil || (len(units) == 0 && !c.hadUnits) {
+			return unitFilesErr
 		}
-		c.conn = conn
-	}
-	return c.conn, nil
-}
-
-func (c *Collector) closeConnection() {
-	if c.conn != nil {
-		c.conn.Close()
-		c.conn = nil
-	}
-}
-
-var reVersion = regexp.MustCompile(`[0-9][0-9][0-9]`)
-
-const versionProperty = "Version"
-
-func (c *Collector) getSystemdVersion(conn systemdConnection) (int, error) {
-	c.Debugf("calling function 'GetManagerProperty'")
-	version, err := conn.GetManagerProperty(versionProperty)
-	if err != nil {
-		return 0, fmt.Errorf("error on getting '%s' manager property: %v", versionProperty, err)
+		c.Limit("systemdunits:list-unit-files", 1, time.Hour).Warning(unitFilesErr)
 	}
 
-	c.Debugf("systemd version: %s", version)
+	c.metrics.writeUnits(units)
+	c.hadUnits = len(units) > 0
 
-	major := reVersion.FindString(version)
-	if major == "" {
-		return 0, fmt.Errorf("couldn't parse systemd version string '%s'", version)
+	if unitFilesErr == nil {
+		c.metrics.writeUnitFiles(c.unitFiles)
+	} else {
+		c.metrics.writeUnitFileGaps(c.unitFiles)
 	}
-
-	ver, err := strconv.Atoi(major)
-	if err != nil {
-		return 0, fmt.Errorf("couldn't parse systemd version string '%s': %v", version, err)
-	}
-
-	return ver, nil
+	return nil
 }

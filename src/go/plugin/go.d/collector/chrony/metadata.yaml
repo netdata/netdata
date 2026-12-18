@@ -9,9 +9,17 @@ modules:
           - data-collection.networking
         icon_filename: chrony.jpg
         name: Chrony
-        link: https://chrony.tuxfamily.org/
+        link: https://chrony-project.org/
       alternative_monitored_instances: []
-      keywords: []
+      keywords:
+        - chrony
+        - chronyd
+        - chronyc
+        - ntp
+        - network time protocol
+        - time synchronization
+        - clock synchronization
+        - time server
       info_provided_to_referring_integrations:
         description: ""
       related_resources:
@@ -20,10 +28,15 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors the system's clock performance and peers activity status
+          Monitor how well chronyd keeps the system clock synchronized: stratum, offset, frequency error, leap second status and the state of its time sources.
+
+          For a chronyd on the same host, it also counts the NTP requests chronyd receives from clients and the command requests it receives, and how many of each it drops.
         method_description: |
-          It collects metrics by sending UDP packets to chronyd using the Chrony communication protocol v6.
-          Additionally, for data collection jobs that connect to localhost Chrony instances, it collects serverstats metrics (NTP packets, command packets received/dropped) by executing the 'chronyc serverstats' command.
+          On every collection, Netdata sends two requests to the command port of chronyd, UDP port 323 by default: `tracking` and `activity`, the same requests that `chronyc tracking` and `chronyc activity` send. chronyd asks for no credentials, and answers only the hosts it allows.
+
+          When the job's address is `localhost` or a loopback address, Netdata also runs `chronyc serverstats` for the packet counts, which chronyd gives only to root on its own host. Netdata runs it as root through `ndsudo`, a Netdata helper that runs a fixed set of privileged commands, so no `sudo` setup is needed.
+
+          Netdata only reads the state of chronyd. It never changes its configuration, its sources or the clock.
       supported_platforms:
         include: []
         exclude: []
@@ -33,17 +46,67 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            This collector discovers Chrony instance running on the local host and listening on port 323.
-            On startup, it tries to collect metrics from:
-            
-            - 127.0.0.1:323
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates one automatically:
+
+            - The `net_listeners` discoverer matches a process named `chronyd` that listens on port 323, and creates a job named `local` with the discovered address. The rule is in `go.d/sd/net_listeners.conf`.
+
+            To monitor chronyd on another host, add a job for it.
         limits:
-          description: ""
+          description: |
+            - The NTP packets and Command packets charts need `chronyc` on the Netdata host and a job whose address is `localhost` or a loopback address. A Netdata container also needs the setup in Prerequisites.
+            - If `chronyc serverstats` fails, the job stops running it until the job restarts, for example when Netdata restarts. Until then, the packet charts have gaps, or do not appear if it failed at the first collection.
         performance_impact:
-          description: ""
+          description: |
+            The impact is negligible. Each collection sends two small UDP requests to chronyd, every second by default. A local job also runs `chronyc serverstats` once per collection, which takes a few milliseconds. To do this less often, raise `update_every`.
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Allow Netdata to query chronyd on another host
+            description: |
+              Needed only when Netdata runs on another host than chronyd. By default, chronyd answers command requests only on its loopback addresses.
+
+              1. On the chronyd host, add these lines to the chrony configuration, `/etc/chrony/chrony.conf` or `/etc/chrony.conf` depending on the distribution, with the address of your Netdata host:
+
+                 ```text
+                 bindcmdaddress 0.0.0.0
+                 cmdallow 192.0.2.20
+                 ```
+
+                 `bindcmdaddress 0.0.0.0` makes chronyd listen on all its IPv4 addresses, the loopback address included; add `bindcmdaddress ::` for IPv6. `cmdallow` lets the Netdata host, here `192.0.2.20`, send requests; chronyd ignores requests from other hosts. From the network, chronyd answers only requests that read its state, such as `tracking` and `activity`, so the Netdata host cannot change the clock or the configuration.
+
+              2. Restart chronyd. The service is `chrony` on Debian and Ubuntu, and `chronyd` on RHEL and its derivatives:
+
+                 ```bash
+                 sudo systemctl restart chrony
+                 ```
+
+              3. Allow UDP port 323 from the Netdata host in the firewall of the chronyd host.
+
+              4. If `chronyc` is installed on the Netdata host, check the access from there, with the address of the chronyd host:
+
+                 ```bash
+                 chronyc -h 192.0.2.10 tracking
+                 ```
+          - title: Collect packet counts in a Netdata container
+            description: |
+              Applies only to Agents running in a Docker container, and only to the NTP packets and Command packets charts. With the host network of the recommended `docker run` command (`--network=host`), the other charts need no setup.
+
+              `chronyc serverstats` gets these counts through the Unix socket of chronyd in `/run/chrony`, and the Netdata image does not include `chronyc`. Set [`NETDATA_EXTRA_DEB_PACKAGES`](/packaging/docker/README.md#netdata_extra_deb_packages) to install it every time the container starts, and mount the socket directory of the host:
+
+              ```bash
+              -e NETDATA_EXTRA_DEB_PACKAGES=chrony
+              -v /run/chrony:/run/chrony
+              ```
+
+              Do not mount the directory read-only: `chronyc` creates its own socket there. The container does not start the chronyd of the package. The job's address must be `localhost` or a loopback address.
+
+              Then check that the container can read the counts:
+
+              ```bash
+              docker exec netdata chronyc serverstats
+              ```
+
+              If chronyd is stopped and started again on the host, its service can replace the directory, while the container keeps the old one. Restart the Netdata container afterwards.
       configuration:
         file:
           name: go.d/chrony.conf
@@ -54,30 +117,34 @@ modules:
             title: Config options
             enabled: true
           list:
+            - name: address
+              description: Address of the chronyd command port, as `host:port`.
+              default_value: 127.0.0.1:323
+              required: true
+              group: Target
+              detailed_description: |
+                For the chronyd of this host, use `localhost` or a loopback address, even when chronyd also listens on another address: only then does the job also collect the NTP packets and Command packets charts. Put an IPv6 address in brackets, for example `[::1]:323`.
+            - name: timeout
+              description: Connection and read/write timeout, in seconds.
+              default_value: 1
+              required: false
+              group: Target
+              detailed_description: |
+                Applies to each request to chronyd, and for a local job also to the `chronyc serverstats` command. It must be more than zero: with zero, every request fails at once.
+
             - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 5
+              description: Data collection interval, in seconds.
+              default_value: 1
               required: false
               group: Collection
             - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
               default_value: 0
               required: false
               group: Collection
 
-            - name: address
-              description: Chrony server address (`IP:PORT`).
-              default_value: 127.0.0.1:323
-              required: true
-              group: Target
-            - name: timeout
-              description: Connection timeout (seconds). Set 0 to disable.
-              default_value: 1
-              required: false
-              group: Target
-
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
               default_value: ""
               required: false
               group: Virtual Node
@@ -94,37 +161,69 @@ modules:
             enabled: true
           list:
             - name: Basic
-              folding:
-                enabled: false
-              description: A basic example configuration.
+              description: Monitor the chronyd of the local host.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:323
             - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
-                
-                Collecting metrics from local and remote instances.
+              description: Monitor the chronyd of the local host and of a remote one, which must allow this host (see Prerequisites). Job names must be unique.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:323
-                
+
                   - name: remote
-                    address: 192.0.2.1:323
+                    address: 192.0.2.10:323
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "config validation: address is not set"
+            cause: The job has an empty `address`.
+            fix: Set `address` to the host and command port of chronyd, for example `127.0.0.1:323`.
+          - error: "connect to chronyd: dial udp: address `address`: missing port in address"
+            cause: The `address` option has no port.
+            fix: Add the port, for example `127.0.0.1:323`.
+          - error: "connect to chronyd: dial udp: address `address`: too many colons in address"
+            cause: The `address` option has an IPv6 address without brackets.
+            fix: Put the IPv6 address in brackets, for example `[::1]:323`.
+          - error: "connect to chronyd: dial udp: lookup `host` on `dns-server`: no such host"
+            cause: The Netdata host cannot resolve the host name in `address`.
+            fix: Correct the host name, or use the IP address.
+          - error: "collect tracking: read udp `local address`->`host:port`: read: connection refused"
+            cause: Nothing listens on `address`. chronyd is not running on that host, or its command port is disabled (`cmdport 0`), uses another port (`cmdport`), or listens on another address (`bindcmdaddress`).
+            fix: Start chronyd. If it runs, remove `cmdport 0` from its configuration, or set `address` to its `cmdport` and `bindcmdaddress`.
+          - error: "collect tracking: read udp `local address`->`host:port`: i/o timeout"
+            cause: chronyd did not answer within `timeout`. On another host, chronyd ignores requests from hosts that its `cmdallow` lines do not allow, a firewall drops UDP port 323, or the host is down.
+            fix: Allow the Netdata host on the chronyd host and in its firewall (see Prerequisites), then check with `chronyc -h <host> tracking` from the Netdata host.
+          - error: "collect tracking: write udp `local address`->`host:port`: i/o timeout"
+            cause: The `timeout` option is zero, so every request fails at once.
+            fix: Set `timeout` to a positive value, such as `1`.
+          - error: "collect server stats: RunNDSudo: `ndsudo` chronyc-serverstats: exit status 4 (stderr: chronyc : not available in PATH.) (disabling serverstats)"
+            when: The job's address is `localhost` or a loopback address.
+            cause: "`chronyc` is not installed, or is in a directory where Netdata does not look. It looks in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, and `/usr/local/sbin`. If Netdata runs in a container, `chronyc` is missing in the container. This is a warning: the job runs without the NTP packets and Command packets charts."
+            fix: Install the `chrony` package, which includes `chronyc`, or add it to the Netdata container as described in Prerequisites. Then restart Netdata, or recreate the container with the new option.
+          - error: "collect server stats: RunNDSudo: `ndsudo` chronyc-serverstats: exit status 1 (stderr: ) (disabling serverstats)"
+            when: The job's address is `localhost` or a loopback address.
+            cause: "`chronyc` cannot use the Unix socket of chronyd in `/run/chrony`, so chronyd refuses the request. If Netdata runs in a container, the directory of the host is not mounted, is mounted read-only, or was replaced when chronyd was stopped and started again. This is a warning: the job runs without the NTP packets and Command packets charts."
+            fix: For a containerized Agent, recreate the container with the directory mounted read-write, as described in Prerequisites. If it is already mounted read-write, restart the container. On a host, check that `sudo chronyc serverstats` prints the counts.
+          - error: No NTP packets and Command packets charts
+            cause: The job's address is not `localhost` or a loopback address, or `chronyc serverstats` failed when the job started.
+            fix: These charts are available only for the local chronyd. For a local job, search the Netdata log for `collect server stats` to find why the command failed.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        In the leap status chart, the current state is 1 and the others are 0. `unsynchronised` means that chronyd is not synchronized to a time source.
+
+        The current correction and the frequency are magnitudes: `chronyc tracking` shows whether the clock is slow or fast, and these charts do not.
+
+        The time since the last measurement has gaps after chronyd starts, until it measures a source for the first time.
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: These metrics refer to the monitored chronyd.
           labels: []
           metrics:
             - name: chrony.stratum
@@ -154,7 +253,7 @@ modules:
               unit: seconds
               chart_type: line
               dimensions:
-                - name: root_delay
+                - name: root_dispersion
             - name: chrony.last_offset
               availability: []
               description: Offset on the last clock update
