@@ -4,171 +4,82 @@ package supervisord
 
 import (
 	"fmt"
-	"strings"
+	"maps"
+	"slices"
 
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
-	info, err := c.client.getAllProcessInfo()
-	if err != nil {
-		return nil, err
-	}
-
-	ms := make(map[string]int64)
-	c.collectAllProcessInfo(ms, info)
-
-	return ms, nil
+type processCounts struct {
+	running, nonRunning int
 }
 
-func (c *Collector) collectAllProcessInfo(ms map[string]int64, info []processStatus) {
-	c.resetCache()
-	ms["running_processes"] = 0
-	ms["non_running_processes"] = 0
+func (c *Collector) collectProcesses(info []processStatus) error {
+	counts := make(map[string]processCounts, len(c.groups))
 	for _, p := range info {
-		if _, ok := c.cache[p.group]; !ok {
-			c.cache[p.group] = make(map[string]bool)
-			c.addProcessGroupCharts(p)
-		}
-		if _, ok := c.cache[p.group][p.name]; !ok {
-			c.addProcessToCharts(p)
-		}
-		c.cache[p.group][p.name] = true
-
-		ms["group_"+p.group+"_running_processes"] += 0
-		ms["group_"+p.group+"_non_running_processes"] += 0
+		group := counts[p.group]
 		if isProcRunning(p) {
-			ms["running_processes"] += 1
-			ms["group_"+p.group+"_running_processes"] += 1
+			group.running++
 		} else {
-			ms["non_running_processes"] += 1
-			ms["group_"+p.group+"_non_running_processes"] += 1
+			group.nonRunning++
 		}
-		id := procID(p)
-		ms[id+"_state_code"] = int64(p.state)
-		ms[id+"_exit_status"] = int64(p.exitStatus)
-		ms[id+"_uptime"] = calcProcessUptime(p)
-		ms[id+"_downtime"] = calcProcessDowntime(p)
+		counts[p.group] = group
 	}
-	c.cleanupCache()
-}
 
-func (c *Collector) resetCache() {
-	for _, procs := range c.cache {
-		for name := range procs {
-			procs[name] = false
+	if !c.sameGroups(counts) {
+		if err := c.setGroups(counts); err != nil {
+			return err
 		}
 	}
-}
-
-func (c *Collector) cleanupCache() {
-	for group, procs := range c.cache {
-		for name, ok := range procs {
-			if !ok {
-				c.removeProcessFromCharts(group, name)
-				delete(c.cache[group], name)
-			}
-		}
-		if len(c.cache[group]) == 0 {
-			c.removeProcessGroupCharts(group)
-			delete(c.cache, group)
-		}
+	var total processCounts
+	for name, count := range counts {
+		count.observe(c.groups[name].counts)
+		total.running += count.running
+		total.nonRunning += count.nonRunning
 	}
-}
-
-func calcProcessUptime(p processStatus) int64 {
-	if !isProcRunning(p) {
-		return 0
+	total.observe(c.summary)
+	for _, p := range info {
+		c.observeProcess(p)
 	}
-	return int64(p.now - p.start)
+	return nil
 }
 
-func calcProcessDowntime(p processStatus) int64 {
-	if isProcRunning(p) || p.stop == 0 {
-		return 0
+func (c *Collector) sameGroups(counts map[string]processCounts) bool {
+	if len(counts) != len(c.groups) {
+		return false
 	}
-	return int64(p.now - p.stop)
-}
-
-func (c *Collector) addProcessGroupCharts(p processStatus) {
-	charts := newProcGroupCharts(p.group)
-	if err := c.Charts().Add(*charts...); err != nil {
-		c.Warning(err)
-	}
-}
-
-func (c *Collector) addProcessToCharts(p processStatus) {
-	id := procID(p)
-	for _, chart := range *c.Charts() {
-		var dimID string
-		switch chart.ID {
-		case fmt.Sprintf(groupProcessesStateCodeChartTmpl.ID, p.group):
-			dimID = id + "_state_code"
-		case fmt.Sprintf(groupProcessesExitStatusChartTmpl.ID, p.group):
-			dimID = id + "_exit_status"
-		case fmt.Sprintf(groupProcessesUptimeChartTmpl.ID, p.group):
-			dimID = id + "_uptime"
-		case fmt.Sprintf(groupProcessesDowntimeChartTmpl.ID, p.group):
-			dimID = id + "_downtime"
-		default:
-			continue
-		}
-		dim := &collectorapi.Dim{ID: dimID, Name: p.name}
-		if err := chart.AddDim(dim); err != nil {
-			c.Warning(err)
-			return
-		}
-		chart.MarkNotCreated()
-	}
-}
-
-func (c *Collector) removeProcessGroupCharts(group string) {
-	prefix := "group_" + group
-	for _, c := range *c.Charts() {
-		if strings.HasPrefix(c.ID, prefix) {
-			c.MarkRemove()
-			c.MarkNotCreated()
+	for name := range counts {
+		if _, ok := c.groups[name]; !ok {
+			return false
 		}
 	}
+	return true
 }
 
-func (c *Collector) removeProcessFromCharts(group, name string) {
-	id := procID(processStatus{name: name, group: group})
-	for _, chart := range *c.Charts() {
-		var dimID string
-		switch chart.ID {
-		case fmt.Sprintf(groupProcessesStateCodeChartTmpl.ID, group):
-			dimID = id + "_state_code"
-		case fmt.Sprintf(groupProcessesExitStatusChartTmpl.ID, group):
-			dimID = id + "_exit_status"
-		case fmt.Sprintf(groupProcessesUptimeChartTmpl.ID, group):
-			dimID = id + "_uptime"
-		case fmt.Sprintf(groupProcessesDowntimeChartTmpl.ID, group):
-			dimID = id + "_downtime"
-		default:
-			continue
+// Group names form part of the chart family. Only a group membership change
+// needs new templates. The planner tracks process dimensions within each group.
+func (c *Collector) setGroups(counts map[string]processCounts) error {
+	entries := []chartengine.TemplateEntry{summaryCharts()}
+	groups := make(map[string]groupMetrics, len(counts))
+	for _, name := range slices.Sorted(maps.Keys(counts)) {
+		// Distinct metric names let the planner route by name without testing
+		// every group selector. Encode only the internal selector component.
+		prefix := fmt.Sprintf("group_%x", name)
+		entries = append(entries, groupCharts(name, prefix))
+		metrics, ok := c.groups[name]
+		if !ok {
+			metrics = newGroupMetrics(c.meter, prefix)
 		}
-		if err := chart.MarkDimRemove(dimID, true); err != nil {
-			c.Warning(err)
-			return
-		}
-		chart.MarkNotCreated()
+		groups[name] = metrics
 	}
+
+	templates, err := chartengine.NewTemplateSet(chartengine.TemplateSetSpec{Entries: entries})
+	if err != nil {
+		return fmt.Errorf("compile supervisord charts: %w", err)
+	}
+	c.groups, c.templates = groups, templates
+	return nil
 }
 
-func procID(p processStatus) string {
-	return fmt.Sprintf("group_%s_process_%s", p.group, p.name)
-}
-
-func isProcRunning(p processStatus) bool {
-	// http://supervisord.org/subprocess.html#process-states
-	// STOPPED  (0)
-	// STARTING (10)
-	// RUNNING (20)
-	// BACKOFF (30)
-	// STOPPING (40)
-	// EXITED (100)
-	// FATAL (200)
-	// UNKNOWN (1000)
-	return p.state == 20
-}
+// Supervisor's RUNNING state is 20. Starting and stopping processes count as non-running.
+func isProcRunning(p processStatus) bool { return p.state == 20 }

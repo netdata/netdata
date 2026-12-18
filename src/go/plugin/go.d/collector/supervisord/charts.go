@@ -3,92 +3,70 @@
 package supervisord
 
 import (
-	"fmt"
-
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 )
 
-const (
-	summaryChartsPriority = collectorapi.Priority
-	groupChartsPriority   = summaryChartsPriority + 20
-)
-
-var summaryCharts = collectorapi.Charts{
-	{
-		ID:       "processes",
-		Title:    "Processes",
-		Units:    "processes",
-		Fam:      "summary",
-		Ctx:      "supervisord.summary_processes",
-		Type:     collectorapi.Stacked,
-		Priority: summaryChartsPriority,
-		Dims: collectorapi.Dims{
-			{ID: "running_processes", Name: "running"},
-			{ID: "non_running_processes", Name: "non-running"},
-		},
-	},
+func summaryCharts() chartengine.TemplateEntry {
+	group := processCountsGroup("summary", "summary", charttpl.Chart{
+		ID:      "processes",
+		Context: "summary_processes",
+	})
+	return chartengine.TemplateEntry{
+		ID:               "summary",
+		ContextNamespace: "supervisord",
+		Groups:           []charttpl.Group{group},
+	}
 }
 
-var (
-	groupChartsTmpl = collectorapi.Charts{
-		groupProcessesChartTmpl.Copy(),
-		groupProcessesStateCodeChartTmpl.Copy(),
-		groupProcessesExitStatusChartTmpl.Copy(),
-		groupProcessesUptimeChartTmpl.Copy(),
-		groupProcessesDowntimeChartTmpl.Copy(),
+func processCountsGroup(family, metric string, counts charttpl.Chart) charttpl.Group {
+	counts.Title = "Processes"
+	counts.Units = "processes"
+	counts.Type = "stacked"
+	counts.Dimensions = []charttpl.Dimension{
+		{Selector: metric + "_running", Name: "running"},
+		{Selector: metric + "_non_running", Name: "non-running"},
 	}
+	return charttpl.Group{
+		Family:  family,
+		Metrics: []string{metric + "_running", metric + "_non_running"},
+		// MeasureSet fields and process names identify dimensions only.
+		ChartDefaults: &charttpl.ChartDefaults{LabelPromoted: []string{}},
+		Charts:        []charttpl.Chart{counts},
+	}
+}
 
-	groupProcessesChartTmpl = collectorapi.Chart{
-		ID:    "group_%s_processes",
-		Title: "Processes",
-		Units: "processes",
-		Fam:   "group %s",
-		Ctx:   "supervisord.processes",
-		Type:  collectorapi.Stacked,
-		Dims: collectorapi.Dims{
-			{ID: "group_%s_running_processes", Name: "running"},
-			{ID: "group_%s_non_running_processes", Name: "non-running"},
-		},
+func groupCharts(name, prefix string) chartengine.TemplateEntry {
+	const priority = chartengine.Priority + 20
+	id := "group_" + name + "_processes"
+	group := processCountsGroup("group "+name, prefix, charttpl.Chart{
+		ID:       id,
+		Context:  "processes",
+		Priority: priority,
+	})
+	for _, field := range []struct{ key, title, units string }{
+		{"state_code", "State code", "code"},
+		{"exit_status", "Exit status", "status"},
+		{"uptime", "Uptime", "seconds"},
+		{"downtime", "Downtime", "seconds"},
+	} {
+		metric := prefix + "_process_" + field.key
+		group.Metrics = append(group.Metrics, metric)
+		group.Charts = append(group.Charts, charttpl.Chart{
+			ID:       id + "_" + field.key,
+			Context:  "process_" + field.key,
+			Title:    field.title,
+			Units:    field.units,
+			Priority: priority + len(group.Charts),
+			Lifecycle: &charttpl.Lifecycle{
+				Dimensions: &charttpl.DimensionLifecycle{ExpireAfterCycles: 1},
+			},
+			Dimensions: []charttpl.Dimension{{Selector: metric, NameFromLabel: "process"}},
+		})
 	}
-	groupProcessesStateCodeChartTmpl = collectorapi.Chart{
-		ID:    "group_%s_processes_state_code",
-		Title: "State code",
-		Units: "code",
-		Fam:   "group %s",
-		Ctx:   "supervisord.process_state_code",
+	return chartengine.TemplateEntry{
+		ID:               prefix,
+		ContextNamespace: "supervisord",
+		Groups:           []charttpl.Group{group},
 	}
-	groupProcessesExitStatusChartTmpl = collectorapi.Chart{
-		ID:    "group_%s_processes_exit_status",
-		Title: "Exit status",
-		Units: "status",
-		Fam:   "group %s",
-		Ctx:   "supervisord.process_exit_status",
-	}
-	groupProcessesUptimeChartTmpl = collectorapi.Chart{
-		ID:    "group_%s_processes_uptime",
-		Title: "Uptime",
-		Units: "seconds",
-		Fam:   "group %s",
-		Ctx:   "supervisord.process_uptime",
-	}
-	groupProcessesDowntimeChartTmpl = collectorapi.Chart{
-		ID:    "group_%s_processes_downtime",
-		Title: "Downtime",
-		Units: "seconds",
-		Fam:   "group %s",
-		Ctx:   "supervisord.process_downtime",
-	}
-)
-
-func newProcGroupCharts(group string) *collectorapi.Charts {
-	charts := groupChartsTmpl.Copy()
-	for i, c := range *charts {
-		c.ID = fmt.Sprintf(c.ID, group)
-		c.Fam = fmt.Sprintf(c.Fam, group)
-		c.Priority = groupChartsPriority + i
-		for _, d := range c.Dims {
-			d.ID = fmt.Sprintf(d.ID, group)
-		}
-	}
-	return charts
 }

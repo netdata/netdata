@@ -34,7 +34,7 @@ SD_COLLECTORS_WITHOUT_METADATA = frozenset({'bind'})
 SD_AUTO_DETECTION_BACKLOG = frozenset({
     'coredns', 'dnsdist', 'dnsmasq', 'fluentd', 'hdfs', 'k8s_kubelet', 'k8s_kubeproxy',
     'logstash', 'openvpn', 'pika', 'powerdns', 'powerdns_recursor',
-    'proxysql', 'rabbitmq', 'supervisord', 'tengine', 'traefik', 'unbound', 'vernemq',
+    'proxysql', 'rabbitmq', 'tengine', 'traefik', 'unbound', 'vernemq',
 })
 
 # Fields whose text reaches the page as Markdown or as a heading or table cell that the generator does not escape

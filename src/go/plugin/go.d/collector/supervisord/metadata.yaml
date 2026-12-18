@@ -40,7 +40,9 @@ modules:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The `net_listeners` discoverer creates a job automatically when a local `supervisord` process listens on port `9001`.
+            The job queries `/RPC2` over HTTP. You can edit the rule in `go.d/sd/net_listeners.conf`.
         limits:
           description: ""
         performance_impact:
@@ -106,8 +108,9 @@ modules:
             - name: Socket
               description: Collect metrics via Unix socket.
               config: |
-                - name: local
-                  url: 'unix:///run/supervisor.sock'
+                jobs:
+                  - name: local
+                    url: 'unix:///run/supervisor.sock'
             - name: Multi-instance
               description: |
                 > **Note**: When you define multiple jobs, their names must be unique.
@@ -160,7 +163,7 @@ modules:
                 - name: a dimension per process
             - name: supervisord.process_exit_status
               description: Exit status
-              unit: exit status
+              unit: status
               chart_type: line
               dimensions:
                 - name: a dimension per process
