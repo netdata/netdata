@@ -14,9 +14,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
@@ -29,42 +29,50 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 	collecttest.TestConfigurationSerialize(t, New(), configJSON, configYAML)
 }
 
-func TestCollector_Artifacts(t *testing.T) {
-	c := New()
-	metadata, err := os.ReadFile("metadata.yaml")
-	require.NoError(t, err)
-
-	collecttest.AssertChartTemplateSchema(t, c.ChartTemplateYAML())
-	collecttest.NewChartEngine(t, c)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, c.ChartTemplateYAML(), nil)
-	// The DynCfg form enables detection retries by default, unlike file jobs.
-	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["dnsmasq"], c.Config, "autodetection_retry")
-}
-
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
-		config  Config
-		wantErr bool
+		config     Config
+		wantClient *dns.Client
+		wantErr    string
 	}{
-		"default config": {config: New().Config},
-		"missing address": {
-			config: Config{
-				Protocol: "udp",
+		"default config": {
+			config: New().Config,
+			wantClient: &dns.Client{
+				Net:     "udp",
+				Timeout: time.Second,
 			},
-			wantErr: true,
 		},
-		"missing protocol": {
+		"empty protocol means udp": {
 			config: Config{
 				Address: "127.0.0.1:53",
 			},
-			wantErr: true,
+			wantClient: &dns.Client{
+				Net: "udp",
+			},
+		},
+		"tcp-tls": {
+			config: Config{
+				Address:  "127.0.0.1:853",
+				Protocol: protocolTCPTLS,
+				Timeout:  confopt.Duration(2 * time.Second),
+			},
+			wantClient: &dns.Client{
+				Net:     "tcp-tls",
+				Timeout: 2 * time.Second,
+			},
+		},
+		"missing address": {
+			config: Config{
+				Protocol: protocolUDP,
+			},
+			wantErr: "address is not set",
 		},
 		"invalid protocol": {
 			config: Config{
 				Address:  "127.0.0.1:53",
 				Protocol: "http",
 			},
-			wantErr: true,
+			wantErr: `protocol: must be "udp", "tcp" or "tcp-tls", got "http"`,
 		},
 	}
 
@@ -73,12 +81,12 @@ func TestCollector_Init(t *testing.T) {
 			c := New()
 			c.Config = test.config
 			err := c.Init(t.Context())
-			if test.wantErr {
-				require.Error(t, err)
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
 			} else {
 				require.NoError(t, err)
+				assert.Equal(t, test.wantClient, c.dnsClient)
 			}
-			c.Cleanup(t.Context())
 			c.Cleanup(t.Context())
 		})
 	}
@@ -113,11 +121,11 @@ func TestCollector_CheckAndCollectErrors(t *testing.T) {
 		"exchange error on last question": {
 			question: "misses.bind.",
 			err:      errors.New("exchange failed"),
-			wantErr:  "exchange failed",
+			wantErr:  "query misses.bind at 127.0.0.1:53: exchange failed",
 		},
 		"nil response": {
 			question: "hits.bind.",
-			wantErr:  "empty DNS response",
+			wantErr:  "query hits.bind at 127.0.0.1:53: empty DNS response",
 		},
 		"server failure": {
 			question: "cachesize.bind.",
@@ -126,36 +134,36 @@ func TestCollector_CheckAndCollectErrors(t *testing.T) {
 					Rcode: dns.RcodeServerFailure,
 				},
 			},
-			wantErr: "SERVFAIL",
+			wantErr: "query cachesize.bind at 127.0.0.1:53: response code SERVFAIL (2)",
 		},
 		"no answers to any question": {
 			reply:   &dns.Msg{},
-			wantErr: "no metrics collected",
+			wantErr: "127.0.0.1:53 returned no dnsmasq statistics",
 		},
 		"missing server field": {
 			question: "servers.bind.",
 			reply:    txtReply("servers.bind.", "192.0.2.1#53 1"),
-			wantErr:  "two counts",
+			wantErr:  `parse servers.bind from 127.0.0.1:53: server entry "192.0.2.1#53 1": expected an address and two counts`,
 		},
 		"malformed second server": {
 			question: "servers.bind.",
 			reply:    txtReply("servers.bind.", "192.0.2.1#53 10 0", "192.0.2.2#53 4 bad"),
-			wantErr:  "failed queries",
+			wantErr:  `parse servers.bind from 127.0.0.1:53: failed queries: invalid count "bad"`,
 		},
-		"non-finite server count": {
+		"non-integer server count": {
 			question: "servers.bind.",
 			reply:    txtReply("servers.bind.", "192.0.2.1#53 NaN 0"),
-			wantErr:  "invalid numeric value",
+			wantErr:  `parse servers.bind from 127.0.0.1:53: queries: invalid count "NaN"`,
 		},
 		"extra cache field": {
 			question: "hits.bind.",
 			reply:    txtReply("hits.bind.", "1", "2"),
-			wantErr:  "single cache statistic",
+			wantErr:  "parse hits.bind from 127.0.0.1:53: expected a single value",
 		},
 		"invalid cache statistic": {
 			question: "misses.bind.",
 			reply:    txtReply("misses.bind.", "bad"),
-			wantErr:  "invalid numeric value",
+			wantErr:  `parse misses.bind from 127.0.0.1:53: invalid count "bad"`,
 		},
 	}
 

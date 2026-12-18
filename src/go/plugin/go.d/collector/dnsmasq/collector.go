@@ -33,8 +33,8 @@ func New() *Collector {
 	store := metrix.NewCollectorStore()
 	return &Collector{
 		Config: Config{
-			Protocol: "udp",
 			Address:  "127.0.0.1:53",
+			Protocol: protocolUDP,
 			Timeout:  confopt.Duration(time.Second),
 		},
 		store:   store,
@@ -42,59 +42,19 @@ func New() *Collector {
 	}
 }
 
-type Config struct {
-	Vnode              string           `yaml:"vnode,omitempty"               json:"vnode"`
-	UpdateEvery        int              `yaml:"update_every,omitempty"        json:"update_every"`
-	AutoDetectionRetry int              `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	Address            string           `yaml:"address"                       json:"address"`
-	Protocol           string           `yaml:"protocol,omitempty"            json:"protocol"`
-	Timeout            confopt.Duration `yaml:"timeout,omitempty"             json:"timeout"`
-}
-
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	dnsClient dnsClient
-	store     metrix.CollectorStore
-	metrics   collectorMetrics
-}
+	store   metrix.CollectorStore
+	metrics collectorMetrics
 
-type dnsClient interface {
-	ExchangeContext(ctx context.Context, msg *dns.Msg, address string) (*dns.Msg, time.Duration, error)
+	dnsClient dnsClient
 }
 
 func (c *Collector) Configuration() any {
 	return c.Config
 }
-
-func (c *Collector) Init(context.Context) error {
-	if err := c.validateConfig(); err != nil {
-		return fmt.Errorf("config validation: %w", err)
-	}
-
-	c.dnsClient = &dns.Client{
-		Net:     c.Protocol,
-		Timeout: c.Timeout.Duration(),
-	}
-	return nil
-}
-
-func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.collect(ctx)
-	return err
-}
-
-func (c *Collector) Collect(ctx context.Context) error {
-	stats, err := c.collect(ctx)
-	if err != nil {
-		return err
-	}
-	c.metrics.write(stats)
-	return nil
-}
-
-func (c *Collector) Cleanup(context.Context) {}
 
 func (c *Collector) MetricStore() metrix.CollectorStore {
 	return c.store
@@ -103,3 +63,31 @@ func (c *Collector) MetricStore() metrix.CollectorStore {
 func (c *Collector) ChartTemplateYAML() string {
 	return chartTemplateYAML
 }
+
+func (c *Collector) Init(context.Context) error {
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
+	}
+
+	c.dnsClient = &dns.Client{
+		Net:     string(c.Protocol.Normalized()),
+		Timeout: c.Timeout.Duration(),
+	}
+	return nil
+}
+
+func (c *Collector) Check(ctx context.Context) error {
+	_, err := c.queryStatistics(ctx)
+	return err
+}
+
+func (c *Collector) Collect(ctx context.Context) error {
+	stats, err := c.queryStatistics(ctx)
+	if err != nil {
+		return err
+	}
+	c.metrics.write(stats)
+	return nil
+}
+
+func (c *Collector) Cleanup(context.Context) {}

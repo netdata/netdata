@@ -8,8 +8,8 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-// MeasureSet gauges keep missing replies as gaps even on the first poll.
-// The template uses incremental dimensions for the cumulative counts.
+// collectorMetrics are measure sets of gauges: unlike counters, they can carry a gap for a statistic that dnsmasq did
+// not return, also on the first poll. The template turns the cumulative counts into rates (incremental algorithm).
 type collectorMetrics struct {
 	servers metrix.SnapshotMeasureSetGauge
 	cache   metrix.SnapshotMeasureSetGauge
@@ -17,32 +17,17 @@ type collectorMetrics struct {
 
 func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 	meter := store.Write().SnapshotMeter("")
+	measureSet := func(name string, fields ...string) metrix.SnapshotMeasureSetGauge {
+		specs := make([]metrix.MeasureFieldSpec, len(fields))
+		for i, field := range fields {
+			specs[i].Name = field
+		}
+		return meter.MeasureSetGauge(name, metrix.WithMeasureSetFields(specs...))
+	}
+
 	return collectorMetrics{
-		servers: meter.MeasureSetGauge("servers", metrix.WithMeasureSetFields(
-			metrix.MeasureFieldSpec{
-				Name: "queries",
-			},
-			metrix.MeasureFieldSpec{
-				Name: "failed_queries",
-			},
-		)),
-		cache: meter.MeasureSetGauge("cache", metrix.WithMeasureSetFields(
-			metrix.MeasureFieldSpec{
-				Name: "hits",
-			},
-			metrix.MeasureFieldSpec{
-				Name: "misses",
-			},
-			metrix.MeasureFieldSpec{
-				Name: "insertions",
-			},
-			metrix.MeasureFieldSpec{
-				Name: "evictions",
-			},
-			metrix.MeasureFieldSpec{
-				Name: "size",
-			},
-		)),
+		servers: measureSet("servers", "queries", "failed_queries"),
+		cache:   measureSet("cache", "hits", "misses", "insertions", "evictions", "size"),
 	}
 }
 
@@ -60,6 +45,7 @@ func (m collectorMetrics) write(s statistics) {
 	})
 }
 
+// sample returns NaN, a gap, for an absent reading.
 func (r reading) sample() metrix.SampleValue {
 	if !r.present {
 		return math.NaN()
