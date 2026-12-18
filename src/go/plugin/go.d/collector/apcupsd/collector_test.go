@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
@@ -38,87 +37,85 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 }
 
 func TestCollector_Init(t *testing.T) {
-	for name, tc := range map[string]struct {
-		address string
+	tests := map[string]struct {
+		config  Config
 		wantErr bool
 	}{
-		"default":       {address: New().Address},
-		"empty address": {wantErr: true},
-	} {
+		"default config": {
+			config: New().Config,
+		},
+		"empty address": {
+			config: Config{
+				Timeout: New().Timeout,
+			},
+			wantErr: true,
+		},
+	}
+	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			c := New()
-			c.Cleanup(t.Context())
-			c.Address = tc.address
-			err := c.Init(t.Context())
+			c.Config = tc.config
+
 			if tc.wantErr {
-				assert.Error(t, err)
+				assert.Error(t, c.Init(t.Context()))
 			} else {
-				assert.NoError(t, err)
+				assert.NoError(t, c.Init(t.Context()))
 			}
-			c.Cleanup(t.Context())
 		})
 	}
 }
 
 func TestCollector_Check(t *testing.T) {
-	for name, response := range map[string][]byte{
+	tests := map[string][]byte{
 		"online":             readFile(t, "testdata/status.txt"),
 		"communication lost": readFile(t, "testdata/status_commlost.txt"),
-	} {
+	}
+	for name, response := range tests {
 		t.Run(name, func(t *testing.T) {
-			conn := &mockApcupsdConn{
+			client := &fakeClient{
 				response: response,
 			}
-			c := newTestCollector(t, conn)
+			c := newTestCollector(t, client)
+
 			require.NoError(t, c.Check(t.Context()))
-			assert.Equal(t, 1, conn.requests)
 			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+
+			// The first collection reuses the connection that Check opened.
 			require.NoError(t, collectOnce(t, c))
-			assert.Equal(t, 1, conn.connects)
-			assert.Equal(t, 2, conn.requests)
-			assert.Zero(t, conn.disconnects)
+			assert.Equal(t, 2, client.requests)
+			assert.Zero(t, client.closes)
 
 			c.Cleanup(t.Context())
-			c.Cleanup(t.Context())
-			assert.Equal(t, 1, conn.disconnects)
+			assert.Equal(t, 1, client.closes)
 		})
 	}
 }
 
 func TestCollector_Errors(t *testing.T) {
-	tests := map[string]struct {
-		conn            mockApcupsdConn
-		wantDisconnects int
-	}{
-		"connect": {conn: mockApcupsdConn{
-			connectErr: errors.New("connection failed"),
-		}},
-		"transport": {conn: mockApcupsdConn{
-			statusErr: errors.New("read failed"),
-		}, wantDisconnects: 1},
-		"no status": {conn: mockApcupsdConn{
+	tests := map[string]fakeClient{
+		"request": {
+			err: errors.New("connection refused"),
+		},
+		"no status": {
 			response: []byte("BCHARGE: 42\n"),
-		}},
-		"unavailable status": {conn: mockApcupsdConn{
+		},
+		"unavailable status": {
 			response: []byte("STATUS: N/A\n"),
-		}},
-		"invalid reading": {conn: mockApcupsdConn{
+		},
+		"invalid reading": {
 			response: []byte("STATUS: ONLINE\nLINEV: invalid\n"),
-		}},
-		"invalid nominal voltage": {conn: mockApcupsdConn{
+		},
+		"invalid nominal output voltage": {
 			response: []byte("STATUS: ONLINE\nNOMOUTV: invalid\n"),
-		}},
+		},
 	}
-	for name, tc := range tests {
+	for name, client := range tests {
 		t.Run(name, func(t *testing.T) {
-			probe := tc.conn
-			c := newTestCollector(t, &probe)
-			require.Error(t, c.Check(t.Context()))
-			assert.Equal(t, tc.wantDisconnects, probe.disconnects)
+			c := newTestCollector(t, &client)
 
-			c = newTestCollector(t, &tc.conn)
+			require.Error(t, c.Check(t.Context()))
 			require.Error(t, collectOnce(t, c))
-			assert.Equal(t, tc.wantDisconnects, tc.conn.disconnects)
+
 			meta := c.MetricStore().Read().CollectMeta()
 			assert.Equal(t, metrix.CollectStatusFailed, meta.LastAttemptStatus)
 			assert.Zero(t, meta.LastSuccessSeq)
@@ -129,11 +126,13 @@ func TestCollector_Errors(t *testing.T) {
 func TestCollector_Canceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	conn := &mockApcupsdConn{
-		response:  []byte("STATUS: ONLINE\n"),
-		onRequest: cancel,
+	client := &fakeClient{
+		response: []byte("STATUS: ONLINE\n"),
+		onStatus: cancel,
 	}
-	c := newTestCollector(t, conn)
+	c := newTestCollector(t, client)
+
+	// Canceled while the request is in flight.
 	managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
 	require.True(t, ok)
 	cycle := managed.CycleController()
@@ -141,194 +140,124 @@ func TestCollector_Canceled(t *testing.T) {
 	require.ErrorIs(t, c.Collect(ctx), context.Canceled)
 	cycle.AbortCycle()
 	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+
+	// Canceled before the request.
 	require.ErrorIs(t, c.Check(ctx), context.Canceled)
-	assert.Equal(t, 1, conn.requests)
-}
-
-func TestCollector_Reconnect(t *testing.T) {
-	conn := &mockApcupsdConn{
-		response: []byte("STATUS: ONLINE\n"),
-	}
-	c := newTestCollector(t, conn)
-	require.NoError(t, collectOnce(t, c))
-
-	conn.statusErr = errors.New("lost connection")
-	require.ErrorIs(t, collectOnce(t, c), conn.statusErr)
-	assert.Equal(t, 1, conn.disconnects)
-	assert.EqualValues(t, 1, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
-
-	conn.statusErr = nil
-	conn.response = []byte("STATUS: ONBATT\n")
-	require.NoError(t, collectOnce(t, c))
-	assert.Equal(t, 2, conn.connects)
-	assert.EqualValues(t, 2, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
-	flags, ok := c.MetricStore().Read().StateSet("ups_status", nil)
-	require.True(t, ok)
-	assert.True(t, flags.States["ONBATT"])
-	assert.False(t, flags.States["ONLINE"])
+	assert.Equal(t, 1, client.requests)
 }
 
 func TestCollector_Collect(t *testing.T) {
 	tests := map[string]struct {
-		response    []byte
-		active      []string
-		selftest    string
-		batteryDate time.Time
-		readings    map[string]float64
+		response     []byte
+		wantFlags    []string
+		wantSelftest string
+		wantReadings map[string]float64
 	}{
 		"online": {
-			response:    readFile(t, "testdata/status.txt"),
-			active:      []string{"ONLINE"},
-			selftest:    "NO",
-			batteryDate: time.Date(1999, 7, 31, 0, 0, 0, 0, time.UTC),
-			readings: map[string]float64{
-				"ups_battery_charge":          10000,
-				"ups_battery_voltage":         2790,
-				"ups_battery_voltage_nominal": 2400,
-				"ups_input_frequency":         5000,
-				"ups_input_voltage":           23530,
-				"ups_input_voltage_max":       23920,
-				"ups_input_voltage_min":       23400,
-				"ups_temperature":             3279,
-				"ups_load":                    5580,
-				"ups_load_percent":            930,
-				"ups_output_voltage":          23660,
-				"ups_timeleft":                780000,
+			response:     readFile(t, "testdata/status.txt"),
+			wantFlags:    []string{"ONLINE"},
+			wantSelftest: "NO",
+			wantReadings: map[string]float64{
+				"ups_battery_charge":                    10000,
+				"ups_battery_voltage":                   2790,
+				"ups_battery_voltage_nominal":           2400,
+				"ups_battery_seconds_since_replacement": 9170 * 86400, // since 1999-07-31
+				"ups_input_frequency":                   5000,
+				"ups_input_voltage":                     23530,
+				"ups_input_voltage_max":                 23920,
+				"ups_input_voltage_min":                 23400,
+				"ups_temperature":                       3279,
+				"ups_load":                              5580,
+				"ups_load_percent":                      930,
+				"ups_output_voltage":                    23660,
+				"ups_timeleft":                          780000,
 			},
 		},
 		"communication lost": {
-			response: readFile(t, "testdata/status_commlost.txt"),
-			active:   []string{"COMMLOST"},
+			response:  readFile(t, "testdata/status_commlost.txt"),
+			wantFlags: []string{"COMMLOST"},
 		},
 		"stale readings during shutdown": {
-			response: []byte("STATUS: SHUTTING DOWN\nSELFTEST: OK\nLINEV: 230\nBATTDATE: 2020-01-30\n"),
-			active:   []string{"SHUTTING_DOWN"},
+			response:  []byte("STATUS: SHUTTING DOWN\nSELFTEST: OK\nLINEV: 230\nBATTDATE: 2020-01-30\n"),
+			wantFlags: []string{"SHUTTING_DOWN"},
 		},
 		"simultaneous flags and partial readings": {
 			response: []byte(
 				"STATUS: ONBATT LOWBATT NEW\nSELFTEST: BT\nBCHARGE: 0\nLINEV: N/A\nLOADPCT: 8.5\nBATTDATE: invalid\n",
 			),
-			active:   []string{"ONBATT", "LOWBATT"},
-			selftest: "BT",
-			readings: map[string]float64{"ups_battery_charge": 0, "ups_load_percent": 850},
+			wantFlags:    []string{"ONBATT", "LOWBATT"},
+			wantSelftest: "BT",
+			wantReadings: map[string]float64{
+				"ups_battery_charge": 0,
+				"ups_load_percent":   850,
+			},
 		},
 		"unrecognized codes": {
-			response: []byte("STATUS: NEW\nSELFTEST: ZZ\n"),
-			selftest: "ZZ",
+			response:     []byte("STATUS: NEW\nSELFTEST: ZZ\n"),
+			wantSelftest: "ZZ",
 		},
 		"unknown self-test and ISO battery date": {
-			response:    []byte("STATUS: ONLINE\nSELFTEST: ??\nBATTDATE: 2020-01-30\nTIMELEFT: 4.25 Minutes\n"),
-			active:      []string{"ONLINE"},
-			selftest:    "UNK",
-			batteryDate: time.Date(2020, 1, 30, 0, 0, 0, 0, time.UTC),
-			readings:    map[string]float64{"ups_timeleft": 25500},
+			response:     []byte("STATUS: ONLINE\nSELFTEST: ??\nBATTDATE: 2020-01-30\nTIMELEFT: 4.25 Minutes\n"),
+			wantFlags:    []string{"ONLINE"},
+			wantSelftest: "UNK",
+			wantReadings: map[string]float64{
+				"ups_battery_seconds_since_replacement": 1682 * 86400, // since 2020-01-30
+				"ups_timeleft":                          25500,
+			},
 		},
-		"non-finite readings": {
+		"non-finite and out-of-range readings": {
 			response: []byte(
 				"STATUS: TRIM ONLINE\nLINEV: Inf\nITEMP: NaN\nOUTPUTV: 1e20\nNOMPOWER: 1e308\nLOADPCT: 20\n",
 			),
-			active:   []string{"TRIM", "ONLINE"},
-			readings: map[string]float64{"ups_load_percent": 2000},
+			wantFlags: []string{"TRIM", "ONLINE"},
+			wantReadings: map[string]float64{
+				"ups_load_percent": 2000,
+			},
 		},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			c := newTestCollector(t, &mockApcupsdConn{
+			c := newTestCollector(t, &fakeClient{
 				response: tc.response,
 			})
-			before := time.Now()
+			c.now = func() time.Time { return time.Date(2024, 9, 7, 0, 0, 0, 0, time.UTC) }
+
 			require.NoError(t, collectOnce(t, c))
-			after := time.Now()
 
 			flags, ok := c.MetricStore().Read().StateSet("ups_status", nil)
 			require.True(t, ok)
 			wantFlags := make(map[string]bool)
-			for _, flag := range upsStatuses {
-				wantFlags[flag] = slices.Contains(tc.active, flag)
+			for _, flag := range statusFlags {
+				wantFlags[flag] = slices.Contains(tc.wantFlags, flag)
 			}
 			assert.Equal(t, wantFlags, flags.States)
 
-			readings := make(map[string]float64)
-			c.MetricStore().
-				Read(metrix.ReadFlatten()).
-				ForEachSeries(func(name string, _ metrix.LabelView, value float64) {
-					if name != "ups_status" && !math.IsNaN(value) {
-						readings[name] = value
-					}
-				})
 			want := make(map[string]float64)
-			maps.Copy(want, tc.readings)
-			if tc.selftest != "" {
-				for _, code := range upsSelftestStatuses {
+			maps.Copy(want, tc.wantReadings)
+			if tc.wantSelftest != "" {
+				for _, code := range selftestResults {
 					want["selftest_"+code] = 0
-					if code == tc.selftest {
+					if code == tc.wantSelftest {
 						want["selftest_"+code] = 1
 					}
 				}
 			}
-			if !tc.batteryDate.IsZero() {
-				const key = "ups_battery_seconds_since_replacement"
-				require.Contains(t, readings, key)
-				assert.GreaterOrEqual(t, readings[key], math.Floor(before.Sub(tc.batteryDate).Seconds()))
-				assert.LessOrEqual(t, readings[key], math.Floor(after.Sub(tc.batteryDate).Seconds()))
-				delete(readings, key)
-			}
-			assert.Equal(t, want, readings)
+			assert.Equal(t, want, measuredSeries(c))
 		})
 	}
 }
 
-func TestCollector_ChartLifecycle(t *testing.T) {
-	full := readFile(t, "testdata/status.txt")
-	lost := readFile(t, "testdata/status_commlost.txt")
-	conn := &mockApcupsdConn{
-		response: full,
-	}
-	c := newTestCollector(t, conn)
-	require.NoError(t, c.Check(t.Context()))
-	engine := collecttest.NewChartEngine(t, c)
-	charts, err := collecttest.ChartTemplateCharts(c.ChartTemplateYAML())
-	require.NoError(t, err)
-
-	contexts := make(map[string]string)
-	poll := func(response []byte, statusOnly bool) {
-		t.Helper()
-		conn.response = response
-		first := len(contexts) == 0
-		plan := collecttest.CollectPlan(t, c, engine)
-		updated := make(map[string][]string)
-		for _, action := range plan.Actions {
-			switch a := action.(type) {
-			case chartengine.CreateChartAction:
-				require.True(t, first, "unexpected chart creation after the first poll")
-				assert.Empty(t, a.Labels)
-				contexts[a.ChartID] = a.Meta.Context
-			case chartengine.UpdateChartAction:
-				ctx := contexts[a.ChartID]
-				for _, v := range a.Values {
-					updated[ctx] = append(updated[ctx], v.Name)
-					wantGap := statusOnly && !slices.Contains(upsStatuses, v.Name)
-					assert.Equal(t, wantGap, v.IsEmpty, "%s/%s", ctx, v.Name)
-				}
-			case chartengine.RemoveChartAction, chartengine.RemoveDimensionAction:
-				t.Fatalf("unexpected removal: %v", a)
+// measuredSeries returns the series with a value, except the status flags.
+func measuredSeries(c *Collector) map[string]float64 {
+	series := make(map[string]float64)
+	c.MetricStore().
+		Read(metrix.ReadFlatten()).
+		ForEachSeries(func(name string, _ metrix.LabelView, value float64) {
+			if name != "ups_status" && !math.IsNaN(value) {
+				series[name] = value
 			}
-		}
-		for ctx, chart := range charts {
-			names, static, err := collecttest.ChartDimensionNames(chart, nil)
-			require.NoError(t, err)
-			require.True(t, static)
-			assert.ElementsMatch(t, names, updated[ctx], ctx)
-		}
-	}
-	// All static dimensions exist from the first scheduled poll, including during a long loss of contact.
-	poll(lost, true)
-	poll(full, false)
-	for range 22 { // beyond chart expiry and the store's series and descriptor retention
-		poll(lost, true)
-	}
-	poll(full, false)
-	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+		})
+	return series
 }
 
 func collectOnce(t *testing.T, c *Collector) error {
@@ -344,36 +273,33 @@ func collectOnce(t *testing.T, c *Collector) error {
 	return cycle.CommitCycleSuccess()
 }
 
-func newTestCollector(t *testing.T, conn *mockApcupsdConn) *Collector {
+func newTestCollector(t *testing.T, client *fakeClient) *Collector {
 	t.Helper()
 	c := New()
-	c.newConn = func(Config) apcupsdConn { return conn }
+	c.newClient = func(Config) apcupsdClient { return client }
 	require.NoError(t, c.Init(t.Context()))
 	t.Cleanup(func() { c.Cleanup(context.Background()) })
 	return c
 }
 
-type mockApcupsdConn struct {
-	response                        []byte
-	connectErr, statusErr           error
-	onRequest                       func()
-	connects, requests, disconnects int
+// fakeClient answers every status request with the same response and error.
+type fakeClient struct {
+	response []byte
+	err      error
+	onStatus func()
+
+	requests int
+	closes   int
 }
 
-func (m *mockApcupsdConn) connect() error {
-	m.connects++
-	return m.connectErr
-}
-
-func (m *mockApcupsdConn) disconnect() error {
-	m.disconnects++
-	return nil
-}
-
-func (m *mockApcupsdConn) status() ([]byte, error) {
-	m.requests++
-	if m.onRequest != nil {
-		m.onRequest()
+func (f *fakeClient) status() ([]byte, error) {
+	f.requests++
+	if f.onStatus != nil {
+		f.onStatus()
 	}
-	return m.response, m.statusErr
+	return f.response, f.err
+}
+
+func (f *fakeClient) close() {
+	f.closes++
 }

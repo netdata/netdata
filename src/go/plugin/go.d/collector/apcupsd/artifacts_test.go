@@ -5,6 +5,7 @@ package apcupsd
 import (
 	"testing"
 
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/require"
@@ -13,13 +14,17 @@ import (
 func TestArtifacts(t *testing.T) {
 	metadata := readFile(t, "metadata.yaml")
 	health := readFile(t, "../../../../../health/health.d/apcupsd.conf")
-	template := New().ChartTemplateYAML()
 
-	collecttest.AssertChartTemplateSchema(t, template)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, template, nil)
-	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, template)
+	collecttest.AssertChartTemplateSchema(t, chartTemplateYAML)
+	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, chartTemplateYAML, nil)
+	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, chartTemplateYAML)
+	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
+		collecttest.ConfigSchemaCheck{
+			Defaults: true,
+		})
 
-	// Compare the lookup against its source unit. The age alert measures elapsed time on the status chart.
+	// The alerts state "%" for the percentage charts and "seconds ago" for the age of the status chart. Compare
+	// their lookups against the units of the charts they read.
 	alerts := collecttest.ParseHealthAlerts(health)
 	for i, alert := range alerts {
 		switch alert.Units {
@@ -33,6 +38,10 @@ func TestArtifacts(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, collecttest.CheckHealthAlertsMatchMetadataMetrics(alerts, module.Metrics,
 		collecttest.HealthAlertsCheck{
-			ChartTemplate: template,
+			ChartTemplate: chartTemplateYAML,
 		}))
+}
+
+func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["apcupsd"], New().Config)
 }

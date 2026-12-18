@@ -5,7 +5,7 @@ package apcupsd
 import (
 	"context"
 	_ "embed"
-	"errors"
+	"fmt"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
@@ -34,18 +34,11 @@ func New() *Collector {
 			Address: "127.0.0.1:3551",
 			Timeout: confopt.Duration(time.Second * 3),
 		},
-		newConn: newUpsdConn,
-		store:   store,
-		metrics: newMetrics(store),
+		store:     store,
+		metrics:   newUPSMetrics(store),
+		newClient: newNISClient,
+		now:       time.Now,
 	}
-}
-
-type Config struct {
-	Vnode              string           `yaml:"vnode,omitempty"               json:"vnode"`
-	UpdateEvery        int              `yaml:"update_every,omitempty"        json:"update_every"`
-	AutoDetectionRetry int              `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	Address            string           `yaml:"address"                       json:"address"`
-	Timeout            confopt.Duration `yaml:"timeout,omitempty"             json:"timeout"`
 }
 
 type Collector struct {
@@ -53,47 +46,45 @@ type Collector struct {
 	Config `yaml:",inline" json:""`
 
 	store   metrix.CollectorStore
-	metrics metrics
+	metrics upsMetrics
 
-	conn    apcupsdConn
-	newConn func(Config) apcupsdConn
+	client    apcupsdClient
+	newClient func(Config) apcupsdClient
+	now       func() time.Time
 }
 
 func (c *Collector) Configuration() any {
 	return c.Config
 }
 
+func (c *Collector) MetricStore() metrix.CollectorStore {
+	return c.store
+}
+
+func (c *Collector) ChartTemplateYAML() string {
+	return chartTemplateYAML
+}
+
 func (c *Collector) Init(context.Context) error {
-	if c.Address == "" {
-		return errors.New("config: 'address' not set")
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
 	}
+
+	c.client = c.newClient(c.Config)
 
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.collectStatus(ctx)
-	return err
+	return c.check(ctx)
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	st, err := c.collectStatus(ctx)
-	if err != nil {
-		return err
-	}
-	c.writeMetrics(st)
-	return nil
+	return c.collect(ctx)
 }
 
 func (c *Collector) Cleanup(context.Context) {
-	if c.conn != nil {
-		if err := c.conn.disconnect(); err != nil {
-			c.Warningf("error on disconnect: %v", err)
-		}
-		c.conn = nil
+	if c.client != nil {
+		c.client.close()
 	}
 }
-
-func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
-
-func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }

@@ -11,9 +11,13 @@ modules:
         categories:
           - data-collection.hardware-and-sensors
       keywords:
-        - ups
+        - apc ups
         - apcupsd
+        - apcaccess
         - apc
+        - ups
+        - uninterruptible power supply
+        - schneider electric
       related_resources:
         integrations:
           list: []
@@ -22,8 +26,11 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors Uninterruptible Power Supplies by polling the Apcupsd daemon.
-        method_description: ""
+          Monitor APC UPS units through apcupsd: status, self-test result, battery charge and runtime, load, temperature, and input and output voltage.
+
+          apcupsd is the daemon that talks to the UPS over USB, a serial cable or the network, and shuts the host down when the battery runs low. Each job reads one apcupsd daemon, local or remote, so you see when the UPS switches to battery, how long the battery would last, and when the battery needs replacing. For UPS units managed by Network UPS Tools, use the [UPS (NUT) collector](/src/go/plugin/go.d/collector/upsd/integrations/ups_nut.md).
+        method_description: |
+          On every collection, Netdata connects to the network information server of apcupsd over TCP, by default `127.0.0.1:3551`, and requests its status report, the same report that `apcaccess status` prints. It keeps the connection open between collections. The server only reports and needs no credentials; it takes no commands that change the UPS.
       supported_platforms:
         include: []
         exclude: []
@@ -33,17 +40,53 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            By default, it detects Apcupsd instances running on localhost that are listening on port 3551.
-            On startup, it tries to collect metrics from:
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates one automatically:
 
-            - 127.0.0.1:3551
+            - The `net_listeners` discoverer matches a process named `apcupsd` or any process that listens on port 3551. It creates a job named `local_` followed by the port, such as `local_3551`, with the address that the process listens on, usually `127.0.0.1:3551`. The rule is in `go.d/sd/net_listeners.conf`.
+
+            Add a job yourself for apcupsd on another host.
         limits:
-          description: ""
+          description: |
+            Each apcupsd daemon reports one UPS. For several UPS units on one host, run one apcupsd instance for each UPS, each with its own `NISPORT`, and add one job for each instance.
         performance_impact:
           description: ""
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Enable the apcupsd network information server
+            description: |
+              Netdata reads the UPS from the network information server of apcupsd. It is on by default and listens on port 3551. Check these lines in `/etc/apcupsd/apcupsd.conf`:
+
+              ```text
+              NETSERVER on
+              NISIP 127.0.0.1
+              NISPORT 3551
+              ```
+
+              `NISIP` is the address it listens on. Some distributions, Debian among them, set `127.0.0.1`, so that only the same host can connect; `0.0.0.0` accepts connections on all interfaces.
+
+              `apcaccess status` on the same host prints the report that Netdata reads.
+          - title: Allow connections from the Netdata host
+            description: |
+              Needed only when Netdata runs on another host than apcupsd and `NISIP` is `127.0.0.1`.
+
+              1. In `/etc/apcupsd/apcupsd.conf`, set `NISIP` to the address of the interface that the Netdata host connects to, or to `0.0.0.0` for all interfaces.
+
+              2. Restart apcupsd, for example with `sudo systemctl restart apcupsd`.
+
+              3. Allow TCP port 3551 from the Netdata host in the firewall of the apcupsd host.
+
+              4. If `/etc/hosts.deny` on the apcupsd host refuses connections, allow the Netdata host in `/etc/hosts.allow`. apcupsd follows these files when it is built with TCP wrappers, as the Debian package is:
+
+                 ```text
+                 apcupsd: 192.0.2.10
+                 ```
+
+              5. Check from the Netdata host that apcupsd answers, with the address of your apcupsd host. `apcaccess` comes with the apcupsd package:
+
+                 ```bash
+                 apcaccess status 192.0.2.20:3551
+                 ```
       configuration:
         file:
           name: go.d/apcupsd.conf
@@ -54,30 +97,30 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: address
-              description: apcupsd daemon address (`IP:PORT`).
+              description: Address of the apcupsd network information server, as `host:port`.
               default_value: 127.0.0.1:3551
               required: true
               group: Target
             - name: timeout
-              description: Connection, read, write, and name resolution timeout (seconds).
-              default_value: 2
+              description: Connection and read/write timeout, in seconds.
+              default_value: 3
               required: false
               group: Target
-
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set it if apcupsd can start later than Netdata. Without retries, a job that cannot reach apcupsd when Netdata starts stays off until you restart Netdata.
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -94,35 +137,105 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: A basic example configuration.
+              description: apcupsd on the same host.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:3551
+            - name: Several UPS units on one host
+              description: Two apcupsd instances on the same host, one for each UPS, with different `NISPORT` values.
+              config: |
+                jobs:
+                  - name: ups1
+                    address: 127.0.0.1:3551
+
+                  - name: ups2
+                    address: 127.0.0.1:3552
             - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
-                
-                Collecting metrics from local and remote instances.
+              description: apcupsd on the local host and on a remote one, which must accept connections from the Netdata host. Job names must be unique.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:3551
-                
+
                   - name: remote
-                    address: 203.0.113.0:3551
+                    address: 192.0.2.20:3551
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "config validation: address is not set"
+            cause: The job has an empty `address`.
+            fix: Set `address` to the host and port of apcupsd, for example `127.0.0.1:3551`.
+          - error: "connect to apcupsd: dial tcp: address `host`: missing port in address"
+            cause: The `address` option has no port.
+            fix: Add the port, usually 3551, for example `127.0.0.1:3551`.
+          - error: "connect to apcupsd: dial tcp: lookup `host` on `dns-server`: no such host"
+            cause: The Netdata host cannot resolve the host name in `address`.
+            fix: Correct the host name, or use the IP address.
+          - error: "connect to apcupsd: dial tcp `host:port`: connect: connection refused"
+            cause: Nothing listens on that port of that address. apcupsd does not run, its network information server is off (`NETSERVER off`), or it listens on another address or port (`NISIP`, `NISPORT`). With `NISIP 127.0.0.1`, it accepts connections only on the loopback address.
+            fix: Start apcupsd, or set `address` to the address and port that `NISIP` and `NISPORT` name. For a remote job, follow the steps of Prerequisites.
+          - error: "connect to apcupsd: dial tcp `host:port`: i/o timeout"
+            cause: The connection got no answer within `timeout`. A firewall drops TCP port 3551, or the host is down.
+            fix: Allow TCP port 3551 from the Netdata host in the firewall of the apcupsd host, and check that the host is up.
+          - error: "request apcupsd status: read tcp `local address`->`host:port`: read: connection reset by peer"
+            cause: apcupsd closed the connection without an answer, because its TCP wrappers refuse the Netdata host. The apcupsd events file, `/var/log/apcupsd.events` by default, has the line `Connection from ... refused by tcp_wrappers.`
+            fix: Allow the Netdata host in `/etc/hosts.allow` of the apcupsd host, as Prerequisites shows.
+          - error: "request apcupsd status: read tcp `local address`->`host:port`: i/o timeout"
+            cause: The server on that port accepted the connection but did not answer within `timeout`. It is not apcupsd, or apcupsd answers slowly. While apcupsd has lost contact with the UPS (`COMMLOST`), an answer can take about 10 seconds.
+            fix: Check that `address` names the port of apcupsd, and that `apcaccess status` with the same address answers. If apcupsd answers slowly, raise `timeout`.
+          - error: "apcupsd status report has no STATUS value"
+            cause: The server answered, but its report has no `STATUS` line, or the value is `N/A`.
+            fix: Run `apcaccess status` with the address of the job to see the report. Netdata needs the `STATUS` line that apcupsd sends.
+          - error: "parse apcupsd status: line '`line`': strconv.ParseFloat: parsing `value`: invalid syntax"
+            cause: A reading in the report is not a number followed by its unit, so Netdata cannot read the report.
+            fix: Report the line in a [GitHub issue](https://github.com/netdata/netdata/issues), with the output of `apcaccess status`.
+          - error: All charts except UPS Status have gaps
+            cause: apcupsd has lost contact with the UPS, and UPS Status shows `COMMLOST`, or apcupsd is shutting the host down (`SHUTTING_DOWN`). The other values in the report are then stale, and Netdata leaves them out.
+            fix: Check the cable between the UPS and the host, and the apcupsd log. `apcaccess status` shows `COMMLOST` until apcupsd reaches the UPS again.
+          - error: The UPS Load chart is empty
+            cause: The chart is the nominal power of the UPS times its load. Many models do not report the nominal power (`NOMPOWER` in the report).
+            fix: Use the UPS Load Capacity Utilization chart, which shows the load as a percentage of the capacity.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        A reading that the UPS does not report leaves a gap, not a zero. While apcupsd has lost contact with the UPS or is shutting the host down, only UPS Status has values.
+
+        UPS Status shows 1 for each flag that apcupsd reports, so several flags can be 1 at once:
+
+        | Flag | Meaning |
+        |:---|:---|
+        | `ONLINE` | The UPS runs on line power. |
+        | `ONBATT` | The UPS runs on battery. |
+        | `TRIM`, `BOOST` | The UPS lowers a high input voltage, or raises a low one, without using the battery. |
+        | `OVERLOAD` | The load is higher than the UPS can supply. |
+        | `LOWBATT` | The UPS reports a low battery. |
+        | `REPLACEBATT` | The UPS asks for a battery replacement. |
+        | `NOBATT` | No battery is present. |
+        | `CAL` | A runtime calibration runs. |
+        | `SLAVE`, `SLAVEDOWN` | apcupsd runs as a network slave of another apcupsd, and a slave does not respond. |
+        | `COMMLOST` | apcupsd has lost contact with the UPS. |
+        | `SHUTTING_DOWN` | apcupsd is shutting the host down. |
+
+        UPS Self-Test Status shows 1 for the result of the last self-test, and 0 for the others. An unknown result sets all of them to 0:
+
+        | Result | Meaning |
+        |:---|:---|
+        | `NO` | No result. |
+        | `OK` | Passed. |
+        | `NG` | Failed, or failed because of an overload. |
+        | `BT` | Failed because of a low battery capacity. |
+        | `WN` | Passed with a warning. |
+        | `IP` | In progress. |
+        | `UNK` | apcupsd does not know the result (`??` in its report). |
+
+        UPS Time Since Battery Replacement counts from the battery date that the UPS stores (`BATTDATE`). After a battery replacement, set the new date with `apctest`, or the chart keeps counting from the old one.
       availability: []
       scopes:
         - name: ups
-          description: These metrics refer to the UPS unit.
+          description: The UPS that the apcupsd daemon manages.
           labels: []
           metrics:
             - name: apcupsd.ups_status

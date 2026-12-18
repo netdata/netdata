@@ -11,48 +11,37 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-func (c *Collector) writeMetrics(st *apcupsdStatus) {
-	// STATUS can include several flags. Unknown flags have no dimension.
+func (c *Collector) writeMetrics(report *statusReport) {
+	c.metrics.status.ObserveStateSet(metrix.StateSetPoint{
+		States: activeStatusFlags(report.status),
+	})
+
+	// A report with COMMLOST or SHUTTING DOWN can still list the last readings, which are stale.
+	switch report.status {
+	case "COMMLOST", "SHUTTING_DOWN":
+		report = &statusReport{}
+	}
+
+	c.metrics.selftest.ObserveFields(selftestValues(report.selftest))
+	c.metrics.readings.ObserveFields(c.readingValues(report))
+}
+
+// activeStatusFlags marks the known flags of a STATUS value. Unknown flags have no dimension.
+func activeStatusFlags(status string) map[string]bool {
 	active := make(map[string]bool)
-	for flag := range strings.FieldsSeq(st.status) {
-		if slices.Contains(upsStatuses, flag) {
+	for flag := range strings.FieldsSeq(status) {
+		if slices.Contains(statusFlags, flag) {
 			active[flag] = true
 		}
 	}
-	c.metrics.status.ObserveStateSet(metrix.StateSetPoint{
-		States: active,
-	})
-
-	// These reports carry only status, even if the daemon includes old readings.
-	switch st.status {
-	case "COMMLOST", "SHUTTING_DOWN":
-		st = &apcupsdStatus{}
-	}
-	c.metrics.selftest.ObserveFields(selftestValues(st.selftest))
-
-	// LOADPCT is a percentage, so NOMPOWER * LOADPCT gives hundredths of a watt.
-	load := reading(st.nompower) * reading(st.loadpct)
-	c.metrics.readings.ObserveFields(map[string]metrix.SampleValue{
-		"battery_charge":                    hundredths(st.bcharge),
-		"battery_voltage":                   hundredths(st.battv),
-		"battery_voltage_nominal":           hundredths(st.nombattv),
-		"battery_seconds_since_replacement": c.batteryAgeSeconds(st.battdate),
-		"timeleft":                          integerSample(reading(st.timeleft) * 60 * 100),
-		"load_percent":                      hundredths(st.loadpct),
-		"load":                              integerSample(load),
-		"temperature":                       hundredths(st.itemp),
-		"input_voltage":                     hundredths(st.linev),
-		"input_voltage_min":                 hundredths(st.minlinev),
-		"input_voltage_max":                 hundredths(st.maxlinev),
-		"input_frequency":                   hundredths(st.linefreq),
-		"output_voltage":                    hundredths(st.outputv),
-	})
+	return active
 }
 
-// An absent self-test leaves gaps. An unrecognized result sets all known codes to zero.
+// selftestValues sets the reported code to 1 and the others to 0. An unknown code sets them all to 0, and no
+// result leaves gaps.
 func selftestValues(result string) map[string]metrix.SampleValue {
-	values := make(map[string]metrix.SampleValue, len(upsSelftestStatuses))
-	for _, code := range upsSelftestStatuses {
+	values := make(map[string]metrix.SampleValue, len(selftestResults))
+	for _, code := range selftestResults {
 		switch result {
 		case "":
 			values[code] = math.NaN()
@@ -65,24 +54,48 @@ func selftestValues(result string) map[string]metrix.SampleValue {
 	return values
 }
 
-func (c *Collector) batteryAgeSeconds(value string) float64 {
-	if value == "" {
+// readingValues scales the readings to integers, mostly in hundredths. A missing reading is NaN.
+func (c *Collector) readingValues(report *statusReport) map[string]metrix.SampleValue {
+	// LOADPCT is a percentage, so NOMPOWER * LOADPCT is in hundredths of a watt.
+	load := valueOrNaN(report.nompower) * valueOrNaN(report.loadpct)
+
+	return map[string]metrix.SampleValue{
+		"battery_charge":                    hundredths(report.bcharge),
+		"battery_voltage":                   hundredths(report.battv),
+		"battery_voltage_nominal":           hundredths(report.nombattv),
+		"battery_seconds_since_replacement": c.batteryAge(report.battdate),
+		"timeleft":                          integerSample(valueOrNaN(report.timeleft) * 60 * 100),
+		"load_percent":                      hundredths(report.loadpct),
+		"load":                              integerSample(load),
+		"temperature":                       hundredths(report.itemp),
+		"input_voltage":                     hundredths(report.linev),
+		"input_voltage_min":                 hundredths(report.minlinev),
+		"input_voltage_max":                 hundredths(report.maxlinev),
+		"input_frequency":                   hundredths(report.linefreq),
+		"output_voltage":                    hundredths(report.outputv),
+	}
+}
+
+// batteryAge returns the whole seconds since midnight UTC of the battery replacement date.
+func (c *Collector) batteryAge(battdate string) float64 {
+	if battdate == "" {
 		return math.NaN()
 	}
+
 	layout := "01/02/06"
-	if strings.ContainsRune(value, '-') {
+	if strings.ContainsRune(battdate, '-') {
 		layout = "2006-01-02"
 	}
-	date, err := time.Parse(layout, value)
+	date, err := time.Parse(layout, battdate)
 	if err != nil {
 		c.Debugf("failed to calculate time since battery replacement: %v", err)
 		return math.NaN()
 	}
-	return math.Trunc(time.Since(date).Seconds())
+
+	return math.Trunc(c.now().Sub(date).Seconds())
 }
 
-// Snapshot MeasureSet gauges keep all static dimensions present, with NaN for missing measurements.
-func reading(v *float64) float64 {
+func valueOrNaN(v *float64) float64 {
 	if v == nil {
 		return math.NaN()
 	}
@@ -90,10 +103,11 @@ func reading(v *float64) float64 {
 }
 
 func hundredths(v *float64) float64 {
-	return integerSample(reading(v) * 100)
+	return integerSample(valueOrNaN(v) * 100)
 }
 
-// The charts use integer samples. Unrepresentable values, including infinities, leave a gap.
+// integerSample truncates a value for the integer charts. A value out of the int64 range, infinities included,
+// becomes NaN.
 func integerSample(v float64) float64 {
 	if v >= 1<<63 || v < -1<<63 {
 		return math.NaN()

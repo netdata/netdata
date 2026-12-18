@@ -8,33 +8,43 @@ import (
 	"fmt"
 )
 
-func (c *Collector) collectStatus(ctx context.Context) (*apcupsdStatus, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if c.conn == nil {
-		conn := c.newConn(c.Config)
-		if err := conn.connect(); err != nil {
-			return nil, fmt.Errorf("connect to apcupsd: %w", err)
-		}
-		c.conn = conn
-	}
+// check succeeds when the daemon returns a usable status report. It writes no metrics.
+func (c *Collector) check(ctx context.Context) error {
+	_, err := c.readStatusReport(ctx)
+	return err
+}
 
-	resp, err := c.conn.status()
+func (c *Collector) collect(ctx context.Context) error {
+	report, err := c.readStatusReport(ctx)
 	if err != nil {
-		c.Cleanup(ctx)
-		return nil, fmt.Errorf("request apcupsd status: %w", err)
+		return err
+	}
+
+	c.writeMetrics(report)
+
+	return nil
+}
+
+func (c *Collector) readStatusReport(ctx context.Context) (*statusReport, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	resp, err := c.client.status()
+	if err != nil {
+		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
-	st, err := parseStatus(resp)
+	report, err := parseStatusReport(resp)
 	if err != nil {
 		return nil, fmt.Errorf("parse apcupsd status: %w", err)
 	}
-	if st.status == "" {
-		return nil, errors.New("unexpected response: status is empty")
+	if report.status == "" {
+		return nil, errors.New("apcupsd status report has no STATUS value")
 	}
-	return st, nil
+
+	return report, nil
 }

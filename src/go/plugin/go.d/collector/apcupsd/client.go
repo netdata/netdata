@@ -5,111 +5,108 @@ package apcupsd
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"time"
 )
 
-type apcupsdConn interface {
-	connect() error
-	disconnect() error
+// apcupsdClient requests status reports from the apcupsd network information server.
+type apcupsdClient interface {
+	// status returns the lines of the daemon's status report.
 	status() ([]byte, error)
+	// close closes the connection, if any. The next status call opens a new one.
+	close()
 }
 
-func newUpsdConn(conf Config) apcupsdConn {
-	return &apcupsdClient{
-		address: conf.Address,
-		timeout: conf.Timeout.Duration(),
+func newNISClient(cfg Config) apcupsdClient {
+	return &nisClient{
+		address: cfg.Address,
+		timeout: cfg.Timeout.Duration(),
 	}
 }
 
-type apcupsdClient struct {
+// nisClient keeps one TCP connection to the daemon between requests. A failed request closes it.
+type nisClient struct {
 	address string
 	timeout time.Duration
 	conn    net.Conn
 }
 
-func (c *apcupsdClient) connect() error {
-	if c.conn != nil {
-		_ = c.disconnect()
+func (c *nisClient) status() ([]byte, error) {
+	if c.conn == nil {
+		conn, err := net.DialTimeout("tcp", c.address, c.timeout)
+		if err != nil {
+			return nil, fmt.Errorf("connect to apcupsd: %w", err)
+		}
+		c.conn = conn
 	}
 
-	conn, err := net.DialTimeout("tcp", c.address, c.timeout)
+	resp, err := c.request("status")
 	if err != nil {
-		return err
+		c.close()
+		return nil, fmt.Errorf("request apcupsd status: %w", err)
 	}
 
-	c.conn = conn
-
-	return nil
+	return resp, nil
 }
 
-func (c *apcupsdClient) disconnect() error {
+func (c *nisClient) close() {
 	if c.conn != nil {
-		err := c.conn.Close()
+		_ = c.conn.Close()
 		c.conn = nil
-		return err
 	}
-	return nil
 }
 
-func (c *apcupsdClient) status() ([]byte, error) {
-	if err := c.send("status"); err != nil {
+func (c *nisClient) request(cmd string) ([]byte, error) {
+	if err := c.send(cmd); err != nil {
 		return nil, err
 	}
 	return c.receive()
 }
 
-func (c *apcupsdClient) send(cmd string) error {
-	// https://github.com/therealbstern/apcupsd/blob/224d19d5faa508d04267f6135fe53d50800550de/src/lib/apclibnis.c#L153
-
-	msgLength := make([]byte, 2)
-
-	binary.BigEndian.PutUint16(msgLength, uint16(len(cmd)))
+// send writes one message: its length as a 16-bit big-endian integer, then the text.
+// https://github.com/therealbstern/apcupsd/blob/224d19d5faa508d04267f6135fe53d50800550de/src/lib/apclibnis.c#L153
+func (c *nisClient) send(cmd string) error {
+	msg := binary.BigEndian.AppendUint16(nil, uint16(len(cmd)))
+	msg = append(msg, cmd...)
 
 	if err := c.conn.SetWriteDeadline(c.deadline()); err != nil {
 		return err
 	}
+	_, err := c.conn.Write(msg)
 
-	if _, err := c.conn.Write(append(msgLength, cmd...)); err != nil {
-		return err
-	}
-
-	return nil
+	return err
 }
 
-func (c *apcupsdClient) receive() ([]byte, error) {
-	// https://github.com/therealbstern/apcupsd/blob/224d19d5faa508d04267f6135fe53d50800550de/src/apcnis.c#L54
-
+// receive reads messages, each one line of the reply, until an empty message ends the reply.
+// https://github.com/therealbstern/apcupsd/blob/224d19d5faa508d04267f6135fe53d50800550de/src/apcnis.c#L54
+func (c *nisClient) receive() ([]byte, error) {
 	var buf bytes.Buffer
-	msgLength := make([]byte, 2)
+	header := make([]byte, 2)
 
 	for {
 		if err := c.conn.SetReadDeadline(c.deadline()); err != nil {
 			return nil, err
 		}
-
-		if _, err := io.ReadFull(c.conn, msgLength); err != nil {
+		if _, err := io.ReadFull(c.conn, header); err != nil {
 			return nil, err
 		}
 
-		length := binary.BigEndian.Uint16(msgLength)
+		length := binary.BigEndian.Uint16(header)
 		if length == 0 {
-			break
+			return buf.Bytes(), nil
 		}
 
 		if err := c.conn.SetReadDeadline(c.deadline()); err != nil {
 			return nil, err
 		}
-
 		if _, err := io.CopyN(&buf, c.conn, int64(length)); err != nil {
 			return nil, err
 		}
 	}
-
-	return buf.Bytes(), nil
 }
 
-func (c *apcupsdClient) deadline() time.Time {
+func (c *nisClient) deadline() time.Time {
 	return time.Now().Add(c.timeout)
 }
