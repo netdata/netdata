@@ -5,9 +5,12 @@ package varnish
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"testing"
+	"time"
 
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
@@ -18,239 +21,265 @@ var (
 	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
 	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
 
-	dataVer71Varnishstat, _ = os.ReadFile("testdata/v7.1/varnishstat.txt")
+	dataVarnish71, _ = os.ReadFile("testdata/v7.1/varnishstat.txt")
 )
 
 func Test_testDataIsValid(t *testing.T) {
 	for name, data := range map[string][]byte{
-		"dataConfigJSON":       dataConfigJSON,
-		"dataConfigYAML":       dataConfigYAML,
-		"dataVer71Varnishstat": dataVer71Varnishstat,
+		"dataConfigJSON": dataConfigJSON,
+		"dataConfigYAML": dataConfigYAML,
+		"dataVarnish71":  dataVarnish71,
 	} {
-		require.NotNil(t, data, name)
+		require.NotEmpty(t, data, name)
 	}
 }
 
-func TestCollector_Configuration(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+func TestCollector_ConfigurationSerialize(t *testing.T) {
+	collecttest.TestConfigurationSerialize(t, New(), dataConfigJSON, dataConfigYAML)
 }
 
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
-		config   Config
-		wantFail bool
+		dockerContainer string
+		want            func(c *Collector) varnishstatRunner
 	}{
-		"success with default config": {
-			wantFail: false,
-			config:   New().Config,
+		"host": {
+			want: func(c *Collector) varnishstatRunner {
+				return &ndsudoVarnishstat{
+					Logger:       c.Logger,
+					timeout:      2 * time.Second,
+					instanceName: "cache",
+				}
+			},
+		},
+		"docker container": {
+			dockerContainer: "varnish",
+			want: func(*Collector) varnishstatRunner {
+				return &dockerVarnishstat{
+					timeout:      2 * time.Second,
+					instanceName: "cache",
+					container:    "varnish",
+				}
+			},
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
+			c := New()
+			c.InstanceName = "cache"
+			c.DockerContainer = test.dockerContainer
 
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
-			} else {
-				assert.NoError(t, collr.Init(context.Background()))
-			}
+			require.NoError(t, c.Init(t.Context()))
+
+			assert.Equal(t, test.want(c), c.varnishstat)
 		})
 	}
 }
 
 func TestCollector_Cleanup(t *testing.T) {
-	tests := map[string]struct {
-		prepare func() *Collector
-	}{
-		"not initialized exec": {
-			prepare: func() *Collector {
-				return New()
-			},
-		},
-		"after check": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.exec = prepareMockOkVer71()
-				_ = collr.Check(context.Background())
-				return collr
-			},
-		},
-		"after collect": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.exec = prepareMockOkVer71()
-				_ = collr.Collect(context.Background())
-				return collr
-			},
-		},
-	}
+	c := New()
+	assert.NotPanics(t, func() { c.Cleanup(t.Context()) })
 
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := test.prepare()
-
-			assert.NotPanics(t, func() { collr.Cleanup(context.Background()) })
-		})
-	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
+	require.NoError(t, c.Init(t.Context()))
+	assert.NotPanics(t, func() { c.Cleanup(t.Context()) })
+	assert.NotPanics(t, func() { c.Cleanup(t.Context()) })
 }
 
 func TestCollector_Check(t *testing.T) {
 	tests := map[string]struct {
-		prepareMock func() *mockVarnishstatExec
-		wantFail    bool
+		varnishstat mockVarnishstat
+		wantErr     error
 	}{
-		"success case": {
-			wantFail:    false,
-			prepareMock: prepareMockOkVer71,
+		"Varnish 7.1": {
+			varnishstat: mockVarnishstat{
+				output: dataVarnish71,
+			},
 		},
-		"error on varnishstat call": {
-			wantFail:    true,
-			prepareMock: prepareMockErrOnVarnishstatCall,
+		"varnishstat fails": {
+			varnishstat: mockVarnishstat{
+				err: errVarnishstat,
+			},
+			wantErr: errVarnishstat,
 		},
-		"unexpected response": {
-			wantFail:    true,
-			prepareMock: prepareMockUnexpectedResponse,
+		"no known statistics": {
+			varnishstat: mockVarnishstat{
+				output: []byte("MAIN.sess_fail 22 0.00 Session accept failures\n"),
+			},
+			wantErr: errNoStats,
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.exec = test.prepareMock()
+			c := New()
+			c.varnishstat = &test.varnishstat
 
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
+			err := c.Check(t.Context())
+
+			if test.wantErr != nil {
+				assert.ErrorIs(t, err, test.wantErr)
 			} else {
-				assert.NoError(t, collr.Check(context.Background()))
+				assert.NoError(t, err)
 			}
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq, "Check must not write metrics")
 		})
 	}
 }
 
 func TestCollector_Collect(t *testing.T) {
+	c := New()
+	c.varnishstat = &mockVarnishstat{
+		output: dataVarnish71,
+	}
+
+	got, err := collectValues(c)
+	require.NoError(t, err)
+
+	want := map[string]float64{
+		"main_backend_busy":      0,
+		"main_backend_conn":      2,
+		"main_backend_fail":      0,
+		"main_backend_recycle":   4,
+		"main_backend_req":       4,
+		"main_backend_retry":     0,
+		"main_backend_reuse":     2,
+		"main_backend_unhealthy": 0,
+		"main_cache_hit":         0,
+		"main_cache_hitmiss":     0,
+		"main_cache_hitpass":     0,
+		"main_cache_miss":        0,
+		"main_client_req":        4,
+		"main_esi_errors":        0,
+		"main_esi_warnings":      0,
+		"main_n_expired":         0,
+		"main_n_lru_moved":       0,
+		"main_n_lru_nuked":       0,
+		"main_sess_conn":         4,
+		"main_sess_dropped":      0,
+		"main_thread_queue_len":  0,
+		"main_threads":           200,
+		"main_threads_created":   200,
+		"main_threads_destroyed": 0,
+		"main_threads_failed":    0,
+		"main_threads_limited":   0,
+		"main_uptime":            33834,
+		"mgt_uptime":             33833,
+		`backend_bereq_bodybytes{backend="boot.default"}`:  0,
+		`backend_bereq_hdrbytes{backend="boot.default"}`:   5214,
+		`backend_beresp_bodybytes{backend="boot.default"}`: 1170,
+		`backend_beresp_hdrbytes{backend="boot.default"}`:  753,
+		`backend_bereq_bodybytes{backend="boot.nginx2"}`:   0,
+		`backend_bereq_hdrbytes{backend="boot.nginx2"}`:    0,
+		`backend_beresp_bodybytes{backend="boot.nginx2"}`:  0,
+		`backend_beresp_hdrbytes{backend="boot.nginx2"}`:   0,
+		`storage_g_alloc{storage="SMA.Transient"}`:         0,
+		`storage_g_bytes{storage="SMA.Transient"}`:         0,
+		`storage_g_space{storage="SMA.Transient"}`:         0,
+		`storage_g_alloc{storage="SMA.s0"}`:                0,
+		`storage_g_bytes{storage="SMA.s0"}`:                0,
+		`storage_g_space{storage="SMA.s0"}`:                268435456,
+	}
+	assert.Equal(t, want, got)
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+}
+
+func TestCollector_CollectFailure(t *testing.T) {
 	tests := map[string]struct {
-		prepareMock func() *mockVarnishstatExec
-		wantMetrics map[string]int64
-		wantCharts  int
+		varnishstat mockVarnishstat
+		wantErr     error
 	}{
-		"success case varnish v7.1": {
-			prepareMock: prepareMockOkVer71,
-			wantCharts:  len(varnishCharts) + len(backendChartsTmpl)*2 + len(storageChartsTmpl)*2,
-			wantMetrics: map[string]int64{
-				"MAIN.backend_busy":                 0,
-				"MAIN.backend_conn":                 2,
-				"MAIN.backend_fail":                 0,
-				"MAIN.backend_recycle":              4,
-				"MAIN.backend_req":                  4,
-				"MAIN.backend_retry":                0,
-				"MAIN.backend_reuse":                2,
-				"MAIN.backend_unhealthy":            0,
-				"MAIN.cache_hit":                    0,
-				"MAIN.cache_hitmiss":                0,
-				"MAIN.cache_hitpass":                0,
-				"MAIN.cache_miss":                   0,
-				"MAIN.client_req":                   4,
-				"MAIN.esi_errors":                   0,
-				"MAIN.esi_warnings":                 0,
-				"MAIN.n_expired":                    0,
-				"MAIN.n_lru_limited":                0,
-				"MAIN.n_lru_moved":                  0,
-				"MAIN.n_lru_nuked":                  0,
-				"MAIN.sess_conn":                    4,
-				"MAIN.sess_dropped":                 0,
-				"MAIN.thread_queue_len":             0,
-				"MAIN.threads":                      200,
-				"MAIN.threads_created":              200,
-				"MAIN.threads_destroyed":            0,
-				"MAIN.threads_failed":               0,
-				"MAIN.threads_limited":              0,
-				"MAIN.uptime":                       33834,
-				"MGT.child_died":                    0,
-				"MGT.child_dump":                    0,
-				"MGT.child_exit":                    0,
-				"MGT.child_panic":                   0,
-				"MGT.child_start":                   1,
-				"MGT.child_stop":                    0,
-				"MGT.uptime":                        33833,
-				"SMA.Transient.g_alloc":             0,
-				"SMA.Transient.g_bytes":             0,
-				"SMA.Transient.g_space":             0,
-				"SMA.s0.g_alloc":                    0,
-				"SMA.s0.g_bytes":                    0,
-				"SMA.s0.g_space":                    268435456,
-				"VBE.boot.default.bereq_bodybytes":  0,
-				"VBE.boot.default.bereq_hdrbytes":   5214,
-				"VBE.boot.default.beresp_bodybytes": 1170,
-				"VBE.boot.default.beresp_hdrbytes":  753,
-				"VBE.boot.nginx2.bereq_bodybytes":   0,
-				"VBE.boot.nginx2.bereq_hdrbytes":    0,
-				"VBE.boot.nginx2.beresp_bodybytes":  0,
-				"VBE.boot.nginx2.beresp_hdrbytes":   0,
+		"varnishstat fails": {
+			varnishstat: mockVarnishstat{
+				err: errVarnishstat,
 			},
+			wantErr: errVarnishstat,
 		},
-		"error on varnishstat call": {
-			prepareMock: prepareMockErrOnVarnishstatCall,
-		},
-		"unexpected response": {
-			prepareMock: prepareMockUnexpectedResponse,
+		"no known statistics": {
+			varnishstat: mockVarnishstat{
+				output: []byte("MAIN.cache_hit invalid . Cache hits\n"),
+			},
+			wantErr: errNoStats,
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.exec = test.prepareMock()
-
-			mx := collr.Collect(context.Background())
-
-			assert.Equal(t, test.wantMetrics, mx)
-
-			if len(test.wantMetrics) > 0 {
-				assert.Equal(t, test.wantCharts, len(*collr.Charts()))
-				collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
+			c := New()
+			c.varnishstat = &mockVarnishstat{
+				output: dataVarnish71,
 			}
+			_, err := collectValues(c)
+			require.NoError(t, err)
+
+			c.varnishstat = &test.varnishstat
+			_, err = collectValues(c)
+
+			assert.ErrorIs(t, err, test.wantErr)
+			meta := c.MetricStore().Read().CollectMeta()
+			assert.Equal(t, metrix.CollectStatusFailed, meta.LastAttemptStatus)
+			assert.EqualValues(t, 1, meta.LastSuccessSeq)
+
+			c.varnishstat = &mockVarnishstat{
+				output: []byte("MAIN.cache_hit 67 . Cache hits\n"),
+			}
+			got, err := collectValues(c)
+			require.NoError(t, err)
+			assert.Equal(t, 67.0, got["main_cache_hit"])
 		})
 	}
 }
 
-func prepareMockOkVer71() *mockVarnishstatExec {
-	return &mockVarnishstatExec{
-		dataVarnishstat: dataVer71Varnishstat,
+func TestCollector_ContextCanceledDuringVarnishstat(t *testing.T) {
+	tests := map[string]func(*Collector, context.Context) error{
+		"check":   (*Collector).Check,
+		"collect": (*Collector).Collect,
+	}
+
+	for name, run := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			c := New()
+			// The host command ignores the context, so the collector checks it after the command.
+			c.varnishstat = &mockVarnishstat{
+				output: dataVarnish71,
+				onRun:  cancel,
+			}
+
+			assert.ErrorIs(t, run(c, ctx), context.Canceled)
+		})
 	}
 }
 
-func prepareMockErrOnVarnishstatCall() *mockVarnishstatExec {
-	return &mockVarnishstatExec{
-		dataVarnishstat:      nil,
-		errOnVarnishstatCall: true,
+// collectValues runs one collection and returns the stored values by metric name and backend or storage label.
+func collectValues(c *Collector) (map[string]float64, error) {
+	if _, err := collecttest.CollectScalarSeries(c); err != nil {
+		return nil, err
 	}
+	values := make(map[string]float64)
+	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(name string, labels metrix.LabelView, value float64) {
+		for _, key := range []string{"backend", "storage"} {
+			if instance, ok := labels.Get(key); ok {
+				name += fmt.Sprintf("{%s=%q}", key, instance)
+			}
+		}
+		values[name] = value
+	})
+	return values, nil
 }
 
-func prepareMockUnexpectedResponse() *mockVarnishstatExec {
-	return &mockVarnishstatExec{
-		dataVarnishstat: []byte(`
-Lorem ipsum dolor sit amet, consectetur adipiscing elit.
-Nulla malesuada erat id magna mattis, eu viverra tellus rhoncus.
-Fusce et felis pulvinar, posuere sem non, porttitor eros.
-`),
-	}
+var errVarnishstat = errors.New("varnishstat failed")
+
+type mockVarnishstat struct {
+	output []byte
+	err    error
+	onRun  func()
 }
 
-type mockVarnishstatExec struct {
-	errOnVarnishstatCall bool
-	dataVarnishstat      []byte
-}
-
-func (m *mockVarnishstatExec) statistics() ([]byte, error) {
-	if m.errOnVarnishstatCall {
-		return nil, errors.New("mock statistics() error")
+func (m *mockVarnishstat) run(context.Context) ([]byte, error) {
+	if m.onRun != nil {
+		m.onRun()
 	}
-
-	return m.dataVarnishstat, nil
+	return m.output, m.err
 }
