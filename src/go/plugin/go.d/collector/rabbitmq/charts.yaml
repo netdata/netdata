@@ -1,0 +1,477 @@
+version: v1
+context_namespace: rabbitmq
+
+# Keep the existing order and the six cluster chart IDs. A complete inventory
+# retires absent entities immediately. Incomplete polls supply gaps instead.
+groups:
+  - chart_defaults:
+      label_promotion: [cluster_id, cluster_name]
+    groups:
+      - family: messages
+        metrics:
+          - overview_ready
+          - overview_unacknowledged
+          - messages_ack
+          - messages_publish
+          - messages_publish_in
+          - messages_publish_out
+          - messages_confirm
+          - messages_deliver
+          - messages_deliver_no_ack
+          - messages_get
+          - messages_get_empty
+          - messages_get_no_ack
+          - messages_deliver_get
+          - messages_redeliver
+          - messages_return_unroutable
+        charts:
+          - id: messages_count
+            context: messages_count
+            title: Messages
+            units: messages
+            type: stacked
+            dimensions:
+              - selector: overview_ready
+                name: ready
+              - selector: overview_unacknowledged
+                name: unacknowledged
+          - id: messages_rate
+            context: messages_rate
+            title: Messages
+            units: messages/s
+            priority: 70001
+            dimensions:
+              - selector: messages_ack
+                name: ack
+              - selector: messages_publish
+                name: publish
+              - selector: messages_publish_in
+                name: publish_in
+              - selector: messages_publish_out
+                name: publish_out
+              - selector: messages_confirm
+                name: confirm
+              - selector: messages_deliver
+                name: deliver
+              - selector: messages_deliver_no_ack
+                name: deliver_no_ack
+              - selector: messages_get
+                name: get
+              - selector: messages_get_empty
+                name: get_empty
+              - selector: messages_get_no_ack
+                name: get_no_ack
+              - selector: messages_deliver_get
+                name: deliver_get
+              - selector: messages_redeliver
+                name: redeliver
+              - selector: messages_return_unroutable
+                name: return_unroutable
+
+      - family: objects
+        metrics:
+          - overview_channels
+          - overview_consumers
+          - overview_connections
+          - overview_queues
+          - overview_exchanges
+        charts:
+          - id: objects_count
+            context: objects_count
+            title: Objects
+            units: objects
+            priority: 70002
+            dimensions:
+              - selector: overview_channels
+                name: channels
+              - selector: overview_consumers
+                name: consumers
+              - selector: overview_connections
+                name: connections
+              - selector: overview_queues
+                name: queues
+              - selector: overview_exchanges
+                name: exchanges
+
+      - family: churn
+        metrics:
+          - churn_connection_created
+          - churn_connection_closed
+          - churn_channel_created
+          - churn_channel_closed
+          - churn_queue_created
+          - churn_queue_deleted
+          - churn_queue_declared
+        charts:
+          - id: connection_churn_rate
+            context: connection_churn_rate
+            title: Connection churn
+            units: operations/s
+            priority: 70003
+            dimensions:
+              - selector: churn_connection_created
+                name: created
+              - selector: churn_connection_closed
+                name: closed
+          - id: channel_churn_rate
+            context: channel_churn_rate
+            title: Channel churn
+            units: operations/s
+            priority: 70004
+            dimensions:
+              - selector: churn_channel_created
+                name: created
+              - selector: churn_channel_closed
+                name: closed
+          - id: queue_churn_rate
+            context: queue_churn_rate
+            title: Queue churn
+            units: operations/s
+            priority: 70005
+            dimensions:
+              - selector: churn_queue_created
+                name: created
+              - selector: churn_queue_deleted
+                name: deleted
+              - selector: churn_queue_declared
+                name: declared
+
+  - chart_defaults:
+      label_promotion: [cluster_id, cluster_name]
+      instances:
+        by_labels: [node]
+    groups:
+      - family: node status
+        metrics:
+          - node_running
+          - node_down
+          - node_partition_clear
+          - node_partition_detected
+          - node_mem_clear
+          - node_mem_triggered
+          - node_disk_clear
+          - node_disk_triggered
+        charts:
+          - context: node_avail_status
+            title: Node Availability Status
+            units: status
+            priority: 70006
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_running
+                name: running
+              - selector: node_down
+                name: down
+          - context: node_network_partition_status
+            title: Node Network Partitioning Status
+            units: status
+            priority: 70007
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_partition_clear
+                name: clear
+              - selector: node_partition_detected
+                name: detected
+          - context: node_mem_alarm_status
+            title: Node Memory Alarm Status
+            units: status
+            priority: 70008
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_mem_clear
+                name: clear
+              - selector: node_mem_triggered
+                name: triggered
+          - context: node_disk_free_alarm_status
+            title: Node Disk Free Alarm Status
+            units: status
+            priority: 70009
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_disk_clear
+                name: clear
+              - selector: node_disk_triggered
+                name: triggered
+
+      - family: node fds
+        metrics: [node_fds]
+        charts:
+          - context: node_file_descriptors_usage
+            title: Node File Descriptors Usage
+            units: fd
+            priority: 70010
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_fds
+                name: used
+
+      - family: node sockets
+        metrics: [node_sockets]
+        charts:
+          - context: node_sockets_usage
+            title: Node Sockets Usage
+            units: sockets
+            priority: 70011
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_sockets
+                name: used
+
+      - family: node erlang
+        metrics: [node_procs, node_run_queue]
+        charts:
+          - context: node_erlang_processes_usage
+            title: Node Erlang Processes Usage
+            units: processes
+            priority: 70012
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_procs
+                name: used
+          - context: node_erlang_run_queue_processes_count
+            title: Node Erlang Run Queue
+            units: processes
+            priority: 70013
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_run_queue
+                name: length
+
+      - family: node mem
+        metrics: [node_memory]
+        charts:
+          - context: node_memory_usage
+            title: Node Memory Usage
+            units: bytes
+            type: area
+            priority: 70014
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_memory
+                name: used
+
+      - family: node disk
+        metrics: [node_disk_free]
+        charts:
+          - context: node_disk_space_free_size
+            title: Node Disk Free Space
+            units: bytes
+            type: area
+            priority: 70015
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_disk_free
+                name: free
+
+      - family: node cluster link
+        metrics: [peer_received, peer_sent]
+        charts:
+          - context: node_peer_cluster_link_traffic
+            title: Node Cluster Link Peer Traffic
+            units: bytes/s
+            type: area
+            priority: 70016
+            algorithm: incremental
+            instances:
+              by_labels: [node]
+              optional_by_labels: [peer]
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: peer_received
+                name: received
+              - selector: peer_sent
+                name: sent
+                options:
+                  multiplier: -1
+
+      - family: node uptime
+        metrics: [node_uptime]
+        charts:
+          - context: node_uptime
+            title: Node Uptime
+            units: seconds
+            priority: 70017
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_uptime
+                name: uptime
+
+  - chart_defaults:
+      label_promotion: [cluster_id, cluster_name]
+      instances:
+        by_labels: [vhost]
+    groups:
+      - family: vhost status
+        metrics: [vhost_running, vhost_stopped, vhost_partial]
+        charts:
+          - context: vhost_status
+            title: Vhost Status
+            units: status
+            priority: 70018
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: vhost_running
+                name: running
+              - selector: vhost_stopped
+                name: stopped
+              - selector: vhost_partial
+                name: partial
+
+      - family: vhost messages
+        metrics:
+          - vhost_ready
+          - vhost_unacknowledged
+          - vhost_ack
+          - vhost_confirm
+          - vhost_deliver
+          - vhost_get
+          - vhost_get_no_ack
+          - vhost_publish
+          - vhost_redeliver
+          - vhost_return_unroutable
+        charts:
+          - context: vhost_messages_count
+            title: Vhost messages
+            units: messages
+            type: stacked
+            priority: 70019
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: vhost_ready
+                name: ready
+              - selector: vhost_unacknowledged
+                name: unacknowledged
+          - context: vhost_messages_rate
+            title: Vhost messages rate
+            units: messages/s
+            type: stacked
+            priority: 70020
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: vhost_ack
+                name: ack
+              - selector: vhost_confirm
+                name: confirm
+              - selector: vhost_deliver
+                name: deliver
+              - selector: vhost_get
+                name: get
+              - selector: vhost_get_no_ack
+                name: get_no_ack
+              - selector: vhost_publish
+                name: publish
+              - selector: vhost_redeliver
+                name: redeliver
+              - selector: vhost_return_unroutable
+                name: return_unroutable
+
+  - chart_defaults:
+      label_promotion: [cluster_id, cluster_name, type]
+      instances:
+        by_labels: [queue]
+        optional_by_labels: [vhost, node]
+    groups:
+      - family: queue status
+        metrics:
+          - queue_running
+          - queue_down
+          - queue_idle
+          - queue_crashed
+          - queue_stopped
+          - queue_minority
+          - queue_terminated
+        charts:
+          - context: queue_status
+            title: Queue status
+            units: status
+            priority: 70021
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: queue_running
+                name: running
+              - selector: queue_down
+                name: down
+              - selector: queue_idle
+                name: idle
+              - selector: queue_crashed
+                name: crashed
+              - selector: queue_stopped
+                name: stopped
+              - selector: queue_minority
+                name: minority
+              - selector: queue_terminated
+                name: terminated
+
+      - family: queue messages
+        metrics:
+          - queue_ready
+          - queue_unacknowledged
+          - queue_paged_out
+          - queue_persistent
+          - queue_ack
+          - queue_confirm
+          - queue_deliver
+          - queue_get
+          - queue_get_no_ack
+          - queue_publish
+          - queue_redeliver
+          - queue_return_unroutable
+        charts:
+          - context: queue_messages_count
+            title: Queue messages
+            units: messages
+            type: stacked
+            priority: 70022
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: queue_ready
+                name: ready
+              - selector: queue_unacknowledged
+                name: unacknowledged
+              - selector: queue_paged_out
+                name: paged_out
+              - selector: queue_persistent
+                name: persistent
+          - context: queue_messages_rate
+            title: Queue messages rate
+            units: messages/s
+            type: stacked
+            priority: 70023
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: queue_ack
+                name: ack
+              - selector: queue_confirm
+                name: confirm
+              - selector: queue_deliver
+                name: deliver
+              - selector: queue_get
+                name: get
+              - selector: queue_get_no_ack
+                name: get_no_ack
+              - selector: queue_publish
+                name: publish
+              - selector: queue_redeliver
+                name: redeliver
+              - selector: queue_return_unroutable
+                name: return_unroutable

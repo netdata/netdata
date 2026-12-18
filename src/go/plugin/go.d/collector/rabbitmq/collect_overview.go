@@ -2,28 +2,35 @@
 
 package rabbitmq
 
-import (
-	"context"
-	"fmt"
-	"maps"
+import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
-	"github.com/netdata/netdata/go/plugins/pkg/stm"
-	"github.com/netdata/netdata/go/plugins/pkg/web"
-)
+func (m *metrics) writeOverview(resp *apiOverviewResp, labels metrix.LabelSet) {
+	m.overview.ObserveFields(map[string]metrix.SampleValue{
+		"ready":          float64(resp.QueueTotals.MessagesReady),
+		"unacknowledged": float64(resp.QueueTotals.MessagesUnacknowledged),
+		"channels":       float64(resp.ObjectTotals.Channels),
+		"consumers":      float64(resp.ObjectTotals.Consumers),
+		"connections":    float64(resp.ObjectTotals.Connections),
+		"queues":         float64(resp.ObjectTotals.Queues),
+		"exchanges":      float64(resp.ObjectTotals.Exchanges),
+	}, labels)
 
-func (c *Collector) collectOverview(ctx context.Context, mx map[string]int64) error {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathAPIOverview)
-	if err != nil {
-		return fmt.Errorf("failed to create overview stats request: %w", err)
-	}
+	churn := resp.ChurnRates
+	m.churn.ObserveTotalFields(map[string]metrix.SampleValue{
+		"connection_created": float64(churn.ConnectionCreated),
+		"connection_closed":  float64(churn.ConnectionClosed),
+		"channel_created":    float64(churn.ChannelCreated),
+		"channel_closed":     float64(churn.ChannelClosed),
+		"queue_created":      float64(churn.QueueCreated),
+		"queue_deleted":      float64(churn.QueueDeleted),
+		"queue_declared":     float64(churn.QueueDeclared),
+	}, labels)
 
-	var resp apiOverviewResp
-
-	if err := c.webClient().RequestJSON(req, &resp); err != nil {
-		return err
-	}
-
-	maps.Copy(mx, stm.ToMap(resp))
-
-	return nil
+	totals := resp.MessageStats.counters()
+	totals["publish_in"] = float64(resp.MessageStats.PublishIn)
+	totals["publish_out"] = float64(resp.MessageStats.PublishOut)
+	totals["deliver_no_ack"] = float64(resp.MessageStats.DeliverNoAck)
+	totals["get_empty"] = float64(resp.MessageStats.GetEmpty)
+	totals["deliver_get"] = float64(resp.MessageStats.DeliverGet)
+	m.messages.ObserveTotalFields(totals, labels)
 }

@@ -2,45 +2,37 @@
 
 package rabbitmq
 
-import (
-	"context"
-	"fmt"
+import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
-	"github.com/netdata/netdata/go/plugins/pkg/stm"
-	"github.com/netdata/netdata/go/plugins/pkg/web"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/oldmetrix"
-)
-
-func (c *Collector) collectQueues(ctx context.Context, mx map[string]int64) error {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathAPIQueues)
-	if err != nil {
-		return fmt.Errorf("failed to create queues stats request: %w", err)
-	}
-
-	var resp []apiQueueResp
-
-	if err := c.webClient().RequestJSON(req, &resp); err != nil {
-		return err
-	}
-
-	for _, q := range resp {
-		c.cache.getQueue(q).seen = true
-
-		px := fmt.Sprintf("queue_%s_vhost_%s_node_%s_", q.Name, q.Vhost, q.Node)
-
-		for k, v := range stm.ToMap(q) {
-			mx[px+k] = v
+func (c *Collector) collectQueues(queues []apiQueueResp, mode pollMode) {
+	for i := range queues {
+		q := &queues[i]
+		identity := []metrix.Label{
+			{Key: "queue", Value: q.Name},
+			{Key: "vhost", Value: q.Vhost},
+			{Key: "node", Value: q.Node},
+		}
+		item := c.track(&c.metrics.queues, mode, identity, metrix.Label{
+			Key:   "type",
+			Value: q.Type,
+		})
+		if item == nil {
+			continue
 		}
 
-		// https://github.com/rabbitmq/rabbitmq-server/blob/8b554474a65857aa60b72b2dda4b6fa9b78f349b/deps/rabbitmq_management/priv/www/js/formatters.js#L552
-		st := q.State
+		// RabbitMQ's management UI gives idle_since precedence over the reported state.
+		status := q.State
 		if q.IdleSince != nil {
-			st = "idle"
+			status = "idle"
 		}
-		for _, v := range []string{"running", "idle", "terminated", "down", "crashed", "stopped", "minority"} {
-			mx[px+"status_"+v] = oldmetrix.Bool(v == st)
+		fields := q.MessageStats.counters()
+		for _, state := range []string{"running", "down", "idle", "crashed", "stopped", "minority", "terminated"} {
+			fields[state] = flag(status == state)
 		}
+		fields["ready"] = float64(q.MessagesReady)
+		fields["unacknowledged"] = float64(q.MessagesUnacknowledged)
+		fields["paged_out"] = float64(q.MessagesPagedOut)
+		fields["persistent"] = float64(q.MessagesPersistent)
+		c.metrics.queues.gauge.ObserveFields(fields, item.labels)
 	}
-
-	return nil
 }

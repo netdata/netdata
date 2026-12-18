@@ -2,97 +2,91 @@
 
 package rabbitmq
 
-func newCache() *cache {
-	return &cache{
-		nodes:  make(map[string]*nodeCacheItem),
-		vhosts: make(map[string]*vhostCacheItem),
-		queues: make(map[string]*queueCacheItem),
-	}
-}
+import (
+	"slices"
+	"time"
 
-type (
-	cache struct {
-		overview struct{ hasCharts bool }
-		nodes    map[string]*nodeCacheItem
-		vhosts   map[string]*vhostCacheItem
-		queues   map[string]*queueCacheItem
-	}
-	nodeCacheItem struct {
-		name      string
-		seen      bool
-		hasCharts bool
-		peers     map[string]*peerCacheItem
-	}
-	peerCacheItem struct {
-		name      string
-		node      string
-		seen      bool
-		hasCharts bool
-	}
-	vhostCacheItem struct {
-		name      string
-		seen      bool
-		hasCharts bool
-	}
-	queueCacheItem struct {
-		name      string
-		node      string
-		vhost     string
-		typ       string
-		seen      bool
-		hasCharts bool
-	}
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-func (c *cache) resetSeen() {
-	for _, v := range c.nodes {
-		v.seen = false
-		for _, v := range v.peers {
-			v.seen = false
+type pollMode int
+
+const (
+	probe pollMode = iota
+	complete
+	partial
+)
+
+// Only a complete inventory can add or retire entities. During a partial poll, keep
+// the last complete membership but never reuse a previous measurement.
+func (c *Collector) updateEntities(s *snapshot, mode pollMode) {
+	c.collectNodes(s.nodes, mode)
+	c.collectVhosts(s.vhosts, mode)
+	c.collectQueues(s.queues, mode)
+
+	for _, group := range []*entityGroup{&c.metrics.nodes, &c.metrics.peers, &c.metrics.vhosts, &c.metrics.queues} {
+		for key, item := range group.members {
+			switch {
+			case item.seen:
+				item.seen = false
+			case mode == partial:
+				group.gauge.ObservePoint(group.gap, item.labels)
+			default:
+				delete(group.members, key)
+			}
 		}
 	}
-	for _, v := range c.vhosts {
-		v.seen = false
-	}
-	for _, v := range c.queues {
-		v.seen = false
-	}
 }
 
-func (c *cache) getNode(node apiNodeResp) *nodeCacheItem {
-	v, ok := c.nodes[node.Name]
-	if !ok {
-		v = &nodeCacheItem{name: node.Name, peers: make(map[string]*peerCacheItem)}
-		c.nodes[node.Name] = v
-	}
-	return v
+type entityGroup struct {
+	gauge   metrix.SnapshotMeasureSetGauge
+	gap     metrix.MeasureSetPoint
+	members map[string]*entity
 }
 
-func (c *cache) getNodeClusterPeer(node apiNodeResp, peer apiClusterPeer) *peerCacheItem {
-	n := c.getNode(node)
-	v, ok := n.peers[peer.Name]
-	if !ok {
-		v = &peerCacheItem{node: node.Name, name: peer.Name}
-		n.peers[peer.Name] = v
-	}
-	return v
+type entity struct {
+	identity []metrix.Label
+	labels   metrix.LabelSet
+	seen     bool
 }
 
-func (c *cache) getQueue(q apiQueueResp) *queueCacheItem {
-	key := q.Node + "_" + q.Vhost + "_" + q.Name
-	v, ok := c.queues[key]
-	if !ok {
-		v = &queueCacheItem{node: q.Node, name: q.Name, vhost: q.Vhost, typ: q.Type}
-		c.queues[key] = v
+func (c *Collector) track(
+	group *entityGroup,
+	mode pollMode,
+	identity []metrix.Label,
+	metadata ...metrix.Label,
+) *entity {
+	key := instanceKey(identity)
+	item := group.members[key]
+	if item == nil {
+		if mode == partial {
+			return nil
+		}
+		item = &entity{
+			identity: identity,
+			labels:   c.labels(append(identity, metadata...)...),
+		}
+		group.members[key] = item
+	} else if !slices.Equal(item.identity, identity) {
+		c.Limit("rabbitmq:duplicate-instance", 1, time.Hour).Warning("RabbitMQ names produce the same chart ID, skipping duplicate")
+		return nil
 	}
-	return v
+	item.seen = true
+	if mode == probe {
+		return nil
+	}
+	return item
 }
 
-func (c *cache) getVhost(vhost string) *vhostCacheItem {
-	v, ok := c.vhosts[vhost]
-	if !ok {
-		v = &vhostCacheItem{name: vhost}
-		c.vhosts[vhost] = v
-	}
-	return v
+func (c *Collector) labels(extra ...metrix.Label) metrix.LabelSet {
+	return c.metrics.meter.LabelSet(append(extra,
+		metrix.Label{
+			Key:   "cluster_id",
+			Value: c.cluster.id,
+		},
+		metrix.Label{
+			Key:   "cluster_name",
+			Value: c.cluster.name,
+		},
+	)...)
 }

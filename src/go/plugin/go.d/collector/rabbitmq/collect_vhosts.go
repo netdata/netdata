@@ -2,46 +2,28 @@
 
 package rabbitmq
 
-import (
-	"context"
-	"fmt"
+import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
-	"github.com/netdata/netdata/go/plugins/pkg/stm"
-	"github.com/netdata/netdata/go/plugins/pkg/web"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/oldmetrix"
-)
-
-func (c *Collector) collectVhosts(ctx context.Context, mx map[string]int64) error {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathAPIVhosts)
-	if err != nil {
-		return fmt.Errorf("failed to create vhosts stats request: %w", err)
-	}
-
-	var resp []apiVhostResp
-
-	if err := c.webClient().RequestJSON(req, &resp); err != nil {
-		return err
-	}
-
-	for _, vhost := range resp {
-		c.cache.getVhost(vhost.Name).seen = true
-
-		px := fmt.Sprintf("vhost_%s_", vhost.Name)
-
-		for k, v := range stm.ToMap(vhost) {
-			mx[px+k] = v
+func (c *Collector) collectVhosts(vhosts []apiVhostResp, mode pollMode) {
+	for i := range vhosts {
+		v := &vhosts[i]
+		identity := []metrix.Label{{Key: "vhost", Value: v.Name}}
+		item := c.track(&c.metrics.vhosts, mode, identity)
+		if item == nil {
+			continue
 		}
-
-		st := getVhostStatus(vhost)
-		for _, v := range []string{"running", "stopped", "partial"} {
-			mx[px+"status_"+v] = oldmetrix.Bool(v == st)
-		}
+		status := getVhostStatus(v)
+		fields := v.MessageStats.counters()
+		fields["running"] = flag(status == "running")
+		fields["stopped"] = flag(status == "stopped")
+		fields["partial"] = flag(status == "partial")
+		fields["ready"] = float64(v.MessagesReady)
+		fields["unacknowledged"] = float64(v.MessagesUnacknowledged)
+		c.metrics.vhosts.gauge.ObserveFields(fields, item.labels)
 	}
-
-	return nil
 }
 
-func getVhostStatus(vhost apiVhostResp) string {
+func getVhostStatus(vhost *apiVhostResp) string {
 	// https://github.com/rabbitmq/rabbitmq-server/blob/c8394095990c2eb9e2f4b142e7816a653c9e5011/deps/rabbitmq_management/priv/www/js/formatters.js#L1058
 
 	var ok, nok int

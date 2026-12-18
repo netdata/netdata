@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
@@ -21,12 +22,13 @@ var configSchema string
 func init() {
 	collectorapi.Register("rabbitmq", collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
 		Config: Config{
 			HTTPConfig: web.HTTPConfig{
@@ -42,9 +44,8 @@ func New() *Collector {
 			CollectQueues: false,
 		},
 
-		charts:           &collectorapi.Charts{},
-		cache:            newCache(),
-		queryClusterMeta: true,
+		store:   store,
+		metrics: newMetrics(store),
 	}
 }
 
@@ -60,14 +61,11 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts *collectorapi.Charts
-
+	store      metrix.CollectorStore
+	metrics    metrics
 	httpClient *http.Client
 
-	queryClusterMeta bool
-	clusterName      string
-	clusterId        string
-	cache            *cache
+	cluster *clusterMeta
 }
 
 func (c *Collector) Configuration() any {
@@ -92,32 +90,37 @@ func (c *Collector) Init(ctx context.Context) error {
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	mx, err := c.collect(ctx)
+	// Detection must verify every enabled endpoint and remember its entities without writing observations.
+	s, err := c.scrape(ctx)
 	if err != nil {
 		return err
 	}
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-	}
+	c.updateEntities(s, probe)
 	return nil
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
-
-func (c *Collector) Collect(ctx context.Context) map[string]int64 {
-	mx, err := c.collect(ctx)
+func (c *Collector) Collect(ctx context.Context) error {
+	s, err := c.scrape(ctx)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if s == nil {
+		return err
+	}
+	mode := complete
 	if err != nil {
-		c.Error(err)
+		mode = partial
+		c.Limit("rabbitmq:partial", 1, time.Hour).Warningf("incomplete RabbitMQ poll: %v", err)
 	}
 
-	if len(mx) == 0 {
-		return nil
-	}
-
-	return mx
+	c.metrics.writeOverview(&s.overview, c.cluster.labels)
+	c.updateEntities(s, mode)
+	return nil
 }
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
 
 func (c *Collector) Cleanup(context.Context) {
 	if c.httpClient != nil {

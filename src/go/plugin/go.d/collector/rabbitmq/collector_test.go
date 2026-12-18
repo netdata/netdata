@@ -4,452 +4,306 @@ package rabbitmq
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
+	"sync/atomic"
 	"testing"
-
-	"github.com/netdata/netdata/go/plugins/pkg/web"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
-
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-
-	dataClusterWhoami, _      = os.ReadFile("testdata/v4.0.3/cluster/whoami.json")
-	dataClusterDefinitions, _ = os.ReadFile("testdata/v4.0.3/cluster/definitions.json")
-	dataClusterOverview, _    = os.ReadFile("testdata/v4.0.3/cluster/overview.json")
-	dataClusterNodes, _       = os.ReadFile("testdata/v4.0.3/cluster/nodes.json")
-	dataClusterVhosts, _      = os.ReadFile("testdata/v4.0.3/cluster/vhosts.json")
-	dataClusterQueues, _      = os.ReadFile("testdata/v4.0.3/cluster/queues.json")
-)
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON":         dataConfigJSON,
-		"dataConfigYAML":         dataConfigYAML,
-		"dataClusterWhoami":      dataClusterWhoami,
-		"dataClusterDefinitions": dataClusterDefinitions,
-		"dataClusterOverview":    dataClusterOverview,
-		"dataClusterNodes":       dataClusterNodes,
-		"dataClusterVhosts":      dataClusterVhosts,
-		"dataClusterQueues":      dataClusterQueues,
-	} {
-		require.NotNil(t, data, name)
-	}
-}
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+	collecttest.TestConfigurationSerialize(
+		t,
+		&Collector{},
+		readFile(t, "testdata/config.json"),
+		readFile(t, "testdata/config.yaml"),
+	)
 }
 
 func TestCollector_Init(t *testing.T) {
-	tests := map[string]struct {
-		wantFail bool
-		config   Config
+	for name, test := range map[string]struct {
+		prepare func(*Collector)
+		wantErr string
 	}{
-		"success with default": {
-			wantFail: false,
-			config:   New().Config,
-		},
-		"fail when URL not set": {
-			wantFail: true,
-			config: Config{
-				HTTPConfig: web.HTTPConfig{
-					RequestConfig: web.RequestConfig{URL: ""},
-				},
-			},
-		},
-	}
-
-	for name, test := range tests {
+		"defaults":       {},
+		"missing URL":    {prepare: func(c *Collector) { c.URL = "" }, wantErr: "url not set"},
+		"invalid TLS CA": {prepare: func(c *Collector) { c.TLSCA = "testdata/missing.pem" }, wantErr: "init HTTP client"},
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
-
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
-			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+			c := New()
+			if test.prepare != nil {
+				test.prepare(c)
 			}
+			err := c.Init(t.Context())
+			if test.wantErr != "" {
+				assert.ErrorContains(t, err, test.wantErr)
+			} else {
+				require.NoError(t, err)
+				assert.NotNil(t, c.MetricStore())
+				assert.False(t, c.CollectQueues)
+			}
+			c.Cleanup(t.Context())
 		})
 	}
 }
 
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
-}
-
 func TestCollector_Cleanup(t *testing.T) {
-	assert.NotPanics(t, func() { New().Cleanup(context.Background()) })
-
-	collr := New()
-	require.NoError(t, collr.Init(context.Background()))
-
-	assert.NotPanics(t, func() { collr.Cleanup(context.Background()) })
+	c := New()
+	c.Cleanup(t.Context())
+	require.NoError(t, c.Init(t.Context()))
+	c.Cleanup(t.Context())
+	c.Cleanup(t.Context())
 }
 
 func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		prepare  func() (*Collector, func())
-		wantFail bool
+	for name, test := range map[string]struct {
+		path string
+		body string
 	}{
-		"success on valid response": {wantFail: false, prepare: caseClusterOk},
-		"fails on invalid response": {wantFail: true, prepare: caseInvalidDataResponse},
-		"fails on 404":              {wantFail: true, prepare: case404},
-	}
-
-	for name, test := range tests {
+		"not RabbitMQ":   {path: "/api/whoami", body: `{"other":true}`},
+		"malformed tags": {path: "/api/whoami", body: `{"name":"reader","tags":42}`},
+		"invalid JSON":   {path: "/api/whoami", body: "invalid"},
+		"not found":      {path: "/api/whoami"},
+		"definitions":    {path: "/api/definitions"},
+		"overview":       {path: "/api/overview"},
+		"nodes":          {path: "/api/nodes"},
+		"vhosts":         {path: "/api/vhosts"},
+		"enabled queues": {path: "/api/queues"},
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare()
-			defer cleanup()
+			c := testCollector(t, true, func(w http.ResponseWriter, path string) bool {
+				if path != test.path {
+					return false
+				}
+				if test.body == "" {
+					w.WriteHeader(http.StatusNotFound)
+				} else {
+					_, _ = io.WriteString(w, test.body)
+				}
+				return true
+			})
+			require.Error(t, c.Check(t.Context()))
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+		})
+	}
+}
 
-			require.NoError(t, collr.Init(context.Background()))
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
+func TestCollector_ClusterMetadata(t *testing.T) {
+	for name, test := range map[string]struct {
+		tags        string
+		definitions string
+		clusterID   string
+		clusterName string
+	}{
+		"non-administrator": {tags: `["monitoring"]`},
+		"legacy tag string": {
+			tags:        `"management,administrator"`,
+			definitions: `{"global_parameters":[{"name":"cluster_name","value":"east"},{"name":"internal_cluster_id","value":"rabbitmq-cluster-id-c1"}]}`,
+			clusterID:   "c1", clusterName: "east",
+		},
+		"missing parameters": {tags: `["administrator"]`, definitions: `{}`, clusterID: "unknown", clusterName: "unset"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var whoami, definitions atomic.Int32
+			c := testCollector(t, false, func(w http.ResponseWriter, path string) bool {
+				switch path {
+				case "/api/whoami":
+					whoami.Add(1)
+					_, _ = fmt.Fprintf(w, `{"name":"reader","tags":%s}`, test.tags)
+				case "/api/definitions":
+					definitions.Add(1)
+					_, _ = io.WriteString(w, test.definitions)
+				case "/api/queues":
+					t.Error("queue request with queue collection disabled")
+				default:
+					return false
+				}
+				return true
+			})
+			require.NoError(t, c.Check(t.Context()))
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+			engine := collecttest.NewChartEngine(t, c)
+			first := collecttest.CollectPlan(t, c, engine)
+			labels := chartLabels(first)
+			require.NotEmpty(t, labels)
+			for _, l := range labels {
+				assert.Contains(t, l, "cluster_id")
+				assert.Contains(t, l, "cluster_name")
+				assert.Equal(t, test.clusterID, l["cluster_id"])
+				assert.Equal(t, test.clusterName, l["cluster_name"])
+				assert.NotContains(t, l, "queue")
+				assert.NotContains(t, l, "measure_field")
+			}
+			collecttest.CollectPlan(t, c, engine)
+			assert.EqualValues(t, 1, whoami.Load())
+			if test.definitions == "" {
+				assert.Zero(t, definitions.Load())
 			} else {
-				assert.NoError(t, collr.Check(context.Background()))
+				assert.EqualValues(t, 1, definitions.Load())
 			}
 		})
 	}
 }
 
 func TestCollector_Collect(t *testing.T) {
-	tests := map[string]struct {
-		prepare       func() (*Collector, func())
-		wantCollected map[string]int64
-		wantCharts    int
-	}{
-		"case cluster ok ": {
-			prepare: caseClusterOk,
-			wantCharts: len(overviewCharts) +
-				len(nodeClusterPeerChartsTmpl)*2 +
-				len(nodeChartsTmpl)*2 +
-				len(vhostChartsTmpl)*2 +
-				len(queueChartsTmpl)*4,
-			wantCollected: map[string]int64{
-				"churn_rates_channel_closed":                                                                         7,
-				"churn_rates_channel_created":                                                                        7,
-				"churn_rates_connection_closed":                                                                      8,
-				"churn_rates_connection_created":                                                                     7,
-				"churn_rates_queue_created":                                                                          2,
-				"churn_rates_queue_declared":                                                                         3,
-				"churn_rates_queue_deleted":                                                                          0,
-				"message_stats_ack":                                                                                  0,
-				"message_stats_confirm":                                                                              1,
-				"message_stats_deliver":                                                                              0,
-				"message_stats_deliver_get":                                                                          4,
-				"message_stats_deliver_no_ack":                                                                       0,
-				"message_stats_get":                                                                                  3,
-				"message_stats_get_empty":                                                                            2,
-				"message_stats_get_no_ack":                                                                           1,
-				"message_stats_publish":                                                                              1,
-				"message_stats_publish_in":                                                                           0,
-				"message_stats_publish_out":                                                                          0,
-				"message_stats_redeliver":                                                                            3,
-				"message_stats_return_unroutable":                                                                    0,
-				"node_rabbit@ilyam-deb11-play_avail_status_down":                                                     0,
-				"node_rabbit@ilyam-deb11-play_avail_status_running":                                                  1,
-				"node_rabbit@ilyam-deb11-play_disk_free_alarm_status_clear":                                          1,
-				"node_rabbit@ilyam-deb11-play_disk_free_alarm_status_triggered":                                      0,
-				"node_rabbit@ilyam-deb11-play_disk_free_bytes":                                                       46901432320,
-				"node_rabbit@ilyam-deb11-play_fds_available":                                                         1048534,
-				"node_rabbit@ilyam-deb11-play_fds_used":                                                              42,
-				"node_rabbit@ilyam-deb11-play_mem_alarm_status_clear":                                                1,
-				"node_rabbit@ilyam-deb11-play_mem_alarm_status_triggered":                                            0,
-				"node_rabbit@ilyam-deb11-play_mem_available":                                                         9935852339,
-				"node_rabbit@ilyam-deb11-play_mem_used":                                                              142905344,
-				"node_rabbit@ilyam-deb11-play_network_partition_status_clear":                                        1,
-				"node_rabbit@ilyam-deb11-play_network_partition_status_detected":                                     0,
-				"node_rabbit@ilyam-deb11-play_peer_rabbit@pve-deb-work_cluster_link_recv_bytes":                      2374358706,
-				"node_rabbit@ilyam-deb11-play_peer_rabbit@pve-deb-work_cluster_link_send_bytes":                      2297379728,
-				"node_rabbit@ilyam-deb11-play_procs_available":                                                       1048138,
-				"node_rabbit@ilyam-deb11-play_procs_used":                                                            438,
-				"node_rabbit@ilyam-deb11-play_run_queue":                                                             1,
-				"node_rabbit@ilyam-deb11-play_sockets_available":                                                     0,
-				"node_rabbit@ilyam-deb11-play_sockets_used":                                                          0,
-				"node_rabbit@ilyam-deb11-play_uptime":                                                                241932,
-				"node_rabbit@pve-deb-work_avail_status_down":                                                         0,
-				"node_rabbit@pve-deb-work_avail_status_running":                                                      1,
-				"node_rabbit@pve-deb-work_disk_free_alarm_status_clear":                                              1,
-				"node_rabbit@pve-deb-work_disk_free_alarm_status_triggered":                                          0,
-				"node_rabbit@pve-deb-work_disk_free_bytes":                                                           103827365888,
-				"node_rabbit@pve-deb-work_fds_available":                                                             1048528,
-				"node_rabbit@pve-deb-work_fds_used":                                                                  48,
-				"node_rabbit@pve-deb-work_mem_alarm_status_clear":                                                    1,
-				"node_rabbit@pve-deb-work_mem_alarm_status_triggered":                                                0,
-				"node_rabbit@pve-deb-work_mem_available":                                                             14958259404,
-				"node_rabbit@pve-deb-work_mem_used":                                                                  160018432,
-				"node_rabbit@pve-deb-work_network_partition_status_clear":                                            1,
-				"node_rabbit@pve-deb-work_network_partition_status_detected":                                         0,
-				"node_rabbit@pve-deb-work_peer_rabbit@ilyam-deb11-play_cluster_link_recv_bytes":                      2297460158,
-				"node_rabbit@pve-deb-work_peer_rabbit@ilyam-deb11-play_cluster_link_send_bytes":                      2374459095,
-				"node_rabbit@pve-deb-work_procs_available":                                                           1048109,
-				"node_rabbit@pve-deb-work_procs_used":                                                                467,
-				"node_rabbit@pve-deb-work_run_queue":                                                                 0,
-				"node_rabbit@pve-deb-work_sockets_available":                                                         0,
-				"node_rabbit@pve-deb-work_sockets_used":                                                              0,
-				"node_rabbit@pve-deb-work_uptime":                                                                    73793,
-				"object_totals_channels":                                                                             0,
-				"object_totals_connections":                                                                          0,
-				"object_totals_consumers":                                                                            0,
-				"object_totals_exchanges":                                                                            14,
-				"object_totals_queues":                                                                               4,
-				"queue_MyFirstQueue_vhost_/_node_rabbit@pve-deb-work_message_stats_ack":                              0,
-				"queue_MyFirstQueue_vhost_/_node_rabbit@pve-deb-work_message_stats_confirm":                          0,
-				"queue_MyFirstQueue_vhost_/_node_rabbit@pve-deb-work_message_stats_deliver":                          0,
-				"queue_MyFirstQueue_vhost_/_node_rabbit@pve-deb-work_message_stats_deliver_get":                      4,
-				"queue_MyFirstQueue_vhost_/_node_rabbit@pve-deb-work_message_stats_deliver_no_ack":                   0,
-				"queue_MyFirstQueue_vhost_/_node_rabbit@pve-deb-work_message_stats_get":                              3,
-				"queue_MyFirstQueue_vhost_/_node_rabbit@pve-deb-work_message_stats_get_empty":                        2,
-				"queue_MyFirstQueue_vhost_/_node_rabbit@pve-deb-work_message_stats_get_no_ack":                       1,
-				"queue_MyFirstQueue_vhost_/_node_rabbit@pve-deb-work_message_stats_publish":                          1,
-				"queue_MyFirstQueue_vhost_/_node_rabbit@pve-deb-work_message_stats_publish_in":                       0,
-				"queue_MyFirstQueue_vhost_/_node_rabbit@pve-deb-work_message_stats_publish_out":                      0,
-				"queue_MyFirstQueue_vhost_/_node_rabbit@pve-deb-work_message_stats_redeliver":                        3,
-				"queue_MyFirstQueue_vhost_/_node_rabbit@pve-deb-work_message_stats_return_unroutable":                0,
-				"queue_MyFirstQueue_vhost_/_node_rabbit@pve-deb-work_messages":                                       0,
-				"queue_MyFirstQueue_vhost_/_node_rabbit@pve-deb-work_messages_paged_out":                             0,
-				"queue_MyFirstQueue_vhost_/_node_rabbit@pve-deb-work_messages_persistent":                            0,
-				"queue_MyFirstQueue_vhost_/_node_rabbit@pve-deb-work_messages_ready":                                 0,
-				"queue_MyFirstQueue_vhost_/_node_rabbit@pve-deb-work_messages_unacknowledged":                        0,
-				"queue_MyFirstQueue_vhost_/_node_rabbit@pve-deb-work_status_crashed":                                 0,
-				"queue_MyFirstQueue_vhost_/_node_rabbit@pve-deb-work_status_down":                                    0,
-				"queue_MyFirstQueue_vhost_/_node_rabbit@pve-deb-work_status_idle":                                    0,
-				"queue_MyFirstQueue_vhost_/_node_rabbit@pve-deb-work_status_minority":                                0,
-				"queue_MyFirstQueue_vhost_/_node_rabbit@pve-deb-work_status_running":                                 1,
-				"queue_MyFirstQueue_vhost_/_node_rabbit@pve-deb-work_status_stopped":                                 0,
-				"queue_MyFirstQueue_vhost_/_node_rabbit@pve-deb-work_status_terminated":                              0,
-				"queue_MyFirstQueue_vhost_myFirstVhost_node_rabbit@ilyam-deb11-play_message_stats_ack":               0,
-				"queue_MyFirstQueue_vhost_myFirstVhost_node_rabbit@ilyam-deb11-play_message_stats_confirm":           0,
-				"queue_MyFirstQueue_vhost_myFirstVhost_node_rabbit@ilyam-deb11-play_message_stats_deliver":           0,
-				"queue_MyFirstQueue_vhost_myFirstVhost_node_rabbit@ilyam-deb11-play_message_stats_deliver_get":       0,
-				"queue_MyFirstQueue_vhost_myFirstVhost_node_rabbit@ilyam-deb11-play_message_stats_deliver_no_ack":    0,
-				"queue_MyFirstQueue_vhost_myFirstVhost_node_rabbit@ilyam-deb11-play_message_stats_get":               0,
-				"queue_MyFirstQueue_vhost_myFirstVhost_node_rabbit@ilyam-deb11-play_message_stats_get_empty":         0,
-				"queue_MyFirstQueue_vhost_myFirstVhost_node_rabbit@ilyam-deb11-play_message_stats_get_no_ack":        0,
-				"queue_MyFirstQueue_vhost_myFirstVhost_node_rabbit@ilyam-deb11-play_message_stats_publish":           0,
-				"queue_MyFirstQueue_vhost_myFirstVhost_node_rabbit@ilyam-deb11-play_message_stats_publish_in":        0,
-				"queue_MyFirstQueue_vhost_myFirstVhost_node_rabbit@ilyam-deb11-play_message_stats_publish_out":       0,
-				"queue_MyFirstQueue_vhost_myFirstVhost_node_rabbit@ilyam-deb11-play_message_stats_redeliver":         0,
-				"queue_MyFirstQueue_vhost_myFirstVhost_node_rabbit@ilyam-deb11-play_message_stats_return_unroutable": 0,
-				"queue_MyFirstQueue_vhost_myFirstVhost_node_rabbit@ilyam-deb11-play_messages":                        0,
-				"queue_MyFirstQueue_vhost_myFirstVhost_node_rabbit@ilyam-deb11-play_messages_paged_out":              0,
-				"queue_MyFirstQueue_vhost_myFirstVhost_node_rabbit@ilyam-deb11-play_messages_persistent":             0,
-				"queue_MyFirstQueue_vhost_myFirstVhost_node_rabbit@ilyam-deb11-play_messages_ready":                  0,
-				"queue_MyFirstQueue_vhost_myFirstVhost_node_rabbit@ilyam-deb11-play_messages_unacknowledged":         0,
-				"queue_MyFirstQueue_vhost_myFirstVhost_node_rabbit@ilyam-deb11-play_status_crashed":                  0,
-				"queue_MyFirstQueue_vhost_myFirstVhost_node_rabbit@ilyam-deb11-play_status_down":                     0,
-				"queue_MyFirstQueue_vhost_myFirstVhost_node_rabbit@ilyam-deb11-play_status_idle":                     0,
-				"queue_MyFirstQueue_vhost_myFirstVhost_node_rabbit@ilyam-deb11-play_status_minority":                 0,
-				"queue_MyFirstQueue_vhost_myFirstVhost_node_rabbit@ilyam-deb11-play_status_running":                  1,
-				"queue_MyFirstQueue_vhost_myFirstVhost_node_rabbit@ilyam-deb11-play_status_stopped":                  0,
-				"queue_MyFirstQueue_vhost_myFirstVhost_node_rabbit@ilyam-deb11-play_status_terminated":               0,
-				"queue_MySecondQueue_vhost_/_node_rabbit@pve-deb-work_message_stats_ack":                             0,
-				"queue_MySecondQueue_vhost_/_node_rabbit@pve-deb-work_message_stats_confirm":                         0,
-				"queue_MySecondQueue_vhost_/_node_rabbit@pve-deb-work_message_stats_deliver":                         0,
-				"queue_MySecondQueue_vhost_/_node_rabbit@pve-deb-work_message_stats_deliver_get":                     0,
-				"queue_MySecondQueue_vhost_/_node_rabbit@pve-deb-work_message_stats_deliver_no_ack":                  0,
-				"queue_MySecondQueue_vhost_/_node_rabbit@pve-deb-work_message_stats_get":                             0,
-				"queue_MySecondQueue_vhost_/_node_rabbit@pve-deb-work_message_stats_get_empty":                       0,
-				"queue_MySecondQueue_vhost_/_node_rabbit@pve-deb-work_message_stats_get_no_ack":                      0,
-				"queue_MySecondQueue_vhost_/_node_rabbit@pve-deb-work_message_stats_publish":                         0,
-				"queue_MySecondQueue_vhost_/_node_rabbit@pve-deb-work_message_stats_publish_in":                      0,
-				"queue_MySecondQueue_vhost_/_node_rabbit@pve-deb-work_message_stats_publish_out":                     0,
-				"queue_MySecondQueue_vhost_/_node_rabbit@pve-deb-work_message_stats_redeliver":                       0,
-				"queue_MySecondQueue_vhost_/_node_rabbit@pve-deb-work_message_stats_return_unroutable":               0,
-				"queue_MySecondQueue_vhost_/_node_rabbit@pve-deb-work_messages":                                      0,
-				"queue_MySecondQueue_vhost_/_node_rabbit@pve-deb-work_messages_paged_out":                            0,
-				"queue_MySecondQueue_vhost_/_node_rabbit@pve-deb-work_messages_persistent":                           0,
-				"queue_MySecondQueue_vhost_/_node_rabbit@pve-deb-work_messages_ready":                                0,
-				"queue_MySecondQueue_vhost_/_node_rabbit@pve-deb-work_messages_unacknowledged":                       0,
-				"queue_MySecondQueue_vhost_/_node_rabbit@pve-deb-work_status_crashed":                                0,
-				"queue_MySecondQueue_vhost_/_node_rabbit@pve-deb-work_status_down":                                   0,
-				"queue_MySecondQueue_vhost_/_node_rabbit@pve-deb-work_status_idle":                                   0,
-				"queue_MySecondQueue_vhost_/_node_rabbit@pve-deb-work_status_minority":                               0,
-				"queue_MySecondQueue_vhost_/_node_rabbit@pve-deb-work_status_running":                                1,
-				"queue_MySecondQueue_vhost_/_node_rabbit@pve-deb-work_status_stopped":                                0,
-				"queue_MySecondQueue_vhost_/_node_rabbit@pve-deb-work_status_terminated":                             0,
-				"queue_myFirstQueue_vhost_myFirstVhost_node_rabbit@pve-deb-work_message_stats_ack":                   0,
-				"queue_myFirstQueue_vhost_myFirstVhost_node_rabbit@pve-deb-work_message_stats_confirm":               0,
-				"queue_myFirstQueue_vhost_myFirstVhost_node_rabbit@pve-deb-work_message_stats_deliver":               0,
-				"queue_myFirstQueue_vhost_myFirstVhost_node_rabbit@pve-deb-work_message_stats_deliver_get":           0,
-				"queue_myFirstQueue_vhost_myFirstVhost_node_rabbit@pve-deb-work_message_stats_deliver_no_ack":        0,
-				"queue_myFirstQueue_vhost_myFirstVhost_node_rabbit@pve-deb-work_message_stats_get":                   0,
-				"queue_myFirstQueue_vhost_myFirstVhost_node_rabbit@pve-deb-work_message_stats_get_empty":             0,
-				"queue_myFirstQueue_vhost_myFirstVhost_node_rabbit@pve-deb-work_message_stats_get_no_ack":            0,
-				"queue_myFirstQueue_vhost_myFirstVhost_node_rabbit@pve-deb-work_message_stats_publish":               0,
-				"queue_myFirstQueue_vhost_myFirstVhost_node_rabbit@pve-deb-work_message_stats_publish_in":            0,
-				"queue_myFirstQueue_vhost_myFirstVhost_node_rabbit@pve-deb-work_message_stats_publish_out":           0,
-				"queue_myFirstQueue_vhost_myFirstVhost_node_rabbit@pve-deb-work_message_stats_redeliver":             0,
-				"queue_myFirstQueue_vhost_myFirstVhost_node_rabbit@pve-deb-work_message_stats_return_unroutable":     0,
-				"queue_myFirstQueue_vhost_myFirstVhost_node_rabbit@pve-deb-work_messages":                            0,
-				"queue_myFirstQueue_vhost_myFirstVhost_node_rabbit@pve-deb-work_messages_paged_out":                  0,
-				"queue_myFirstQueue_vhost_myFirstVhost_node_rabbit@pve-deb-work_messages_persistent":                 0,
-				"queue_myFirstQueue_vhost_myFirstVhost_node_rabbit@pve-deb-work_messages_ready":                      0,
-				"queue_myFirstQueue_vhost_myFirstVhost_node_rabbit@pve-deb-work_messages_unacknowledged":             0,
-				"queue_myFirstQueue_vhost_myFirstVhost_node_rabbit@pve-deb-work_status_crashed":                      0,
-				"queue_myFirstQueue_vhost_myFirstVhost_node_rabbit@pve-deb-work_status_down":                         0,
-				"queue_myFirstQueue_vhost_myFirstVhost_node_rabbit@pve-deb-work_status_idle":                         0,
-				"queue_myFirstQueue_vhost_myFirstVhost_node_rabbit@pve-deb-work_status_minority":                     0,
-				"queue_myFirstQueue_vhost_myFirstVhost_node_rabbit@pve-deb-work_status_running":                      1,
-				"queue_myFirstQueue_vhost_myFirstVhost_node_rabbit@pve-deb-work_status_stopped":                      0,
-				"queue_myFirstQueue_vhost_myFirstVhost_node_rabbit@pve-deb-work_status_terminated":                   0,
-				"queue_totals_messages":                              0,
-				"queue_totals_messages_ready":                        0,
-				"queue_totals_messages_unacknowledged":               0,
-				"vhost_/_message_stats_ack":                          0,
-				"vhost_/_message_stats_confirm":                      1,
-				"vhost_/_message_stats_deliver":                      0,
-				"vhost_/_message_stats_deliver_get":                  4,
-				"vhost_/_message_stats_deliver_no_ack":               0,
-				"vhost_/_message_stats_get":                          3,
-				"vhost_/_message_stats_get_empty":                    2,
-				"vhost_/_message_stats_get_no_ack":                   1,
-				"vhost_/_message_stats_publish":                      1,
-				"vhost_/_message_stats_publish_in":                   0,
-				"vhost_/_message_stats_publish_out":                  0,
-				"vhost_/_message_stats_redeliver":                    3,
-				"vhost_/_message_stats_return_unroutable":            0,
-				"vhost_/_messages":                                   0,
-				"vhost_/_messages_ready":                             0,
-				"vhost_/_messages_unacknowledged":                    0,
-				"vhost_/_status_partial":                             0,
-				"vhost_/_status_running":                             1,
-				"vhost_/_status_stopped":                             0,
-				"vhost_myFirstVhost_message_stats_ack":               0,
-				"vhost_myFirstVhost_message_stats_confirm":           0,
-				"vhost_myFirstVhost_message_stats_deliver":           0,
-				"vhost_myFirstVhost_message_stats_deliver_get":       0,
-				"vhost_myFirstVhost_message_stats_deliver_no_ack":    0,
-				"vhost_myFirstVhost_message_stats_get":               0,
-				"vhost_myFirstVhost_message_stats_get_empty":         0,
-				"vhost_myFirstVhost_message_stats_get_no_ack":        0,
-				"vhost_myFirstVhost_message_stats_publish":           0,
-				"vhost_myFirstVhost_message_stats_publish_in":        0,
-				"vhost_myFirstVhost_message_stats_publish_out":       0,
-				"vhost_myFirstVhost_message_stats_redeliver":         0,
-				"vhost_myFirstVhost_message_stats_return_unroutable": 0,
-				"vhost_myFirstVhost_messages":                        0,
-				"vhost_myFirstVhost_messages_ready":                  0,
-				"vhost_myFirstVhost_messages_unacknowledged":         0,
-				"vhost_myFirstVhost_status_partial":                  0,
-				"vhost_myFirstVhost_status_running":                  1,
-				"vhost_myFirstVhost_status_stopped":                  0,
-			},
-		},
-		"fails on unexpected JSON response": {
-			prepare:       caseUnexpectedJsonResponse,
-			wantCollected: nil,
-		},
-		"fails on invalid response": {
-			prepare:       caseInvalidDataResponse,
-			wantCollected: nil,
-		},
-		"fails on 404": {
-			prepare:       case404,
-			wantCollected: nil,
-		},
+	c := testCollector(t, true, nil)
+	require.NoError(t, c.Check(t.Context()))
+	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+	assert.Zero(t, gaps(plan))
+	values := readings(c)
+	for key, want := range map[string][]float64{
+		"overview_exchanges":       {14},
+		"overview_queues":          {4},
+		"messages_get":             {3},
+		"messages_get_empty":       {2},
+		"messages_deliver_get":     {4},
+		"churn_queue_declared":     {3},
+		"churn_connection_closed":  {8},
+		"churn_connection_created": {7},
+		"node_memory":              {142905344, 160018432},
+		"node_disk_free":           {46901432320, 103827365888},
+		"node_uptime":              {73793, 241932},
+		"node_fds":                 {42, 48},
+		"node_procs":               {438, 467},
+		"peer_received":            {2297460158, 2374358706},
+		"peer_sent":                {2297379728, 2374459095},
+		"vhost_get":                {0, 3},
+		"vhost_confirm":            {0, 1},
+		"queue_get":                {0, 0, 0, 3},
+		"queue_running":            {1, 1, 1, 1},
+	} {
+		assert.Equal(t, want, values[key], key)
 	}
+	for _, labels := range chartLabels(plan) {
+		if _, ok := labels["queue"]; ok {
+			assert.Equal(t, "classic", labels["type"])
+			assert.NotEmpty(t, labels["vhost"])
+			assert.NotEmpty(t, labels["node"])
+		}
+	}
+}
 
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare()
-			defer cleanup()
+func TestCollector_States(t *testing.T) {
+	c := testCollector(t, true, func(w http.ResponseWriter, path string) bool {
+		switch path {
+		case "/api/nodes":
+			_, _ = io.WriteString(
+				w,
+				`[{"name":"n","os_pid":"1","running":true,"partitions":["peer"],"mem_alarm":true,"disk_free_alarm":true}]`,
+			)
+		case "/api/vhosts":
+			_, _ = io.WriteString(
+				w,
+				`[{"name":"a","cluster_state":{"n":"running","p":"nodedown"}},{"name":"b","cluster_state":{"n":"stopped"}}]`,
+			)
+		case "/api/queues":
+			_, _ = io.WriteString(
+				w,
+				`[{"name":"idle","state":"running","idle_since":"now"},{"name":"unknown","state":"unknown"},
+				{"name":"a","state":"minority"},{"name":"b","state":"stopped"},{"name":"c","state":"crashed"},
+				{"name":"d","state":"down"},{"name":"e","state":"terminated"}]`,
+			)
+		default:
+			return false
+		}
+		return true
+	})
+	collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+	values := readings(c)
+	for k, want := range map[string][]float64{
+		"node_partition_detected": {1},
+		"node_partition_clear":    {0},
+		"node_mem_triggered":      {1},
+		"node_disk_triggered":     {1},
+		"vhost_running":           {0, 0},
+		"vhost_stopped":           {0, 1},
+		"vhost_partial":           {0, 1},
+		"queue_running":           {0, 0, 0, 0, 0, 0, 0},
+	} {
+		assert.Equal(t, want, values[k], k)
+	}
+	for _, state := range []string{"idle", "crashed", "stopped", "minority", "terminated", "down"} {
+		assert.Equal(t, []float64{0, 0, 0, 0, 0, 0, 1}, values["queue_"+state], state)
+	}
+}
 
-			require.NoError(t, collr.Init(context.Background()))
+func readFile(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(name)
+	require.NoError(t, err)
+	require.NotEmpty(t, data)
+	return data
+}
 
-			mx := collr.Collect(context.Background())
+func testCollector(t *testing.T, queues bool, override func(http.ResponseWriter, string) bool) *Collector {
+	t.Helper()
+	fixtures := make(map[string][]byte)
+	for _, name := range []string{"whoami", "definitions", "overview", "nodes", "vhosts", "queues"} {
+		fixtures["/api/"+name] = readFile(t, "testdata/v4.0.3/cluster/"+name+".json")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if override != nil && override(w, r.URL.Path) {
+			return
+		}
+		if data, ok := fixtures[r.URL.Path]; ok {
+			_, _ = w.Write(data)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	c := New()
+	c.URL = srv.URL
+	c.CollectQueues = queues
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c
+}
 
-			assert.Equal(t, test.wantCollected, mx)
-
-			if len(test.wantCollected) > 0 {
-				assert.Equal(t, test.wantCharts, len(*collr.Charts()))
-				collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
-			}
+func readings(c *Collector, opts ...metrix.ReadOption) map[string][]float64 {
+	out := make(map[string][]float64)
+	c.MetricStore().
+		Read(append(opts, metrix.ReadFlatten())...).
+		ForEachSeries(func(name string, _ metrix.LabelView, value float64) {
+			out[name] = append(out[name], value)
 		})
+	for _, values := range out {
+		slices.Sort(values)
 	}
+	return out
 }
 
-func caseClusterOk() (*Collector, func()) {
-	srv := httptest.NewServer(
-		http.HandlerFunc(
-			func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case urlPathAPIWhoami:
-					_, _ = w.Write(dataClusterWhoami)
-				case urlPathAPIDefinitions:
-					_, _ = w.Write(dataClusterDefinitions)
-				case urlPathAPIOverview:
-					_, _ = w.Write(dataClusterOverview)
-				case urlPathAPINodes:
-					_, _ = w.Write(dataClusterNodes)
-				case urlPathAPIVhosts:
-					_, _ = w.Write(dataClusterVhosts)
-				case urlPathAPIQueues:
-					_, _ = w.Write(dataClusterQueues)
-				default:
-					w.WriteHeader(404)
+func chartLabels(plan chartengine.Plan) map[string]map[string]string {
+	out := map[string]map[string]string{}
+	for _, action := range plan.Actions {
+		if create, ok := action.(chartengine.CreateChartAction); ok {
+			out[create.ChartID] = create.Labels
+		}
+	}
+	return out
+}
+
+func gaps(plan chartengine.Plan) int {
+	count := 0
+	for _, a := range plan.Actions {
+		if update, ok := a.(chartengine.UpdateChartAction); ok {
+			for _, v := range update.Values {
+				if v.IsEmpty {
+					count++
 				}
-			}))
-	collr := New()
-	collr.URL = srv.URL
-	collr.CollectQueues = true
-
-	return collr, srv.Close
-}
-
-func caseUnexpectedJsonResponse() (*Collector, func()) {
-	resp := `
-{
-    "elephant": {
-        "burn": false,
-        "mountain": true,
-        "fog": false,
-        "skin": -1561907625,
-        "burst": "anyway",
-        "shadow": 1558616893
-    },
-    "start": "ever",
-    "base": 2093056027,
-    "mission": -2007590351,
-    "victory": 999053756,
-    "die": false
-}
-`
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte(resp))
-		}))
-	collr := New()
-	collr.URL = srv.URL
-
-	return collr, srv.Close
-}
-
-func caseInvalidDataResponse() (*Collector, func()) {
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte("hello and\n goodbye"))
-		}))
-	collr := New()
-	collr.URL = srv.URL
-
-	return collr, srv.Close
-}
-
-func case404() (*Collector, func()) {
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusNotFound)
-		}))
-	collr := New()
-	collr.URL = srv.URL
-
-	return collr, srv.Close
+			}
+		}
+	}
+	return count
 }

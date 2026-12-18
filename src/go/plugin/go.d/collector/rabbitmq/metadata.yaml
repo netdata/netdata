@@ -22,28 +22,36 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors RabbitMQ instances.
+          Monitor RabbitMQ cluster activity, node health, message rates, and queue depth.
+        method_description: |
+          The collector uses the RabbitMQ [management plugin](https://www.rabbitmq.com/management.html) HTTP API.
+          At startup it checks `/api/whoami`. For accounts with the `administrator` tag, it also reads
+          `/api/definitions` once to identify the cluster.
 
-          It collects data using an HTTP-based API provided by the [management plugin](https://www.rabbitmq.com/management.html).
-          The following endpoints are used:
-
-          - `/api/definitions` (one-time retrieval, used to obtain the cluster ID and name)
-          - `/api/overview`
-          - `/api/nodes`
-          - `/api/vhosts`
-          - `/api/queues` (disabled by default)
-        method_description: ""
+          Each poll reads `/api/overview`, `/api/nodes`, and `/api/vhosts` in order.
+          Enable `collect_queues_metrics` to include `/api/queues`.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          The account needs read access to all enabled endpoints. Without the `administrator` tag, the
+          collector skips `/api/definitions` and leaves the cluster ID and name empty.
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            When enabled, these service discovery rules create HTTP jobs for matching targets.
+
+            - The local listener rule in `go.d/sd/net_listeners.conf` matches port `15672` or a process command line containing `rabbitmq`.
+            - The Docker rule in `go.d/sd/docker.conf` matches private port `15672` or a RabbitMQ image.
         limits:
-          description: ""
+          description: |
+            If a request fails during collection, the poll stops. Earlier readings remain available and the other
+            charts show gaps. A complete poll removes charts for entities that have disappeared.
+
+            Use distinct names for nodes, virtual hosts, and queues. Names such as `app.one` and `app_one` can
+            produce the same chart ID. Only one of the conflicting entities is shown and the collector logs a warning.
         performance_impact:
           description: ""
     setup:
@@ -76,7 +84,7 @@ modules:
 
             - name: url
               description: Target endpoint URL.
-              default_value: http://localhost:15672"
+              default_value: http://localhost:15672
               required: true
               group: Target
             - name: timeout
@@ -258,7 +266,7 @@ modules:
                 - name: return_unroutable
             - name: rabbitmq.objects_count
               description: Objects
-              unit: messages
+              unit: objects
               chart_type: line
               dimensions:
                 - name: channels
@@ -369,7 +377,7 @@ modules:
               dimensions:
                 - name: uptime
         - name: cluster peer
-          description: These metrics refer to the RabbiMQ cluster peer.
+          description: Each link connects a RabbitMQ node to a peer in the cluster.
           labels:
             - name: cluster_id
               description: Unique identifier for the cluster, automatically assigned by RabbitMQ.
@@ -415,22 +423,18 @@ modules:
             - name: rabbitmq.vhost_messages_rate
               description: Vhost messages rate
               unit: messages/s
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: ack
-                - name: publish
-                - name: publish_in
-                - name: publish_out
                 - name: confirm
                 - name: deliver
-                - name: deliver_no_ack
                 - name: get
                 - name: get_no_ack
-                - name: deliver_get
+                - name: publish
                 - name: redeliver
                 - name: return_unroutable
         - name: queue
-          description: These metrics refer to the virtual host queue.
+          description: Each queue belongs to a virtual host and appears when `collect_queues_metrics` is enabled.
           labels:
             - name: cluster_id
               description: Unique identifier for the cluster, automatically assigned by RabbitMQ.
@@ -442,6 +446,8 @@ modules:
               description: Name of the virtual host.
             - name: queue
               description: Name of the queue.
+            - name: type
+              description: Queue type reported by RabbitMQ, such as `classic` or `quorum`.
           metrics:
             - name: rabbitmq.queue_status
               description: Queue status
@@ -467,17 +473,13 @@ modules:
             - name: rabbitmq.queue_messages_rate
               description: Queue messages rate
               unit: messages/s
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: ack
-                - name: publish
-                - name: publish_in
-                - name: publish_out
                 - name: confirm
                 - name: deliver
-                - name: deliver_no_ack
                 - name: get
                 - name: get_no_ack
-                - name: deliver_get
+                - name: publish
                 - name: redeliver
                 - name: return_unroutable

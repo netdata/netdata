@@ -10,57 +10,75 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
-	if c.queryClusterMeta {
+type clusterMeta struct {
+	id, name string
+	labels   metrix.LabelSet
+}
+
+type snapshot struct {
+	overview apiOverviewResp
+	nodes    []apiNodeResp
+	vhosts   []apiVhostResp
+	queues   []apiQueueResp
+}
+
+// A failed request ends the poll. Only complete responses before the failure can supply readings.
+func (c *Collector) scrape(ctx context.Context) (*snapshot, error) {
+	if c.cluster == nil {
 		id, name, err := c.getClusterMeta(ctx)
 		if err != nil {
 			return nil, err
 		}
-		c.queryClusterMeta = false
-		c.clusterId = id
-		c.clusterName = name
+		c.cluster = &clusterMeta{
+			id:   id,
+			name: name,
+		}
+		c.cluster.labels = c.labels()
 	}
 
-	c.cache.resetSeen()
-
-	mx := make(map[string]int64)
-
-	if err := c.collectOverview(ctx, mx); err != nil {
+	var s snapshot
+	if err := c.request(ctx, urlPathAPIOverview, &s.overview); err != nil {
 		return nil, err
 	}
-	if err := c.collectNodes(ctx, mx); err != nil {
-		return mx, err
+	if err := c.request(ctx, urlPathAPINodes, &s.nodes); err != nil {
+		s.nodes = nil
+		return &s, err
 	}
-	if err := c.collectVhosts(ctx, mx); err != nil {
-		return mx, err
+	if err := c.request(ctx, urlPathAPIVhosts, &s.vhosts); err != nil {
+		s.vhosts = nil
+		return &s, err
 	}
 	if c.CollectQueues {
-		if err := c.collectQueues(ctx, mx); err != nil {
-			return mx, err
+		if err := c.request(ctx, urlPathAPIQueues, &s.queues); err != nil {
+			s.queues = nil
+			return &s, err
 		}
 	}
+	return &s, ctx.Err()
+}
 
-	c.updateCharts()
-
-	return mx, nil
+func (c *Collector) request(ctx context.Context, path string, dst any) error {
+	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, path)
+	if err != nil {
+		return fmt.Errorf("create %s request: %w", path, err)
+	}
+	if err := c.webClient().RequestJSON(req, dst); err != nil {
+		return fmt.Errorf("query %s: %w", path, err)
+	}
+	return nil
 }
 
 func (c *Collector) getClusterMeta(ctx context.Context) (id string, name string, err error) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathAPIWhoami)
-	if err != nil {
-		return "", "", fmt.Errorf("failed to create whoami request: %w", err)
-	}
-
 	var user apiWhoamiResp
-	if err := c.webClient().RequestJSON(req, &user); err != nil {
-		return "", "", fmt.Errorf("failed to send whoami request: %w", err)
+	if err := c.request(ctx, urlPathAPIWhoami, &user); err != nil {
+		return "", "", err
 	}
-
 	if user.Name == "" {
-		return "", "", fmt.Errorf("unexpected response: whoami: user name n is empty")
+		return "", "", fmt.Errorf("unexpected response: whoami: user name is empty")
 	}
 
 	// In RabbitMQ < 3.8.3 the `tags` field may be returned as a single string
@@ -69,18 +87,12 @@ func (c *Collector) getClusterMeta(ctx context.Context) (id string, name string,
 	if !slices.ContainsFunc(user.Tags, func(s string) bool {
 		return strings.Contains(s, "administrator")
 	}) {
-		c.Warningf("user %s lacks 'administrator' tag: cluster ID and name cannot be collected.", user.Name)
+		c.Warning("user lacks 'administrator' tag: cluster ID and name cannot be collected")
 		return "", "", nil
 	}
 
-	req, err = web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathAPIDefinitions)
-	if err != nil {
-		return "", "", fmt.Errorf("failed to create definitions request: %w", err)
-	}
-
 	var resp apiDefinitionsResp
-
-	if err := c.webClient().RequestJSON(req, &resp); err != nil {
+	if err := c.request(ctx, urlPathAPIDefinitions, &resp); err != nil {
 		return "", "", err
 	}
 
