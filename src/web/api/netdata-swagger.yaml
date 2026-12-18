@@ -1,4 +1,7 @@
 # yaml-language-server: $schema=https://spec.openapis.org/oas/3.0/schema/2024-10-18
+# Source of truth for the Agent API spec. After editing, regenerate the JSON copy:
+#   python3 src/web/api/swagger-yaml-to-json.py
+# CI (checks.yml) fails when netdata-swagger.json is out of date.
 openapi: 3.0.0
 info:
   title: Netdata API
@@ -6288,7 +6291,7 @@ paths:
         - **Route ACL:** `HTTP_ACL_NOCHECK` skips only this endpoint's route-table ACL comparison
         - **Bearer Protection:** `HTTP_ACCESS_NONE` means the generic access gate does not require a bearer token
         - **Connection/IP Admission:** Direct HTTP remains subject to `allow connections from`, listener/port ACLs, and coarse API admission
-        - **Claim Mutation:** Reading status needs no callback-local credential; changing claim state requires the current rotating random session key and valid claim parameters
+        - **Claim Mutation:** Reading status needs no callback-local credential; changing claim state requires the current random session key and valid claim parameters. A wrong key does not rotate the challenge (an unauthenticated client must not be able to reset an administrator's in-progress claim)
       parameters:
         - name: key
           in: query
@@ -7526,7 +7529,7 @@ paths:
         - **Route ACL:** `HTTP_ACL_NOCHECK` skips only this endpoint's route-table ACL comparison
         - **Bearer Protection:** `HTTP_ACCESS_NONE` means the generic access gate does not require a bearer token
         - **Connection/IP Admission:** Direct HTTP remains subject to `allow connections from`, listener/port ACLs, and coarse API admission
-        - **Claim Mutation:** Reading status needs no callback-local credential; changing claim state requires the current rotating random session key and valid claim parameters
+        - **Claim Mutation:** Reading status needs no callback-local credential; changing claim state requires the current random session key and valid claim parameters. A wrong key does not rotate the challenge (an unauthenticated client must not be able to reset an administrator's in-progress claim)
       parameters:
         - name: key
           in: query

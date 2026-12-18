@@ -4533,10 +4533,10 @@
                         "reconnects": 2,
                         "bytes_sent": 524288000,
                         "bytes_compressed": 104857600,
-                        "compression_ratio": 5,
+                        "compression_ratio": 5.0,
                         "buffer_used_bytes": 1048576,
                         "buffer_max_bytes": 10485760,
-                        "buffer_used_percentage": 10,
+                        "buffer_used_percentage": 10.0,
                         "drops": 0
                       },
                       "protocol_version": 3
@@ -7190,20 +7190,20 @@
         "in": "query",
         "description": "When the time grouping function supports additional parameters, this field can be used to pass them to it. `percentage-of-samples` (alias `countif`), `percentage-of-time`, `number-of-flaps` and `number-of-times` take a CONDITION; `trimmed-mean`, `trimmed-median` and `percentile` take a number.\nA condition is an operator followed by a value. The operators are `>`, `>=` (or `>:`), `<`, `<=` (or `<:`), `=` (or `==` or `:`) and `!=` (or `!:`, `!` or `<>`); with no operator the value compares equal. The value is one of:\n- a number, e.g. `>10`\n- a gap token - `gap`, `nan`, `null` or `empty` are synonyms for \"no data was collected\", e.g. `==gap` matches the slots with no data and `!=gap` matches the collected ones. For `percentage-of-samples`, `number-of-flaps` and `number-of-times`, naming a gap token is what makes gaps participate at all; without one they are invisible for these three aggregations. `percentage-of-time` always counts uncollected time in its denominator, whatever the condition compares against.\n- the previous collected sample - `previous` or `last`, e.g. `<previous` matches every sample lower than the one before it, which counts counter resets (reboots). Gaps are skipped, so a drop across a gap is still a drop, and the first sample of a query never matches.\nAn omitted, empty or whitespace-only condition means `==0`. An operator without a value applies to zero, so `>` means `>0`.\nThere are no and/or compounds.\nOver a window long enough to read lower-resolution data `percentage-of-time`, `number-of-flaps` and `number-of-times` return estimates. `percentage-of-time` is exact over whole stored intervals for a fully collected 0-or-1 signal sampled at a steady cadence. Partial intervals, cadence changes and other signals or conditions are approximate. Gaps hidden inside a stored interval can overstate availability and understate missing time. `number-of-flaps` and `number-of-times` are exact only when each stored interval contains at most one relevant transition or match; otherwise they report at most one event for that interval. Every result bucket covering the same stored interval reports that interval's estimate. `percentage-of-time` always measures against the SELECTED duration, not against the collected part of it. When gaps remain separately represented in storage, uncollected time does not enter the numerator for a numeric condition, so a window with one matching sample and the rest missing answers a small percentage, not 100%. A condition such as `==gap` or `==null` includes uncollected time in the numerator instead. `percentage-of-samples` does not estimate and stays blind to gaps unless the condition names one - it evaluates each stored point as one sample. Use `tier=0` for the highest-resolution available result. When the response includes `db.per_tier`, such as with `format=json2`, inspect it to verify the selected tier; exactness still depends on the stored interval resolution.\n",
         "required": false,
+        "allowEmptyValue": true,
         "schema": {
           "type": "string"
-        },
-        "allowEmptyValue": true
+        }
       },
       "dataTimeGroupOptions2": {
         "name": "time_group_options",
         "in": "query",
         "description": "When the time grouping function supports additional parameters, this field can be used to pass them to it. `percentage-of-samples` (alias `countif`), `percentage-of-time`, `number-of-flaps` and `number-of-times` take a CONDITION; `trimmed-mean`, `trimmed-median` and `percentile` take a number.\nA condition is an operator followed by a value. The operators are `>`, `>=` (or `>:`), `<`, `<=` (or `<:`), `=` (or `==` or `:`) and `!=` (or `!:`, `!` or `<>`); with no operator the value compares equal. The value is one of:\n- a number, e.g. `>10`\n- a gap token - `gap`, `nan`, `null` or `empty` are synonyms for \"no data was collected\", e.g. `==gap` matches the slots with no data and `!=gap` matches the collected ones. For `percentage-of-samples`, `number-of-flaps` and `number-of-times`, naming a gap token is what makes gaps participate at all; without one they are invisible for these three aggregations. `percentage-of-time` always counts uncollected time in its denominator, whatever the condition compares against.\n- the previous collected sample - `previous` or `last`, e.g. `<previous` matches every sample lower than the one before it, which counts counter resets (reboots). Gaps are skipped, so a drop across a gap is still a drop, and the first sample of a query never matches.\nAn omitted, empty or whitespace-only condition means `==0`. An operator without a value applies to zero, so `>` means `>0`.\nThere are no and/or compounds.\nOver a window long enough to read lower-resolution data `percentage-of-time`, `number-of-flaps` and `number-of-times` return estimates. `percentage-of-time` is exact over whole stored intervals for a fully collected 0-or-1 signal sampled at a steady cadence. Partial intervals, cadence changes and other signals or conditions are approximate. Gaps hidden inside a stored interval can overstate availability and understate missing time. `number-of-flaps` and `number-of-times` are exact only when each stored interval contains at most one relevant transition or match; otherwise they report at most one event for that interval. Every result bucket covering the same stored interval reports that interval's estimate. `percentage-of-time` always measures against the SELECTED duration, not against the collected part of it. When gaps remain separately represented in storage, uncollected time does not enter the numerator for a numeric condition, so a window with one matching sample and the rest missing answers a small percentage, not 100%. A condition such as `==gap` or `==null` includes uncollected time in the numerator instead. `percentage-of-samples` does not estimate and stays blind to gaps unless the condition names one - it evaluates each stored point as one sample. Use `tier=0` for the highest-resolution available result. When the response includes `db.per_tier`, such as with `format=json2`, inspect it to verify the selected tier; exactness still depends on the stored interval resolution.\n",
         "required": false,
+        "allowEmptyValue": true,
         "schema": {
           "type": "string"
-        },
-        "allowEmptyValue": true
+        }
       },
       "dataLimit": {
         "name": "limit",
@@ -7226,6 +7226,28 @@
           "format": "int64",
           "minimum": 1,
           "default": 10000
+        }
+      },
+      "weightsLimit": {
+        "name": "limit",
+        "in": "query",
+        "allowEmptyValue": true,
+        "description": "Returns at most N strongest physical time series, or N complete groups when group_by is used. Parent instance, context, and node rows do not count toward N and retain their complete-query summaries. No remaining bucket is added. All matching metrics are still evaluated and normalized before selection; this bounds response size, not query work or duration.\n\nRaw scores and method=value rank higher values first. Normalized scores rank lower values first. Groups rank by the requested aggregation after complete aggregation. Equal scores use stable node/context/instance/dimension identities (group IDs for groups). Metric dictionaries include only retained entries; node metadata remains complete. correlated_dimensions and total_dimensions_count describe the complete query. A positive cap adds result_limit metadata with summary_scope=all.\n\nLegacy v1 dimension objects retain their display-name keys. Duplicate display names can collapse in clients that decode these objects into maps; returned counts emitted physical entries, not unique display-name keys. The v2/v3 dimension dictionaries use metric IDs.\n\nOmitted, empty, or zero means unlimited. Values must be nonnegative decimal integers within the Agent's size_t range; malformed, negative, fractional, and overflowing values return HTTP 400. Repeated values use the last nonempty value of each alias, but every nonempty supplied value must be valid. cardinality_limit takes precedence, including zero. Agents without weights result-limit support may ignore either parameter; clients must inspect result_limit before claiming that results were capped.\n",
+        "required": false,
+        "schema": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "weightsCardinalityLimit": {
+        "name": "cardinality_limit",
+        "in": "query",
+        "allowEmptyValue": true,
+        "description": "Alias of the weights limit parameter with identical strongest-result selection and complete-query summary semantics. Takes precedence over limit when both are supplied, including zero (unlimited). Unlike data-query cardinality_limit, it does not reserve a slot for a remaining bucket. See limit for validation, repeated-value, ranking, and compatibility behavior.\n",
+        "required": false,
+        "schema": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "contextsQueryOptions": {
@@ -7495,28 +7517,6 @@
             "anomaly-rate",
             "value"
           ]
-        }
-      },
-      "weightsLimit": {
-        "name": "limit",
-        "in": "query",
-        "allowEmptyValue": true,
-        "description": "Returns at most N strongest physical time series, or N complete groups when group_by is used. Parent instance, context, and node rows do not count toward N and retain their complete-query summaries. No remaining bucket is added. All matching metrics are still evaluated and normalized before selection; this bounds response size, not query work or duration.\n\nRaw scores and method=value rank higher values first. Normalized scores rank lower values first. Groups rank by the requested aggregation after complete aggregation. Equal scores use stable node/context/instance/dimension identities (group IDs for groups). Metric dictionaries include only retained entries; node metadata remains complete. correlated_dimensions and total_dimensions_count describe the complete query. A positive cap adds result_limit metadata with summary_scope=all.\n\nLegacy v1 dimension objects retain their display-name keys. Duplicate display names can collapse in clients that decode these objects into maps; returned counts emitted physical entries, not unique display-name keys. The v2/v3 dimension dictionaries use metric IDs.\n\nOmitted, empty, or zero means unlimited. Values must be nonnegative decimal integers within the Agent's size_t range; malformed, negative, fractional, and overflowing values return HTTP 400. Repeated values use the last nonempty value of each alias, but every nonempty supplied value must be valid. cardinality_limit takes precedence, including zero. Agents without weights result-limit support may ignore either parameter; clients must inspect result_limit before claiming that results were capped.\n",
-        "required": false,
-        "schema": {
-          "type": "integer",
-          "minimum": 0
-        }
-      },
-      "weightsCardinalityLimit": {
-        "name": "cardinality_limit",
-        "in": "query",
-        "allowEmptyValue": true,
-        "description": "Alias of the weights limit parameter with identical strongest-result selection and complete-query summary semantics. Takes precedence over limit when both are supplied, including zero (unlimited). Unlike data-query cardinality_limit, it does not reserve a slot for a remaining bucket. See limit for validation, repeated-value, ranking, and compatibility behavior.\n",
-        "required": false,
-        "schema": {
-          "type": "integer",
-          "minimum": 0
         }
       }
     },
@@ -8355,6 +8355,24 @@
               "before": {
                 "description": "The newest unix epoch timestamp of the data returned in the `result`.\n",
                 "type": "integer"
+              },
+              "cardinality": {
+                "description": "Present only when the query's `cardinality_limit` (or `limit`) folded dimensions into the `remaining` aggregate.\nAggregators merging limited responses from many agents use `cut` to prove whether their merged top-N is exact: a dimension this agent did not return contributes at most `cut`, so when the N-th ranked merged candidate exceeds the sum of all agents' cuts, no hidden dimension can outrank it.\n",
+                "type": "object",
+                "required": [
+                  "folded",
+                  "cut"
+                ],
+                "properties": {
+                  "folded": {
+                    "description": "The number of dimensions folded into the `remaining` aggregate.",
+                    "type": "integer"
+                  },
+                  "cut": {
+                    "description": "The largest folded absolute sum contribution - the ranking cut.",
+                    "type": "number"
+                  }
+                }
               },
               "partial_data_trimming": {
                 "description": "Information related to trimming of the last few points of the `result`, that was required to remove (increasing) partial data.\nFinal trimming is disabled when the `raw` option is given to the query, but this metadata is still available for raw responses.\nThis object is available when the `debug` or `raw` flag is set.\n",
@@ -9613,6 +9631,53 @@
           }
         }
       },
+      "weightsResultLimit": {
+        "type": "object",
+        "description": "Present only for a positive weights result cap. Parent summaries and analyzed counts cover the complete query.",
+        "required": [
+          "limit",
+          "total",
+          "returned",
+          "unit",
+          "truncated",
+          "summary_scope"
+        ],
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "requested cap after alias precedence"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "eligible dimensions or complete groups before limiting"
+          },
+          "returned": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "retained dimensions or groups, excluding parent rows"
+          },
+          "unit": {
+            "type": "string",
+            "enum": [
+              "dimensions",
+              "groups"
+            ]
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "true exactly when total is greater than returned"
+          },
+          "summary_scope": {
+            "type": "string",
+            "enum": [
+              "all"
+            ],
+            "description": "retained parent summaries cover all contributing metrics, including omitted children"
+          }
+        }
+      },
       "weights": {
         "type": "object",
         "properties": {
@@ -9875,53 +9940,6 @@
             "type": "object",
             "description": "The data payload of the response, contents vary depending on the specific request and action.",
             "additionalProperties": true
-          }
-        }
-      },
-      "weightsResultLimit": {
-        "type": "object",
-        "description": "Present only for a positive weights result cap. Parent summaries and analyzed counts cover the complete query.",
-        "required": [
-          "limit",
-          "total",
-          "returned",
-          "unit",
-          "truncated",
-          "summary_scope"
-        ],
-        "properties": {
-          "limit": {
-            "type": "integer",
-            "minimum": 1,
-            "description": "requested cap after alias precedence"
-          },
-          "total": {
-            "type": "integer",
-            "minimum": 0,
-            "description": "eligible dimensions or complete groups before limiting"
-          },
-          "returned": {
-            "type": "integer",
-            "minimum": 0,
-            "description": "retained dimensions or groups, excluding parent rows"
-          },
-          "unit": {
-            "type": "string",
-            "enum": [
-              "dimensions",
-              "groups"
-            ]
-          },
-          "truncated": {
-            "type": "boolean",
-            "description": "true exactly when total is greater than returned"
-          },
-          "summary_scope": {
-            "type": "string",
-            "enum": [
-              "all"
-            ],
-            "description": "retained parent summaries cover all contributing metrics, including omitted children"
           }
         }
       },
