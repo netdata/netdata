@@ -120,6 +120,14 @@ func TestCollector_HealthOnly(t *testing.T) {
 	}
 }
 
+// requestCharts requires the request charts, which appear only with statistics.
+var requestCharts = collecttest.ChartCoverageExpectation{
+	RequiredContexts: map[string][]string{
+		"typesense.total_requests":       {"requests"},
+		"typesense.latency_by_operation": {"search", "write", "import", "delete"},
+	},
+}
+
 func TestCollector_NotReadyKeepsStats(t *testing.T) {
 	stats := readFile(t, "testdata/v27.0/stats.json")
 	c := newTestCollector(t, "fixture", func(w http.ResponseWriter, r *http.Request) {
@@ -133,12 +141,40 @@ func TestCollector_NotReadyKeepsStats(t *testing.T) {
 
 	require.NoError(t, c.Check(t.Context()))
 	collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
-	reader := c.MetricStore().Read()
-	health, ok := reader.StateSet("health_status", nil)
+	collecttest.AssertChartCoverage(t, c, requestCharts)
+	health, ok := c.MetricStore().Read().StateSet("health_status", nil)
 	require.True(t, ok)
-	assert.False(t, health.States["ok"])
-	_, ok = reader.MeasureSet("stats", nil)
-	assert.True(t, ok)
+	assert.Equal(t, map[string]bool{"ok": false, "out_of_disk": false, "out_of_memory": false}, health.States)
+}
+
+func TestCollector_StatsUnauthorizedWhileNotReady(t *testing.T) {
+	stats := readFile(t, "testdata/v27.0/stats.json")
+	var ready atomic.Bool
+	c := newTestCollector(t, "fixture", func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/health" && ready.Load():
+			_, _ = io.WriteString(w, `{"ok":true}`)
+		case r.URL.Path == "/health":
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"ok":false}`)
+		case ready.Load():
+			_, _ = w.Write(stats)
+		default:
+			// A starting node rejects a valid key until it has loaded its keys.
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"message":"Forbidden"}`)
+		}
+	})
+
+	require.NoError(t, c.Check(t.Context()))
+	engine := collecttest.NewChartEngine(t, c)
+	collecttest.CollectPlan(t, c, engine)
+	_, seen := c.MetricStore().Read().MeasureSet("stats", nil)
+	assert.False(t, seen)
+
+	ready.Store(true)
+	collecttest.CollectPlan(t, c, engine)
+	collecttest.AssertChartCoverage(t, c, requestCharts)
 }
 
 func TestCollector_Collect(t *testing.T) {
@@ -297,7 +333,7 @@ func TestCollector_Errors(t *testing.T) {
 		"health 503 without ok": {
 			status:  http.StatusServiceUnavailable,
 			body:    `{"message":"no upstream"}`,
-			wantErr: "returned HTTP status code: 503",
+			wantErr: "returned HTTP status code: 503 (no upstream)",
 		},
 		"connection refused": {closed: true, wantErr: "request health"},
 		"invalid stats":      {stats: true, body: "bad JSON", wantErr: "request stats"},

@@ -28,6 +28,9 @@ func (c *Collector) scrape(ctx context.Context) (*scrapeResult, error) {
 	if c.APIKey != "" && !c.apiKeyRejected {
 		stats, err := c.fetchStats(ctx)
 		switch {
+		case web.IsStatusCode(err, http.StatusUnauthorized) && !*health.OK:
+			// A starting node can reject a valid key until it has loaded its keys, so try again next time.
+			c.Debugf("Typesense is not ready and rejected the API key: %v", err)
 		case web.IsStatusCode(err, http.StatusUnauthorized):
 			// A wrong key stays wrong until the job restarts with another one.
 			c.apiKeyRejected = true

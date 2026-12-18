@@ -53,7 +53,7 @@ modules:
             Both rules take the API key from the `--api-key=` argument of the Typesense command line. They do not find a key that Typesense reads from the `TYPESENSE_API_KEY` environment variable or from its configuration file, where the Debian and RPM packages put it: such jobs chart the health status only. To get the request charts, add a job with the same name and an `api_key` to `go.d/typesense.conf`; it replaces the discovered job.
         limits:
           description: |
-            - When Typesense rejects the API key, Netdata stops asking for statistics until the job restarts. A key you fix on the Typesense side takes effect after you restart the job.
+            - When a node that is ready rejects the API key, Netdata stops asking for statistics until the job restarts. A key you fix on the Typesense side takes effect after you restart the job.
         performance_impact:
           description: |
             Typesense answers two small requests every second by default, one when the job has no API key. Both count in its own request statistics. To reduce them, raise `update_every`.
@@ -294,13 +294,15 @@ modules:
               ```
           - error: "request health: GET '`url`/health' returned HTTP status code: 503"
             cause: |
-              A reverse proxy in front of Typesense answers instead of Typesense, because it cannot reach it. A node that is not ready also answers `/health` with 503, but Netdata charts that answer as the health status.
+              A proxy between Netdata and Typesense, either a reverse proxy or the one in `proxy_url`, answers instead of Typesense, because it cannot reach Typesense or considers it down. A node that is not ready also answers `/health` with 503, but Netdata charts that answer as the health status.
             fix: |
-              Check that Typesense runs, and that the proxy host reaches it. From the proxy host, send the request to Typesense directly:
+              From the proxy host, send the request to Typesense directly, with the address of Typesense:
 
               ```bash
-              curl http://127.0.0.1:8108/health
+              curl http://search1.example.com:8108/health
               ```
+
+              No answer means that Typesense is down or the proxy host cannot reach it. An answer of `{"ok":false}` means that the node is not ready: it is still loading its data, or its cluster has no quorum, and a proxy that checks `/health` can consider it down until it is ready.
           - error: "request health: GET '`url`/health' returned HTTP status code: 404 (Not Found)"
             cause: |
               `url` has a path, but Typesense serves its API at the root, so it does not find `/health` under that path.
@@ -379,7 +381,7 @@ modules:
       description: |
         Typesense computes the request rates and latencies itself, as averages over its last 10 seconds. They include the requests of Netdata. The request charts appear only for a job with an API key that Typesense accepts.
 
-        A node that is not ready, because it is still loading its data or its cluster has no quorum, shows `ok` off on the health status chart. Its request charts continue.
+        A node that is not ready, because it is still loading its data or its cluster has no quorum, shows `ok` off on the health status chart. Its request charts continue, with gaps while a starting node does not yet accept the API key.
       availability: []
       scopes:
         - name: global

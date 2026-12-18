@@ -34,9 +34,19 @@ func (c *Collector) fetchHealth(ctx context.Context) (*healthResponse, error) {
 		if resp.StatusCode != http.StatusServiceUnavailable {
 			return readTypesenseError(resp)
 		}
-		// The 503 of another server, such as a reverse proxy, stays a failed request.
-		notReady = json.NewDecoder(resp.Body).Decode(&health) == nil && health.OK != nil
-		return notReady, nil
+		var body struct {
+			healthResponse
+			Message string `json:"message"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			return false, nil
+		}
+		if body.OK == nil {
+			// The 503 of another server, such as a reverse proxy, stays a failed request.
+			return false, messageError(body.Message)
+		}
+		health, notReady = body.healthResponse, true
+		return true, nil
 	}
 	parse := func(body io.Reader) error {
 		if notReady {
@@ -77,8 +87,16 @@ func readTypesenseError(resp *http.Response) (bool, error) {
 	var body struct {
 		Message string `json:"message"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err == nil && body.Message != "" {
-		return false, errors.New(body.Message)
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return false, nil
 	}
-	return false, nil
+	return false, messageError(body.Message)
+}
+
+// messageError turns the message of a failed request into an error, or into nil if there is none.
+func messageError(message string) error {
+	if message == "" {
+		return nil
+	}
+	return errors.New(message)
 }
