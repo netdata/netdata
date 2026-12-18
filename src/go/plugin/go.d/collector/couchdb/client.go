@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
 const (
+	urlPathLocalNode   = "/_node/" + localNode
 	urlPathNodeStats   = "/_node/%s/_stats"
 	urlPathNodeSystem  = "/_node/%s/_system"
 	urlPathActiveTasks = "/_active_tasks"
@@ -46,8 +48,33 @@ func (c *Collector) fetchNodeSystem(ctx context.Context) (*nodeSystem, error) {
 	return fetchJSON[*nodeSystem](ctx, c, fmt.Sprintf(urlPathNodeSystem, c.Node))
 }
 
-func (c *Collector) fetchActiveTasks(ctx context.Context) ([]activeTask, error) {
-	return fetchJSON[[]activeTask](ctx, c, urlPathActiveTasks)
+// fetchNodeTasks returns the active tasks of the monitored node. CouchDB lists the tasks of every node of a cluster,
+// and names the node of each task.
+func (c *Collector) fetchNodeTasks(ctx context.Context) ([]activeTask, error) {
+	tasks, err := fetchJSON[[]activeTask](ctx, c, urlPathActiveTasks)
+	if err != nil || len(tasks) == 0 {
+		return tasks, err
+	}
+	node, err := c.nodeName(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(tasks, func(task activeTask) bool { return task.Node != node }), nil
+}
+
+// nodeName returns the configured node name, or asks CouchDB for the name of _local.
+func (c *Collector) nodeName(ctx context.Context) (string, error) {
+	if c.Node != localNode {
+		return c.Node, nil
+	}
+	info, err := fetchJSON[nodeInfo](ctx, c, urlPathLocalNode)
+	if err != nil {
+		return "", fmt.Errorf("get node name: %w", err)
+	}
+	if info.Name == "" {
+		return "", fmt.Errorf("get node name: '%s' returned no name", urlPathLocalNode)
+	}
+	return info.Name, nil
 }
 
 // fetchDBsInfo asks for the configured databases only.
