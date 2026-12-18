@@ -3,6 +3,7 @@
 package rabbitmq
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"sync/atomic"
@@ -120,4 +121,44 @@ func TestCollector_BlankIdentityLabels(t *testing.T) {
 		{"\u00a0", "n", "v"}: 5,
 	}, queues)
 	assert.Equal(t, map[string]int64{"\u00a0": 11}, vhosts)
+}
+
+func TestCollector_QueueTypeChange(t *testing.T) {
+	// A queue changes type only when it is deleted and declared again. When that happens between two polls, the queue
+	// keeps its identity, and its charts must take the new type label.
+	var queueType atomic.Value
+	queueType.Store("classic")
+	c := testCollector(t, true, func(w http.ResponseWriter, path string) bool {
+		if path != "/api/queues" {
+			return false
+		}
+		_, _ = fmt.Fprintf(w, `[{"name":"q","node":"n","vhost":"v","type":%q,"messages_ready":2}]`, queueType.Load())
+		return true
+	})
+	engine := collecttest.NewChartEngine(t, c)
+	var queueCharts []string
+	for id, labels := range chartLabels(collecttest.CollectPlan(t, c, engine)) {
+		if labels["queue"] == "q" {
+			assert.Equal(t, "classic", labels["type"], id)
+			queueCharts = append(queueCharts, id)
+		}
+	}
+	require.NotEmpty(t, queueCharts)
+
+	queueType.Store("quorum")
+	plan := collecttest.CollectPlan(t, c, engine)
+	types := map[string]string{}
+	for _, action := range plan.Actions {
+		switch a := action.(type) {
+		case chartengine.UpdateChartLabelsAction:
+			types[a.ChartID] = a.Labels["type"]
+		case chartengine.CreateChartAction, chartengine.RemoveChartAction:
+			t.Errorf("unexpected %T", a)
+		}
+	}
+	for _, id := range queueCharts {
+		assert.Equal(t, "quorum", types[id], id)
+	}
+	assert.Equal(t, []float64{2}, readings(c)["queue_ready"])
+	assert.Zero(t, gaps(plan))
 }
