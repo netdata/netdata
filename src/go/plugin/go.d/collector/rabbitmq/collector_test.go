@@ -153,9 +153,14 @@ func TestCollector_ClusterMetadata(t *testing.T) {
 						_, _ = io.WriteString(w, test.clusterIDBody)
 					}
 				case "/api/overview":
-					// The first overview fails: the user and the cluster ID are still read only once.
-					if overview.Add(1) == 1 {
+					// The first overview fails: the user and the cluster ID are still read only once. From the third on,
+					// the name changes: the labels keep the name of the first successful overview.
+					switch n := overview.Add(1); {
+					case n == 1:
 						w.WriteHeader(http.StatusServiceUnavailable)
+						return true
+					case n > 2:
+						_, _ = io.WriteString(w, `{"cluster_name":"west"}`)
 						return true
 					}
 					if test.overview == "" {

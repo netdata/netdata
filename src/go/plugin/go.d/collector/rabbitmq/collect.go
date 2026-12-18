@@ -92,7 +92,8 @@ func (c *Collector) fetchClusterID(ctx context.Context) (string, error) {
 }
 
 // setClusterLabels builds the cluster labels. The name is the one RabbitMQ reports in the overview: the name set with
-// "rabbitmqctl set_cluster_name", or by default "rabbit@" and the host name of the node that answers.
+// "rabbitmqctl set_cluster_name", or else a default built from the answering node's name and host name, which differs
+// between nodes.
 func (c *Collector) setClusterLabels(name string) {
 	c.cluster.labels = []metrix.Label{
 		{Key: "cluster_id", Value: c.cluster.id},

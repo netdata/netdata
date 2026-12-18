@@ -435,7 +435,7 @@ modules:
             - name: cluster_id
               description: ID that RabbitMQ assigns to the cluster. `[none]` when the user has no `administrator` tag, and `unknown` on RabbitMQ before 3.8.3, which has no cluster ID.
             - name: cluster_name
-              description: Name of the cluster, set with `rabbitmqctl set_cluster_name`. By default, `rabbit@` and the host name of the node that `url` points to.
+              description: Name of the cluster, set with `rabbitmqctl set_cluster_name`. Without it, each node reports a default built from its own node name and host name, such as `rabbit@host1.example.com`, so jobs pointed at different nodes report different names.
           metrics:
             - name: rabbitmq.messages_count
               description: Messages
@@ -500,7 +500,7 @@ modules:
             - name: cluster_id
               description: ID that RabbitMQ assigns to the cluster. `[none]` when the user has no `administrator` tag, and `unknown` on RabbitMQ before 3.8.3, which has no cluster ID.
             - name: cluster_name
-              description: Name of the cluster, set with `rabbitmqctl set_cluster_name`. By default, `rabbit@` and the host name of the node that `url` points to.
+              description: Name of the cluster, set with `rabbitmqctl set_cluster_name`. Without it, each node reports a default built from its own node name and host name, such as `rabbit@host1.example.com`, so jobs pointed at different nodes report different names.
             - name: node
               description: Name of the RabbitMQ node, such as `rabbit@host1`.
           metrics:
@@ -580,7 +580,7 @@ modules:
             - name: cluster_id
               description: ID that RabbitMQ assigns to the cluster. `[none]` when the user has no `administrator` tag, and `unknown` on RabbitMQ before 3.8.3, which has no cluster ID.
             - name: cluster_name
-              description: Name of the cluster, set with `rabbitmqctl set_cluster_name`. By default, `rabbit@` and the host name of the node that `url` points to.
+              description: Name of the cluster, set with `rabbitmqctl set_cluster_name`. Without it, each node reports a default built from its own node name and host name, such as `rabbit@host1.example.com`, so jobs pointed at different nodes report different names.
             - name: node
               description: Name of the RabbitMQ node, such as `rabbit@host1`.
             - name: peer
@@ -599,7 +599,7 @@ modules:
             - name: cluster_id
               description: ID that RabbitMQ assigns to the cluster. `[none]` when the user has no `administrator` tag, and `unknown` on RabbitMQ before 3.8.3, which has no cluster ID.
             - name: cluster_name
-              description: Name of the cluster, set with `rabbitmqctl set_cluster_name`. By default, `rabbit@` and the host name of the node that `url` points to.
+              description: Name of the cluster, set with `rabbitmqctl set_cluster_name`. Without it, each node reports a default built from its own node name and host name, such as `rabbit@host1.example.com`, so jobs pointed at different nodes report different names.
             - name: vhost
               description: Name of the virtual host.
           metrics:
@@ -637,7 +637,7 @@ modules:
             - name: cluster_id
               description: ID that RabbitMQ assigns to the cluster. `[none]` when the user has no `administrator` tag, and `unknown` on RabbitMQ before 3.8.3, which has no cluster ID.
             - name: cluster_name
-              description: Name of the cluster, set with `rabbitmqctl set_cluster_name`. By default, `rabbit@` and the host name of the node that `url` points to.
+              description: Name of the cluster, set with `rabbitmqctl set_cluster_name`. Without it, each node reports a default built from its own node name and host name, such as `rabbit@host1.example.com`, so jobs pointed at different nodes report different names.
             - name: node
               description: Node that hosts the queue, for a replicated queue its leader. The queue gets new charts when it moves to another node.
             - name: vhost
