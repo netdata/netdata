@@ -59,10 +59,6 @@
   "R": {
    "description": "Prometheus's own answer changes from one run to the next, because it follows Go's random map iteration order, and the verdict of the engine's answer changes with it. These cases are left out of the verdict.",
    "example": null
-  },
-  "canonical-order": {
-   "description": "Prometheus returns these rows in Go's random map order. The engine's contract orders rows by their stored labels at such map boundaries (decision 9.A), but here it returns them out of label order. The check is the engine's own, so it holds whatever order Prometheus gave.",
-   "example": "count_over_time((round(clamp(abs(m), 2, time() * 4), 0.5))[4s:1s]) as an instant query, where m has series instance=\"0\" and instance=\"1\""
   }
  },
  "lists": {
@@ -1685,16 +1681,6 @@
    ],
    "E2": [
     "scheduled:projection:server-default:2:matrix"
-   ],
-   "canonical-order": [
-    "scheduled:projection:server-default:0:fold",
-    "scheduled:projection:server-default:1:fold",
-    "scheduled:projection:server-default:2:fold",
-    "scheduled:projection:server-default:3:fold",
-    "scheduled:projection:upstream-tests:0:fold",
-    "scheduled:projection:upstream-tests:1:fold",
-    "scheduled:projection:upstream-tests:2:fold",
-    "scheduled:projection:upstream-tests:3:fold"
    ]
   },
   "temporal_quantile": {

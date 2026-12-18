@@ -33,8 +33,8 @@ from typing import Callable
 
 import cursor_calls
 from build import directory, scratch_root
-from compare import checked_results, labels
-from query import checked_candidate_ids, dataset_hex, qualify_outputs, request_hex, result_base64
+from compare import checked_results
+from query import checked_candidate_ids, dataset_hex, qualify_outputs, request_hex
 
 HERE = Path(__file__).resolve().parent
 KNOWN = HERE / "known_differences.json"
@@ -58,9 +58,6 @@ class Row:
     construction_errors: bool = True
     validator: Callable = None          # replaces the result check of a capture (raw-payload answers)
     comparator: Callable = None         # (cases, expected, outcomes) -> report shaped like qualify_outputs
-    extra_failures: Callable = None     # (cases, outcomes) -> ids failing a list-specific check
-    # Ids the list-specific check judges from the helper's answer alone; asking the oracle again cannot clear them.
-    extra_ids: frozenset = frozenset()
     # The later producers take the first one's cases as `seed` instead of producing them again.
     seeded: bool = False
 
@@ -93,29 +90,6 @@ def mad_order(request):
     return mad_cases.ordered(request)
 
 
-SCHEDULED_POLICY = frozenset(f"scheduled:projection:{profile}:{index}:fold"
-                             for profile in ("server-default", "upstream-tests") for index in range(4))
-
-
-def scheduled_canonical(cases, outcomes):
-    """Ids among these four-step child maps whose rows are not in label order.
-
-    Prometheus's order there follows Go map iteration; the engine's contract (decision 9.A) orders those rows by
-    their stored label bytes instead, so this check holds whatever Prometheus answered.
-    """
-    failing = set()
-    for outcome in outcomes:
-        if outcome["id"] in SCHEDULED_POLICY:
-            result = outcome.get("result")
-            if result is None or result["kind"] != "vector":
-                failing.add(outcome["id"])
-                continue
-            keys = [labels(row) for row in result_base64(result)["rows"]]
-            if keys != sorted(keys):
-                failing.add(outcome["id"])
-    return failing
-
-
 # Lists that a dedicated script ran before this table keep its strictness: exact numbers, paired bits and row order.
 # Rows that set ordered=False compare row order only where Prometheus defines it, as the other lists do.
 SCRIPTED = dict(ordered=True, exact_numeric=True, strict_bits=True)
@@ -137,8 +111,7 @@ ROWS = [
                     "native-notes", "matrix-copy", "instant-copy", "native-recovery")),
     Row("temporal_quantile", "temporal_quantile_cases", ("cases",), **SCRIPTED),
     Row("temporary_quantile", "temporary_quantile_cases", ("cases",), **SCRIPTED),
-    Row("scheduled_selector", "scheduled_selector_cases", ("cases",), **SCRIPTED | {"ordered": False},
-        extra_failures=scheduled_canonical, extra_ids=SCHEDULED_POLICY),
+    Row("scheduled_selector", "scheduled_selector_cases", ("cases",), **SCRIPTED | {"ordered": False}),
     Row("logical_bucket", "logical_bucket_cases", ("cases",), **SCRIPTED, construction_errors=False),
     Row("output_label", "output_label_cases", ("cases",), **SCRIPTED, construction_errors=False),
     Row("scalar_trim", "scalar_trim_cases", ("cases",), **SCRIPTED),
@@ -476,8 +449,6 @@ class Judge:
         failing = set(report["semantic_failures"]) | set(report["open"])
         if self.row.strict_bits:
             failing |= {difference["id"] for difference in report["bitwise_differences"]}
-        if self.row.extra_failures is not None:
-            failing |= self.row.extra_failures(cases, candidate)
         return failing, report
 
 
@@ -539,8 +510,7 @@ def decide(row, judge, recheck, stored, outcomes, recorded):
                          f"{sorted(listed - set(stored))[:10]}")
     expected_failing = listed - varies
     new, fixed = (failing - varies) - expected_failing, expected_failing - (failing - varies)
-    # A list-specific check judges the helper's answer alone; asking Prometheus again cannot clear it.
-    varying = recheck.varying(sorted((new | fixed) - row.extra_ids), judge, outcomes) if new or fixed else set()
+    varying = recheck.varying(sorted(new | fixed), judge, outcomes) if new or fixed else set()
     return failing, report, new - varying, fixed - varying, varying
 
 

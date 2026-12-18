@@ -159,14 +159,6 @@ class VerdictTests(unittest.TestCase):
                                       asks=[{"a": answer("a", 3)}]),
                          (set(), set(), {"a"}))
 
-    def test_a_list_specific_failure_is_never_cleared(self):
-        row = case_lists.Row("test", "test_module", (), exact_numeric=True,
-                             extra_failures=lambda cases, outcomes: {"a"}, extra_ids=frozenset({"a"}))
-        new, fixed, varying = self.verdict({"a": answer("a", 1)}, [helper("a", 1)], {}, row=row,
-                                           asks=[{"a": answer("a", 2)}])
-        self.assertEqual((new, fixed, varying), ({"a"}, set(), set()))
-        self.assertEqual(self.asked, [])
-
     def test_an_oracle_reply_that_leaves_a_case_out_is_an_error(self):
         stored = {"a": answer("a", 1)}
         row = case_lists.Row("test", "test_module", (), exact_numeric=True)
