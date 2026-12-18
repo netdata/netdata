@@ -140,7 +140,7 @@ def main():
                 scratch = Path(tmp)
                 entries = reference(args.oracle, group, scratch)
                 numeric_contracts(entries, args.oracle, scratch)
-                replies = execute(args.fixture, {"local": group}, 17, "streaming")
+                replies = execute(args.fixture, {"local": group}, 17)
                 report, actual = qualify_outputs(entries, replies)
             flags = {i: "guard" for i in report["open"]}
             flags.update((i, "mismatch") for i in report["semantic_failures"])

@@ -231,10 +231,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capture", help="reuse an unchanged source/input-bound original reference")
     parser.add_argument("--mod-cache", help="existing Go module cache for a new reference capture")
-    parser.add_argument("--binary", default=HERE / ".tmp/core-target/release/promql-frontend-fixture",
-                        help="existing standalone Rust frontend binary")
+    parser.add_argument("--binary", help="existing standalone Rust frontend binary; required unless --reference-only")
     parser.add_argument("--reference-only", action="store_true", help="capture and verify only the original reference")
     args = parser.parse_args()
+    if not args.reference_only and args.binary is None:
+        parser.error("the following arguments are required: --binary")
     task = directory(args.capture) if args.capture else capture(args.mod_cache)
     if args.reference_only:
         load(task)

@@ -10,16 +10,12 @@ import subprocess
 from query import checked_candidate_ids, dataset_hex, qualify_outputs, request_hex
 
 
-def execute(fixture, groups, page_size, evaluator):
+def execute(fixture, groups, page_size):
     packets = []
     for group in groups.values():
         packets.append(dict(op="dataset", dataset_id=group["id"], page_size=page_size,
                             dataset=dataset_hex(group["dataset"])))
-        for request in group["requests"]:
-            packet = request_hex(request, group["id"])
-            if evaluator == "streaming":
-                packet["evaluator"] = evaluator
-            packets.append(packet)
+        packets.extend(request_hex(request, group["id"]) for request in group["requests"])
     data = "".join(json.dumps(packet) + "\n" for packet in packets)
     result = subprocess.run([fixture.resolve()], input=data, text=True, stdout=subprocess.PIPE,
                             check=True, timeout=600)
@@ -29,7 +25,6 @@ def execute(fixture, groups, page_size, evaluator):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fixture", type=Path)
-    parser.add_argument("--evaluator", choices=("current", "streaming"), default="current")
     parser.add_argument("--page-size", type=int, default=17)
     args = parser.parse_args()
     queries = json.loads(reference_json.fixture_path("netdata-composition-queries.json").read_bytes())
@@ -54,7 +49,7 @@ def main():
     if len(capture["expected"]) != len(entries):
         raise ValueError("composition reference roster changed")
 
-    responses = execute(args.fixture, groups, args.page_size, args.evaluator)
+    responses = execute(args.fixture, groups, args.page_size)
     report, actual = qualify_outputs(entries, responses)
     lost = [entry["request"]["id"] for entry in entries if entry["result"]["kind"] != "error"
             and actual.get(entry["request"]["id"], {}).get("kind", "error") == "error"]

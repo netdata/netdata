@@ -10,10 +10,8 @@ import subprocess
 from build import directory
 from capture import validate_frontend
 
-HERE = Path(__file__).resolve().parent
 
-
-def qualify(capture_directory):
+def qualify(capture_directory, binary):
     capture_directory = directory(capture_directory)
     manifest = json.loads((capture_directory / "manifest.json").read_text())
     raw = (capture_directory / "frontend.json").read_bytes()
@@ -41,7 +39,7 @@ def qualify(capture_directory):
                 literals[ident] = [{"type": "STRING_VALUE", "position": 0,
                                    "value": base64.b64decode(fields["Val"], validate=True)}]
                 requests.append(f"{ident}\tu\t1\t{literal.hex()}")
-    candidate = HERE / ".tmp/core-target/release/promql-frontend-fixture"
+    candidate = Path(binary).expanduser().resolve(strict=True)
     output = subprocess.check_output([candidate], input=("\n".join(requests) + "\n").encode()).decode()
     actual, ended = {}, set()
     for line in output.splitlines():
@@ -88,5 +86,6 @@ def qualify(capture_directory):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capture", required=True, help="existing captured reference directory")
+    parser.add_argument("--binary", required=True, help="existing standalone Rust frontend fixture binary")
     args = parser.parse_args()
-    qualify(args.capture)
+    qualify(args.capture, args.binary)

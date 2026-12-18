@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Qualify literal helpers against independently captured pinned Go results."""
+import argparse
 import base64
 import json
 from pathlib import Path
@@ -8,7 +9,7 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 
 
-def qualify():
+def qualify(binary):
     reference = json.loads((HERE / "literal-cases.json").read_text())
     if reference["commit"] != "5241a27fe3c6983549fccc32f6e65917408c63cd":
         raise ValueError("literal reference pin changed")
@@ -28,7 +29,7 @@ def qualify():
         expected[ident] += [("ERROR", "0", base64.b64decode(error, validate=True).hex())
                             for error in case["errors"]]
     output = subprocess.check_output(
-        [HERE / ".tmp/core-target/release/promql-frontend-fixture"], input=("\n".join(requests) + "\n").encode()
+        [Path(binary).expanduser().resolve(strict=True)], input=("\n".join(requests) + "\n").encode()
     ).decode()
     actual, ended = {}, set()
     for line in output.splitlines():
@@ -53,4 +54,6 @@ def qualify():
 
 
 if __name__ == "__main__":
-    qualify()
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--binary", required=True, help="existing standalone Rust frontend fixture binary")
+    qualify(cli.parse_args().binary)

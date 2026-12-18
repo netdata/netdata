@@ -7,7 +7,6 @@ import subprocess
 import tempfile
 
 from build import directory
-from build_frontend import build
 from histogram_reference import compare_value, fields
 from histogram_functions_reference import load, validate_declaration, validate_outcome
 
@@ -43,9 +42,9 @@ def compare_outcomes(cases, output):
             "cases": len(expected), "failures": failures, "bit_differences": bit_differences}
 
 
-def compare(capture, binary=None):
+def compare(capture, binary):
     cases, counts = load(capture)
-    binary = Path(binary).resolve(strict=True) if binary else build().with_name("promql-kernel-fixture")
+    binary = Path(binary).resolve(strict=True)
     parent = directory(Path(__file__).resolve().parent / ".tmp")
     task = directory(tempfile.mkdtemp(prefix="histogram-functions-compare-", dir=parent))
     inputs = [{key: row[key] for key in ("id", "mode", "request")} | {"borrowed": True} for row in cases]
@@ -86,7 +85,7 @@ def compare(capture, binary=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capture", required=True, help="verified native histogram helper capture directory")
-    parser.add_argument("--binary", help="existing standalone Rust kernel fixture binary")
+    parser.add_argument("--binary", required=True, help="existing standalone Rust kernel fixture binary")
     parser.add_argument(
         "--strict-bits", action="store_true", help="also fail every reported candidate numerical bit difference"
     )

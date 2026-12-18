@@ -32,7 +32,7 @@ def difference(expected, actual):
     return None
 
 
-def qualify(capture_directory):
+def qualify(capture_directory, binary):
     capture_directory = directory(capture_directory)
     manifest = json.loads((capture_directory / "manifest.json").read_text())
     raw = (capture_directory / "frontend.json").read_bytes()
@@ -45,7 +45,7 @@ def qualify(capture_directory):
              | int(options["EnableExtendedRangeSelectors"]) << 2 | int(options["ExperimentalDurationExpr"]) << 3)
     requests = [f'{case["id"]}\tp\t{flags}\t' + base64.b64decode(case["input"], validate=True).hex()
                 for case in frontend["expressions"]]
-    candidate = HERE / ".tmp/core-target/release/promql-frontend-fixture"
+    candidate = Path(binary).expanduser().resolve(strict=True)
     result = subprocess.run([candidate], input=("\n".join(requests)+"\n").encode(),
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600)
     if result.returncode:
@@ -83,4 +83,6 @@ def qualify(capture_directory):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--capture", required=True)
-    qualify(cli.parse_args().capture)
+    cli.add_argument("--binary", required=True, help="existing standalone Rust frontend fixture binary")
+    args = cli.parse_args()
+    qualify(args.capture, args.binary)

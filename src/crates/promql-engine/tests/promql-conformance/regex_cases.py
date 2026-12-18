@@ -14,7 +14,7 @@ from regex_reference import load
 HERE = Path(__file__).resolve().parent
 
 
-def qualify(capture):
+def qualify(capture, binary):
     reference = directory(capture)
     cases = load(reference)
     requests = []
@@ -25,7 +25,7 @@ def qualify(capture):
         for field in ("templates", "lookups"):
             request[field] = [base64.b64decode(value, validate=True).hex() for value in case.get(field, [])]
         requests.append(f'{case["id"]}\tr\t0\t' + json.dumps(request).encode().hex())
-    result = subprocess.run([HERE / ".tmp/core-target/release/promql-frontend-fixture"],
+    result = subprocess.run([Path(binary).expanduser().resolve(strict=True)],
                             input=("\n".join(requests)+"\n").encode(), capture_output=True, timeout=600)
     if result.returncode:
         raise RuntimeError(f"regex candidate failed ({result.returncode}): {result.stderr.decode(errors='replace')}")
@@ -67,4 +67,6 @@ def qualify(capture):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--capture", required=True, help="independent regex_capture.py output")
-    qualify(cli.parse_args().capture)
+    cli.add_argument("--binary", required=True, help="existing standalone Rust frontend fixture binary")
+    args = cli.parse_args()
+    qualify(args.capture, args.binary)

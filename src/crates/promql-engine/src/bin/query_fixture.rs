@@ -884,12 +884,6 @@ fn evaluate(provider: &FixtureProvider, request: &Value) -> Result<Value, Error>
         );
         return Ok(json!({"id": id, "result": result}));
     }
-    if request
-        .get("evaluator")
-        .is_some_and(|mode| mode.as_str() != Some("streaming"))
-    {
-        return Err("unsupported evaluator in fixture request".into());
-    }
     let report = match precise_request(request)? {
         Some(precise) => query.collect_precise_reported(provider, precise, &control),
         None => query.collect_reported(provider, query_request, &control),

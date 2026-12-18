@@ -77,11 +77,11 @@ def load(path):
     return data
 
 
-def qualify(path):
+def qualify(path, binary):
     data = load(path)
     requests = [f'{case["id"]}\tp\t{case["flags"]}\t' + base64.b64decode(case["input"], validate=True).hex()
                 for case in data["cases"]]
-    candidate = HERE / ".tmp/core-target/release/promql-frontend-fixture"
+    candidate = Path(binary).expanduser().resolve(strict=True)
     result = subprocess.run([candidate], input=("\n".join(requests)+"\n").encode(), capture_output=True, timeout=600)
     if result.returncode:
         raise RuntimeError(f"parser candidate failed ({result.returncode}): {result.stderr.decode(errors='replace')}")
@@ -111,10 +111,13 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--mod-cache", help="capture from the existing pinned cache without downloads")
     cli.add_argument("--reference", help="qualify a capture; defaults to the committed public regression fixture")
+    cli.add_argument("--binary", help="existing standalone Rust frontend fixture binary; required to qualify")
     args = cli.parse_args()
     if args.mod_cache and args.reference:
         cli.error("choose --mod-cache or --reference")
+    if not args.mod_cache and args.binary is None:
+        cli.error("the following arguments are required: --binary")
     if args.mod_cache:
         capture(args.mod_cache)
     else:
-        qualify(args.reference or reference_json.fixture_path("parser-cases.json.gz"))
+        qualify(args.reference or reference_json.fixture_path("parser-cases.json.gz"), args.binary)

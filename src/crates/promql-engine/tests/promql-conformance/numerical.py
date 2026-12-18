@@ -7,15 +7,14 @@ import subprocess
 import tempfile
 
 from build import directory
-from build_frontend import build
 from histogram import compare_results
 from histogram_reference import compare_value
 from numerical_reference import load
 
 
-def compare(capture, binary=None):
+def compare(capture, binary):
     data, counts = load(capture)
-    binary = Path(binary).resolve(strict=True) if binary else build().with_name("promql-kernel-fixture")
+    binary = Path(binary).resolve(strict=True)
     inputs = [{key: row[key] for key in ("id", "mode", "request")} | {"borrowed": False} for row in data["cases"]]
     expected = {row["id"]: row["actual"] for row in data["cases"]}
     parent = directory(Path(__file__).resolve().parent / ".tmp")
@@ -59,7 +58,7 @@ def compare(capture, binary=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capture", required=True, help="verified Go numerical capture")
-    parser.add_argument("--binary", help="existing standalone Rust kernel fixture")
+    parser.add_argument("--binary", required=True, help="existing standalone Rust kernel fixture")
     parser.add_argument("--strict-bits", action="store_true", help="also fail reported numeric bit differences")
     args = parser.parse_args()
     report = compare(args.capture, args.binary)

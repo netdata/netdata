@@ -186,7 +186,6 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fixture", type=Path)
-    parser.add_argument("--evaluator", choices=("streaming", "current"), default="streaming")
     parser.add_argument("--page-size", type=int, default=17)
     args = parser.parse_args()
     with gzip.open(reference_json.fixture_path("netdata-composition-capture.json.gz"), "rt") as source:
@@ -210,7 +209,7 @@ def main():
             policy.append(entry | {"result": alternatives[0] if alternatives else original})
     if len(raw) != len(capture["results"]):
         raise ValueError("reference contains stale cases")
-    responses = execute(args.fixture, groups, args.page_size, args.evaluator)
+    responses = execute(args.fixture, groups, args.page_size)
     original, actual = qualify_outputs(raw, responses)
     inserted, _ = qualify_outputs(policy, responses)
     lost = [e["request"]["id"] for e in raw if e["result"]["kind"] != "error"
