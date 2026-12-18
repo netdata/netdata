@@ -121,7 +121,10 @@ Field text travels through the generator into MDX. Check these common rendering 
 - Placeholders in angle brackets (`<service-name>`, `<region>`) parse as JSX. Put them in backticks, like every other
   code-shaped expression (option names, paths, values).
 - Generics and any other angle-bracket syntax in prose (`Vec<u32>`, `HashMap<K,V>`) parse the same way. Backticks.
-- A bare `<` before a digit (`<100 ms`) fails the build. Write "under 100 ms" (or `&lt;` when the symbol must stay).
+- Any other `<` outside code fails the build unless a space and more text follow it: before a digit (`<100 ms`), a
+  quote (`invalid character '<'`), `!` or `-`, or at the end of a heading or table cell. Write "under 100 ms", put
+  quoted text in backticks (`` `'<'` ``), or write `\<` or `&lt;` when the symbol must stay. Learn rewrites only
+  `<=`, `%<`, `<->` and `<https://...>` links; write those bare.
 - Balance backticks. Use ASCII quotes in executable examples; prose typography is not a universal MDX error.
 - Tables need a header separator row and the same number of cells on every row; an admonition needs its closing
   `:::` on its own line.

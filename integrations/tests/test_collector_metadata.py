@@ -46,9 +46,17 @@ PROSE_KEYS = frozenset({
     'default_value', 'error', 'when', 'cause', 'fix', 'source',
 })
 
-# HTML tags Learn's ingest escapes or renders; everything else in angle brackets outside code is treated as JSX.
+# HTML tags Learn's ingest escapes or renders; any other tag outside code is treated as JSX.
 ALLOWED_HTML_TAGS = frozenset({'details', 'summary', 'br', 'code', 'b', 'strong', 'em', 'i', 'sub', 'sup', 'a', 'img',
                                'p', 'ul', 'li', 'kbd'})
+
+# Learn ingest (`sanitize_page`) backslash-escapes these exact substrings, even after an existing backslash, so a
+# source `\<=` reaches MDX as `\\<=` and breaks; then it turns `<https://...>`, `<http://...>` and `<user@host>` into
+# Markdown links. Nothing else in front of `<` is rewritten.
+LEARN_ESCAPED_OPERATORS = (('<=', r'\<='), ('%<', r'%\<'), ('<->', r'\<->'))
+LEARN_AUTOLINK = re.compile(r'<https?://[^>]+>|<[\w.-]+@[\w.-]+\.\w+>')
+# Stands in for a removed code span: a `<` right before a code span still starts a tag.
+CODE_SPAN_MARK = '`'
 
 ADMONITION_FENCE = re.compile(r'^\s*:::')
 CODE_FENCE = re.compile(r'^\s*```')
@@ -56,8 +64,6 @@ TABLE_ROW = re.compile(r'^\s*\|.*\|\s*$')
 TABLE_SEPARATOR = re.compile(r'^\s*\|[\s:|-]+\|\s*$')
 # `<name>` placeholders and `Vec<u32>`/`HashMap<K,V>` generics alike: an identifier after `<`, anything up to `>`.
 ANGLE_TAG = re.compile(r'</?([A-Za-z][A-Za-z0-9_.-]*)[^<>\n]*>')
-ANGLE_DIGIT = re.compile(r'<\d')
-INLINE_CODE = re.compile(r'`[^`\n]*`')
 # A CommonMark code span: a run of N backticks, content without a run of exactly N backticks, the same run again.
 CODE_SPAN = re.compile(r'(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)', re.S)
 # A backtick preceded by an odd run of backslashes is an escaped literal, not a delimiter; keep the even part.
@@ -106,16 +112,46 @@ def prose_fields(node, path=''):
 
 
 def without_code(text):
-    """Drop fenced blocks and inline code spans; what remains is what MDX parses as markup."""
-    kept = []
-    in_fence = False
-    for line in text.splitlines():
-        if CODE_FENCE.match(line):
-            in_fence = not in_fence
-            continue
-        if not in_fence:
-            kept.append(INLINE_CODE.sub('', line))
-    return '\n'.join(kept)
+    """Drop fenced blocks and replace each code span with CODE_SPAN_MARK; what remains is what MDX parses as markup."""
+    paragraphs = re.split(r'\n\s*\n', '\n'.join(outside_fences(text)))
+    return '\n\n'.join(CODE_SPAN.sub(CODE_SPAN_MARK, ESCAPED_BACKTICK.sub(r'\1', paragraph))
+                       for paragraph in paragraphs)
+
+
+def as_ingested_by_learn(plain):
+    """Apply Learn ingest's rewrites of `<` to text outside code."""
+    for operator, escaped in LEARN_ESCAPED_OPERATORS:
+        plain = plain.replace(operator, escaped)
+    return LEARN_AUTOLINK.sub('link', plain)
+
+
+def mdx_tag_start_problems(text):
+    """Each `<` outside code that MDX reads as the start of a JSX tag, other than an allowed HTML tag.
+
+    MDX 3 reads `<` as text only before a space or tab followed by more text in the same heading, table cell or
+    paragraph. Anywhere else it starts a tag: a name, `/` or `>` must form a closed tag, any other character fails the
+    build with "Unexpected character ... before name", and a `<` that ends a heading, cell or paragraph with "Unexpected
+    end of file before name". A `<` that ends a line is flagged even where the paragraph continues on the next line.
+    """
+    problems = []
+    for line in as_ingested_by_learn(without_code(text)).split('\n'):
+        for match in re.finditer('<', line):
+            start = match.start()
+            if (start - len(line[:start].rstrip('\\'))) % 2:
+                continue  # `\<` is a literal less-than sign
+            after = line[start + 1:]
+            if TABLE_ROW.match(line):
+                after = after.split('|', 1)[0]
+            if after[:1] in (' ', '\t') and after.strip():
+                continue
+            tag = ANGLE_TAG.match(line, start)
+            if tag and tag.group(1).lower() in ALLOWED_HTML_TAGS:
+                continue
+            if tag:
+                problems.append(f'angle-bracket placeholder outside code: {tag.group(0)}')
+            else:
+                problems.append(f'"<" outside code starts an MDX tag: {line[max(0, start - 20):start + 12]!r}')
+    return problems
 
 
 def outside_fences(text):
@@ -157,12 +193,7 @@ def markdown_problems(text):
         unescaped = ESCAPED_BACKTICK.sub(r'\1', paragraph)
         if '`' in CODE_SPAN.sub('', unescaped):
             problems.append(f'unbalanced backtick in paragraph: {paragraph.strip()[:60]!r}')
-    plain = without_code(text)
-    for match in ANGLE_TAG.finditer(plain):
-        if match.group(1).lower() not in ALLOWED_HTML_TAGS:
-            problems.append(f'angle-bracket placeholder outside code: {match.group(0)}')
-    for match in ANGLE_DIGIT.finditer(plain):
-        problems.append(f'"<" directly before a digit outside code: {plain[match.start():match.end() + 8]!r}')
+    problems.extend(mdx_tag_start_problems(text))
     return problems
 
 
@@ -236,6 +267,41 @@ class CollectorLimitsRenderingTest(unittest.TestCase):
 
 class MarkdownSafetyTest(unittest.TestCase):
     """Prose fields travel through the generator into MDX; these constructs break the Learn build silently here."""
+
+    def test_less_than_that_starts_an_mdx_tag_is_flagged(self):
+        for text in (
+            # A Go JSON decoding error quoted in a troubleshooting heading.
+            "error on parsing response from '`url`': invalid character '<' looking for beginning of value",
+            'latency <100 ms',
+            'Sets region=<aws-region>.',
+            'returns Vec<u32> values',
+            'a <b and c',
+            'old <!-- note --> text',
+            'arrow <-- here',
+            'just before <`code`',
+            'a heading that ends with <',
+            '| a | b |\n|---|---|\n| x < | y |',
+            'an empty <> fragment',
+            r'escaped \<= gets a second backslash from Learn',
+            r'an escaped backslash \\<b',
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(mdx_tag_start_problems(text))
+
+    def test_less_than_that_mdx_reads_as_text_passes(self):
+        for text in (
+            "error on parsing response from '`url`': invalid character `'<'` looking for beginning of value",
+            'a < b',
+            '| a | b |\n|---|---|\n| x < 5 | y |',
+            'x <= 5, 10%<20, a <-> b',
+            r'a \<b',
+            'see <https://example.com> or <user@example.com>',
+            '<details>\n<summary>More</summary>\n\nbody\n\n</details>',
+            '```\nVec<u32> <!-- x -->\n```',
+            '``a ` <b``',
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(markdown_problems(text), [])
 
     def test_prose_fields_are_mdx_safe(self):
         failures = []
