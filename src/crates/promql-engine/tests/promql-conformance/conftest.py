@@ -60,8 +60,18 @@ def pytest_addoption(parser):
 def pytest_cmdline_main(config):
     # A parallel run (pytest-xdist, -n N) must keep the tests that share a capture or a build in one worker;
     # they carry an xdist_group mark. Plain load balancing would make every worker redo that work.
-    if getattr(config.option, "numprocesses", None) and getattr(config.option, "dist", "no") in ("no", "load"):
+    if hasattr(config, "workerinput"):
+        # A worker parses the command line again, where no --dist loadgroup stands, so it would not report the
+        # groups of its tests and the controller would balance them one by one.
+        if config.workerinput.get("promql_loadgroup"):
+            config.option.loadgroup = True
+    elif getattr(config.option, "numprocesses", None) and getattr(config.option, "dist", "no") in ("no", "load"):
         config.option.dist = "loadgroup"
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_configure_node(node):
+    node.workerinput["promql_loadgroup"] = node.config.option.dist == "loadgroup"
 
 
 def together(name):
