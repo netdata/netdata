@@ -1,40 +1,79 @@
 {
   "jsonSchema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "title": "Supervisord collector configuration.",
+    "title": "Supervisor collector configuration.",
     "type": "object",
     "properties": {
+      "url": {
+        "title": "URL",
+        "description": "URL of the Supervisor XML-RPC interface: an `http://` address that ends with `/RPC2`, or `unix://` followed by the path of the socket file.",
+        "type": "string",
+        "format": "uri",
+        "default": "http://127.0.0.1:9001/RPC2"
+      },
+      "timeout": {
+        "title": "Timeout",
+        "description": "HTTP request timeout, in seconds.",
+        "type": "number",
+        "minimum": 0.5,
+        "default": 1
+      },
+      "tls_skip_verify": {
+        "title": "Skip TLS verification",
+        "description": "Skip verification of the server certificate chain and hostname.",
+        "type": "boolean",
+        "default": false
+      },
+      "tls_ca": {
+        "title": "TLS CA",
+        "description": "Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.",
+        "type": "string",
+        "pattern": "^$|^/"
+      },
+      "tls_cert": {
+        "title": "TLS client certificate",
+        "description": "Path to a client certificate file for mutual TLS. Requires a client key.",
+        "type": "string",
+        "pattern": "^$|^/"
+      },
+      "tls_key": {
+        "title": "TLS client key",
+        "description": "Path to the client key file for mutual TLS. Requires a client certificate.",
+        "type": "string",
+        "pattern": "^$|^/"
+      },
+      "proxy_url": {
+        "title": "Proxy URL",
+        "description": "HTTP proxy URL. Leave empty to use the proxy environment variables.",
+        "type": "string"
+      },
+      "proxy_username": {
+        "title": "Proxy username",
+        "description": "Username for proxy authentication.",
+        "type": "string"
+      },
+      "proxy_password": {
+        "title": "Proxy password",
+        "description": "Password for proxy authentication.",
+        "type": "string"
+      },
       "update_every": {
         "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
+        "description": "Data collection interval, in seconds.",
         "type": "integer",
         "minimum": 1,
         "default": 1
       },
       "autodetection_retry": {
         "title": "Detection retry",
-        "description": "Recheck interval in seconds. Zero means no recheck will be scheduled.",
+        "description": "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.",
         "type": "integer",
         "minimum": 0,
-        "default": 60
-      },
-      "url": {
-        "title": "URL",
-        "description": "The URL of the Supervisord [XML-RPC interface](http://supervisord.org/xmlrpc.html#rpcinterface-factories).",
-        "type": "string",
-        "default": "http://127.0.0.1:9001/RPC2",
-        "format": "uri"
-      },
-      "timeout": {
-        "title": "Timeout",
-        "description": "The timeout in seconds for the HTTP request.",
-        "type": "number",
-        "minimum": 0.5,
-        "default": 1
+        "default": 0
       },
       "vnode": {
-        "title": "Vnode",
-        "description": "Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
+        "title": "Virtual node",
+        "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
         "type": "string"
       },
       "ha": {
@@ -78,25 +117,13 @@
           }
         ]
       },
-      "tls_skip_verify": {
-        "title": "Skip TLS verification",
-        "description": "If set, TLS certificate verification will be skipped.",
+      "not_follow_redirects": {
+        "title": "Reject redirects",
         "type": "boolean"
       },
-      "tls_ca": {
-        "title": "TLS CA",
-        "description": "The path to the CA certificate file for TLS verification.",
-        "type": "string"
-      },
-      "tls_cert": {
-        "title": "TLS certificate",
-        "description": "The path to the client certificate file for TLS authentication.",
-        "type": "string"
-      },
-      "tls_key": {
-        "title": "TLS key",
-        "description": "The path to the client key file for TLS authentication.",
-        "type": "string"
+      "force_http2": {
+        "title": "Force HTTP/2",
+        "type": "boolean"
       }
     },
     "required": [
@@ -126,8 +153,70 @@
     ]
   },
   "uiSchema": {
+    "ui:flavour": "tabs",
+    "ui:options": {
+      "tabs": [
+        {
+          "title": "Target",
+          "fields": [
+            "url",
+            "timeout"
+          ]
+        },
+        {
+          "title": "TLS",
+          "fields": [
+            "tls_skip_verify",
+            "tls_ca",
+            "tls_cert",
+            "tls_key"
+          ]
+        },
+        {
+          "title": "Proxy",
+          "fields": [
+            "proxy_url",
+            "proxy_username",
+            "proxy_password"
+          ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every",
+            "autodetection_retry"
+          ]
+        },
+        {
+          "title": "Virtual Node",
+          "fields": [
+            "vnode",
+            "ha"
+          ]
+        }
+      ]
+    },
+    "url": {
+      "ui:help": "For `[inet_http_server]`, use its `port` and the path `/RPC2`, such as `http://127.0.0.1:9001/RPC2`. For `[unix_http_server]`, use its `file`, such as `unix:///var/run/supervisor.sock`.\n\nIf `[inet_http_server]` sets `username` and `password`, add them to the URL. The integration page shows how to refer to the password as a secret."
+    },
+    "timeout": {
+      "ui:help": "Accepts decimals, for example `1.5`."
+    },
+    "tls_skip_verify": {
+      "ui:help": "Supervisor serves plain HTTP. The TLS options apply only to an HTTPS proxy in front of it."
+    },
+    "proxy_url": {
+      "ui:placeholder": "http://proxy.example.com:3128"
+    },
+    "proxy_username": {
+      "ui:help": "The user name and password replace any credentials in the proxy URL and in the proxy environment variables."
+    },
+    "proxy_password": {
+      "ui:widget": "password"
+    },
     "vnode": {
-      "ui:placeholder": "To use this option, first create a Virtual Node and then reference its name here."
+      "ui:placeholder": "app-server",
+      "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
     },
     "ha": {
       "ui:help": "If the job's `vnode` option names a virtual node, the job is shared through that node: set high availability on the virtual node and leave this section empty. Otherwise set it here, also for a job that creates its own node. How this collector identifies a job is on its integration page.",
@@ -140,36 +229,11 @@
         "ui:placeholder": "dc1"
       }
     },
-    "autodetection_retry": {
-      "ui:help": "This option determines how frequently (in seconds) Netdata will retry data collection jobs that failed initially, with the value of 60 meaning it retries to start data collection jobs every 60 seconds, while setting it to 0 disables this retry mechanism entirely."
+    "not_follow_redirects": {
+      "ui:widget": "hidden"
     },
-    "timeout": {
-      "ui:help": "Accepts decimals for precise control (e.g., type 1.5 for 1.5 seconds)."
-    },
-    "ui:flavour": "tabs",
-    "ui:options": {
-      "tabs": [
-        {
-          "title": "Base",
-          "fields": [
-            "update_every",
-            "autodetection_retry",
-            "url",
-            "timeout",
-            "vnode",
-            "ha"
-          ]
-        },
-        {
-          "title": "TLS",
-          "fields": [
-            "tls_skip_verify",
-            "tls_ca",
-            "tls_cert",
-            "tls_key"
-          ]
-        }
-      ]
+    "force_http2": {
+      "ui:widget": "hidden"
     }
   }
 }

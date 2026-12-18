@@ -6,13 +6,18 @@ modules:
       module_name: supervisord
       monitored_instance:
         name: Supervisor
-        description: "Monitor Supervisor-managed process states, exits, uptime, and downtime through its XML-RPC interface."
+        description: "Monitor the processes that Supervisor runs: how many run in each group, and the state, exit status, uptime, and downtime of each process."
         link: http://supervisord.org/
         icon_filename: supervisord.png
         categories:
           - data-collection.operating-systems
       keywords:
         - supervisor
+        - supervisord
+        - supervisorctl
+        - process control
+        - process manager
+        - xml-rpc
       related_resources:
         integrations:
           list: []
@@ -21,35 +26,92 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors Supervisor instances.
+          Monitor the processes that Supervisor runs: how many are running in each process group, and the state, exit status, uptime, and downtime of every process.
 
-          It can collect metrics from:
+          You see which programs run, which stopped or failed and with what exit status, and for how long each has been up or down.
+        method_description: |
+          Every time Netdata collects data, it calls the method `supervisor.getAllProcessInfo` of the Supervisor [XML-RPC interface](http://supervisord.org/api.html). It connects to the Unix socket of `[unix_http_server]` or to the HTTP server of `[inet_http_server]`, depending on `url`. Netdata only reads process information: it never starts, stops, or changes a process.
 
-          - [unix socket](http://supervisord.org/configuration.html?highlight=unix_http_server#unix-http-server-section-values)
-          - [internal http server](http://supervisord.org/configuration.html?highlight=unix_http_server#inet-http-server-section-settings)
-
-          Used methods:
-
-          - [`supervisor.getAllProcessInfo`](http://supervisord.org/api.html#supervisor.rpcinterface.SupervisorNamespaceRPCInterface.getAllProcessInfo)
-        method_description: ""
+          If the HTTP server requires a login, Netdata sends the username and password that you put in `url`.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          | Permission | Needed when |
+          |---|---|
+          | Read and write access to the socket file of `[unix_http_server]` | `url` starts with `unix://`. |
+          | Read access to the files in `tls_ca`, `tls_cert`, and `tls_key` | You set them. |
+
+          Supervisor has no read-only access: whoever can use its socket or log in to its HTTP server can also stop and start every program.
       default_behavior:
         auto_detection:
           description: |
-            The `net_listeners` discoverer creates a job automatically when a local `supervisord` process listens on port `9001`.
-            The job queries `/RPC2` over HTTP. You can edit the rule in `go.d/sd/net_listeners.conf`.
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates one automatically: the `net_listeners` discoverer matches a process named `supervisord` that listens on TCP port 9001, and creates a job named `local` that calls `/RPC2` at the discovered address over plain HTTP, without credentials. The rule lives in `go.d/sd/net_listeners.conf`.
+
+            The Debian and Ubuntu packages of Supervisor listen only on a Unix socket, so nothing is discovered there. Add a job yourself for a Unix socket, another port, or an HTTP server that requires a login.
         limits:
           description: ""
         performance_impact:
           description: ""
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Give Netdata access to the Supervisor socket
+            description: |
+              Only when Netdata connects to the Unix socket. The packages of Debian and Ubuntu create the socket `/var/run/supervisor.sock` for `root` alone (`chmod=0700`), so the `netdata` user cannot connect to it.
+
+              1. In the Supervisor configuration (`/etc/supervisor/supervisord.conf` on Debian and Ubuntu), let the `netdata` group use the socket:
+
+                 ```ini
+                 [unix_http_server]
+                 file=/var/run/supervisor.sock
+                 chmod=0770
+                 chown=root:netdata
+                 ```
+
+              2. Restart Supervisor, for example with `sudo systemctl restart supervisor`. `supervisorctl update` does not apply socket settings.
+
+              3. Check that the `netdata` user can read the process list:
+
+                 ```bash
+                 sudo -u netdata supervisorctl -s unix:///var/run/supervisor.sock status
+                 ```
+
+              :::caution
+
+              Restarting Supervisor stops and starts every program it runs. Every member of the `netdata` group can also stop and start them through the socket.
+
+              :::
+          - title: Enable the Supervisor HTTP server
+            description: |
+              Only when Netdata connects over HTTP, for example to monitor Supervisor on another host. The HTTP server is off by default.
+
+              1. Add it to the Supervisor configuration, with a username and a password of its own:
+
+                 ```ini
+                 [inet_http_server]
+                 port=127.0.0.1:9001
+                 username=netdata
+                 password=CHANGE_ME
+                 ```
+
+                 `127.0.0.1` accepts connections from the same host only. To accept them from another host, use its own address or `*:9001`, and allow only the Netdata host in your firewall.
+
+              2. Restart Supervisor, for example with `sudo systemctl restart supervisor`. `supervisorctl update` does not apply server settings.
+
+              3. Check the login:
+
+                 ```bash
+                 supervisorctl -s http://127.0.0.1:9001 -u netdata -p CHANGE_ME status
+                 ```
+
+              :::caution
+
+              Restarting Supervisor stops and starts every program it runs. Anyone with the username and password can stop and start them over HTTP, and the password travels unencrypted.
+
+              :::
       configuration:
         file:
           name: go.d/supervisord.conf
@@ -60,30 +122,83 @@ modules:
             title: Config options
             enabled: true
           list:
+            - name: url
+              description: "URL of the Supervisor XML-RPC interface: an `http://` address that ends with `/RPC2`, or `unix://` followed by the path of the socket file."
+              default_value: http://127.0.0.1:9001/RPC2
+              required: true
+              group: Target
+              detailed_description: |
+                For `[inet_http_server]`, use its `port` and the path `/RPC2`: `http://127.0.0.1:9001/RPC2`. For `[unix_http_server]`, use its `file`: `unix:///var/run/supervisor.sock`.
+
+                If `[inet_http_server]` sets `username` and `password`, add them to the URL. Refer to the password as a [secret](/src/collectors/SECRETS.md), and add `+urienc` so that special characters in it do not break the URL:
+
+                ```yaml
+                url: http://netdata:${env+urienc:SUPERVISOR_PASSWORD}@127.0.0.1:9001/RPC2
+                ```
+
+                Netdata cannot log in over a Unix socket: if `[unix_http_server]` sets `username` and `password`, connect over HTTP, or remove them and limit access to the socket with `chmod` and `chown`.
+            - name: timeout
+              description: HTTP request timeout, in seconds.
+              default_value: 1
+              required: false
+              group: Target
+
+            - name: tls_skip_verify
+              description: Skip verification of the server certificate chain and hostname.
+              default_value: no
+              required: false
+              group: TLS
+              detailed_description: |
+                Supervisor serves plain HTTP. The TLS options apply only when an HTTPS proxy, such as NGINX, forwards the requests to Supervisor, and `url` starts with `https://`.
+            - name: tls_ca
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
+              default_value: ""
+              required: false
+              group: TLS
+            - name: tls_cert
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
+              default_value: ""
+              required: false
+              group: TLS
+            - name: tls_key
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
+              default_value: ""
+              required: false
+              group: TLS
+
+            - name: proxy_url
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
+              default_value: ""
+              required: false
+              group: Proxy
+              detailed_description: |
+                A proxy applies only to `http://` and `https://` URLs; Netdata connects to a Unix socket directly. If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
+            - name: proxy_username
+              description: Username for proxy authentication.
+              default_value: ""
+              required: false
+              group: Proxy
+            - name: proxy_password
+              description: Password for proxy authentication.
+              default_value: ""
+              required: false
+              group: Proxy
+
             - name: update_every
-              description: Data collection interval (seconds).
+              description: Data collection interval, in seconds.
               default_value: 1
               required: false
               group: Collection
             - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
               default_value: 0
               required: false
               group: Collection
-
-            - name: url
-              description: Supervisord XML-RPC endpoint URL.
-              default_value: http://127.0.0.1:9001/RPC2
-              required: true
-              group: Target
-            - name: timeout
-              description: Request timeout (seconds).
-              default_value: 1
-              required: false
-              group: Target
+              detailed_description: |
+                Set it if Supervisor can start later than Netdata. Without retries, a job that cannot reach Supervisor when it starts stays failed until you restart it.
 
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -99,42 +214,144 @@ modules:
             title: Config
             enabled: true
           list:
-            - name: HTTP
-              description: Collect metrics via HTTP.
+            - name: Basic
+              description: Supervisor on the same host, with its HTTP server on the default port and no login.
               config: |
                 jobs:
                   - name: local
-                    url: 'http://127.0.0.1:9001/RPC2'
-            - name: Socket
-              description: Collect metrics via Unix socket.
+                    url: http://127.0.0.1:9001/RPC2
+            - name: Unix socket
+              description: Supervisor on the same host, through the socket that the Debian and Ubuntu packages create.
               config: |
                 jobs:
                   - name: local
-                    url: 'unix:///run/supervisor.sock'
+                    url: unix:///var/run/supervisor.sock
+            - name: HTTP authentication
+              description: An HTTP server with a username and password. The password comes from the environment of the Netdata service.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://netdata:${env+urienc:SUPERVISOR_PASSWORD}@127.0.0.1:9001/RPC2
             - name: Multi-instance
               description: |
                 > **Note**: When you define multiple jobs, their names must be unique.
 
-                Collect metrics from local and remote instances.
+                Collecting metrics from local and remote instances.
               config: |
                 jobs:
                   - name: local
-                    url: 'http://127.0.0.1:9001/RPC2'
+                    url: unix:///var/run/supervisor.sock
 
                   - name: remote
-                    url: 'http://192.0.2.1:9001/RPC2'
+                    url: http://netdata:${env+urienc:SUPERVISOR_PASSWORD}@192.0.2.1:9001/RPC2
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "call 'supervisor.getAllProcessInfo': error on HTTP request to '`url`': Post \"`url`\": dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at the address and port in `url`. The HTTP server of Supervisor is off unless `[inet_http_server]` turns it on, and Supervisor may use another port. If Netdata runs in a container, `127.0.0.1` is the container itself, not the host.
+            fix: |
+              Enable the HTTP server as described in Prerequisites, or connect to the Unix socket. To find the port that Supervisor listens on:
+
+              ```bash
+              sudo ss -ltnp | grep supervisord
+              ```
+
+              If Supervisor starts later than Netdata, also set `autodetection_retry`.
+          - error: "call 'supervisor.getAllProcessInfo': error on HTTP request to 'http://unix/RPC2': Post \"http://unix/RPC2\": dial unix `path`: connect: no such file or directory"
+            cause: |
+              There is no socket at the path in `url`. Supervisor is not running, `file` in `[unix_http_server]` names another path, or Netdata runs in a container that does not see the socket of the host.
+            fix: |
+              Set `url` to `unix://` followed by the path in `file` of `[unix_http_server]`. If Netdata runs in a container, mount the socket file into it.
+          - error: "call 'supervisor.getAllProcessInfo': error on HTTP request to 'http://unix/RPC2': Post \"http://unix/RPC2\": dial unix `path`: connect: permission denied"
+            cause: |
+              The `netdata` user has no access to the socket. The packages of Debian and Ubuntu create it for `root` alone.
+            fix: |
+              Give the `netdata` group access to the socket, as described in Prerequisites.
+          - error: "call 'supervisor.getAllProcessInfo': POST '`url`' returned HTTP status code: 401"
+            cause: |
+              `[inet_http_server]` requires a login, and `url` has no username and password, or wrong ones.
+            fix: |
+              Put the `username` and `password` of `[inet_http_server]` in `url`, as in the HTTP authentication example, and check them with the command in Prerequisites.
+          - error: "call 'supervisor.getAllProcessInfo': POST '`url`' returned HTTP status code: 400"
+            cause: |
+              The path in `url` is not `/RPC2`, the only path where Supervisor answers XML-RPC calls.
+            fix: |
+              End `url` with `/RPC2`, such as `http://127.0.0.1:9001/RPC2`.
+          - error: "call 'supervisor.getAllProcessInfo': error on parsing response from '`url`': expected element type `<methodResponse>` but have `<html>`"
+            cause: |
+              An HTML page answered instead of the XML-RPC interface. `url` has no path, so it reaches the web interface of Supervisor, or another web server answers at that address.
+            fix: |
+              End `url` with `/RPC2`, and check that the port is the one in `[inet_http_server]`.
+          - error: "call 'supervisor.getAllProcessInfo': error on HTTP request to '`url`': Post \"`url`\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
+            cause: |
+              Supervisor did not answer within `timeout`. The address is wrong, a firewall drops the requests, or Supervisor is too busy to answer in time.
+            fix: |
+              Run the check from Prerequisites on the Netdata host, and see how long it takes. If it succeeds but is slow, increase `timeout`. If it never finishes, check the address and the firewall.
+          - error: "call 'supervisor.getAllProcessInfo': error on HTTP request to '`url`': Post \"`url`\": net/http: request canceled while waiting for connection (Client.Timeout exceeded while awaiting headers)"
+            when: |
+              `url` starts with `https://`.
+            cause: |
+              Supervisor serves plain HTTP and does not answer the TLS handshake, so the request times out. The message can also end with `context deadline exceeded`.
+            fix: |
+              Use `http://` in `url`. Use `https://` only with an HTTPS proxy in front of Supervisor.
+          - error: "call 'supervisor.getAllProcessInfo': error on HTTP request to '`url`': Post \"`url`\": dial tcp: lookup `host` on `resolver`: no such host"
+            cause: |
+              The Netdata host cannot resolve the host name in `url`.
+            fix: |
+              Correct the host name, or use the IP address of the Supervisor host.
+          - error: "call 'supervisor.getAllProcessInfo': error on HTTP request to '`url`': Post \"`url`\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            when: |
+              An HTTPS proxy in front of Supervisor answers at `url`.
+            cause: |
+              The proxy uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
+            fix: |
+              Set `tls_ca` to the certificate of the authority that signed the proxy certificate. For a self-signed certificate, set it to the certificate itself. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then sends the credentials to any server that answers at `url`.
+          - error: "call 'supervisor.getAllProcessInfo': error on HTTP request to '`url`': Post \"`url`\": tls: failed to verify certificate: x509: cannot validate certificate for `address` because it doesn't contain any IP SANs"
+            when: |
+              An HTTPS proxy in front of Supervisor answers at `url`.
+            cause: |
+              `url` uses an IP address, but the proxy certificate names only host names.
+            fix: |
+              Use a host name from the proxy certificate in `url`.
+          - error: "call 'supervisor.getAllProcessInfo': fault 6: SHUTDOWN_STATE"
+            cause: |
+              Supervisor is shutting down or restarting, and answers no calls until it runs again.
+            fix: |
+              Nothing to do if Supervisor restarts: the next collection succeeds. Otherwise, start Supervisor.
+          - error: "init Supervisor client: unsupported URL scheme '`scheme`': use 'http://', 'https://' or 'unix://'"
+            cause: |
+              `url` starts with another scheme, such as `tcp://`.
+            fix: |
+              Use an `http://` address that ends with `/RPC2`, or `unix://` followed by the path of the socket.
+          - error: "init Supervisor client: parse 'url': the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              `url` has no scheme, its host or port is not valid, or the password has characters that a URL cannot hold as they are, such as `#` or `/`.
+            fix: |
+              Start `url` with `http://` or `unix://`. Refer to the password as a secret with `+urienc`, as in the HTTP authentication example, so that its special characters are encoded.
+          - error: "init Supervisor client: 'force_http2' is not supported with a Unix socket"
+            cause: |
+              The job sets `force_http2`, and `url` starts with `unix://`.
+            fix: |
+              Remove `force_http2` from the job.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed, and it uses a secret reference such as `${env+urienc:SUPERVISOR_PASSWORD}`. Netdata hides the details of every error of such a job, because they can contain the secret.
+            fix: |
+              To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). The status code 401 is normal for the copy. Remove the copy when you have the reason.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        - A program without a `[group:x]` section is a process group of its own, named after the program.
+        - Charts follow Supervisor's configuration. A process group gets its charts on the first poll that reports it and loses them on the first successful poll without it. A process that leaves a group loses its dimensions the same way.
+        - State codes are Supervisor's [process states](http://supervisord.org/subprocess.html#process-states): 0 `STOPPED`, 10 `STARTING`, 20 `RUNNING`, 30 `BACKOFF`, 40 `STOPPING`, 100 `EXITED`, 200 `FATAL`, 1000 `UNKNOWN`. Only `RUNNING` counts as running.
+        - Exit status is the exit code of the last run, 0 while the process runs. Uptime counts from the last start of a running process. Downtime counts from the last exit of a process that is not running, and stays 0 for a process that has never ended, such as one that never started.
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: All processes of the Supervisor instance.
           labels: []
           metrics:
             - name: supervisord.summary_processes
@@ -145,7 +362,7 @@ modules:
                 - name: running
                 - name: non-running
         - name: process group
-          description: These metrics refer to the process group.
+          description: The processes of one `[program:x]` section, or of the programs that a `[group:x]` section combines.
           labels: []
           metrics:
             - name: supervisord.processes
