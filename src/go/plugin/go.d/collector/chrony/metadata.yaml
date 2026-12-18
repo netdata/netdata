@@ -206,7 +206,7 @@ modules:
           - error: "collect server stats: RunNDSudo: `ndsudo` chronyc-serverstats: exit status 1 (stderr: ) (disabling serverstats)"
             when: The job's address is `localhost` or a loopback address.
             cause: "`chronyc` cannot use the Unix socket of chronyd in `/run/chrony`, so chronyd refuses the request. If Netdata runs in a container, the directory of the host is not mounted, is mounted read-only, or was replaced when chronyd was stopped and started again. This is a warning: the job runs without the NTP packets and Command packets charts."
-            fix: For a containerized Agent, mount the directory as described in Prerequisites and recreate the container. If it is mounted already, restart the container. On a host, check that `sudo chronyc serverstats` prints the counts.
+            fix: For a containerized Agent, recreate the container with the directory mounted read-write, as described in Prerequisites. If it is already mounted read-write, restart the container. On a host, check that `sudo chronyc serverstats` prints the counts.
           - error: No NTP packets and Command packets charts
             cause: The job's address is not `localhost` or a loopback address, or `chronyc serverstats` failed when the job started.
             fix: These charts are available only for the local chronyd. For a local job, search the Netdata log for `collect server stats` to find why the command failed.
