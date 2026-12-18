@@ -11,7 +11,7 @@ from copy import deepcopy
 from pathlib import Path
 
 import cursor_calls
-import quantile_aggregate_calls
+import quantile_aggregate_cases
 from build import directory, scratch_root, tool_path
 from capture import verify_facade
 from compare import checked_results, compare, labels
@@ -139,7 +139,7 @@ def checked_source(document, inputs):
 
 def load(reference, base):
     reference, base = directory(reference), directory(base)
-    inputs, _ = quantile_aggregate_calls.load_reference(base)
+    inputs, _ = cursor_calls.load_reference(base, quantile_aggregate_cases.cases())
     selected = declarations(inputs)
     manifest = json.loads((reference / "manifest.json").read_bytes())
     if (
@@ -210,7 +210,7 @@ def load(reference, base):
 
 def capture(base, upstream):
     base, upstream = directory(base), directory(upstream)
-    inputs, _ = quantile_aggregate_calls.load_reference(base)
+    inputs, _ = cursor_calls.load_reference(base, quantile_aggregate_cases.cases())
     selected = declarations(inputs)
     source = verify_facade(upstream, upstream)
     if cursor_calls.manifest_digest(source) != input_ledger()["source_manifest_sha256"]:
@@ -328,7 +328,7 @@ def expected_policy(raw, selected, controls):
 
 def qualify(base, reference, candidate):
     base, candidate = directory(base), directory(candidate)
-    inputs, raw = quantile_aggregate_calls.load_reference(base)
+    inputs, raw = cursor_calls.load_reference(base, quantile_aggregate_cases.cases())
     selected, controls = load(reference, base)
     expected, boundaries = expected_policy(raw, selected, controls)
     report = json.loads((candidate / "report.json").read_bytes())

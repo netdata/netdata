@@ -9,7 +9,7 @@ from itertools import pairwise
 from pathlib import Path
 
 import cursor_calls
-import topk_calls
+import topk_cases
 from build import directory, scratch_root
 from compare import compare, labels
 from query import checked_candidate_packets
@@ -66,7 +66,7 @@ def injected_inputs(declared, inner_inputs, inner_expected):
 
 def load(reference, base):
     reference, base = directory(reference), directory(base)
-    inputs, _ = topk_calls.load_reference(base)
+    inputs, _ = cursor_calls.load_reference(base, topk_cases.cases())
     declared, inner_inputs = declarations(inputs)
     manifest = json.loads((reference / "manifest.json").read_bytes())
     if (manifest.get("required") != len(declared)
@@ -94,7 +94,7 @@ def load(reference, base):
 
 def capture(base):
     base = directory(base)
-    inputs, _ = topk_calls.load_reference(base)
+    inputs, _ = cursor_calls.load_reference(base, topk_cases.cases())
     declared, inner_inputs = declarations(inputs)
     task = directory(tempfile.mkdtemp(prefix="topk-policy-source-", dir=scratch_root()))
     bindings = {name: cursor_calls.sha(base / name) for name in BINDINGS}
@@ -154,7 +154,7 @@ def expected_policy(raw, declared, outer):
 
 def qualify(base, reference, candidate):
     base, candidate = directory(base), directory(candidate)
-    inputs, raw = topk_calls.load_reference(base)
+    inputs, raw = cursor_calls.load_reference(base, topk_cases.cases())
     declared, outer = load(reference, base)
     expected, boundaries = expected_policy(raw, declared, outer)
     report = json.loads((candidate / "report.json").read_bytes())

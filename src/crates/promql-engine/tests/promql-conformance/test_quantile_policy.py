@@ -4,7 +4,7 @@ import unittest
 from copy import deepcopy
 
 import cursor_calls
-import quantile_aggregate_calls
+import quantile_aggregate_cases
 import quantile_policy
 from compare import compare
 
@@ -16,7 +16,7 @@ def result(ident, rows):
 class QuantilePolicy(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.inputs = quantile_aggregate_calls.cases()
+        cls.inputs = quantile_aggregate_cases.cases()
 
     def control(self):
         selected = quantile_policy.declarations(self.inputs)[:1]

@@ -9,13 +9,19 @@ from copy import deepcopy
 from pathlib import Path
 
 import cursor_calls
-import limit_calls
+import limit_cases
+import ratio_sampler
 from build import directory, scratch_root
 from compare import compare, labels
 from query import checked_candidate_packets
 from topk_policy import BINDINGS, FILES, injected_inputs
 
 HERE = Path(__file__).resolve().parent
+
+
+def load_reference(base, sampler):
+    """The LIMIT capture with the cases its sampler capture declares."""
+    return cursor_calls.load_reference(base, limit_cases.cases(*ratio_sampler.load_reference(sampler)))
 
 
 def declarations(inputs):
@@ -51,7 +57,7 @@ def inject(declared, children, inner):
 
 def load(reference, base, sampler):
     reference, base = directory(reference), directory(base)
-    inputs, _ = limit_calls.load_reference(base, sampler)
+    inputs, _ = load_reference(base, sampler)
     declared, children = declarations(inputs)
     manifest = json.loads((reference / "manifest.json").read_bytes())
     if (
@@ -92,7 +98,7 @@ def load(reference, base, sampler):
 
 def capture(base, sampler):
     base = directory(base)
-    inputs, _ = limit_calls.load_reference(base, sampler)
+    inputs, _ = load_reference(base, sampler)
     declared, children = declarations(inputs)
     task = directory(
         tempfile.mkdtemp(prefix="limits-policy-source-", dir=scratch_root())
@@ -175,7 +181,7 @@ def expected_policy(raw, declared, outer):
 
 def qualify(base, reference, candidate, sampler):
     base, candidate = directory(base), directory(candidate)
-    inputs, raw = limit_calls.load_reference(base, sampler)
+    inputs, raw = load_reference(base, sampler)
     declared, outer = load(reference, base, sampler)
     expected, boundaries = expected_policy(raw, declared, outer)
     report = json.loads((candidate / "report.json").read_bytes())

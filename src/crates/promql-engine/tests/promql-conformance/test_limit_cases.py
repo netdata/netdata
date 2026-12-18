@@ -7,9 +7,7 @@ import struct
 import unittest
 from copy import deepcopy
 from itertools import pairwise
-from unittest.mock import patch
 
-import limit_calls
 import ratio_sampler
 from count_values_cases import FIRST, SECOND, native, native_series, span
 from info_cases import bits
@@ -233,45 +231,3 @@ class LimitDeclarations(unittest.TestCase):
                 ),
             ],
         )
-
-
-class LimitHarness(unittest.TestCase):
-    def test_sampler_validation_precedes_capture_and_comparison_with_strict_flags(self):
-        declared = [{"request": {"id": "declaration"}}]
-        with (
-            patch(
-                "ratio_sampler.load_reference", return_value=("inputs", "outputs")
-            ) as sampler,
-            patch("limit_calls.cases", return_value=declared) as generator,
-            patch("cursor_calls.capture", return_value="source") as capture,
-            patch(
-                "cursor_calls.qualify", return_value={"bitwise_pass": True}
-            ) as qualify,
-        ):
-            self.assertEqual(limit_calls.capture("upstream", "sampler"), "source")
-            capture.assert_called_once_with("upstream", declared, subject="limits")
-            self.assertEqual(
-                limit_calls.qualify("source", "binary", "sampler", 17),
-                {"bitwise_pass": True},
-            )
-            qualify.assert_called_once_with(
-                "source",
-                "binary",
-                17,
-                declared,
-                subject="limits",
-                exact_numeric=True,
-                ordered=True,
-            )
-            self.assertEqual(sampler.call_count, 2)
-            generator.assert_called_with("inputs", "outputs")
-        with (
-            patch(
-                "ratio_sampler.load_reference",
-                side_effect=ValueError("invalid sampler"),
-            ),
-            patch("cursor_calls.capture") as capture,
-        ):
-            with self.assertRaises(ValueError):
-                limit_calls.capture("upstream", "sampler")
-            capture.assert_not_called()
