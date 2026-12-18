@@ -1,7 +1,8 @@
 version: v1
 context_namespace: varnish
 
-# A missing field is a gap, even on the first poll. Only backend and storage instances expire.
+# The collector stores varnishstat totals as gauges, so a field missing from a report is a gap, even in the first one.
+# Charts of counters therefore set their algorithm. Only backend and storage instances expire.
 groups:
   - chart_defaults:
       # Keep the measure_field label off the charts.

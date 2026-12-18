@@ -24,87 +24,179 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors Varnish instances, supporting both the open-source Varnish-Cache and the commercial Varnish-Plus.
+          Monitor Varnish Cache and Varnish Enterprise: client traffic, cache efficiency, worker threads, backend traffic, and storage use.
 
-          Track client requests, cache hit ratios, thread activity and storage usage. Backend traffic charts separate
-          request and response bytes for each backend.
+          - **Clients**: accepted and dropped sessions, and received requests.
+          - **Cache**: the shares of hits, misses, hit-for-pass, and hit-for-miss lookups, since Varnish started and per collection, and the objects that expire or are evicted to make room.
+          - **Threads**: worker threads, threads created, destroyed, or not created because of a limit or an error, and the requests queued while waiting for a thread.
+          - **Backends**: connections and requests to backends, and for each backend the bytes of request and response headers and bodies.
+          - **Storage**: free and used space and allocated objects for each storage.
+          - **Processes**: the uptime of the management and child processes. The child uptime starts over when the child process restarts.
         method_description: |
-          The collector reads one snapshot per poll with [`varnishstat`](https://varnish-cache.org/docs/trunk/reference/varnishstat.html).
-          On the host, Netdata runs the command through `ndsudo`. For a Docker job, Netdata uses the Docker API to run
-          the command inside the container.
+          At every collection, the collector runs [`varnishstat -1`](https://varnish-cache.org/docs/trunk/reference/varnishstat.html), which prints all Varnish counters once.
+
+          - **Varnish on the host**: Netdata runs `varnishstat` as root through `ndsudo`, a Netdata helper that runs a fixed set of privileged commands, so no `sudo` setup is needed.
+          - **Varnish in a Docker container**: Netdata runs `varnishstat` inside the container through the Docker API, as `docker exec` does.
+
+          The collector only reads counters. It never changes Varnish or its configuration.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          | Permission | Needed when |
+          |---|---|
+          | Access to the Docker socket (`/var/run/docker.sock`), which membership in the `docker` group grants | A job collects from a Docker container: it sets `docker_container`, or Docker discovery created it |
+
+          The collector uses the socket only to run `varnishstat` in the container of the job, but the socket gives full control of the Docker daemon.
       default_behavior:
         auto_detection:
           description: |
-            The stock job checks the default Varnish instance on the host.
+            The stock configuration has one job, `local`, that collects from the default Varnish instance on the host. It starts if Varnish is running.
 
-            Docker service discovery creates a job for each container whose image matches `varnish` or `varnish:*`.
-            You can edit the rule in `go.d/sd/docker.conf`.
+            Docker discovery creates a job named `docker_<container>`, with `docker_container` set, for each container that runs the official `varnish` image, with any tag. To match other images, edit the `varnish` rule in `go.d/sd/docker.conf`.
+
+            If Varnish starts after Netdata, for example when the host boots, the `local` job does not start. Set `autodetection_retry` to have Netdata try again on its own, or restart Netdata once Varnish is running.
         limits:
-          description: ""
+          description: |
+            - Backend charts are per VCL. After a VCL change, Varnish keeps the previous VCL loaded and keeps reporting its backends, so each backend has charts for both VCLs. `varnishreload` names every new VCL after the time of the reload, for example `reload_20261218_093110_361`, so every reload adds charts. The charts of a VCL are removed at the next collection after you discard it with `varnishadm vcl.discard`.
+            - The charts of a backend or a storage that Varnish no longer reports are removed at the next collection.
         performance_impact:
           description: ""
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Give the netdata user access to the Docker socket
+            description: |
+              Applies only to Varnish in Docker containers, with the Agent on the Docker host. The Netdata installers and native packages add the `netdata` user to the `docker` group when that group exists at install time. If Docker was installed after Netdata, add the user and restart the Agent:
+
+              ```bash
+              sudo usermod -aG docker netdata
+              sudo systemctl restart netdata
+              ```
+
+              `sudo -u netdata docker info` succeeds once the access is in place. A containerized Agent needs the host socket mounted, as the recommended `docker run` command does with `-v /var/run/docker.sock:/var/run/docker.sock:ro`. It joins the group of the mounted socket at startup.
       configuration:
         file:
           name: go.d/varnish.conf
         options:
           description: |
-            You can set `update_every` globally or per job. Set the other options per job.
+            The following options can be defined globally: update_every, autodetection_retry.
           folding:
             title: Config options
             enabled: true
           list:
             - name: update_every
-              description: Data collection interval, measured in seconds.
+              description: Data collection interval, in seconds.
               default_value: 10
               required: false
-            - name: timeout
-              description: Timeout for executing the binary, specified in seconds.
-              default_value: 2
-              required: false
-
-            - name: instance_name
-              description: Specifies the name of the Varnish instance to collect metrics from.
-              detailed_description: |
-                If several instances run on the same host, create a job for each and set `instance_name` to the value
-                you pass to `varnishstat -n`.
-              default_value: ""
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
               required: false
             - name: docker_container
-              description: "Specifies the name of the Docker container where the Varnish instance is running. If set, the `varnishstat` command will be executed within this container."
+              description: Name of the Docker container that runs Varnish. Leave empty for Varnish on the host.
               default_value: ""
+              required: false
+            - name: instance_name
+              description: Name of the Varnish instance, as given to `varnishd -n`. Leave empty for the default instance.
+              detailed_description: |
+                `varnishd -n` takes a name or the path of a working directory, and `instance_name` takes the same value. For Varnish on the host, the value can contain only English letters, digits, spaces, and the characters `_ - . , : / =`.
+              default_value: ""
+              required: false
+            - name: timeout
+              description: Command execution timeout, in seconds.
+              default_value: 2
               required: false
         examples:
           folding:
-            title: ""
-            enabled: false
+            title: Config
+            enabled: true
           list:
-            - name: Custom update_every
-              description: Allows you to override the default data collection interval.
+            - name: Basic
+              description: The stock configuration. One job collects from the default Varnish instance on the host.
+              config: |
+                jobs:
+                  - name: local
+            - name: Several instances on one host
+              description: One job for each Varnish instance, named as in the `-n` argument of `varnishd`.
+              config: |
+                jobs:
+                  - name: frontend
+                    instance_name: frontend
+                  - name: api
+                    instance_name: api
+            - name: Varnish in a Docker container
+              description: Runs `varnishstat` in the `varnish` container. Docker discovery creates such jobs for containers of the official `varnish` image.
               config: |
                 jobs:
                   - name: varnish
-                    update_every: 5
+                    docker_container: varnish
+            - name: Varnish that starts after Netdata
+              description: Retries every 60 seconds until Varnish is running.
+              config: |
+                jobs:
+                  - name: local
+                    autodetection_retry: 60
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: No Varnish charts appear, although Varnish is running
+            cause: The job started before Varnish was running. By default, it does not try again and does not log the reason.
+            fix: |
+              Restart Netdata. To avoid this in the future, set `autodetection_retry`, for example to `60`. If there are still no charts, run the collector in debug mode (see Diagnostics) and find the message it prints on this page.
+          - error: "run varnishstat: RunNDSudo: `ndsudo` varnishstat-stats --instanceName `name`: exit status 4 (stderr: varnishstat : not available in PATH.)"
+            cause: "`varnishstat` is not installed on the host, or is in a directory where Netdata does not look. It looks in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, and `/usr/local/sbin`. The Netdata container image does not include `varnishstat`."
+            fix: For Varnish on the host, install the Varnish package, which includes `varnishstat`, and restart Netdata. For Varnish in a Docker container, set `docker_container` to the name of the container.
+          - error: "run varnishstat: RunNDSudo: `ndsudo` varnishstat-stats --instanceName `name`: context deadline exceeded (stderr: ..)"
+            when: The job collects from Varnish on the host.
+            cause: Varnish is not running, or no instance has the name in `instance_name`. `varnishstat` waits for the instance until `timeout` ends.
+            fix: |
+              Start Varnish, for example with `sudo systemctl start varnish`. If it is running, set `instance_name` to the `-n` argument of `varnishd`, or leave it empty for the default instance. `sudo varnishstat -1 -n name` prints the counters when the name is right.
+          - error: "run varnishstat: RunNDSudo: `ndsudo` varnishstat-stats --instanceName `name`: a previous run that timed out has not exited (stderr: )"
+            when: The previous error appears too, usually more often than this one.
+            cause: An earlier `varnishstat` timed out and has not exited yet. Netdata does not run it again until it exits, which usually takes about a second.
+            fix: Fix the cause of the previous error. If only this message repeats, find the command with `pgrep -a varnishstat` and stop it with `sudo kill` and its process ID.
+          - error: "run varnishstat: RunNDSudo: `ndsudo` varnishstat-stats --instanceName `name`: exit status 7 (stderr: ndsudo: failed to acquire root privileges (is the binary setuid-root?): `error`)"
+            cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
+            fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service.
+          - error: "run varnishstat: command returned non-zero exit code (1), error: \".Could not get hold of varnishd, is it running? \""
+            when: The job collects from a Docker container.
+            cause: "`varnishd` is not running in the container, or no instance in the container has the name in `instance_name`."
+            fix: Check the container logs with `docker logs container`. If Varnish is running, set `instance_name` to the `-n` argument of `varnishd`, or leave it empty for the default instance.
+          - error: "run varnishstat: command returned non-zero exit code (127), error: \"\""
+            cause: The container in `docker_container` has no `varnishstat`. It does not run Varnish, or its image does not include the Varnish tools.
+            fix: Set `docker_container` to the container that runs `varnishd`.
+          - error: "run varnishstat: failed to container exec create (`container`): Error response from daemon: No such container: `container`"
+            cause: No container has the name in `docker_container`.
+            fix: Set `docker_container` to the name that `docker ps` shows for the Varnish container.
+          - error: "run varnishstat: failed to container exec create (`container`): Error response from daemon: container `id` is not running"
+            cause: The container is stopped.
+            fix: Start the container. The job collects again once it runs.
+          - error: "run varnishstat: failed to container exec create (`container`): permission denied while trying to connect to the docker API at unix:///var/run/docker.sock"
+            cause: The `netdata` user cannot open the Docker socket. It is not in the `docker` group, or it was added after the Agent started.
+            fix: Add the `netdata` user to the `docker` group and restart the Agent, as described in Prerequisites.
+          - error: "run varnishstat: failed to container exec create (`container`): failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory"
+            cause: Docker is not running, or a containerized Agent does not have the host socket mounted.
+            fix: Start Docker. For a containerized Agent, mount the socket with `-v /var/run/docker.sock:/var/run/docker.sock:ro`.
+          - error: "run varnishstat: timed out reading response: context deadline exceeded"
+            when: The job collects from a Docker container.
+            cause: "`varnishstat` did not finish within `timeout`, because the host or the Docker daemon is busy."
+            fix: Run `time docker exec container varnishstat -1` to see how long it takes, and set `timeout` to a higher value.
+          - error: no known statistics in the varnishstat output
+            cause: "`varnishstat` ran, but its output has none of the counters that Netdata charts."
+            fix: Run `varnishstat -1` (in the container, for a Docker job) and check that it prints `MAIN.` and `MGT.` counters. If it does, report the output in a Netdata issue.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        A counter that Varnish does not report, for example one that an older version does not have, leaves a gap in its chart, not a zero.
       availability: []
       scopes:
         - name: global
-          description: "These metrics refer to the entire monitored application."
+          description: "One Varnish instance: the `varnishd` that the job collects from."
           labels: []
           metrics:
             - name: varnish.client_session_connections
@@ -210,10 +302,10 @@ modules:
               dimensions:
                 - name: uptime
         - name: Backend
-          description: "Each backend that reports traffic counters through `varnishstat` has its own chart."
+          description: "A backend of a loaded VCL."
           labels:
             - name: backend
-              description: "VCL and backend names, for example `boot.default`."
+              description: "VCL name and backend name, for example `boot.default` for the `default` backend of the `boot` VCL."
           metrics:
             - name: varnish.backend_data_transfer
               description: Backend Data Transfer
@@ -225,10 +317,10 @@ modules:
                 - name: resp_header
                 - name: resp_body
         - name: Storage
-          description: "Each storage instance reported by Varnish has its own space and allocation charts."
+          description: "A storage of the Varnish instance, for example the default `s0` memory storage."
           labels:
             - name: storage
-              description: "Storage type (SMA, SMF or MSE) and name, for example `SMA.s0`."
+              description: "Storage type and name, for example `SMA.s0`. The type is `SMA` for memory, `SMF` for a file, and `MSE` for the Massive Storage Engine of Varnish Enterprise."
           metrics:
             - name: varnish.storage_space_usage
               description: Storage Space Usage
