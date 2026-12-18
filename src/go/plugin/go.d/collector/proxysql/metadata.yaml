@@ -6,15 +6,19 @@ modules:
       module_name: proxysql
       monitored_instance:
         name: ProxySQL
-        description: "Monitor ProxySQL client and backend connections, traffic, queries, latency, prepared statements, and cache use."
+        description: "Monitor ProxySQL client and backend connections, queries, backend server health, prepared statements, query cache, and memory."
         link: https://www.proxysql.com/
         icon_filename: proxysql.png
         categories:
           - data-collection.databases
       keywords:
         - proxysql
-        - databases
-        - sql
+        - mysql proxy
+        - mariadb
+        - database proxy
+        - connection pool
+        - hostgroup
+        - query digest
       related_resources:
         integrations:
           list: []
@@ -23,24 +27,89 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors ProxySQL servers.
-        method_description: ""
+          Monitor ProxySQL: client and backend connections, queries, the health of every backend server, and the memory of the proxy.
+
+          | Area | What you get |
+          |:---|:---|
+          | Client connections | Connected and active clients, clients locked to a hostgroup, new and aborted connections, and traffic. |
+          | Backend connections | Open, new, aborted, and delayed connections to the database servers, and traffic. |
+          | Queries | Statements from clients, slow queries, open transactions, commits and rollbacks, and connection setup commands such as `USE` and `SET NAMES`. |
+          | Commands | Executions, total time, and a latency histogram of every command type, such as `SELECT` or `INSERT`. |
+          | Prepared statements | Statements that clients and backends prepare, execute, and close, and the statements that ProxySQL keeps. |
+          | Backend servers | Status, pool connections, queries, traffic, and latency of every server in every hostgroup, and how many servers of each hostgroup are online, shunned, or offline. |
+          | Users | Connections of every user, and how much of its `max_connections` limit they use. |
+          | Query cache and Monitor | Entries, memory, and requests of the query cache, and the health checks that the ProxySQL Monitor runs against the servers. |
+          | Memory | Memory that ProxySQL uses by area, and memory of its allocator, jemalloc. |
+
+          The [Top Queries](#top-queries) Function ranks the queries that ProxySQL handled by time, calls, or rows.
+        method_description: |
+          Netdata connects to the [admin interface](https://proxysql.com/documentation/the-admin-schemas/) of ProxySQL, port 6032 by default, over TCP or a Unix socket, and keeps the connection open between collections. It reads only statistics tables and changes nothing. Every data collection runs one query for each of these tables:
+
+          | Table | Used for |
+          |:---|:---|
+          | `stats_mysql_global` | Connections, traffic, queries, prepared statements, the query cache, Monitor checks, and uptime |
+          | `stats_memory_metrics` | Memory |
+          | `stats_mysql_commands_counters` | Commands |
+          | `stats_mysql_users` | User connections |
+          | `stats_mysql_connection_pool` | Backend servers and hostgroups |
+
+          When you open [Top Queries](#top-queries), Netdata also reads `stats_mysql_query_digest`.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          The user of the job must be a stats user of ProxySQL, listed in the [`admin-stats_credentials`](https://proxysql.com/documentation/global-variables/admin-variables/#admin-stats_credentials) variable. Stats users can read the statistics tables but cannot see or change the configuration. Users in `admin-admin_credentials` also work, but they have full control of ProxySQL.
+
+          ProxySQL accepts its default users, `stats` and `admin`, only from its own host. To monitor ProxySQL from another host or container, [add a stats user for remote monitoring](#add-a-stats-user-for-remote-monitoring).
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock configuration has no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates them:
+
+            - The `net_listeners` discoverer matches processes listening on TCP port 6032, or whose command name is `proxysql`, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
+            - The `docker` discoverer matches containers exposing port 6032 or using a `proxysql` image, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
+
+            These jobs connect as the default user `stats` with the password `stats`. ProxySQL accepts this user only from its own host, so the jobs for containers fail. For them, [add a stats user for remote monitoring](#add-a-stats-user-for-remote-monitoring) and a job that uses it, with the same name as the detected job.
         limits:
-          description: ""
+          description: |
+            - A job monitors one ProxySQL instance. The statistics tables describe only the instance that answers, so a ProxySQL Cluster needs one job for each node.
+            - Usernames that produce the same chart ID share a set of charts. For example, `app.one` and `app_one` both map to `app_one`. The charts add their connection counts and utilization percentages, so the displayed values can exceed those of either user.
         performance_impact:
           description: ""
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Add a stats user for remote monitoring
+            description: |
+              Only when Netdata runs on another host or in another container than ProxySQL. ProxySQL accepts its default `stats` user only from its own host, so Netdata needs a stats user of its own.
+
+              1. Connect to the admin interface as an admin user, for example on the ProxySQL host:
+
+                 ```bash
+                 mysql -h 127.0.0.1 -P 6032 -u admin -p
+                 ```
+
+              2. Read the current stats users, to keep them:
+
+                 ```sql
+                 SELECT variable_value FROM global_variables WHERE variable_name = 'admin-stats_credentials';
+                 ```
+
+              3. Append `netdata` to that value, separated with a semicolon, then apply and save it. With the default value, `stats:stats`:
+
+                 ```sql
+                 UPDATE global_variables SET variable_value = 'stats:stats;netdata:CHANGE_ME' WHERE variable_name = 'admin-stats_credentials';
+                 LOAD ADMIN VARIABLES TO RUNTIME;
+                 SAVE ADMIN VARIABLES TO DISK;
+                 ```
+
+              The user must not also be in the `mysql_users` table. To check that Netdata can connect, run this on the Netdata host, with the address of ProxySQL:
+
+              ```bash
+              mysql -h 203.0.113.10 -P 6032 -u netdata -p -e 'SELECT * FROM stats_mysql_users'
+              ```
       configuration:
         file:
           name: go.d/proxysql.conf
@@ -51,46 +120,50 @@ modules:
             title: Config options
             enabled: true
           list:
+            - name: dsn
+              description: Connection string of the ProxySQL admin interface, in the [Go MySQL driver format](https://github.com/go-sql-driver/mysql#dsn-data-source-name).
+              default_value: stats:stats@tcp(127.0.0.1:6032)/
+              required: true
+              group: Target
+              detailed_description: |
+                Examples:
+
+                - TCP: `netdata:password@tcp(127.0.0.1:6032)/`
+                - Unix socket: `netdata:password@unix(/tmp/proxysql_admin.sock)/`
+
+                ProxySQL listens on the addresses and sockets in its `admin-mysql_ifaces` variable. To keep the password out of the file, use a secret reference, such as `${env:PROXYSQL_PASSWORD}`.
+            - name: timeout
+              description: Query timeout, in seconds.
+              default_value: 1
+              required: false
+              group: Target
             - name: update_every
-              description: Data collection frequency (seconds).
+              description: Data collection interval, in seconds.
               default_value: 1
               required: false
               group: Collection
             - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
               default_value: 0
               required: false
               group: Collection
-
-            - name: dsn
-              description: ProxySQL server DSN (Data Source Name). See [DSN syntax](https://github.com/go-sql-driver/mysql#dsn-data-source-name).
-              default_value: stats:stats@tcp(127.0.0.1:6032)/
-              required: true
-              group: Target
-            - name: timeout
-              description: Query timeout (seconds).
-              default_value: 1
-              required: false
-              group: Target
-
             - name: functions.top_queries.disabled
-              description: Disable the [top-queries](#top-queries) function.
-              default_value: false
+              description: Disable the Top Queries Function.
+              default_value: no
               required: false
               group: Functions
             - name: functions.top_queries.timeout
-              description: Query timeout (seconds). Uses collector timeout if not set.
+              description: Timeout of a Top Queries request, in seconds. Zero uses the job's `timeout`.
               default_value: ""
               required: false
               group: Functions
             - name: functions.top_queries.limit
-              description: Maximum number of queries to return.
+              description: Maximum number of queries to return. Zero uses the default (500).
               default_value: 500
               required: false
               group: Functions
-
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
               default_value: ""
               required: false
               group: Virtual Node
@@ -106,18 +179,24 @@ modules:
             title: Config
             enabled: true
           list:
-            - name: TCP socket
-              description: An example configuration.
+            - name: Basic
+              description: A ProxySQL instance on the same host, with the default `stats` user.
               config: |
                 jobs:
                   - name: local
                     dsn: stats:stats@tcp(127.0.0.1:6032)/
-            - name: my.cnf
-              description: An example configuration.
+            - name: Unix socket
+              description: The admin interface listens on a Unix socket, set in `admin-mysql_ifaces`.
               config: |
                 jobs:
                   - name: local
-                    my.cnf: '/etc/my.cnf'
+                    dsn: stats:stats@unix(/tmp/proxysql_admin.sock)/
+            - name: Remote instance
+              description: ProxySQL on another host, with a [stats user for remote monitoring](#add-a-stats-user-for-remote-monitoring). The password comes from an environment variable.
+              config: |
+                jobs:
+                  - name: remote
+                    dsn: netdata:${env:PROXYSQL_PASSWORD}@tcp(203.0.113.10:6032)/
             - name: Multi-instance
               description: |
                 > **Note**: When you define multiple jobs, their names must be unique.
@@ -129,115 +208,138 @@ modules:
                     dsn: stats:stats@tcp(127.0.0.1:6032)/
 
                   - name: remote
-                    dsn: stats:stats@tcp(203.0.113.0:6032)/
+                    dsn: netdata:${env:PROXYSQL_PASSWORD}@tcp(203.0.113.10:6032)/
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "connect to ProxySQL: Error 1040 (42000): User 'stats' can only connect locally"
+            when: "The job connects from another host or container, for example a job that service discovery created for a ProxySQL container. The message can also name the user `admin`."
+            cause: ProxySQL accepts its default users only from its own host, whatever their password.
+            fix: "[Add a stats user for remote monitoring](#add-a-stats-user-for-remote-monitoring) and set it in `dsn`."
+          - error: "connect to ProxySQL: Error 1045 (28000): ProxySQL Error: Access denied for user '`user`'@'`address`' (using password: YES)"
+            cause: The user in `dsn` is not a stats or admin user of ProxySQL, or its password is wrong. Users of the `mysql_users` table cannot connect to the admin interface. The same error comes when `dsn` points at the ProxySQL client port, 6033 by default, where only users of `mysql_users` can log in.
+            fix: Check the users in `admin-stats_credentials` and correct `dsn`, or [add a stats user for remote monitoring](#add-a-stats-user-for-remote-monitoring).
+          - error: "connect to ProxySQL: dial tcp `address`: connect: connection refused"
+            cause: Nothing accepts connections at the address in `dsn`. ProxySQL is stopped, or its admin interface listens on another address or port.
+            fix: Check that ProxySQL is running, and set `dsn` to an address from its `admin-mysql_ifaces` variable, port 6032 by default.
+          - error: "connect to ProxySQL: dial tcp `address`: i/o timeout"
+            cause: The connection did not complete within `timeout`, 1 second by default. A firewall drops it, or the host is unreachable.
+            fix: Check that the Netdata host can reach the admin port. If it can, raise `timeout`.
+          - error: "query stats_mysql_global: Error 1109 (42S02): Unknown table 'stats_mysql_global' in information_schema"
+            cause: "`dsn` has the port that serves the clients of ProxySQL, 6033 by default, not the admin interface."
+            fix: Set the admin port in `dsn`, 6032 by default.
+          - error: "query stats_mysql_global: Error 1046 (3D000): No database selected"
+            cause: "`dsn` points to a MySQL or MariaDB server, not to ProxySQL."
+            fix: Set the address and admin port of ProxySQL in `dsn`.
+          - error: "parse 'dsn': invalid DSN, expected `[user[:password]@][network[(address)]]/dbname[?param=value]`"
+            cause: "`dsn` does not follow the driver format. Often the closing `/` is missing."
+            fix: Write `dsn` like `stats:stats@tcp(127.0.0.1:6032)/`.
+          - error: query timed out
+            when: You open Top Queries.
+            cause: ProxySQL did not return the query statistics within the timeout, which is the job's `timeout` (1 second) unless `functions.top_queries.timeout` is set. A server that has seen very many distinct queries has a large table to sort.
+            fix: Raise `functions.top_queries.timeout`, for example to 5 seconds.
     functions:
       description: |
-        This collector exposes real-time functions for interactive troubleshooting in the Live tab.
+        Find the queries that take the most time, run most often, or return the most rows, without leaving Netdata.
       list:
         - id: top-queries
           name: Top Queries
           description: |
-            Retrieves aggregated query statistics from ProxySQL's [stats_mysql_query_digest](https://proxysql.com/documentation/the-admin-schemas/stats/stats-mysql/#stats_mysql_query_digest) table.
+            Ranks the queries that ProxySQL handled, from its [query digest statistics](https://proxysql.com/documentation/the-admin-schemas/stats/stats-mysql/#stats_mysql_query_digest). Queries that differ only in their literal values count as one, and ProxySQL keeps a row for each such query, user, schema, and hostgroup. When its `mysql-query_digests_track_hostname` variable is on, it also keeps one for each client address. Use it to find the queries that take the most time, run most often, or return the most rows, and to see which hostgroup serves them.
 
-            This function queries the `stats_mysql_query_digest` table which stores runtime statistics for all queries proxied through ProxySQL, aggregated by query digest (normalized query pattern). It provides timing metrics, execution counts, and error statistics for each unique query pattern.
-
-            Use cases:
-            - Identify slow queries consuming excessive total execution time
-            - Find high-frequency queries that may benefit from caching
-            - Monitor query error rates across backends
-
-            Query text is truncated at 4096 characters for display purposes.
+            The numbers add up all runs since ProxySQL started, or since someone last read `stats_mysql_query_digest_reset`, which clears them. ProxySQL collects them unless its `mysql-query_digests` variable is off. Query text longer than 4096 bytes is cut.
           parameters:
+            - id: __job
+              name: Instance
+              type: select
+              description: Select the ProxySQL collection job.
+              required: false
+              default: First available job
+              options: []
             - id: __sort
               name: Filter By
-              description: Select the primary sort column. Options include total execution time, number of calls, rows affected, rows sent, errors, and warnings. Defaults to total time to focus on most resource-intensive queries.
+              description: The column that ranks the queries. Up to `functions.top_queries.limit` queries are returned.
               type: select
               required: true
               default: totalTime
-              options: []
+              options:
+                - {id: calls, name: Top queries by Number of Calls}
+                - {id: totalTime, name: Top queries by Total Execution Time, default: true}
+                - {id: rowsAffected, name: Top queries by Rows Affected}
+                - {id: rowsSent, name: Top queries by Rows Sent}
           returns:
-            description: Aggregated query digest statistics from ProxySQL, providing comprehensive performance analysis across all monitored MySQL backends. Each row represents a unique query pattern (normalized digest) with cumulative metrics across all its executions.
+            description: One row per query, user, schema, hostgroup, and client address, with the totals of all its runs. ProxySQL records the client address only when `mysql-query_digests_track_hostname` is on.
             columns:
-              - name: Digest
+              - name: rowId
                 type: string
                 unit: ""
                 visibility: hidden
-                description: Unique hash identifier for normalized query pattern. Queries with identical structure but different literal values share the same digest.
-              - name: Query
-                type: string
-                unit: ""
-                description: The SQL query text with literal values truncated at 4096 characters. Use this to identify the actual SQL being executed and spot parameterized queries or injection risks.
-              - name: Schema
-                type: string
-                unit: ""
-                description: Database name where the query was executed. Essential for multi-database analysis to identify which database or backend is experiencing query load.
-              - name: User
+                description: Identifier of the row, made of the hostgroup, schema, user, client address, and digest.
+              - name: digest
                 type: string
                 unit: ""
                 visibility: hidden
-                description: MySQL username used to execute the query. Useful for identifying application users or connection pool attribution.
-              - name: Hostgroup
+                description: Hash of the query without its literal values. Rows of other users, schemas, or hostgroups can have the same digest.
+              - name: query
+                type: string
+                unit: ""
+                description: Query text, with the literal values replaced by `?`.
+              - name: schema
+                type: string
+                unit: ""
+                description: Schema that the client used.
+              - name: user
+                type: string
+                unit: ""
+                visibility: hidden
+                description: User that the client connected with.
+              - name: hostgroup
                 type: integer
                 unit: ""
                 visibility: hidden
-                description: Backend hostgroup identifier from ProxySQL configuration. Allows grouping queries by backend server for multi-backend analysis.
-              - name: Calls
+                description: Hostgroup that ProxySQL sent the query to. `-1` means that the query cache answered it.
+              - name: calls
                 type: integer
                 unit: ""
-                description: Total number of times this query pattern has been executed. High values indicate frequently run queries that may impact server performance significantly.
-              - name: Total Time
+                description: How many times the query ran.
+              - name: totalTime
                 type: duration
                 unit: "milliseconds"
-                description: Cumulative execution time across all query executions. This is a key metric for identifying the most resource-intensive queries in terms of total server time consumption.
-              - name: Avg Time
-                type: duration
-                unit: "milliseconds"
-                description: Average execution time per query run. Compare with Total Time to determine if individual executions or high frequency drives resource usage.
-              - name: Min Time
-                type: duration
-                unit: "milliseconds"
-                visibility: hidden
-                description: Minimum execution time observed. Helps identify variability in query performance and spot potential optimization opportunities for outliers.
-              - name: Max Time
+                description: Execution time of all runs.
+              - name: minTime
                 type: duration
                 unit: "milliseconds"
                 visibility: hidden
-                description: Maximum execution time observed. Large gaps between Min Time and Max Time may indicate performance instability due to parameter sniffing, data skew, or lock contention.
-              - name: Rows Affected
+                description: Execution time of the fastest run.
+              - name: maxTime
+                type: duration
+                unit: "milliseconds"
+                visibility: hidden
+                description: Execution time of the slowest run.
+              - name: rowsAffected
                 type: integer
                 unit: ""
-                description: Total number of rows modified by INSERT, UPDATE, DELETE, or REPLACE statements. Useful for tracking write workloads and data modification patterns.
-              - name: Rows Sent
+                description: Rows that all runs changed. ProxySQL 2.0.7 and later.
+              - name: rowsSent
                 type: integer
                 unit: ""
-                description: Total number of rows returned to the client by SELECT statements. High values may indicate queries returning large result sets that consume significant network bandwidth and client resources.
-              - name: Errors
-                type: integer
-                unit: ""
-                description: Total number of times this query pattern resulted in an error. Non-zero values require investigation into the underlying SQL syntax, permission issues, or constraint violations.
-              - name: Warnings
-                type: integer
-                unit: ""
-                description: Total number of times this query pattern generated a warning. Warnings may indicate data type conversions, NULL handling issues, or other non-critical SQL problems that should be reviewed.
-              - name: First Seen
-                type: string
+                description: Rows that all runs returned to clients. ProxySQL 2.0.7 and later.
+              - name: firstSeen
+                type: timestamp
                 unit: ""
                 visibility: hidden
-                description: Timestamp when this query pattern was first observed. Helps identify new queries that may have been introduced by application changes or code deployments.
-              - name: Last Seen
-                type: string
+                description: When ProxySQL first saw the query.
+              - name: lastSeen
+                type: timestamp
                 unit: ""
                 visibility: hidden
-                description: Timestamp when this query pattern was last executed. Can help identify stale queries that are no longer in use or to track recent query activity.
+                description: When ProxySQL last saw the query.
           performance: |
-            Queries ProxySQL admin interface for digest statistics:<br/>• Reads from in-memory `stats_mysql_query_digest` table<br/>• Default limit of 500 rows balances completeness with performance<br/>• Data is aggregated in-memory by ProxySQL from active connections
+            Every request reads and sorts all rows of `stats_mysql_query_digest`. It takes longer on a server that has seen very many distinct queries.
           security: |
-            Query text may contain unmasked literal values including potentially sensitive data:<br/>• Personal information in WHERE clauses or INSERT values<br/>• Business data embedded in queries<br/>• Access should be restricted to authorized personnel only
+            ProxySQL replaces the literal values in the query text with `?`, but the text still shows table and column names, and the rows show schemas and users. Restrict access to authorized people, or turn the Function off with `functions.top_queries.disabled`.
           availability: |
-            Available when:<br/>• The collector has successfully connected to ProxySQL admin interface<br/>• Returns HTTP 503 if the connection cannot be established<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out
+            Needs a job that is connected to ProxySQL. The request returns HTTP 503 when the job is not connected or the Function is disabled, HTTP 500 when the query fails, and HTTP 504 when it takes longer than the timeout.
           require_cloud: true
     metrics:
       folding:
@@ -247,7 +349,7 @@ modules:
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: These metrics refer to the whole ProxySQL instance.
           labels: []
           metrics:
             - name: proxysql.client_connections_count
@@ -295,10 +397,10 @@ modules:
                 - name: sent
             - name: proxysql.active_transactions_count
               description: Client connections that are currently processing a transaction
-              unit: connections
+              unit: transactions
               chart_type: line
               dimensions:
-                - name: client
+                - name: active
             - name: proxysql.questions_rate
               description: Client requests / statements executed
               unit: questions/s
@@ -318,6 +420,7 @@ modules:
               dimensions:
                 - name: autocommit
                 - name: autocommit_filtered
+                - name: commit
                 - name: commit_filtered
                 - name: rollback
                 - name: rollback_filtered
@@ -433,7 +536,7 @@ modules:
                 - name: failed
             - name: proxysql.jemalloc_memory_used
               description: Jemalloc used memory
-              unit: B
+              unit: bytes
               chart_type: stacked
               dimensions:
                 - name: active
@@ -444,7 +547,7 @@ modules:
                 - name: retained
             - name: proxysql.memory_used
               description: Memory used
-              unit: B
+              unit: bytes
               chart_type: stacked
               dimensions:
                 - name: auth
@@ -465,17 +568,17 @@ modules:
               dimensions:
                 - name: uptime
         - name: command
-          description: These metrics refer to the SQL command.
+          description: A command type that ProxySQL counts, such as `SELECT` or `INSERT`.
           labels:
             - name: command
-              description: SQL command.
+              description: Name of the command type, as in `stats_mysql_commands_counters`, for example `SELECT`.
           metrics:
             - name: proxysql.mysql_command_execution_rate
               description: MySQL command execution
-              unit: seconds
+              unit: commands/s
               chart_type: line
               dimensions:
-                - name: uptime
+                - name: commands
             - name: proxysql.mysql_command_execution_time
               description: MySQL command execution time
               unit: microseconds
@@ -484,7 +587,7 @@ modules:
                 - name: time
             - name: proxysql.mysql_command_execution_duration
               description: MySQL command execution duration histogram
-              unit: microseconds
+              unit: commands/s
               chart_type: stacked
               dimensions:
                 - name: 100us
@@ -500,10 +603,10 @@ modules:
                 - name: 10s
                 - name: +Inf
         - name: user
-          description: These metrics refer to the user.
+          description: A user of the `mysql_users` table, which clients connect to ProxySQL with.
           labels:
             - name: user
-              description: username from the mysql_users table
+              description: Name of the user, for example `app`.
           metrics:
             - name: proxysql.mysql_user_connections_utilization
               description: MySQL user connections utilization
@@ -518,10 +621,10 @@ modules:
               dimensions:
                 - name: used
         - name: hostgroup
-          description: These metrics refer to the backends hostgroup.
+          description: A hostgroup, the set of backend servers that ProxySQL routes a class of queries to.
           labels:
             - name: hostgroup
-              description: hostgroup identifier
+              description: Number of the hostgroup, for example `10`.
           metrics:
             - name: proxysql.hostgroup_backends_status
               description: Hostgroup backends count in each status
@@ -533,14 +636,14 @@ modules:
                 - name: offline_soft
                 - name: offline_hard
         - name: backend
-          description: These metrics refer to the backend server.
+          description: A backend server in a hostgroup. A server that belongs to several hostgroups has charts for each.
           labels:
             - name: hostgroup
-              description: backend server hostgroup
+              description: Number of the hostgroup, for example `10`.
             - name: host
-              description: backend server host
+              description: Host name or address of the server, as in `mysql_servers`.
             - name: port
-              description: backend server port
+              description: Port of the server, for example `3306`.
           metrics:
             - name: proxysql.backend_status
               description: Backend status
@@ -554,7 +657,7 @@ modules:
             - name: proxysql.backend_connections_usage
               description: Backend connections usage
               unit: connections
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: free
                 - name: used
@@ -577,7 +680,7 @@ modules:
               chart_type: line
               dimensions:
                 - name: recv
-                - name: send
+                - name: sent
             - name: proxysql.backend_latency
               description: Backend latency
               unit: microseconds
