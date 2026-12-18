@@ -83,8 +83,4 @@ func (c *Collector) Collect(ctx context.Context) error {
 	return c.collect(ctx)
 }
 
-func (c *Collector) Cleanup(context.Context) {
-	if c.client != nil {
-		c.client.close()
-	}
-}
+func (c *Collector) Cleanup(context.Context) {}

@@ -81,13 +81,8 @@ func TestCollector_Check(t *testing.T) {
 			require.NoError(t, c.Check(t.Context()))
 			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
 
-			// Collect after Check does not close the client.
 			require.NoError(t, collectOnce(t, c))
 			assert.Equal(t, 2, client.requests)
-			assert.Zero(t, client.closes)
-
-			c.Cleanup(t.Context())
-			assert.Equal(t, 1, client.closes)
 		})
 	}
 }
@@ -309,7 +304,6 @@ type fakeClient struct {
 	onStatus func()
 
 	requests int
-	closes   int
 }
 
 func (f *fakeClient) status() ([]byte, error) {
@@ -318,8 +312,4 @@ func (f *fakeClient) status() ([]byte, error) {
 		f.onStatus()
 	}
 	return f.response, f.err
-}
-
-func (f *fakeClient) close() {
-	f.closes++
 }
