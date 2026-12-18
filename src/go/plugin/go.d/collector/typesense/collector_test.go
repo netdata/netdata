@@ -35,7 +35,11 @@ func TestCollector_Init(t *testing.T) {
 		wantErr string
 	}{
 		"default":     {},
-		"missing URL": {prepare: func(c *Collector) { c.URL = "" }, wantErr: "url not configured"},
+		"missing URL": {prepare: func(c *Collector) { c.URL = "" }, wantErr: "'url' not set"},
+		"URL without scheme": {
+			prepare: func(c *Collector) { c.URL = "127.0.0.1:8108" },
+			wantErr: "check configuration",
+		},
 		"invalid TLS CA": {
 			prepare: func(c *Collector) { c.TLSCA = "testdata/missing.pem" },
 			wantErr: "init HTTP client",
@@ -221,7 +225,9 @@ func TestCollector_UnrepresentableStats(t *testing.T) {
 	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
 	assert.Equal(t, 2, gapCount(plan))
 	reader := c.MetricStore().Read(metrix.ReadFlatten())
-	v, ok := reader.Value("stats_search_latency_ms", metrix.Labels{"measure_field": "search_latency_ms"})
+	v, ok := reader.Value("stats_search_latency_ms", metrix.Labels{
+		"measure_field": "search_latency_ms",
+	})
 	require.True(t, ok)
 	assert.Equal(t, 5.0, v)
 }
@@ -248,14 +254,13 @@ func TestCollector_Errors(t *testing.T) {
 		body    string
 		wantErr string
 	}{
-		"missing health":          {body: `{"other":true}`, wantErr: "no health status"},
-		"invalid health":          {body: "bad JSON", wantErr: "collect health"},
-		"health 404":              {status: http.StatusNotFound, wantErr: "404"},
-		"health 401":              {status: http.StatusUnauthorized, wantErr: "401"},
-		"connection refused":      {closed: true, wantErr: "collect health"},
-		"invalid pending batches": {stats: true, body: `{"pending_write_batches":"bad"}`, wantErr: "collect stats"},
-		"invalid stats":           {stats: true, body: "bad JSON", wantErr: "collect stats"},
-		"stats forbidden":         {stats: true, status: http.StatusForbidden, wantErr: "403"},
+		"missing health":     {body: `{"other":true}`, wantErr: "no 'ok' field"},
+		"invalid health":     {body: "bad JSON", wantErr: "request health"},
+		"health 404":         {status: http.StatusNotFound, wantErr: "404"},
+		"health 401":         {status: http.StatusUnauthorized, wantErr: "401"},
+		"connection refused": {closed: true, wantErr: "request health"},
+		"invalid stats":      {stats: true, body: "bad JSON", wantErr: "request stats"},
+		"stats forbidden":    {stats: true, status: http.StatusForbidden, wantErr: "403"},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {

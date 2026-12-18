@@ -10,19 +10,18 @@ import (
 )
 
 func TestArtifacts(t *testing.T) {
-	c := New()
-	template := c.ChartTemplateYAML()
-	collecttest.AssertChartTemplateSchema(t, template)
-	collecttest.NewChartEngine(t, c)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, readFile(t, "metadata.yaml"), template, map[string][]string{
-		"health_status": healthStates,
-	})
+	collecttest.AssertChartTemplateSchema(t, chartTemplateYAML)
+	collecttest.NewChartEngine(t, New())
+	collecttest.AssertMetadataDocumentsChartTemplate(t, readFile(t, "metadata.yaml"), chartTemplateYAML,
+		map[string][]string{
+			"health_status": healthStates,
+		})
+	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
+		collecttest.ConfigSchemaCheck{
+			Defaults: true,
+		})
+}
 
-	// The DynCfg form enables detection retries by default. File jobs must opt in.
-	collecttest.AssertConfigSchemaDefaults(
-		t,
-		collectorapi.DefaultRegistry["typesense"],
-		c.Config,
-		"autodetection_retry",
-	)
+func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["typesense"], New().Config)
 }

@@ -4,6 +4,7 @@ package typesense
 
 import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
+// healthStates are the dimensions of the health status chart: "ok" and the resource errors of /health in lowercase.
 var healthStates = []string{"ok", "out_of_disk", "out_of_memory"}
 
 type metrics struct {
@@ -13,24 +14,27 @@ type metrics struct {
 
 func newMetrics(store metrix.CollectorStore) metrics {
 	meter := store.Write().SnapshotMeter("")
-	fields := []metrix.MeasureFieldSpec{
-		{Name: "total_requests_per_second"},
-		{Name: "search_requests_per_second"},
-		{Name: "write_requests_per_second"},
-		{Name: "import_requests_per_second"},
-		{Name: "delete_requests_per_second"},
-		{Name: "overloaded_requests_per_second"},
-		{Name: "search_latency_ms"},
-		{Name: "write_latency_ms"},
-		{Name: "import_latency_ms"},
-		{Name: "delete_latency_ms"},
+	statsFields := []string{
+		"total_requests_per_second",
+		"search_requests_per_second",
+		"write_requests_per_second",
+		"import_requests_per_second",
+		"delete_requests_per_second",
+		"overloaded_requests_per_second",
+		"search_latency_ms",
+		"write_latency_ms",
+		"import_latency_ms",
+		"delete_latency_ms",
+	}
+	specs := make([]metrix.MeasureFieldSpec, len(statsFields))
+	for i, name := range statsFields {
+		specs[i].Name = name
 	}
 	return metrics{
-		// An unhealthy node without a known resource error has no active state.
 		health: meter.StateSet("health_status",
 			metrix.WithStateSetStates(healthStates...),
 			metrix.WithStateSetMode(metrix.ModeBitSet),
 		),
-		stats: meter.MeasureSetGauge("stats", metrix.WithMeasureSetFields(fields...)),
+		stats: meter.MeasureSetGauge("stats", metrix.WithMeasureSetFields(specs...)),
 	}
 }

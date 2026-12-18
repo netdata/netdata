@@ -5,7 +5,6 @@ package typesense
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"net/http"
 
@@ -22,8 +21,8 @@ var chartTemplateYAML string
 
 func init() {
 	collectorapi.Register("typesense", collectorapi.Creator{
-		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		JobConfigSchema: configSchema,
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
 	})
 }
@@ -44,16 +43,19 @@ type Collector struct {
 	store   metrix.CollectorStore
 	metrics metrics
 
-	httpClient    *http.Client
-	statsDisabled bool
-	statsSeen     bool
+	httpClient *http.Client
+
+	// apiKeyRejected stops the stats requests after Typesense answers one with 401.
+	apiKeyRejected bool
+	// statsSeen is set by the first successful stats request; from then on, missing stats leave gaps.
+	statsSeen bool
 }
 
 func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
-	if c.URL == "" {
-		return errors.New("url not configured")
+	if err := c.validateConfig(ctx); err != nil {
+		return fmt.Errorf("check configuration: %w", err)
 	}
 
 	httpClient, err := web.NewHTTPClient(ctx, c.ClientConfig)
@@ -63,10 +65,8 @@ func (c *Collector) Init(ctx context.Context) error {
 	c.httpClient = httpClient
 
 	if c.APIKey == "" {
-		c.Warning("API key not set in configuration. Only health status will be collected.")
+		c.Warning("'api_key' not set, collecting the health status only")
 	}
-	c.Debugf("using URL %s", c.RedactedURL())
-	c.Debugf("using timeout: %s", c.Timeout)
 
 	return nil
 }
@@ -83,7 +83,7 @@ func (c *Collector) Collect(ctx context.Context) error {
 	}
 	c.metrics.writeHealth(res.health)
 	if c.statsSeen {
-		c.metrics.writeStats(res.stats, !c.statsDisabled)
+		c.metrics.writeStats(res.stats)
 	}
 	return nil
 }
