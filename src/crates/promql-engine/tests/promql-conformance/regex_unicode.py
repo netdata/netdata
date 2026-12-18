@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate exact Go 1.27.1 Unicode 17 regex tables using the existing toolchain."""
+"""Check (or with --write, regenerate) exact Go 1.27.1 Unicode 17 regex tables using the existing toolchain."""
 import argparse
 import json
 import os
@@ -7,12 +7,12 @@ from pathlib import Path
 import shlex
 import subprocess
 
-from build import directory, tool_path
+from build import directory, generated_rust, tool_path
 
 HERE = Path(__file__).resolve().parent
 
 
-def generate(mod_cache):
+def generate(mod_cache, write=False):
     root = directory(HERE.parent.parent)
     destination = directory(root / "src/frontend") / "regex_unicode.rs"
     # Both generators must use the same Go installation.
@@ -53,7 +53,7 @@ def generate(mod_cache):
     for name, category in sorted(data["category_aliases"].items()):
         lines.append(f"    ({json.dumps(name)}, {json.dumps(category)}),")
     lines.append("];")
-    destination.write_text("\n".join(lines)+"\n")
+    unicode_text = "\n".join(lines) + "\n"
     command = [go, "run", str(HERE / "capture/regex_normalization.go")]
     print(f"{HERE / 'oracle'} > {shlex.join(command)}", flush=True)
     result = subprocess.run(command, cwd=directory(HERE / "oracle"), env=env, capture_output=True, timeout=600)
@@ -72,13 +72,17 @@ def generate(mod_cache):
         decomposed = ", ".join(f"0x{v:x}" for v in row["decomposition"])
         lines.append(f'    (0x{row["rune"]:x}, {row["ccc"]}, {row["leading"]}, {row["trailing"]}, &[{decomposed}]),')
     lines.append("];")
-    (destination.parent / "regex_normalization_data.rs").write_text("\n".join(lines)+"\n")
+    current = generated_rust({destination: unicode_text,
+                              destination.parent / "regex_normalization_data.rs": "\n".join(lines) + "\n"}, write)
     print(json.dumps({"categories": len(data["categories"]), "scripts": len(data["scripts"]),
                       "simple_fold": len(data["simple_fold"]), "lower": len(data["lower"]),
                       "normalization_entries": len(normalization["entries"])}))
+    return current
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--mod-cache", required=True, help="existing pinned Go module cache; downloads disabled")
-    generate(cli.parse_args().mod_cache)
+    cli.add_argument("--write", action="store_true", help="replace the committed tables instead of checking them")
+    args = cli.parse_args()
+    raise SystemExit(0 if generate(args.mod_cache, args.write) else 1)

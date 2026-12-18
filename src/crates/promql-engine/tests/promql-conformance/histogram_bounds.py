@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Generate immutable histogram bounds from a strictly verified pinned Go capture."""
+"""Check (or with --write, regenerate) immutable histogram bounds from a strictly verified pinned Go capture."""
 import argparse
 from pathlib import Path
 
-from build import directory
+from build import directory, generated_rust
 from histogram_reference import COMMIT, load
 
 
-def generate(capture):
+def generate(capture, write=False):
     data, _ = load(capture)
     table = next(case["actual"] for case in data["cases"]
                  if case["id"] == "supplement:exponential-bound-table")
@@ -24,13 +24,12 @@ def generate(capture):
         lines.append("    ],")
     lines.append("];\n")
     root = directory(Path(__file__).resolve().parent.parent.parent)
-    target = directory(root / "src") / "histogram_bounds_table.rs"
-    target.write_text("\n".join(lines))
-    print(f"generated {sum(map(len, table))} immutable bound constants: {target}")
+    return generated_rust({directory(root / "src") / "histogram_bounds_table.rs": "\n".join(lines)}, write)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capture", required=True, help="verified histogram capture directory")
+    parser.add_argument("--write", action="store_true", help="replace the committed table instead of checking it")
     args = parser.parse_args()
-    generate(args.capture)
+    raise SystemExit(0 if generate(args.capture, args.write) else 1)

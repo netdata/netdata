@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Build the pinned reference offline, using existing module sources."""
 import argparse
+import difflib
 import os
 from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import tempfile
 
 HERE = Path(__file__).resolve().parent
 
@@ -44,6 +46,55 @@ def run(command, cwd, env):
     result = subprocess.run(list(map(str, command)), cwd=cwd, env=env)
     if result.returncode:
         raise SystemExit(f"command failed ({result.returncode}): {shlex.join(map(str, command))}")
+
+
+def formatted_rust(name, text):
+    """Return generated Rust text in the formatting the committed files use.
+
+    Formatting runs on a scratch copy below .tmp so the workspace rustfmt configuration applies.
+    """
+    import tomllib
+
+    crate = directory(HERE.parent.parent)
+    with (crate.parent / "Cargo.toml").open("rb") as stream:
+        edition = tomllib.load(stream)["workspace"]["package"]["edition"]
+    output = HERE / ".tmp"
+    output.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="generated-rust-", dir=directory(output)) as scratch:
+        draft = Path(scratch) / name
+        draft.write_bytes(text.encode())
+        env = os.environ.copy()
+        result = subprocess.run([tool_path("rustfmt", env), "--edition", edition, str(draft)], cwd=crate, env=env,
+                                capture_output=True, text=True)
+        if result.returncode:
+            raise RuntimeError(f"rustfmt failed ({result.returncode}): {result.stderr}")
+        return draft.read_bytes()
+
+
+def generated_rust(files, write):
+    """Check (or with write, replace) committed generated Rust files; return whether all are current.
+
+    files maps each target path to its generated text. Every text is formatted before any file is written.
+    """
+    crate = directory(HERE.parent.parent)
+    formatted = {target: formatted_rust(target.name, text) for target, text in files.items()}
+    current = True
+    for target, text in formatted.items():
+        name = target.relative_to(crate).as_posix()
+        committed = target.read_bytes() if target.exists() else b""
+        if committed == text:
+            print(f"{name}: current", flush=True)
+        elif write:
+            target.write_bytes(text)
+            print(f"{name}: written", flush=True)
+        else:
+            diff = list(difflib.unified_diff(committed.decode().splitlines(), text.decode().splitlines(),
+                                             f"{name} (committed)", f"{name} (generated)", lineterm=""))
+            print(f"{name}: differs from the generated text; run with --write to replace it", flush=True)
+            print("\n".join(diff[:40] + ([f"... {len(diff) - 40} more diff lines"] if len(diff) > 40 else [])),
+                  flush=True)
+            current = False
+    return current
 
 
 def build(mod_cache, test=True):
