@@ -95,7 +95,7 @@ setup:
             # services rules ship in the stock conf — the snippet below is illustrative only
             services:
               - id: redis
-                match: '{{ or (eq .Port "6379") (eq .Comm "redis-server") }}'
+                match: '{{ and (eq .Port "6379") (eq .Comm "redis-server") }}'
                 config_template: |
                   {{ job "name" "local" "address" (printf "redis://@%s" .Address) }}
         - name: 'Faster scan interval'
@@ -108,7 +108,7 @@ setup:
             services: [ ]
 services:
   description: |
-    A `services:` rule turns each discovered listener into one or more collector jobs. The stock conf carries ~100 curated rules — most rules match on a `(.Port, .Comm)` pair (or just `.Comm` / `.Cmdline` for services with non-default ports), and most templates use `name: local` plus the canonical `.Address` to point the collector at the listener.
+    A `services:` rule turns each discovered listener into one or more collector jobs. The stock conf carries ~100 curated rules — most rules match on a `(.Port, .Comm)` or `(.Port, .Cmdline)` pair, or on `.Port` alone, and most templates use `name: local` plus the canonical `.Address` to point the collector at the listener.
 
     The shared rule model — function reference (`match`, `glob`, sprig, `regexFind`, `trimPrefix`, `promPort`), `config_template` rendering rules, and the `missingkey=error` failure semantics — lives on the [Service Discovery](/src/collectors/SERVICE-DISCOVERY.md) hub page. The notes below are `net_listeners`-specific.
   evaluation:
@@ -118,9 +118,11 @@ services:
       - name: 'Match by .Port AND .Comm where possible'
         description: |
           The idiomatic stock pattern is `{{ and (eq .Port "PORT") (eq .Comm "PROCESS") }}` — porty + processy. This avoids picking up the wrong process on the right port (e.g. an HTTP exporter listening on `:80` is not Apache).
-      - name: 'For services with non-standard ports, use .Cmdline + glob'
+
+          Always check the port. The discoverer creates a target for every listening socket, and `.Comm` and `.Cmdline` are the same on every port of a process. A rule without a port condition renders a job for each port the process listens on, and only the port that serves the collector's endpoint works. Jobs with the same name are tried one after another until one starts, so the other ports add failed attempts and log errors, and if none starts, the job can show a wrong port.
+      - name: 'For interpreted services, use .Cmdline + glob'
         description: |
-          Some services (Logstash, ZooKeeper, Tomcat, …) listen on default ports but identify themselves through their command line, not their `.Comm` (which is a generic `java`, `python`, …). Stock rules for these use `glob .Cmdline "*tomcat*"` or `glob .Cmdline "*logstash*"`.
+          Some services (Logstash, Tomcat, …) identify themselves through their command line, not their `.Comm` (which is a generic `java`, `python`, …). Stock rules for these use `glob .Cmdline "*tomcat*"` or `glob .Cmdline "*logstash*"`, together with the port.
       - name: 'Use `match "sp"` for variant patterns'
         description: |
           When you want to match any of several short patterns, simple-patterns (`match "sp" .Comm "mysqld mariadbd"`) is shorter than nested `or (eq ...) (eq ...)`. See the hub page for matcher types.
@@ -157,7 +159,7 @@ services:
         description: 'The most common stock-rule shape. Match the canonical port AND the canonical process name.'
         config: |
           - id: redis
-            match: '{{ or (eq .Port "6379") (eq .Comm "redis-server") }}'
+            match: '{{ and (eq .Port "6379") (eq .Comm "redis-server") }}'
             config_template: |
               {{ job "name" "local" "address" (printf "redis://@%s" .Address) }}
       - name: 'Port + Cmdline glob (for interpreted services)'
@@ -172,7 +174,7 @@ services:
           When one running service should produce multiple collector jobs — for example, MySQL exposing both a Unix-socket DSN and a TCP DSN. Call `job` once for each collector job, in the desired order.
         config: |
           - id: mysql
-            match: '{{ or (eq .Port "3306") (eq .Comm "mysqld" "mariadbd") }}'
+            match: '{{ and (eq .Port "3306") (eq .Comm "mysqld" "mariadbd") }}'
             config_template: |
               {{ job "name" "local" "dsn" "netdata@unix(/var/run/mysqld/mysqld.sock)/" }}
               {{ job "name" "local" "dsn" (printf "netdata@tcp(%s)/" .Address) }}

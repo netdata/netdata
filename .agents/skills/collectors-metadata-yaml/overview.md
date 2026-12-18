@@ -112,8 +112,9 @@ Three mechanisms make it false; describe every one that applies:
   URLs, socket paths, ports). Exemplars: `nginx/metadata.yaml`, `postgres/metadata.yaml`, `redis/metadata.yaml`.
 - Service discovery: the module is covered by a rule in `src/go/plugin/go.d/config/go.d/sd/*.conf` (`services[].id`
   is the module name unless the rule's `config_template` sets `module:`). The field MUST say which discoverer
-  (`net_listeners`: local listening ports and process names; `docker`: container image names), what it matches, that a
-  job is created automatically when it matches, and the rule file the operator edits (`go.d/sd/<file>.conf`).
+  (`net_listeners`: local listening ports and process names; `docker`: container ports and image names), what it
+  matches, that a job is created automatically when it matches, and the rule file the operator edits
+  (`go.d/sd/<file>.conf`).
   `http.conf` is not collector-specific (an operator-defined job feed, disabled by default) and does not count.
   `integrations/tests/test_collector_metadata.py` fails when a covered collector leaves the field empty; its backlog
   list names the collectors that still do (26 when the rule was written) and only shrinks.
