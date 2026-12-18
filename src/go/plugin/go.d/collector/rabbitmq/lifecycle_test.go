@@ -23,7 +23,7 @@ import (
 func TestCollector_AbortAndRecover(t *testing.T) {
 	for name, path := range map[string]string{
 		"whoami":                   "/api/whoami",
-		"definitions":              "/api/definitions",
+		"cluster ID":               urlPathClusterID,
 		"overview":                 "/api/overview",
 		"cancelled after overview": "/api/vhosts",
 	} {
