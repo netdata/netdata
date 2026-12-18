@@ -18,7 +18,7 @@ func (m *metrics) writeTracking(r *chrony.ReplyTracking, collectedAt time.Time) 
 	}
 
 	// The Agent receives integers; the charts divide by the same scale. The correction and the frequency are
-	// magnitudes, as chronyc prints them: the sign, which tells whether the clock is fast or slow, is dropped.
+	// magnitudes: chronyc prints their sign as slow or fast, and the charts drop it.
 	const scale = 1e9
 	m.tracking.ObserveFields(map[string]metrix.SampleValue{
 		"stratum":              float64(r.Stratum),

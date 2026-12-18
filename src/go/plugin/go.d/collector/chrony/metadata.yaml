@@ -89,7 +89,7 @@ modules:
                  ```
           - title: Collect packet counts in a Netdata container
             description: |
-              Applies only to Agents running in a Docker container, and only to the NTP packets and Command packets charts. The other charts need no setup.
+              Applies only to Agents running in a Docker container, and only to the NTP packets and Command packets charts. With the host network of the recommended `docker run` command (`--network=host`), the other charts need no setup.
 
               `chronyc serverstats` gets these counts through the Unix socket of chronyd in `/run/chrony`, and the Netdata image does not include `chronyc`. Set [`NETDATA_EXTRA_DEB_PACKAGES`](/packaging/docker/README.md#netdata_extra_deb_packages) to install it every time the container starts, and mount the socket directory of the host:
 
@@ -98,13 +98,15 @@ modules:
               -v /run/chrony:/run/chrony
               ```
 
-              Do not mount the directory read-only: `chronyc` creates its own socket there. The container does not start the chronyd of the package. The job's address must be a loopback address, which reaches the chronyd of the host when the container uses the host network (`--network=host`).
+              Do not mount the directory read-only: `chronyc` creates its own socket there. The container does not start the chronyd of the package. The job's address must be `localhost` or a loopback address.
 
               Then check that the container can read the counts:
 
               ```bash
               docker exec netdata chronyc serverstats
               ```
+
+              If chronyd is stopped and started again on the host, its service can replace the directory, while the container keeps the old one. Restart the Netdata container afterwards.
       configuration:
         file:
           name: go.d/chrony.conf
@@ -121,7 +123,7 @@ modules:
               required: true
               group: Target
               detailed_description: |
-                For the chronyd of this host, use `localhost` or a loopback address, even when chronyd also listens on another address: only then does the job also collect the NTP and command packet counts. Put an IPv6 address in brackets, for example `[::1]:323`.
+                For the chronyd of this host, use `localhost` or a loopback address, even when chronyd also listens on another address: only then does the job also collect the NTP packets and Command packets charts. Put an IPv6 address in brackets, for example `[::1]:323`.
             - name: timeout
               description: Connection and read/write timeout, in seconds.
               default_value: 1
@@ -200,11 +202,11 @@ modules:
           - error: "collect server stats: RunNDSudo: `ndsudo` chronyc-serverstats: exit status 4 (stderr: chronyc : not available in PATH.) (disabling serverstats)"
             when: The job's address is `localhost` or a loopback address.
             cause: "`chronyc` is not installed, or is in a directory where Netdata does not look. It looks in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, and `/usr/local/sbin`. If Netdata runs in a container, `chronyc` is missing in the container. This is a warning: the job runs without the NTP packets and Command packets charts."
-            fix: Install the `chrony` package, which includes `chronyc`, or add it to the Netdata container as described in Prerequisites. Then restart Netdata.
+            fix: Install the `chrony` package, which includes `chronyc`, or add it to the Netdata container as described in Prerequisites. Then restart Netdata, or recreate the container with the new option.
           - error: "collect server stats: RunNDSudo: `ndsudo` chronyc-serverstats: exit status 1 (stderr: ) (disabling serverstats)"
             when: The job's address is `localhost` or a loopback address.
-            cause: "`chronyc` cannot use the Unix socket of chronyd in `/run/chrony`, so chronyd refuses the request. If Netdata runs in a container, the directory of the host is not mounted, or is mounted read-only. This is a warning: the job runs without the NTP packets and Command packets charts."
-            fix: For a containerized Agent, mount the directory as described in Prerequisites and recreate the container. On a host, check that `sudo chronyc serverstats` prints the counts.
+            cause: "`chronyc` cannot use the Unix socket of chronyd in `/run/chrony`, so chronyd refuses the request. If Netdata runs in a container, the directory of the host is not mounted, is mounted read-only, or was replaced when chronyd was stopped and started again. This is a warning: the job runs without the NTP packets and Command packets charts."
+            fix: For a containerized Agent, mount the directory as described in Prerequisites and recreate the container. If it is mounted already, restart the container. On a host, check that `sudo chronyc serverstats` prints the counts.
           - error: No NTP packets and Command packets charts
             cause: The job's address is not `localhost` or a loopback address, or `chronyc serverstats` failed when the job started.
             fix: These charts are available only for the local chronyd. For a local job, search the Netdata log for `collect server stats` to find why the command failed.
@@ -215,7 +217,7 @@ modules:
       description: |
         In the leap status chart, the current state is 1 and the others are 0. `unsynchronised` means that chronyd is not synchronized to a time source.
 
-        The current correction and the frequency are magnitudes, as `chronyc tracking` shows them: the charts do not show whether the clock is fast or slow.
+        The current correction and the frequency are magnitudes: `chronyc tracking` shows whether the clock is slow or fast, and these charts do not.
 
         The time since the last measurement has gaps after chronyd starts, until it measures a source for the first time.
       availability: []
