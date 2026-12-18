@@ -13,7 +13,10 @@ import re
 import sys
 from pathlib import Path
 
-import yaml
+try:
+    import yaml
+except ImportError:
+    sys.exit("PyYAML is required: pip install pyyaml")
 
 HERE = Path(__file__).resolve().parent
 YAML_PATH = HERE / "netdata-swagger.yaml"
@@ -21,12 +24,12 @@ JSON_PATH = HERE / "netdata-swagger.json"
 
 
 class StrictLoader(yaml.SafeLoader):
-    """SafeLoader with YAML 1.2 core scalars, rejecting duplicate and non-string keys.
+    """SafeLoader with plain JSON-like scalars, rejecting duplicate and non-string keys.
 
     PyYAML follows YAML 1.1, where plain `yes`, `no`, `on`, `off`, `012`, `1:20` and
     `2026-01-01` become booleans, numbers and dates. Here only `true`/`false`,
-    `null`/`~`, decimal integers and plain floats are typed; everything else stays
-    a string.
+    `null`/`~`, decimal integers and plain floats are typed; everything else
+    (including `0x10` and `0o12`) stays a string.
     """
 
 

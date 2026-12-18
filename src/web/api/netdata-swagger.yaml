@@ -2550,7 +2550,7 @@ paths:
             - API clients with pagination
             - Limiting response size for performance
 
-            To read older transitions, use an earlier `before` bound rather than `anchor_gi`, which only selects transitions newer than the anchor. Time bounds have one-second resolution, so use overlapping windows and deduplicate by `transition_id`; coverage can still be incomplete when more than `last` transitions fall within the same second.
+            To read older transitions, use an earlier `before` bound rather than `anchor_gi`, which only selects transitions newer than the anchor. Time bounds have one-second resolution, so use overlapping windows and deduplicate by `transition_id` (ordinary JSON output, not `options=mcp`); coverage can still be incomplete when more than `last` transitions fall within the same second.
 
             **Performance Note:** Smaller values of `last` result in faster queries and smaller responses.
 
@@ -3451,9 +3451,9 @@ paths:
       operationId: info_v3
       tags:
         - nodes
-      summary: Retrieve detailed Netdata agent information across all nodes
+      summary: Retrieve detailed information about this Netdata agent
       description: |
-        Returns comprehensive information about Netdata agents running across the monitored infrastructure. This endpoint provides detailed metadata about each agent including version information, capabilities, collection status, and system configuration.
+        Returns information about the Netdata agent that answers the request (on a Parent, the Parent itself, not its children). This endpoint provides detailed metadata about each agent including version information, capabilities, collection status, and system configuration.
 
         **What is Netdata Agent Information?**
         The `info` endpoint provides detailed metadata about the Netdata monitoring agent itself, including:
@@ -3470,11 +3470,7 @@ paths:
         - **`/api/v3/nodes`:** Returns lightweight node list with basic identification
         - **`/api/v3/info`:** Returns comprehensive agent details with full capabilities and configuration
 
-        **Multi-Node Support:**
-        When queried on a Netdata Parent, this endpoint can return information for:
-        - The parent agent itself
-        - All child agents (streaming to the parent)
-        - Filtered subsets using scope_nodes/nodes parameters
+        **On a Parent:** the response describes the Parent only. Use `/api/v3/nodes` or `/api/v3/node_instances` for its children.
 
         **Use Cases:**
         - **Infrastructure Inventory:** Complete catalog of all Netdata installations
@@ -3526,15 +3522,11 @@ paths:
         - Fast query (primarily metadata lookups)
         - No time-series data processing
         - Results can be cached for reasonable duration
-        - Supports filtering by node patterns
 
         **Example Usage:**
         ```
-        # Get info for all nodes
+        # Get info for this agent
         GET /api/v3/info
-
-        # Get info for specific nodes
-        GET /api/v3/info?nodes=web-server-01,db-server-01
 
         # Minified output
         GET /api/v3/info?options=minify
@@ -4507,7 +4499,7 @@ paths:
 
             **Timeout Behavior:**
             - If execution completes before timeout: Returns results immediately
-            - If the Agent's wait for the result expires (timeout plus a one-second grace period; progress updates from the function can extend it): HTTP 504 is returned. The function itself may keep running; functions handled inside the Agent enforce their own timeouts
+            - If the Agent's wait for the result expires (timeout plus a one-second grace period; client requests to `/api/v3/progress` for the transaction can extend it): HTTP 504 is returned. The function itself may keep running; functions handled inside the Agent enforce their own timeouts
             - Omitted or `0`: the timeout the function registered with the Agent is used
             - The request always waits for the result; there is no asynchronous mode
 
@@ -5040,7 +5032,7 @@ paths:
 
             - **`userconfig`**: Get user-editable configuration file
               - Required params: `id`, `name`
-              - Request body: JSON configuration (POST only)
+              - Request body: JSON configuration (POST or PUT)
               - Returns: Configuration in user-editable format
           schema:
             type: string
@@ -8824,7 +8816,7 @@ components:
       name: timeout
       in: query
       description: |
-        Timeout in seconds. Omitted or `0` uses the timeout the function registered with the Agent. The Agent returns HTTP 504 when its wait for the result expires (the timeout plus a one-second grace; progress updates from the function can extend it). The function itself may keep running.
+        Timeout in seconds. Omitted or `0` uses the timeout the function registered with the Agent. The Agent returns HTTP 504 when its wait for the result expires (the timeout plus a one-second grace; client requests to `/api/v3/progress` for the transaction can extend it). The function itself may keep running.
       required: false
       schema:
         type: integer
