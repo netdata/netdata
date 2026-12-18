@@ -12,16 +12,22 @@ engine through a helper program, compare the answers). Arguments name their inpu
     {output}                                 a fresh directory for this test
     {here}                                   this directory
 
+The query case lists of `case_lists.py` are tested one list and page size at a time; a list passes when its failing
+cases are exactly those recorded in `known_differences.json`, whose "classes" object describes each kind of difference.
+
 A group listed with `broken` is expected to fail, for the reason given and with the `symptom` given: a regular
 expression that must match what the failing script printed (for a comparison, its exact number of failing cases).
 Any other failure of the group is a real failure. When
 the group starts passing, the run fails until the marker is removed, so a fix cannot leave it behind.
 """
 from dataclasses import dataclass
+import json
 import re
+import warnings
 
 import pytest
 
+import case_lists
 from conftest import INPUTS, KnownFailure, ScriptFailed
 
 HELPERS = ("helpers",)
@@ -218,6 +224,7 @@ def check_table():
 
 
 check_table()
+case_lists.known_differences()
 
 
 def parameters(paged):
@@ -266,3 +273,47 @@ def test_group_by_page_size(toolbox, group, page_size, tmp_path):
 @pytest.mark.parametrize("group", parameters(paged=False))
 def test_group(toolbox, group, tmp_path):
     replay(toolbox, group, tmp_path)
+
+
+REPLAYS = {}  # row name -> ({page size: summary}, the replay's ScriptFailed or None)
+
+
+def replayed(toolbox, row, tmp_path):
+    """Replay a list at every page size of this run, once: one process loads and checks its reference once."""
+    if row.name not in REPLAYS:
+        values = toolbox.values(REFERENCES)
+        inputs = [f"--input={name}={captured(toolbox, BY_NAME[name], tmp_path)}" for name in row.inputs]
+        # The evidence of this run lives in its scratch directory, removed at the end unless --promql-keep.
+        scratch = re.sub(r"[^\w.-]", "_", row.name)
+        capture = toolbox.capture(f"case list {row.name}", "case_lists.py", lambda: [
+            "--capture", row.name, "--upstream", values["upstream"], *inputs,
+            "--output", str(toolbox.scratch(f"list-{scratch}"))])
+        arguments = ["--replay", row.name, "--reference", capture, "--binary", values["query"], "--oracle",
+                     values["oracle"], "--page-size", ",".join(map(str, toolbox.config.promql_pages)),
+                     "--output", str(toolbox.scratch(f"list-{scratch}-replay")),
+                     *(["--keep"] if toolbox.config.getoption("--promql-keep") else [])]
+        failure = None
+        try:
+            output = toolbox.run("case_lists.py", *arguments)
+        except ScriptFailed as error:
+            # An unexpected verdict exits 1 after printing every page's summary; a page without one is a crash.
+            output, failure = error.output, error
+        summaries = [json.loads(line) for line in output.splitlines() if line.startswith('{"list": ')]
+        REPLAYS[row.name] = ({summary["page_size"]: summary for summary in summaries}, failure)
+    summaries, failure = REPLAYS[row.name]
+    return summaries, failure
+
+
+@pytest.mark.parametrize("row", [pytest.param(row, id=row.name) for row in case_lists.ROWS])
+def test_case_list(toolbox, row, page_size, tmp_path):
+    toolbox.need(*REFERENCES)
+    summaries, failure = replayed(toolbox, row, tmp_path)
+    if page_size not in summaries:
+        raise failure or ScriptFailed(f"case_lists.py printed no summary for page size {page_size}")
+    summary = summaries[page_size]
+    if summary["varying"]:
+        warnings.warn(f"{row.name} at page size {page_size}: the verdict of these cases changes with Prometheus's "
+                      f"answer from one run to the next; record them under R in known_differences.json: "
+                      f"{summary['varying']}", stacklevel=1)
+    if "message" in summary:
+        pytest.fail(summary["message"], pytrace=False)
