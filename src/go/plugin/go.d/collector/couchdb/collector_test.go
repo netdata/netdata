@@ -181,10 +181,10 @@ func TestCollector_Collect(t *testing.T) {
 		"class_3xx":                        3,
 		"class_4xx":                        258,
 		"class_5xx":                        3,
-		"tasks_indexer":                    2,
-		"tasks_database_compaction":        1,
-		"tasks_replication":                1,
-		"tasks_view_compaction":            1,
+		"tasks_indexer":                    4,
+		"tasks_database_compaction":        4,
+		"tasks_replication":                3,
+		"tasks_view_compaction":            0,
 		"system_memory_atom":               504433,
 		"system_memory_binary":             297696,
 		"system_memory_code":               11252688,
@@ -254,28 +254,129 @@ func TestCollector_EndpointFailures(t *testing.T) {
 	assert.Equal(t, float64(15), readings(c)["db2/db_doc_count"])
 }
 
-func TestCollector_EmptyTasks(t *testing.T) {
-	for name, body := range map[string]string{
-		"empty":          "[]",
-		"untracked task": `[{"type":"another_task"}]`,
-	} {
+func TestCollector_ActiveTasks(t *testing.T) {
+	// CouchDB lists the tasks of every node of a cluster.
+	const clusterTasks = `[
+		{"node":"couchdb@n1","type":"indexer"},
+		{"node":"couchdb@n1","type":"view_compaction"},
+		{"node":"couchdb@n1","type":"another_task"},
+		{"node":"couchdb@n2","type":"indexer"},
+		{"node":"couchdb@n2","type":"replication"},
+		{"type":"database_compaction"}
+	]`
+	const couchDB2 = `{"error":"bad_request","reason":"Incomplete path to _node request"}`
+	tests := map[string]struct {
+		node             string
+		tasks            string
+		localNode        string
+		wantTasks        map[string]float64
+		wantGap          bool
+		wantNameRequests int32
+		wantErr          string
+	}{
+		"no tasks": {
+			tasks:     "[]",
+			localNode: `{"name":"couchdb@n1"}`,
+			wantTasks: map[string]float64{
+				"tasks_indexer":             0,
+				"tasks_database_compaction": 0,
+				"tasks_replication":         0,
+				"tasks_view_compaction":     0,
+			},
+		},
+		"tasks of _local": {
+			tasks:     clusterTasks,
+			localNode: `{"name":"couchdb@n1"}`,
+			wantTasks: map[string]float64{
+				"tasks_indexer":             1,
+				"tasks_database_compaction": 0,
+				"tasks_replication":         0,
+				"tasks_view_compaction":     1,
+			},
+			wantNameRequests: 1,
+		},
+		"tasks of a configured node": {
+			node:  "couchdb@n2",
+			tasks: clusterTasks,
+			wantTasks: map[string]float64{
+				"tasks_indexer":             1,
+				"tasks_database_compaction": 0,
+				"tasks_replication":         1,
+				"tasks_view_compaction":     0,
+			},
+		},
+		"no task of the node": {
+			tasks:     clusterTasks,
+			localNode: `{"name":"couchdb@n3"}`,
+			wantTasks: map[string]float64{
+				"tasks_indexer":             0,
+				"tasks_database_compaction": 0,
+				"tasks_replication":         0,
+				"tasks_view_compaction":     0,
+			},
+			wantNameRequests: 1,
+		},
+		"CouchDB 2.x cannot name _local": {
+			tasks:            clusterTasks,
+			localNode:        couchDB2,
+			wantGap:          true,
+			wantNameRequests: 1,
+			wantErr: "get node name: GET '%s/_node/_local' returned HTTP status code: 400 " +
+				"(error 'bad_request', reason 'Incomplete path to _node request')",
+		},
+		"node name missing": {
+			tasks:            clusterTasks,
+			localNode:        `{}`,
+			wantGap:          true,
+			wantNameRequests: 1,
+			wantErr:          "get node name: '/_node/_local' returned no name",
+		},
+	}
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
+			var nameRequests atomic.Int32
 			c := newTestCollector(t, "", func(w http.ResponseWriter, r *http.Request) bool {
-				if r.URL.Path != "/_active_tasks" {
+				switch r.URL.Path {
+				case "/_active_tasks":
+					_, _ = io.WriteString(w, test.tasks)
+				case "/_node/_local":
+					nameRequests.Add(1)
+					if test.localNode == couchDB2 {
+						w.WriteHeader(http.StatusBadRequest)
+					}
+					_, _ = io.WriteString(w, test.localNode)
+				default:
 					return false
 				}
-				_, _ = io.WriteString(w, body)
 				return true
 			})
+			if test.node != "" {
+				c.Node = test.node
+			}
+
 			collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+			assert.Equal(t, test.wantNameRequests, nameRequests.Load())
 			tasks := map[string]float64{}
+			gaps := map[string]bool{}
 			for key, v := range readings(c) {
 				if strings.HasPrefix(key, "tasks_") {
 					tasks[key] = v
+					gaps[key] = math.IsNaN(v)
 				}
 			}
-			assert.Equal(t, map[string]float64{"tasks_indexer": 0, "tasks_database_compaction": 0,
-				"tasks_replication": 0, "tasks_view_compaction": 0}, tasks)
+			if test.wantGap {
+				assert.Equal(t, map[string]bool{"tasks_indexer": true, "tasks_database_compaction": true,
+					"tasks_replication": true, "tasks_view_compaction": true}, gaps)
+			} else {
+				assert.Equal(t, test.wantTasks, tasks)
+			}
+
+			_, err := c.fetchNodeTasks(t.Context())
+			if test.wantErr != "" {
+				assert.EqualError(t, err, strings.ReplaceAll(test.wantErr, "%s", c.URL))
+			} else {
+				assert.NoError(t, err)
+			}
 		})
 	}
 }
@@ -383,7 +484,8 @@ func newTestCollector(
 		"/":                     readFile(t, "testdata/v3.1.1/root.json"),
 		"/_node/_local/_stats":  readFile(t, "testdata/v3.1.1/node_stats.json"),
 		"/_node/_local/_system": readFile(t, "testdata/v3.1.1/node_system.json"),
-		"/_active_tasks":        readFile(t, "testdata/v3.1.1/active_tasks.json"),
+		"/_node/_local":         readFile(t, "testdata/v3.5.4/node_local.json"),
+		"/_active_tasks":        readFile(t, "testdata/v3.5.4/active_tasks.json"),
 		"/_dbs_info":            readFile(t, "testdata/v3.1.1/dbs_info.json"),
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
