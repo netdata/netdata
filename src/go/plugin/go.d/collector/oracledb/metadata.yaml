@@ -51,13 +51,13 @@ modules:
 
           | Area | Views |
           |:-----|:------|
-          | Sessions, ratios, response time | `V$SYSMETRIC`, or `V$CON_SYSMETRIC` in a PDB |
+          | Sessions, ratios, response time | `V$SYSMETRIC`, or `V$CON_SYSMETRIC` in a PDB on Oracle Database 12.2 or later |
           | Logons, activity, I/O, sorts, table scans, enqueue timeouts, global cache | `V$SYSSTAT` |
           | Wait classes | `V$SYSTEM_WAIT_CLASS` |
           | Tablespaces | `DBA_TABLESPACES`, `DBA_DATA_FILES`, `DBA_TEMP_FILES`, `DBA_FREE_SPACE`, `DBA_UNDO_EXTENTS`, `V$TEMP_SPACE_HEADER` |
 
-          Before its first collection, a job reads the release from `V$INSTANCE` and, from Oracle Database 12.2 on,
-          the container it is connected to, to choose between `V$SYSMETRIC` and `V$CON_SYSMETRIC`.
+          Once per job, before the first of them, it reads the release from `V$INSTANCE` and the container it is
+          connected to.
 
           The job keeps one database session open, and a second one when a Function runs during a collection. It
           replaces each session after 10 minutes, so audit logs show a logon of the monitoring user at that interval.
@@ -81,8 +81,11 @@ modules:
             - Oracle refreshes the session, average active session, ratio, and response time metrics once a minute, so
               their charts change once a minute whatever `update_every` is.
             - Oracle keeps fewer of these metrics per PDB. A job connected to a PDB has empty session limit and
-              library and row cache hit ratio charts, and, before Oracle Database 23ai, empty buffer and cursor cache
-              hit ratios too. A job for the CDB root charts them for the whole instance.
+              library and row cache hit ratio charts, and on Oracle Database 21c empty buffer and cursor cache hit
+              ratios too. A job for the CDB root charts them for the whole instance.
+            - Oracle adds wait time in steps: a session waiting for a row lock adds 3 seconds every 3 seconds. Such a
+              session shows as 3 waiting sessions every third second rather than 1 all the time. Averages over longer
+              periods are exact.
             - Temporary tablespaces are not charted.
             - Tablespaces whose names produce the same chart ID share a single set of charts. Netdata replaces spaces,
               periods and backslashes with underscores and removes apostrophes from chart IDs. For example, `A.B` and
@@ -363,8 +366,7 @@ modules:
               The job connects to a pluggable database.
             cause: |
               Oracle does not keep these metrics per PDB in `V$CON_SYSMETRIC`: never the session limit and the library
-              and row cache hit ratios, and, before Oracle Database 23ai, not the buffer and cursor cache hit ratios
-              either.
+              and row cache hit ratios, and on Oracle Database 21c not the buffer and cursor cache hit ratios either.
             fix: |
               Add a job that connects to the CDB root with a common user, as in the "Whole container database" example,
               for the values of the whole instance. Keep the PDB job for the PDB's own metrics.
