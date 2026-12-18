@@ -13,7 +13,7 @@ import (
 
 func (m *metrics) writeTracking(r *chrony.ReplyTracking, collectedAt time.Time) {
 	age := math.NaN()
-	if r.RefTime.Year() != 1970 { // chronyd has no reference measurement just after a restart
+	if r.RefTime.UTC().Year() != 1970 { // chronyd has no reference measurement just after a restart
 		age = float64(collectedAt.Unix() - r.RefTime.Unix())
 	}
 

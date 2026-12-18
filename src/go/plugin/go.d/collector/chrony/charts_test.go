@@ -26,8 +26,9 @@ func TestCollector_MissingReadings(t *testing.T) {
 	require.NoError(t, c.Check(t.Context()))
 	engine := collecttest.NewChartEngine(t, c)
 
-	// A restart and a failed activity query on the first poll leave only tracking data.
-	client.track.RefTime = time.Unix(0, 0)
+	// A restart and a failed activity query on the first poll leave only tracking data. The library returns the
+	// reference time in the local zone; west of UTC, the zero reference time is in 1969.
+	client.track.RefTime = time.Unix(0, 0).In(time.FixedZone("UTC-5", -5*60*60))
 	client.track.Stratum = 3
 	client.activityErr = errors.New("timeout")
 	for i := range 20 { // longer than chart expiry and metric retention
