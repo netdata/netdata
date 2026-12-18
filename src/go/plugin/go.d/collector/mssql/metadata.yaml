@@ -46,12 +46,19 @@ modules:
 
           | Area | Charts appear |
           |:-----|:--------------|
-          | Instance: connections, batch requests, compilations, SQL errors, buffer manager, memory, process and OS memory | Always |
+          | Instance: connections, batch requests, compilations, SQL errors, buffer manager, memory, process and OS memory, scheduler queues | Always |
           | Database: transactions, transaction log usage and growth, data and log file sizes, I/O stall, state | For every database; data file sizes and I/O stall need `VIEW ANY DEFINITION` |
           | Locks and waits | For every lock resource type and wait type observed |
           | SQL Server Agent jobs: enabled state, last execution result, duration, age, current run time | When the instance has SQL Server Agent (not on Express) and the login can read `msdb` |
           | Replication: publication status, warnings, latency, subscriptions | When the instance is a distributor and the login can read the `distribution` database |
           | Always On Availability Groups: group, replica, database replica, WSFC cluster health, automatic page repair | When Always On is enabled on the instance; the group, replica and database replica charts need `VIEW ANY DEFINITION` |
+
+          The scheduler charts add up the schedulers that run user requests (one per online logical CPU; the dedicated
+          admin connection and internal schedulers are left out), sampled at each collection. Runnable tasks have
+          everything they need except a CPU: a queue that stays above zero on many schedulers means CPU pressure, while
+          `max_per_scheduler` well above the average shows work piled on a few schedulers. Tasks waiting for a worker
+          mean the instance is out of worker threads. Active workers include workers that are suspended on a wait,
+          and both queues can include internal work that runs on the same schedulers.
 
           Four Functions add on-demand troubleshooting from the dashboard: `top-queries` lists the most expensive query
           patterns from Query Store or the plan cache, `query-history` lists the queries that ran in the timeframe you
@@ -70,6 +77,7 @@ modules:
           |:-----|:------|
           | Counters, sessions, waits, locks | `sys.dm_os_performance_counters`, `sys.dm_exec_sessions`, `sys.dm_exec_requests`, `sys.dm_os_wait_stats`, `sys.dm_tran_locks` |
           | Memory and files | `sys.dm_os_process_memory`, `sys.dm_os_sys_memory`, `sys.dm_io_virtual_file_stats`, `sys.master_files`, `sys.databases` |
+          | Schedulers | `sys.dm_os_schedulers` |
           | SQL Server Agent | `msdb.dbo.sysjobs`, `msdb.dbo.sysjobhistory`, `msdb.dbo.sysjobactivity` |
           | Replication | `distribution.dbo.MSreplication_monitordata`, `distribution.dbo.MSpublications`, `distribution.dbo.MSsubscriptions` |
           | Always On | `sys.availability_groups`, `sys.availability_replicas`, and the `sys.dm_hadr_*` views for group, replica, database, cluster, failover readiness, page repair and thread state |
@@ -90,6 +98,9 @@ modules:
             - A job that succeeded with failed intermediate steps is reported as `warning` only while that step history
               still exists; if the history is purged before collection, it is reported as `ok`.
             - Whether Always On is enabled is checked once, when the job starts. Restart the job after enabling it.
+            - When the instance runs out of worker threads, the collector's own queries also wait for a worker, so all
+              charts show a gap until workers free up. Tasks waiting for a worker are charted only while the collector
+              still gets one, for example while the queue builds up or drains.
             - The redo rate of an availability database is SQL Server's average over the time it has spent redoing since
               startup, not the rate right now.
             - `top-queries` returns at most `functions.top_queries.limit` query patterns (500) from the last
@@ -1835,6 +1846,32 @@ modules:
               dimensions:
                 - name: used
                 - name: available
+            - name: mssql.scheduler_runnable_tasks
+              description: Runnable tasks
+              unit: tasks
+              chart_type: line
+              dimensions:
+                - name: total
+                - name: max_per_scheduler
+            - name: mssql.scheduler_work_queue
+              description: Tasks waiting for a worker
+              unit: tasks
+              chart_type: line
+              dimensions:
+                - name: queued
+            - name: mssql.scheduler_workers
+              description: Scheduler workers
+              unit: workers
+              chart_type: line
+              dimensions:
+                - name: active
+                - name: current
+            - name: mssql.schedulers
+              description: Online schedulers
+              unit: schedulers
+              chart_type: line
+              dimensions:
+                - name: online
         - name: database
           description: One database on the instance.
           labels:

@@ -20,6 +20,7 @@ func (c *Collector) collectInstance(ctx context.Context) error {
 		c.collectPageSplits,
 		c.collectProcessMemory,
 		c.collectOSMemory,
+		c.collectSchedulers,
 	)
 }
 
@@ -163,5 +164,23 @@ func (c *Collector) collectOSMemory(ctx context.Context) error {
 	m.osMemoryAvailable.Observe(float64(available))
 	m.osPagefileUsed.Observe(float64(pagefileUsed))
 	m.osPagefileAvailable.Observe(float64(pagefileAvailable))
+	return nil
+}
+
+func (c *Collector) collectSchedulers(ctx context.Context) error {
+	var online, runnable, runnableMax, workQueue, activeWorkers, currentWorkers int64
+	err := c.queryRow(ctx, querySchedulers, "schedulers",
+		&online, &runnable, &runnableMax, &workQueue, &activeWorkers, &currentWorkers)
+	if err != nil {
+		return err
+	}
+
+	m := &c.metrics.instance
+	m.schedulersOnline.Observe(float64(online))
+	m.schedulerRunnableTasks.Observe(float64(runnable))
+	m.schedulerRunnableMax.Observe(float64(runnableMax))
+	m.schedulerWorkQueue.Observe(float64(workQueue))
+	m.schedulerActiveWorkers.Observe(float64(activeWorkers))
+	m.schedulerCurrentWorkers.Observe(float64(currentWorkers))
 	return nil
 }

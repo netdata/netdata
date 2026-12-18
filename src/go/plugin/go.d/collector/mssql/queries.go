@@ -13,6 +13,7 @@ SELECT
 const queryCheckInstanceViews = `
 SELECT TOP (0) 1 FROM sys.dm_os_process_memory;
 SELECT TOP (0) 1 FROM sys.dm_os_sys_memory;
+SELECT TOP (0) 1 FROM sys.dm_os_schedulers;
 SELECT TOP (0) 1 FROM sys.dm_exec_sessions;
 SELECT TOP (0) 1 FROM sys.dm_exec_requests;
 SELECT TOP (0) 1 FROM sys.dm_tran_locks;
@@ -114,6 +115,21 @@ SELECT
   (total_page_file_kb - available_page_file_kb) * 1024 AS os_pagefile_used_bytes,
   available_page_file_kb * 1024 AS os_pagefile_available_bytes
 FROM sys.dm_os_sys_memory;
+`
+
+// querySchedulers sums the queues of the schedulers that run user requests. Scheduler IDs from
+// 1048576 up are the DAC and hidden internal schedulers; offline schedulers (CPU affinity,
+// edition limits) run nothing.
+const querySchedulers = `
+SELECT
+  COUNT(*) AS schedulers_online,
+  ISNULL(SUM(CAST(runnable_tasks_count AS bigint)), 0) AS runnable_tasks,
+  ISNULL(MAX(runnable_tasks_count), 0) AS runnable_tasks_max,
+  ISNULL(SUM(work_queue_count), 0) AS work_queue,
+  ISNULL(SUM(CAST(active_workers_count AS bigint)), 0) AS active_workers,
+  ISNULL(SUM(CAST(current_workers_count AS bigint)), 0) AS current_workers
+FROM sys.dm_os_schedulers
+WHERE scheduler_id < 1048576 AND is_online = 1;
 `
 
 const queryDatabaseCounters = `

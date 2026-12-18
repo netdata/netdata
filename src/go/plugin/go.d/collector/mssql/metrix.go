@@ -58,6 +58,13 @@ type instanceMetrics struct {
 	processMemoryVirtual     metrix.SnapshotGauge
 	processMemoryUtilization metrix.SnapshotGauge
 	processPageFaults        metrix.SnapshotCounter
+
+	schedulersOnline        metrix.SnapshotGauge
+	schedulerRunnableTasks  metrix.SnapshotGauge
+	schedulerRunnableMax    metrix.SnapshotGauge
+	schedulerWorkQueue      metrix.SnapshotGauge
+	schedulerActiveWorkers  metrix.SnapshotGauge
+	schedulerCurrentWorkers metrix.SnapshotGauge
 }
 
 type databaseMetrics struct {
@@ -194,6 +201,13 @@ func newInstanceMetrics(meter metrix.SnapshotMeter) instanceMetrics {
 		processMemoryVirtual:     meter.Gauge("process_memory_virtual"),
 		processMemoryUtilization: meter.Gauge("process_memory_utilization"),
 		processPageFaults:        meter.Counter("process_page_faults"),
+
+		schedulersOnline:        meter.Gauge("schedulers_online"),
+		schedulerRunnableTasks:  meter.Gauge("scheduler_runnable_tasks"),
+		schedulerRunnableMax:    meter.Gauge("scheduler_runnable_tasks_max"),
+		schedulerWorkQueue:      meter.Gauge("scheduler_work_queue"),
+		schedulerActiveWorkers:  meter.Gauge("scheduler_active_workers"),
+		schedulerCurrentWorkers: meter.Gauge("scheduler_current_workers"),
 	}
 }
 

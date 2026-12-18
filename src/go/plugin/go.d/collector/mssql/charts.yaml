@@ -311,6 +311,54 @@ groups:
           - selector: os_pagefile_available
             name: available
 
+  - family: schedulers
+    chart_defaults:
+      priority: 70075
+    metrics:
+      - schedulers_online
+      - scheduler_runnable_tasks
+      - scheduler_runnable_tasks_max
+      - scheduler_work_queue
+      - scheduler_active_workers
+      - scheduler_current_workers
+    charts:
+      - context: scheduler_runnable_tasks
+        title: Runnable tasks
+        units: tasks
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: scheduler_runnable_tasks
+            name: total
+          - selector: scheduler_runnable_tasks_max
+            name: max_per_scheduler
+      - context: scheduler_work_queue
+        title: Tasks waiting for a worker
+        units: tasks
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: scheduler_work_queue
+            name: queued
+      - context: scheduler_workers
+        title: Scheduler workers
+        units: workers
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: scheduler_active_workers
+            name: active
+          - selector: scheduler_current_workers
+            name: current
+      - context: schedulers
+        title: Online schedulers
+        units: schedulers
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: schedulers_online
+            name: online
+
   - family: db transactions
     chart_defaults:
       instances:

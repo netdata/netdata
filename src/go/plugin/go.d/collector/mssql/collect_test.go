@@ -71,6 +71,12 @@ func TestCollector_Collect(t *testing.T) {
 				"os_memory_available":          235,
 				"os_pagefile_used":             510,
 				"os_pagefile_available":        490,
+				"schedulers_online":            8,
+				"scheduler_runnable_tasks":     19,
+				"scheduler_runnable_tasks_max": 6,
+				"scheduler_work_queue":         3,
+				"scheduler_active_workers":     37,
+				"scheduler_current_workers":    61,
 			},
 		},
 		{
@@ -157,6 +163,74 @@ func TestCollector_FailedCycleIsDiscarded(t *testing.T) {
 
 	expectAllMetrics(m)
 	require.NoError(t, collectCycle(t, c, t.Context()))
+}
+
+func TestCollector_Schedulers(t *testing.T) {
+	tests := map[string]struct {
+		rows    *sqlmock.Rows
+		err     error
+		wantErr string
+		want    map[string]float64
+	}{
+		"idle instance has empty queues": {
+			rows: schedulerRows().AddRow(4, 0, 0, 0, 5, 12),
+			want: map[string]float64{
+				"schedulers_online":            4,
+				"scheduler_runnable_tasks":     0,
+				"scheduler_runnable_tasks_max": 0,
+				"scheduler_work_queue":         0,
+				"scheduler_active_workers":     5,
+				"scheduler_current_workers":    12,
+			},
+		},
+		"denied query discards the cycle": {
+			err:     errors.New("permission denied"),
+			wantErr: "schedulers query failed: permission denied",
+			want: map[string]float64{
+				"schedulers_online":            8,
+				"scheduler_runnable_tasks":     19,
+				"scheduler_runnable_tasks_max": 6,
+				"scheduler_work_queue":         3,
+				"scheduler_active_workers":     37,
+				"scheduler_current_workers":    61,
+			},
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			c, m := mockCollector(t)
+			expectServer(m, "16.0", 1)
+			expectAllMetrics(m)
+			require.NoError(t, collectCycle(t, c, t.Context()))
+
+			expectInstanceCounters(m)
+			query := m.ExpectQuery(querySchedulers)
+			if tc.err != nil {
+				query.WillReturnError(tc.err)
+				require.ErrorContains(t, collectCycle(t, c, t.Context()), tc.wantErr)
+			} else {
+				query.WillReturnRows(tc.rows)
+				expectDatabases(m)
+				expectLocks(m)
+				expectWaits(m)
+				expectOptional(m)
+				require.NoError(t, collectCycle(t, c, t.Context()))
+			}
+
+			reader := c.MetricStore().Read(metrix.ReadRaw())
+			for metric, want := range tc.want {
+				got, ok := reader.Value(metric, nil)
+				require.True(t, ok, metric)
+				assert.Equal(t, want, got, metric)
+			}
+
+			if tc.err != nil {
+				expectAllMetrics(m)
+				require.NoError(t, collectCycle(t, c, t.Context()), "the next cycle recovers")
+			}
+		})
+	}
 }
 
 func TestCollector_Replication(t *testing.T) {
