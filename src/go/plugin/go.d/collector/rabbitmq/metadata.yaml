@@ -14,6 +14,8 @@ modules:
       keywords:
         - rabbitmq
         - message brokers
+        - amqp
+        - message queue
       related_resources:
         integrations:
           list: []
@@ -22,45 +24,86 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          Monitor RabbitMQ cluster activity, node health, message rates, and queue depth.
-        method_description: |
-          The collector uses the RabbitMQ [management plugin](https://www.rabbitmq.com/management.html) HTTP API.
-          At startup it checks `/api/whoami`. For accounts with the `administrator` tag, it also reads
-          `/api/definitions` once to identify the cluster.
+          Monitor a RabbitMQ cluster through its management API: the messages, connections, channels, consumers, queues, and exchanges of the whole cluster, the health and resource use of every node, the traffic between nodes, and the state and messages of every virtual host. You can also chart the state and messages of every queue.
 
-          Each poll reads `/api/overview`, `/api/nodes`, and `/api/vhosts` in order.
-          Enable `collect_queues_metrics` to include `/api/queues`.
+          One job covers the whole cluster, because the management API of any node reports all nodes, virtual hosts, and queues. Monitor each cluster with one job, not each of its nodes.
+        method_description: |
+          Every time Netdata collects data, it sends three requests to the RabbitMQ management API, on port 15672 by default: `GET /api/overview` for the cluster totals, `GET /api/nodes` for the nodes and their cluster links, and `GET /api/vhosts` for the virtual hosts. With `collect_queues_metrics` enabled, it also sends `GET /api/queues`. When a job starts, it sends `GET /api/whoami` to check the user and, if the user has the `administrator` tag, `GET /api/definitions` for the cluster ID and name. Netdata only reads and changes nothing in RabbitMQ.
+
+          It logs in with HTTP basic authentication, by default as the `guest` user with the password `guest`, or with a bearer token that the RabbitMQ OAuth 2.0 plugin accepts.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
         description: |
-          The account needs read access to all enabled endpoints. Without the `administrator` tag, the
-          collector skips `/api/definitions` and leaves the cluster ID and name empty.
+          | Permission | Needed when |
+          |---|---|
+          | RabbitMQ user with the `monitoring` tag | Always. See Prerequisites. |
+          | A permission entry of the user in each virtual host, even with empty patterns | For queue charts. RabbitMQ lists only the queues of the virtual hosts in which the user has permissions. |
+          | The `administrator` tag instead of `monitoring` | For the values of the `cluster_id` and `cluster_name` labels. |
+          | Read access of the `netdata` user to the files in `bearer_token_file`, `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
       default_behavior:
         auto_detection:
           description: |
-            When enabled, these service discovery rules create HTTP jobs for matching targets.
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates them automatically:
 
-            - The local listener rule in `go.d/sd/net_listeners.conf` matches port `15672` or a process command line containing `rabbitmq`.
-            - The Docker rule in `go.d/sd/docker.conf` matches private port `15672` or a RabbitMQ image.
+            - The `net_listeners` discoverer matches processes that listen on port 15672 or have `rabbitmq` in their command line, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
+            - The `docker` discoverer matches containers that expose port 15672 or use a `rabbitmq` image, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
+
+            These jobs log in as the `guest` user, without queue metrics. RabbitMQ creates the `guest` user with the `administrator` tag. Its packages let it log in only from localhost, while its official Docker image lets it log in from any address. If you removed the `guest` user or changed its password, the discovered jobs fail to start: add a job yourself with the user from Prerequisites.
+
+            Both rules can also match the other ports of RabbitMQ, such as the AMQP port 5672. The jobs for those ports fail to start with the `malformed HTTP response` error in Troubleshooting.
         limits:
           description: |
-            If a request fails during collection, the poll stops. Earlier readings remain available and the other
-            charts show gaps. A complete poll removes charts for entities that have disappeared.
-
-            Use distinct names for nodes, virtual hosts, and queues. Names such as `app.one` and `app_one` can
-            produce the same chart ID. Only one of the conflicting entities is shown and the collector logs a warning.
+            - Netdata sends the requests in the order `/api/overview`, `/api/nodes`, `/api/vhosts`, `/api/queues`, and stops at the first one that fails during collection. The charts of that request and of the requests after it show gaps until the next successful collection.
+            - Netdata builds chart IDs from names: it replaces dots, spaces, and backslashes with `_`, and drops apostrophes. Nodes, virtual hosts, or queues whose names differ only in these characters, such as `app.one` and `app_one`, get the same chart ID: only the first one has charts, and Netdata logs a warning.
+            - Queue charts show only the queues of the virtual hosts in which the user has permissions.
         performance_impact:
-          description: ""
+          description: |
+            Netdata sends three requests every second by default, four with queue metrics. RabbitMQ updates most of these statistics every 5 seconds (`collect_statistics_interval`), so with `update_every: 5` the charts lose little detail and RabbitMQ answers a fifth of the requests.
+
+            The response of `/api/queues` grows by roughly 1 KB with every queue, and every queue adds three charts. With thousands of queues, building the response costs RabbitMQ noticeable CPU, and it can take longer than `timeout`. Enable `collect_queues_metrics` only when you need queue charts.
+
+            For a user with the `administrator` tag, the job also downloads the definitions of the whole broker once when it starts. They grow with the number of users, queues, exchanges, and bindings.
     setup:
       prerequisites:
         list:
-          - title: Enable management plugin.
+          - title: Enable the management plugin
             description: |
-              The management plugin is included in the RabbitMQ distribution, but disabled.
-              To enable see [Management Plugin](https://www.rabbitmq.com/management.html#getting-started) documentation.
+              The management API comes with RabbitMQ, but it is off by default. Enable it on the node that Netdata connects to. It then serves the API on port 15672:
+
+              ```bash
+              sudo rabbitmq-plugins enable rabbitmq_management
+              ```
+
+              In a cluster, the other nodes need at least the `rabbitmq_management_agent` plugin to report their statistics. The official RabbitMQ Docker images whose tag contains `management` have the plugin enabled.
+          - title: Create a RabbitMQ user for Netdata
+            description: |
+              1. Create a user with the `monitoring` tag. Replace `NETDATA_PASSWORD` with a password of your choice:
+
+                 ```bash
+                 sudo rabbitmqctl add_user netdata 'NETDATA_PASSWORD'
+                 sudo rabbitmqctl set_user_tags netdata monitoring
+                 ```
+
+                 The `monitoring` tag lets the user read the statistics of the nodes, virtual hosts, and connections, but not messages.
+
+              2. For queue charts, add a permission entry for the user in every virtual host whose queues you want to chart. Empty patterns give no access to queues and exchanges, but RabbitMQ then lists the queues to the user. For the default virtual host `/`:
+
+                 ```bash
+                 sudo rabbitmqctl set_permissions -p / netdata '' '' ''
+                 ```
+
+              3. Check that the user can read the nodes. The answer must be a JSON list of nodes, not a `not_authorised` error:
+
+                 ```bash
+                 curl -u netdata http://127.0.0.1:15672/api/nodes
+                 ```
+
+              4. Set `username` and `password` in the job.
+
+              For the values of the `cluster_id` and `cluster_name` labels, the user needs the `administrator` tag instead of `monitoring`. That tag gives full control of RabbitMQ, including its users and permissions.
       configuration:
         file:
           name: go.d/rabbitmq.conf
@@ -71,115 +114,127 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
+              description: URL of the RabbitMQ management API.
               default_value: http://localhost:15672
               required: true
               group: Target
+              detailed_description: |
+                One job covers the whole cluster: the management API of any node reports every node, virtual host, and queue. If the management UI is served under a path prefix (`management.path_prefix`), include it, for example `http://127.0.0.1:15672/rabbitmq`. Netdata adds the API paths to it.
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds.
               default_value: 1
               required: false
               group: Target
-
-            - name: collect_queues_metrics
-              description: Collect per-vhost, per-queue metrics. May cause significant overhead if many queues exist.
-              default_value: no
-              required: false
-              group: Metrics Selection
+              detailed_description: |
+                Accepts decimals, for example `1.5`. With many queues and `collect_queues_metrics` enabled, `/api/queues` can take longer than the default.
 
             - name: username
-              description: Username for Basic HTTP authentication.
-              default_value: "guest"
+              description: Username for HTTP basic authentication.
+              default_value: guest
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                The user needs the `monitoring` tag. With only the `management` tag, the job fails to start. RabbitMQ packages let the default `guest` user log in only from localhost. See Prerequisites.
             - name: password
-              description: Password for Basic HTTP authentication.
-              default_value: "guest"
+              description: Password for HTTP basic authentication.
+              default_value: guest
               required: false
-              group: HTTP Auth
+              group: Auth
             - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
+              description: Path to a file with a bearer token for HTTP authentication. It takes priority over the username and password.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                RabbitMQ accepts a JSON Web Token as the bearer token when its [OAuth 2.0 plugin](https://www.rabbitmq.com/docs/oauth2) (`rabbitmq_auth_backend_oauth2`) is enabled. The token must grant the `monitoring` tag. Netdata sends the content of the file in the `Authorization` header. It reads the file before every request, so it uses a new token without a restart.
+
+                Outside Kubernetes, a missing file under `/var/run/secrets/` is not an error: Netdata sends the request without a token.
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
+              detailed_description: |
+                If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
-            - name: method
-              description: HTTP method to use.
-              default_value: "GET"
-              required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
-              required: false
-              group: Request
             - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
+              description: HTTP headers to add to every request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.
               default_value: ""
               required: false
               group: Request
+              detailed_description: |
+                A map of header names and values, for example a header that a reverse proxy in front of RabbitMQ expects:
+
+                ```yaml
+                headers:
+                  X-Api-Key: ${env:RABBITMQ_PROXY_KEY}
+                ```
+
+                See [secrets](/src/collectors/SECRETS.md) for the other ways to refer to a secret.
             - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
-              default_value: no
-              required: false
-              group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
+              description: Treat a redirect as an error instead of following it.
               default_value: no
               required: false
               group: Request
 
+            - name: collect_queues_metrics
+              description: Add status, message count, and message rate charts for every queue.
+              default_value: no
+              required: false
+              group: Queues
+              detailed_description: |
+                Each queue gets three charts, and RabbitMQ builds the list of all queues on every collection: on a broker with thousands of queues, this costs it noticeable CPU and Netdata many charts. RabbitMQ lists only the queues of the virtual hosts in which the user has permissions; an empty permission entry is enough (see Prerequisites).
+
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+              detailed_description: |
+                RabbitMQ updates most statistics every 5 seconds, so `5` keeps almost all detail with a fifth of the requests.
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set it if RabbitMQ can start later than Netdata. Without retries, a job that fails to start stays failed until it is restarted.
+
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -196,48 +251,193 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: An example configuration.
+              description: RabbitMQ on the same host, with the user from Prerequisites. The password comes from the environment of the Netdata service.
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:15672
-            - name: Basic HTTP auth
-              description: Local server with basic HTTP authentication.
+                    username: netdata
+                    password: ${env:RABBITMQ_PASSWORD}
+            - name: Queue charts
+              description: Adds charts for every queue. The user needs a permission entry in each virtual host whose queues you want to chart (see Prerequisites).
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:15672
-                    username: admin
-                    password: password
-            - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
+                    username: netdata
+                    password: ${env:RABBITMQ_PASSWORD}
+                    collect_queues_metrics: yes
+            - name: HTTPS with a private CA
+              description: For a certificate that your own certificate authority signed. RabbitMQ serves the management API over HTTPS on port 15671 when you configure `management.ssl`.
+              config: |
+                jobs:
+                  - name: internal
+                    url: https://rabbitmq.example.com:15671
+                    username: netdata
+                    password: ${env:RABBITMQ_PASSWORD}
+                    tls_ca: /etc/ssl/certs/internal-ca.pem
+            - name: Several clusters
+              description: One job for each cluster, with the address of any of its nodes.
+              config: |
+                jobs:
+                  - name: orders
+                    url: http://rmq-orders.example.com:15672
+                    username: netdata
+                    password: ${env:RABBITMQ_ORDERS_PASSWORD}
 
-                Local and remote instances.
-              config: |
-                jobs:
-                  - name: local
-                    url: http://127.0.0.1:15672
-
-                  - name: remote
-                    url: http://192.0.2.0:15672
+                  - name: billing
+                    url: http://rmq-billing.example.com:15672
+                    username: netdata
+                    password: ${env:RABBITMQ_BILLING_PASSWORD}
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "error on HTTP request to '`url`/api/whoami': Get \"`url`/api/whoami\": dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at the address and port in `url`. RabbitMQ is down, its management plugin is not enabled, or the management API uses another port. If Netdata runs in a container, `127.0.0.1` is the container itself, not the host.
+            fix: |
+              Enable the management plugin as described in Prerequisites, and check the ports that RabbitMQ listens on:
+
+              ```bash
+              sudo rabbitmq-diagnostics listeners
+              ```
+
+              Set the port of the `http` listener in `url`. If RabbitMQ starts later than Netdata, also set `autodetection_retry`.
+          - error: "error on HTTP request to '`url`/api/whoami': Get \"`url`/api/whoami\": net/http: HTTP/1.x transport connection broken: malformed HTTP response \"AMQP\\x03\\x01\\x00\\x00\""
+            cause: |
+              `url` points at the AMQP port of RabbitMQ, 5672 by default, instead of its management API. Service discovery can create such jobs, because its rules match every port of RabbitMQ.
+            fix: |
+              Set the port of the management API in `url`, 15672 by default. You can ignore the failed jobs of service discovery when another job collects the cluster.
+          - error: "error on HTTP request to '`url`/api/whoami': Get \"`url`/api/whoami\": context deadline exceeded"
+            cause: |
+              RabbitMQ did not answer within `timeout`. The address is wrong, a firewall drops the requests, or RabbitMQ is too busy to answer in time. The same problem can also read `request canceled` and end with `(Client.Timeout exceeded while awaiting headers)`, and it can name the other API paths.
+            fix: |
+              Send the request from the Netdata host, and see how long it takes:
+
+              ```bash
+              curl -u netdata -w '%{time_total}\n' -o /dev/null http://127.0.0.1:15672/api/overview
+              ```
+
+              If it succeeds but is slow, increase `timeout`. If it never finishes, check the address and the firewall.
+          - error: "error on HTTP request to '`url`/api/whoami': Get \"`url`/api/whoami\": dial tcp: lookup `host` on `resolver`: no such host"
+            cause: |
+              The Netdata host cannot resolve the host name in `url`.
+            fix: |
+              Correct the host name, or use the IP address of RabbitMQ.
+          - error: "error on HTTP request to '`url`/api/whoami': Get \"`url`/api/whoami\": http: server gave HTTP response to HTTPS client"
+            cause: |
+              `url` starts with `https://`, but the port serves plain HTTP. RabbitMQ serves the management API over HTTPS on another port, 15671 by convention, and only when you configure it.
+            fix: |
+              Use `http://` in `url`, or the HTTPS port of the management API.
+          - error: "error on HTTP request to '`url`/api/whoami': Get \"`url`/api/whoami\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              RabbitMQ uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
+            fix: |
+              Set `tls_ca` to the certificate of the authority that signed the RabbitMQ certificate. For a self-signed certificate, set it to the certificate itself. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then sends the credentials to any server that answers at `url`, even one that poses as RabbitMQ.
+          - error: "GET '`url`/api/whoami' returned HTTP status code: 401 (error 'not_authorized', reason 'Not_Authorized')"
+            cause: |
+              RabbitMQ does not know the user in `username`, or `password` is wrong.
+            fix: |
+              Check the credentials with the command in Prerequisites, and correct them in the job.
+          - error: "GET '`url`/api/whoami' returned HTTP status code: 401 (error 'not_authorised', reason 'User can only log in via localhost')"
+            when: |
+              The job logs in as `guest`, as the jobs that service discovery creates.
+            cause: |
+              RabbitMQ lets the `guest` user log in only from localhost, and Netdata connects from another address.
+            fix: |
+              Create a user for Netdata as described in Prerequisites, and set its `username` and `password` in the job.
+          - error: "GET '`url`/api/whoami' returned HTTP status code: 401 (error 'not_authorised', reason 'Not management user')"
+            cause: |
+              The user has no tag that allows access to the management API.
+            fix: |
+              Give the user the `monitoring` tag:
+
+              ```bash
+              sudo rabbitmqctl set_user_tags netdata monitoring
+              ```
+          - error: "GET '`url`/api/nodes' returned HTTP status code: 401 (error 'not_authorised', reason 'Not monitor user')"
+            cause: |
+              The user has the `management` tag, which does not include the statistics of the nodes. The job does not start.
+            fix: |
+              Give the user the `monitoring` tag. The command replaces the tags of the user:
+
+              ```bash
+              sudo rabbitmqctl set_user_tags netdata monitoring
+              ```
+          - error: "GET '`url`/api/whoami' returned HTTP status code: 404 (error 'not_found', reason 'Not Found')"
+            cause: |
+              RabbitMQ answers at `url`, but not with the management API. `url` contains a path, or misses the path prefix that `management.path_prefix` sets.
+            fix: |
+              Set `url` to the address of the management UI, with its path prefix if it has one, such as `http://127.0.0.1:15672/rabbitmq`.
+          - error: "GET '`url`/api/whoami' returned HTTP status code: 404"
+            cause: |
+              Another web server answers at `url`.
+            fix: |
+              Set `url` to the address and port of the RabbitMQ management API.
+          - error: "error on parsing response from '`url`/api/whoami': invalid character `'<'` looking for beginning of value"
+            cause: |
+              Another web server answers at `url`, with an HTML page.
+            fix: |
+              Set `url` to the address and port of the RabbitMQ management API.
+          - error: "not the RabbitMQ management API: '/api/whoami' returned no user name"
+            cause: |
+              The server at `url` answers with JSON, but without the user that RabbitMQ reports. `url` points at another service.
+            fix: |
+              Set `url` to the address and port of the RabbitMQ management API.
+          - error: "user '`username`' has no 'administrator' tag: the cluster_id and cluster_name labels stay empty"
+            cause: |
+              The user cannot read the definitions that hold the cluster ID and name. Netdata collects all metrics, without these label values.
+            fix: |
+              Ignore the message, or give the user the `administrator` tag, which also gives it full control of RabbitMQ.
+          - error: "skipping `entity`: its chart ID is taken by `entity`"
+            cause: |
+              Two nodes, virtual hosts, or queues have names that differ only in dots, spaces, backslashes, or apostrophes, such as the virtual hosts `app.one` and `app_one`. They get the same chart ID, and only the first one has charts. Netdata logs this warning at most once an hour.
+            fix: |
+              Rename one of them in RabbitMQ.
+          - error: "incomplete RabbitMQ poll: `reason`"
+            cause: |
+              A request after `/api/overview` failed during collection. The charts of that request and of the requests after it show gaps. With many queues, `/api/queues` can take longer than `timeout`. Netdata logs this warning at most once an hour.
+            fix: |
+              The reason names the request. For a timeout of `/api/queues`, increase `timeout`, or disable `collect_queues_metrics`.
+          - error: "check configuration: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `127.0.0.1:15672`, its port is not a number, or the user name or password in it contains a special character such as `/` or `%`. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://` or `https://`. If it contains a user name and password, remove them and set `username` and `password` instead.
+          - error: "check configuration: bearer token file: open \"`path`\": `reason`"
+            cause: |
+              The file in `bearer_token_file` does not exist on the Netdata host or in the Netdata container, or the `netdata` user cannot read it.
+            fix: |
+              Create the file, correct the path, or give the `netdata` user read access. Then restart the job: it does not try again by itself.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart the job: it does not try again by itself.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed, and it uses a secret reference such as `${env:RABBITMQ_PASSWORD}`. Netdata hides the details of every error of such a job, because they can contain the secret.
+            fix: |
+              To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+          RabbitMQ updates most statistics every 5 seconds, so with the default `update_every` of 1 second the values change in steps.
+
+          A node that is down reports only its availability: its other charts show gaps, and its cluster link charts go away. Charts of nodes, virtual hosts, and queues that RabbitMQ no longer reports go away after the next complete collection.
+
+          The charts of a queue belong to the node that hosts it, for a replicated queue its leader. When the queue moves to another node, it gets new charts.
       availability: []
       scopes:
         - name: cluster
-          description: These metrics refer to the RabbitMQ Cluster.
+          description: These metrics refer to the whole RabbitMQ cluster.
           labels:
             - name: cluster_id
-              description: Unique identifier for the cluster, automatically assigned by RabbitMQ.
+              description: ID that RabbitMQ assigns to the cluster. Empty when the user has no `administrator` tag, and `unknown` when the definitions of RabbitMQ do not include it, as on RabbitMQ 4.4.
             - name: cluster_name
-              description: User-defined name of the cluster as set using `rabbitmqctl set_cluster_name`. If not set, it will be "unset".
+              description: Name of the cluster, set with `rabbitmqctl set_cluster_name`. Empty when the user has no `administrator` tag, and `unset` when the name was never set.
           metrics:
             - name: rabbitmq.messages_count
               description: Messages
@@ -297,14 +497,14 @@ modules:
                 - name: deleted
                 - name: declared
         - name: node
-          description: These metrics refer to the RabbitMQ node.
+          description: These metrics refer to a node of the cluster.
           labels:
             - name: cluster_id
-              description: Unique identifier for the cluster, automatically assigned by RabbitMQ.
+              description: ID that RabbitMQ assigns to the cluster. Empty when the user has no `administrator` tag, and `unknown` when the definitions of RabbitMQ do not include it, as on RabbitMQ 4.4.
             - name: cluster_name
-              description: User-defined name of the cluster as set using `rabbitmqctl set_cluster_name <NAME>`. If not set, it will be "unset".
+              description: Name of the cluster, set with `rabbitmqctl set_cluster_name`. Empty when the user has no `administrator` tag, and `unset` when the name was never set.
             - name: node
-              description: Name of the node.
+              description: Name of the RabbitMQ node, such as `rabbit@host1`.
           metrics:
             - name: rabbitmq.node_avail_status
               description: Node Availability Status
@@ -377,16 +577,16 @@ modules:
               dimensions:
                 - name: uptime
         - name: cluster peer
-          description: Each link connects a RabbitMQ node to a peer in the cluster.
+          description: These metrics refer to the link from a node to another node of the cluster.
           labels:
             - name: cluster_id
-              description: Unique identifier for the cluster, automatically assigned by RabbitMQ.
+              description: ID that RabbitMQ assigns to the cluster. Empty when the user has no `administrator` tag, and `unknown` when the definitions of RabbitMQ do not include it, as on RabbitMQ 4.4.
             - name: cluster_name
-              description: User-defined name of the cluster as set using `rabbitmqctl set_cluster_name <NAME>`. If not set, it will be "unset".
+              description: Name of the cluster, set with `rabbitmqctl set_cluster_name`. Empty when the user has no `administrator` tag, and `unset` when the name was never set.
             - name: node
-              description: Name of the node.
+              description: Name of the RabbitMQ node, such as `rabbit@host1`.
             - name: peer
-              description: Name of the remote node in the cluster.
+              description: Name of the other node of the link.
           metrics:
             - name: rabbitmq.node_peer_cluster_link_traffic
               description: Node Cluster Link Peer Traffic
@@ -396,12 +596,12 @@ modules:
                 - name: received
                 - name: sent
         - name: vhost
-          description: These metrics refer to the virtual host.
+          description: These metrics refer to a virtual host. Its status is `partial` when it runs on some nodes only.
           labels:
             - name: cluster_id
-              description: Unique identifier for the cluster, automatically assigned by RabbitMQ.
+              description: ID that RabbitMQ assigns to the cluster. Empty when the user has no `administrator` tag, and `unknown` when the definitions of RabbitMQ do not include it, as on RabbitMQ 4.4.
             - name: cluster_name
-              description: User-defined name of the cluster as set using `rabbitmqctl set_cluster_name <NAME>`. If not set, it will be "unset".
+              description: Name of the cluster, set with `rabbitmqctl set_cluster_name`. Empty when the user has no `administrator` tag, and `unset` when the name was never set.
             - name: vhost
               description: Name of the virtual host.
           metrics:
@@ -434,20 +634,20 @@ modules:
                 - name: redeliver
                 - name: return_unroutable
         - name: queue
-          description: Each queue belongs to a virtual host and appears when `collect_queues_metrics` is enabled.
+          description: These metrics refer to a queue. They appear when `collect_queues_metrics` is enabled.
           labels:
             - name: cluster_id
-              description: Unique identifier for the cluster, automatically assigned by RabbitMQ.
+              description: ID that RabbitMQ assigns to the cluster. Empty when the user has no `administrator` tag, and `unknown` when the definitions of RabbitMQ do not include it, as on RabbitMQ 4.4.
             - name: cluster_name
-              description: User-defined name of the cluster as set using `rabbitmqctl set_cluster_name <NAME>`. If not set, it will be "unset".
+              description: Name of the cluster, set with `rabbitmqctl set_cluster_name`. Empty when the user has no `administrator` tag, and `unset` when the name was never set.
             - name: node
-              description: Name of the node.
+              description: Node that hosts the queue, for a replicated queue its leader.
             - name: vhost
               description: Name of the virtual host.
             - name: queue
               description: Name of the queue.
             - name: type
-              description: Queue type reported by RabbitMQ, such as `classic` or `quorum`.
+              description: "Queue type: `classic`, `quorum`, or `stream`."
           metrics:
             - name: rabbitmq.queue_status
               description: Queue status
