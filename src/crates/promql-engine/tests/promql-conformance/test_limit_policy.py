@@ -137,7 +137,3 @@ class LimitPolicyTests(unittest.TestCase):
             expected_policy(raw, declared, outer)
         with self.assertRaises(ValueError):
             expected_policy({"results": raw["results"][:-2]}, declared, outer)
-
-
-if __name__ == "__main__":
-    unittest.main()

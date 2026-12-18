@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Capture original boolean sorting/heap operations with immutable source bindings."""
 import argparse
 import json

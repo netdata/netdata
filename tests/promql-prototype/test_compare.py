@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Exercise the raw-bit report independently of evaluator outputs."""
 import unittest
 

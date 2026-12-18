@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Qualify eight declared 9.A OR boundaries without losing derived Matrix flags."""
 
 import argparse

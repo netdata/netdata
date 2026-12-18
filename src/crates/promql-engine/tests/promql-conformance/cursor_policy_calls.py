@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Qualify cursor originals and the approved physical-Seek reachability policy."""
 import reference_json
 

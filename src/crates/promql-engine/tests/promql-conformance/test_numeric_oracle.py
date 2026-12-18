@@ -98,7 +98,3 @@ class NumericReferenceTests(unittest.TestCase):
         for index, (original, compact) in enumerate(zip(histograms, compacted)):
             with self.subTest(index=index):
                 self.assertTrue(compare(document(original), document(compact), [{"id": "histogram"}])["semantic_pass"])
-
-
-if __name__ == "__main__":
-    unittest.main()

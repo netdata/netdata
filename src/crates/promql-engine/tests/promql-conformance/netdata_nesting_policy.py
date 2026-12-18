@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Build the separate DESIGN §9 reference. Only Go map-to-series assembly is ordered."""
 
 import argparse

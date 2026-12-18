@@ -135,7 +135,3 @@ class EvaluationCaptureMutationTests(unittest.TestCase):
         self.assertEqual(
             source_commands(root), {"testdata/synthetic.test:1": "instant", "testdata/synthetic.test:2": "range"}
         )
-
-
-if __name__ == "__main__":
-    unittest.main()

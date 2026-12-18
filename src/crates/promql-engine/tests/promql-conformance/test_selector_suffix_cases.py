@@ -94,7 +94,3 @@ class SuffixCoverageTests(unittest.TestCase):
                     row["warnings"] = ["ZXh0cmE="]
                 with self.assertRaises(ValueError):
                     suffix.validate_original(data)
-
-
-if __name__ == "__main__":
-    unittest.main()

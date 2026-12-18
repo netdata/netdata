@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Source-defined prefix combinations through complete PromQL selectors."""
 import json
 from pathlib import Path

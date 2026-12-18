@@ -275,7 +275,3 @@ class LimitHarness(unittest.TestCase):
             with self.assertRaises(ValueError):
                 limit_calls.capture("upstream", "sampler")
             capture.assert_not_called()
-
-
-if __name__ == "__main__":
-    unittest.main()

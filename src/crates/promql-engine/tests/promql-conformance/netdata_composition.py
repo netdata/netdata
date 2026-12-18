@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Replay the private HTTP composition sweep on deterministic Netdata-shaped series."""
 import reference_json
 

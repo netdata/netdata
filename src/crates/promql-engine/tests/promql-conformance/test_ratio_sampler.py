@@ -318,7 +318,3 @@ class SamplerDeclarationTests(unittest.TestCase):
             {"fffffffffffffbff", "fffffffffffffc00", "ffffffffffffffff"}
             <= {row["hash"] for row in primitive}
         )
-
-
-if __name__ == "__main__":
-    unittest.main()

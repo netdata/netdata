@@ -148,7 +148,3 @@ class StatisticReferenceTests(unittest.TestCase):
         actual["less_than_positive_infinity"] = 1
         with self.assertRaises(ValueError):
             validate_outcome(row["mode"], row["request"], actual)
-
-
-if __name__ == "__main__":
-    unittest.main()

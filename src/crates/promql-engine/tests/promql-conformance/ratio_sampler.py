@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Capture the pinned label sampler and its separately identified uint64 primitive."""
 
 import argparse

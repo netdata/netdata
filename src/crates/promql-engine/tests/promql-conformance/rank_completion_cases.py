@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Additive complete queries for early and full-depth temporal rank selection."""
 
 import struct

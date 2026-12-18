@@ -227,7 +227,3 @@ class NativeSourceContractTests(unittest.TestCase):
         changed["results"][0]["warnings"] = ["bm90ZQ=="]
         with self.assertRaises(ValueError):
             qualify_outcomes([source], changed, [outcome], "native-checked")
-
-
-if __name__ == "__main__":
-    unittest.main()

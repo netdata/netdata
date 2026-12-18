@@ -145,7 +145,3 @@ class TrimReferenceTests(unittest.TestCase):
                     changed["histogram"]["cases"].append(rows.pop())
                 with self.assertRaises(ValueError):
                     validate_cases(changed, self.ledger)
-
-
-if __name__ == "__main__":
-    unittest.main()

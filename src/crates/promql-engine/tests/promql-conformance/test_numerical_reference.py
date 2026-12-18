@@ -87,7 +87,3 @@ class NumericalReferenceTests(unittest.TestCase):
     def test_close_keeps_its_original_tolerance_separate_from_veryclose(self):
         self.assertTrue(assertion_matches("3ff0000000000000", "3ff0000000000010", "close"))
         self.assertFalse(assertion_matches("3ff0000000000000", "3ff0000000000010", "veryclose"))
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Execute every captured expression; unsupported paths remain open qualification."""
 import argparse
 import base64

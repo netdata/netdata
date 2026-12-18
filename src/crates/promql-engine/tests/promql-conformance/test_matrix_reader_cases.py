@@ -131,7 +131,3 @@ class MatrixReaderCasesTests(unittest.TestCase):
                 )
                 if ":initial-next:" in row["request"]["id"]:
                     self.assertEqual(row["faults"]["m"]["next_times"], [1000])
-
-
-if __name__ == "__main__":
-    unittest.main()

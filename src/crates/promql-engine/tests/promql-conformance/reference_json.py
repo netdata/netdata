@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Read conformance reference documents in their stored representation."""
 import gzip
 import hashlib

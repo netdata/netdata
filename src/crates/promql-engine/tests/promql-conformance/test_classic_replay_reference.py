@@ -56,7 +56,3 @@ class ReplayReferenceTests(unittest.TestCase):
         self.assertEqual(calls[0]["request"]["buckets"], self.buckets)
         self.assertEqual(calls[1]["request"]["buckets"], altered)
         self.assertIsNot(calls[1]["request"]["buckets"], self.buckets)
-
-
-if __name__ == "__main__":
-    unittest.main()

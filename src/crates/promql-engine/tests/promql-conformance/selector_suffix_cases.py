@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Original suffix and optional-character tables through complete selectors."""
 import json
 from pathlib import Path

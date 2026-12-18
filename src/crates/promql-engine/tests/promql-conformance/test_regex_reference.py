@@ -157,7 +157,3 @@ class RegexReferenceTests(unittest.TestCase):
         (task / "prometheus/unlisted.go").write_bytes(b"unlisted source")
         with self.assertRaises(ValueError):
             verify_extras(task / "prometheus", manifests["prometheus"], reference.HOOKS["prometheus"])
-
-
-if __name__ == "__main__":
-    unittest.main()

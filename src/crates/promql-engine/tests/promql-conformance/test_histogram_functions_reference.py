@@ -205,7 +205,3 @@ class HistogramFunctionReferenceTests(unittest.TestCase):
         actual["annotations"] = []
         with self.assertRaises(ValueError):
             validate_outcome(row["request"], actual)
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -99,7 +99,3 @@ class CountValuesCaseTests(unittest.TestCase):
             changed["cases"][0]["result"]["error"].pop(field)
             with self.subTest(field=field), self.assertRaises(ValueError):
                 checked_original(changed, inputs)
-
-
-if __name__ == "__main__":
-    unittest.main()

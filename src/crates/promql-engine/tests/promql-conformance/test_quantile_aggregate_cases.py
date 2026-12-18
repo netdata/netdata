@@ -110,7 +110,3 @@ class QuantileAggregateCases(unittest.TestCase):
         other = next(row for row in rows if row["request"]["id"].endswith(":0:3") and "p" in row["faults"])
         selected["faults"]["p"]["set_error"] = "changed"
         self.assertEqual(other["faults"]["p"]["set_error"], "selection fault")
-
-
-if __name__ == "__main__":
-    unittest.main()

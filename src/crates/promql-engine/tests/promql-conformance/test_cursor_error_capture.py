@@ -74,7 +74,3 @@ class CursorErrorCapture(unittest.TestCase):
             self.assertRaisesRegex(ValueError, "artifact roster"),
         ):
             cursor_calls.load_reference(cursor_calls.HERE, [], construction_errors=True)
-
-
-if __name__ == "__main__":
-    unittest.main()

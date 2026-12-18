@@ -79,7 +79,3 @@ class CaptureMutationTests(unittest.TestCase):
         data["expressions"][0]["errors"][0]["query_ref"] = "other"
         with self.assertRaises(ValueError):
             validate_frontend(data)
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -143,7 +143,3 @@ class PrefixCoverageTests(unittest.TestCase):
         prefix.validate_generated(dataset, requests)
         self.assertTrue(prefix.validate_original(original())["bitwise_pass"])
         self.assertTrue(prefix.compare_candidate(original(), packets())["bitwise_pass"])
-
-
-if __name__ == "__main__":
-    unittest.main()

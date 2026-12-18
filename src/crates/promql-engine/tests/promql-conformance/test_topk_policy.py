@@ -103,7 +103,3 @@ class SelectionPolicy(unittest.TestCase):
         original["results"].pop(24)
         with self.assertRaisesRegex(ValueError, "incomplete"):
             expected_policy(original, declared, outer)
-
-
-if __name__ == "__main__":
-    unittest.main()

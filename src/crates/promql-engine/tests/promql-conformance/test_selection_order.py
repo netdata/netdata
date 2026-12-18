@@ -50,7 +50,3 @@ class SelectionOrderTests(unittest.TestCase):
         changed["actual"]["items"][0]["bits"] = request["replacement"]
         with self.assertRaises(ValueError):
             outcomes(json.dumps(changed).encode(), [request])
-
-
-if __name__ == "__main__":
-    unittest.main()

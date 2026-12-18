@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Capture and strictly compare LIMIT queries declared from source sampler controls."""
 
 import argparse

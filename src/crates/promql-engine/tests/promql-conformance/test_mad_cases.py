@@ -126,7 +126,3 @@ class MadCases(unittest.TestCase):
             ],
             [{b"job": b"same"}, {b"job": b"same"}],
         )
-
-
-if __name__ == "__main__":
-    unittest.main()

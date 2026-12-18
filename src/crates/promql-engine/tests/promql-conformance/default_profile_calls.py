@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Capture and compare default-profile stable execution and optional rejections."""
 
 import argparse

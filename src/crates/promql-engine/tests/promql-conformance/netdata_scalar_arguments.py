@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Cross scalar-argument positions with typed scalar-producing paths on pinned Go."""
 import argparse
 import gzip

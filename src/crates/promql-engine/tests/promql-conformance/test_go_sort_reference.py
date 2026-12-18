@@ -50,7 +50,3 @@ class SortReferenceTests(unittest.TestCase):
         altered[0]["id"] = "unknown"
         with self.assertRaises(ValueError):
             compare_outcomes(self.reference, altered)
-
-
-if __name__ == "__main__":
-    unittest.main()

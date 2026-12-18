@@ -64,7 +64,3 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(expressions[0]["labels"], {"scope": "test"})
         self.assertEqual(expressions[1]["query"], "test:rate:5m > 1")
         self.assertEqual([e["group_index"] for e in expressions], [0, 1])
-
-
-if __name__ == "__main__":
-    unittest.main()

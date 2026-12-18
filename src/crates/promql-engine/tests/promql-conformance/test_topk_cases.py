@@ -50,7 +50,3 @@ class SelectionCases(unittest.TestCase):
         original = next(row for row in rows if "set-fault-topk-scalar(p)-p" in row["request"]["id"])
         selected["faults"]["m"]["set_error"] = "mutated"
         self.assertEqual(original["faults"], {"p": {"set_error": "selection fault"}})
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Qualify the declared LIMIT COUNT maps under approved label-byte order."""
 
 import argparse

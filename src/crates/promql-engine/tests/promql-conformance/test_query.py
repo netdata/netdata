@@ -97,7 +97,3 @@ class QueryDispositionTests(unittest.TestCase):
             data["series"][0]["points"][0][kind]["negative_spans"][0]["Offset"] = 1
             with self.assertRaises(ValueError):
                 dataset_hex(data)
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Qualify declared 9.A map boundaries through independently ordered Go child inputs."""
 import argparse
 import json

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Exercise tool selection and the complete instant-set caller records."""
 import copy
 import json
@@ -97,7 +96,3 @@ class CallerRecords(unittest.TestCase):
         # Even otherwise valid historical records cannot substitute for the current panel.
         with self.assertRaises(ValueError):
             c_embedding.native_records("missing-set", b"\n".join(json.dumps({}).encode() for _ in range(48)))
-
-
-if __name__ == "__main__":
-    unittest.main()

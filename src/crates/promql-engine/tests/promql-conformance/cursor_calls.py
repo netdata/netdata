@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Capture complete original cursor outcomes and qualify paged candidate replay."""
 import reference_json
 

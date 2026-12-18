@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Capture selection reducers through the unchanged source-bound query helper."""
 import argparse
 

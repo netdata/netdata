@@ -493,7 +493,3 @@ class ComparisonTests(unittest.TestCase):
         candidate[2]["time_ms"] = 0
         with self.assertRaises(ValueError):
             compare(reference, actual, self.cases)
-
-
-if __name__ == "__main__":
-    unittest.main()

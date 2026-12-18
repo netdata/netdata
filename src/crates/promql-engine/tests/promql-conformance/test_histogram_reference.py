@@ -245,7 +245,3 @@ class HistogramReferenceTests(unittest.TestCase):
                 captured["actual"][field]["count"] = output[0]["actual"][field]["count"]
                 with self.assertRaises(ValueError):
                     validate_cases(document, self.ledger["tables"])
-
-
-if __name__ == "__main__":
-    unittest.main()

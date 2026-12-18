@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Compare typed scalar trim execution errors and arithmetic/vector controls."""
 
 import argparse

@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Compare single-selector schedules and retained replay against unchanged Go."""
 
 import argparse

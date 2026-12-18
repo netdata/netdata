@@ -187,7 +187,3 @@ class ClassicReferenceTests(unittest.TestCase):
                 candidate["steps"][0]["result"]["quantile"][key] = value
                 with self.assertRaises(ValueError):
                     validate_outcome(row["mode"], row["request"], candidate)
-
-
-if __name__ == "__main__":
-    unittest.main()

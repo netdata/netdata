@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Generate and check the six public, exact hour-expression examples."""
 
 import argparse

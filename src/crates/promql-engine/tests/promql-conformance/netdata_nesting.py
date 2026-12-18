@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Generate typed aggregate/function/operator compositions on fixed single- and multi-series inputs."""
 import reference_json
 
