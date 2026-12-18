@@ -314,6 +314,11 @@ WHERE MESSAGE_QUEUE_LIBRARY = '%[1]s'
 }
 
 func buildActiveJobQuery(target activeJobTarget) string {
+	jobNumberFilter := ""
+	if target.Number != "*" {
+		jobNumberFilter = fmt.Sprintf("WHERE JOB_NUMBER = '%s'\n", target.Number)
+	}
+
 	return fmt.Sprintf(`
 SELECT
     JOB_NAME,
@@ -325,20 +330,15 @@ SELECT
     ELAPSED_CPU_TIME,
     ELAPSED_TIME,
     TEMPORARY_STORAGE,
-    CPU_PERCENTAGE,
-    ELAPSED_INTERACTIVE_TRANSACTIONS,
+    ELAPSED_CPU_PERCENTAGE AS CPU_PERCENTAGE,
+    ELAPSED_INTERACTION_COUNT AS ELAPSED_INTERACTIVE_TRANSACTIONS,
     ELAPSED_TOTAL_DISK_IO_COUNT,
     THREAD_COUNT
 FROM TABLE(QSYS2.ACTIVE_JOB_INFO(
     JOB_NAME_FILTER => '%[3]s',
-    SUBSYSTEM_LIST_FILTER => '*ALL',
-    CURRENT_USER_LIST_FILTER => '%[2]s',
-    JOB_STATUS_FILTER => '*ALL',
-    JOB_TYPE_LIST_FILTER => '*ALL',
-    DETAILED_INFO => 'BASIC'
+    CURRENT_USER_LIST_FILTER => '%[2]s'
 )) X
-WHERE JOB_NUMBER = '%[1]s'
-`, target.Number, target.User, target.Name)
+%[1]s`, jobNumberFilter, target.User, target.Name)
 }
 
 func buildJobQueueQuery(target queueTarget) string {

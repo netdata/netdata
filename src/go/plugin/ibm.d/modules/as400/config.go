@@ -100,6 +100,8 @@ type Config struct {
 	SubsystemSelector string `yaml:"collect_subsystems_matching,omitempty" json:"collect_subsystems_matching" ui:"group:Subsystems"`
 
 	// ActiveJobs lists active jobs to monitor, using fully-qualified job identifiers (JOB_NUMBER/USER/JOB_NAME).
+	// Use */USER/JOB_NAME to follow a single matching job across restarts.
+	// If multiple jobs match, the collector logs a warning and skips the sample.
 	// When empty, active job collection is disabled.
 	ActiveJobs []string `yaml:"active_jobs,omitempty" json:"active_jobs" ui:"group:Active Jobs"`
 
