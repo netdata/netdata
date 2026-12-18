@@ -34,7 +34,10 @@ Run these from this directory:
   test unless the user asks for one.
   - `tests/promql-conformance/c_embedding.py` builds only release profiles; the same rule applies to it.
   - When the user asks: add `--release`, or `--profile release-min` with `CARGO_PROFILE_RELEASE_MIN_PANIC=unwind`.
-- Conformance scripts: pass each helper program with `--binary` (dev build: `../target/debug/promql-*-fixture`,
+- Conformance: python3 -m pytest tests/promql-conformance. It builds the helper programs and the Prometheus oracle
+  itself (dev profile), skips a check whose input is missing and says why; `--promql-require all` turns a missing
+  input into a failure. The table of test groups is `tests/promql-conformance/test_conformance.py`.
+- Conformance scripts run by hand: pass each helper program with `--binary` (dev build: `../target/debug/promql-*-fixture`,
   from `cargo build --locked --features fixtures,qualification --bins`). No script builds or guesses one.
 - C/C++ embedding: python tests/promql-conformance/c_embedding.py --help.
 - Differential qualification: follow tests/promql-conformance/README.md and its pinned original-source inputs.

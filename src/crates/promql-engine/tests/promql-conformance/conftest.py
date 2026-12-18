@@ -1,0 +1,326 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""pytest driver for the PromQL conformance harness.
+
+One command runs every check: `python3 -m pytest tests/promql-conformance` from the crate directory.
+A check whose input is missing is reported as skipped with the reason. Name the inputs a run must have with
+`--promql-require` (or NETDATA_PROMQL_REQUIRE) and a missing one fails the run instead.
+"""
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+CRATE = HERE.parents[1]
+CONTRACT = json.loads((HERE / "contract.json").read_text())
+GO_VERSION = CONTRACT["rust_frontend"]["reference_go"]
+PROMETHEUS_MODULE = CONTRACT["reference"]["module"]
+HELPERS = ("query", "kernel", "frontend", "protocol")
+# What a run can lack. Each maps to the checks that need it through the `needs` of a test group.
+INPUTS = ("helpers", "go", "prometheus", "testdata", "rustfmt")
+
+
+def pytest_addoption(parser):
+    group = parser.getgroup("promql conformance")
+    group.addoption("--promql-require", default=os.environ.get("NETDATA_PROMQL_REQUIRE", ""),
+                    help="comma-separated inputs that must be present (" + ", ".join(INPUTS) + ", or all); "
+                         "a missing one fails instead of skipping")
+    group.addoption("--promql-helpers", default=os.environ.get("NETDATA_PROMQL_HELPERS"),
+                    help="directory holding the promql-*-fixture helper programs; "
+                         "default: build them with cargo in the dev profile")
+    group.addoption("--promql-pages", default="1,17,1024",
+                    help="page sizes the query replays use (default: 1,17,1024)")
+
+
+def pytest_configure(config):
+    required = {name.strip() for name in config.getoption("--promql-require").split(",") if name.strip()}
+    if "all" in required:
+        required = set(INPUTS)
+    unknown = required - set(INPUTS)
+    if unknown:
+        raise pytest.UsageError("--promql-require: unknown input " + ", ".join(sorted(unknown)))
+    if os.environ.get("NETDATA_PROMQL_TESTDATA_REQUIRED") == "1":
+        required.add("testdata")
+    if "testdata" in required:
+        # The unit tests ask reference_json for the test data themselves; this makes them fail instead of skip.
+        os.environ["NETDATA_PROMQL_TESTDATA_REQUIRED"] = "1"
+    try:
+        config.promql_pages = [int(page) for page in config.getoption("--promql-pages").split(",")]
+    except ValueError:
+        raise pytest.UsageError("--promql-pages: expected comma-separated integers") from None
+    config.promql_required = required
+
+
+def pytest_generate_tests(metafunc):
+    if "page_size" in metafunc.fixturenames:
+        pages = metafunc.config.promql_pages
+        metafunc.parametrize("page_size", pages, ids=[f"page{page}" for page in pages])
+
+
+@dataclass
+class Missing:
+    """Why an input is absent from this machine. The checks that need it are skipped, or fail when required."""
+    reason: str
+
+
+@dataclass
+class Broken:
+    """Why an input that is present could not be prepared. The checks that need it always fail."""
+    reason: str
+
+
+class ScriptFailed(pytest.fail.Exception):
+    """A harness script exited nonzero. Carries everything it printed."""
+
+    def __init__(self, message, output=""):
+        super().__init__(message, pytrace=False)
+        self.output = output
+
+
+class Toolbox:
+    """Locates the inputs once per session and runs harness scripts with them."""
+
+    def __init__(self, config):
+        self.config = config
+        self.env = os.environ.copy()
+        # The pinned Go decides its own root, and the scripts set the flags they need.
+        self.env.pop("GOROOT", None)
+        self.env.pop("GOFLAGS", None)
+        # The driver decides what a missing input means; a script must not skip quietly by itself.
+        self.env["NETDATA_PROMQL_TESTDATA_REQUIRED"] = "1"
+        self._found = {}
+        self._captures = {}
+
+    # -- inputs -----------------------------------------------------------------------------------------------
+
+    def need(self, *inputs):
+        """Let the calling test run only when every input is ready.
+
+        A broken input, or a missing one that was required, fails the test. Any other missing input skips it.
+        """
+        found = {name: self.find(name) for name in inputs}
+        failures = [f"{name}: {state.reason}" for name, state in found.items()
+                    if isinstance(state, Broken)
+                    or (isinstance(state, Missing) and name in self.config.promql_required)]
+        if failures:
+            pytest.fail("\n".join(failures), pytrace=False)
+        missing = [f"{name}: {state.reason}" for name, state in found.items() if isinstance(state, Missing)]
+        if missing:
+            pytest.skip("; ".join(missing))
+
+    def find(self, name):
+        if name not in self._found:
+            self._found[name] = getattr(self, "_find_" + name)()
+        return self._found[name]
+
+    def _find_helpers(self):
+        directory = self.config.getoption("--promql-helpers")
+        if directory is None:
+            if shutil.which("cargo") is None:
+                return Missing("cargo is not installed and --promql-helpers was not given")
+            build = subprocess.run(
+                ["cargo", "build", "--locked", "--features", "fixtures,qualification", "--bins",
+                 "--message-format=json-render-diagnostics"],
+                cwd=CRATE, capture_output=True, text=True)
+            if build.returncode:
+                return Broken("building the helper programs failed:\n" + build.stderr[-4000:])
+            programs = {}
+            for line in build.stdout.splitlines():
+                try:
+                    message = json.loads(line)
+                except ValueError:
+                    continue
+                if message.get("reason") == "compiler-artifact" and message.get("executable"):
+                    programs[message["target"]["name"]] = Path(message["executable"])
+        else:
+            programs = {f"promql-{name}-fixture": Path(directory).resolve() / f"promql-{name}-fixture"
+                        for name in HELPERS}
+        absent = [f"promql-{name}-fixture" for name in HELPERS
+                  if not programs.get(f"promql-{name}-fixture", Path("/nonexistent")).is_file()]
+        if absent:
+            return Broken("helper programs not found"
+                          + (f" in {directory}" if directory else " after the build") + ": " + ", ".join(absent))
+        return {name: programs[f"promql-{name}-fixture"] for name in HELPERS}
+
+    def _go_env(self, go):
+        done = subprocess.run([go, "env", "-json", "GOVERSION", "GOMODCACHE", "GOROOT"],
+                              env=dict(self.env, GOTOOLCHAIN="local"), capture_output=True, text=True)
+        try:
+            return json.loads(done.stdout) if done.returncode == 0 else {}
+        except ValueError:
+            return {}
+
+    def _find_go(self):
+        """The pinned Go release. Another release changes the reference arithmetic and Unicode tables."""
+        go = shutil.which("go")
+        if go is None:
+            return Missing("go is not installed")
+        found = self._go_env(go)
+        cache = found.get("GOMODCACHE", "")
+        if found.get("GOVERSION") != GO_VERSION:
+            machine = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine(), platform.machine())
+            go = str(Path(cache) / f"golang.org/toolchain@v0.0.1-{GO_VERSION}.{sys.platform}-{machine}" / "bin/go")
+            if not Path(go).is_file() or self._go_env(go).get("GOVERSION") != GO_VERSION:
+                return Missing(f"the reference needs {GO_VERSION}; found {found.get('GOVERSION') or 'none'} "
+                               f"(fetch it with: GOTOOLCHAIN={GO_VERSION} go version)")
+            found = self._go_env(go)
+        root = Path(found["GOROOT"]).resolve()
+        if root.is_relative_to(Path(cache).resolve()):
+            shadow = self._shadow_goroot(root)
+            if isinstance(shadow, Broken):
+                return shadow
+            self.env["GOROOT"] = str(shadow)
+            go = str(shadow / "bin/go")
+        self.env["PATH"] = str(Path(go).parent) + os.pathsep + self.env.get("PATH", "")
+        self.env["GOTOOLCHAIN"] = "local"
+        return {"go": go, "modcache": Path(cache)}
+
+    @staticmethod
+    def _shadow_goroot(root):
+        """The same Go files at a path outside the module cache.
+
+        The numerical capture overlays a test into GOROOT, and the go command refuses overlays below the module
+        cache, which is where GOTOOLCHAIN puts a toolchain. Entries are symlinks, except VERSION: the capture
+        rejects symlinked source files.
+        """
+        shadow = HERE / ".tmp" / f"goroot-{GO_VERSION}"
+
+        def faithful(directory):
+            try:
+                if {entry.name for entry in directory.iterdir()} != {entry.name for entry in root.iterdir()}:
+                    return False
+                for entry in root.iterdir():
+                    copy = directory / entry.name
+                    if entry.name == "VERSION":
+                        if copy.is_symlink() or copy.read_bytes() != entry.read_bytes():
+                            return False
+                    elif not copy.is_symlink() or copy.resolve() != entry.resolve():
+                        return False
+            except OSError:
+                return False
+            return True
+
+        if not faithful(shadow):
+            if shadow.exists():
+                # A run that started at the same time may be putting its copy in place right now.
+                if faithful(shadow):
+                    return shadow
+                return Broken(f"{shadow} does not mirror {root}; remove it and run again")
+            draft = Path(tempfile.mkdtemp(prefix=shadow.name + ".", dir=shadow.parent))
+            for entry in root.iterdir():
+                if entry.name == "VERSION":
+                    shutil.copyfile(entry, draft / entry.name)
+                else:
+                    (draft / entry.name).symlink_to(entry)
+            try:
+                draft.rename(shadow)
+            except OSError:  # a run that started at the same time put its copy in place first
+                shutil.rmtree(draft)
+                if not faithful(shadow):
+                    return Broken(f"{shadow} does not mirror {root}; remove it and run again")
+        return shadow
+
+    def _find_prometheus(self):
+        """The pinned Prometheus sources in the Go module cache, and the oracle built from them."""
+        go = self.find("go")
+        if isinstance(go, Missing):
+            return go
+        source = go["modcache"] / PROMETHEUS_MODULE
+        if not source.is_dir():
+            return Missing(f"{PROMETHEUS_MODULE} is not in the Go module cache {go['modcache']} "
+                           "(see README.md, \"Getting the reference\")")
+        build = subprocess.run([sys.executable, str(HERE / "build.py"), "--mod-cache", str(go["modcache"])],
+                               cwd=CRATE, env=self.env, capture_output=True, text=True)
+        if build.returncode:
+            return Broken("building the oracle failed:\n" + (build.stdout + build.stderr)[-4000:])
+        return {"source": source, "oracle": HERE / ".tmp/oracle", "modcache": go["modcache"]}
+
+    def _find_testdata(self):
+        override = os.environ.get("NETDATA_PROMQL_TESTDATA_DIR")
+        directory = Path(override) if override else CRATE.parents[2] / "src/go/testdata/promql"
+        if not directory.is_dir():
+            return Missing(f"no PromQL test data at {directory} "
+                           "(set NETDATA_PROMQL_TESTDATA_DIR to the promql directory of netdata/testdata)")
+        self.env["NETDATA_PROMQL_TESTDATA_DIR"] = str(directory)
+        return {"directory": directory}
+
+    def _find_rustfmt(self):
+        return {} if shutil.which("rustfmt") else Missing("rustfmt is not installed")
+
+    # -- running ----------------------------------------------------------------------------------------------
+
+    def values(self, needs):
+        """Placeholder values for the inputs a test group declared."""
+        values = {"here": str(HERE)}
+        if "helpers" in needs:
+            values.update({name: str(path) for name, path in self.find("helpers").items()})
+        if "go" in needs:
+            values["modcache"] = str(self.find("go")["modcache"])
+        if "prometheus" in needs:
+            prometheus = self.find("prometheus")
+            values.update(upstream=str(prometheus["source"]), oracle=str(prometheus["oracle"]))
+        return values
+
+    def run(self, script, *arguments, timeout=1800):
+        """Run one harness script from the crate directory; raise ScriptFailed when it exits nonzero."""
+        command = [sys.executable, str(HERE / script), *map(str, arguments)]
+        try:
+            done = subprocess.run(command, cwd=CRATE, env=self.env, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise ScriptFailed(f"{script} did not finish in {timeout} seconds\n$ {' '.join(command)}") from None
+        output = done.stdout + "\n" + done.stderr
+        if done.returncode:
+            tail = "\n".join(output.strip().splitlines()[-25:])
+            raise ScriptFailed(f"{script} exited {done.returncode}\n$ {' '.join(command)}\n{tail}", output)
+        return done.stdout
+
+    def capture(self, name, script, arguments):
+        """Run a capture once per session and return the directory it reports.
+
+        arguments is called only when the capture has to run, so the captures it depends on run first.
+        A failed capture is remembered and fails every test that needs it, with the same message.
+        """
+        if name not in self._captures:
+            try:
+                output = self.run(script, *arguments())
+            except ScriptFailed as failure:
+                self._captures[name] = ScriptFailed(f"the capture for {name} failed: {failure}", failure.output)
+            else:
+                self._captures[name] = ScriptFailed(
+                    f"the capture for {name} ({script}) did not report a capture directory", output)
+                for line in reversed(output.splitlines()):
+                    try:
+                        report = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(report, dict):
+                        directory = next((report[key] for key in ("capture", "capture_directory", "reference",
+                                                                  "directory")
+                                          if isinstance(report.get(key), str)), None)
+                        if directory:
+                            self._captures[name] = directory
+                            break
+        if isinstance(self._captures[name], ScriptFailed):
+            raise self._captures[name]
+        return self._captures[name]
+
+
+@pytest.fixture(scope="session")
+def toolbox(pytestconfig):
+    (HERE / ".tmp").mkdir(exist_ok=True)
+    return Toolbox(pytestconfig)
+
+
+@pytest.fixture(autouse=True)
+def _module_inputs(request, toolbox):
+    """A test module names the inputs all its tests need in PROMQL_NEEDS."""
+    needs = getattr(request.module, "PROMQL_NEEDS", ())
+    if needs:
+        toolbox.need(*needs)

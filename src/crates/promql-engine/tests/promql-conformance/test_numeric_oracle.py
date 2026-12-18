@@ -10,6 +10,9 @@ import unittest
 
 from compare import compare, same_number
 
+# The pytest driver builds the oracle before these tests, or skips them when it cannot (conftest.py).
+PROMQL_NEEDS = ("go", "prometheus")
+
 
 class NumericReferenceTests(unittest.TestCase):
     def test_binary64_comparator_against_pinned_upstream(self):
