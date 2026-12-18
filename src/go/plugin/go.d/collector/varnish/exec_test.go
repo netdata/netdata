@@ -28,6 +28,10 @@ func TestDockerVarnishstat_args(t *testing.T) {
 			timeout: 1500 * time.Millisecond,
 			want:    []string{"-1", "-t", "0"},
 		},
+		"timeout under one second": {
+			timeout: 500 * time.Millisecond,
+			want:    []string{"-1", "-t", "0"},
+		},
 		"fractional timeout": {
 			timeout: 5500 * time.Millisecond,
 			want:    []string{"-1", "-t", "4"},

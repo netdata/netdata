@@ -55,12 +55,12 @@ modules:
           description: |
             The stock configuration has one job, `local`, that collects from the default Varnish instance on the host. It starts if Varnish is running.
 
-            Docker discovery creates a job named `docker_<container>`, with `docker_container` set, for each container that runs the official `varnish` image, with any tag. To match other images, edit the `varnish` rule in `go.d/sd/docker.conf`.
+            Docker discovery creates a job named `docker_<container>`, with `docker_container` set, for each container that runs the official `varnish` image, with any tag. To match other images, edit the `varnish` rule in `go.d/sd/docker.conf`. Containers on the host network are not discovered: add a job with `docker_container` for them.
 
             If Varnish starts after Netdata, for example when the host boots, the `local` job does not start. Set `autodetection_retry` to have Netdata try again on its own, or restart Netdata once Varnish is running.
         limits:
           description: |
-            - Backend charts are per VCL. After a VCL change, Varnish keeps the previous VCL loaded and keeps reporting its backends, so each backend has charts for both VCLs. `varnishreload` names every new VCL after the time of the reload, for example `reload_20261218_093110_361`, so every reload adds charts. The charts of a VCL are removed at the next collection after you discard it with `varnishadm vcl.discard`.
+            - Backend charts are per VCL. After a VCL change, Varnish keeps reporting the backends of the previous VCL until it goes cold, by default about 10 minutes later (the `vcl_cooldown` parameter), so for that time each backend has charts for both VCLs. `varnishreload` gives every new VCL a new name, for example `reload_20261218_093110_361`, so after a reload the backend charts continue under a new `backend` label value.
             - The charts of a backend or a storage that Varnish no longer reports are removed at the next collection.
         performance_impact:
           description: ""
@@ -143,14 +143,14 @@ modules:
       errors:
         list:
           - error: No Varnish charts appear, although Varnish is running
-            cause: The job started before Varnish was running. By default, it does not try again and does not log the reason.
+            cause: The job started before Varnish was running. By default, it does not try again, and the stock `local` job does not log the reason.
             fix: |
               Restart Netdata. To avoid this in the future, set `autodetection_retry`, for example to `60`. If there are still no charts, run the collector in debug mode (see Diagnostics) and find the message it prints on this page.
           - error: "run varnishstat: RunNDSudo: `ndsudo` varnishstat-stats --instanceName `name`: exit status 4 (stderr: varnishstat : not available in PATH.)"
             cause: "`varnishstat` is not installed on the host, or is in a directory where Netdata does not look. It looks in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, and `/usr/local/sbin`. The Netdata container image does not include `varnishstat`."
             fix: For Varnish on the host, install the Varnish package, which includes `varnishstat`, and restart Netdata. For Varnish in a Docker container, set `docker_container` to the name of the container.
           - error: "run varnishstat: RunNDSudo: `ndsudo` varnishstat-stats --instanceName `name`: context deadline exceeded (stderr: ..)"
-            when: The job collects from Varnish on the host.
+            when: The job collects from Varnish on the host. The number of dots grows with `timeout`.
             cause: Varnish is not running, or no instance has the name in `instance_name`. `varnishstat` waits for the instance until `timeout` ends.
             fix: |
               Start Varnish, for example with `sudo systemctl start varnish`. If it is running, set `instance_name` to the `-n` argument of `varnishd`, or leave it empty for the default instance. `sudo varnishstat -1 -n name` prints the counters when the name is right.
@@ -162,7 +162,7 @@ modules:
             cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
             fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service.
           - error: "run varnishstat: command returned non-zero exit code (1), error: \".Could not get hold of varnishd, is it running? \""
-            when: The job collects from a Docker container.
+            when: The job collects from a Docker container. The number of dots grows with `timeout`, and there is none when it is under 2 seconds.
             cause: "`varnishd` is not running in the container, or no instance in the container has the name in `instance_name`."
             fix: Check the container logs with `docker logs container`. If Varnish is running, set `instance_name` to the `-n` argument of `varnishd`, or leave it empty for the default instance.
           - error: "run varnishstat: command returned non-zero exit code (127), error: \"\""
@@ -302,7 +302,7 @@ modules:
               dimensions:
                 - name: uptime
         - name: Backend
-          description: "A backend of a loaded VCL."
+          description: "A backend of the active VCL, or of a previous VCL until it goes cold."
           labels:
             - name: backend
               description: "VCL name and backend name, for example `boot.default` for the `default` backend of the `boot` VCL."
