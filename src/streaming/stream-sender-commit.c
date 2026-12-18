@@ -9,6 +9,7 @@ void sender_buffer_destroy(struct sender_buffer *commit) {
     buffer_free(commit->wb);
     commit->wb = NULL;
     commit->used = false;
+    commit->discard = false;
     commit->reused = 0;
     commit->our_recreates = 0;
     commit->sender_recreates = 0;
@@ -21,6 +22,24 @@ void sender_thread_buffer_free(void) {
 
 void sender_host_buffer_free(RRDHOST *host) {
     sender_buffer_destroy(&host->stream.snd.commit);
+}
+
+// The upstream session of the host ended (called by the dispatcher of the host).
+// The receiver of the host runs on the same dispatcher and may have the host buffer checked out
+// between BEGIN2 and END2, across socket reads: then it is freed when the receiver releases it.
+void sender_host_buffer_session_ended(RRDHOST *host) {
+    struct sender_buffer *commit = &host->stream.snd.commit;
+    if(commit->used)
+        commit->discard = true;
+    else
+        sender_buffer_destroy(commit);
+}
+
+// The receiver of the host is exiting with an update it never finished: release its checkout.
+void sender_host_buffer_abandon(RRDHOST *host, BUFFER *wb) {
+    struct sender_buffer *commit = &host->stream.snd.commit;
+    if(wb && wb == commit->wb && commit->used)
+        sender_buffer_destroy(commit);
 }
 
 // Collector thread starting a transmission
@@ -255,6 +274,12 @@ void sender_thread_commit_with_trace(struct sender_state *s, BUFFER *wb, STREAM_
     if (unlikely(!commit->used))
         fatal("STREAM SND '%s' [to %s]: function '%s()' is committing a sender buffer twice.",
               rrdhost_hostname(s->host), s->remote_ip, func);
+
+    if(unlikely(commit->discard)) {
+        // it was started for an upstream session that has ended: drop it, with any DATA staged in it
+        sender_buffer_destroy(commit);
+        return;
+    }
 
     if(!is_receiver ||
         type != STREAM_TRAFFIC_TYPE_DATA ||

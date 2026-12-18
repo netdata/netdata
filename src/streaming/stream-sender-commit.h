@@ -15,6 +15,7 @@ struct sender_buffer {
     BUFFER *wb;
     pid_t receiver_tid;
     bool used;
+    bool discard;           // the upstream session ended while checked out: drop it when released
     uint16_t reused;
     uint32_t our_recreates;
     uint32_t sender_recreates;
@@ -25,6 +26,8 @@ void sender_buffer_destroy(struct sender_buffer *commit);
 
 void sender_thread_buffer_free(void);
 void sender_host_buffer_free(struct rrdhost *host);
+void sender_host_buffer_session_ended(struct rrdhost *host);
+void sender_host_buffer_abandon(struct rrdhost *host, BUFFER *wb);
 
 // get the thread buffer
 // this is the preferred buffer for dedicated workers sending a lot of messages (like replication)

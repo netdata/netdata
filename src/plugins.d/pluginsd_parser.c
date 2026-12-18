@@ -694,6 +694,11 @@ static inline PARSER_RC pluginsd_chart(char **words, size_t num_words, PARSER *p
         type, id, name ? name : "", family ? family : "", context ? context : "", rrdset_type_name(chart_type),
         priority, update_every);
 
+    // a BEGIN2 left without END2 must reach the parent before this definition: an obsolete definition sent
+    // first would be revived there by that BEGIN2
+    if(unlikely(parser->user.v2.stream_buffer.wb))
+        pluginsd_clear_scope_chart(parser, PLUGINSD_KEYWORD_CHART, NULL);
+
     RRDSET *st = NULL;
 
     st = rrdset_create(
@@ -1191,9 +1196,6 @@ static ALWAYS_INLINE PARSER_RC pluginsd_begin_v2(char **words, size_t num_words,
 
         buffer_need_bytes(wb, 1024);
 
-        if(unlikely(parser->user.v2.stream_buffer.begin_v2_added))
-            buffer_fast_strcat(wb, PLUGINSD_KEYWORD_END_V2 "\n", sizeof(PLUGINSD_KEYWORD_END_V2) - 1 + 1);
-
         buffer_fast_strcat(wb, PLUGINSD_KEYWORD_BEGIN_V2, sizeof(PLUGINSD_KEYWORD_BEGIN_V2) - 1);
 
         if(with_slots) {
@@ -1457,38 +1459,8 @@ static ALWAYS_INLINE PARSER_RC pluginsd_end_v2(char **words __maybe_unused, size
     // ------------------------------------------------------------------------
     // cleanup RRDSET / RRDDIM
 
-    // Get the array - we're protected by collector_tid being set, so it won't be freed
-    PRD_ARRAY *prd_arr = prd_array_get_unsafe(&st->pluginsd.prd_array);
-
-    if(likely(st->pluginsd.dims_with_slots && prd_arr && prd_arr->size)) {
-        for(size_t i = 0; i < prd_arr->size ;i++) {
-            RRDDIM *rd = prd_arr->entries[i].rd;
-
-            if(!rd)
-                continue;
-
-            rd->collector.calculated_value = 0;
-            if(rrddim_is_float(rd)) {
-                rrddim_set_collected_float(rd, 0.0);
-            }
-            else
-                rrddim_set_collected_int(rd, 0);
-            rrddim_clear_updated(rd);
-        }
-    }
-    else {
-        RRDDIM *rd;
-        rrddim_foreach_read(rd, st){
-            rd->collector.calculated_value = 0;
-            if(rrddim_is_float(rd)) {
-                rrddim_set_collected_float(rd, 0.0);
-            }
-            else
-                rrddim_set_collected_int(rd, 0);
-            rrddim_clear_updated(rd);
-        }
-        rrddim_foreach_done(rd);
-    }
+    // we're protected by collector_tid being set, so the slot array won't be freed
+    pluginsd_reset_collected_dimensions(st, true);
 
     // ------------------------------------------------------------------------
     // reset state

@@ -8,6 +8,7 @@
 #include "pluginsd_dyncfg.h"
 #include "pluginsd_replication.h"
 #include "database/rrdset-pluginsd-array.h"
+#include "database/rrddim-collection.h"
 
 #define SERVING_STREAMING(parser) ((parser)->repertoire == PARSER_INIT_STREAMING)
 #define SERVING_PLUGINSD(parser) ((parser)->repertoire == PARSER_INIT_PLUGINSD)
@@ -79,10 +80,56 @@ static ALWAYS_INLINE void rrdset_previous_scope_chart_unlock(PARSER *parser, con
     }
 }
 
+static inline void pluginsd_reset_collected_dimension(RRDDIM *rd) {
+    rd->collector.calculated_value = 0;
+    if(rrddim_is_float(rd))
+        rrddim_set_collected_float(rd, 0.0);
+    else
+        rrddim_set_collected_int(rd, 0);
+    rrddim_clear_updated(rd);
+}
+
+// clear the per-update state SET2 leaves on the chart's dimensions
+static inline void pluginsd_reset_collected_dimensions(RRDSET *st, bool use_slots) {
+    if(use_slots) {
+        // the collector still owns the chart and its slot array
+        PRD_ARRAY *prd_arr = prd_array_get_unsafe(&st->pluginsd.prd_array);
+
+        if(likely(st->pluginsd.dims_with_slots && prd_arr && prd_arr->size)) {
+            for(size_t i = 0; i < prd_arr->size; i++) {
+                RRDDIM *rd = prd_arr->entries[i].rd;
+                if(rd)
+                    pluginsd_reset_collected_dimension(rd);
+            }
+            return;
+        }
+    }
+
+    RRDDIM *rd;
+    rrddim_foreach_read(rd, st) {
+        pluginsd_reset_collected_dimension(rd);
+    }
+    rrddim_foreach_done(rd);
+}
+
 static inline void pluginsd_clear_scope_chart(PARSER *parser, const char *keyword, RRDSET *preserve_collector_tid) {
+    // only BEGIN2 locks data collection, and END2 or the unlock below clears it
+    bool begin2_open = parser->user.v2.locked_data_collection;
     rrdset_previous_scope_chart_unlock(parser, keyword, true);
 
     RRDSET *st = parser->user.st;
+
+    // A BEGIN2 left without END2 keeps its chart's stream buffer checked out. Send it upstream while that
+    // chart is still the scope: on a relaying parent it is the host's commit buffer, so a v1 END would
+    // fatal() acquiring it again in rrdset_timed_done(). Every BEGIN2 ends the previous scope here first,
+    // so each BEGIN2 starts a new buffer.
+    if(unlikely(parser->user.v2.stream_buffer.wb) && st)
+        stream_send_rrdset_metrics_finished(&parser->user.v2.stream_buffer, st);
+
+    // without END2 the dimensions SET2 updated stay marked as updated, so a following v1 update of this chart
+    // would collect and send them again
+    if(unlikely(begin2_open) && st)
+        pluginsd_reset_collected_dimensions(st, false);
 
     // An obsolete chart must not leave the scope holding cached dimension references: the reaper frees
     // a dimension only when nobody else references it, and an obsolete chart that is not scoped again
@@ -154,11 +201,6 @@ static inline void pluginsd_clear_scope_chart(PARSER *parser, const char *keywor
 // before that host's pin is released: releasing a chart reference uses its host. Re-selecting the same host is fine: the new pin is held before the old one is released.
 static inline void pluginsd_select_host(PARSER *parser, RRDHOST *host, bool pinned, const char *keyword) {
     RRDHOST *old_pin = parser->user.host_pin;
-
-    // a BEGIN2 left without END2 keeps its stream buffer open, and the next BEGIN2 appends to it;
-    // that data is for the previous host's parent, so send it there now
-    if(parser->user.v2.stream_buffer.wb && parser->user.st)
-        stream_send_rrdset_metrics_finished(&parser->user.v2.stream_buffer, parser->user.st);
 
     pluginsd_clear_scope_chart(parser, keyword, NULL);
 
