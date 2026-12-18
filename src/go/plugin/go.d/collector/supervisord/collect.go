@@ -10,41 +10,22 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 )
 
-type processCounts struct {
-	running, nonRunning int
-}
-
-func (c *Collector) collectProcesses(info []processStatus) error {
-	counts := make(map[string]processCounts, len(c.groups))
-	for _, p := range info {
-		group := counts[p.group]
-		if isProcRunning(p) {
-			group.running++
-		} else {
-			group.nonRunning++
-		}
-		counts[p.group] = group
-	}
-
-	if !c.sameGroups(counts) {
-		if err := c.setGroups(counts); err != nil {
+func (c *Collector) collectProcesses(processes []processStatus) error {
+	counts := countByGroup(processes)
+	if !c.hasGroups(counts) {
+		if err := c.setGroups(slices.Sorted(maps.Keys(counts))); err != nil {
 			return err
 		}
 	}
-	var total processCounts
-	for name, count := range counts {
-		count.observe(c.groups[name].counts)
-		total.running += count.running
-		total.nonRunning += count.nonRunning
-	}
-	total.observe(c.summary)
-	for _, p := range info {
-		c.observeProcess(p)
+	c.writeProcessCounts(counts)
+	for _, p := range processes {
+		c.writeProcess(p)
 	}
 	return nil
 }
 
-func (c *Collector) sameGroups(counts map[string]processCounts) bool {
+// hasGroups reports whether the charted groups are exactly the groups of this poll.
+func (c *Collector) hasGroups(counts map[string]processCounts) bool {
 	if len(counts) != len(c.groups) {
 		return false
 	}
@@ -56,30 +37,30 @@ func (c *Collector) sameGroups(counts map[string]processCounts) bool {
 	return true
 }
 
-// Group names form part of the chart family. Only a group membership change
-// needs new templates. The planner tracks process dimensions within each group.
-func (c *Collector) setGroups(counts map[string]processCounts) error {
-	entries := []chartengine.TemplateEntry{summaryCharts()}
-	groups := make(map[string]groupMetrics, len(counts))
-	for _, name := range slices.Sorted(maps.Keys(counts)) {
-		// Distinct metric names let the planner route by name without testing
-		// every group selector. Encode only the internal selector component.
-		prefix := fmt.Sprintf("group_%x", name)
-		entries = append(entries, groupCharts(name, prefix))
+// setGroups replaces the template set with the summary and one entry for each group, and keeps the instruments of
+// the groups that remain. The group name is part of the chart family, so only a change of groups needs new
+// templates: the per-process dimensions of a group follow its series.
+func (c *Collector) setGroups(names []string) error {
+	entries := []chartengine.TemplateEntry{summaryTemplate()}
+	groups := make(map[string]groupMetrics, len(names))
+	for _, name := range names {
+		// The planner routes series by metric name. Hex-encoding the group name keeps metric names valid and
+		// distinct for every group name (app.one and app_one).
+		metricPrefix := fmt.Sprintf("group_%x", name)
+		entries = append(entries, groupTemplate(name, metricPrefix))
 		metrics, ok := c.groups[name]
 		if !ok {
-			metrics = newGroupMetrics(c.meter, prefix)
+			metrics = newGroupMetrics(c.meter, metricPrefix)
 		}
 		groups[name] = metrics
 	}
 
-	templates, err := chartengine.NewTemplateSet(chartengine.TemplateSetSpec{Entries: entries})
+	templates, err := chartengine.NewTemplateSet(chartengine.TemplateSetSpec{
+		Entries: entries,
+	})
 	if err != nil {
 		return fmt.Errorf("compile supervisord charts: %w", err)
 	}
 	c.groups, c.templates = groups, templates
 	return nil
 }
-
-// Supervisor's RUNNING state is 20. Starting and stopping processes count as non-running.
-func isProcRunning(p processStatus) bool { return p.state == 20 }

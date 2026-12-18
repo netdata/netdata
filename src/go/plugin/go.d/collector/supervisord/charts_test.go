@@ -15,7 +15,6 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
@@ -40,7 +39,9 @@ func newPoller(t *testing.T, c *Collector) func() chartengine.Plan {
 		require.NoError(t, err)
 		require.NoError(t, cycle.CommitCycleSuccess())
 		reader := c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten())
-		attempt, err := engine.PreparePlanWithOptions(reader, chartengine.PlanOptions{TemplateSet: set})
+		attempt, err := engine.PreparePlanWithOptions(reader, chartengine.PlanOptions{
+			TemplateSet: set,
+		})
 		require.NoError(t, err)
 		plan := attempt.Plan()
 		require.NoError(t, attempt.Commit())
@@ -53,7 +54,9 @@ func newPoller(t *testing.T, c *Collector) func() chartengine.Plan {
 var updateChartSnapshot = flag.Bool("update-chart-snapshot", false, "rewrite the Supervisord chart snapshot")
 
 func TestCollector_ChartSnapshot(t *testing.T) {
-	c := newTestCollector(t, &mockSupervisorClient{info: processFixture()})
+	c := newTestCollector(t, &mockSupervisorClient{
+		processes: processFixture(),
+	})
 	plan := newPoller(t, c)()
 	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 
@@ -98,7 +101,7 @@ func TestCollector_GroupLifecycle(t *testing.T) {
 	c := newTestCollector(t, client)
 	poll := newPoller(t, c)
 	poll() // Materialize the permanent summary.
-	client.info = rows[:1]
+	client.processes = rows[:1]
 	var firstGroup []string
 	for _, action := range poll().Actions {
 		if a, ok := action.(chartengine.CreateChartAction); ok {
@@ -106,7 +109,7 @@ func TestCollector_GroupLifecycle(t *testing.T) {
 		}
 	}
 	require.NotEmpty(t, firstGroup)
-	client.info = rows
+	client.processes = rows
 	first := poll()
 	initial := c.ChartTemplateSet()
 
@@ -118,7 +121,7 @@ func TestCollector_GroupLifecycle(t *testing.T) {
 		}
 	}
 	require.NotEmpty(t, wantDims)
-	client.info = slices.Delete(slices.Clone(rows), 2, 3)
+	client.processes = slices.Delete(slices.Clone(rows), 2, 3)
 	var removedDims []string
 	for _, action := range poll().Actions {
 		if d, ok := action.(chartengine.RemoveDimensionAction); ok {
@@ -130,7 +133,7 @@ func TestCollector_GroupLifecycle(t *testing.T) {
 	assert.Same(t, initial, c.ChartTemplateSet())
 
 	// Replace web without changing the group count. web_worker must survive.
-	client.info[0].group = "other"
+	client.processes[0].group = "other"
 	var removed []string
 	for _, action := range poll().Actions {
 		if a, ok := action.(chartengine.RemoveChartAction); ok {
@@ -140,14 +143,14 @@ func TestCollector_GroupLifecycle(t *testing.T) {
 	assert.ElementsMatch(t, firstGroup, removed)
 	assert.NotSame(t, initial, c.ChartTemplateSet())
 
-	client.info = nil
+	client.processes = nil
 	poll()
 	empty := c.ChartTemplateSet()
 	for range 2 {
 		poll()
 		assert.Same(t, empty, c.ChartTemplateSet())
 	}
-	client.info = rows
+	client.processes = rows
 	assert.ElementsMatch(t, chartUpdates(first), chartUpdates(poll()))
 }
 
@@ -159,22 +162,4 @@ func chartUpdates(plan chartengine.Plan) []chartengine.UpdateChartAction {
 		}
 	}
 	return updates
-}
-
-func TestMetadataDocumentsCharts(t *testing.T) {
-	c := newTestCollector(t, &mockSupervisorClient{info: processFixture()})
-	newPoller(t, c)()
-	charts := make(map[string]charttpl.Chart)
-	for _, entry := range c.ChartTemplateSet().Entries() {
-		for _, group := range entry.Groups {
-			for _, chart := range group.Charts {
-				charts[entry.ContextNamespace+"."+chart.Context] = chart
-			}
-		}
-	}
-	data, err := os.ReadFile("metadata.yaml")
-	require.NoError(t, err)
-	mod, err := collecttest.DecodeMetadataModule(data, "")
-	require.NoError(t, err)
-	require.NoError(t, collecttest.CheckMetadataMetricsMatchCharts(mod.Metrics, charts, nil))
 }

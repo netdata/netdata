@@ -42,15 +42,21 @@ func TestCollector_Init(t *testing.T) {
 			config: New().Config,
 		},
 		"success on a socket path with an '@'": {
-			config: Config{URL: "unix:///run/supervisor@1.sock"},
+			config: Config{
+				URL: "unix:///run/supervisor@1.sock",
+			},
 		},
 		"fails on unset 'url'": {
 			wantFail: true,
-			config:   Config{URL: ""},
+			config: Config{
+				URL: "",
+			},
 		},
-		"fails on unexpected 'url' scheme": {
+		"fails on unsupported 'url' scheme": {
 			wantFail: true,
-			config:   Config{URL: "tcp://127.0.0.1:9001/RPC2"},
+			config: Config{
+				URL: "tcp://127.0.0.1:9001/RPC2",
+			},
 		},
 	}
 
@@ -75,7 +81,7 @@ func TestCollector_InitErrorHidesURLPassword(t *testing.T) {
 	}{
 		"unexpected scheme": {
 			url:     "tcp://jdoe:x9k4@127.0.0.1:9001/RPC2",
-			wantErr: "unexpected URL scheme: 'tcp'",
+			wantErr: "unsupported URL scheme 'tcp'",
 		},
 		"no scheme": {
 			url:     "jdoe:x9k4@127.0.0.1/RPC2",
@@ -108,15 +114,18 @@ func TestCollector_InitErrorHidesURLPassword(t *testing.T) {
 
 func TestCollector_Check(t *testing.T) {
 	for name, test := range map[string]struct {
-		info []processStatus
-		err  error
+		processes []processStatus
+		err       error
 	}{
-		"processes":       {info: processFixture()},
+		"processes":       {processes: processFixture()},
 		"empty inventory": {},
 		"RPC failure":     {err: errors.New("RPC unavailable")},
 	} {
 		t.Run(name, func(t *testing.T) {
-			client := &mockSupervisorClient{info: test.info, err: test.err}
+			client := &mockSupervisorClient{
+				processes: test.processes,
+				err:       test.err,
+			}
 			c := newTestCollector(t, client)
 			assert.ErrorIs(t, c.Check(t.Context()), test.err)
 			assert.Equal(t, 1, client.calls)
@@ -137,13 +146,15 @@ func TestCollector_Cleanup(t *testing.T) {
 }
 
 func TestCollector_Collect(t *testing.T) {
-	client := &mockSupervisorClient{info: processFixture()}
+	client := &mockSupervisorClient{
+		processes: processFixture(),
+	}
 	c := newTestCollector(t, client)
 	require.NoError(t, c.Check(t.Context()))
 	poll := newPoller(t, c)
 
 	// The first scheduled poll must use the current inventory, including an empty one.
-	client.info = nil
+	client.processes = nil
 	poll()
 	assertCounts := func(reader metrix.Reader, running, nonRunning float64) {
 		t.Helper()
@@ -153,7 +164,7 @@ func TestCollector_Collect(t *testing.T) {
 	}
 	assertCounts(c.MetricStore().Read(), 0, 0)
 
-	client.info = processFixture()
+	client.processes = processFixture()
 	poll()
 	assertCounts(c.MetricStore().Read(), 2, 3)
 	current := c.ChartTemplateSet()
@@ -171,7 +182,7 @@ func TestCollector_Collect(t *testing.T) {
 	assertCounts(c.MetricStore().Read(metrix.ReadRaw()), 2, 3)
 
 	client.err = nil
-	client.info = client.info[:1]
+	client.processes = client.processes[:1]
 	poll()
 	assertCounts(c.MetricStore().Read(), 0, 1)
 	assert.Equal(t, 5, client.calls)
@@ -197,15 +208,15 @@ func processFixture() []processStatus {
 }
 
 type mockSupervisorClient struct {
-	info   []processStatus
-	err    error
-	calls  int
-	closed bool
+	processes []processStatus
+	err       error
+	calls     int
+	closed    bool
 }
 
-func (m *mockSupervisorClient) getAllProcessInfo() ([]processStatus, error) {
+func (m *mockSupervisorClient) getAllProcessInfo(context.Context) ([]processStatus, error) {
 	m.calls++
-	return m.info, m.err
+	return m.processes, m.err
 }
 
 func (m *mockSupervisorClient) closeIdleConnections() { m.closed = true }
