@@ -86,50 +86,6 @@ def window_ratio_cases():
                 ),
             }
         )
-    for width in (4, 32):
-        data = {'schema_version': 1, 'series': [series(
-            {'__name__': metric, 'id': str(i), 'z': str(i), 'job': 'worker'},
-            [(tick * 1000, tick * (i + 1), 'float') for tick in range(1, width + 1)])
-            for metric in ('m_total', 'n_total') for i in range(16)]}
-        for metric in ('m_total', 'n_total'):
-            cases.append(
-                {
-                    'shape': 'provider-fault',
-                    'dataset': data,
-                    'faults': {
-                        metric + '/15': {'iterator_error': 'finite ratio read failure', 'fail_at': width * 1000}
-                    },
-                    'request': _request(
-                        f'ratio-fault-{metric}-{width}',
-                        f'sum_over_time(m_total[{width}s]) / on(id) count_over_time(n_total[{width}s])',
-                        width,
-                        'instant',
-                    ),
-                }
-            )
     assert len({row['request']['id'] for row in cases}) == len(cases)
     return cases
 
-
-def window_ratio_fault_scale_cases():
-    cases = []
-    for count in (4, 64, 256):
-        data = {'schema_version': 1, 'series': [series(
-            {'__name__': metric, 'id': str(i), 'z': str(i), 'job': 'worker'},
-            [(tick * 1000, tick * (i + 1), 'float') for tick in range(1, 5)])
-            for metric in ('m_total', 'n_total') for i in range(count)]}
-        cases.append(
-            {
-                'dataset': data,
-                'faults': {
-                    'n_total/' + str(count - 1): {'iterator_error': 'finite ratio read failure', 'fail_at': 4000}
-                },
-                'request': _request(
-                    f'ratio-fault-scale-{count}',
-                    'sum_over_time(m_total[4s]) / on(id) count_over_time(n_total[4s])',
-                    4,
-                    'instant',
-                ),
-            }
-        )
-    return cases

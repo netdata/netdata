@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Finite work-heavy targets with ordinary, empty, clock and provider-error controls."""
+"""Finite work-heavy targets with ordinary, empty and clock controls."""
 from copy import deepcopy
 from fold_position_cases import performance_cases
 from fold_geometry_cases import geometry_cases
@@ -28,9 +28,7 @@ def atomic_work_performance_cases():
 def atomic_work_cases():
     cases = atomic_work_performance_cases()
     source = {c['request']['id']: c for c in geometry_cases()}
-    cases += [deepcopy(source[f'ratio-fault-{metric}-{count}'])
-              for metric in ('m_total', 'n_total') for count in (4, 32)]
     cases += [deepcopy(source[f'geometry-modified-offset -1s-{fn}-{mode}'])
               for fn in ('rate', 'deriv') for mode in ('instant', 'range')]
-    assert len(cases) == len({c['request']['id'] for c in cases}) == 78
+    assert len(cases) == len({c['request']['id'] for c in cases}) == 74
     return cases

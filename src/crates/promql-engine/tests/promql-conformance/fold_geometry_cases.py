@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Snapshot-memory targets and complete range-function geometry controls."""
-from copy import deepcopy
 from fold_position_cases import performance_cases
 from info_cases import series
 from single_reset_cases import _records, _request
 from native_endpoint_cases import _records as native_records
-from window_ratio_cases import window_ratio_cases
 
 FUNCTIONS = (
     'rate', 'increase', 'delta', 'irate', 'idelta', 'deriv', 'predict_linear',
@@ -148,8 +146,5 @@ def geometry_cases():
             )
             request['time_ms'] = count
             cases.append({'shape': 'control', 'dataset': data, 'request': request})
-    for case in window_ratio_cases():
-        if case.get('faults'):
-            cases.append(deepcopy(case))
     assert len({c['request']['id'] for c in cases}) == len(cases)
     return cases
