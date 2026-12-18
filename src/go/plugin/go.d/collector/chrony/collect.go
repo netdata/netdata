@@ -34,7 +34,7 @@ func (c *Collector) collect(ctx context.Context) error {
 		return err
 	}
 	if r.activityErr != nil {
-		// The tracking reply is still valid; only the activity chart gets a gap.
+		// The tracking reply is still valid; the activity and packet charts get gaps.
 		c.Limit("chrony:activity", 1, time.Hour).Warning(r.activityErr)
 	}
 
@@ -46,8 +46,8 @@ func (c *Collector) collect(ctx context.Context) error {
 	return nil
 }
 
-// query fails when chronyd does not answer the tracking request or ctx is done. A failed activity request is
-// returned in the readings, and serverstats runs only after a successful one.
+// query fails when it cannot connect, chronyd does not answer the tracking request, or ctx is done. A failed
+// activity request is returned in the readings, and serverstats runs only after a successful one.
 func (c *Collector) query(ctx context.Context) (readings, error) {
 	if err := ctx.Err(); err != nil {
 		return readings{}, err

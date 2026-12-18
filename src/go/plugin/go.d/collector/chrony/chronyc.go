@@ -28,6 +28,6 @@ type ndsudoChronyc struct {
 	timeout time.Duration
 }
 
-func (e *ndsudoChronyc) serverStats() ([]byte, error) {
-	return ndexec.RunNDSudo(e.Logger, e.timeout, "chronyc-serverstats")
+func (n *ndsudoChronyc) serverStats() ([]byte, error) {
+	return ndexec.RunNDSudo(n.Logger, n.timeout, "chronyc-serverstats")
 }

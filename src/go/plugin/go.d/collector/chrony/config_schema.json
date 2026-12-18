@@ -106,7 +106,7 @@
   },
   "uiSchema": {
     "address": {
-      "ui:help": "By default, chronyd answers on UDP port 323 of its loopback addresses only. To monitor chronyd on another host, first allow this host in its chrony configuration, as the integration page describes.\n\nPacket statistics are collected only when the address is `localhost` or a loopback address: chronyd reports them only to a local `chronyc` run as root."
+      "ui:help": "By default, chronyd answers on UDP port 323 of its loopback addresses only. To monitor chronyd on another host, first allow this host in its chrony configuration, as the integration page describes. Put an IPv6 address in brackets, for example `[::1]:323`.\n\nThe NTP packets and Command packets charts are collected only when the address is `localhost` or a loopback address: chronyd reports these counts only to a local `chronyc` run as root."
     },
     "timeout": {
       "ui:help": "Also limits the `chronyc serverstats` command of a local job. Accepts decimals, for example `1.5`."
