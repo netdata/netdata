@@ -46,7 +46,8 @@ type Collector struct {
 
 	store   metrix.CollectorStore
 	metrics varnishMetrics
-	exec    varnishstatBinary
+
+	varnishstat varnishstatRunner
 }
 
 func (c *Collector) Configuration() any {
@@ -62,26 +63,16 @@ func (c *Collector) ChartTemplateYAML() string {
 }
 
 func (c *Collector) Init(context.Context) error {
-	if c.DockerContainer != "" {
-		c.exec = newVarnishstatDockerExecBinary(c.Config, c.Logger)
-	} else {
-		c.exec = newVarnishstatExecBinary(c.Config, c.Logger)
-	}
+	c.varnishstat = c.initVarnishstat()
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.readStatistics(ctx)
-	return err
+	return c.check(ctx)
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	stats, err := c.readStatistics(ctx)
-	if err != nil {
-		return err
-	}
-	c.metrics.observe(stats)
-	return nil
+	return c.collect(ctx)
 }
 
 func (c *Collector) Cleanup(context.Context) {}

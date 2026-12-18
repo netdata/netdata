@@ -4,26 +4,24 @@ package varnish
 
 import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
-var mainFields = []string{
-	"sess_conn", "sess_dropped", "client_req",
-	"cache_hit", "cache_hitpass", "cache_miss", "cache_hitmiss",
-	"n_expired", "n_lru_nuked", "n_lru_moved", "n_lru_limited",
-	"threads", "threads_limited", "threads_created", "threads_destroyed", "threads_failed", "thread_queue_len",
-	"backend_conn", "backend_unhealthy", "backend_busy", "backend_fail",
-	"backend_reuse", "backend_recycle", "backend_retry", "backend_req",
-	"esi_errors", "esi_warnings", "uptime",
-}
+// The fields the charts show, as varnishstat names them after the group (MAIN.sess_conn is sess_conn).
+var (
+	mainFields = []string{
+		"sess_conn", "sess_dropped", "client_req",
+		"cache_hit", "cache_hitpass", "cache_miss", "cache_hitmiss",
+		"n_expired", "n_lru_nuked", "n_lru_moved",
+		"threads", "threads_limited", "threads_created", "threads_destroyed", "threads_failed", "thread_queue_len",
+		"backend_conn", "backend_unhealthy", "backend_busy", "backend_fail",
+		"backend_reuse", "backend_recycle", "backend_retry", "backend_req",
+		"esi_errors", "esi_warnings", "uptime",
+	}
+	mgtFields     = []string{"uptime"}
+	backendFields = []string{"bereq_hdrbytes", "bereq_bodybytes", "beresp_hdrbytes", "beresp_bodybytes"}
+	storageFields = []string{"g_space", "g_bytes", "g_alloc"}
+)
 
-var mgtFields = []string{
-	"uptime", "child_start", "child_exit", "child_stop", "child_died", "child_dump", "child_panic",
-}
-
-var backendFields = []string{"bereq_hdrbytes", "bereq_bodybytes", "beresp_hdrbytes", "beresp_bodybytes"}
-
-var storageFields = []string{"g_space", "g_bytes", "g_alloc"}
-
-// Snapshot measure sets can leave gaps for missing fields from the first poll.
-// charts.yaml applies the rate and percentage algorithms to the raw totals.
+// varnishMetrics stores each report in gauge measure sets, which keep a field the report does not have as a gap, also
+// in the first report. Counters are stored as varnishstat reports them; charts.yaml computes rates and percentages.
 type varnishMetrics struct {
 	meter   metrix.SnapshotMeter
 	main    metrix.SnapshotMeasureSetGauge
@@ -34,7 +32,7 @@ type varnishMetrics struct {
 
 func newVarnishMetrics(store metrix.CollectorStore) varnishMetrics {
 	meter := store.Write().SnapshotMeter("")
-	group := func(name string, fields []string) metrix.SnapshotMeasureSetGauge {
+	measureSet := func(name string, fields []string) metrix.SnapshotMeasureSetGauge {
 		specs := make([]metrix.MeasureFieldSpec, len(fields))
 		for i, field := range fields {
 			specs[i].Name = field
@@ -44,28 +42,26 @@ func newVarnishMetrics(store metrix.CollectorStore) varnishMetrics {
 
 	return varnishMetrics{
 		meter:   meter,
-		main:    group("main", mainFields),
-		mgt:     group("mgt", mgtFields),
-		backend: group("backend", backendFields),
-		storage: group("storage", storageFields),
+		main:    measureSet("main", mainFields),
+		mgt:     measureSet("mgt", mgtFields),
+		backend: measureSet("backend", backendFields),
+		storage: measureSet("storage", storageFields),
 	}
 }
 
-func (m *varnishMetrics) observe(s *statistics) {
+func (m *varnishMetrics) write(s *stats) {
 	m.main.ObserveFields(s.main)
 	m.mgt.ObserveFields(s.mgt)
-	for name, values := range s.backends {
-		labels := m.meter.LabelSet(metrix.Label{
+	for backend, values := range s.backends {
+		m.backend.ObserveFields(values, m.meter.LabelSet(metrix.Label{
 			Key:   "backend",
-			Value: name,
-		})
-		m.backend.ObserveFields(values, labels)
+			Value: backend,
+		}))
 	}
-	for name, values := range s.storages {
-		labels := m.meter.LabelSet(metrix.Label{
+	for storage, values := range s.storages {
+		m.storage.ObserveFields(values, m.meter.LabelSet(metrix.Label{
 			Key:   "storage",
-			Value: name,
-		})
-		m.storage.ObserveFields(values, labels)
+			Value: storage,
+		}))
 	}
 }
