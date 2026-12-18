@@ -41,13 +41,13 @@ func newColumnSet(cols []digestColumn) funcapi.ColumnSet[digestColumn] {
 	return funcapi.Columns(cols, func(c digestColumn) funcapi.ColumnMeta { return c.ColumnMeta })
 }
 
-// digestColumns are the Top Queries columns. A response uses those whose dbColumn the ProxySQL version has; every
-// release since 2.0 has all of them.
+// digestColumns are the Top Queries columns. A response uses those whose dbColumn the ProxySQL version has:
+// client_address arrived in 2.0.1 and the row counts in 2.0.7.
 var digestColumns = []digestColumn{
-	// ProxySQL keeps one row per hostgroup, schema, user, client address and digest (the table's primary key).
+	// The value joins the table's primary key; availableColumns builds it from the key columns the version has.
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:      "rowId",
+			Name:      rowIDColumn,
 			Tooltip:   "Row ID",
 			Type:      funcapi.FieldTypeString,
 			Visible:   false,
@@ -59,7 +59,6 @@ var digestColumns = []digestColumn{
 			Sortable:  true,
 		},
 		dbColumn: "digest",
-		expr:     "COALESCE(hostgroup, '') || '|' || schemaname || '|' || username || '|' || client_address || '|' || digest",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -346,6 +345,11 @@ func queryErrorResponse(ctx context.Context, err error) *funcapi.FunctionRespons
 	}
 }
 
+const rowIDColumn = "rowId"
+
+// digestKeyColumns are the primary key of stats_mysql_query_digest. Releases before 2.0.1 have no client_address.
+var digestKeyColumns = []string{"hostgroup", "schemaname", "username", "client_address", "digest"}
+
 // availableColumns returns the Top Queries columns that the ProxySQL version has.
 func (h *handler) availableColumns(ctx context.Context, db *sql.DB) ([]digestColumn, error) {
 	available, err := h.digestTableColumns(ctx, db)
@@ -354,14 +358,33 @@ func (h *handler) availableColumns(ctx context.Context, db *sql.DB) ([]digestCol
 	}
 	var cols []digestColumn
 	for _, col := range digestColumns {
-		if available[col.dbColumn] {
-			cols = append(cols, col)
+		if !available[col.dbColumn] {
+			continue
 		}
+		if col.Name == rowIDColumn {
+			col.expr = rowIDExpr(available)
+		}
+		cols = append(cols, col)
 	}
 	if len(cols) == 0 {
 		return nil, errors.New("stats_mysql_query_digest has none of the Top Queries columns")
 	}
 	return cols, nil
+}
+
+// rowIDExpr joins the key columns of the table. Only hostgroup can be NULL.
+func rowIDExpr(available map[string]bool) string {
+	var parts []string
+	for _, name := range digestKeyColumns {
+		if !available[name] {
+			continue
+		}
+		if name == "hostgroup" {
+			name = "COALESCE(hostgroup, '')"
+		}
+		parts = append(parts, name)
+	}
+	return strings.Join(parts, " || '|' || ")
 }
 
 // digestTableColumns reads the column names of stats_mysql_query_digest once and caches them for the job.

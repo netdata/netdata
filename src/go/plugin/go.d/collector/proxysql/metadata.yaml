@@ -97,7 +97,7 @@ modules:
                  SELECT variable_value FROM global_variables WHERE variable_name = 'admin-stats_credentials';
                  ```
 
-              3. Add `netdata` to the list, separated with a semicolon, then apply and save it:
+              3. Append `netdata` to that value, separated with a semicolon, then apply and save it. With the default value, `stats:stats`:
 
                  ```sql
                  UPDATE global_variables SET variable_value = 'stats:stats;netdata:CHANGE_ME' WHERE variable_name = 'admin-stats_credentials';
@@ -217,7 +217,7 @@ modules:
             cause: ProxySQL accepts its default users only from its own host, whatever their password.
             fix: "[Add a stats user for remote monitoring](#add-a-stats-user-for-remote-monitoring) and set it in `dsn`."
           - error: "connect to ProxySQL: Error 1045 (28000): ProxySQL Error: Access denied for user '`user`'@'`address`' (using password: YES)"
-            cause: The user in `dsn` is not a stats or admin user of ProxySQL, or its password is wrong. Users of the `mysql_users` table cannot connect to the admin interface.
+            cause: The user in `dsn` is not a stats or admin user of ProxySQL, or its password is wrong. Users of the `mysql_users` table cannot connect to the admin interface. The same error comes when `dsn` points at the ProxySQL client port, 6033 by default, where only users of `mysql_users` can log in.
             fix: Check the users in `admin-stats_credentials` and correct `dsn`, or [add a stats user for remote monitoring](#add-a-stats-user-for-remote-monitoring).
           - error: "connect to ProxySQL: dial tcp `address`: connect: connection refused"
             cause: Nothing accepts connections at the address in `dsn`. ProxySQL is stopped, or its admin interface listens on another address or port.
@@ -245,9 +245,9 @@ modules:
         - id: top-queries
           name: Top Queries
           description: |
-            Ranks the queries that ProxySQL handled, from its [query digest statistics](https://proxysql.com/documentation/the-admin-schemas/stats/stats-mysql/#stats_mysql_query_digest). Queries that differ only in their literal values count as one, and ProxySQL keeps a row for each such query, user, schema, and hostgroup. Use it to find the queries that take the most time, run most often, or return the most rows, and to see which hostgroup serves them.
+            Ranks the queries that ProxySQL handled, from its [query digest statistics](https://proxysql.com/documentation/the-admin-schemas/stats/stats-mysql/#stats_mysql_query_digest). Queries that differ only in their literal values count as one, and ProxySQL keeps a row for each such query, user, schema, and hostgroup. When its `mysql-query_digests_track_hostname` variable is on, it also keeps one for each client address. Use it to find the queries that take the most time, run most often, or return the most rows, and to see which hostgroup serves them.
 
-            The numbers add up all runs since ProxySQL started, or since someone last read `stats_mysql_query_digest_reset`, which clears them. ProxySQL collects them unless its `mysql-query_digests` variable is off. Query text is cut at 4096 characters.
+            The numbers add up all runs since ProxySQL started, or since someone last read `stats_mysql_query_digest_reset`, which clears them. ProxySQL collects them unless its `mysql-query_digests` variable is off. Query text longer than 4096 bytes is cut.
           parameters:
             - id: __job
               name: Instance
@@ -268,7 +268,7 @@ modules:
                 - {id: rowsAffected, name: Top queries by Rows Affected}
                 - {id: rowsSent, name: Top queries by Rows Sent}
           returns:
-            description: One row per query, user, schema, and hostgroup, with the totals of all its runs.
+            description: One row per query, user, schema, hostgroup, and client address, with the totals of all its runs. ProxySQL records the client address only when `mysql-query_digests_track_hostname` is on.
             columns:
               - name: rowId
                 type: string
@@ -319,11 +319,11 @@ modules:
               - name: rowsAffected
                 type: integer
                 unit: ""
-                description: Rows that all runs changed.
+                description: Rows that all runs changed. ProxySQL 2.0.7 and later.
               - name: rowsSent
                 type: integer
                 unit: ""
-                description: Rows that all runs returned to clients.
+                description: Rows that all runs returned to clients. ProxySQL 2.0.7 and later.
               - name: firstSeen
                 type: timestamp
                 unit: ""

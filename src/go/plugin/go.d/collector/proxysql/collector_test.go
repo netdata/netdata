@@ -50,8 +50,9 @@ func TestCollector_Cleanup(t *testing.T) {
 	c.Cleanup(t.Context())
 	require.NoError(t, mock.ExpectationsWereMet())
 	assert.Nil(t, c.db)
-	_, err = c.handler.MethodParams(t.Context(), "top-queries")
-	assert.Error(t, err)
+	// A Function request after cleanup does not reopen the pool.
+	resp := c.handler.Handle(t.Context(), "top-queries", nil)
+	assert.Equal(t, 503, resp.Status)
 	assert.Nil(t, c.db)
 }
 

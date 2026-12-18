@@ -43,7 +43,7 @@ func Methods() []funcapi.FunctionConfig {
 		UpdateEvery:    10,
 		Help:           topQueriesHelp,
 		RequireCloud:   true,
-		RequiredParams: []funcapi.ParamConfig{funcapi.BuildSortParam(digestColumns)},
+		RequiredParams: sortParams(),
 	}}
 }
 
@@ -66,8 +66,7 @@ type handler struct {
 	tableColumns map[string]bool
 }
 
-// MethodTimeout gives each request one budget: the Functions controller runs MethodParams and Handle under one
-// deadline, so column discovery and the digest query share the configured timeout.
+// MethodTimeout gives each request one budget, which column discovery and the digest query in Handle share.
 func (h *handler) MethodTimeout(method string) time.Duration {
 	if method != topQueriesMethodID {
 		return 0
@@ -75,22 +74,16 @@ func (h *handler) MethodTimeout(method string) time.Duration {
 	return h.cfg.Timeout
 }
 
-func (h *handler) MethodParams(ctx context.Context, method string) ([]funcapi.ParamConfig, error) {
+// MethodParams offers every sort option without querying ProxySQL, so that query errors reach the caller from Handle.
+// A sort column the ProxySQL version lacks falls back to the default, and the response lists the options it has.
+func (h *handler) MethodParams(_ context.Context, method string) ([]funcapi.ParamConfig, error) {
 	if method != topQueriesMethodID {
 		return nil, fmt.Errorf("unknown method: %s", method)
 	}
 	if h.cfg.Disabled {
 		return nil, errDisabled
 	}
-	db, err := h.deps.DB()
-	if err != nil {
-		return nil, err
-	}
-	cols, err := h.availableColumns(ctx, db)
-	if err != nil {
-		return nil, err
-	}
-	return []funcapi.ParamConfig{funcapi.BuildSortParam(cols)}, nil
+	return sortParams(), nil
 }
 
 func (h *handler) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
@@ -108,3 +101,7 @@ func (h *handler) Handle(ctx context.Context, method string, params funcapi.Reso
 }
 
 func (h *handler) Cleanup(context.Context) {}
+
+func sortParams() []funcapi.ParamConfig {
+	return []funcapi.ParamConfig{funcapi.BuildSortParam(digestColumns)}
+}
