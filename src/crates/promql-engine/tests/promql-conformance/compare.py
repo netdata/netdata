@@ -8,14 +8,28 @@ import math
 import re
 import struct
 import sys
+from functools import lru_cache
 
 STALE = 0x7FF0000000000002
+ZEROS = {"0000000000000000", "8000000000000000"}
 MIN_NORMAL = float.fromhex("0x1.0p-1022")
 EPSILON = 1e-6
 
 
+BINARY64 = re.compile(r"[0-9a-fA-F]{16}")
+# Replays decode the same few values millions of times; both decoders are pure, so their answers are cached.
+CACHED = 1 << 20
+
+
 def bits(value):
-    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{16}", value):
+    if not isinstance(value, str):
+        raise ValueError("invalid binary64 encoding")  # noqa: TRY004 - Unified wire-validation error contract.
+    return _bits(value)
+
+
+@lru_cache(maxsize=CACHED)
+def _bits(value):
+    if not BINARY64.fullmatch(value):
         raise ValueError("invalid binary64 encoding")
     raw = int(value, 16)
     return raw, struct.unpack(">d", raw.to_bytes(8, "big"))[0]
@@ -43,6 +57,11 @@ def same_number(left, right):
 def byte_value(value):
     if not isinstance(value, str):
         raise ValueError("expected a base64 byte string")  # noqa: TRY004 - Unified wire-validation error contract.
+    return _byte_value(value)
+
+
+@lru_cache(maxsize=CACHED)
+def _byte_value(value):
     return base64.b64decode(value, validate=True)
 
 
@@ -205,11 +224,19 @@ def checked_results(document):
 
 def difference(expected, actual, ordered=False, exact_numeric=False):
     failures, bit_differences = [], []
+    # Each row's labels are decoded once; the rows stay alive for this call, so their ids are stable keys.
+    decoded = {}
+
+    def row_labels(row):
+        key = id(row)
+        if key not in decoded:
+            decoded[key] = labels(row)
+        return decoded[key]
 
     def row_occurrences(rows):
         counts = {}
         for row in rows:
-            identity = labels(row)
+            identity = row_labels(row)
             occurrence = counts.get(identity, 0)
             counts[identity] = occurrence + 1
             yield (identity, occurrence), row
@@ -227,6 +254,9 @@ def difference(expected, actual, ordered=False, exact_numeric=False):
             failures.append(path)
 
     def numeric(path, left, right):
+        # compare() has validated both documents: equal encodings are the same number with the same bits.
+        if left == right:
+            return
         left_bits, a = bits(left)
         right_bits, b = bits(right)
         if left_bits != right_bits:
@@ -256,8 +286,8 @@ def difference(expected, actual, ordered=False, exact_numeric=False):
         return failures, bit_differences
     e_rows, a_rows = expected["rows"], actual["rows"]
     if not ordered:
-        e_rows, a_rows = sorted(e_rows, key=labels), sorted(a_rows, key=labels)
-    exact("series membership", [labels(r) for r in e_rows], [labels(r) for r in a_rows])
+        e_rows, a_rows = sorted(e_rows, key=row_labels), sorted(a_rows, key=row_labels)
+    exact("series membership", [row_labels(r) for r in e_rows], [row_labels(r) for r in a_rows])
     # Original ordinary groups can project distinct raw hashes to identical labels.
     # Preserve each occurrence while reporting common rows when another is missing.
     actual_by_row_occurrence = dict(row_occurrences(a_rows))
@@ -318,7 +348,8 @@ def difference(expected, actual, ordered=False, exact_numeric=False):
                     e, a = histogram_buckets(eh, side), histogram_buckets(ah, side)
 
                     def active(buckets):
-                        return [i for i, value in buckets.items() if bits(value)[1] != 0]
+                        # Validated encodings: only +0 and -0 decode to a number equal to zero.
+                        return [i for i, value in buckets.items() if value.lower() not in ZEROS]
 
                     exact(path + ".histogram." + side + ".indices", active(e), active(a))
                     for j in sorted(e.keys() & a.keys()):
@@ -326,8 +357,19 @@ def difference(expected, actual, ordered=False, exact_numeric=False):
     return failures, bit_differences
 
 
-def compare(reference, candidate, cases):
-    expected, actual = checked_results(reference), checked_results(candidate)
+def checked_by_id(document):
+    """The results of a document checked_results has already accepted, by id, without checking them again."""
+    return {result["id"]: result for result in document["results"]}
+
+
+def compare(reference, candidate, cases, *, reference_checked=False, candidate_checked=False):
+    """Compare two result documents case by case.
+
+    A caller that has run checked_results on every result of a document, and knows its ids are unique, may say so
+    with reference_checked or candidate_checked; the document is then not checked again.
+    """
+    expected = checked_by_id(reference) if reference_checked else checked_results(reference)
+    actual = checked_by_id(candidate) if candidate_checked else checked_results(candidate)
     if not isinstance(cases, list) or not cases:
         raise ValueError("required case list must be nonempty")
     for case in cases:

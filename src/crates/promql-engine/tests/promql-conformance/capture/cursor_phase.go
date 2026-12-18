@@ -51,11 +51,17 @@ type phaseEvent struct {
 type phaseState struct {
 	Events []phaseEvent
 	Faults map[string]phaseFault
+	// No reader uses the events, and they are most of a capture's bytes; the case table leaves them out.
+	quiet bool
 }
 
-func (s *phaseState) add(e phaseEvent) { s.Events = append(s.Events, e) }
-func intp(t int64) *int64              { return &t }
-func boolp(b bool) *bool               { return &b }
+func (s *phaseState) add(e phaseEvent) {
+	if !s.quiet {
+		s.Events = append(s.Events, e)
+	}
+}
+func intp(t int64) *int64 { return &t }
+func boolp(b bool) *bool  { return &b }
 func kind(v chunkenc.ValueType) string {
 	switch v {
 	case chunkenc.ValNone:
@@ -290,7 +296,7 @@ func phaseAST(e parser.Expr) []map[string]any {
 	})
 	return out
 }
-func runPhaseProbe(path string) error {
+func runPhaseProbe(path string, events bool) error {
 	var cases []phaseCase
 	if err := readJSON(path, &cases); err != nil {
 		return err
@@ -308,7 +314,7 @@ func runPhaseProbe(path string) error {
 		if err != nil {
 			return err
 		}
-		state := &phaseState{Events: []phaseEvent{}, Faults: c.Faults}
+		state := &phaseState{Events: []phaseEvent{}, Faults: c.Faults, quiet: !events}
 		source := phaseSource{c.Dataset, state}
 		lookback := c.Request.Lookback
 		if lookback == 0 {
@@ -353,11 +359,15 @@ func runPhaseProbe(path string) error {
 }
 
 func main() {
-	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: cursor-oracle inputs.json")
+	args, events := os.Args[1:], true
+	if len(args) == 2 && args[0] == "--no-events" {
+		args, events = args[1:], false
+	}
+	if len(args) != 1 {
+		fmt.Fprintln(os.Stderr, "usage: cursor-oracle [--no-events] inputs.json")
 		os.Exit(2)
 	}
-	if err := runPhaseProbe(os.Args[1]); err != nil {
+	if err := runPhaseProbe(args[0], events); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

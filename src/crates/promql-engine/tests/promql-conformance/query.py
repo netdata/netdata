@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 from collections import Counter, defaultdict
 from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path
 
 from build import directory
@@ -105,28 +106,75 @@ def request_hex(request, dataset_id):
     return result
 
 
+HEX_BYTES = re.compile(r"(?:[0-9a-fA-F]{2})*")
+
+
 def byte_base64(value):
-    if type(value) is not str or re.fullmatch(r"(?:[0-9a-fA-F]{2})*", value) is None:
+    if type(value) is not str:
+        raise ValueError("invalid candidate hex bytes")
+    return _byte_base64(value)
+
+
+@lru_cache(maxsize=1 << 20)
+def _byte_base64(value):
+    # Pure, and asked for the same label bytes over and over by a replay.
+    if HEX_BYTES.fullmatch(value) is None:
         raise ValueError("invalid candidate hex bytes")
     return base64.b64encode(bytes.fromhex(value)).decode()
 
 
+def _json_copy(value):
+    """A copy of decoded JSON: dicts and lists are copied, strings, numbers and None are immutable."""
+    if type(value) is dict:
+        return {key: _json_copy(entry) for key, entry in value.items()}
+    if type(value) is list:
+        return [_json_copy(entry) for entry in value]
+    return value
+
+
+def _required(value, fields):
+    for field in fields:
+        value[field]  # noqa: B018 - a KeyError for a malformed result, as the former in-place rewrite raised
+
+
+def _hex_fields(value, fields):
+    """A copy of a dict, keys in order, with the named fields (which must be present) from hex to base64."""
+    _required(value, fields)
+    return {key: byte_base64(entry) if key in fields else _json_copy(entry) for key, entry in value.items()}
+
+
+def _row_base64(row):
+    _required(row, ("labels", "points"))
+    out = {}
+    for key, entry in row.items():
+        if key == "labels":
+            out[key] = [_hex_fields(label, ("name", "value")) for label in entry]
+        elif key == "points":
+            out[key] = [_hex_fields(point, ("string",) if point["kind"] == "string" else ()) for point in entry]
+        else:
+            out[key] = _json_copy(entry)
+    return out
+
+
 def result_base64(result):
-    result = deepcopy(result)
-    for row in result["rows"]:
-        for label in row["labels"]:
-            for key in ["name", "value"]:
-                label[key] = byte_base64(label[key])
-        for point in row["points"]:
-            if point["kind"] == "string":
-                point["string"] = byte_base64(point["string"])
-    for key in ["warnings", "infos"]:
-        result[key] = [byte_base64(value) for value in result[key]]
-    if "error" in result:
-        result["error"]["message"] = byte_base64(result["error"]["message"])
-        for error in result["error"].get("parse_errors", []):
-            error["message"] = byte_base64(error["message"])
-    return result
+    """The result with its byte fields in base64 instead of hex, as a new object that shares nothing mutable.
+
+    Built field by field instead of deep-copied and rewritten in place: a replay converts millions of labels.
+    """
+    _required(result, ("rows", "warnings", "infos"))
+    out = {}
+    for key, entry in result.items():
+        if key == "rows":
+            out[key] = [_row_base64(row) for row in entry]
+        elif key in ("warnings", "infos"):
+            out[key] = [byte_base64(message) for message in entry]
+        elif key == "error":
+            out[key] = _hex_fields(entry, ("message",))
+            if "parse_errors" in entry:
+                out[key]["parse_errors"] = [_hex_fields(error, ("message",)) for error in entry["parse_errors"]]
+        else:
+            out[key] = _json_copy(entry)
+    return out
 
 
 def checked_candidate_ids(responses, groups, subject="query"):
@@ -160,7 +208,11 @@ def checked_candidate_packets(responses, groups, subject="query"):
     return actual
 
 
-def qualify_outputs(entries, outputs):
+def qualify_outputs(entries, outputs, *, reference_checked=False):
+    """Compare candidate outputs with the reference results of `entries`, case by case.
+
+    reference_checked: the caller has run checked_results on every entry's result.
+    """
     if any(type(entry.get("exact_numeric")) is not bool for entry in entries):
         raise ValueError("expression lacks independently classified numeric contract")
     expected = {entry["request"]["id"]: entry for entry in entries}
@@ -192,7 +244,9 @@ def qualify_outputs(entries, outputs):
             {"schema_version": 1, "results": [actual[entry["request"]["id"]] for entry in completed]},
             [{"id": entry["request"]["id"], "ordered": entry["source_command"]["ordered"]
               or entry["request"]["mode"] == "range", "exact_numeric": entry["exact_numeric"]}
-             for entry in completed])
+             for entry in completed],
+            # Every candidate result was checked on its own above, and their ids are the unique entry ids.
+            reference_checked=reference_checked, candidate_checked=True)
     else:
         comparison = {"semantic_failures": {}, "bitwise_differences": [], "unexpected_results": [],
                       "semantic_pass": True, "bitwise_pass": True}

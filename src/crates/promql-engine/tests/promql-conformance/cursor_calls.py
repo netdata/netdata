@@ -232,6 +232,8 @@ def capture(
     construction_errors=False,
     result_validator=None,
     process_runner=None,
+    parent=None,
+    events=True,
 ):
     upstream = directory(upstream)
     source = verify_facade(upstream, upstream)
@@ -240,7 +242,7 @@ def capture(
     inputs = cases() if inputs is None else inputs
     run = subprocess.run if process_runner is None else process_runner
     task = directory(
-        tempfile.mkdtemp(prefix=subject + "-capture-", dir=directory(HERE / ".tmp"))
+        tempfile.mkdtemp(prefix=subject + "-capture-", dir=directory(parent or HERE / ".tmp"))
     )
     for name, raw in helper_files(construction_errors).items():
         path = task / name
@@ -285,13 +287,13 @@ def capture(
     if process.returncode:
         raise ValueError(f"original cursor build failed; evidence: {task}")
     for name, value in (("inputs.json", inputs), ("source.json", source)):
-        (task / name).write_text(json.dumps(value, indent=2) + "\n")
+        (task / name).write_text(json.dumps(value, separators=(",", ":")) + "\n")
     with (
         (task / "original.json").open("xb") as out,
         (task / "original.stderr").open("xb") as err,
     ):
         process = run(
-            [str(task / "cursor-oracle"), str(task / "inputs.json")],
+            [str(task / "cursor-oracle"), *(() if events else ("--no-events",)), str(task / "inputs.json")],
             env=env,
             stdout=out,
             stderr=err,
@@ -302,11 +304,7 @@ def capture(
         raise ValueError(
             f"original cursor capture failed or source changed; evidence: {task}"
         )
-    checked_original(
-        json.loads((task / "original.json").read_bytes()),
-        inputs,
-        result_validator=result_validator,
-    )
+    # load_reference below checks the original answers with the files they are bound to; once is enough.
     (task / "binding.json").write_text(
         json.dumps(
             {
