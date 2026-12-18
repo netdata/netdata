@@ -89,17 +89,18 @@ func TestControlClient_PeerVariables(t *testing.T) {
 		},
 		"malformed items": {
 			reply: func(req fakeRequest) [][]byte {
-				// A refid comes from the server's packet and can hold a stray quote.
-				return [][]byte{answer(req, `srchost="a, b", refid="GPS, offset=-2.18,, flags ,=3,`+"\r\n"+
-					` rootdisp=1=2, refid2=G"PS, tc=7`)}
+				// A refid comes from the server's packet and can hold a stray quote; NTPsec sends a quoted srchost
+				// after it.
+				return [][]byte{answer(req, `refid="GPS, offset=-2.18,, flags ,=3,`+"\r\n"+
+					` rootdisp=1=2, refid2=G"PS, srchost="a, b", tc=7`)}
 			},
 			want: map[string]string{
-				"srchost":  "a, b",
 				"refid":    `"GPS`,
 				"offset":   "-2.18",
 				"flags":    "",
 				"rootdisp": "1=2",
 				"refid2":   `G"PS`,
+				"srchost":  "a, b",
 				"tc":       "7",
 			},
 		},
@@ -133,7 +134,11 @@ func TestControlClient_PeerVariables(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			logged := captureLog(t)
-			client := newTestControlClient(t, serveControl(t, tc.reply), 200*time.Millisecond)
+			timeout := time.Second
+			if tc.wantTimeout {
+				timeout = 200 * time.Millisecond
+			}
+			client := newTestControlClient(t, serveControl(t, tc.reply), timeout)
 
 			vars, err := client.peerVariables(5)
 

@@ -260,61 +260,40 @@ func (r *replyAssembly) join() ([]byte, bool) {
 // as ntpq shows them.
 func parseVariables(data []byte) map[string]string {
 	vars := make(map[string]string)
-	text, closable := string(data), true
-	for text != "" {
+	for text := string(data); text != ""; {
 		var item string
-		item, text, closable = nextItem(text, closable)
+		item, text = nextItem(text)
 		addVariable(vars, item)
 	}
 	return vars
 }
 
-// nextItem splits the first item off text. A value that starts with a quote runs to its closing quote, the next one
-// followed by a comma or the end, so it can contain commas, such as NTPsec's sys_var_list. Without a closing quote,
-// it ends at the next comma like other values, which can hold stray quotes: a refid is copied from a server's packet.
-// closable reports whether text can still hold a closing quote; once a search fails, later ones are skipped.
-func nextItem(text string, closable bool) (item, rest string, stillClosable bool) {
+// nextItem splits the first item off text. ntpd writes no quotes inside a quoted value, so a value that starts with a
+// quote ends at the next one, and can contain commas, such as NTPsec's sys_var_list. When that quote is not followed
+// by a comma or the end, the opening quote was a stray one, as a refid copied from a server's packet can hold, and
+// the value ends at the next comma like other values.
+func nextItem(text string) (item, rest string) {
 	end := strings.IndexByte(text, ',')
 	if end < 0 {
 		end = len(text)
 	}
 
-	if eq := strings.IndexByte(text[:end], '='); eq >= 0 && closable {
-		valueStart := len(text) - len(strings.TrimLeftFunc(text[eq+1:], isBlank))
-		if valueStart < len(text) && text[valueStart] == '"' {
-			if closing := closingQuote(text, valueStart+1); closing >= 0 {
-				end = len(text)
-				if i := strings.IndexByte(text[closing:], ','); i >= 0 {
-					end = closing + i
+	if eq := strings.IndexByte(text[:end], '='); eq >= 0 {
+		value := strings.TrimLeftFunc(text[eq+1:], isBlank)
+		if value != "" && value[0] == '"' {
+			if n := strings.IndexByte(value[1:], '"'); n >= 0 {
+				after := strings.TrimLeftFunc(value[n+2:], isBlank)
+				if after == "" || after[0] == ',' {
+					end = len(text) - len(after)
 				}
-			} else {
-				closable = false
 			}
 		}
 	}
 
 	if end == len(text) {
-		return text, "", closable
+		return text, ""
 	}
-	return text[:end], text[end+1:], closable
-}
-
-// closingQuote returns the index of the first quote at or after from that only blanks separate from a comma or the
-// end of text, or -1.
-func closingQuote(text string, from int) int {
-	for from < len(text) {
-		n := strings.IndexByte(text[from:], '"')
-		if n < 0 {
-			return -1
-		}
-		quote := from + n
-		after := strings.TrimLeftFunc(text[quote+1:], isBlank)
-		if after == "" || after[0] == ',' {
-			return quote
-		}
-		from = quote + 1
-	}
-	return -1
+	return text[:end], text[end+1:]
 }
 
 func addVariable(vars map[string]string, item string) {
