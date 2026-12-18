@@ -40,9 +40,9 @@ Run these from this directory:
   Scratch data goes to `../target/promql-conformance` (`--promql-scratch` moves it, `--promql-keep` keeps a run's).
   With pytest-xdist installed, add `-n 6`: the complete run takes about 4 minutes on 24 cores. A serial run takes
   several times longer.
-- Conformance scripts run by hand: pass each helper program with `--binary` (dev build:
-  `../target/debug/promql-*-fixture`, from `cargo build --locked --features fixtures,qualification --bins`). No
-  script builds or guesses one.
+- One test group: `python3 -m pytest tests/promql-conformance -k 'test_group[NAME]'` (a paged group runs as
+  `test_group_by_page_size[pageN-NAME]`; `--promql-pages` picks the page sizes). `--promql-helpers DIR` replaces the
+  dev-build helper programs (`../target/debug/promql-*-fixture`).
 - C programs: the conformance command compiles and runs them against the dev-profile static library
   (`tests/promql-conformance/test_c_programs.py`). To check a library built another way, give it to
   `tests/promql-conformance/c_embedding.py --library <.a> --link-libraries '<native libs>'`; it builds none itself.

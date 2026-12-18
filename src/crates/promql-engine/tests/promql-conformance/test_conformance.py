@@ -140,17 +140,23 @@ GROUPS = [
     Group("ratio_sampler",
           check=lambda run: module("ratio_sampler").check(run.captured(), run.helper("kernel"), output=run.output),
           capture=lambda run: module("ratio_sampler").capture(run.upstream, output=run.output), needs=REFERENCES),
-    Script("portable_arithmetic",
-           ("portable_arithmetic.py", "--reference", "{capture}", "--kernel", "{kernel}", "--query", "{query}",
-            "--frontend", "{frontend}", "--page-size", "{page}"),
-           ("portable_arithmetic.py", "--capture", "--upstream", "{upstream}"), paged=True, needs=REFERENCES),
+    Group("portable_arithmetic",
+          check=lambda run: module("portable_arithmetic").check(run.captured(), run.helper("kernel"), run.helper("query"),
+                                                                run.helper("frontend"), page_size=run.page,
+                                                                output=run.output),
+          capture=lambda run: module("portable_arithmetic").capture(run.upstream, output=run.output),
+          paged=True, strict_bits=True, needs=REFERENCES),
 
     # Requests and protocol text with stored references.
     Group("precision", check=lambda run: module("precision").check(run.helper("query"), output=run.output),
           needs=HELPERS),
-    Script("protocol_primitives", ("protocol_primitives.py", "--binary", "{protocol}"), needs=TESTDATA),
-    Script("protocol_api_limits", ("protocol_primitives.py", "--binary", "{protocol}", "--reference",
-                                   "{here}/api-limit-original.json"), needs=HELPERS),
+    Group("protocol_primitives",
+          check=lambda run: module("protocol_primitives").check(run.helper("protocol"), output=run.output),
+          needs=TESTDATA),
+    Group("protocol_api_limits",
+          check=lambda run: module("protocol_primitives").check(run.helper("protocol"), output=run.output,
+                                                                reference=module("protocol_primitives").API_LIMITS),
+          needs=HELPERS),
     Script("testdata_digests", ("reference_json.py",), needs=TESTDATA),
     Script("netdata_composition", ("netdata_composition.py", "{query}", "--page-size", "{page}"), paged=True,
            needs=TESTDATA),
@@ -158,8 +164,9 @@ GROUPS = [
            needs=TESTDATA),
 
     # Queries with a script of their own; the other query case lists are the rows of test_case_list below.
-    Script("preprocessing_flags", ("preprocessing_flags.py", "--reference", "{capture}", "--binary", "{query}"),
-           ("preprocessing_flags.py", "--capture", "--upstream", "{upstream}"), needs=REFERENCES),
+    Group("preprocessing_flags",
+          check=lambda run: module("preprocessing_flags").check(run.captured(), run.helper("query"), output=run.output),
+          capture=lambda run: module("preprocessing_flags").capture(run.upstream, output=run.output), needs=REFERENCES),
 
     # The generated Rust tables under src/ match what the generators produce.
     Group("generated_regex_tables", check=lambda run: module("regex_unicode").check(run.modcache),

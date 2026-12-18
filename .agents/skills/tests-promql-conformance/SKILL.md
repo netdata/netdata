@@ -71,10 +71,12 @@ Netdata metadata, dbengine formats, HTTP transports and rule scheduling are call
   [streaming_chain_cases.py](../../../src/crates/promql-engine/tests/promql-conformance/streaming_chain_cases.py));
   the conformance command replays them against the dev-profile query helper.
 - `tests/promql-conformance/c_embedding.py` builds actual C/C++ callers; inspect `--help` for installed targets.
-- `protocol_primitives.py --binary <protocol-fixture>` replays frozen parsing/formatting/selectors. Its two
-  time-parameter and twelve batch-wrapper exclusions are caller coverage, not passing core cases.
-- Its separate `--reference .../api-limit-original.json` gate replays34 unchanged pinned AMD64 limit outcomes,
-  including64-bit width on ARM32. It has no wrapper exclusions; retain its distinct original/source/binary identity.
+- The `protocol_primitives` group (`-k 'test_group[protocol_primitives]'`) replays frozen parsing/formatting/selectors
+  through the protocol helper. Its two time-parameter and twelve batch-wrapper exclusions are caller coverage, not
+  passing core cases.
+- The separate `protocol_api_limits` group (`api-limit-original.json`) replays 34 unchanged pinned AMD64 limit
+  outcomes, including 64-bit width on ARM32. It has no wrapper exclusions; retain its distinct original/source/binary
+  identity.
 - Metadata discovery must fetch zero samples, release each provisional series and close providers before commit.
   Qualify normal END only for metadata rows, malformed nonmatches, first-error cleanup and owned output/report credits.
   Include selector-roster preparation in control/work/timing checks; cancellation must precede size-dependent copies.

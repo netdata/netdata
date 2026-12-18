@@ -1,6 +1,4 @@
-#!/usr/bin/env python3
 """Capture and compare pinned AMD64 arithmetic without importing Go parent results."""
-import argparse
 import copy
 import hashlib
 import json
@@ -22,6 +20,7 @@ from numerical_reference import PROFILE, input_ledger as math_ledger
 from portable_arithmetic_cases import PANELS
 from portable_arithmetic_native import qualify_native
 from query import dataset_hex, result_base64
+from verdict import Verdict
 
 HERE = Path(__file__).resolve().parent
 PROBES = {"native": HERE / "capture/portable_native.go",
@@ -60,8 +59,8 @@ def runtime_sources(root):
     return manifest | FLOAT_SOURCES
 
 
-def task_directory(prefix):
-    return directory(tempfile.mkdtemp(prefix=prefix, dir=scratch_root()))
+def task_directory(prefix, output):
+    return directory(tempfile.mkdtemp(prefix=prefix, dir=output))
 
 
 def run(command, task, name, env=None):
@@ -73,12 +72,13 @@ def run(command, task, name, env=None):
         raise ValueError(f"portable command failed ({result.returncode}); evidence: {task}")
 
 
-def capture(upstream):
+def capture(upstream, *, output):
+    """Capture into a new directory below `output` and return it."""
     source = directory(upstream)
     manifest = verify_facade(source, source)
     if digest(manifest) != input_ledger()["source_manifest_sha256"]:
         raise ValueError("original portable source pin changed")
-    task = task_directory("portable-arithmetic-capture-")
+    task = task_directory("portable-arithmetic-capture-", output)
     private = task / "build-tmp"
     private.mkdir(mode=0o700)
     directory(private)
@@ -98,7 +98,8 @@ def capture(upstream):
         "GOTMPDIR": str(private),
     }
     profile = json.loads(
-        subprocess.check_output(["go", "env", "-json", "GOROOT", *PROFILE], cwd=HERE / "oracle", env=env)
+        subprocess.check_output(["go", "env", "-json", "GOROOT", *PROFILE], cwd=HERE / "oracle", env=env,
+                                timeout=1800)
     )
     runtime = directory(profile.pop("GOROOT"))
     if profile != PROFILE:
@@ -140,7 +141,6 @@ def capture(upstream):
                "files": files, "counts": COUNTS, "godebug": "", "goamd64": "v1"}
     (task / "binding.json").write_text(json.dumps(binding, indent=2) + "\n")
     load(task)
-    print(json.dumps({"capture": str(task), "cases": COUNTS}), flush=True)
     return task
 
 
@@ -264,12 +264,14 @@ def histogram_wire(value):
     }
 
 
-def qualify(reference, kernel, query, frontend, page_size):
+def check(reference, kernel, query, frontend, *, page_size, output):
+    """Replay the captured panels through the kernel, query and frontend helpers; every family fails on a bit
+    difference too."""
     if type(page_size) is not int or page_size < 1:
         raise ValueError("page size must be positive")
     panels = load(reference)
     kernel, query, frontend = (Path(path).resolve(strict=True) for path in (kernel, query, frontend))
-    task = task_directory("portable-arithmetic-compare-")
+    task = task_directory("portable-arithmetic-compare-", output)
     reports = {"native": qualify_native(panels, kernel, task)}
     requests, expected = [], {}
     for row in panels["histogram"]:
@@ -365,38 +367,27 @@ def qualify(reference, kernel, query, frontend, page_size):
               "binary_sha256": {"kernel": sha(kernel), "query": sha(query), "frontend": sha(frontend)},
               "reference_binding_sha256": sha(Path(reference) / "binding.json")}
     (task / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(
-        json.dumps(
-            {
-                "passed": report["passed"],
-                "page_size": page_size,
-                "evidence": str(task),
-                "families": {
-                    name: {"passed": result["passed"], "cases": result.get("cases", result.get("kernel_cases"))}
-                    for name, result in reports.items()
-                },
-            }
-        ),
-        flush=True,
-    )
-    return report
+    families = {name: {"passed": result["passed"], "cases": result.get("cases", result.get("kernel_cases"))}
+                for name, result in reports.items()}
+    failing, bits = differing(reports)
+    # `passed` counts bit differences as failures; the ids must explain it.
+    return Verdict.from_report({"semantic_pass": not failing, "bitwise_pass": report["passed"]}, failing, bits,
+                               cases=sum(family["cases"] for family in families.values()), evidence=task,
+                               summary={"families": families})
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capture", action="store_true")
-    parser.add_argument("--upstream")
-    parser.add_argument("--reference")
-    parser.add_argument("--kernel")
-    parser.add_argument("--query")
-    parser.add_argument("--frontend")
-    parser.add_argument("--page-size", type=int, default=17)
-    args = parser.parse_args()
-    if args.capture:
-        if not args.upstream:
-            parser.error("capture requires --upstream")
-        capture(args.upstream)
-    else:
-        if not all((args.reference, args.kernel, args.query, args.frontend)):
-            parser.error("comparison requires --reference, --kernel, --query and --frontend")
-        raise SystemExit(not qualify(args.reference, args.kernel, args.query, args.frontend, args.page_size)["passed"])
+def differing(reports):
+    """The failing and bit-difference ids of every family of a comparison."""
+    failing, bits = [], []
+    for name, result in reports.items():
+        if name == "decimal":
+            expected, actual = result["expected"], result["actual"]
+            failing += [want["id"] for index, want in enumerate(expected)
+                        if index >= len(actual) or actual[index] != want]
+        elif name in ("native", "histogram"):
+            failing += [failure["id"] for failure in result["failures"]]
+            bits += [difference["id"] for difference in result.get("bitwise_differences", ())]
+        else:
+            failing += [*result["semantic_failures"], *result["unexpected_results"]]
+            bits += [difference["id"] for difference in result["bitwise_differences"]]
+    return failing, bits

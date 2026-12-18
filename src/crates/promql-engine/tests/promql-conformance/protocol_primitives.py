@@ -1,16 +1,17 @@
-#!/usr/bin/env python3
 """Replay frozen original API primitive outcomes through the actual typed C facade."""
 import reference_json
-import argparse
 import base64
 import hashlib
 import json
 import subprocess
 import tempfile
 from pathlib import Path
-from build import scratch_root
+
+from verdict import Verdict
 
 HERE = Path(__file__).resolve().parent
+# The frozen API limit outcomes; the protocol_api_limits group replays them.
+API_LIMITS = HERE / "api-limit-original.json"
 
 
 def digest(path):
@@ -94,21 +95,20 @@ def projections(want, got):
     return expected, actual
 
 
-def compare(binary, reference):
+def compare(binary, reference, output):
     binary, reference = binary.resolve(strict=True), reference.resolve(strict=True)
     original = json.loads(reference.read_bytes())
     if (original["schema_version"] != 1 or original["reference"]["commit"] !=
             "5241a27fe3c6983549fccc32f6e65917408c63cd"):
         raise ValueError("original reference identity changed")
     inputs, expected = requests(original)
-    parent = scratch_root()
-    task = Path(tempfile.mkdtemp(prefix="protocol-primitives-", dir=parent))
+    task = Path(tempfile.mkdtemp(prefix="protocol-primitives-", dir=output))
     raw = b"".join(json.dumps(value).encode() + b"\n" for value in inputs)
     (task / "candidate-input.jsonl").write_bytes(raw)
     sources = {path.relative_to(HERE.parent.parent).as_posix(): digest(path)
                for path in sorted((HERE.parent.parent / "src").rglob("*.rs"))}
     identity = digest(binary)
-    process = subprocess.run([str(binary)], input=raw, capture_output=True)
+    process = subprocess.run([str(binary)], input=raw, capture_output=True, timeout=600, check=False)
     (task / "candidate-output.jsonl").write_bytes(process.stdout)
     (task / "candidate.stderr").write_bytes(process.stderr)
     if process.returncode:
@@ -150,17 +150,9 @@ def compare(binary, reference):
     return task, result
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", required=True, type=Path)
-    parser.add_argument("--reference", type=Path)
-    args = parser.parse_args()
-    task, result = compare(args.binary, args.reference or reference_json.fixture_path("protocol-original.json"))
-    print(json.dumps({"receipt": str(task / "comparison.json"), "cases": result["cases"],
-                      "labelset_comparisons": result["selector_labelset_comparisons"],
-                      "failures": result["failures"]}, indent=2))
-    return bool(result["failures"])
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+def check(binary, *, output, reference=None):
+    """Replay `reference` (the test data's protocol-original.json unless given) through the protocol helper."""
+    reference = Path(reference) if reference else reference_json.fixture_path("protocol-original.json")
+    task, result = compare(Path(binary), reference, output)
+    return Verdict(cases=result["cases"], failing=tuple(failure["id"] for failure in result["failures"]),
+                   evidence=task, summary={"labelset_comparisons": result["selector_labelset_comparisons"]})

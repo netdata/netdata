@@ -1,6 +1,4 @@
-#!/usr/bin/env python3
 """Qualify request-specific invariant boundaries against unchanged pinned Prometheus."""
-import argparse
 import hashlib
 import json
 import os
@@ -14,6 +12,7 @@ from capture import verify_facade
 from histogram_capture import COMMIT
 from histogram_reference import input_ledger
 from query import dataset_hex, request_hex
+from verdict import Verdict
 
 HERE = Path(__file__).resolve().parent
 
@@ -77,13 +76,14 @@ def same_boundaries(source, target):
     return sorted(source["boundaries"]) == sorted(target["boundaries"])
 
 
-def capture(upstream):
+def capture(upstream, *, output):
+    """Capture into a new directory below `output` and return it."""
     source = directory(upstream)
     manifest = verify_facade(source, source)
     digest = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     if digest != input_ledger()["source_manifest_sha256"]:
         raise ValueError("original preprocessing source changed")
-    task = directory(tempfile.mkdtemp(prefix="preprocessing-capture-", dir=scratch_root()))
+    task = directory(tempfile.mkdtemp(prefix="preprocessing-capture-", dir=output))
     shutil.copy2(HERE / "capture/preprocessing.go", task / "preprocessing.go")
     for name in ("go.mod", "go.sum"):
         shutil.copy2(HERE / "oracle" / name, task / name)
@@ -102,7 +102,7 @@ def capture(upstream):
         "GOTMPDIR": str(private),
     }
     go = tool_path("go", env)
-    toolchain = subprocess.check_output([go, "version"], env=env, text=True).strip()
+    toolchain = subprocess.check_output([go, "version"], env=env, text=True, timeout=1800).strip()
     if toolchain != "go version go1.27.1 linux/amd64":
         raise ValueError("original preprocessing compiler profile changed")
     (task / "toolchain.txt").write_text(toolchain + "\n")
@@ -131,10 +131,11 @@ def capture(upstream):
     binding = {"commit": COMMIT, "cases": len(requests()), "source_manifest_sha256": digest,
                "files": {name: sha(task / name) for name in names}}
     (task / "binding.json").write_text(json.dumps(binding, indent=2) + "\n")
-    print(json.dumps({"original_cases": len(requests()), "capture": str(task)}), flush=True)
+    return task
 
 
-def qualify(reference, binary):
+def check(reference, binary, *, output):
+    """Compare the query helper's preprocessing scopes with the captured original ones."""
     reference = directory(reference)
     binary = Path(binary).resolve(strict=True)
     binding = json.loads((reference / "binding.json").read_text())
@@ -167,7 +168,7 @@ def qualify(reference, binary):
     original = json.loads((reference / "original.json").read_text())
     if original["commit"] != COMMIT:
         raise ValueError("original preprocessing output reference changed")
-    task = directory(tempfile.mkdtemp(prefix="preprocessing-compare-", dir=scratch_root()))
+    task = directory(tempfile.mkdtemp(prefix="preprocessing-compare-", dir=output))
     rows = [{"op": "dataset", "dataset_id": "flags", "page_size": 1,
              "dataset": dataset_hex({"schema_version": 1, "series": []})}]
     rows += [dict(request_hex(request, "flags"), op="prepare") for request in requests()]
@@ -191,22 +192,5 @@ def qualify(reference, binary):
               "binary_sha256": sha(binary), "reference_sha256": sha(reference / "original.json"),
               "input_sha256": sha(task / "requests.jsonl"), "output_sha256": sha(task / "candidate.jsonl")}
     (task / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(json.dumps({key: report[key] for key in ("cases", "failed", "pass")} | {"evidence": str(task)}), flush=True)
-    return report["pass"]
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capture", action="store_true")
-    parser.add_argument("--upstream")
-    parser.add_argument("--reference")
-    parser.add_argument("--binary")
-    args = parser.parse_args()
-    if args.capture:
-        if not args.upstream:
-            parser.error("capture requires --upstream")
-        capture(args.upstream)
-    else:
-        if not args.reference or not args.binary:
-            parser.error("comparison requires --reference and --binary")
-        raise SystemExit(not qualify(args.reference, args.binary))
+    return Verdict(cases=report["cases"], failing=tuple(failure["id"] for failure in failures), evidence=task,
+                   summary={"failed": report["failed"]})
