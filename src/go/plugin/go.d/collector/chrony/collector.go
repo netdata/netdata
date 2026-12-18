@@ -34,18 +34,10 @@ func New() *Collector {
 			Address: "127.0.0.1:323",
 			Timeout: confopt.Duration(time.Second),
 		},
-		store:   store,
-		mx:      newMetrics(store),
-		newConn: newChronyConn,
+		store:     store,
+		mx:        newMetrics(store),
+		newClient: newUDPClient,
 	}
-}
-
-type Config struct {
-	Vnode              string           `yaml:"vnode,omitempty" json:"vnode"`
-	UpdateEvery        int              `yaml:"update_every,omitempty" json:"update_every"`
-	AutoDetectionRetry int              `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	Address            string           `yaml:"address" json:"address"`
-	Timeout            confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
 }
 
 type Collector struct {
@@ -55,15 +47,25 @@ type Collector struct {
 	store metrix.CollectorStore
 	mx    metrics
 
-	conn    chronyConn
-	newConn func(c Config) (chronyConn, error)
+	client    chronydClient // connected on first use, kept until Cleanup
+	newClient func(Config) (chronydClient, error)
 
-	exec           chronyBinary
-	hasServerStats bool
+	// chronyc is nil for a job that monitors another host, and after serverstats fails.
+	chronyc chronycRunner
+	// serverStatsDetected is set by the first successful serverstats; the packet charts stay from then on.
+	serverStatsDetected bool
 }
 
 func (c *Collector) Configuration() any {
 	return c.Config
+}
+
+func (c *Collector) MetricStore() metrix.CollectorStore {
+	return c.store
+}
+
+func (c *Collector) ChartTemplateYAML() string {
+	return chartTemplateYAML
 }
 
 func (c *Collector) Init(context.Context) error {
@@ -71,44 +73,22 @@ func (c *Collector) Init(context.Context) error {
 		return fmt.Errorf("config validation: %w", err)
 	}
 
-	var err error
-	if c.exec, err = c.initChronycBinary(); err != nil {
-		c.Warningf("chronyc binary init failed: %v (serverstats metrics collection is disabled)", err)
-	}
+	c.chronyc = c.initChronyc()
 
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.collect(ctx)
-	return err
+	return c.check(ctx)
 }
 
-func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
-
-func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
-
 func (c *Collector) Collect(ctx context.Context) error {
-	data, err := c.collect(ctx)
-	if err != nil {
-		if data.tracking == nil {
-			return err
-		}
-		// Detection requires activity, but a failed activity poll still leaves valid tracking data.
-		c.Limit("chrony:activity", 1, time.Hour).Warning(err)
-	}
-
-	c.mx.writeTracking(data.tracking, data.collectedAt)
-	c.mx.writeActivity(data.activity)
-	if c.hasServerStats {
-		c.mx.writeServerStats(data.packets)
-	}
-	return nil
+	return c.collect(ctx)
 }
 
 func (c *Collector) Cleanup(context.Context) {
-	if c.conn != nil {
-		c.conn.close()
-		c.conn = nil
+	if c.client != nil {
+		c.client.close()
+		c.client = nil
 	}
 }

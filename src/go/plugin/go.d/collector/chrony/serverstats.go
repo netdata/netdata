@@ -9,6 +9,7 @@ import (
 	"strconv"
 )
 
+// packetTotals are the packet counters of chronyc serverstats. NaN marks a total the output does not have.
 type packetTotals struct {
 	ntpReceived, ntpDropped         float64
 	commandReceived, commandDropped float64
@@ -23,14 +24,13 @@ func missingPacketTotals() packetTotals {
 	}
 }
 
-func (c *Collector) collectServerStats(totals *packetTotals) error {
-	bs, err := c.exec.serverStats()
-	if err != nil {
-		return err
-	}
-
+// parseServerStats reads the packet totals from the `chronyc serverstats` output, one "name : value" line each.
+// It fails only when the output has none of them.
+func parseServerStats(output []byte) (packetTotals, error) {
+	totals := missingPacketTotals()
 	var found bool
-	for line := range bytes.Lines(bs) {
+
+	for line := range bytes.Lines(output) {
 		key, value, ok := bytes.Cut(line, []byte(":"))
 		if !ok {
 			continue
@@ -55,7 +55,7 @@ func (c *Collector) collectServerStats(totals *packetTotals) error {
 	}
 
 	if !found {
-		return errors.New("no server stats metrics found in the response")
+		return totals, errors.New("no server stats metrics found in the response")
 	}
-	return nil
+	return totals, nil
 }

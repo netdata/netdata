@@ -17,6 +17,8 @@ func (m *metrics) writeTracking(r *chrony.ReplyTracking, collectedAt time.Time) 
 		age = float64(collectedAt.Unix() - r.RefTime.Unix())
 	}
 
+	// The Agent receives integers; the charts divide by the same scale. Like chronyc, the correction and the
+	// frequency are magnitudes: their sign is the direction (slow or fast).
 	const scale = 1e9
 	m.tracking.ObserveFields(map[string]metrix.SampleValue{
 		"stratum":              float64(r.Stratum),
@@ -39,6 +41,7 @@ func (m *metrics) writeTracking(r *chrony.ReplyTracking, collectedAt time.Time) 
 	}
 }
 
+// writeActivity writes gaps for a nil reply: the activity request failed.
 func (m *metrics) writeActivity(r *chrony.ReplyActivity) {
 	online, offline := math.NaN(), math.NaN()
 	burstOnline, burstOffline, unresolved := math.NaN(), math.NaN(), math.NaN()
@@ -56,7 +59,7 @@ func (m *metrics) writeActivity(r *chrony.ReplyActivity) {
 	})
 }
 
-func (m *metrics) writeServerStats(totals packetTotals) {
+func (m *metrics) writePackets(totals packetTotals) {
 	m.packets.ObserveFields(map[string]metrix.SampleValue{
 		"ntp_received":     totals.ntpReceived,
 		"ntp_dropped":      totals.ntpDropped,

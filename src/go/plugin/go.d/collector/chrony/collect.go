@@ -10,60 +10,99 @@ import (
 	"github.com/facebook/time/ntp/chrony"
 )
 
+// readings are the replies of one collection.
 type readings struct {
-	tracking    *chrony.ReplyTracking
 	collectedAt time.Time
-	activity    *chrony.ReplyActivity
+	tracking    *chrony.ReplyTracking
+	activity    *chrony.ReplyActivity // nil when activityErr is set
+	activityErr error
 	packets     packetTotals
 }
 
-func (c *Collector) collect(ctx context.Context) (readings, error) {
+// check starts the job only when chronyd answers both requests.
+func (c *Collector) check(ctx context.Context) error {
+	r, err := c.query(ctx)
+	if err != nil {
+		return err
+	}
+	return r.activityErr
+}
+
+func (c *Collector) collect(ctx context.Context) error {
+	r, err := c.query(ctx)
+	if err != nil {
+		return err
+	}
+	if r.activityErr != nil {
+		// The tracking reply is still valid; only the activity chart gets a gap.
+		c.Limit("chrony:activity", 1, time.Hour).Warning(r.activityErr)
+	}
+
+	c.mx.writeTracking(r.tracking, r.collectedAt)
+	c.mx.writeActivity(r.activity)
+	if c.serverStatsDetected {
+		c.mx.writePackets(r.packets)
+	}
+	return nil
+}
+
+// query fails when chronyd does not answer the tracking request or ctx is done. A failed activity request is
+// returned in the readings, and serverstats runs only after a successful one.
+func (c *Collector) query(ctx context.Context) (readings, error) {
 	if err := ctx.Err(); err != nil {
 		return readings{}, err
 	}
-	if c.conn == nil {
-		conn, err := c.newConn(c.Config)
+	if c.client == nil {
+		client, err := c.newClient(c.Config)
 		if err != nil {
 			return readings{}, fmt.Errorf("connect to chronyd: %w", err)
 		}
-		c.conn = conn
+		c.client = client
 	}
 
-	tracking, err := c.conn.tracking()
+	tracking, err := c.client.tracking()
 	if ctx.Err() != nil {
 		return readings{}, ctx.Err()
 	}
 	if err != nil {
 		return readings{}, fmt.Errorf("collect tracking: %w", err)
 	}
-	data := readings{
-		tracking:    tracking,
+	r := readings{
 		collectedAt: time.Now(),
+		tracking:    tracking,
 		packets:     missingPacketTotals(),
 	}
 
-	activity, err := c.conn.activity()
+	activity, err := c.client.activity()
 	if ctx.Err() != nil {
 		return readings{}, ctx.Err()
 	}
 	if err != nil {
-		return data, fmt.Errorf("collect activity: %w", err)
+		r.activityErr = fmt.Errorf("collect activity: %w", err)
+		return r, nil
 	}
-	data.activity = activity
+	r.activity = activity
 
-	if c.exec != nil {
-		err := c.collectServerStats(&data.packets)
+	if c.chronyc != nil {
+		r.packets, err = c.queryServerStats()
 		if ctx.Err() != nil {
 			return readings{}, ctx.Err()
 		}
 		if err != nil {
 			c.Warningf("collect server stats: %v (disabling serverstats)", err)
-			c.exec = nil
+			c.chronyc = nil
 		} else {
-			// A successful probe enables both packet charts even if the first poll fails.
-			c.hasServerStats = true
+			c.serverStatsDetected = true
 		}
 	}
 
-	return data, nil
+	return r, nil
+}
+
+func (c *Collector) queryServerStats() (packetTotals, error) {
+	output, err := c.chronyc.serverStats()
+	if err != nil {
+		return missingPacketTotals(), err
+	}
+	return parseServerStats(output)
 }

@@ -37,6 +37,7 @@ func TestCollector_Init(t *testing.T) {
 		"localhost": {address: "localhost:323", local: true},
 		"IPv6":      {address: "[::1]:323", local: true},
 		"remote":    {address: "192.0.2.1:323"},
+		"no port":   {address: "127.0.0.1"}, // connecting reports it
 		"empty":     {wantErr: true},
 	}
 	for name, test := range tests {
@@ -49,7 +50,7 @@ func TestCollector_Init(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, test.local, c.exec != nil)
+			assert.Equal(t, test.local, c.chronyc != nil)
 		})
 	}
 }
@@ -59,14 +60,26 @@ func TestCollector_Check(t *testing.T) {
 		client  *mockClient
 		wantErr string
 	}{
-		"success":  {client: &mockClient{}},
-		"dial":     {wantErr: "connect to chronyd"},
-		"tracking": {client: &mockClient{trackingErr: errors.New("timeout")}, wantErr: "tracking"},
-		"activity": {client: &mockClient{activityErr: errors.New("timeout")}, wantErr: "activity"},
+		"success": {client: &mockClient{}},
+		"dial":    {wantErr: "connect to chronyd"},
+		"tracking": {
+			client: &mockClient{
+				trackingErr: errors.New("timeout"),
+			},
+			wantErr: "tracking",
+		},
+		"activity": {
+			client: &mockClient{
+				activityErr: errors.New("timeout"),
+			},
+			wantErr: "activity",
+		},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			cmd := &mockChronyc{output: serverStatsOutput}
+			cmd := &mockChronyc{
+				output: serverStatsOutput,
+			}
 			c := newTestCollector(t, test.client, cmd)
 			err := c.Check(t.Context())
 			if test.wantErr != "" {
@@ -86,7 +99,7 @@ func TestCollector_Cleanup(t *testing.T) {
 	c.Cleanup(t.Context())
 	client := &mockClient{}
 	dials := 0
-	c.newConn = func(Config) (chronyConn, error) {
+	c.newClient = func(Config) (chronydClient, error) {
 		dials++
 		return client, nil
 	}
@@ -128,7 +141,9 @@ func TestCollector_Collect(t *testing.T) {
 				Unresolved:   1,
 			},
 		}
-		c := newTestCollector(t, client, &mockChronyc{output: serverStatsOutput})
+		c := newTestCollector(t, client, &mockChronyc{
+			output: serverStatsOutput,
+		})
 		require.NoError(t, c.Check(t.Context()))
 		require.NoError(t, collectCycle(t.Context(), c))
 		collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
@@ -176,10 +191,17 @@ func TestCollector_CollectAborts(t *testing.T) {
 		cancelDuringActivity bool
 		wantErr              string
 	}{
-		"dial":     {wantErr: "connect to chronyd"},
-		"tracking": {client: &mockClient{trackingErr: errors.New("timeout")}, wantErr: "tracking"},
+		"dial": {wantErr: "connect to chronyd"},
+		"tracking": {
+			client: &mockClient{
+				trackingErr: errors.New("timeout"),
+			},
+			wantErr: "tracking",
+		},
 		"canceled during activity": {
-			client:               &mockClient{activityErr: errors.New("timeout")},
+			client: &mockClient{
+				activityErr: errors.New("timeout"),
+			},
 			cancelDuringActivity: true,
 			wantErr:              context.Canceled.Error(),
 		},
@@ -191,7 +213,9 @@ func TestCollector_CollectAborts(t *testing.T) {
 			if test.cancelDuringActivity {
 				test.client.onActivity = cancel
 			}
-			cmd := &mockChronyc{output: serverStatsOutput}
+			cmd := &mockChronyc{
+				output: serverStatsOutput,
+			}
 			c := newTestCollector(t, test.client, cmd)
 			require.ErrorContains(t, collectCycle(ctx, c), test.wantErr)
 			meta := c.store.Read().CollectMeta()
@@ -236,7 +260,10 @@ func TestCollector_ServerStatsUnavailable(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			cmd := &mockChronyc{output: test.output, err: test.err}
+			cmd := &mockChronyc{
+				output: test.output,
+				err:    test.err,
+			}
 			c := newTestCollector(t, &mockClient{}, cmd)
 			require.NoError(t, c.Check(t.Context()))
 			require.NoError(t, collectCycle(t.Context(), c))
@@ -248,7 +275,9 @@ func TestCollector_ServerStatsUnavailable(t *testing.T) {
 }
 
 func TestCollector_PartialServerStats(t *testing.T) {
-	cmd := &mockChronyc{output: serverStatsOutput}
+	cmd := &mockChronyc{
+		output: serverStatsOutput,
+	}
 	c := newTestCollector(t, &mockClient{}, cmd)
 	require.NoError(t, collectCycle(t.Context(), c))
 	cmd.output = "unrelated\nNTP packets dropped : bad\nCommand packets received : 0\n"
@@ -268,7 +297,9 @@ func TestCollector_PartialServerStats(t *testing.T) {
 
 func readField(t *testing.T, reader metrix.Reader, name, field string) float64 {
 	t.Helper()
-	v, ok := reader.Value(name+"_"+field, metrix.Labels{metrix.MeasureSetFieldLabel: field})
+	v, ok := reader.Value(name+"_"+field, metrix.Labels{
+		metrix.MeasureSetFieldLabel: field,
+	})
 	require.True(t, ok, "%s.%s", name, field)
 	return v
 }
@@ -290,7 +321,7 @@ func collectCycle(ctx context.Context, c *Collector) error {
 func newTestCollector(t *testing.T, client *mockClient, cmd *mockChronyc) *Collector {
 	t.Helper()
 	c := New()
-	c.newConn = func(Config) (chronyConn, error) {
+	c.newClient = func(Config) (chronydClient, error) {
 		if client == nil {
 			return nil, errors.New("dial failed")
 		}
@@ -301,7 +332,7 @@ func newTestCollector(t *testing.T, client *mockClient, cmd *mockChronyc) *Colle
 	}
 	require.NoError(t, c.Init(t.Context()))
 	if cmd != nil {
-		c.exec = cmd
+		c.chronyc = cmd
 	}
 	t.Cleanup(func() { c.Cleanup(context.Background()) })
 	return c
@@ -342,14 +373,18 @@ type mockClient struct {
 }
 
 func (m *mockClient) tracking() (*chrony.ReplyTracking, error) {
-	return &chrony.ReplyTracking{Tracking: m.track}, m.trackingErr
+	return &chrony.ReplyTracking{
+		Tracking: m.track,
+	}, m.trackingErr
 }
 
 func (m *mockClient) activity() (*chrony.ReplyActivity, error) {
 	if m.onActivity != nil {
 		m.onActivity()
 	}
-	return &chrony.ReplyActivity{Activity: m.sources}, m.activityErr
+	return &chrony.ReplyActivity{
+		Activity: m.sources,
+	}, m.activityErr
 }
 
 func (m *mockClient) close() { m.closes++ }
