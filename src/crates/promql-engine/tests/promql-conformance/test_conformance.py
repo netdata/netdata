@@ -15,10 +15,7 @@ engine through a helper program, compare the answers). Arguments name their inpu
 The query case lists of `case_lists.py` are tested one list and page size at a time; a list passes when its failing
 cases are exactly those recorded in `known_differences.json`, whose "classes" object describes each kind of difference.
 
-A group listed with `broken` is expected to fail, for the reason given and with the `symptom` given: a regular
-expression that must match what the failing script printed (for a comparison, its exact number of failing cases).
-Any other failure of the group is a real failure. When
-the group starts passing, the run fails until the marker is removed, so a fix cannot leave it behind.
+Every group must pass: a known difference of a query case list is recorded per case, not as a failing group.
 """
 from dataclasses import dataclass
 import json
@@ -28,25 +25,13 @@ import warnings
 import pytest
 
 import case_lists
-from conftest import INPUTS, KnownFailure, ScriptFailed, together
+from conftest import INPUTS, ScriptFailed, together
 
 HELPERS = ("helpers",)
 GO = ("helpers", "go")
 PROMETHEUS = ("helpers", "go", "prometheus")
 TESTDATA = ("helpers", "testdata")
 REFERENCES = PROMETHEUS + ("testdata",)
-
-ORACLE_DIGEST = ("it pins the SHA-256 of the oracle binary, which embeds the build paths and the git revision and "
-                 "so differs on every machine")
-REMOVED_SOURCES = "it hashes engine source files that were removed with the legacy evaluators"
-
-
-def failing(count, unsupported=0):
-    """The summary a comparison prints when exactly this many cases fail. A different count is a real failure.
-
-    A summary that also counts "unsupported" answers must show exactly that many.
-    """
-    return rf'"(failures|failed)": ({count})(, "unsupported": {unsupported}\b|(?!\d|, "unsupported"))'
 
 
 @dataclass(frozen=True)
@@ -56,16 +41,6 @@ class Group:
     capture: tuple = ()    # script, then its arguments; run once per session
     paged: bool = False    # replay once per page size, with {page}
     needs: tuple = PROMETHEUS
-    broken: str = ""       # why the group is expected to fail
-    symptom: str = ""      # what the failing script prints when it fails for that reason
-
-
-def calls(script, *extra, capture=("--capture", "--upstream", "{upstream}"), name=None, **options):
-    """The common shape of a query group: capture through the original sources, replay by page size."""
-    options.setdefault("needs", REFERENCES)
-    return Group(name or script, (f"{script}.py", "--reference", "{capture}", "--binary", "{query}", *extra,
-                                  "--page-size", "{page}"),
-                 (f"{script}.py", *extra, *capture), paged=True, **options)
 
 
 def kernel(name, capture_tool, *capture_arguments, binary="{kernel}"):
@@ -129,25 +104,6 @@ GROUPS = [
     # Queries with a script of their own; the other query case lists are the rows of test_case_list below.
     Group("preprocessing_flags", ("preprocessing_flags.py", "--reference", "{capture}", "--binary", "{query}"),
           ("preprocessing_flags.py", "--capture", "--upstream", "{upstream}"), needs=REFERENCES),
-    calls("plural_histogram", symptom=failing(4),
-          broken="the engine drops the annotations when histogram_quantiles fails on an empty destination label "
-          "name"),
-    calls("info_calls", capture=("--capture", "--upstream", "{upstream}", "--oracle", "{oracle}"),
-          symptom="canonical original query binary changed", broken=ORACLE_DIGEST),
-    calls("histogram_calls", capture=("--capture", "--upstream", "{upstream}", "--oracle", "{oracle}"),
-          symptom="canonical original query binary changed", broken=ORACLE_DIGEST),
-    calls("default_profile_calls", "--builtin-capture", "{capture:upstream_evaluation}", "--upstream", "{upstream}",
-          capture=("--capture",), symptom="query/dataset/fault roster changed",
-          broken="it pins a digest of inputs whose series order changes between captures"),
-    Group("streaming_identity_calls", ("streaming_identity_calls.py", "--oracle", "{oracle}", "--binary", "{query}",
-                                       "--output", "{output}"), symptom="pinned query oracle hash differs",
-          broken=ORACLE_DIGEST),
-    Group("streaming_chain_calls", ("streaming_chain_calls.py", "--oracle", "{oracle}", "--binary", "{query}",
-                                    "--output", "{output}"), symptom=r"forward_range\.rs",
-          broken=REMOVED_SOURCES),
-    Group("streaming_numeric_calls", ("streaming_numeric_calls.py", "--oracle", "{oracle}", "--binary", "{query}",
-                                      "--output", "{output}"), symptom=r"forward_range\.rs",
-          broken=REMOVED_SOURCES),
 
     # The generated Rust tables under src/ match what the generators produce.
     Group("generated_regex_tables", ("regex_unicode.py", "--mod-cache", "{modcache}"),
@@ -167,7 +123,6 @@ def check_table():
     assert len(BY_NAME) == len(GROUPS), "test group names must be unique"
     for group in GROUPS:
         assert set(group.needs) <= set(INPUTS), f"{group.name}: unknown input in {group.needs}"
-        assert bool(group.broken) == bool(group.symptom), f"{group.name}: broken and symptom go together"
         known = {"here", "output"} | {key for need in group.needs for key in PLACEHOLDERS.get(need, ())}
         for part, arguments in (("capture", group.capture[1:]), ("replay", group.replay[1:])):
             for key in PLACEHOLDER.findall(" ".join(arguments)):
@@ -197,10 +152,7 @@ def family(group):
 
 
 def parameters(paged):
-    return [pytest.param(group, id=group.name,
-                         marks=[together(family(group)),
-                                *([pytest.mark.xfail(strict=True, raises=KnownFailure, reason=group.broken)]
-                                  if group.broken else [])])
+    return [pytest.param(group, id=group.name, marks=[together(family(group))])
             for group in GROUPS if group.paged == paged]
 
 
@@ -227,12 +179,7 @@ def captured(toolbox, group, tmp_path):
 def replay(toolbox, group, tmp_path, page_size=None):
     toolbox.need(*group.needs)
     script, *arguments = group.replay
-    try:
-        toolbox.run(script, *fill(toolbox, group, arguments, tmp_path, page_size))
-    except ScriptFailed as failure:
-        if group.broken and re.search(group.symptom, failure.output):
-            raise KnownFailure(str(failure), pytrace=False) from None
-        raise
+    toolbox.run(script, *fill(toolbox, group, arguments, tmp_path, page_size))
 
 
 @pytest.mark.parametrize("group", parameters(paged=True))

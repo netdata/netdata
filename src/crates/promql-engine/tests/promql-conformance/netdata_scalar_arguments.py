@@ -9,11 +9,9 @@ from pathlib import Path
 import tempfile
 
 import reference_json
-from info_calls import ORACLE_SHA256
 from netdata_composition import execute
-from netdata_nesting import AGGREGATES, aggregate, call, functions
+from netdata_nesting import AGGREGATES, ORACLE_SHA256, aggregate, call, functions, reference
 from query import numeric_contracts, qualify_outputs
-from streaming_identity_calls import reference
 
 
 VECTOR = 'fixture_http{netdata_dimension_id="gauge"}'

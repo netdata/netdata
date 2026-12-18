@@ -93,6 +93,10 @@ def checked_answers(module):
     return validate
 
 
+def default_profile(inputs):
+    return inputs["upstream_evaluation"], inputs["upstream"]
+
+
 def mad_order(request):
     import mad_cases
 
@@ -129,6 +133,8 @@ ROWS = [
     Row("histogram_call", "histogram_call_cases", ("cases", "provider_fault_cases"),
         **SCRIPTED | {"exact_numeric": False}),
     Row("plural_histogram", "plural_histogram_cases", ("cases",), **SCRIPTED | {"ordered": False}),
+    Row("default_profile", "default_profile_cases", ("cases",), arguments=default_profile,
+        inputs=("upstream_evaluation",), **SCRIPTED),
     Row("streaming_identity", "streaming_identity_cases", ("cases",), **SCRIPTED | {"ordered": False}),
     Row("streaming_chain", "streaming_chain_cases", ("cases",), **SCRIPTED,
         validator=checked_answers("streaming_chain_cases")),

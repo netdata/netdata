@@ -274,7 +274,7 @@ build. The first parsed chains take `rate` or `avg_over_time` of a named float s
 overlapping windows and apply any outer `abs` calls as each value becomes available. One stored cursor
 scans the source continuously, finishing evaluation times within each borrowed page. A late read or sink
 error aborts the transaction. Concurrent requests can select their own evaluator on the same compiled query.
-[Parsed execution](../../src/streaming/query.rs) · [Pinned Prometheus comparison](streaming_chain_calls.py)
+[Parsed execution](../../src/streaming/query.rs) · [Pinned Prometheus comparison](streaming_chain_cases.py)
 
 Across two release profiles and three page sizes, seven queries matched the pinned Prometheus reference in
 all 42 comparisons (1,980 output values). On the same release binary with one-sample fixture pages,
@@ -845,7 +845,7 @@ tests with two ignored. A separate 120-query suite checks where labels change
 across selectors, maps, windows, groups and subqueries. Each streaming cell
 matched 55 pinned outcomes and declined 65 before reading a sample. The shipping
 evaluator matched all 120. Run this suite alongside the full panels through stages
-2 and 3. [Repeatable identity checks](streaming_identity_calls.py)
+2 and 3. [Repeatable identity checks](streaming_identity_cases.py)
 
 | One gauge, tier zero | Native Netdata first / repeat | Frozen first / repeat | Streaming first / repeat |
 |---|---:|---:|---:|

@@ -12,6 +12,8 @@ AGGREGATES = "sum avg min max count group stddev stdvar topk bottomk quantile co
 BINARY = "+ - * / % ^ atan2 == != < > <= >= >/ </ and or unless".split()
 SHAPES = {"local": 'fixture_http{netdata_dimension_id="gauge"}', "fleet": "fixture_http"}
 SEED = 67371
+# The oracle binary the stored nesting capture was made with; also checked before a new capture.
+ORACLE_SHA256 = "28f31b32475f05ca6ff47e9dc79a65df4811155fec8d80c4eab8e266d76e7f62"
 
 
 def functions():
@@ -142,14 +144,38 @@ def pack(groups, entries, ordered, stock_hash, policy_hash):
                 input_sha256=payload_hash(groups), results=rows)
 
 
+def reference(oracle, group, task):
+    """Ask the plain oracle about one {id, dataset, requests} group; its answers as qualify_outputs entries."""
+    import json
+    import subprocess
+
+    from compare import checked_results
+    from histogram_reference import COMMIT, MODULE
+
+    name = group["id"]
+    dataset, requests = (task / f"{name}-{key}.json" for key in ("dataset", "requests"))
+    for path, value in ((dataset, group["dataset"]), (requests, group["requests"])):
+        path.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
+    run = subprocess.run([oracle, dataset, requests], capture_output=True, timeout=600, check=True)
+    (task / f"{name}-reference.json").write_bytes(run.stdout)
+    (task / f"{name}-reference.stderr").write_bytes(run.stderr)
+    document = json.loads(run.stdout)
+    checked_results(document)
+    attribution = {"commit": COMMIT, "reference": MODULE, "go_version": "go1.27.1",
+                   "go_os": "linux", "go_arch": "amd64", "unicode_version": "17.0.0"}
+    if (any(document.get(key) != value for key, value in attribution.items())
+            or [row["id"] for row in document["results"]] != [row["id"] for row in group["requests"]]):
+        raise ValueError("oracle attribution or result roster changed")
+    return [{"request": req, "result": result, "source_command": {"ordered": False}, "exact_numeric": True}
+            for req, result in zip(group["requests"], document["results"], strict=True)]
+
+
 def capture_references(original, insertion, scratch):
     """Write independent raw and first-insertion answers to a fresh capture."""
     import gzip
     import hashlib
     import json
-    from info_calls import ORACLE_SHA256
     from query import numeric_contracts
-    from streaming_identity_calls import reference
 
     def executable_hash(binary):
         with binary.open("rb") as source:
@@ -180,7 +206,6 @@ def main():
     import argparse
     import gzip
     import json
-    from info_calls import ORACLE_SHA256
     from netdata_composition import execute
     from query import qualify_outputs
     from upstream_inventory import REFERENCE

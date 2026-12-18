@@ -67,9 +67,9 @@ Netdata metadata, dbengine formats, HTTP transports and rule scheduling are call
   test unless the user asks for one. An optimized run adds `--release`, or `--profile release-min` with
   `CARGO_PROFILE_RELEASE_MIN_PANIC=unwind`, to the commands below.
 - `cargo test --locked --features fixtures` checks owned core behavior.
-- Use a `fixtures,qualification` query binary with the [streaming panel](../../../src/crates/promql-engine/tests/promql-conformance/streaming_chain_calls.py).
-  Run it with Python and `--oracle <pinned-oracle> --binary <fixture>... --output <scratch>` to check answers and
-  fetched positions. It accepts several binaries; an optimized run passes the release and release-min ones.
+- The streaming lists are rows of the case table (`case_lists.py`, cases in
+  [streaming_chain_cases.py](../../../src/crates/promql-engine/tests/promql-conformance/streaming_chain_cases.py));
+  the conformance command replays them against the dev-profile query helper.
 - `tests/promql-conformance/c_embedding.py` builds actual C/C++ callers; inspect `--help` for installed targets.
 - `protocol_primitives.py --binary <protocol-fixture>` replays frozen parsing/formatting/selectors. Its two
   time-parameter and twelve batch-wrapper exclusions are caller coverage, not passing core cases.
