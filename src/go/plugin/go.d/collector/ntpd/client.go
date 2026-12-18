@@ -163,7 +163,7 @@ type fragment struct {
 	status   uint16
 	offset   uint16
 	count    uint16
-	payload  []byte // everything after the header: count data bytes, then padding and an optional MAC
+	payload  []byte // after the header: count data bytes, then padding and an optional MAC; add keeps the data only
 }
 
 // parseFragment decodes a reply datagram. It rejects datagrams too short for the header, of another mode, and
@@ -211,37 +211,38 @@ func daemonError(code uint16) error {
 // is complete when the fragments cover it without gaps.
 type replyAssembly struct {
 	fragments []fragment
+	size      int // the data bytes of all fragments
 	end       int
 	endSeen   bool
 }
 
 // add records a fragment and returns the reply data once the reply is complete.
 func (r *replyAssembly) add(f fragment) ([]byte, bool) {
-	for _, prev := range r.fragments {
-		if int(f.offset) < prev.end() && int(prev.offset) < f.end() {
-			return nil, false
+	// An empty fragment carries no data, but it can end the reply.
+	if f.count > 0 {
+		for _, prev := range r.fragments {
+			if int(f.offset) < prev.end() && int(prev.offset) < f.end() {
+				return nil, false
+			}
 		}
+		// The read buffer is reused for the next datagram.
+		f.payload = slices.Clone(f.payload[:f.count])
+		r.fragments = append(r.fragments, f)
+		r.size += int(f.count)
 	}
-
-	// The read buffer is reused for the next datagram.
-	f.payload = slices.Clone(f.payload[:f.count])
-	r.fragments = append(r.fragments, f)
 	if !f.more() {
 		r.end, r.endSeen = f.end(), true
 	}
-	if !r.endSeen {
+
+	if !r.endSeen || r.size != r.end {
 		return nil, false
 	}
-
 	return r.join()
 }
 
 // join returns the reply data when the fragments cover it from the start to its end.
 func (r *replyAssembly) join() ([]byte, bool) {
-	// Empty fragments sort first, so a fragment at the same offset follows them.
-	slices.SortFunc(r.fragments, func(a, b fragment) int {
-		return cmp.Or(cmp.Compare(a.offset, b.offset), cmp.Compare(a.count, b.count))
-	})
+	slices.SortFunc(r.fragments, func(a, b fragment) int { return cmp.Compare(a.offset, b.offset) })
 
 	data := make([]byte, 0, r.end)
 	for _, f := range r.fragments {
@@ -251,29 +252,69 @@ func (r *replyAssembly) join() ([]byte, bool) {
 		data = append(data, f.payload...)
 	}
 
-	return data, len(data) == r.end
+	return data, true
 }
 
 // parseVariables decodes the variable list of a read variables reply: name=value items separated by commas, with
-// line breaks between some items. A quoted value can contain commas, such as NTPsec's sys_var_list. An item without
-// a value has an empty one, and quotes around a value are removed, as ntpq shows them.
+// line breaks between some items. An item without a value has an empty one, and quotes around a value are removed,
+// as ntpq shows them.
 func parseVariables(data []byte) map[string]string {
 	vars := make(map[string]string)
-	text := string(data)
+	text, closable := string(data), true
+	for text != "" {
+		var item string
+		item, text, closable = nextItem(text, closable)
+		addVariable(vars, item)
+	}
+	return vars
+}
 
-	inQuotes, start := false, 0
-	for i := range len(text) {
-		switch {
-		case text[i] == '"':
-			inQuotes = !inQuotes
-		case text[i] == ',' && !inQuotes:
-			addVariable(vars, text[start:i])
-			start = i + 1
+// nextItem splits the first item off text. A value that starts with a quote runs to its closing quote, the next one
+// followed by a comma or the end, so it can contain commas, such as NTPsec's sys_var_list. Without a closing quote,
+// it ends at the next comma like other values, which can hold stray quotes: a refid is copied from a server's packet.
+// closable reports whether text can still hold a closing quote; once a search fails, later ones are skipped.
+func nextItem(text string, closable bool) (item, rest string, stillClosable bool) {
+	end := strings.IndexByte(text, ',')
+	if end < 0 {
+		end = len(text)
+	}
+
+	if eq := strings.IndexByte(text[:end], '='); eq >= 0 && closable {
+		valueStart := len(text) - len(strings.TrimLeftFunc(text[eq+1:], isBlank))
+		if valueStart < len(text) && text[valueStart] == '"' {
+			if closing := closingQuote(text, valueStart+1); closing >= 0 {
+				end = len(text)
+				if i := strings.IndexByte(text[closing:], ','); i >= 0 {
+					end = closing + i
+				}
+			} else {
+				closable = false
+			}
 		}
 	}
-	addVariable(vars, text[start:])
 
-	return vars
+	if end == len(text) {
+		return text, "", closable
+	}
+	return text[:end], text[end+1:], closable
+}
+
+// closingQuote returns the index of the first quote at or after from that only blanks separate from a comma or the
+// end of text, or -1.
+func closingQuote(text string, from int) int {
+	for from < len(text) {
+		n := strings.IndexByte(text[from:], '"')
+		if n < 0 {
+			return -1
+		}
+		quote := from + n
+		after := strings.TrimLeftFunc(text[quote+1:], isBlank)
+		if after == "" || after[0] == ',' {
+			return quote
+		}
+		from = quote + 1
+	}
+	return -1
 }
 
 func addVariable(vars map[string]string, item string) {

@@ -34,9 +34,10 @@ func TestControlClient_PeerVariables(t *testing.T) {
 	}
 
 	tests := map[string]struct {
-		reply   func(req fakeRequest) [][]byte
-		want    map[string]string
-		wantErr string
+		reply       func(req fakeRequest) [][]byte
+		want        map[string]string
+		wantErr     string
+		wantTimeout bool
 	}{
 		"one datagram": {
 			reply: func(req fakeRequest) [][]byte { return [][]byte{answer(req, reference)} },
@@ -66,11 +67,13 @@ func TestControlClient_PeerVariables(t *testing.T) {
 		},
 		"datagrams that do not answer the query": {
 			reply: func(req fakeRequest) [][]byte {
-				stale := answer(fakeRequest{
+				staleReq := fakeRequest{
 					op:       req.op,
 					sequence: req.sequence - 1,
 					assocID:  req.assocID,
-				}, "offset=1")
+				}
+				stale := answer(staleReq, "offset=1")
+				staleError := datagram(staleReq, wireFlagError, 4<<8, 0, 0, "")
 				otherOp := answer(fakeRequest{
 					op:       wireOpReadStatus,
 					sequence: req.sequence,
@@ -80,19 +83,24 @@ func TestControlClient_PeerVariables(t *testing.T) {
 				otherMode := answer(req, "offset=3")
 				otherMode[0] = 2<<3 | 3
 				short := []byte{wireVersionMode, wireFlagResponse | req.op}
-				return [][]byte{stale, otherOp, request, otherMode, short, answer(req, reference)}
+				return [][]byte{stale, staleError, otherOp, request, otherMode, short, answer(req, reference)}
 			},
 			want: referenceVars,
 		},
 		"malformed items": {
 			reply: func(req fakeRequest) [][]byte {
-				return [][]byte{answer(req, "offset=-2.18,, flags ,=3,\r\n rootdisp=1=2, refid=\"unterminated, tc=7")}
+				// A refid comes from the server's packet and can hold a stray quote.
+				return [][]byte{answer(req, `srchost="a, b", refid="GPS, offset=-2.18,, flags ,=3,`+"\r\n"+
+					` rootdisp=1=2, refid2=G"PS, tc=7`)}
 			},
 			want: map[string]string{
+				"srchost":  "a, b",
+				"refid":    `"GPS`,
 				"offset":   "-2.18",
 				"flags":    "",
 				"rootdisp": "1=2",
-				"refid":    `"unterminated, tc=7`,
+				"refid2":   `G"PS`,
+				"tc":       "7",
 			},
 		},
 		"daemon error": {
@@ -100,6 +108,15 @@ func TestControlClient_PeerVariables(t *testing.T) {
 				return [][]byte{datagram(req, wireFlagError, 4<<8, 0, 0, "")}
 			},
 			wantErr: "ntpd replied with error 4 (unknown association)",
+		},
+		"fragments with a gap": {
+			// The data bytes add up to the reply's length only because a fragment lies past its end.
+			reply: func(req fakeRequest) [][]byte {
+				frags := fragmented(req, reference, 16)
+				past := datagram(req, wireFlagMore, 0, len(reference)+16, 16, strings.Repeat("z=", 8))
+				return append(slices.Concat(frags[:1], frags[2:]), past)
+			},
+			wantTimeout: true,
 		},
 		"count beyond the datagram": {
 			reply: func(req fakeRequest) [][]byte {
@@ -116,11 +133,13 @@ func TestControlClient_PeerVariables(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			logged := captureLog(t)
-			client := newTestControlClient(t, serveControl(t, tc.reply), time.Second)
+			client := newTestControlClient(t, serveControl(t, tc.reply), 200*time.Millisecond)
 
 			vars, err := client.peerVariables(5)
 
-			if tc.wantErr != "" {
+			if tc.wantTimeout {
+				assert.ErrorIs(t, err, os.ErrDeadlineExceeded)
+			} else if tc.wantErr != "" {
 				assert.EqualError(t, err, tc.wantErr)
 			} else {
 				require.NoError(t, err)
