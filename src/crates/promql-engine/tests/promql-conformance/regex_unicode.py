@@ -8,6 +8,7 @@ import shlex
 import subprocess
 
 from build import directory, generated_rust, scratch_root, tool_path
+from verdict import Verdict
 
 HERE = Path(__file__).resolve().parent
 
@@ -78,6 +79,12 @@ def generate(mod_cache, write=False):
                       "simple_fold": len(data["simple_fold"]), "lower": len(data["lower"]),
                       "normalization_entries": len(normalization["entries"])}))
     return current
+
+
+def check(mod_cache):
+    """The committed tables equal the ones generated from the pinned Go; a failing id names a file."""
+    current = generate(mod_cache)
+    return Verdict(cases=len(current), failing=tuple(name for name, same in current.items() if not same))
 
 
 if __name__ == "__main__":

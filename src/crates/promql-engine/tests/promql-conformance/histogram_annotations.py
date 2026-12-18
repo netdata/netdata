@@ -1,6 +1,4 @@
-#!/usr/bin/env python3
 """Qualify histogram annotation construction/merging against the original pinned Go helpers."""
-import argparse
 import json
 import os
 import shutil
@@ -14,6 +12,7 @@ from float_literals import COMMIT, decode, digest, invoke
 from float_text import GO_SOURCES, PROMETHEUS_COMMIT, PROMETHEUS_SOURCES
 from histogram_annotations_cases import generate
 from numerical_reference import PROFILE
+from verdict import Verdict
 
 HERE = Path(__file__).resolve().parent
 TIME_SOURCES = {
@@ -28,9 +27,9 @@ REQUIRED = {"histogram_annotations.go", "histogram_annotations_cases.py", "histo
             "original-tests.stdout", "original-tests.stderr", "time-tests.stdout", "time-tests.stderr"}
 
 
-def capture(mod_cache=None):
-    parent = scratch_root()
-    task = directory(tempfile.mkdtemp(prefix="histogram-annotations-capture-", dir=directory(parent)))
+def capture(mod_cache, *, output):
+    """Capture into a new directory below `output` and return it."""
+    task = directory(tempfile.mkdtemp(prefix="histogram-annotations-capture-", dir=output))
     private = task / "tmp"
     private.mkdir(mode=0o700)
     cache = module_cache(mod_cache)
@@ -38,7 +37,7 @@ def capture(mod_cache=None):
     env = os.environ.copy()
     go = tool_path("go", env)
     env.update(GOTOOLCHAIN="local", GO111MODULE="on", GOWORK="off", GOFLAGS="-mod=readonly", GOAMD64="v1",
-               GOPROXY="off", GOSUMDB="off", GOCACHE=str(parent / "go-build"), GOMODCACHE=str(cache),
+               GOPROXY="off", GOSUMDB="off", GOCACHE=str(scratch_root("go-build")), GOMODCACHE=str(cache),
                TMPDIR=str(directory(private)), GOTMPDIR=str(private))
     for name in ("go.mod", "go.sum"):
         shutil.copyfile(HERE / "oracle" / name, task / name)
@@ -76,8 +75,6 @@ def capture(mod_cache=None):
                 "files": {name: digest(task / name) for name in sorted(REQUIRED)}}
     (task / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     load(task)
-    print(json.dumps({"reference": str(task), "cases": len(requests),
-                      "reference_sha256": digest(task / "reference.json")}), flush=True)
     return task
 
 
@@ -126,10 +123,11 @@ def load(task):
     return requests, reference["results"]
 
 
-def compare(reference, binary):
+def check(reference, binary, *, output):
+    """Replay an annotation capture through the frontend helper."""
     requests, expected = load(reference)
     binary = Path(binary).expanduser().resolve(strict=True)
-    task = directory(tempfile.mkdtemp(prefix="histogram-annotations-compare-", dir=scratch_root()))
+    task = directory(tempfile.mkdtemp(prefix="histogram-annotations-compare-", dir=output))
     payload = "".join(
         f"{r['id']}\ta\t0\t{json.dumps(r, separators=(',', ':')).encode().hex()}\n" for r in requests
     ).encode()
@@ -154,28 +152,5 @@ def compare(reference, binary):
               "matching_cases": len(expected) - len(differences), "differences": differences,
               "reference_sha256": digest(Path(reference) / "reference.json"), "binary_sha256": digest(binary)}
     (task / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
-    print(json.dumps({key: value for key, value in report.items() if key != "differences"} | {"evidence": str(task)}))
-    if differences:
-        raise SystemExit(1)
-    return task
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capture", action="store_true")
-    parser.add_argument("--mod-cache", help="existing Go module cache for a new reference capture")
-    parser.add_argument("--reference")
-    parser.add_argument("--binary", help="existing standalone Rust frontend fixture binary; required with --reference")
-    args = parser.parse_args()
-    if args.capture:
-        capture(args.mod_cache)
-    elif args.reference:
-        if args.binary is None:
-            parser.error("the following arguments are required: --binary")
-        compare(args.reference, args.binary)
-    else:
-        parser.error("select --capture or --reference")
-
-
-if __name__ == "__main__":
-    main()
+    return Verdict(cases=len(expected), failing=tuple(difference["id"] for difference in differences),
+                   evidence=task)

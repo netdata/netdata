@@ -1,6 +1,4 @@
-#!/usr/bin/env python3
 """Capture original boolean sorting/heap operations with immutable source bindings."""
-import argparse
 import json
 import os
 import re
@@ -10,6 +8,7 @@ from pathlib import Path
 
 from build import directory, scratch_root
 from float_literals import COMMIT, decode, digest, invoke
+from verdict import Verdict
 from histogram_reference import COMMIT as PROMETHEUS_COMMIT
 from numerical_reference import PROFILE
 from selection_order_cases import generate
@@ -38,18 +37,18 @@ def original_helpers(sort_source, generated, prometheus):
             'type Interface = sort.Interface\n' + definitions + helpers + comparators).encode()
 
 
-def capture(upstream):
+def capture(upstream, *, output):
+    """Capture into a new directory below `output` and return it."""
     upstream = directory(upstream)
     owner = upstream / "promql/functions.go"
     if digest(owner) != PROMETHEUS_SOURCE:
         raise ValueError("pinned Prometheus heap comparators changed")
-    parent = scratch_root()
-    task = directory(tempfile.mkdtemp(prefix="selection-order-capture-", dir=parent))
+    task = directory(tempfile.mkdtemp(prefix="selection-order-capture-", dir=output))
     private = task / "tmp"
     private.mkdir(mode=0o700)
     env = os.environ.copy() | {
         "GOTOOLCHAIN": "local", "GO111MODULE": "off", "GOWORK": "off", "GOFLAGS": "", "GOAMD64": "v1",
-        "GOPROXY": "off", "GOSUMDB": "off", "GOCACHE": str(parent / "go-build"),
+        "GOPROXY": "off", "GOSUMDB": "off", "GOCACHE": str(scratch_root("go-build")),
         "TMPDIR": str(directory(private)), "GOTMPDIR": str(private)}
     profile = decode(invoke(["go", "env", "-json", "GOROOT", *PROFILE], task, env, "profile"))
     runtime = directory(profile.pop("GOROOT"))
@@ -86,7 +85,6 @@ def capture(upstream):
                 "files": {name: digest(task / name) for name in sorted(FILES)}}
     (task / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
     load(task)
-    print(json.dumps({"capture": str(task), "required": len(requests)}), flush=True)
     return task
 
 
@@ -171,11 +169,12 @@ def load(task):
     return requests, outcomes((task / "reference.jsonl").read_bytes(), requests)
 
 
-def compare(reference, binary):
+def check(reference, binary, *, output):
+    """Replay a selection-order capture through the kernel helper."""
     requests, expected = load(reference)
     binary = Path(binary).expanduser().resolve(strict=True)
     binary_hash = digest(binary)
-    task = directory(tempfile.mkdtemp(prefix="selection-order-compare-", dir=scratch_root()))
+    task = directory(tempfile.mkdtemp(prefix="selection-order-compare-", dir=output))
     packets = [{"id": row["id"], "mode": "selection-order", "borrowed": True,
                 "request": {key: value for key, value in row.items() if key != "id"}} for row in requests]
     payload = b"".join(json.dumps(row, separators=(",", ":")).encode() + b"\n" for row in packets)
@@ -191,19 +190,5 @@ def compare(reference, binary):
               "binary_sha256": binary_hash, "reference_sha256": digest(Path(reference) / "reference.jsonl"),
               "input_sha256": digest(task / "requests.jsonl"), "output_sha256": digest(task / "candidate.stdout")}
     (task / "report.json").write_text(json.dumps(report, sort_keys=True, indent=2) + "\n")
-    print(json.dumps({key: value for key, value in report.items() if key != "failures"} |
-                     {"failures": len(failures), "evidence": str(task)}), flush=True)
-    return report
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--upstream", help="existing pinned Prometheus source, needed for a new capture")
-    parser.add_argument("--reference", help="reuse an original capture; omit to capture")
-    parser.add_argument("--binary", help="compare an existing Rust kernel fixture binary")
-    args = parser.parse_args()
-    if not args.reference and not args.upstream:
-        parser.error("a new capture requires --upstream")
-    reference = args.reference or capture(args.upstream)
-    if args.binary:
-        raise SystemExit(not compare(reference, args.binary)["pass"])
+    return Verdict(cases=len(requests), failing=tuple(dict.fromkeys(failure["id"] for failure in failures)),
+                   evidence=task)

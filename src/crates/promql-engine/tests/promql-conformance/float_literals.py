@@ -1,6 +1,4 @@
-#!/usr/bin/env python3
 """Qualify float-only conversion with original Go inputs and independent boundary cases."""
-import argparse
 import base64
 import hashlib
 import json
@@ -15,6 +13,7 @@ from pathlib import Path
 from build import directory, scratch_root
 from float_literal_cases import generate
 from numerical_reference import PROFILE
+from verdict import Verdict
 
 HERE = Path(__file__).resolve().parent
 COMMIT = "862c888e612ac346c7c4d99c9392bdfd265f33b0"
@@ -61,15 +60,14 @@ def decode(raw):
     return json.loads(raw, object_pairs_hook=strict_object)
 
 
-def capture():
-    parent = scratch_root()
-    parent = directory(parent)
-    task = directory(tempfile.mkdtemp(prefix="float-literals-capture-", dir=parent))
+def capture(*, output):
+    """Capture into a new directory below `output` and return it."""
+    task = directory(tempfile.mkdtemp(prefix="float-literals-capture-", dir=output))
     private = task / "tmp"
     private.mkdir(mode=0o700)
     env = os.environ.copy()
     env.update(GOTOOLCHAIN="local", GO111MODULE="off", GOWORK="off", GOFLAGS="", GOAMD64="v1",
-               GOPROXY="off", GOSUMDB="off", GOCACHE=str(parent / "go-build"),
+               GOPROXY="off", GOSUMDB="off", GOCACHE=str(scratch_root("go-build")),
                TMPDIR=str(directory(private)), GOTMPDIR=str(private))
     profile = decode(invoke(["go", "env", "-json", "GOROOT", *PROFILE], task, env, "profile"))
     runtime = directory(profile.pop("GOROOT"))
@@ -106,7 +104,6 @@ def capture():
                 "files": {name: digest(task / name) for name in files}}
     (task / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     load(task)
-    print(json.dumps({"capture": str(task), "required": len(requests), "counts": counts}), flush=True)
     return task
 
 
@@ -148,16 +145,17 @@ def load(task):
     return reference, manifest
 
 
-def compare(task, binary):
-    reference, manifest = load(task)
+def check(capture, binary, *, output):
+    """Replay a float literal capture through the frontend helper."""
+    reference, manifest = load(capture)
     binary = Path(binary).expanduser().resolve(strict=True)
     if not binary.is_file():
         raise ValueError("float candidate must be an existing standalone frontend binary")
-    output = directory(tempfile.mkdtemp(prefix="float-literals-compare-", dir=scratch_root()))
+    task = directory(tempfile.mkdtemp(prefix="float-literals-compare-", dir=output))
     payload = "".join(f"{case['id']}\tf\t0\t{base64.b64decode(case['input'], validate=True).hex()}\n"
                       for case in reference["cases"]).encode()
-    (output / "requests.tsv").write_bytes(payload)
-    raw = invoke([binary], output, os.environ.copy(), "candidate", payload)
+    (task / "requests.tsv").write_bytes(payload)
+    raw = invoke([binary], task, os.environ.copy(), "candidate", payload)
     actual = {}
     for line in raw.splitlines():
         case = decode(line)
@@ -178,24 +176,6 @@ def compare(task, binary):
               "required": len(actual), "passed": len(actual) - len(failures), "failures": failures,
               "status": "FAIL" if failures else "PASS", "binary_sha256": digest(binary),
               "reference_sha256": manifest["files"]["reference.json"], "source_counts": manifest["counts"]}
-    (output / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
-    print(json.dumps({key: value for key, value in report.items() if key != "failures"}
-                     | {"failures": len(failures), "evidence": str(output)}), flush=True)
-    return report
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capture", help="reuse an unchanged source/input-bound Go capture")
-    parser.add_argument("--binary", help="existing standalone Rust frontend binary; required unless --reference-only")
-    parser.add_argument(
-        "--reference-only", action="store_true", help="capture and verify only the original Go reference"
-    )
-    args = parser.parse_args()
-    if not args.reference_only and args.binary is None:
-        parser.error("the following arguments are required: --binary")
-    task = directory(args.capture) if args.capture else capture()
-    if args.reference_only:
-        load(task)
-    else:
-        raise SystemExit(compare(task, args.binary)["status"] != "PASS")
+    (task / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    return Verdict(cases=report["required"], failing=tuple(failure["expected"]["id"] for failure in failures),
+                   evidence=task, summary={"passed": report["passed"], "source_counts": report["source_counts"]})

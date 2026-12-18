@@ -1,7 +1,5 @@
-#!/usr/bin/env python3
 """Capture independent pinned Go regex corpora without modifying module caches."""
 import reference_json
-import argparse
 import hashlib
 import json
 import os
@@ -30,10 +28,10 @@ def verify_extras(facade, manifest, extras):
         raise ValueError("unlisted or missing regex facade source")
 
 
-def capture(mod_cache):
+def capture(mod_cache, *, output):
+    """Capture into a new directory below `output` and return it."""
     cache = directory(mod_cache)
-    parent = scratch_root()
-    task = directory(tempfile.mkdtemp(prefix="regex-capture-", dir=parent))
+    task = directory(tempfile.mkdtemp(prefix="regex-capture-", dir=output))
     request_bytes = reference_json.fixture_path("regex-requests.json").read_bytes()
     requests = json.loads(request_bytes)
     expected_bindings = bindings(requests)
@@ -64,7 +62,7 @@ def capture(mod_cache):
         destination.write_bytes(raw)
         hooks[destination] = raw
     env = os.environ.copy()
-    env.update(GOMODCACHE=str(cache), GOCACHE=str(parent / "go-build"), GOPROXY="off", GOSUMDB="off",
+    env.update(GOMODCACHE=str(cache), GOCACHE=str(scratch_root("go-build")), GOPROXY="off", GOSUMDB="off",
                GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="-mod=readonly",
                NETDATA_REGEX_SYNTAX_CAPTURE=str(task / "syntax.json"),
                NETDATA_REGEX_CAPTURE=str(task / "regexp.json"),
@@ -116,11 +114,4 @@ def capture(mod_cache):
     if reference_json.fixture_path("regex-requests.json").read_bytes() != request_bytes:
         raise ValueError("targeted requests changed during regex capture")
     (task / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
-    print(json.dumps({"capture": str(task), "cases": counts, "source_files": metadata["source_file_counts"]}))
     return task
-
-
-if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--mod-cache", required=True, help="existing pinned module cache; downloads disabled")
-    capture(cli.parse_args().mod_cache)

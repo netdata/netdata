@@ -1,6 +1,4 @@
-#!/usr/bin/env python3
 """Qualify exact metadata permutations and comparator calls against original Go."""
-import argparse
 import json
 import os
 import re
@@ -10,6 +8,7 @@ from pathlib import Path
 
 from build import directory, scratch_root
 from float_literals import COMMIT, decode, digest, invoke
+from verdict import Verdict
 from go_sort_cases import generate
 from numerical_reference import PROFILE
 
@@ -26,14 +25,14 @@ FILES = {"go_sort.go", "sort-go", "requests.json", "reference.jsonl",
          "original-tests.stdout", "original-tests.stderr"}
 
 
-def capture():
-    parent = scratch_root()
-    task = directory(tempfile.mkdtemp(prefix="go-sort-capture-", dir=parent))
+def capture(*, output):
+    """Capture into a new directory below `output` and return it."""
+    task = directory(tempfile.mkdtemp(prefix="go-sort-capture-", dir=output))
     private = task / "tmp"
     private.mkdir(mode=0o700)
     env = os.environ.copy()
     env.update(GOTOOLCHAIN="local", GO111MODULE="off", GOWORK="off", GOFLAGS="", GOAMD64="v1",
-               GOPROXY="off", GOSUMDB="off", GOCACHE=str(parent / "go-build"),
+               GOPROXY="off", GOSUMDB="off", GOCACHE=str(scratch_root("go-build")),
                TMPDIR=str(directory(private)), GOTMPDIR=str(private))
     profile = decode(invoke(["go", "env", "-json", "GOROOT", *PROFILE], task, env, "profile"))
     runtime = directory(profile.pop("GOROOT"))
@@ -60,7 +59,6 @@ def capture():
                 "files": {name: digest(task / name) for name in sorted(FILES)}}
     (task / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
     load(task)
-    print(json.dumps({"capture": str(task), "required": len(requests), "counts": counts}), flush=True)
     return task
 
 
@@ -117,11 +115,12 @@ def compare_outcomes(reference, actual):
             for key in ("items", "comparisons", "trace") if expected["actual"][key] != candidate["actual"][key]]
 
 
-def compare(task, binary):
-    requests, reference = load(task)
+def check(capture, binary, *, output):
+    """Replay a sort capture through the kernel helper."""
+    requests, reference = load(capture)
     binary = Path(binary).expanduser().resolve(strict=True)
     binary_hash = digest(binary)
-    output = directory(tempfile.mkdtemp(prefix="go-sort-compare-", dir=scratch_root()))
+    task = directory(tempfile.mkdtemp(prefix="go-sort-compare-", dir=output))
     payload = b"".join(
         json.dumps(
             {"id": case["id"], "mode": "sort-metadata", "borrowed": True, "request": {"bounds": case["bounds"]}},
@@ -130,24 +129,13 @@ def compare(task, binary):
         + b"\n"
         for case in requests
     )
-    (output / "requests.jsonl").write_bytes(payload)
-    actual = outcomes(invoke([binary], output, os.environ.copy(), "candidate", payload), requests)
+    (task / "requests.jsonl").write_bytes(payload)
+    actual = outcomes(invoke([binary], task, os.environ.copy(), "candidate", payload), requests)
     if digest(binary) != binary_hash:
         raise ValueError("sort candidate changed during comparison")
     failures = compare_outcomes(reference, actual)
     report = {"required": len(requests), "pass": not failures, "failures": failures,
-              "binary_sha256": binary_hash, "reference_sha256": digest(Path(task) / "reference.jsonl")}
-    (output / "report.json").write_text(json.dumps(report, sort_keys=True, indent=2) + "\n")
-    print(json.dumps({key: value for key, value in report.items() if key != "failures"} |
-                     {"failures": len(failures), "evidence": str(output)}), flush=True)
-    return report
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capture", help="reuse a pinned original capture; omit to capture original Go")
-    parser.add_argument("--binary", help="existing Rust kernel fixture; omit to capture only")
-    args = parser.parse_args()
-    captured = args.capture or capture()
-    if args.binary:
-        raise SystemExit(not compare(captured, args.binary)["pass"])
+              "binary_sha256": binary_hash, "reference_sha256": digest(Path(capture) / "reference.jsonl")}
+    (task / "report.json").write_text(json.dumps(report, sort_keys=True, indent=2) + "\n")
+    return Verdict(cases=len(requests), failing=tuple(dict.fromkeys(failure["id"] for failure in failures)),
+                   evidence=task)

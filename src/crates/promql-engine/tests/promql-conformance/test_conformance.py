@@ -79,11 +79,6 @@ def kernel(name, producer, helper="kernel", source=lambda run: run.modcache, **r
                  **{"needs": REFERENCES} | rest)
 
 
-def script_kernel(name, capture_tool, *capture_arguments, binary="{kernel}"):
-    return Script(name, (f"{name}.py", "--capture", "{capture}", "--binary", binary),
-                  (f"{capture_tool}.py", *(capture_arguments or ("--mod-cache", "{modcache}"))), needs=REFERENCES)
-
-
 GROUPS = [
     # Prometheus's own test files: 2,243 eval commands, 21,442 requests.
     Group("upstream_inventory", check=lambda run: module("upstream_inventory").check(run.upstream),
@@ -92,18 +87,29 @@ GROUPS = [
            ("query.py", "--capture", "{capture}", "--upstream", "{upstream}", "--oracle", "{oracle}",
             "--binary", "{query}", "--page-size", "{page}"),
            ("capture.py", "--upstream", "{upstream}", "--mod-cache", "{modcache}"), paged=True),
-    Script("upstream_lexer", ("frontend.py", "--capture", "{capture:upstream_evaluation}", "--binary", "{frontend}")),
-    Script("upstream_parser", ("parser.py", "--capture", "{capture:upstream_evaluation}", "--binary", "{frontend}")),
+    Group("upstream_lexer",
+          check=lambda run: module("frontend").check(run.captured("upstream_evaluation"), run.helper("frontend")),
+          uses=("upstream_evaluation",)),
+    Group("upstream_parser",
+          check=lambda run: module("parser").check(run.captured("upstream_evaluation"), run.helper("frontend"),
+                                                   output=run.output),
+          uses=("upstream_evaluation",)),
 
     # Frontend tables.
     Group("literals", check=lambda run: module("literals").check(run.helper("frontend")), needs=HELPERS),
-    Script("parser_cases", ("parser_cases.py", "--binary", "{frontend}"), needs=TESTDATA),
-    Script("float_literals", ("float_literals.py", "--binary", "{frontend}")),
-    Script("float_text", ("float_text.py", "--mod-cache", "{modcache}", "--binary", "{frontend}")),
-    script_kernel("regex_cases", "regex_capture", binary="{frontend}"),
-    Script("histogram_annotations",
-           ("histogram_annotations.py", "--reference", "{capture}", "--binary", "{frontend}"),
-           ("histogram_annotations.py", "--capture", "--mod-cache", "{modcache}")),
+    Group("parser_cases", check=lambda run: module("parser_cases").check(run.helper("frontend"), output=run.output),
+          needs=TESTDATA),
+    Group("float_literals",
+          check=lambda run: module("float_literals").check(run.captured(), run.helper("frontend"), output=run.output),
+          capture=lambda run: module("float_literals").capture(output=run.output)),
+    Group("float_text",
+          check=lambda run: module("float_text").check(run.captured(), run.helper("frontend"), output=run.output),
+          capture=lambda run: module("float_text").capture(run.modcache, output=run.output)),
+    kernel("regex_cases", "regex_capture", helper="frontend"),
+    Group("histogram_annotations",
+          check=lambda run: module("histogram_annotations").check(run.captured(), run.helper("frontend"),
+                                                                  output=run.output),
+          capture=lambda run: module("histogram_annotations").capture(run.modcache, output=run.output)),
 
     # Value kernels, compared one function at a time.
     kernel("histogram", "histogram_capture"),
@@ -124,11 +130,16 @@ GROUPS = [
                                                            run.helper("kernel"), output=run.output),
           capture=lambda run: module("classic_replay").capture(run.modcache, output=run.output),
           uses=("classic",), strict_bits=True, needs=REFERENCES),
-    Script("go_sort", ("go_sort.py", "--binary", "{kernel}"), needs=GO),
-    Script("selection_order", ("selection_order.py", "--reference", "{capture}", "--binary", "{kernel}"),
-           ("selection_order.py", "--upstream", "{upstream}")),
-    Script("ratio_sampler", ("ratio_sampler.py", "--reference", "{capture}", "--binary", "{kernel}"),
-           ("ratio_sampler.py", "--capture", "--upstream", "{upstream}"), needs=REFERENCES),
+    Group("go_sort",
+          check=lambda run: module("go_sort").check(run.captured(), run.helper("kernel"), output=run.output),
+          capture=lambda run: module("go_sort").capture(output=run.output), needs=GO),
+    Group("selection_order",
+          check=lambda run: module("selection_order").check(run.captured(), run.helper("kernel"), output=run.output),
+          capture=lambda run: module("selection_order").capture(run.upstream, output=run.output)),
+    # Its capture is also the input of the case row `limit`.
+    Group("ratio_sampler",
+          check=lambda run: module("ratio_sampler").check(run.captured(), run.helper("kernel"), output=run.output),
+          capture=lambda run: module("ratio_sampler").capture(run.upstream, output=run.output), needs=REFERENCES),
     Script("portable_arithmetic",
            ("portable_arithmetic.py", "--reference", "{capture}", "--kernel", "{kernel}", "--query", "{query}",
             "--frontend", "{frontend}", "--page-size", "{page}"),
@@ -151,8 +162,8 @@ GROUPS = [
            ("preprocessing_flags.py", "--capture", "--upstream", "{upstream}"), needs=REFERENCES),
 
     # The generated Rust tables under src/ match what the generators produce.
-    Script("generated_regex_tables", ("regex_unicode.py", "--mod-cache", "{modcache}"),
-           needs=("go", "prometheus", "rustfmt")),
+    Group("generated_regex_tables", check=lambda run: module("regex_unicode").check(run.modcache),
+          needs=("go", "prometheus", "rustfmt")),
     Group("generated_histogram_bounds", check=lambda run: module("histogram_bounds").check(run.captured("histogram")),
           uses=("histogram",), needs=REFERENCES + ("rustfmt",)),
 ]

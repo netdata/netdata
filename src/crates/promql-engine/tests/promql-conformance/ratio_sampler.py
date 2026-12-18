@@ -1,7 +1,5 @@
-#!/usr/bin/env python3
 """Capture the pinned label sampler and its separately identified uint64 primitive."""
 
-import argparse
 import json
 import math
 import os
@@ -17,6 +15,7 @@ from capture import verify_facade
 from count_values_cases import FIRST, SECOND
 from histogram_reference import COMMIT, input_ledger
 from info_cases import bits, series
+from verdict import Verdict
 
 HERE = Path(__file__).resolve().parent
 COMMAND = ["go", "build", "-p", "4", "-o", "../sampler-oracle", "."]
@@ -271,13 +270,14 @@ def qualify_outputs(original, responses):
     }
 
 
-def qualify(reference, binary):
+def check(reference, binary, *, output):
+    """Replay a sampler capture through the kernel helper."""
     reference = directory(reference)
     _, original = load_reference(reference)
     binary = Path(binary).resolve(strict=True)
     digest = cursor_calls.sha(binary)
     task = directory(
-        tempfile.mkdtemp(prefix="ratio-sampler-compare-", dir=scratch_root())
+        tempfile.mkdtemp(prefix="ratio-sampler-compare-", dir=output)
     )
     (task / "requests.jsonl").write_text(
         "".join(json.dumps(row) + "\n" for row in candidate_packets(original))
@@ -305,23 +305,18 @@ def qualify(reference, binary):
         output_sha256=cursor_calls.sha(task / "candidate.jsonl"),
     )
     (task / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(
-        json.dumps(
-            {key: report[key] for key in ("required", "passed", "status")}
-            | {"evidence": str(task)}
-        ),
-        flush=True,
-    )
-    return report
+    return Verdict(cases=report["required"], failing=tuple(failure["id"] for failure in report["failures"]),
+                   evidence=task)
 
 
-def capture(upstream):
+def capture(upstream, *, output):
+    """Capture into a new directory below `output` and return it."""
     upstream = directory(upstream)
     source = verify_facade(upstream, upstream)
     if cursor_calls.manifest_digest(source) != input_ledger()["source_manifest_sha256"]:
         raise ValueError("original sampler source changed")
     task = directory(
-        tempfile.mkdtemp(prefix="ratio-sampler-capture-", dir=scratch_root())
+        tempfile.mkdtemp(prefix="ratio-sampler-capture-", dir=output)
     )
     helpers = helper_files()
     for name, raw in helpers.items():
@@ -345,7 +340,7 @@ def capture(upstream):
         "GOTMPDIR": str(private),
     }
     go = tool_path("go", env)
-    toolchain = subprocess.check_output([go, "version"], env=env, text=True)
+    toolchain = subprocess.check_output([go, "version"], env=env, text=True, timeout=1800)
     if toolchain != "go version go1.27.1 linux/amd64\n":
         raise ValueError("original sampler compiler profile changed")
     (task / "toolchain.txt").write_text(toolchain)
@@ -404,35 +399,4 @@ def capture(upstream):
         + "\n"
     )
     load_reference(task)
-    print(
-        json.dumps(
-            {"capture": str(task), "cases": len(inputs), "thresholds": len(inputs) * 15}
-        ),
-        flush=True,
-    )
     return task
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capture", action="store_true")
-    parser.add_argument("--upstream")
-    parser.add_argument("--reference")
-    parser.add_argument("--binary")
-    arguments = parser.parse_args()
-    if arguments.capture:
-        if not arguments.upstream:
-            parser.error("capture requires --upstream")
-        capture(arguments.upstream)
-    else:
-        if not arguments.reference:
-            parser.error("validation requires --reference")
-        if arguments.binary:
-            raise SystemExit(
-                qualify(arguments.reference, arguments.binary)["status"] != "PASS"
-            )
-        inputs, _ = load_reference(arguments.reference)
-        print(
-            json.dumps({"cases": len(inputs), "thresholds": len(inputs) * 15}),
-            flush=True,
-        )

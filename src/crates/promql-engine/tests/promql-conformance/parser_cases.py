@@ -1,7 +1,5 @@
-#!/usr/bin/env python3
 """Capture and qualify public parser regressions in all sixteen option combinations."""
 import reference_json
-import argparse
 import base64
 import hashlib
 import json
@@ -15,6 +13,7 @@ from build import directory, run, scratch_root
 from capture import verify_facade
 from parser import difference
 from upstream_inventory import inventory
+from verdict import Verdict
 
 HERE = Path(__file__).resolve().parent
 REQUESTS = HERE / "parser-requests.json"
@@ -75,8 +74,10 @@ def load(path):
     return data
 
 
-def qualify(path, binary):
-    data = load(path)
+def check(binary, *, output):
+    """Replay the stored regressions through the frontend helper; differences go to
+    output/parser-additional-differences.json."""
+    data = load(reference_json.fixture_path("parser-cases.json.gz"))
     requests = [f'{case["id"]}\tp\t{case["flags"]}\t' + base64.b64decode(case["input"], validate=True).hex()
                 for case in data["cases"]]
     candidate = Path(binary).expanduser().resolve(strict=True)
@@ -97,26 +98,5 @@ def qualify(path, binary):
                           {key: actual[case["id"]][key] for key in ("ast", "errors")})
         if diff:
             failures.append({"id": case["id"], "input": case["input"], "difference": diff})
-    report = scratch_root() / "parser-additional-differences.json"
-    report.write_text(json.dumps(failures, indent=2)+"\n")
-    print(json.dumps({"cases": len(data["cases"]), "exact_passed": len(data["cases"])-len(failures),
-                      "failed": len(failures), "first_failure_ids": [item["id"] for item in failures[:20]],
-                      "failure_report": str(report)}))
-    if failures:
-        raise SystemExit(1)
-
-
-if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--mod-cache", help="capture from the existing pinned cache without downloads")
-    cli.add_argument("--reference", help="qualify a capture; defaults to the committed public regression fixture")
-    cli.add_argument("--binary", help="existing standalone Rust frontend fixture binary; required to qualify")
-    args = cli.parse_args()
-    if args.mod_cache and args.reference:
-        cli.error("choose --mod-cache or --reference")
-    if not args.mod_cache and args.binary is None:
-        cli.error("the following arguments are required: --binary")
-    if args.mod_cache:
-        capture(args.mod_cache)
-    else:
-        qualify(args.reference or reference_json.fixture_path("parser-cases.json.gz"), args.binary)
+    (output / "parser-additional-differences.json").write_text(json.dumps(failures, indent=2)+"\n")
+    return Verdict(cases=len(data["cases"]), failing=tuple(item["id"] for item in failures), evidence=output)

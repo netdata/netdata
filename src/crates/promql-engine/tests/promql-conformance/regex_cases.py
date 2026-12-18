@@ -1,20 +1,20 @@
-#!/usr/bin/env python3
 """Compare every captured regex case; unsupported required fields remain failures."""
-import argparse
 import base64
 from collections import Counter
 import json
 from pathlib import Path
 import subprocess
 
-from build import directory, scratch_root
+from build import directory
 from parser import difference
 from regex_reference import load
+from verdict import Verdict
 
 HERE = Path(__file__).resolve().parent
 
 
-def qualify(capture, binary):
+def check(capture, binary, *, output):
+    """Replay a regex capture through the frontend helper; differences go to output/regex-differences.json."""
     reference = directory(capture)
     cases = load(reference)
     requests = []
@@ -53,20 +53,6 @@ def qualify(capture, binary):
                              "subject": case.get("subject"), "difference": diff})
         else:
             passed[case["mode"]] += 1
-    destination = scratch_root() / "regex-differences.json"
-    destination.write_text(json.dumps(failures, indent=2)+"\n")
-    print(json.dumps({"cases": len(cases), "exact_passed": len(cases)-len(failures), "failed": len(failures),
-                      "mode_cases": totals, "mode_exact_passed": passed, "field_results": fields,
-                      "first_failure_ids": [row["id"] for row in failures[:20]],
-                      "failure_report": str(destination),
-                      "status": "Finite regex corpus qualification only; complete core gates remain required."}))
-    if failures:
-        raise SystemExit(1)
-
-
-if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--capture", required=True, help="independent regex_capture.py output")
-    cli.add_argument("--binary", required=True, help="existing standalone Rust frontend fixture binary")
-    args = cli.parse_args()
-    qualify(args.capture, args.binary)
+    (output / "regex-differences.json").write_text(json.dumps(failures, indent=2)+"\n")
+    return Verdict(cases=len(cases), failing=tuple(row["id"] for row in failures), evidence=output,
+                   summary={"mode_cases": totals, "mode_exact_passed": passed})

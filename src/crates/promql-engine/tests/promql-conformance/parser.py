@@ -1,14 +1,13 @@
-#!/usr/bin/env python3
 """Execute every captured expression case and compare full ASTs and ordered errors."""
-import argparse
 import base64
 import hashlib
 import json
 from pathlib import Path
 import subprocess
 
-from build import directory, scratch_root
+from build import directory
 from capture import validate_frontend
+from verdict import Verdict
 
 HERE = Path(__file__).resolve().parent
 
@@ -32,7 +31,11 @@ def difference(expected, actual):
     return None
 
 
-def qualify(capture_directory, binary):
+def check(capture_directory, binary, *, output):
+    """Replay the expressions of an upstream evaluation capture through the frontend helper.
+
+    Differences go to output/parser-differences.json.
+    """
     capture_directory = directory(capture_directory)
     manifest = json.loads((capture_directory / "manifest.json").read_text())
     raw = (capture_directory / "frontend.json").read_bytes()
@@ -72,17 +75,5 @@ def qualify(capture_directory, binary):
               "status": ("Captured expression table matches; complete regex/profile/evaluator gates remain required."
                          if not failures else "Incomplete: every captured AST/error mismatch remains required."),
               "failures": failures}
-    private = scratch_root() / "parser-differences.json"
-    private.write_text(json.dumps(report, indent=2)+"\n")
-    print(json.dumps({key: value for key, value in report.items() if key != "failures"}
-                     | {"failing_ids": [failure["id"] for failure in failures]}))
-    if failures:
-        raise SystemExit(1)
-
-
-if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--capture", required=True)
-    cli.add_argument("--binary", required=True, help="existing standalone Rust frontend fixture binary")
-    args = cli.parse_args()
-    qualify(args.capture, args.binary)
+    (output / "parser-differences.json").write_text(json.dumps(report, indent=2)+"\n")
+    return Verdict(cases=len(expected_ids), failing=tuple(failure["id"] for failure in failures), evidence=output)

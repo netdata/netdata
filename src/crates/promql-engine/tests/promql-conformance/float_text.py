@@ -1,6 +1,4 @@
-#!/usr/bin/env python3
 """Qualify three float text projections against original Go and Prometheus owners."""
-import argparse
 import json
 import os
 import re
@@ -12,6 +10,7 @@ from build import directory, module_cache, scratch_root, tool_path
 from float_literals import COMMIT, SOURCES, decode, digest, invoke
 from float_text_cases import generate
 from numerical_reference import PROFILE
+from verdict import Verdict
 
 HERE = Path(__file__).resolve().parent
 PROMETHEUS_COMMIT = "5241a27fe3c6983549fccc32f6e65917408c63cd"
@@ -58,10 +57,9 @@ def original_requests(original):
     return selected
 
 
-def capture(mod_cache=None):
-    parent = scratch_root()
-    parent = directory(parent)
-    task = directory(tempfile.mkdtemp(prefix="float-text-capture-", dir=parent))
+def capture(mod_cache, *, output):
+    """Capture into a new directory below `output` and return it."""
+    task = directory(tempfile.mkdtemp(prefix="float-text-capture-", dir=output))
     private = task / "tmp"
     private.mkdir(mode=0o700)
     cache = module_cache(mod_cache)
@@ -69,7 +67,7 @@ def capture(mod_cache=None):
     env = os.environ.copy()
     go = tool_path("go", env)
     env.update(GOTOOLCHAIN="local", GO111MODULE="on", GOWORK="off", GOFLAGS="-mod=readonly", GOAMD64="v1",
-               GOPROXY="off", GOSUMDB="off", GOCACHE=str(parent / "go-build"), GOMODCACHE=str(cache),
+               GOPROXY="off", GOSUMDB="off", GOCACHE=str(scratch_root("go-build")), GOMODCACHE=str(cache),
                TMPDIR=str(directory(private)), GOTMPDIR=str(private))
     for name in ("go.mod", "go.sum"):
         shutil.copyfile(HERE / "oracle" / name, task / name)
@@ -118,7 +116,6 @@ def capture(mod_cache=None):
                 "files": {name: digest(task / name) for name in REQUIRED_FILES}}
     (task / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     load(task)
-    print(json.dumps({"capture": str(task), "required": len(requests), "counts": counts}), flush=True)
     return task
 
 
@@ -177,18 +174,19 @@ def load(task):
     return reference, manifest
 
 
-def compare(task, binary):
-    reference, manifest = load(task)
+def check(capture, binary, *, output):
+    """Replay a float text capture through the frontend helper."""
+    reference, manifest = load(capture)
     binary = Path(binary).expanduser().resolve(strict=True)
     if not binary.is_file():
         raise ValueError("float formatting candidate must be an existing standalone frontend binary")
-    output = directory(tempfile.mkdtemp(prefix="float-text-compare-", dir=scratch_root()))
+    task = directory(tempfile.mkdtemp(prefix="float-text-compare-", dir=output))
     payload = "".join(
         f"{case['id']}\tg\t{MODES[case['mode']]}\t{case['bits']}\n" for case in reference["cases"]
     ).encode()
-    (output / "requests.tsv").write_bytes(payload)
+    (task / "requests.tsv").write_bytes(payload)
     binary_sha256 = digest(binary)
-    raw = invoke([binary], output, os.environ.copy(), "candidate", payload)
+    raw = invoke([binary], task, os.environ.copy(), "candidate", payload)
     if digest(binary) != binary_sha256:
         raise ValueError("float formatting candidate changed during comparison")
     actual = {}
@@ -220,23 +218,6 @@ def compare(task, binary):
         "reference_sha256": manifest["files"]["reference.json"],
         "source_counts": manifest["counts"],
     }
-    (output / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
-    print(json.dumps({key: value for key, value in report.items() if key != "failures"}
-                     | {"failures": len(failures), "evidence": str(output)}), flush=True)
-    return report
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capture", help="reuse an unchanged source/input-bound original reference")
-    parser.add_argument("--mod-cache", help="existing Go module cache for a new reference capture")
-    parser.add_argument("--binary", help="existing standalone Rust frontend binary; required unless --reference-only")
-    parser.add_argument("--reference-only", action="store_true", help="capture and verify only the original reference")
-    args = parser.parse_args()
-    if not args.reference_only and args.binary is None:
-        parser.error("the following arguments are required: --binary")
-    task = directory(args.capture) if args.capture else capture(args.mod_cache)
-    if args.reference_only:
-        load(task)
-    else:
-        raise SystemExit(compare(task, args.binary)["status"] != "PASS")
+    (task / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    return Verdict(cases=report["required"], failing=tuple(failure["expected"]["id"] for failure in failures),
+                   evidence=task, summary={"passed": report["passed"], "source_counts": report["source_counts"]})
