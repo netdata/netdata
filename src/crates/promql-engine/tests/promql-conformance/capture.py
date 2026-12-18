@@ -1,6 +1,4 @@
-#!/usr/bin/env python3
 """Capture computed upstream cases offline without modifying reference sources."""
-import argparse
 import base64
 import hashlib
 import json
@@ -199,16 +197,16 @@ def source_commands(source):
     }
 
 
-def capture(upstream, mod_cache, surface="all"):
+def capture(upstream, mod_cache, *, output):
+    """Capture the parser and evaluation cases into a new directory below `output` and return it."""
     source, cache = directory(upstream), directory(mod_cache)
     if source != directory(cache / "github.com/prometheus/prometheus@v0.315.0"):
         raise ValueError("source must be the pinned module in the verified module cache")
     inventory(source)
-    output = scratch_root()
     task = directory(tempfile.mkdtemp(prefix="capture-", dir=output))
     facade = task / "reference"
     env = os.environ.copy()
-    env.update(GOMODCACHE=str(cache), GOCACHE=str(output / "go-build"), GOPROXY="off",
+    env.update(GOMODCACHE=str(cache), GOCACHE=str(scratch_root("go-build")), GOPROXY="off",
                GOSUMDB="off", GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="-mod=readonly")
     run(["go", "mod", "verify"], HERE / "oracle", env)
     print(f"Copying reference source into private facade: {facade}", flush=True)
@@ -230,51 +228,45 @@ def capture(upstream, mod_cache, surface="all"):
         directory(target.parent)
         target.write_bytes(raw)
         added[relative] = raw
-    if surface in {"frontend", "all"}:
-        add("promql/parser/netdata_capture_test.go", (HERE / "capture/parser_test.go").read_bytes())
-        env["NETDATA_PROMQL_CAPTURE_FRONTEND"] = str(task / "frontend.json")
-    if surface in {"evaluation", "all"}:
-        add("promql/promqltest/netdata_capture_test.go", (HERE / "capture/evaluation_test.go").read_bytes())
-        for package, target in [("wire", "netdatawire"), ("codec", "netdatacodec")]:
-            for path in sorted((HERE / "oracle" / package).glob("*.go")):
-                raw = path.read_bytes().replace(
-                    b'"netdata-promql-conformance-oracle/wire"',
-                    b'"github.com/prometheus/prometheus/internal/netdatawire"',
-                )
-                add(f"internal/{target}/{path.name}", raw)
-        env["NETDATA_PROMQL_CAPTURE_EVALUATION"] = str(task)
-        private_tmp = task / "tmp"
-        private_tmp.mkdir(mode=0o700)
-        env["TMPDIR"] = str(directory(private_tmp))
-    packages = (["./promql/parser"] if surface == "frontend" else
-                ["./promql/promqltest"] if surface == "evaluation" else ["./promql/parser", "./promql/promqltest"])
+    add("promql/parser/netdata_capture_test.go", (HERE / "capture/parser_test.go").read_bytes())
+    env["NETDATA_PROMQL_CAPTURE_FRONTEND"] = str(task / "frontend.json")
+    add("promql/promqltest/netdata_capture_test.go", (HERE / "capture/evaluation_test.go").read_bytes())
+    for package, target in [("wire", "netdatawire"), ("codec", "netdatacodec")]:
+        for path in sorted((HERE / "oracle" / package).glob("*.go")):
+            raw = path.read_bytes().replace(
+                b'"netdata-promql-conformance-oracle/wire"',
+                b'"github.com/prometheus/prometheus/internal/netdatawire"',
+            )
+            add(f"internal/{target}/{path.name}", raw)
+    env["NETDATA_PROMQL_CAPTURE_EVALUATION"] = str(task)
+    private_tmp = task / "tmp"
+    private_tmp.mkdir(mode=0o700)
+    env["TMPDIR"] = str(directory(private_tmp))
     run(["go", "test", "-p", "4", "-count=1", "-timeout", "10m", "-run", "^TestNetdataCapture(Frontend|Evaluation)$",
-         *packages], facade, env)
+         "./promql/parser", "./promql/promqltest"], facade, env)
     if any((facade / relative).read_bytes() != raw for relative, raw in added.items()):
         raise ValueError("capture hook changed during execution")
     # Verify production sources again after tests, not just after copying.
     if verify_facade(source, facade) != hashes:
         raise ValueError("reference source changed during capture")
     counts, outputs = {}, {}
-    if surface in {"frontend", "all"}:
-        frontend_path = task / "frontend.json"
-        frontend = json.loads(frontend_path.read_text())
-        generated = (source / "promql/parser/generated_parser.y.go").read_text()
-        frontend["token_catalog"] = {code: name for name, code in re.findall(
-            r"^const (\w+) = (\d+)$", generated, re.M)}
-        counts.update(validate_frontend(frontend))
-        frontend_path.write_text(json.dumps(frontend, indent=2) + "\n")
-        outputs["frontend"] = {
-            "path": "frontend.json",
-            "sha256": hashlib.sha256(frontend_path.read_bytes()).hexdigest(),
-        }
-    if surface in {"evaluation", "all"}:
-        metadata = json.loads((task / "evaluation-metadata.json").read_text())
-        counts.update(validate_evaluation(metadata, task, source_commands(source)))
-        for name in ["evaluation-metadata.json", "evaluation.jsonl"]:
-            with (task / name).open("rb") as stream:
-                digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            outputs[name] = {"path": name, "sha256": digest}
+    frontend_path = task / "frontend.json"
+    frontend = json.loads(frontend_path.read_text())
+    generated = (source / "promql/parser/generated_parser.y.go").read_text()
+    frontend["token_catalog"] = {code: name for name, code in re.findall(
+        r"^const (\w+) = (\d+)$", generated, re.M)}
+    counts.update(validate_frontend(frontend))
+    frontend_path.write_text(json.dumps(frontend, indent=2) + "\n")
+    outputs["frontend"] = {
+        "path": "frontend.json",
+        "sha256": hashlib.sha256(frontend_path.read_bytes()).hexdigest(),
+    }
+    metadata = json.loads((task / "evaluation-metadata.json").read_text())
+    counts.update(validate_evaluation(metadata, task, source_commands(source)))
+    for name in ["evaluation-metadata.json", "evaluation.jsonl"]:
+        with (task / name).open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        outputs[name] = {"path": name, "sha256": digest}
     manifest = {
         "schema_version": 1,
         "reference": "prometheus/prometheus",
@@ -286,14 +278,4 @@ def capture(upstream, mod_cache, surface="all"):
         "qualification": "Original upstream assertions and fixture capture; no Rust candidate pass.",
     }
     (task / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    print(json.dumps({"capture_directory": str(task), **counts}), flush=True)
     return task
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--upstream", required=True, help="existing pinned Prometheus module source")
-    parser.add_argument("--mod-cache", required=True, help="existing populated module cache; downloads disabled")
-    parser.add_argument("--surface", choices=["all", "frontend", "evaluation"], default="all")
-    args = parser.parse_args()
-    capture(args.upstream, args.mod_cache, args.surface)

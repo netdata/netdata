@@ -1,6 +1,4 @@
-#!/usr/bin/env python3
 """Execute every captured expression; unsupported paths remain open qualification."""
-import argparse
 import base64
 import hashlib
 import json
@@ -12,10 +10,11 @@ from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
 
-from build import directory, scratch_root
+from build import directory
 from capture import HERE, source_commands, validate_evaluation, verify_facade
 from compare import checked_results, compare
 from upstream_inventory import REFERENCE, inventory
+from verdict import Verdict
 
 # The initial combined capture predates the separate public parser-profile hook.
 # This is the exact parser_test.go digest at repository revision 2c846ef1fb.
@@ -287,14 +286,14 @@ def numeric_contracts(entries, oracle, task):
         entry["exact_numeric"] = row["exact_numeric"]
 
 
-def qualify(capture, upstream, oracle, binary, page_size=1024):
+def check(capture, upstream, oracle, binary, *, page_size, output):
+    """Replay every captured request through the query helper `binary`, with `page_size` samples per page."""
     if type(page_size) is not int or page_size < 1:
         raise ValueError("fixture page size must be positive")
     capture, upstream, hashes, entries, counts = load(capture, upstream)
     oracle = Path(oracle).expanduser().resolve(strict=True)
     binary = Path(binary).expanduser().resolve(strict=True)
-    parent = scratch_root()
-    task = directory(tempfile.mkdtemp(prefix="query-compare-", dir=parent))
+    task = directory(tempfile.mkdtemp(prefix="query-compare-", dir=output))
     numeric_contracts(entries, oracle, task)
     grouped = defaultdict(list)
     for entry in entries:
@@ -331,33 +330,10 @@ def qualify(capture, upstream, oracle, binary, page_size=1024):
     reasons = Counter(
         base64.b64decode(reason).decode("utf-8", errors="backslashreplace") for reason in report["open"].values()
     )
-    print(
-        json.dumps(
-            {key: report[key] for key in ["required", "completed", "passed", "failed", "semantic_pass", "bitwise_pass"]}
-            | {
-                "open": len(report["open"]),
-                "open_reasons": reasons,
-                "bitwise_differences": len(report["bitwise_differences"]),
-                "evidence": str(task),
-            }
-        ),
-        flush=True,
-    )
-    return report
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capture", required=True, help="complete verified builtin evaluation capture")
-    parser.add_argument("--upstream", required=True, help="existing pinned Prometheus module source")
-    parser.add_argument("--oracle", required=True, help="built pinned Go reference with numeric-contract analysis")
-    parser.add_argument("--binary", required=True, help="existing Rust query fixture binary")
-    parser.add_argument(
-        "--page-size", type=int, default=1024, help="test provider page size, independent of query limits"
-    )
-    parser.add_argument(
-        "--strict-bits", action="store_true", help="also fail every paired candidate binary64 difference"
-    )
-    args = parser.parse_args()
-    report = qualify(args.capture, args.upstream, args.oracle, args.binary, args.page_size)
-    raise SystemExit(not report["bitwise_pass" if args.strict_bits else "semantic_pass"])
+    summary = {key: report[key] for key in ["required", "completed", "passed", "failed"]} | {
+        "open": len(report["open"]), "open_reasons": dict(reasons),
+        "bitwise_differences": len(report["bitwise_differences"])}
+    # An open (unsupported) case fails like a semantic difference.
+    return Verdict.from_report(report, [*report["semantic_failures"], *report["open"]],
+                               [difference["id"] for difference in report["bitwise_differences"]],
+                               cases=report["required"], evidence=task, summary=summary)
