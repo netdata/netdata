@@ -191,6 +191,10 @@ modules:
             when: The job collects peer metrics. Netdata logs it as a warning, at most once an hour.
             cause: The query for one server or peer failed. Its charts have a gap for that collection.
             fix: If the warning repeats, raise `timeout`.
+          - error: "query ntpd association `id`: ntpd replied with error 4 (unknown association)"
+            when: The job collects peer metrics. Netdata logs it as a warning, at most once an hour.
+            cause: The daemon removed the server or peer after Netdata last read the list, for example a pool server that it replaced.
+            fix: None needed. Netdata reads the list again within about 3 minutes.
           - error: A server has no peer charts
             cause: The job does not collect peer metrics, the server is a reference clock, the daemon started to use it less than about 3 minutes ago, or its query failed when Netdata last read the list.
             fix: Set `collect_peers` to `yes`, or wait for the next read of the list. Reference clocks have no peer charts.

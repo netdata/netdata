@@ -1,0 +1,7 @@
+MGT.uptime                 241         0.00 Management process uptime
+MGT.child_start              6         0.00 Child process started
+MGT.child_exit               0         0.00 Child process normal exit
+MGT.child_stop               0         0.00 Child process unexpected exit
+MGT.child_died               4         0.00 Child process died (signal)
+MGT.child_dump               2         0.00 Child process core dumped
+MGT.child_panic              1         0.00 Child process panic

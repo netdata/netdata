@@ -1,0 +1,215 @@
+version: v1
+context_namespace: apcupsd
+
+# Keep the existing UPS chart IDs, priorities and dimension order.
+groups:
+  - chart_defaults:
+      # The measure_field label identifies the reading, not the UPS.
+      label_promotion: []
+    groups:
+      - family: status
+        metrics:
+          - ups_status
+          - selftest_NO
+          - selftest_NG
+          - selftest_WN
+          - selftest_IP
+          - selftest_OK
+          - selftest_BT
+          - selftest_UNK
+        charts:
+          - id: ups_status
+            context: ups_status
+            title: UPS Status
+            units: status
+            dimensions:
+              - selector: 'ups_status{ups_status="CAL"}'
+                name: CAL
+              - selector: 'ups_status{ups_status="TRIM"}'
+                name: TRIM
+              - selector: 'ups_status{ups_status="BOOST"}'
+                name: BOOST
+              - selector: 'ups_status{ups_status="ONLINE"}'
+                name: ONLINE
+              - selector: 'ups_status{ups_status="ONBATT"}'
+                name: ONBATT
+              - selector: 'ups_status{ups_status="OVERLOAD"}'
+                name: OVERLOAD
+              - selector: 'ups_status{ups_status="LOWBATT"}'
+                name: LOWBATT
+              - selector: 'ups_status{ups_status="REPLACEBATT"}'
+                name: REPLACEBATT
+              - selector: 'ups_status{ups_status="NOBATT"}'
+                name: NOBATT
+              - selector: 'ups_status{ups_status="SLAVE"}'
+                name: SLAVE
+              - selector: 'ups_status{ups_status="SLAVEDOWN"}'
+                name: SLAVEDOWN
+              - selector: 'ups_status{ups_status="COMMLOST"}'
+                name: COMMLOST
+              - selector: 'ups_status{ups_status="SHUTTING_DOWN"}'
+                name: SHUTTING_DOWN
+          - id: ups_selftest
+            context: ups_selftest
+            title: UPS Self-Test Status
+            units: status
+            priority: 70001
+            dimensions:
+              - selector: selftest_NO
+                name: "NO"
+              - selector: selftest_NG
+                name: "NG"
+              - selector: selftest_WN
+                name: "WN"
+              - selector: selftest_IP
+                name: "IP"
+              - selector: selftest_OK
+                name: "OK"
+              - selector: selftest_BT
+                name: "BT"
+              - selector: selftest_UNK
+                name: "UNK"
+
+      - family: battery
+        metrics:
+          - ups_battery_charge
+          - ups_timeleft
+          - ups_battery_seconds_since_replacement
+          - ups_battery_voltage
+          - ups_battery_voltage_nominal
+        charts:
+          - id: ups_battery_charge
+            context: ups_battery_charge
+            title: UPS Battery Charge
+            units: percent
+            type: area
+            priority: 70002
+            dimensions:
+              - selector: ups_battery_charge
+                name: charge
+                options:
+                  divisor: 100
+          - id: ups_battery_time_remaining
+            context: ups_battery_time_remaining
+            title: UPS Estimated Runtime on Battery
+            units: seconds
+            priority: 70003
+            dimensions:
+              - selector: ups_timeleft
+                name: timeleft
+                options:
+                  divisor: 100
+          - id: ups_battery_time_since_replacement
+            context: ups_battery_time_since_replacement
+            title: UPS Time Since Battery Replacement
+            units: seconds
+            priority: 70004
+            dimensions:
+              - selector: ups_battery_seconds_since_replacement
+                name: since_replacement
+          - id: ups_battery_voltage
+            context: ups_battery_voltage
+            title: UPS Battery Voltage
+            units: Volts
+            priority: 70005
+            dimensions:
+              - selector: ups_battery_voltage
+                name: voltage
+                options:
+                  divisor: 100
+              - selector: ups_battery_voltage_nominal
+                name: nominal_voltage
+                options:
+                  divisor: 100
+
+      - family: load
+        metrics:
+          - ups_load_percent
+          - ups_load
+        charts:
+          - id: ups_load_capacity_utilization
+            context: ups_load_capacity_utilization
+            title: UPS Load Capacity Utilization
+            units: percent
+            priority: 70006
+            dimensions:
+              - selector: ups_load_percent
+                name: load
+                options:
+                  divisor: 100
+          - id: ups_load
+            context: ups_load
+            title: UPS Load
+            units: Watts
+            priority: 70007
+            dimensions:
+              - selector: ups_load
+                name: load
+                options:
+                  divisor: 100
+
+      - family: temperature
+        metrics:
+          - ups_temperature
+        charts:
+          - id: ups_temperature
+            context: ups_temperature
+            title: UPS Internal Temperature
+            units: Celsius
+            priority: 70008
+            dimensions:
+              - selector: ups_temperature
+                name: temperature
+                options:
+                  divisor: 100
+
+      - family: input
+        metrics:
+          - ups_input_voltage
+          - ups_input_voltage_min
+          - ups_input_voltage_max
+          - ups_input_frequency
+        charts:
+          - id: ups_input_voltage
+            context: ups_input_voltage
+            title: UPS Input Voltage
+            units: Volts
+            priority: 70009
+            dimensions:
+              - selector: ups_input_voltage
+                name: voltage
+                options:
+                  divisor: 100
+              - selector: ups_input_voltage_min
+                name: min_voltage
+                options:
+                  divisor: 100
+              - selector: ups_input_voltage_max
+                name: max_voltage
+                options:
+                  divisor: 100
+          - id: ups_input_frequency
+            context: ups_input_frequency
+            title: UPS Input Frequency
+            units: Hz
+            priority: 70010
+            dimensions:
+              - selector: ups_input_frequency
+                name: frequency
+                options:
+                  divisor: 100
+
+      - family: output
+        metrics:
+          - ups_output_voltage
+        charts:
+          - id: ups_output_voltage
+            context: ups_output_voltage
+            title: UPS Output Voltage
+            units: Volts
+            priority: 70011
+            dimensions:
+              - selector: ups_output_voltage
+                name: voltage
+                options:
+                  divisor: 100
