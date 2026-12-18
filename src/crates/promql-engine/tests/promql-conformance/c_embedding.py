@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Qualify the standalone C interface with actual C/C++ callers; no Agent integration."""
+"""Qualify a built static engine library with actual C/C++ callers; no Agent integration.
+
+It builds no library: pass the one to check and the native libraries it needs. Only --abort-check starts cargo,
+for a dev-profile check that must fail.
+"""
 
 import argparse
 import hashlib
@@ -385,7 +389,7 @@ def cross_runner(task, root, env, target, cc, cxx, nm):
         )
     runner = [qemu, "-L", str(prefix)]
     tools = {}
-    for tool in [cc, cxx, nm, qemu, "cargo", "rustc"]:
+    for tool in [cc, cxx, nm, qemu, "rustc"]:
         executable = Path(tool_path(tool, env)).resolve(strict=True)
         tools[str(executable)] = digest(executable)
         command(
@@ -418,29 +422,6 @@ def dependency_directories(output):
     return sorted({path.parent for path in (output / "build").glob("*/*/out/*.rlib")})
 
 
-def build_static(task, profile, common, root, env):
-    built = command(
-        task,
-        profile + "-static",
-        [
-            "cargo",
-            "rustc",
-            *common,
-            "--profile",
-            profile,
-            "--",
-            "--print",
-            "native-static-libs",
-        ],
-        root,
-        env,
-    )
-    match = re.search(r"native-static-libs: (.+)", built.stderr.decode())
-    if match is None:
-        raise ValueError("rustc did not report native-static-libs")
-    return shlex.split(match[1])
-
-
 def check_exports(symbols, header):
     actual = {
         fields[-1]
@@ -457,17 +438,19 @@ def check_exports(symbols, header):
         )
 
 
-def check_abort_rejected(task, scratch, root, env, common):
+def check_abort_rejected(task, scratch, root, env, target=()):
+    """A cargo check of the library with panic=abort must fail on the crate's own guard.
+
+    The check uses the dev profile and a target directory of its own, so it neither needs nor disturbs a build.
+    """
     abort_target = scratch / "c-embedding-abort-target"
     abort_target.mkdir(exist_ok=True)
     directory(abort_target)
-    abort_env = dict(
-        env, CARGO_TARGET_DIR=str(abort_target), CARGO_PROFILE_RELEASE_PANIC="abort"
-    )
+    abort_env = dict(env, CARGO_TARGET_DIR=str(abort_target), CARGO_PROFILE_DEV_PANIC="abort")
     negative = command(
         task,
         "abort-negative",
-        ["cargo", "check", *common, "--release"],
+        ["cargo", "check", "--manifest-path", root / "Cargo.toml", "--locked", "--lib", *target],
         root,
         abort_env,
         True,
@@ -478,7 +461,203 @@ def check_abort_rejected(task, scratch, root, env, common):
         )
 
 
-def qualify(profiles, sanitizers, abort_check, cross_target=None):
+class Library:
+    """A static engine library and what a caller needs to link it, as one cargo build left them."""
+
+    def __init__(self, archive, link, rlib=None, dependencies=()):
+        self.archive = Path(archive).resolve(strict=True)
+        # The native libraries rustc reported for the archive (`--print native-static-libs`).
+        self.link = list(link)
+        # The same build as a Rust library, and the folders holding its dependencies: the layout probe links them.
+        self.rlib = Path(rlib).resolve(strict=True) if rlib else None
+        self.dependencies = [Path(folder) for folder in dependencies]
+
+    @classmethod
+    def beside(cls, archive, link):
+        """The library cargo built at archive, with its rlib and dependencies where cargo puts them."""
+        archive = Path(archive).resolve(strict=True)
+        rlib = archive.with_suffix(".rlib")
+        return cls(archive, link, rlib if rlib.is_file() else None, dependency_directories(archive.parent))
+
+
+COMPILERS = [
+    ("gcc", "c", "c11"),
+    ("g++", "c++", "c++17"),
+    ("clang", "c", "c11"),
+    ("clang++", "c++", "c++17"),
+]
+
+
+class Qualification:
+    """The checks of one static library against the header and actual C and C++ callers.
+
+    Builds nothing with cargo. Each command's output and the hashes of its inputs are kept in task.
+    """
+
+    def __init__(self, library, task, runner=(), tools=None, rust_target=(), nm="nm"):
+        self.library = library
+        self.task = directory(task)
+        self.root = directory(HERE.parent.parent)
+        self.env = dict(os.environ, NETDATA_PROMQL_FIXTURE_SCRATCH=str(self.task))
+        self.runner = list(runner)
+        self.tools = dict(tools or {})
+        self.rust_target = list(rust_target)
+        self.nm = nm
+        self.archive_inputs = {str(library.archive): digest(library.archive)}
+        self.rust_hashes = {}
+        self.shapes, self.callbacks, self.constants, self.header = layouts(self.root)
+        probes(self.task, self.shapes, self.callbacks, self.constants)
+        self._rust_layout = None
+
+    def execute(self, name, binary, env=None):
+        executable_inputs = [binary, *[Path(path) for path in self.tools]]
+        hashes = {str(path.resolve(strict=True)): digest(path) for path in executable_inputs}
+        return link_command(self.task, name, [*self.runner, binary], self.root, env or self.env, executable_inputs,
+                            hashes)
+
+    def exports(self):
+        """The archive exports exactly the functions the header declares."""
+        archive = self.library.archive
+        symbols = link_command(self.task, "symbols", [self.nm, "--defined-only", "-g", archive], self.root, self.env,
+                               [archive], self.archive_inputs)
+        check_exports(symbols.stdout, self.header)
+
+    def _rust_inputs(self):
+        return [
+            self.library.rlib,
+            *(
+                path
+                for folder in self.library.dependencies
+                for pattern in ("*.rlib", "*.so")
+                for path in sorted(folder.glob(pattern))
+            ),
+        ]
+
+    def rust_layout(self):
+        """Structure layouts, callback layouts and shared constants as Rust sees them; built once."""
+        if isinstance(self._rust_layout, Exception):
+            raise self._rust_layout
+        if self._rust_layout is None:
+            try:
+                self._rust_layout = self._build_rust_layout()
+            except Exception as failure:  # the probe's files exist now; a second build would only hide the cause
+                self._rust_layout = failure
+                raise
+        return self._rust_layout
+
+    def _build_rust_layout(self):
+        if self.library.rlib is None:
+            raise ValueError(f"the layout probe needs the rlib beside {self.library.archive}")
+        inputs = self._rust_inputs()
+        self.rust_hashes = {str(path.resolve(strict=True)): digest(path) for path in inputs}
+        probe = self.task / "rust-layout"
+        link_command(
+            self.task,
+            "rust-layout-build",
+            [
+                "rustc",
+                "--edition",
+                "2024",
+                *self.rust_target,
+                self.task / "layout.rs",
+                "--extern",
+                "netdata_promql_engine=" + str(self.library.rlib),
+                *(
+                    argument
+                    for folder in self.library.dependencies
+                    for argument in ("-L", "dependency=" + str(directory(folder)))
+                ),
+                "-o",
+                probe,
+            ],
+            self.root,
+            self.env,
+            self._rust_inputs,
+            self.rust_hashes,
+        )
+        layout = records(self.execute("rust-layout", probe).stdout)
+        if len(layout) != len(self.shapes) + len(self.callbacks) + len(self.constants):
+            raise ValueError("incomplete Rust layout and constant roster")
+        return layout
+
+    def callers(self, compiler, language, standard):
+        """The layout probe, c_embedding.c and the ABI3 caller built by one compiler; returns their records.
+
+        The layout is compared only when the library has an rlib for the Rust side.
+        """
+        name = compiler.replace("+", "p")
+        archive, libs = self.library.archive, self.library.link
+        flags = [compiler, "-x", language, "-std=" + standard, "-O2", "-Wall", "-Wextra", "-Werror",
+                 "-I", self.root / "include"]
+        if self.library.rlib is not None:
+            layout_binary = self.task / (name + "-layout")
+            command(self.task, name + "-layout-build", [*flags, self.task / "layout.c", "-o", layout_binary],
+                    self.root, self.env)
+            if records(self.execute(name + "-layout", layout_binary).stdout) != self.rust_layout():
+                raise ValueError(name + ": C/Rust layout or shared constant mismatch")
+        witnesses = {}
+        binary = self.task / name
+        link_command(self.task, name + "-build",
+                     [*flags, HERE / "c_embedding.c", "-x", "none", archive, *libs, "-o", binary],
+                     self.root, self.env, [archive], self.archive_inputs)
+        witnesses[name] = native_records(name, self.execute(name, binary).stdout)
+        previous_name = name + "-abi3"
+        previous_binary = self.task / previous_name
+        previous_inputs = [archive, HERE / "abi3-header.h", HERE / "abi3-rejection.c"]
+        previous_hashes = {str(path.resolve(strict=True)): digest(path) for path in previous_inputs}
+        link_command(self.task, previous_name + "-build",
+                     [*flags, HERE / "abi3-rejection.c", "-x", "none", archive, *libs, "-o", previous_binary],
+                     self.root, self.env, previous_inputs, previous_hashes)
+        previous = records(self.execute(previous_name, previous_binary).stdout)
+        if previous != [{
+            "old_header_rejected": "pass",
+            "caller_abi": 3,
+            "library_abi": 5,
+            "engine_options": "rejected",
+        }]:
+            raise ValueError(previous_name + ": incomplete previous-header rejection")
+        witnesses[previous_name] = previous
+        return witnesses
+
+    def sanitized(self):
+        """c_embedding.c built by clang with ASan and UBSan; returns its records."""
+        name = "clang-sanitized"
+        binary = self.task / name
+        link_command(
+            self.task,
+            name + "-build",
+            [
+                "clang",
+                "-std=c11",
+                "-O1",
+                "-g",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-fsanitize=address,undefined",
+                "-fno-omit-frame-pointer",
+                "-I",
+                self.root / "include",
+                HERE / "c_embedding.c",
+                self.library.archive,
+                *self.library.link,
+                "-o",
+                binary,
+            ],
+            self.root,
+            self.env,
+            [self.library.archive],
+            self.archive_inputs,
+        )
+        sanitizer_env = dict(
+            self.env,
+            ASAN_OPTIONS="detect_leaks=1:halt_on_error=1",
+            UBSAN_OPTIONS="halt_on_error=1",
+        )
+        return {name: native_records(name, self.execute(name, binary, sanitizer_env).stdout)}
+
+
+def qualify(library, sanitizers, abort_check, cross_target=None):
     if cross_target and (cross_target not in CROSS_TARGETS or sanitizers):
         raise ValueError(
             "cross qualification uses an installed GNU target without caller instrumentation"
@@ -492,241 +671,36 @@ def qualify(profiles, sanitizers, abort_check, cross_target=None):
     print(json.dumps({"evidence": str(task)}), flush=True)
     sources = source_hashes(root, crate)
     (task / "source-sha256.json").write_text(json.dumps(sources, indent=2) + "\n")
-    shapes, callbacks, constants, header = layouts(crate)
-    probes(task, shapes, callbacks, constants)
-    target = scratch / (
-        "core-target-" + cross_target if cross_target else "core-target"
-    )
-    target.mkdir(exist_ok=True)
-    directory(target)
-    env = dict(
-        os.environ,
-        CARGO_NET_OFFLINE="true",
-        CARGO_TARGET_DIR=str(target),
-        NETDATA_PROMQL_FIXTURE_SCRATCH=str(task),
-        CARGO_BUILD_JOBS="4",
-        # The workspace's release-min profile aborts on panic, which the engine rejects.
-        CARGO_PROFILE_RELEASE_MIN_PANIC="unwind",
-    )
-    common = ["--manifest-path", crate / "Cargo.toml", "--offline", "--locked", "--lib"]
+    env = dict(os.environ, NETDATA_PROMQL_FIXTURE_SCRATCH=str(task))
+    compilers = COMPILERS
     runner = []
     rust_target = []
     nm = "nm"
-    compilers = [
-        ("gcc", "c", "c11"),
-        ("g++", "c++", "c++17"),
-        ("clang", "c", "c11"),
-        ("clang++", "c++", "c++17"),
-    ]
     tools = {}
+    linker = None
     if cross_target:
         triplet = CROSS_TARGETS[cross_target][0]
         cc, cxx = triplet + "-gcc-14", triplet + "-g++-14"
         compilers = [(cc, "c", "c11"), (cxx, "c++", "c++17")]
         nm = triplet + "-nm"
         linker = tool_path(cc, env)
-        env["CARGO_TARGET_" + cross_target.replace("-", "_").upper() + "_LINKER"] = linker
-        common += ["--target", cross_target]
         rust_target = ["--target", cross_target, "-Clinker=" + linker]
         runner, tools = cross_runner(task, root, env, cross_target, cc, cxx, nm)
-
-    def execute(name, binary, execution_env):
-        executable_inputs = [binary, *[Path(path) for path in tools]]
-        hashes = {
-            str(path.resolve(strict=True)): digest(path) for path in executable_inputs
-        }
-        return link_command(
-            task,
-            name,
-            [*runner, binary],
-            root,
-            execution_env,
-            executable_inputs,
-            hashes,
-        )
-
+    check = Qualification(library, task, runner=runner, tools=tools, rust_target=rust_target, nm=nm)
+    check.exports()
+    check.rust_layout()
     witnesses = {}
-    link_inputs = {}
-    for profile in profiles:
-        libs = build_static(task, profile, common, root, env)
-        output = directory(target / (cross_target or "") / profile)
-        archive = output / "libnetdata_promql_engine.a"
-        archive_inputs = {str(archive.resolve(strict=True)): digest(archive)}
-        rlib = output / "libnetdata_promql_engine.rlib"
-
-        def rust_inputs(rlib=rlib, output=output):
-            return [
-                rlib,
-                *(
-                    path
-                    for folder in dependency_directories(output)
-                    for pattern in ("*.rlib", "*.so")
-                    for path in sorted(folder.glob(pattern))
-                ),
-            ]
-
-        rust_hashes = {
-            str(path.resolve(strict=True)): digest(path) for path in rust_inputs()
-        }
-        link_inputs[profile] = {
-            "static_archive": archive_inputs,
-            "rust_layout": rust_hashes,
-        }
-        symbols = link_command(
-            task,
-            profile + "-symbols",
-            [nm, "--defined-only", "-g", archive],
-            root,
-            env,
-            [archive],
-            archive_inputs,
-        )
-        check_exports(symbols.stdout, header)
-        rust_probe = task / (profile + "-rust-layout")
-        link_command(
-            task,
-            profile + "-rust-layout-build",
-            [
-                "rustc",
-                "--edition",
-                "2024",
-                *rust_target,
-                task / "layout.rs",
-                "--extern",
-                "netdata_promql_engine=" + str(rlib),
-                *(
-                    argument
-                    for folder in dependency_directories(output)
-                    for argument in ("-L", "dependency=" + str(directory(folder)))
-                ),
-                "-o",
-                rust_probe,
-            ],
-            root,
-            env,
-            rust_inputs,
-            rust_hashes,
-        )
-        rust_layout = records(execute(profile + "-rust-layout", rust_probe, env).stdout)
-        if len(rust_layout) != len(shapes) + len(callbacks) + len(constants):
-            raise ValueError("incomplete Rust layout and constant roster")
-        for compiler, language, standard in compilers:
-            name = profile + "-" + compiler.replace("+", "p")
-            flags = [
-                compiler,
-                "-x",
-                language,
-                "-std=" + standard,
-                "-O2",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                "-I",
-                crate / "include",
-            ]
-            layout_binary = task / (name + "-layout")
-            command(
-                task,
-                name + "-layout-build",
-                [*flags, task / "layout.c", "-o", layout_binary],
-                root,
-                env,
-            )
-            c_layout = records(execute(name + "-layout", layout_binary, env).stdout)
-            if c_layout != rust_layout:
-                raise ValueError(name + ": C/Rust layout or shared constant mismatch")
-            binary = task / name
-            link_command(
-                task,
-                name + "-build",
-                [
-                    *flags,
-                    HERE / "c_embedding.c",
-                    "-x",
-                    "none",
-                    archive,
-                    *libs,
-                    "-o",
-                    binary,
-                ],
-                root,
-                env,
-                [archive],
-                archive_inputs,
-            )
-            witnesses[name] = native_records(name, execute(name, binary, env).stdout)
-            previous_name = name + "-abi3"
-            previous_binary = task / previous_name
-            previous_inputs = [archive, HERE / "abi3-header.h", HERE / "abi3-rejection.c"]
-            previous_hashes = {
-                str(path.resolve(strict=True)): digest(path) for path in previous_inputs
-            }
-            link_command(
-                task,
-                previous_name + "-build",
-                [
-                    *flags,
-                    HERE / "abi3-rejection.c",
-                    "-x",
-                    "none",
-                    archive,
-                    *libs,
-                    "-o",
-                    previous_binary,
-                ],
-                root,
-                env,
-                previous_inputs,
-                previous_hashes,
-            )
-            previous = records(execute(previous_name, previous_binary, env).stdout)
-            if previous != [{
-                "old_header_rejected": "pass",
-                "caller_abi": 3,
-                "library_abi": 5,
-                "engine_options": "rejected",
-            }]:
-                raise ValueError(previous_name + ": incomplete previous-header rejection")
-            witnesses[previous_name] = previous
-        if sanitizers:
-            name = profile + "-clang-sanitized"
-            binary = task / name
-            link_command(
-                task,
-                name + "-build",
-                [
-                    "clang",
-                    "-std=c11",
-                    "-O1",
-                    "-g",
-                    "-Wall",
-                    "-Wextra",
-                    "-Werror",
-                    "-fsanitize=address,undefined",
-                    "-fno-omit-frame-pointer",
-                    "-I",
-                    crate / "include",
-                    HERE / "c_embedding.c",
-                    archive,
-                    *libs,
-                    "-o",
-                    binary,
-                ],
-                root,
-                env,
-                [archive],
-                archive_inputs,
-            )
-            sanitizer_env = dict(
-                env,
-                ASAN_OPTIONS="detect_leaks=1:halt_on_error=1",
-                UBSAN_OPTIONS="halt_on_error=1",
-            )
-            witnesses[name] = native_records(
-                name, execute(name, binary, sanitizer_env).stdout
-            )
+    for compiler, language, standard in compilers:
+        witnesses.update(check.callers(compiler, language, standard))
+    if sanitizers:
+        witnesses.update(check.sanitized())
     if abort_check:
-        check_abort_rejected(task, scratch, root, env, common)
+        cargo_env = dict(env)
+        target = ()
+        if cross_target:
+            target = ("--target", cross_target)
+            cargo_env["CARGO_TARGET_" + cross_target.replace("-", "_").upper() + "_LINKER"] = linker
+        check_abort_rejected(task, scratch, root, cargo_env, target)
     if sources != source_hashes(root, crate):
         raise ValueError("source changed during C embedding qualification")
     if any(digest(Path(path)) != value for path, value in tools.items()):
@@ -744,14 +718,17 @@ def qualify(profiles, sanitizers, abort_check, cross_target=None):
             {
                 "sources": sources,
                 "artifacts": artifacts,
-                "link_inputs": link_inputs,
-                "profiles": profiles,
+                "link_inputs": {
+                    "static_archive": check.archive_inputs,
+                    "rust_layout": check.rust_hashes,
+                },
+                "library": {"archive": str(library.archive), "link": library.link},
                 "target": cross_target,
                 "runner": runner,
                 "tools": tools,
-                "structures": len(shapes),
-                "callbacks": len(callbacks),
-                "shared_constants": len(constants),
+                "structures": len(check.shapes),
+                "callbacks": len(check.callbacks),
+                "shared_constants": len(check.constants),
                 "sanitizers": sanitizers,
                 "sanitizer_scope": "foreign caller; Rust core is not instrumented",
                 "abort_negative": abort_check,
@@ -772,9 +749,9 @@ def qualify(profiles, sanitizers, abort_check, cross_target=None):
                 "native_embedding": "pass",
                 "target": cross_target,
                 "evidence": str(task),
-                "structures": len(shapes),
-                "callbacks": len(callbacks),
-                "shared_constants": len(constants),
+                "structures": len(check.shapes),
+                "callbacks": len(check.callbacks),
+                "shared_constants": len(check.constants),
             }
         ),
         flush=True,
@@ -785,10 +762,17 @@ def qualify(profiles, sanitizers, abort_check, cross_target=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--profiles",
-        nargs="+",
-        choices=["release", "release-min"],
-        default=["release", "release-min"],
+        "--library",
+        required=True,
+        type=Path,
+        help="the static library to qualify (libnetdata_promql_engine.a); its rlib and dependencies are "
+        "taken from beside it, where cargo puts them",
+    )
+    parser.add_argument(
+        "--link-libraries",
+        required=True,
+        help="the native libraries the library needs, as one argument: the line rustc prints for "
+        "`cargo rustc --lib -- --print native-static-libs`",
     )
     parser.add_argument(
         "--target",
@@ -803,7 +787,8 @@ if __name__ == "__main__":
     parser.add_argument(
         "--abort-check",
         action="store_true",
-        help="also require panic=abort compilation rejection",
+        help="also require that the library does not compile with panic=abort (runs a dev-profile cargo check)",
     )
     args = parser.parse_args()
-    qualify(args.profiles, args.sanitizers, args.abort_check, args.target)
+    qualify(Library.beside(args.library, shlex.split(args.link_libraries)), args.sanitizers, args.abort_check,
+            args.target)
