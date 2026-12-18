@@ -64,7 +64,7 @@ static netdata_promql_query_observations_t adjacent_window(netdata_promql_engine
     assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
     assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
     printf("{\"adjacent_points\":%" PRIu64 ",\"computed\":%u,\"page_size\":%" PRIu64
-           ",\"fetched\":%" PRIu64 ",\"pages\":%" PRIu64 ",\"cursors\":%" PRIu64
+           ",\"fetched\":%" PRIu64 ",\"cursors\":%" PRIu64
            ",\"work\":%" PRIu64 ",\"logical_samples\":%" PRIu64 ",\"sample_peak\":%" PRIu64 ",\"memory\":[",
            rows, computed, maximum, observed.samples_fetched, f.opened[3], observed.work,
            observed.statistics.samples.total_queryable_samples, observed.statistics.samples.peak_samples);

@@ -1,3 +1,5 @@
+/* clock_gettime and CLOCK_MONOTONIC are POSIX, outside strict C11. */
+#define _POSIX_C_SOURCE 199309L
 #include "netdata-promql.h"
 #include <stdio.h>
 #include <stdlib.h>

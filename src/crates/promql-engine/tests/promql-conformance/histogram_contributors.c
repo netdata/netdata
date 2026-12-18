@@ -6,6 +6,7 @@
 
 int main(void) {
     const uint64_t pages[] = {1, 17, 1024};
+    unsigned cases = 0;
     for (unsigned delayed = 0; delayed < 2; delayed++) {
         netdata_promql_engine_options_t options;
         assert(netdata_promql_engine_options_default(&options) == NETDATA_PROMQL_OK);
@@ -102,10 +103,12 @@ int main(void) {
                     assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
                     assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
                     balanced(engine, &idle);
+                    cases++;
                 }
             }
         }
         assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);
     }
+    printf("{\"histogram_contributors\":\"pass\",\"cases\":%u}\n", cases);
     return 0;
 }

@@ -174,7 +174,7 @@ int main(int argc, char **argv) {
         assert(netdata_promql_report_observations(report, &observed) == NETDATA_PROMQL_OK);
         statistics_valid(&observed.statistics);
         printf("{\"mode\":\"%s\",\"width\":%" PRIu64 ",\"rows\":%" PRIu64 ",\"repeat\":%u,\"ns\":%" PRIu64
-               ",\"calls\":%" PRIu64 ",\"pages\":%" PRIu64 ",\"fetched\":%" PRIu64 ",\"work\":%" PRIu64
+               ",\"calls\":%" PRIu64 ",\"fetched\":%" PRIu64 ",\"work\":%" PRIu64
                ",\"output_samples\":%" PRIu64 ",\"statistics\":[%" PRIu64 ",%" PRIu64 ",%" PRIu64 "],\"memory\":[",
                argv[3], source.width, source.count, repeat, elapsed, observed.provider_calls,
                observed.samples_fetched, observed.work, observed.output_samples,

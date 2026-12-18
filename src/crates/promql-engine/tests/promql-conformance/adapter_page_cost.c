@@ -71,7 +71,7 @@ int main(int argc, char **argv) {
         assert(point.value_bits == netdata_promql_double_bits(expected));
         printf("{\"function\":\"%s\",\"rows\":%" PRIu64 ",\"page\":%" PRIu64
                ",\"deadline\":%u,\"repeat\":%u,\"ns\":%" PRIu64 ",\"bits\":\"%016" PRIx64
-               "\",\"annotations\":%" PRIu64 ",\"calls\":%" PRIu64 ",\"pages\":%" PRIu64
+               "\",\"annotations\":%" PRIu64 ",\"calls\":%" PRIu64
                ",\"fetched\":%" PRIu64 ",\"work\":%" PRIu64 ",\"output\":%" PRIu64
                ",\"statistics\":[%" PRIu64 ",%" PRIu64 ",%" PRIu64 "],\"memory\":[",
                argv[3], rows, maximum, deadline, repeat, elapsed, point.value_bits, info.annotation_count,
