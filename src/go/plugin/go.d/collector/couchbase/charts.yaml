@@ -1,0 +1,94 @@
+version: v1
+context_namespace: couchbase
+
+# The explicit chart IDs keep existing references to the charts valid, such as couchbase_local.bucket_disk_used_stats.
+# The priorities keep the published chart order.
+groups:
+  - family: buckets basic stats
+    chart_defaults:
+      # Bucket names are dimensions. Keep both bucket and measure_field off the charts.
+      label_promotion: []
+    metrics:
+      - bucket_quota_percent_used
+      - bucket_ops_per_sec
+      - bucket_disk_fetches
+      - bucket_item_count
+      - bucket_disk_used
+      - bucket_data_used
+      - bucket_mem_used
+      - bucket_vb_active_num_non_resident
+    charts:
+      - id: bucket_quota_percent_used
+        context: bucket_quota_percent_used
+        title: Quota Percent Used Per Bucket
+        units: "%"
+        dimensions:
+          - selector: bucket_quota_percent_used
+            name_from_label: bucket
+            options:
+              divisor: 1000
+      - id: bucket_ops_per_sec
+        context: bucket_ops_per_sec
+        title: Operations Per Second Per Bucket
+        units: ops/s
+        type: stacked
+        priority: 70001
+        dimensions:
+          - selector: bucket_ops_per_sec
+            name_from_label: bucket
+            options:
+              divisor: 1000
+      - id: bucket_disk_fetches
+        context: bucket_disk_fetches
+        title: Disk Fetches Per Bucket
+        units: fetches
+        type: stacked
+        priority: 70002
+        dimensions:
+          - selector: bucket_disk_fetches
+            name_from_label: bucket
+      - id: bucket_item_count
+        context: bucket_item_count
+        title: Item Count Per Bucket
+        units: items
+        type: stacked
+        priority: 70003
+        dimensions:
+          - selector: bucket_item_count
+            name_from_label: bucket
+      - id: bucket_disk_used_stats
+        context: bucket_disk_used_stats
+        title: Disk Used Per Bucket
+        units: bytes
+        type: stacked
+        priority: 70004
+        dimensions:
+          - selector: bucket_disk_used
+            name_from_label: bucket
+      - id: bucket_data_used
+        context: bucket_data_used
+        title: Data Used Per Bucket
+        units: bytes
+        type: stacked
+        priority: 70005
+        dimensions:
+          - selector: bucket_data_used
+            name_from_label: bucket
+      - id: bucket_mem_used
+        context: bucket_mem_used
+        title: Memory Used Per Bucket
+        units: bytes
+        type: stacked
+        priority: 70006
+        dimensions:
+          - selector: bucket_mem_used
+            name_from_label: bucket
+      - id: bucket_vb_active_num_non_resident_stats
+        context: bucket_vb_active_num_non_resident
+        title: Number Of Non-Resident Items Per Bucket
+        units: items
+        type: stacked
+        priority: 70007
+        dimensions:
+          - selector: bucket_vb_active_num_non_resident
+            name_from_label: bucket
