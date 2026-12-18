@@ -19,12 +19,12 @@ HERE = Path(__file__).resolve().parent
 REQUESTS = HERE / "parser-requests.json"
 
 
-def capture(cache):
+def capture(cache, *, output):
+    """Capture into a new directory below `output`; return the capture file (refresh.py parser-cases stores it)."""
     cache = directory(cache)
     source = directory(cache / "github.com/prometheus/prometheus@v0.315.0")
     inventory(source)
-    parent = scratch_root()
-    task = directory(tempfile.mkdtemp(prefix="parser-cases-", dir=parent))
+    task = directory(tempfile.mkdtemp(prefix="parser-cases-", dir=output))
     facade = task / "reference"
     shutil.copytree(source, facade)
     directory(facade)
@@ -39,7 +39,7 @@ def capture(cache):
     hook.write_bytes(raw)
     env = os.environ.copy()
     destination = task / "parser-cases.json"
-    env.update(GOMODCACHE=str(cache), GOCACHE=str(parent / "go-build"), GOPROXY="off", GOSUMDB="off",
+    env.update(GOMODCACHE=str(cache), GOCACHE=str(scratch_root("go-build")), GOPROXY="off", GOSUMDB="off",
                GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="-mod=readonly",
                NETDATA_PROMQL_CAPTURE_PARSER_CASES=str(destination), NETDATA_PROMQL_PARSER_REQUESTS=str(REQUESTS))
     run(["go", "mod", "verify"], HERE / "oracle", env)
@@ -47,8 +47,7 @@ def capture(cache):
          "^TestNetdataCaptureParserCases$", "./promql/parser"], facade, env)
     if verify_facade(source, facade) != hashes or hook.read_bytes() != raw:
         raise ValueError("reference or hook changed during parser capture")
-    data = load(destination)
-    print(json.dumps({"capture": str(destination), "cases": len(data["cases"])}))
+    load(destination)
     return destination
 
 

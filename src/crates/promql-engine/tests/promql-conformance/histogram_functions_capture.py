@@ -140,10 +140,11 @@ def generate_hook(package, definitions):
     return template.encode()
 
 
-def capture(mod_cache, *, output, write_input_ledger=False):
+def capture(mod_cache, *, output, ledger_to=None):
     """Capture into a new directory below `output` and return it.
 
-    write_input_ledger rewrites the stored input ledger in the test data; only a person refreshing it passes it.
+    ledger_to: write the input ledger made from this capture to this file instead of checking it against the
+    stored one; only refresh.py passes it.
     """
     cache = directory(mod_cache)
     source = directory(cache / MODULE)
@@ -213,22 +214,22 @@ def capture(mod_cache, *, output, write_input_ledger=False):
         ],
     }
     ledger_path = reference_json.fixture_path(
-        "histogram-functions-original-inputs.json.gz", for_capture=write_input_ledger
+        "histogram-functions-original-inputs.json.gz", for_capture=ledger_to is not None
     )
-    if not write_input_ledger:
+    if ledger_to is None:
         previous = reference_json.load(ledger_path)
         if ledger != previous:
             raise ValueError("native helper input bindings changed")
         ledger = previous
     from histogram_functions_reference import validate_cases
     counts = validate_cases(documents, ledger)
-    if write_input_ledger:
+    if ledger_to is not None:
         if ledger_path.exists():
             previous = reference_json.load(ledger_path)
             bindings = {row["id"]: row for row in ledger["cases"]}
             if any(bindings.get(row["id"]) != row for row in previous["cases"]):
                 raise ValueError("earlier native helper bindings changed")
-        reference_json.store(ledger_path, ledger)
+        reference_json.store(ledger_to, ledger)
     (task / "definitions.json").write_text(json.dumps(definitions, indent=2) + "\n")
     (task / "source-commands.json").write_text(json.dumps(source_commands, indent=2) + "\n")
     (task / "source-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

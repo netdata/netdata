@@ -1,8 +1,6 @@
-#!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Capture the unchanged pinned Prometheus limit helper using the existing Go toolchain."""
+"""Capture the unchanged pinned Prometheus limit helper using the existing Go toolchain (refresh.py api-limits)."""
 
-import argparse
 import base64
 import hashlib
 import json
@@ -11,9 +9,12 @@ from pathlib import Path
 import shlex
 import subprocess
 import tempfile
-from build import scratch_root
+
+from build import directory, tool_path
 
 HERE = Path(__file__).resolve().parent
+# The stored capture the protocol_api_limits group replays.
+STORED = HERE / "api-limit-original.json"
 COMMIT = "5241a27fe3c6983549fccc32f6e65917408c63cd"
 SOURCE_SHA256 = "5bd89a463770edd6f12bc3691e01e36a06f9362be67afa45ec2b1af3e9602756"
 
@@ -22,13 +23,9 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", required=True, type=Path, help="Existing pinned Prometheus web/api/v1/api.go")
-    parser.add_argument("--go", required=True, type=Path, help="Existing Go1.27.1 executable")
-    parser.add_argument("--output", type=Path, default=HERE / "api-limit-original.json")
-    args = parser.parse_args()
-    source = args.source.resolve(strict=True).read_bytes()
+def capture(upstream, *, output):
+    """The capture's bytes, from the pinned Prometheus sources; its work goes to a new directory below `output`."""
+    source = (directory(upstream) / "web/api/v1/api.go").read_bytes()
     if digest(source) != SOURCE_SHA256:
         raise ValueError("api.go differs from the pinned Prometheus source")
     begin = source.index(b"func parseLimitParam(")
@@ -42,8 +39,7 @@ def main():
             depth -= 1
         end += 1
     original = source[begin:end]
-    parent = scratch_root()
-    task = Path(tempfile.mkdtemp(prefix="api-limit-original-", dir=parent))
+    task = Path(tempfile.mkdtemp(prefix="api-limit-original-", dir=output))
     inputs = [
         b"", b"0", b"-0", b"+0", b"1", b"+0007", b"-1", b"-0001", b"2147483648",
         b"9223372036854775807", b"9223372036854775808", b"-9223372036854775808", b"-9223372036854775809",
@@ -81,18 +77,17 @@ import ("encoding/base64"; "encoding/json"; "errors"; "fmt"; "os"; "runtime"; "s
         )
     )
     (task / "main.go").write_text(program)
-    command = [str(args.go.resolve(strict=True)), "run", str(task / "main.go")]
-    print(shlex.join(command), flush=True)
     environment = os.environ.copy()
     environment.update(GOTOOLCHAIN="local", GOPROXY="off", GOSUMDB="off", GOWORK="off")
+    command = [tool_path("go", environment), "run", str(task / "main.go")]
+    print(shlex.join(command), flush=True)
     with (
         (task / "inputs.json").open("rb") as stdin,
         (task / "stdout").open("xb") as stdout,
         (task / "stderr").open("xb") as stderr,
     ):
-        process = subprocess.Popen(command, cwd=task, env=environment, stdin=stdin, stdout=stdout, stderr=stderr)
-        (task / "process.json").write_text(json.dumps({"pid": process.pid, "command": command}) + "\n")
-        code = process.wait()
+        code = subprocess.run(command, cwd=task, env=environment, stdin=stdin, stdout=stdout, stderr=stderr,
+                              timeout=1800, check=False).returncode
     if code:
         raise RuntimeError(f"original capture failed; see {task / 'stderr'}")
     rows = [json.loads(line) for line in (task / "stdout").read_text().splitlines()]
@@ -114,14 +109,4 @@ import ("encoding/base64"; "encoding/json"; "errors"; "fmt"; "os"; "runtime"; "s
         "selectors": [],
         "selector_labelsets": [],
     }
-    args.output.write_text(json.dumps(result, indent=2, ensure_ascii=True) + "\n")
-    print(
-        json.dumps(
-            {"original_cases": len(rows), "output": str(args.output), "sha256": digest(args.output.read_bytes())}
-        ),
-        flush=True,
-    )
-
-
-if __name__ == "__main__":
-    main()
+    return (json.dumps(result, indent=2, ensure_ascii=True) + "\n").encode()

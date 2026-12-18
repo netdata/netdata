@@ -78,11 +78,11 @@ def formatted_rust(name, text, output):
         return draft.read_bytes()
 
 
-def generated_rust(files, write, output):
-    """Check (or with write, replace) committed generated Rust files; return {name: whether it is current}.
+def generated_rust(files, output):
+    """Check committed generated Rust files; return {name: whether it is current}.
 
-    files maps each target path to its generated text. Every text is formatted (below `output`) before any file is
-    written. A file written counts as current.
+    files maps each target path to its generated text, which is formatted below `output` first. refresh.py rewrites
+    the files.
     """
     crate = directory(HERE.parent.parent)
     formatted = {target: formatted_rust(target.name, text, output) for target, text in files.items()}
@@ -93,13 +93,10 @@ def generated_rust(files, write, output):
         current[name] = True
         if committed == text:
             print(f"{name}: current", flush=True)
-        elif write:
-            target.write_bytes(text)
-            print(f"{name}: written", flush=True)
         else:
             diff = list(difflib.unified_diff(committed.decode().splitlines(), text.decode().splitlines(),
                                              f"{name} (committed)", f"{name} (generated)", lineterm=""))
-            print(f"{name}: differs from the generated text; run with --write to replace it", flush=True)
+            print(f"{name}: differs from the generated text; refresh.py replaces it", flush=True)
             print("\n".join(diff[:40] + ([f"... {len(diff) - 40} more diff lines"] if len(diff) > 40 else [])),
                   flush=True)
             current[name] = False

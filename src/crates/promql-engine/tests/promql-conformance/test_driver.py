@@ -24,7 +24,7 @@ from verdict import Verdict
 
 HERE = Path(__file__).resolve().parent
 # Functions of the human tools that no test reaches, by file; only their subprocess calls may run without a time limit.
-UNREACHED = {"sre_inventory.py": {"read"}, "api_limit_capture.py": {"main"}, "netdata_nesting_policy.py": {"build"}}
+UNREACHED = {"sre_inventory.py": {"read"}, "netdata_nesting_policy.py": {"build"}}
 
 
 class Config:

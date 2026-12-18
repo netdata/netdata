@@ -43,6 +43,9 @@ Run these from this directory:
 - One test group: `python3 -m pytest tests/promql-conformance -k 'test_group[NAME]'` (a paged group runs as
   `test_group_by_page_size[pageN-NAME]`; `--promql-pages` picks the page sizes). `--promql-helpers DIR` replaces the
   dev-build helper programs (`../target/debug/promql-*-fixture`).
+- Stored references and generated files: `tests/promql-conformance/refresh.py --list` names them. `refresh.py NAME
+  DIR` makes one again into DIR and says whether it equals the stored file; `--write` replaces the stored file, and
+  a file in the test data also needs `--testdata`. No test runs it.
 - C programs: the conformance command compiles and runs them against the dev-profile static library
   (`tests/promql-conformance/test_c_programs.py`). To check a library built another way, give it to
   `tests/promql-conformance/c_embedding.py --library <.a> --link-libraries '<native libs>'`; it builds none itself.

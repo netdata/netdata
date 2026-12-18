@@ -72,10 +72,11 @@ def generate_hook(definitions):
     return hook.encode()
 
 
-def capture(mod_cache, *, output, write_input_ledger=False):
+def capture(mod_cache, *, output, ledger_to=None):
     """Capture into a new directory below `output` and return it.
 
-    write_input_ledger rewrites the stored input ledger in the test data; only a person refreshing it passes it.
+    ledger_to: write the input ledger made from this capture to this file instead of checking it against the
+    stored one; only refresh.py passes it.
     """
     cache = directory(mod_cache)
     source = directory(cache / MODULE)
@@ -156,18 +157,18 @@ def capture(mod_cache, *, output, write_input_ledger=False):
             {key: row[key] for key in ("id", "mode", "request", "declared", "source")} for row in document["cases"]
         ],
     }
-    ledger_path = reference_json.fixture_path("classic-original-inputs.json.gz", for_capture=write_input_ledger)
-    if not write_input_ledger and ledger != reference_json.load(ledger_path):
+    ledger_path = reference_json.fixture_path("classic-original-inputs.json.gz", for_capture=ledger_to is not None)
+    if ledger_to is None and ledger != reference_json.load(ledger_path):
         raise ValueError("classic original source/input bindings changed")
     from classic_reference import validate_cases
     counts = validate_cases(document, ledger)
-    if write_input_ledger:
+    if ledger_to is not None:
         if ledger_path.exists():
             previous = reference_json.load(ledger_path)
             bindings = {row["id"]: row for row in ledger["cases"]}
             if any(bindings.get(row["id"]) != row for row in previous["cases"]):
                 raise ValueError("earlier classic bindings changed")
-        reference_json.store(ledger_path, ledger)
+        reference_json.store(ledger_to, ledger)
     for name, obj in (
         ("definitions.json", definitions),
         ("source-manifest.json", manifest),

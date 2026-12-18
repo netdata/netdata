@@ -66,10 +66,11 @@ def generate_hook():
     return template.encode()
 
 
-def capture(mod_cache, *, output, write_input_ledger=False):
+def capture(mod_cache, *, output, ledger_to=None):
     """Capture into a new directory below `output` and return it.
 
-    write_input_ledger rewrites the stored input ledger in the test data; only a person refreshing it passes it.
+    ledger_to: write the input ledger made from this capture to this file instead of checking it against the
+    stored one; only refresh.py passes it.
     """
     cache = directory(mod_cache)
     source = directory(cache / MODULE)
@@ -144,19 +145,19 @@ def capture(mod_cache, *, output, write_input_ledger=False):
         ),
     }
     ledger_path = reference_json.fixture_path(
-        "histogram-statistics-original-inputs.json.gz", for_capture=write_input_ledger
+        "histogram-statistics-original-inputs.json.gz", for_capture=ledger_to is not None
     )
-    stored = None if write_input_ledger else reference_json.load(ledger_path)
+    stored = None if ledger_to is not None else reference_json.load(ledger_path)
     if stored is not None and not same_bindings(ledger, stored):
         raise ValueError("native statistic source/input bindings changed")
     counts = validate_cases(document, ledger)
-    if write_input_ledger:
+    if ledger_to is not None:
         if ledger_path.exists():
             previous = reference_json.load(ledger_path)
             bindings = {row["id"]: row for row in ledger["cases"]}
             if any(bindings.get(row["id"]) != row for row in previous["cases"]):
                 raise ValueError("earlier native statistic bindings changed")
-        reference_json.store(ledger_path, ledger)
+        reference_json.store(ledger_to, ledger)
     for name, value in (("sources.json", sources), ("source-manifest.json", manifest)):
         (task / name).write_text(json.dumps(value, indent=2) + "\n")
     metadata = {

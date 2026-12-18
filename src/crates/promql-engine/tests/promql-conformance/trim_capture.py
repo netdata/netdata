@@ -193,10 +193,11 @@ def generate_hook(package, definitions):
     return template.encode()
 
 
-def capture(mod_cache, *, output, write_input_ledger=False):
+def capture(mod_cache, *, output, ledger_to=None):
     """Capture into a new directory below `output` and return it.
 
-    write_input_ledger rewrites the stored input ledger in the test data; only a person refreshing it passes it.
+    ledger_to: write the input ledger made from this capture to this file instead of checking it against the
+    stored one; only refresh.py passes it.
     """
     cache = directory(mod_cache)
     source = directory(cache / MODULE)
@@ -254,14 +255,14 @@ def capture(mod_cache, *, output, write_input_ledger=False):
               "source_manifest_sha256": digest(manifest), "definitions": definitions,
               "cases": [{key: row[key] for key in ("id", "mode", "request", "declared")}
                         for data in documents.values() for row in data["cases"]]}
-    if not write_input_ledger:
+    if ledger_to is None:
         previous = reference_json.load(reference_json.fixture_path("trim-original-inputs.json.gz"))
         if ledger != previous:
             raise ValueError("trim source input bindings changed")
         ledger = previous
     counts = validate_cases(documents, ledger)
-    if write_input_ledger:
-        reference_json.store(reference_json.fixture_path("trim-original-inputs.json.gz", for_capture=True), ledger)
+    if ledger_to is not None:
+        reference_json.store(ledger_to, ledger)
     (task / "definitions.json").write_text(json.dumps(definitions, indent=2) + "\n")
     (task / "source-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     metadata = {

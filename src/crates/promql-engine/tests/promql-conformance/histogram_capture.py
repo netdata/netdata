@@ -1,5 +1,4 @@
 """Capture source-derived histogram kernels in an unchanged pinned Go facade."""
-import reference_json
 import hashlib
 import json
 import os
@@ -241,10 +240,11 @@ def generate_hook(tables):
     return template.encode()
 
 
-def capture(mod_cache, *, output, write_input_ledger=False):
+def capture(mod_cache, *, output, ledger_to=None):
     """Capture into a new directory below `output` and return it.
 
-    write_input_ledger also rewrites histogram-original-inputs.json in the test data from this capture.
+    ledger_to: write the input ledger (histogram-original-inputs.json) made from this capture to this file; only
+    refresh.py passes it.
     """
     cache = directory(mod_cache)
     source = directory(cache / MODULE)
@@ -294,7 +294,7 @@ def capture(mod_cache, *, output, write_input_ledger=False):
     captured = (task / "histograms.json").read_bytes()
     from histogram_reference import input_ledger, validate_cases
     data = json.loads(captured)
-    if write_input_ledger:
+    if ledger_to is not None:
         digest = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         if digest != input_ledger()["source_manifest_sha256"]:
             raise ValueError("source pin changed during input-ledger generation")
@@ -307,7 +307,7 @@ def capture(mod_cache, *, output, write_input_ledger=False):
             "cases": [{key: case[key] for key in ("id", "mode", "request", "declared")} for case in data["cases"]],
         }
         counts = validate_cases(data, tables, ledger=ledger)
-        reference_json.fixture_path("histogram-original-inputs.json", for_capture=True).write_text(
+        Path(ledger_to).write_text(
             json.dumps(ledger, separators=(",", ":"), ensure_ascii=False) + "\n"
         )
     else:
