@@ -4,7 +4,6 @@ package mssql
 
 import (
 	"net"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -87,8 +86,8 @@ func mssqlServer(dsn string) (endpoint mssqlEndpoint, ok bool) {
 	case dsn == "", strings.HasPrefix(dsn, "odbc:"), strings.Contains(dsn, `"`):
 		return mssqlEndpoint{}, false
 	case strings.HasPrefix(dsn, "sqlserver://"):
-		u, err := url.Parse(dsn)
-		if err != nil {
+		u, parsed := ownershipunit.ParseURL(dsn)
+		if !parsed {
 			return mssqlEndpoint{}, false
 		}
 		host, port, err := net.SplitHostPort(u.Host)

@@ -3,7 +3,6 @@
 package oracledb
 
 import (
-	"net/url"
 	"strings"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
@@ -28,8 +27,8 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 	if err := decode(&cfg); err != nil {
 		return ownershipunit.TargetIdentity{}, err
 	}
-	u, err := url.Parse(strings.TrimSpace(cfg.DSN))
-	if err != nil || u.Scheme != "oracle" {
+	u, ok := ownershipunit.ParseURL(strings.TrimSpace(cfg.DSN))
+	if !ok || u.Scheme != "oracle" {
 		return ownershipunit.TargetIdentity{}, nil
 	}
 	service, sid := strings.Trim(u.Path, "/"), ""

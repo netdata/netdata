@@ -62,6 +62,18 @@ func TestCollector_TargetIdentity(t *testing.T) {
 			wantLocal: true,
 		},
 		"localhost": {config: "dsn: oracle://netdata@localhost:1521/xe\n", wantLocal: true},
+		"password a reference": {
+			config: "dsn: 'oracle://netdata:${env+urienc:ORACLE_PASSWORD}@192.0.2.10:1521/XE'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "1521", "service": "xe"},
+		},
+		"password a store reference, sid": {
+			config: "dsn: 'oracle://netdata:${store+urienc:vault:prod:secret/ora#pw}@192.0.2.10:1521/?SID=ORCL'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "1521", "sid": "ORCL"},
+		},
+		"password a reference, localhost": {
+			config:    "dsn: 'oracle://netdata:${env+urienc:ORACLE_PASSWORD}@localhost:1521/xe'\n",
+			wantLocal: true,
+		},
 		"connect descriptor": {
 			config: "dsn: 'oracle://netdata@:0/?connStr=(DESCRIPTION=(ADDRESS=(HOST=192.0.2.10)(PORT=1521)))'\n",
 		},

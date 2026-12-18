@@ -96,13 +96,14 @@ func parse(dsn string) (map[string]string, bool) {
 // before the path, then a comma-separated list of host[:port] entries (an
 // IPv6 host in brackets), then the path, then a query that may set any
 // keyword. Hosts, ports and query pairs are percent-decoded as uriDecode
-// does.
+// does. The user information ends outside secret references, so a password
+// written as a file or store reference, whose path holds '/', stays in it.
 func parseURL(dsn string) (map[string]string, bool) {
 	p, ok := strings.CutPrefix(dsn, "postgresql://")
 	if !ok {
 		p, _ = strings.CutPrefix(dsn, "postgres://")
 	}
-	if i := strings.IndexAny(p, "@/"); i >= 0 && p[i] == '@' {
+	if i := ownershipunit.IndexAnyOutsideReferences(p, "@/"); i >= 0 && p[i] == '@' {
 		p = p[i+1:]
 	}
 

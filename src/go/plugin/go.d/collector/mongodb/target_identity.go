@@ -44,9 +44,11 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 	}
 	// As the driver reads it: user information ends at the first '@' and
 	// holds no '/', and the host list ends at the path. A later '@', or
-	// options without a path, make the URI invalid.
-	if at := strings.IndexByte(rest, '@'); at >= 0 {
-		if strings.Contains(rest[:at], "/") {
+	// options without a path, make the URI invalid. A secret reference in the
+	// user information becomes one value first, so the '@' and '/' that count
+	// are outside references.
+	if at := ownershipunit.IndexAnyOutsideReferences(rest, "@"); at >= 0 {
+		if ownershipunit.IndexAnyOutsideReferences(rest[:at], "/") >= 0 {
 			return ownershipunit.TargetIdentity{}, nil
 		}
 		rest = rest[at+1:]

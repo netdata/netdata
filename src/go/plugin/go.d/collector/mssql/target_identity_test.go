@@ -35,6 +35,18 @@ func TestCollector_TargetIdentity(t *testing.T) {
 			config: "dsn: sqlserver://netdata@192.0.2.10\n",
 			want:   map[string]string{"host": "192.0.2.10", "port": "1433"},
 		},
+		"url password a reference": {
+			config: "dsn: 'sqlserver://netdata:${env+urienc:MSSQL_PASSWORD}@192.0.2.10:1433?database=master'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "1433"},
+		},
+		"url password a file reference, instance": {
+			config: "dsn: 'sqlserver://netdata:${file+urienc:/run/secrets/mssql}@192.0.2.10/SQLEXPRESS'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "", "instance": "sqlexpress"},
+		},
+		"url password a reference, localhost": {
+			config:    "dsn: 'sqlserver://netdata:${env+urienc:MSSQL_PASSWORD}@localhost:1433'\n",
+			wantLocal: true,
+		},
 		"url instance": {
 			config: "dsn: sqlserver://netdata@192.0.2.10/SQLEXPRESS\n",
 			want:   map[string]string{"host": "192.0.2.10", "port": "", "instance": "sqlexpress"},

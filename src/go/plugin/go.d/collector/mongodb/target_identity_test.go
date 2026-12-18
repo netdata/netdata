@@ -35,6 +35,20 @@ func TestCollector_TargetIdentity(t *testing.T) {
 			config: "uri: mongodb://192.0.2.10\n",
 			want:   map[string]string{"host": "192.0.2.10", "port": "27017"},
 		},
+		// A reference is one value: the '/' of its path is not the
+		// unescaped slash the driver rejects in user information.
+		"password a file reference": {
+			config: "uri: 'mongodb://netdata:${file+urienc:/run/secrets/mongodb}@192.0.2.10:27018/admin'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "27018"},
+		},
+		"password a command reference with '@'": {
+			config: "uri: 'mongodb://netdata:${cmd:/usr/bin/get-secret db@vault}@192.0.2.10/admin'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "27017"},
+		},
+		"password a file reference, localhost": {
+			config:    "uri: 'mongodb://netdata:${file+urienc:/run/secrets/mongodb}@localhost/admin'\n",
+			wantLocal: true,
+		},
 		"seed list": {
 			config: "uri: mongodb://netdata:sentinel-a@192.0.2.11:27017,192.0.2.10/admin?replicaSet=rs0\n",
 			want:   map[string]string{"hosts": "192.0.2.10:27017,192.0.2.11:27017"},

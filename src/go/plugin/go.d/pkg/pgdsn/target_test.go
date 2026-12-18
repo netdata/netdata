@@ -72,6 +72,19 @@ func TestTarget(t *testing.T) {
 		"url unescaped @ in the password": {dsn: "postgres://netdata:p@ss@192.0.2.10/app"},
 		"url unclosed bracket":            {dsn: "postgres://[2001:db8::1/app"},
 		"url host a reference":            {dsn: "postgres://netdata@${env:PGHOST}:5432/app"},
+		// A reference is one value: the '/' and '#' of its path end nothing.
+		"url password a store reference": {
+			dsn:  "postgresql://postgres:${store+urienc:vault:prod:secret/data/pg#password}@db.example:5433/postgres",
+			want: endpoint("db.example", "5433"),
+		},
+		"url password a file reference": {
+			dsn:  "postgres://netdata:${file+urienc:/run/secrets/pg}@192.0.2.10/app",
+			want: endpoint("192.0.2.10", "5432"),
+		},
+		"url password a reference, localhost": {
+			dsn:       "postgres://netdata:${file+urienc:/run/secrets/pg}@localhost/app",
+			wantLocal: true,
+		},
 
 		"keywords": {
 			dsn:  "host=192.0.2.10 port=5433 user=netdata password=sentinel-a",
