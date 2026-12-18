@@ -108,9 +108,9 @@ shape. Older V2 collectors can supply local patterns, but check for stale style 
   keep `FunctionAvailable(functionID)` cheap and non-blocking.
   `funcapi.FunctionConfig.Available` applies to `AgentFunctions` and process providers, not
   job-backed `SharedFunctions` or `InstanceFunctions`.
-- When Function data belongs to the process independently of collector selection, use
-  `src/go/pkg/funcapi/README.md#process-function-providers` for registration, ownership and availability.
-  Intentionally module-bound `Creator.AgentFunctions` remains valid; it still requires an enabled module.
+- For process-owned Functions, including aggregates that require running jobs (`RunningJobModule`), use
+  `src/go/pkg/funcapi/README.md#process-function-providers`. Module-bound `Creator.AgentFunctions` requires
+  an enabled module.
 - `collectorapi.Creator.InstancePolicy` defaults to
   `InstancePolicyPerJob`. Use `InstancePolicySingle` only for collectors that
   are intentionally one canonical job per agent. Single-instance configs MUST

@@ -229,7 +229,8 @@ on that side. Release them with `ha-resume` when the network heals.
 
 ## Operate a group
 
-Four Functions run on each member, in the Agent's Functions view:
+The Agent's Functions view shows these four Functions while at least one high availability group is running.
+A group in forced standby still counts. If the only group stops, the Functions disappear until a group starts again.
 
 | Function | What it does |
 |---|---|

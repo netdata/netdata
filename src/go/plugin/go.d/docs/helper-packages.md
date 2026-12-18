@@ -621,7 +621,9 @@ Why:
 - driver errors can show the password, above all when the DSN is malformed: a special character that is not escaped moves
   a part of the password to the host, the network or the database name;
 - these helpers refuse such a DSN or hide its error, and keep other errors, for example a refused connection or a missing
-  certificate file.
+  certificate file;
+- `mssqldsn.OpenConnector` also ends a connection attempt with its context. go-mssqldb does not watch the context in the
+  pre-login and the TLS handshake, so a server that accepts the connection and never answers would block the collector.
 
 Do not add the DSN to errors or log lines. The driver error names the address and the job log names the job.
 

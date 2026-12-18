@@ -156,18 +156,19 @@ type Publication struct {
 
 // Publish adds or replaces the group's entry. control, when set, serves the operator requests; Registry.Control calls
 // it without holding the registry's lock. A replaced publication's Update and Close leave its successor in place.
-func (r *Registry) Publish(group string, members []MemberRow, control Control) *Publication {
+func (r *Registry) Publish(group Group, control Control) *Publication {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.next++
-	r.groups[group] = published{
+	r.groups[group.Name] = published{
 		token:   r.next,
-		members: slices.Clone(members),
+		members: slices.Clone(group.Members),
+		units:   slices.Clone(group.Units),
 		control: control,
 	}
 	return &Publication{
 		registry: r,
-		group:    group,
+		group:    group.Name,
 		token:    r.next,
 	}
 }

@@ -1,0 +1,56 @@
+version: v1
+context_namespace: nginx
+
+# The explicit chart IDs keep existing references to the charts valid, such as nginx_local.connections.
+groups:
+  - family: connections
+    metrics:
+      - connections_active
+      - connections_reading
+      - connections_writing
+      - connections_waiting
+      - connections_accepted_total
+      - connections_handled_total
+    charts:
+      - id: connections
+        context: connections
+        title: Active Client Connections Including Waiting Connections
+        units: connections
+        dimensions:
+          - selector: connections_active
+            name: active
+      - id: connections_statuses
+        context: connections_status
+        title: Active Connections Per Status
+        units: connections
+        priority: 70001
+        dimensions:
+          - selector: connections_reading
+            name: reading
+          - selector: connections_writing
+            name: writing
+          - selector: connections_waiting
+            name: idle
+      - id: connections_accepted_handled
+        context: connections_accepted_handled
+        title: Accepted And Handled Connections
+        units: connections/s
+        priority: 70002
+        dimensions:
+          - selector: connections_accepted_total
+            name: accepted
+          - selector: connections_handled_total
+            name: handled
+
+  - family: requests
+    metrics:
+      - requests_total
+    charts:
+      - id: requests
+        context: requests
+        title: Client Requests
+        units: requests/s
+        priority: 70003
+        dimensions:
+          - selector: requests_total
+            name: requests
