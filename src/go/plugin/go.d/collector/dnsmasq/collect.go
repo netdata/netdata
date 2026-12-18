@@ -3,46 +3,30 @@
 package dnsmasq
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
 	"github.com/miekg/dns"
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
-	mx := make(map[string]int64)
-
-	if err := c.collectCacheStatistics(mx); err != nil {
-		return nil, err
-	}
-
-	return mx, nil
+type statistics struct {
+	queries, failedQueries reading
+	cacheSize              reading
+	insertions, evictions  reading
+	hits, misses           reading
 }
 
-func (c *Collector) collectCacheStatistics(mx map[string]int64) error {
-	/*
-		;; flags: qr aa rd ra; QUERY: 7, ANSWER: 7, AUTHORITY: 0, ADDITIONAL: 0
+type reading struct {
+	value   int64
+	present bool
+}
 
-		;; QUESTION SECTION:
-		;cachesize.bind.	CH	 TXT
-		;insertions.bind.	CH	 TXT
-		;evictions.bind.	CH	 TXT
-		;hits.bind.			CH	 TXT
-		;misses.bind.		CH	 TXT
-		;auth.bind.			CH	 TXT
-		;servers.bind.		CH	 TXT
-
-		;; ANSWER SECTION:
-		cachesize.bind.		0	CH	TXT	"150"
-		insertions.bind.	0	CH	TXT	"1"
-		evictions.bind.		0	CH	TXT	"0"
-		hits.bind.			0	CH	TXT	"176"
-		misses.bind.		0	CH	TXT	"4"
-		auth.bind.			0	CH	TXT	"0"
-		servers.bind.		0	CH	TXT	"10.0.0.1#53 0 0" "1.1.1.1#53 4 3" "1.0.0.1#53 3 0"
-	*/
-
+func (c *Collector) collect(ctx context.Context) (statistics, error) {
+	// auth.bind is unavailable on builds without authoritative DNS support.
 	questions := []string{
 		"servers.bind.",
 		"cachesize.bind.",
@@ -50,67 +34,105 @@ func (c *Collector) collectCacheStatistics(mx map[string]int64) error {
 		"evictions.bind.",
 		"hits.bind.",
 		"misses.bind.",
-		// auth.bind query is only supported if dnsmasq has been built to support running as an authoritative name server
-		// See https://github.com/netdata/netdata/issues/13766
-		//"auth.bind.",
 	}
 
-	for _, q := range questions {
-		resp, err := c.query(q)
+	var stats statistics
+	for _, question := range questions {
+		if err := ctx.Err(); err != nil {
+			return statistics{}, err
+		}
+		resp, err := c.query(ctx, question)
 		if err != nil {
-			return err
+			return statistics{}, fmt.Errorf("query %s at %s: %w", question, c.Address, err)
 		}
 
-		for _, a := range resp.Answer {
-			txt, ok := a.(*dns.TXT)
-			if !ok {
-				continue
-			}
-
-			idx := strings.IndexByte(txt.Hdr.Name, '.')
-			if idx == -1 {
-				continue
-			}
-
-			name := txt.Hdr.Name[:idx]
-
-			switch name {
-			case "servers":
-				for _, entry := range txt.Txt {
-					parts := strings.Fields(entry)
-					if len(parts) != 3 {
-						return fmt.Errorf("parse %s (%s): unexpected format", txt.Hdr.Name, entry)
-					}
-					queries, err := strconv.ParseFloat(parts[1], 64)
-					if err != nil {
-						return fmt.Errorf("parse '%s' (%s): %v", txt.Hdr.Name, entry, err)
-					}
-					failedQueries, err := strconv.ParseFloat(parts[2], 64)
-					if err != nil {
-						return fmt.Errorf("parse '%s' (%s): %v", txt.Hdr.Name, entry, err)
-					}
-
-					mx["queries"] += int64(queries)
-					mx["failed_queries"] += int64(failedQueries)
+		for _, answer := range resp.Answer {
+			if txt, ok := answer.(*dns.TXT); ok {
+				if err := stats.parse(txt); err != nil {
+					return statistics{}, fmt.Errorf("parse %s from %s: %w", question, c.Address, err)
 				}
-			case "cachesize", "insertions", "evictions", "hits", "misses", "auth":
-				if len(txt.Txt) != 1 {
-					return fmt.Errorf("parse '%s' (%v): unexpected format", txt.Hdr.Name, txt.Txt)
-				}
-				v, err := strconv.ParseFloat(txt.Txt[0], 64)
-				if err != nil {
-					return fmt.Errorf("parse '%s' (%s): %v", txt.Hdr.Name, txt.Txt[0], err)
-				}
-
-				mx[name] = int64(v)
 			}
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return statistics{}, err
+	}
+	if stats == (statistics{}) {
+		return statistics{}, fmt.Errorf("no metrics collected from %s", c.Address)
+	}
+	return stats, nil
+}
 
+func (s *statistics) parse(txt *dns.TXT) error {
+	name, _, ok := strings.Cut(txt.Hdr.Name, ".")
+	if !ok {
+		return nil
+	}
+
+	var dst *reading
+	switch name {
+	case "servers":
+		return s.parseServers(txt.Txt)
+	case "cachesize":
+		dst = &s.cacheSize
+	case "insertions":
+		dst = &s.insertions
+	case "evictions":
+		dst = &s.evictions
+	case "hits":
+		dst = &s.hits
+	case "misses":
+		dst = &s.misses
+	default:
+		return nil
+	}
+
+	if len(txt.Txt) != 1 {
+		return errors.New("expected a single cache statistic")
+	}
+	value, err := parseValue(txt.Txt[0])
+	if err != nil {
+		return err
+	}
+	*dst = reading{
+		value:   value,
+		present: true,
+	}
 	return nil
 }
 
-func (c *Collector) query(question string) (*dns.Msg, error) {
+func (s *statistics) parseServers(entries []string) error {
+	// Each TXT string contains the server address, queries and failures.
+	for _, entry := range entries {
+		parts := strings.Fields(entry)
+		if len(parts) != 3 {
+			return errors.New("expected a server address and two counts")
+		}
+		queries, err := parseValue(parts[1])
+		if err != nil {
+			return fmt.Errorf("queries: %w", err)
+		}
+		failed, err := parseValue(parts[2])
+		if err != nil {
+			return fmt.Errorf("failed queries: %w", err)
+		}
+		s.queries.value += queries
+		s.failedQueries.value += failed
+		s.queries.present = true
+		s.failedQueries.present = true
+	}
+	return nil
+}
+
+func parseValue(raw string) (int64, error) {
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, errors.New("invalid numeric value")
+	}
+	return int64(v), nil
+}
+
+func (c *Collector) query(ctx context.Context, question string) (*dns.Msg, error) {
 	msg := &dns.Msg{
 		MsgHdr: dns.MsgHdr{
 			Id:               dns.Id(),
@@ -121,19 +143,15 @@ func (c *Collector) query(question string) (*dns.Msg, error) {
 		},
 	}
 
-	r, _, err := c.dnsClient.Exchange(msg, c.Address)
+	r, _, err := c.dnsClient.ExchangeContext(ctx, msg, c.Address)
 	if err != nil {
 		return nil, err
 	}
-
 	if r == nil {
-		return nil, fmt.Errorf("'%s' question '%s', returned an empty response", c.Address, question)
+		return nil, errors.New("empty DNS response")
 	}
-
 	if r.Rcode != dns.RcodeSuccess {
-		s := dns.RcodeToString[r.Rcode]
-		return nil, fmt.Errorf("'%s' question '%s' returned '%s' (%d) response code", c.Address, question, s, r.Rcode)
+		return nil, fmt.Errorf("response code %s (%d)", dns.RcodeToString[r.Rcode], r.Rcode)
 	}
-
 	return r, nil
 }

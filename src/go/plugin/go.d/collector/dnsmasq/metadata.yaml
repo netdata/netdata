@@ -145,7 +145,7 @@ modules:
               unit: events/s
               chart_type: line
               dimensions:
-                - name: hist
+                - name: hits
                 - name: misses
             - name: dnsmasq.cache_operations
               description: Cache operations

@@ -1,0 +1,62 @@
+version: v1
+context_namespace: dnsmasq
+
+# Keep the existing chart IDs and default order. The dimensions already identify the MeasureSet fields.
+groups:
+  - chart_defaults:
+      label_promotion: []
+    groups:
+      - family: servers
+        metrics:
+          - servers_queries
+          - servers_failed_queries
+        charts:
+          - id: servers_queries
+            context: servers_queries
+            title: Queries forwarded to the upstream servers
+            units: queries/s
+            algorithm: incremental
+            dimensions:
+              - selector: servers_queries
+                name: success
+              - selector: servers_failed_queries
+                name: failed
+
+      - family: cache
+        metrics:
+          - cache_hits
+          - cache_misses
+          - cache_insertions
+          - cache_evictions
+          - cache_size
+        charts:
+          - id: cache_performance
+            context: cache_performance
+            title: Cache performance
+            units: events/s
+            priority: 70001
+            algorithm: incremental
+            dimensions:
+              - selector: cache_hits
+                name: hits
+              - selector: cache_misses
+                name: misses
+          - id: cache_operations
+            context: cache_operations
+            title: Cache operations
+            units: operations/s
+            priority: 70002
+            algorithm: incremental
+            dimensions:
+              - selector: cache_insertions
+                name: insertions
+              - selector: cache_evictions
+                name: evictions
+          - id: cache_size
+            context: cache_size
+            title: Cache size
+            units: entries
+            priority: 70003
+            dimensions:
+              - selector: cache_size
+                name: size
