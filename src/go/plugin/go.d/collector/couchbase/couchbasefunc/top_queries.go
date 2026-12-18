@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package couchbase
+package couchbasefunc
 
 import (
 	"context"
@@ -104,21 +104,15 @@ type topQueriesRow struct {
 
 // funcTopQueries implements funcapi.MethodHandler for Couchbase top-queries.
 type funcTopQueries struct {
-	router *funcRouter
+	deps Deps
+	cfg  Config
 }
-
-func newFuncTopQueries(r *funcRouter) *funcTopQueries {
-	return &funcTopQueries{router: r}
-}
-
-// Compile-time interface check.
-var _ funcapi.MethodHandler = (*funcTopQueries)(nil)
 
 // MethodParams implements funcapi.MethodHandler.
 func (f *funcTopQueries) MethodParams(_ context.Context, method string) ([]funcapi.ParamConfig, error) {
 	switch method {
 	case topQueriesMethodID:
-		if f.router.collector.Functions.TopQueries.Disabled {
+		if f.cfg.Disabled {
 			return nil, fmt.Errorf("top-queries function disabled in configuration")
 		}
 		return []funcapi.ParamConfig{funcapi.BuildSortParam(topQueriesColumns)}, nil
@@ -129,16 +123,16 @@ func (f *funcTopQueries) MethodParams(_ context.Context, method string) ([]funca
 
 // Handle implements funcapi.MethodHandler.
 func (f *funcTopQueries) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
-	if f.router.collector.httpClient == nil {
+	if f.deps == nil {
 		return funcapi.UnavailableResponse("collector is still initializing, please retry in a few seconds")
 	}
 
 	switch method {
 	case topQueriesMethodID:
-		if f.router.collector.Functions.TopQueries.Disabled {
+		if f.cfg.Disabled {
 			return funcapi.UnavailableResponse("top-queries function has been disabled in configuration")
 		}
-		queryCtx, cancel := context.WithTimeout(ctx, f.router.collector.topQueriesTimeout())
+		queryCtx, cancel := context.WithTimeout(ctx, f.cfg.Timeout)
 		defer cancel()
 		return f.collectData(queryCtx, params.Column("__sort"))
 	default:
@@ -150,7 +144,7 @@ func (f *funcTopQueries) Handle(ctx context.Context, method string, params funca
 func (f *funcTopQueries) Cleanup(ctx context.Context) {}
 
 func (f *funcTopQueries) collectData(ctx context.Context, sortColumn string) *funcapi.FunctionResponse {
-	limit := f.router.collector.topQueriesLimit()
+	limit := f.cfg.Limit
 
 	statement := "SELECT cr.requestId, cr.requestTime, cr.statement, cr.elapsedTime, cr.serviceTime, " +
 		"cr.resultCount, cr.resultSize, cr.errorCount, cr.warningCount, cr.users AS `user`, cr.clientContextID " +
@@ -162,7 +156,7 @@ func (f *funcTopQueries) collectData(ctx context.Context, sortColumn string) *fu
 	}
 
 	var resp topQueriesResponse
-	if err := web.DoHTTP(f.router.collector.httpClient).RequestJSON(req, &resp); err != nil {
+	if err := f.deps.RequestJSON(req, &resp); err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return &funcapi.FunctionResponse{Status: 504, Message: "query timed out"}
 		}
@@ -259,10 +253,10 @@ func (f *funcTopQueries) columnSet(cols []topQueriesColumn) funcapi.ColumnSet[to
 }
 
 func (f *funcTopQueries) queryServiceURL() (string, error) {
-	if f.router.collector.QueryURL != "" {
-		return f.router.collector.QueryURL, nil
+	if f.cfg.QueryURL != "" {
+		return f.cfg.QueryURL, nil
 	}
-	parsed, err := web.ParseURL(f.router.collector.URL)
+	parsed, err := web.ParseURL(f.cfg.Request.URL)
 	if err != nil {
 		return "", err
 	}
@@ -292,7 +286,7 @@ func (f *funcTopQueries) buildQueryRequest(ctx context.Context, statement string
 	}
 	u.Path = path.Join(u.Path, "/query/service")
 
-	reqCfg := f.router.collector.RequestConfig
+	reqCfg := f.cfg.Request.Copy()
 	reqCfg.URL = u.String()
 	reqCfg.Method = http.MethodPost
 	reqCfg.Body = url.Values{"statement": {statement}}.Encode()
