@@ -4,6 +4,8 @@ package couchbase
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"mime"
 	"net"
 	"net/http"
@@ -34,19 +36,37 @@ type funcDeps struct {
 	queryURL string
 }
 
-// Query decodes the reply of the Query service into dest, also one with an error status: the service says in it why
-// the statement failed.
+// Query decodes the reply of the Query service into dest. For a reply with an error status, the error has the reason
+// that the service gives, such as a missing role.
 func (d funcDeps) Query(ctx context.Context, statement string, dest any) error {
 	req, err := d.newQueryRequest(ctx, statement)
 	if err != nil {
 		return err
 	}
-	return web.DoHTTP(d.client).OnNokCode(isJSONResponse).RequestJSON(req, dest)
+	return web.DoHTTP(d.client).OnNokCode(queryServiceError).RequestJSON(req, dest)
 }
 
-func isJSONResponse(resp *http.Response) (bool, error) {
+// queryServiceError returns the first error message of a Query service reply with an error status. Other replies, such
+// as those of a proxy, get the plain status error.
+func queryServiceError(resp *http.Response) (bool, error) {
 	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	return mediaType == "application/json", nil
+	if mediaType != "application/json" {
+		return false, nil
+	}
+	var reply struct {
+		Errors []struct {
+			Msg string `json:"msg"`
+		} `json:"errors"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&reply); err != nil {
+		return false, nil
+	}
+	for _, e := range reply.Errors {
+		if e.Msg != "" {
+			return false, errors.New(e.Msg)
+		}
+	}
+	return false, nil
 }
 
 // newQueryRequest returns a POST of the statement to the Query service REST API. It changes a copy of the job's
@@ -73,13 +93,19 @@ func (d funcDeps) newQueryRequest(ctx context.Context, statement string) (*http.
 
 // queryServicePorts are the ports of the Query service of a node, by the port of its cluster management REST API.
 var queryServicePorts = map[string]string{
-	"":      "8093",
 	"8091":  "8093",
 	"18091": "18093",
 }
 
-// queryServiceURL returns query_url when it is set. Otherwise it returns url without its path, with the port of the
-// Query service when url has a default port of the REST API (queryServicePorts).
+// managementPorts are the default ports of the cluster management REST API, by scheme.
+var managementPorts = map[string]string{
+	"http":  "8091",
+	"https": "18091",
+}
+
+// queryServiceURL returns query_url when it is set. Otherwise it returns the scheme, host and port of url, with the
+// port of the Query service when url has a default port of the REST API. A url without a port is taken to have the
+// default port of its scheme.
 func (d funcDeps) queryServiceURL() (*url.URL, error) {
 	if d.queryURL != "" {
 		return web.ParseURL(d.queryURL)
@@ -88,8 +114,12 @@ func (d funcDeps) queryServiceURL() (*url.URL, error) {
 	if err != nil {
 		return nil, err
 	}
-	if port, ok := queryServicePorts[u.Port()]; ok {
-		u.Host = net.JoinHostPort(u.Hostname(), port)
+	port := u.Port()
+	if port == "" {
+		port = managementPorts[u.Scheme]
+	}
+	if queryPort, ok := queryServicePorts[port]; ok {
+		u.Host = net.JoinHostPort(u.Hostname(), queryPort)
 	}
 	u.Path = ""
 	return u, nil

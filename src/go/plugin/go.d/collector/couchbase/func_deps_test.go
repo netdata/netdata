@@ -67,13 +67,25 @@ func TestFuncDeps_QueryErrors(t *testing.T) {
 			status:      http.StatusUnauthorized,
 			contentType: "application/json; version=8.0.2-N1QL",
 			body:        `{"status":"fatal","errors":[{"code":13014,"msg":"User does not have credentials to run queries."}]}`,
-			wantMessage: "User does not have credentials to run queries.",
+			wantMessage: "returned HTTP status code: 401 (User does not have credentials to run queries.)",
 		},
-		"no reply of the Query service": {
+		"HTML reply of a proxy": {
 			status:      http.StatusBadGateway,
 			contentType: "text/html",
 			body:        "<html>Bad Gateway</html>",
 			wantMessage: "returned HTTP status code: 502",
+		},
+		"JSON reply of a proxy": {
+			status:      http.StatusServiceUnavailable,
+			contentType: "application/json",
+			body:        `{"message":"upstream unavailable"}`,
+			wantMessage: "returned HTTP status code: 503",
+		},
+		"truncated JSON reply": {
+			status:      http.StatusInternalServerError,
+			contentType: "application/json",
+			body:        `{"errors":[`,
+			wantMessage: "returned HTTP status code: 500",
 		},
 	}
 	for name, test := range tests {
@@ -110,8 +122,12 @@ func TestFuncDeps_QueryServiceURL(t *testing.T) {
 			wantURL: "http://192.0.2.1:8093/query/service",
 		},
 		"no port": {
+			url:     "http://couchbase.example.com",
+			wantURL: "http://couchbase.example.com:8093/query/service",
+		},
+		"no port with TLS": {
 			url:     "https://couchbase.example.com",
-			wantURL: "https://couchbase.example.com:8093/query/service",
+			wantURL: "https://couchbase.example.com:18093/query/service",
 		},
 		"TLS management port": {
 			url:     "https://192.0.2.1:18091",

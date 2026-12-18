@@ -249,7 +249,7 @@
     },
     "query_url": {
       "ui:placeholder": "http://127.0.0.1:8093",
-      "ui:help": "The port is 8093 when `url` has port 8091 or none, and 18093 when it has port 18091. With another port, `url` itself is used, as when a proxy serves both APIs."
+      "ui:help": "The port is 8093 when `url` has port 8091, or no port with `http`, and 18093 when it has port 18091, or no port with `https`. With another port, the scheme, host and port of `url` are used, as when a proxy serves both APIs."
     },
     "functions": {
       "top_queries": {

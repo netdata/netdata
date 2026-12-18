@@ -62,7 +62,7 @@ modules:
         limits:
           description: |
             - A job reports the buckets of the whole cluster, whichever node `url` names. Jobs for several nodes of one cluster show the same values, so one job per cluster is enough.
-            - A cluster without buckets has nothing to chart: the job fails until you create one.
+            - A cluster without buckets has nothing to chart. A job does not start on it, and does not try again unless `autodetection_retry` is set. A running job shows gaps until a bucket exists again.
         performance_impact:
           description: |
             Each data collection is one HTTP request, and its answer has one entry for each bucket. When you open Top Queries, the Query service reads the requests that it keeps, 4000 by default.
@@ -183,7 +183,7 @@ modules:
               required: false
               group: Functions
               detailed_description: |
-                The Query service port is 8093 when `url` has port 8091 or none, and 18093 when `url` has port 18091. With another port, `url` itself is used, as when a proxy serves both APIs. Set this option when the node in `url` does not run the Query service.
+                The port is 8093 when `url` has port 8091, or no port with `http`, and 18093 when it has port 18091, or no port with `https`. With another port, the scheme, host and port of `url` are used, as when a proxy serves both APIs. Set this option when the node in `url` does not run the Query service.
             - name: functions.top_queries.disabled
               description: Disable the Top Queries Function.
               default_value: no
@@ -279,17 +279,18 @@ modules:
             cause: The Netdata host does not trust the certificate authority that signed the certificate of Couchbase. A new cluster uses a self-signed certificate.
             fix: |
               Set `tls_ca` to the CA certificate of the cluster. The `netdata` user must be able to read the file.
+
               :::caution
               `tls_skip_verify` also removes the error, but then any server can pose as yours and receive the credentials.
               :::
           - error: Couchbase reports no buckets
             cause: The cluster has no buckets, the node is not set up yet, or the user of the job has access to no bucket.
-            fix: Create a bucket, finish the setup of the cluster, or give the user the Read-Only Admin role.
+            fix: Create a bucket, finish the setup of the cluster, or give the user the Read-Only Admin role. Then restart Netdata, because a job that did not start does not try again by itself, unless `autodetection_retry` is set.
           - error: "check failed: job output: collector lifecycle failed; resolved configuration details redacted"
             when: "The job has a secret reference, such as `${env:COUCHBASE_PASSWORD}`."
             cause: The job cannot start for another reason on this list. Netdata hides the reason, because the error text can contain the secret.
             fix: Connect from the Netdata host with the last step of [Create a monitoring user](#create-a-monitoring-user), using the address and user of the job. If Netdata cannot read the secret itself, see [secrets management](/src/collectors/SECRETS.md#troubleshooting).
-          - error: "User does not have credentials to run queries accessing the system tables. Add role admin to allow the statement to run."
+          - error: "returned HTTP status code: 401 (User does not have credentials to run queries accessing the system tables. Add role admin to allow the statement to run.)"
             when: You open Top Queries.
             cause: The user of the job may not read the system catalog.
             fix: Give the user the Read-Only Admin role in Community Edition, or the Query System Catalog role in Enterprise Edition. See [Create a monitoring user](#create-a-monitoring-user).
@@ -298,7 +299,7 @@ modules:
             cause: The node does not run the Query service, or the service listens on another port.
             fix: Set `query_url` to a node of the cluster that runs the Query service, for example `http://203.0.113.11:8093`.
           - error: query timed out
-            when: "You open Top Queries."
+            when: "You open Top Queries. The error can also start with `query failed` and end with `Client.Timeout exceeded while awaiting headers`."
             cause: The Query service did not answer within the timeout, which is the job's `timeout`, 1 second by default.
             fix: Raise `timeout`, for example to 5 seconds. If the job sets `functions.top_queries.timeout`, raise it too.
           - error: No completed requests found.
@@ -402,7 +403,7 @@ modules:
 
                   At least one node of the cluster must run the Query service. If the node in `url` does not, set `query_url`.
           availability: |
-            Needs a running job. The request returns HTTP 500 when the Query service cannot be reached or refuses the statement, and HTTP 504 when it takes longer than the timeout.
+            Needs a running job. The request returns HTTP 500 when the Query service cannot be reached or refuses the statement, and HTTP 504 when it takes longer than the timeout. When `functions.top_queries.timeout` is above the job's `timeout`, a slow request ends at the job's `timeout` with HTTP 500.
           require_cloud: true
     metrics:
       folding:
