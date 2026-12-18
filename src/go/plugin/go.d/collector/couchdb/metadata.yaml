@@ -13,7 +13,11 @@ modules:
           - data-collection.databases
       keywords:
         - couchdb
-        - databases
+        - apache couchdb
+        - nosql
+        - document database
+        - json database
+        - erlang
       related_resources:
         integrations:
           list: []
@@ -22,24 +26,75 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors CouchDB servers.
-        method_description: ""
+          Monitor the requests, background tasks, replication jobs, and Erlang VM of Apache CouchDB nodes, and the size of selected databases.
+
+          You see how many document reads and writes a node serves, its HTTP requests by method and its responses by status code, the indexing, compaction, and replication tasks that run, the replication jobs by state, and the memory, processes, and open files of its Erlang VM. For the databases you list, you also see their size and their number of documents and deleted documents.
+
+          The request, replication job, and Erlang VM values describe the node that answers. The active tasks and the databases cover the whole cluster, so every job of a cluster shows the same tasks. In a cluster, monitor every node with its own job, and list `databases` in one of them.
+        method_description: |
+          Every time Netdata collects data, it sends three requests to the CouchDB HTTP API, usually on port 5984: `GET /_node/_local/_stats` for the statistics of the node, `GET /_node/_local/_system` for its Erlang VM, and `GET /_active_tasks` for the tasks that run. The option `node` can replace `_local` with a node name. If you list databases in `databases`, it also sends `POST /_dbs_info` with their names. When a job starts, it requests the root URL, which must answer with the CouchDB welcome message. Netdata only reads and changes nothing in CouchDB.
+
+          It logs in with a user name and password, or with a bearer token that CouchDB accepts as a JSON Web Token. CouchDB 3.0 and later require a login for all of these requests except the root URL. If CouchDB requires TLS client certificates, Netdata presents the one you configure.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          | Permission | Needed when |
+          |---|---|
+          | CouchDB user with the `_metrics` role, or a server admin | CouchDB 3.0 and later. See Prerequisites. |
+          | CouchDB server admin | For the active tasks and database charts. |
+          | Read access of the `netdata` user to the files in `bearer_token_file`, `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates them automatically:
+
+            - The `net_listeners` discoverer matches processes that listen on port 5984 or have `couchdb` in their command line, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
+            - The `docker` discoverer matches containers that use the official `couchdb` image or expose port 5984, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
+
+            These jobs connect over plain HTTP, without credentials. CouchDB 3.0 and later refuse them the statistics, so the jobs fail to start: add a job yourself with the credentials from Prerequisites.
         limits:
-          description: ""
+          description: |
+            - Charts for active tasks and databases need a server admin account. With a user that has only the `_metrics` role, they show gaps.
+            - Database charts need CouchDB 2.2 or later, and show only the databases you list in `databases`.
         performance_impact:
-          description: ""
+          description: |
+            CouchDB answers three small requests every 10 seconds by default, four when you list databases. These requests count in its own request and response statistics. To reduce them, raise `update_every`.
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Create a CouchDB user for Netdata
+            description: |
+              CouchDB 3.0 and later show the statistics only to users they trust. Choose one of two accounts:
+
+              | Account | What Netdata can chart |
+              |---|---|
+              | User with the `_metrics` role | Everything except active tasks and databases |
+              | Server admin | Everything |
+
+              CouchDB 2 without any server admin, the "admin party", answers everyone, and needs no user.
+
+              1. To create a user with the `_metrics` role, run this command with the credentials of a server admin, and replace `METRICS_PASSWORD` with a password of your choice:
+
+                 ```bash
+                 curl -u admin -X PUT http://127.0.0.1:5984/_users/org.couchdb.user:netdata \
+                   -H 'Content-Type: application/json' \
+                   -d '{"name": "netdata", "password": "METRICS_PASSWORD", "roles": ["_metrics"], "type": "user"}'
+                 ```
+
+                 If CouchDB answers `Database does not exist.`, finish its single-node or cluster setup first: it creates the `_users` database. A user in `_users` works on every node of a cluster.
+
+                 For a server admin instead, add the line `netdata = METRICS_PASSWORD` to the `[admins]` section of `local.ini` on every node, and restart CouchDB. It replaces the password with its hash at the start.
+
+              2. Check that the user can read the statistics. The answer must be a long JSON document, not an `unauthorized` error:
+
+                 ```bash
+                 curl -u netdata http://127.0.0.1:5984/_node/_local/_stats
+                 ```
+
+              3. Set `username` and `password` in the job.
       configuration:
         file:
           name: go.d/couchdb.conf
@@ -47,123 +102,139 @@ modules:
           description: |
             The following options can be defined globally: update_every, autodetection_retry.
           folding:
-            title: Config
+            title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 10
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
+              description: URL of the CouchDB HTTP API.
               default_value: http://127.0.0.1:5984
               required: true
               group: Target
+              detailed_description: |
+                If a reverse proxy serves CouchDB under a path, include the path, for example `https://proxy.example.com/couchdb`. Netdata adds the API paths to it, and the URL itself must answer with the CouchDB welcome message.
             - name: node
-              description: CouchDB node name (same as the `-name` argument in `vm.args`).
-              default_value: "_local"
+              description: Name of the CouchDB node to collect statistics from. `_local` is the node that answers the request.
+              default_value: _local
               required: true
               group: Target
+              detailed_description: |
+                In a cluster, every node reports only its own statistics. The simplest way to monitor all of them is a job for each node, with the address of that node in `url` and the default `_local`. To read the statistics of a node through another one, set its name, such as `couchdb@db2.example.com`. This list shows the names:
+
+                ```bash
+                curl -u netdata http://127.0.0.1:5984/_membership
+                ```
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds.
               default_value: 2
               required: false
               group: Target
 
-            - name: databases
-              description: Space-separated list of databases to collect stats for.
-              default_value: ""
-              required: false
-              group: Filters
-
             - name: username
-              description: Username for Basic HTTP authentication.
+              description: Username for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: Password for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
             - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
+              description: Path to a file with a bearer token for HTTP authentication. It takes priority over the username and password.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                CouchDB accepts a JSON Web Token as the bearer token when its [JWT authentication](https://docs.couchdb.org/en/stable/api/server/authn.html#jwt-authentication) handler is enabled. Netdata sends the content of the file in the `Authorization` header. It reads the file before every request, so it uses a new token without a restart.
+
+                Outside Kubernetes, a missing file under `/var/run/secrets/` is not an error: Netdata sends the request without a token.
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
+              detailed_description: |
+                If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
-            - name: method
-              description: HTTP method to use.
-              default_value: "GET"
-              required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
-              required: false
-              group: Request
             - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
+              description: HTTP headers to add to every request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.
               default_value: ""
               required: false
               group: Request
+              detailed_description: |
+                A map of header names and values, for example a header that a reverse proxy in front of CouchDB expects:
+
+                ```yaml
+                headers:
+                  X-Api-Key: ${env:COUCHDB_PROXY_KEY}
+                ```
+
+                See [secrets](/src/collectors/SECRETS.md) for the other ways to refer to a secret.
             - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
-              default_value: no
-              required: false
-              group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
+              description: Treat a redirect as an error instead of following it.
               default_value: no
               required: false
               group: Request
 
+            - name: databases
+              description: Space-separated names of the databases to chart sizes and document counts for. Leave empty for no database charts.
+              default_value: ""
+              required: false
+              group: Databases
+              detailed_description: |
+                Each database becomes a dimension of the five database charts. CouchDB database names use lowercase letters only. These charts need a server admin account and CouchDB 2.2 or later. A database that does not exist gets a gap instead of values. To list the names, run:
+
+                ```bash
+                curl -u admin http://127.0.0.1:5984/_all_dbs
+                ```
+
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 10
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set it if CouchDB can start later than Netdata. Without retries, a job that cannot read the statistics when Netdata starts stays off until you restart Netdata.
+
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -180,51 +251,179 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: An example configuration.
-              folding:
-                title: Example
-                enabled: true
+              description: CouchDB on the same host, with the user from Prerequisites. The password comes from the environment of the Netdata service.
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:5984
-            - name: Basic HTTP auth
-              description: >
-                Local server with basic HTTP authentication, node name and multiple databases defined.
-                Make sure to match the node name with the `NODENAME` value in your CouchDB's `etc/vm.args` file.
-                Typically, this is of the form `couchdb@fully.qualified.domain.name` in a cluster, or `couchdb@127.0.0.1` for a single-node server.
+                    username: netdata
+                    password: ${env:COUCHDB_PASSWORD}
+            - name: Database charts
+              description: Adds charts for two databases. The `netdata` user must be a server admin (see Prerequisites).
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:5984
-                    node: couchdb@127.0.0.1
-                    databases: my-db other-db
-                    username: foo
-                    password: bar
-            - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
+                    username: netdata
+                    password: ${env:COUCHDB_PASSWORD}
+                    databases: orders invoices
+            - name: Cluster
+              description: One job for each node of a three-node cluster. Each node reports its own statistics. Active tasks and databases cover the whole cluster, so list `databases` in one job only.
+              config: |
+                jobs:
+                  - name: db1
+                    url: http://db1.example.com:5984
+                    username: netdata
+                    password: ${env:COUCHDB_PASSWORD}
 
-                Collecting metrics from local and remote instances.
+                  - name: db2
+                    url: http://db2.example.com:5984
+                    username: netdata
+                    password: ${env:COUCHDB_PASSWORD}
+
+                  - name: db3
+                    url: http://db3.example.com:5984
+                    username: netdata
+                    password: ${env:COUCHDB_PASSWORD}
+            - name: HTTPS with a private CA
+              description: For a certificate that your own certificate authority signed. CouchDB serves HTTPS on port 6984 when you enable it.
+              config: |
+                jobs:
+                  - name: internal
+                    url: https://couchdb.example.com:6984
+                    username: netdata
+                    password: ${env:COUCHDB_PASSWORD}
+                    tls_ca: /etc/ssl/certs/internal-ca.pem
+            - name: HTTPS with self-signed certificate
+              description: Do not validate server certificate chain and hostname.
               config: |
                 jobs:
                   - name: local
-                    url: http://127.0.0.1:5984
-
-                  - name: remote
-                    url: http://203.0.113.0:5984
+                    url: https://127.0.0.1:6984
+                    username: netdata
+                    password: ${env:COUCHDB_PASSWORD}
+                    tls_skip_verify: yes
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "check CouchDB welcome page: error on HTTP request to '`url`': Get \"`url`\": dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at the address and port in `url`. CouchDB is down or uses another port. CouchDB listens only on `127.0.0.1` unless `bind_address` in its `[chttpd]` section says otherwise. If Netdata runs in a container, `127.0.0.1` is the container itself, not the host.
+            fix: |
+              Find the port of CouchDB on its host, and set it in `url`. Its process is `beam.smp`:
+
+              ```bash
+              sudo ss -ltnp | grep beam.smp
+              ```
+
+              If CouchDB starts later than Netdata, also set `autodetection_retry`.
+          - error: "check CouchDB welcome page: error on HTTP request to '`url`': Get \"`url`\": context deadline exceeded"
+            cause: |
+              CouchDB did not answer within `timeout`. The address is wrong, a firewall drops the requests, or CouchDB is too busy to answer in time. The same problem can also read `request canceled` and end with `(Client.Timeout exceeded while awaiting headers)`.
+            fix: |
+              Send the request from the Netdata host, and see how long it takes:
+
+              ```bash
+              curl -w '%{time_total}\n' http://127.0.0.1:5984/
+              ```
+
+              If it succeeds but is slow, increase `timeout`. If it never finishes, check the address and the firewall.
+          - error: "check CouchDB welcome page: error on HTTP request to '`url`': Get \"`url`\": dial tcp: lookup `host` on `resolver`: no such host"
+            cause: |
+              The Netdata host cannot resolve the host name in `url`.
+            fix: |
+              Correct the host name, or use the IP address of CouchDB.
+          - error: "check CouchDB welcome page: error on HTTP request to '`url`': Get \"`url`\": http: server gave HTTP response to HTTPS client"
+            cause: |
+              `url` starts with `https://`, but the port serves plain HTTP. CouchDB serves HTTPS on another port, 6984 by default, and only when you enable it.
+            fix: |
+              Use `http://` in `url`, or the HTTPS port of CouchDB.
+          - error: "check CouchDB welcome page: error on HTTP request to '`url`': Get \"`url`\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              CouchDB uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
+            fix: |
+              Set `tls_ca` to the certificate of the authority that signed the CouchDB certificate. For a self-signed certificate, set it to the certificate itself. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then sends the credentials to any server that answers at `url`, even one that poses as CouchDB.
+          - error: "check CouchDB welcome page: GET '`url`' returned HTTP status code: 401 (error 'unauthorized', reason 'Name or password is incorrect.')"
+            cause: |
+              CouchDB does not know the user in `username`, or `password` is wrong.
+            fix: |
+              Check the credentials with the command in Prerequisites, and correct them in the job.
+          - error: "check CouchDB welcome page: error on parsing response from '`url`': invalid character `'<'` looking for beginning of value"
+            cause: |
+              Another web server answers at `url`, with an HTML page.
+            fix: |
+              Set `url` to the address and port of CouchDB. Its root URL answers with JSON that starts with `{"couchdb":"Welcome"`.
+          - error: "not a CouchDB endpoint"
+            cause: |
+              The server at `url` answers with JSON, but not with the CouchDB welcome message. `url` points at another service or at a path below the root of CouchDB.
+            fix: |
+              Set `url` to the root of CouchDB, such as `http://127.0.0.1:5984`.
+          - error: "no CouchDB metrics collected: GET '`url`/_node/_local/_stats' returned HTTP status code: 401 (error 'unauthorized', reason 'You are not a server admin or read-only metrics user')"
+            when: |
+              The job has no credentials, as the jobs that service discovery creates.
+            cause: |
+              CouchDB 3.0 and later show the statistics only to a server admin or a user with the `_metrics` role. The message goes on with the same error for the other requests.
+            fix: |
+              Create a user as described in Prerequisites, and add a job with its `username` and `password`.
+          - error: "failed to collect active tasks: GET '`url`/_active_tasks' returned HTTP status code: 401 (error 'unauthorized', reason 'You are not a server admin.')"
+            cause: |
+              The user of the job has the `_metrics` role, which does not include the list of tasks. The active tasks chart shows a gap. Netdata logs this warning at most once an hour.
+            fix: |
+              To chart active tasks, use a server admin account. Otherwise you can ignore the message.
+          - error: "failed to collect database info: POST '`url`/_dbs_info' returned HTTP status code: 401 (error 'unauthorized', reason 'You are not a server admin.')"
+            cause: |
+              `databases` lists databases, but the user of the job is not a server admin. The database charts show gaps.
+            fix: |
+              Use a server admin account, or remove `databases` from the job.
+          - error: "failed to collect node stats: GET '`url`/_node/`node`/_stats' returned HTTP status code: 404 (error 'not_found', reason 'no such node: `node`')"
+            cause: |
+              CouchDB has no node with the name in `node`. Netdata logs the same error for the node system request, and the charts of both requests show gaps.
+            fix: |
+              Set `node` to `_local`, or to a name from the list of nodes:
+
+              ```bash
+              curl -u netdata http://127.0.0.1:5984/_membership
+              ```
+          - error: "no info for configured databases: '`name`' (not_found)"
+            cause: |
+              A database in `databases` does not exist. Its dimension in the database charts shows gaps. CouchDB database names use lowercase letters only.
+            fix: |
+              Correct the name in `databases`. The command under the `databases` option lists the existing ones.
+          - error: "configure databases: database \"`name`\" is listed more than once"
+            cause: |
+              `databases` lists the same name twice. The job does not start.
+            fix: |
+              Remove the duplicate name.
+          - error: "check configuration: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `127.0.0.1:5984`, its port is not a number, or the user name or password in it contains a special character such as `/` or `%`. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://` or `https://`. If it contains a user name and password, remove them and set `username` and `password` instead.
+          - error: "check configuration: bearer token file: open \"`path`\": `reason`"
+            cause: |
+              The file in `bearer_token_file` does not exist on the Netdata host or in the Netdata container, or the `netdata` user cannot read it.
+            fix: |
+              Create the file, correct the path, or give the `netdata` user read access. Then restart Netdata: the job does not try again by itself.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata: the job does not try again by itself.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed, and it uses a secret reference such as `${env:COUCHDB_PASSWORD}`. Netdata hides the details of every error of such a job, because they can contain the secret.
+            fix: |
+              To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        A request that fails leaves a gap in the charts it feeds, not a zero. The database charts exist only when `databases` lists databases.
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: These metrics refer to the CouchDB node that the job monitors. Active tasks and databases cover its whole cluster.
           labels: []
           metrics:
             - name: couchdb.activity
@@ -232,82 +431,82 @@ modules:
               unit: requests/s
               chart_type: stacked
               dimensions:
-                - name: db_reads
-                - name: db_writes
-                - name: view_reads
+                - name: DB reads
+                - name: DB writes
+                - name: View reads
             - name: couchdb.request_methods
               description: HTTP request methods
               unit: requests/s
               chart_type: stacked
               dimensions:
-                - name: copy
-                - name: delete
-                - name: get
-                - name: head
-                - name: options
-                - name: post
-                - name: put
+                - name: COPY
+                - name: DELETE
+                - name: GET
+                - name: HEAD
+                - name: OPTIONS
+                - name: POST
+                - name: PUT
             - name: couchdb.response_codes
               description: HTTP response status codes
               unit: responses/s
               chart_type: stacked
               dimensions:
-                - name: "200"
-                - name: "201"
-                - name: "202"
-                - name: "204"
-                - name: "206"
-                - name: "301"
-                - name: "302"
-                - name: "304"
-                - name: "400"
-                - name: "401"
-                - name: "403"
-                - name: "404"
-                - name: "406"
-                - name: "409"
-                - name: "412"
-                - name: "413"
-                - name: "414"
-                - name: "415"
-                - name: "416"
-                - name: "417"
-                - name: "500"
-                - name: "501"
-                - name: "503"
+                - name: 200 OK
+                - name: 201 Created
+                - name: 202 Accepted
+                - name: 204 No Content
+                - name: 206 Partial Content
+                - name: 301 Moved Permanently
+                - name: 302 Found
+                - name: 304 Not Modified
+                - name: 400 Bad Request
+                - name: 401 Unauthorized
+                - name: 403 Forbidden
+                - name: 404 Not Found
+                - name: 406 Not Acceptable
+                - name: 409 Conflict
+                - name: 412 Precondition Failed
+                - name: 413 Request Entity Too Long
+                - name: 414 Request URI Too Long
+                - name: 415 Unsupported Media Type
+                - name: 416 Requested Range Not Satisfiable
+                - name: 417 Expectation Failed
+                - name: 500 Internal Server Error
+                - name: 501 Not Implemented
+                - name: 503 Service Unavailable
             - name: couchdb.response_code_classes
               description: HTTP response status code classes
               unit: responses/s
               chart_type: stacked
               dimensions:
-                - name: 2xx
-                - name: 3xx
-                - name: 4xx
-                - name: 5xx
+                - name: 2xx Success
+                - name: 3xx Redirection
+                - name: 4xx Client error
+                - name: 5xx Server error
             - name: couchdb.active_tasks
               description: Active task breakdown
               unit: tasks
               chart_type: stacked
               dimensions:
-                - name: indexer
-                - name: db_compaction
-                - name: replication
-                - name: view_compaction
+                - name: Indexer
+                - name: DB Compaction
+                - name: Replication
+                - name: View Compaction
             - name: couchdb.replicator_jobs
               description: Replicator job breakdown
               unit: jobs
               chart_type: stacked
               dimensions:
-                - name: running
-                - name: pending
-                - name: crashed
-                - name: internal_replication_jobs
+                - name: Running
+                - name: Pending
+                - name: Crashed
+                - name: Internal replication jobs
             - name: couchdb.open_files
               description: Open files
               unit: files
               chart_type: line
               dimensions:
-                - name: files
+                - name: "# files"
             - name: couchdb.erlang_vm_memory
               description: Erlang VM memory usage
               unit: B
@@ -324,35 +523,35 @@ modules:
               unit: processes
               chart_type: line
               dimensions:
-                - name: os_procs
-                - name: erl_procs
+                - name: OS procs
+                - name: erl procs
             - name: couchdb.peakmsgqueue
               description: Peak message queue size
               unit: messages
               chart_type: line
               dimensions:
-                - name: peak_size
+                - name: peak size
             - name: couchdb.reductions
               description: Erlang reductions
               unit: reductions
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: reductions
             - name: couchdb.db_sizes_file
               description: Database sizes (file)
-              unit: KiB
+              unit: B
               chart_type: line
               dimensions:
                 - name: a dimension per database
             - name: couchdb.db_sizes_external
               description: Database sizes (external)
-              unit: KiB
+              unit: B
               chart_type: line
               dimensions:
                 - name: a dimension per database
             - name: couchdb.db_sizes_active
               description: Database sizes (active)
-              unit: KiB
+              unit: B
               chart_type: line
               dimensions:
                 - name: a dimension per database
