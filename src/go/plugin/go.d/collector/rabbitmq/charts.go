@@ -13,23 +13,23 @@ import (
 var chartTemplateYAML string
 
 // RabbitMQ names that share a chart ID must not contribute to the same counters.
-// Match the required first label and named optional suffixes in charts.yaml.
+// Match chartengine's required label order and empty component handling.
 var chartNameReplacer = strings.NewReplacer("\\", "_", "'", "", " ", "_", ".", "_")
 
 func instanceKey(identity []metrix.Label) string {
-	key := chartNameReplacer.Replace(identity[0].Value)
-	for _, label := range identity[1:] {
-		if strings.TrimSpace(label.Value) == "" {
-			continue
+	parts := make([]string, len(identity))
+	hasValue := false
+	for i, label := range identity {
+		part := chartNameReplacer.Replace(label.Value)
+		if strings.TrimSpace(part) == "" {
+			part = "empty"
+		} else {
+			hasValue = true
 		}
-		if key == "" {
-			key = "empty"
-		}
-		value := chartNameReplacer.Replace(label.Value)
-		if value == "" {
-			value = "empty"
-		}
-		key += "_" + label.Key + "_" + value
+		parts[i] = part
 	}
-	return key
+	if !hasValue {
+		return ""
+	}
+	return strings.Join(parts, "_")
 }

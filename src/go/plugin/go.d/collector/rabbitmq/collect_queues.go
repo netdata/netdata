@@ -9,8 +9,8 @@ func (c *Collector) collectQueues(queues []apiQueueResp, mode pollMode) {
 		q := &queues[i]
 		identity := []metrix.Label{
 			{Key: "queue", Value: q.Name},
-			{Key: "vhost", Value: q.Vhost},
 			{Key: "node", Value: q.Node},
+			{Key: "vhost", Value: q.Vhost},
 		}
 		item := c.track(&c.metrics.queues, mode, identity, metrix.Label{
 			Key:   "type",

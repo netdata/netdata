@@ -283,8 +283,7 @@ groups:
             priority: 70016
             algorithm: incremental
             instances:
-              by_labels: [node]
-              optional_by_labels: [peer]
+              by_labels: [node, peer]
             lifecycle:
               expire_after_cycles: 1
             dimensions:
@@ -384,8 +383,8 @@ groups:
   - chart_defaults:
       label_promotion: [cluster_id, cluster_name, type]
       instances:
-        by_labels: [queue]
-        optional_by_labels: [vhost, node]
+        # Keep node between the two user-defined names to separate their underscore suffixes.
+        by_labels: [queue, node, vhost]
     groups:
       - family: queue status
         metrics:
