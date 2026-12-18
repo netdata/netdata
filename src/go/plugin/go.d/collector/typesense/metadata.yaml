@@ -18,44 +18,71 @@ modules:
         description: ""
       keywords:
         - typesense
+        - typesense-server
         - search engine
+        - full-text search
+        - vector search
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors the overall health status and performance of your Typesense servers.
-          It gathers detailed metrics, including the total number of requests processed, the breakdown of different request types, and the average latency experienced by each request.
+          Monitor the health of Typesense search servers and the rate and latency of the search, write, import, and delete requests they serve.
+
+          You see whether a node is healthy or has run out of disk or memory, how many requests per second it serves in total and by operation, how long each operation takes on average, and how many requests it rejects because it is overloaded. The request charts need an API key; without one, you get the health status only.
         method_description: |
-          It gathers metrics by periodically issuing HTTP GET requests to the Typesense server:
+          Every time Netdata collects data, it sends two requests to the Typesense API, usually on port 8108: `GET /health` for the health of the node, and `GET /stats.json` for its request statistics. The health request needs no key. The statistics request carries the API key from `api_key` in the `X-TYPESENSE-API-KEY` header; without a key, Netdata skips it. Netdata only reads and changes nothing in Typesense.
 
-          - [/health](https://typesense.org/docs/27.0/api/cluster-operations.html#health) endpoint to check server health.
-          - [/stats.json](https://typesense.org/docs/27.0/api/cluster-operations.html#api-stats) endpoint to collect data on requests and latency.
-      default_behavior:
-        auto_detection:
-          description: |
-            The collector can automatically detect Typesense instances running on:
-
-            - localhost that are listening on port 8108
-            - within Docker containers
-        limits:
-          description: ""
-        performance_impact:
-          description: ""
-      additional_permissions:
-        description: ""
-      multi_instance: false
+          Each node of a Typesense cluster reports its own health and the requests it serves, so a job monitors one node.
       supported_platforms:
         include: []
         exclude: []
+      multi_instance: true
+      additional_permissions:
+        description: |
+          | Permission | Needed when |
+          |---|---|
+          | Typesense API key with the `stats.json:list` action, or the admin key | For the request charts. See Prerequisites. |
+          | Read access of the `netdata` user to the files in `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
+      default_behavior:
+        auto_detection:
+          description: |
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates them automatically:
+
+            - The `net_listeners` discoverer matches a `typesense-server` process that listens on port 8108, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
+            - The `docker` discoverer matches containers of the `typesense/typesense` image, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
+
+            Both rules take the API key from the `--api-key=` argument of the Typesense command line. They do not find a key that Typesense reads from the `TYPESENSE_API_KEY` environment variable or from its configuration file, where the Debian and RPM packages put it: such jobs chart the health status only. To get the request charts, add a job with the same name and an `api_key` to `go.d/typesense.conf`; it replaces the discovered job.
+        limits:
+          description: |
+            - When Typesense rejects the API key, Netdata stops asking for statistics until the job restarts. A key you fix on the Typesense side takes effect after you restart the job.
+            - A node that is not ready, because it is still loading its data or its cluster has no leader, answers `/health` with an error. All its charts show gaps instead of an unhealthy state until it is ready. A job that fails to start this way tries again only with `autodetection_retry` set, which jobs from service discovery do not have.
+        performance_impact:
+          description: |
+            Typesense answers two small requests every second by default, one when the job has no API key. Both count in its own request statistics. To reduce them, raise `update_every`.
     setup:
       prerequisites:
         list:
-          - title: API Key Configuration
+          - title: Create an API key for Netdata
             description: |
-              While optional, configuring an [API key](https://typesense.org/docs/0.20.0/api/api-keys.html#api-keys) is highly recommended to enable the collector to gather [stats metrics](https://typesense.org/docs/27.0/api/cluster-operations.html#api-stats), including request counts and latency.
-              Without an API key, the collector will only collect health status information.
+              The request charts need an API key that can read the statistics. Skip this step if you need the health status only. The admin key works, but a key limited to the `stats.json:list` action cannot read or change your data.
 
-              > If you're running Typesense with the API key provided as a command-line parameter (e.g., `--api-key=XYZ`), Netdata can automatically detect and use this key for queries.
-              > In this case, no additional configuration is required.
+              1. Create the key with the admin key, which is the `--api-key` of the server. The Debian and RPM packages write it to `/etc/typesense/typesense-server.ini`. Replace `ADMIN_KEY` with it:
+
+                 ```bash
+                 curl -X POST http://127.0.0.1:8108/keys \
+                   -H 'X-TYPESENSE-API-KEY: ADMIN_KEY' \
+                   -H 'Content-Type: application/json' \
+                   -d '{"description": "Netdata", "actions": ["stats.json:list"], "collections": ["*"]}'
+                 ```
+
+                 Typesense shows the new key in the `value` field of its answer, and only this once.
+
+              2. Check that the key can read the statistics. The answer must be a JSON document with `total_requests_per_second`, not `Forbidden`:
+
+                 ```bash
+                 curl -H 'X-TYPESENSE-API-KEY: NEW_KEY' http://127.0.0.1:8108/stats.json
+                 ```
+
+              3. Set `api_key` in the job.
       configuration:
         file:
           name: go.d/typesense.conf
@@ -66,114 +93,113 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
+              description: URL of the Typesense API.
               default_value: http://127.0.0.1:8108
               required: true
               group: Target
+              detailed_description: |
+                Typesense serves HTTPS when it starts with `--ssl-certificate` and `--ssl-certificate-key`; then start the URL with `https://`. If a reverse proxy serves Typesense under a path, include the path, for example `https://proxy.example.com/typesense`. Netdata adds `/health` and `/stats.json` to it.
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds.
               default_value: 1
               required: false
               group: Target
 
             - name: api_key
-              description: "Typesense API key (`X-TYPESENSE-API-KEY`). See [API Keys](https://typesense.org/docs/0.20.0/api/api-keys.html#api-keys)."
+              description: Typesense API key that can read the request statistics. Leave empty to collect the health status only.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                Prerequisites show how to create a key that can only read the statistics. Netdata sends the key in the `X-TYPESENSE-API-KEY` header of the statistics request, never of the health request. To keep it out of the configuration file, refer to it as `${env:VARIABLE}`; see [secrets](/src/collectors/SECRETS.md).
             - name: username
-              description: Username for Basic HTTP authentication.
+              description: Username for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                Typesense itself has no basic authentication. Set `username` and `password` when a reverse proxy in front of Typesense asks for them.
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: Password for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
-            - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
-              default_value: ""
-              required: false
-              group: HTTP Auth
+              group: Auth
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
+              detailed_description: |
+                If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
-            - name: method
-              description: HTTP method to use.
-              default_value: "GET"
-              required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
-              required: false
-              group: Request
             - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
+              description: HTTP headers to add to every request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.
               default_value: ""
               required: false
               group: Request
+              detailed_description: |
+                A map of header names and values, for example a header that a reverse proxy in front of Typesense expects:
+
+                ```yaml
+                headers:
+                  X-Proxy-Token: ${env:TYPESENSE_PROXY_TOKEN}
+                ```
             - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
-              default_value: no
-              required: false
-              group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
+              description: Treat a redirect as an error instead of following it.
               default_value: no
               required: false
               group: Request
 
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Typesense answers `/health` with an error until it has loaded its data, which takes longer for a large data set. Set a retry if Netdata can start before Typesense is ready. Without retries, a job that fails to start stays failed until you restart it.
+
+                Jobs that service discovery creates never retry. To give one a retry, add a job with the same name, its `url`, and `autodetection_retry` to `go.d/typesense.conf`; it replaces the discovered job.
+
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -190,40 +216,169 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: A basic example configuration.
-              folding:
-                enabled: false
+              description: Typesense on the same host, with the API key from Prerequisites. The key comes from the environment of the Netdata service.
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:8108
-                    api_key: XYZ
-            - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
-
-                Collecting metrics from local and remote instances.
+                    api_key: ${env:TYPESENSE_STATS_KEY}
+            - name: Health status only
+              description: Without an API key, Netdata charts only the health status of the node.
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:8108
-                    api_key: XYZ
+            - name: Cluster
+              description: One job for each node of a three-node cluster. Each node reports its own health and requests.
+              config: |
+                jobs:
+                  - name: search1
+                    url: http://search1.example.com:8108
+                    api_key: ${env:TYPESENSE_STATS_KEY}
 
-                  - name: remote
-                    url: http://192.0.2.1:8108
-                    api_key: XYZ
+                  - name: search2
+                    url: http://search2.example.com:8108
+                    api_key: ${env:TYPESENSE_STATS_KEY}
+
+                  - name: search3
+                    url: http://search3.example.com:8108
+                    api_key: ${env:TYPESENSE_STATS_KEY}
+            - name: HTTPS with a private CA
+              description: For a certificate that your own certificate authority signed.
+              config: |
+                jobs:
+                  - name: internal
+                    url: https://search.example.com:8108
+                    api_key: ${env:TYPESENSE_STATS_KEY}
+                    tls_ca: /etc/ssl/certs/internal-ca.pem
+            - name: HTTPS with self-signed certificate
+              description: A local server with a self-signed certificate. Netdata does not check the certificate, so use this only for connections that you trust.
+              config: |
+                jobs:
+                  - name: local
+                    url: https://127.0.0.1:8108
+                    api_key: ${env:TYPESENSE_STATS_KEY}
+                    tls_skip_verify: yes
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "request health: error on HTTP request to '`url`/health': Get \"`url`/health\": dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at the address and port in `url`: Typesense is down or listens on another port (`--api-port`), or Netdata runs in a container, where `127.0.0.1` is the container itself.
+            fix: |
+              Find the address that Typesense listens on, and set it in `url`:
+
+              ```bash
+              sudo ss -ltnp | grep typesense
+              ```
+
+              If Typesense starts later than Netdata, also set `autodetection_retry`.
+          - error: "request health: error on HTTP request to '`url`/health': Get \"`url`/health\": net/http: request canceled while waiting for connection (Client.Timeout exceeded while awaiting headers)"
+            cause: |
+              Typesense did not answer within `timeout`: the address is wrong, a firewall drops the requests, or Typesense is too busy to answer in time.
+            fix: |
+              Send the request from the Netdata host, and see how long it takes:
+
+              ```bash
+              curl -w '%{time_total}\n' http://127.0.0.1:8108/health
+              ```
+
+              If it succeeds but slowly, increase `timeout`. If it never finishes, check the address and the firewall.
+          - error: "request health: error on HTTP request to '`url`/health': Get \"`url`/health\": dial tcp: lookup `host`: no such host"
+            cause: |
+              The host name in `url` does not resolve on the Netdata host: it is mistyped, or it exists only in another DNS zone or in the `/etc/hosts` file of another machine or container.
+            fix: |
+              Check the name on the Netdata host, and correct `url` or the DNS configuration:
+
+              ```bash
+              getent hosts search.example.com
+              ```
+          - error: "request health: GET '`url`/health' returned HTTP status code: 503"
+            cause: |
+              Typesense answers, but the node is not ready: it is still loading its data after a start, or it is in a cluster that has no leader, because it cannot reach most of the nodes in its nodes file. All charts of the job show gaps while this lasts.
+            fix: |
+              Wait until Typesense has loaded its data: its log shows the progress. In a cluster, make the other nodes reachable on their peering port (8107 by default). A running job recovers by itself; a job that fails to start this way tries again only with `autodetection_retry` set. Jobs from service discovery have no retry: restart Netdata once Typesense is ready, or replace the discovered job with a file job of the same name that sets `autodetection_retry`.
+          - error: "request health: GET '`url`/health' returned HTTP status code: 404 (Not Found)"
+            cause: |
+              `url` has a path, but Typesense serves its API at the root, so it does not find `/health` under that path.
+            fix: |
+              Remove the path from `url`, for example `http://127.0.0.1:8108`. Behind a reverse proxy, use the path under which the proxy serves Typesense.
+          - error: "request health: GET '`url`/health' returned HTTP status code: 401"
+            cause: |
+              A reverse proxy in front of Typesense asks for a login, and the job has none or a wrong one. Typesense itself answers `/health` without authentication.
+            fix: |
+              Set `username` and `password` to the login that the proxy expects. If the proxy expects a token in a header, set it in `headers`.
+          - error: "request health: error on parsing response from '`url`/health': `invalid character '<' looking for beginning of value`"
+            cause: |
+              The server at `url` answers `/health` with an HTML page instead of JSON: `url` points at a web server or a login page, not at the Typesense API.
+            fix: |
+              Set `url` to the Typesense API, for example `http://127.0.0.1:8108`. Behind a reverse proxy, use the path under which the proxy serves Typesense.
+          - error: "'`url`/health' returned no 'ok' field"
+            cause: |
+              The server at `url` answers `/health` with JSON that is not the health status of Typesense: `url` points at another service.
+            fix: |
+              Set `url` to the Typesense API, for example `http://127.0.0.1:8108`.
+          - error: "request health: error on HTTP request to '`url`/health': Get \"`url`/health\": http: server gave HTTP response to HTTPS client"
+            cause: |
+              `url` starts with `https://`, but Typesense serves plain HTTP. It serves HTTPS only when it starts with `--ssl-certificate` and `--ssl-certificate-key`.
+            fix: |
+              Start `url` with `http://`.
+          - error: "request health: error on HTTP request to '`url`/health': Get \"`url`/health\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              Typesense serves HTTPS with a certificate that the Netdata host does not trust: a self-signed certificate, or one signed by a private certificate authority.
+            fix: |
+              Set `tls_ca` to the certificate of that authority, or to the certificate itself if it is self-signed.
+
+              :::caution
+
+              `tls_skip_verify: yes` also removes the error, but then Netdata accepts any server at that address, and sends it the API key.
+
+              :::
+          - error: "'api_key' not set, collecting the health status only"
+            cause: |
+              The job has no `api_key`, so it charts only the health status. Jobs that service discovery creates have none when Typesense reads its key from the `TYPESENSE_API_KEY` environment variable or from its configuration file.
+            fix: |
+              Create a key as described in Prerequisites, and add a job with this `api_key`. If the health status is all you need, ignore the warning.
+          - error: "Typesense rejected the API key, collecting the health status only: request stats: GET '`url`/stats.json' returned HTTP status code: 401 (Forbidden - a valid `x-typesense-api-key` header must be sent.)"
+            cause: |
+              Typesense does not accept the key in `api_key`: it does not exist, was deleted or has expired, or lacks the `stats.json:list` action. Netdata stops requesting the statistics until the job restarts, so the request charts do not appear, or show gaps.
+            fix: |
+              Create a key as described in Prerequisites, check it with the command there, and set it in `api_key`. Then restart Netdata.
+          - error: "check configuration: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `127.0.0.1:8108`, its port is not a number, or the user name or password in it contains a special character such as `#` or `%`. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://` or `https://`. If it contains a user name and password, remove them and set `username` and `password` instead.
+          - error: "request health: error on HTTP request to '`address`': Get \"`address`\": unsupported protocol scheme \"`scheme`\""
+            cause: |
+              The value of `url` does not start with `http://` or `https://`, for example `localhost:8108`.
+            fix: |
+              Start `url` with `http://` or `https://`: `http://localhost:8108`.
+          - error: "check configuration: the URL must start with 'http://' or 'https://', written once and followed by the host or 'user:password@host'"
+            cause: |
+              The value of `url` contains a user name and password but no scheme, for example `user:password@127.0.0.1:8108`, or the scheme is written twice. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://` or `https://`, once. Better, remove the user name and password from `url` and set `username` and `password` instead.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata: the job does not try again by itself.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed or logged a problem, and it uses a secret reference such as `${env:TYPESENSE_STATS_KEY}`. Netdata replaces the messages of such a job with this line when they can contain the secret.
+            fix: |
+              To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). A made-up API key makes the copy log the 401 warning, which is expected. Remove the copy when you have the reason.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        Typesense computes the request rates and latencies itself, as averages over its last 10 seconds. They include the requests of Netdata. The request charts appear only for a job with an API key that Typesense accepts.
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: These metrics refer to the Typesense node at `url`.
           labels: []
           metrics:
             - name: typesense.health_status
