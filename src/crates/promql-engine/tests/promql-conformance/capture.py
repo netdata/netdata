@@ -10,7 +10,7 @@ import re
 import shutil
 import tempfile
 
-from build import directory, run
+from build import directory, run, scratch_root
 from compare import checked_results
 from upstream_inventory import inventory
 
@@ -204,9 +204,7 @@ def capture(upstream, mod_cache, surface="all"):
     if source != directory(cache / "github.com/prometheus/prometheus@v0.315.0"):
         raise ValueError("source must be the pinned module in the verified module cache")
     inventory(source)
-    output = HERE / ".tmp"
-    output.mkdir(exist_ok=True)
-    directory(output)
+    output = scratch_root()
     task = directory(tempfile.mkdtemp(prefix="capture-", dir=output))
     facade = task / "reference"
     env = os.environ.copy()

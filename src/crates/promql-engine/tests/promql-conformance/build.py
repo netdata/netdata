@@ -19,6 +19,17 @@ def directory(path):
     return result
 
 
+def scratch_root(*parts):
+    """The harness's scratch directory, or a directory below it: build products, captures and evidence.
+
+    It sits with cargo's build output, outside the source tree. NETDATA_PROMQL_SCRATCH names another place; the
+    pytest driver sets that variable from --promql-scratch, and the helper programs read it too.
+    """
+    root = Path(os.environ.get("NETDATA_PROMQL_SCRATCH") or HERE.parents[2] / "target/promql-conformance", *parts)
+    root.mkdir(parents=True, exist_ok=True)
+    return directory(root)
+
+
 def tool_path(name, env):
     """Keep the caller's tool selection when a build runs in another directory."""
     if os.path.isabs(name):
@@ -51,16 +62,14 @@ def run(command, cwd, env):
 def formatted_rust(name, text):
     """Return generated Rust text in the formatting the committed files use.
 
-    Formatting runs on a scratch copy below .tmp so the workspace rustfmt configuration applies.
+    Formatting runs on a scratch copy with the workspace's edition.
     """
     import tomllib
 
     crate = directory(HERE.parent.parent)
     with (crate.parent / "Cargo.toml").open("rb") as stream:
         edition = tomllib.load(stream)["workspace"]["package"]["edition"]
-    output = HERE / ".tmp"
-    output.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="generated-rust-", dir=directory(output)) as scratch:
+    with tempfile.TemporaryDirectory(prefix="generated-rust-", dir=scratch_root()) as scratch:
         draft = Path(scratch) / name
         draft.write_bytes(text.encode())
         env = os.environ.copy()
@@ -99,9 +108,7 @@ def generated_rust(files, write):
 
 def build(mod_cache, test=True):
     directory(HERE)
-    output = HERE / ".tmp"
-    output.mkdir(exist_ok=True)
-    directory(output)
+    output = scratch_root()
     env = os.environ.copy()
     env.update(GOMODCACHE=str(directory(mod_cache)), GOCACHE=str(output / "go-build"),
                GOPROXY="off", GOSUMDB="off", GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="-mod=readonly")

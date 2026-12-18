@@ -9,6 +9,7 @@ from pathlib import Path
 
 from protocol_primitives import digest
 from query import result_base64
+from build import scratch_root
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -28,11 +29,7 @@ def compare(binary, reference):
     cases = original["cases"]
     if len(cases) != 9 or len({case["request"]["id"] for case in cases}) != len(cases):
         raise ValueError("original precision roster changed")
-    parent = HERE / ".tmp"
-    parent.mkdir(exist_ok=True)
-    parent = parent.resolve(strict=True)
-    if not parent.is_dir() or not parent.is_relative_to(HERE.resolve()):
-        raise ValueError("invalid project scratch directory")
+    parent = scratch_root()
     task = Path(tempfile.mkdtemp(prefix="precision-", dir=parent))
     sources, identity = source_identity(), digest(binary)
     failures = []

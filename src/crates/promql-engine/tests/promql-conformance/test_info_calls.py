@@ -6,7 +6,7 @@ from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
-from build import directory
+from build import directory, scratch_root
 from info_calls import (
     COMMIT,
     HERE,
@@ -32,7 +32,7 @@ class InfoCaptureTests(unittest.TestCase):
                         "requests": [{"id": f"case-{index}", "query": "info(m)", "profile": "upstream-tests",
                                       "mode": "instant", "time_ms": index}]} for index in range(2)]
         self.source = {"promql/info.go": "0" * 64}
-        self.task = directory(tempfile.mkdtemp(prefix="info-capture-falsification-", dir=directory(HERE / ".tmp")))
+        self.task = directory(tempfile.mkdtemp(prefix="info-capture-falsification-", dir=scratch_root()))
         self.write("inputs.json", self.groups)
         self.write("source.json", self.source)
         combined = []

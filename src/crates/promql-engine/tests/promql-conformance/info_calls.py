@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from build import directory
+from build import directory, scratch_root
 from capture import verify_facade
 from compare import checked_results, compare
 from histogram_reference import COMMIT, MODULE, input_ledger
@@ -124,7 +124,7 @@ def capture(upstream, oracle):
     if manifest_digest(source) != input_ledger()["source_manifest_sha256"]:
         raise ValueError("original INFO source changed")
     groups = cases()
-    task = directory(tempfile.mkdtemp(prefix="info-call-capture-", dir=directory(HERE / ".tmp")))
+    task = directory(tempfile.mkdtemp(prefix="info-call-capture-", dir=scratch_root()))
     results = []
     for name, value in (("inputs.json", groups), ("source.json", source)):
         (task / name).write_text(json.dumps(value, indent=2) + "\n")
@@ -170,7 +170,7 @@ def qualify(reference, binary, page_size=1024):
     requests = [request for group in groups for request in group["requests"]]
     if type(page_size) is not int or page_size < 1:
         raise ValueError("page size must be positive")
-    task = directory(tempfile.mkdtemp(prefix="info-call-compare-", dir=directory(HERE / ".tmp")))
+    task = directory(tempfile.mkdtemp(prefix="info-call-compare-", dir=scratch_root()))
     rows = []
     for group in groups:
         rows.append({"op": "dataset", "dataset_id": group["id"], "page_size": page_size,

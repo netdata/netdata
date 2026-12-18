@@ -8,7 +8,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from build import directory
+from build import directory, scratch_root
 from float_literals import COMMIT, decode, digest, invoke
 from go_sort_cases import generate
 from numerical_reference import PROFILE
@@ -27,7 +27,7 @@ FILES = {"go_sort.go", "sort-go", "requests.json", "reference.jsonl",
 
 
 def capture():
-    parent = directory(HERE / ".tmp")
+    parent = scratch_root()
     task = directory(tempfile.mkdtemp(prefix="go-sort-capture-", dir=parent))
     private = task / "tmp"
     private.mkdir(mode=0o700)
@@ -121,7 +121,7 @@ def compare(task, binary):
     requests, reference = load(task)
     binary = Path(binary).expanduser().resolve(strict=True)
     binary_hash = digest(binary)
-    output = directory(tempfile.mkdtemp(prefix="go-sort-compare-", dir=directory(HERE / ".tmp")))
+    output = directory(tempfile.mkdtemp(prefix="go-sort-compare-", dir=scratch_root()))
     payload = b"".join(
         json.dumps(
             {"id": case["id"], "mode": "sort-metadata", "borrowed": True, "request": {"bounds": case["bounds"]}},

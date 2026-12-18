@@ -12,7 +12,7 @@ from pathlib import Path
 
 import cursor_calls
 import quantile_aggregate_calls
-from build import directory, tool_path
+from build import directory, scratch_root, tool_path
 from capture import verify_facade
 from compare import checked_results, compare, labels
 from histogram_reference import COMMIT, input_ledger
@@ -216,7 +216,7 @@ def capture(base, upstream):
     if cursor_calls.manifest_digest(source) != input_ledger()["source_manifest_sha256"]:
         raise ValueError("QUANTILE policy original source pin changed")
     task = directory(
-        tempfile.mkdtemp(prefix="quantile-policy-source-", dir=directory(HERE / ".tmp"))
+        tempfile.mkdtemp(prefix="quantile-policy-source-", dir=scratch_root())
     )
     facade = task / "prometheus-reference"
     shutil.copytree(upstream, facade)
@@ -236,7 +236,7 @@ def capture(base, upstream):
     private.mkdir(mode=0o700)
     env = os.environ.copy() | {
         "GOMODCACHE": str(directory(upstream.parents[2])),
-        "GOCACHE": str(directory(HERE / ".tmp/go-build")),
+        "GOCACHE": str(scratch_root("go-build")),
         "GOPROXY": "off",
         "GOSUMDB": "off",
         "GOTOOLCHAIN": "local",

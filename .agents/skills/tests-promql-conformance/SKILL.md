@@ -54,11 +54,12 @@ Netdata metadata, dbengine formats, HTTP transports and rule scheduling are call
 1. Read `tests/promql-conformance/contract.json`, `DESIGN.md` and the affected qualification cohort.
 2. Trace the affected core and C callback owners, including error/cancellation cleanup.
 3. Choose the meaningful unit/differential/C embedding panels for that behavior.
-   Create `tests/promql-conformance/.tmp` before fixture-backed units. Build the pinned oracle with `build.py`
-   before running `test_numeric_oracle.py`; this test executes the original numerical helpers.
+   Run them with `python3 -m pytest tests/promql-conformance` from the crate (`-k` selects); it builds the helper
+   programs and the pinned oracle and keeps its scratch data in `src/crates/target/promql-conformance`.
 4. When arithmetic, layout or optimization can affect behavior, report that the release profiles were not checked,
    unless the user asked for an optimized run.
-5. Retain new receipts under ignored `.tmp/`; update public qualification only with actual new evidence.
+5. Keep the evidence of a run with `--promql-keep` when you need it; update public qualification only with actual
+   new evidence.
 
 ## Validation checklist
 

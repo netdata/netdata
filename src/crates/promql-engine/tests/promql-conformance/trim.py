@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from build import directory
+from build import directory, scratch_root
 from histogram import compare_results
 from histogram_reference import compare_value
 from trim_reference import load, validate_outcome
@@ -17,7 +17,7 @@ def compare(capture, binary):
     binary = Path(binary).resolve(strict=True)
     inputs = [{key: row[key] for key in ("id", "mode", "request")} | {"borrowed": False} for row in cases]
     expected = {row["id"]: row["actual"] for row in cases}
-    parent = directory(Path(__file__).resolve().parent / ".tmp")
+    parent = scratch_root()
     task = directory(tempfile.mkdtemp(prefix="trim-compare-", dir=parent))
     payload = "".join(json.dumps(row, separators=(",", ":")) + "\n" for row in inputs)
     (task / "requests.jsonl").write_text(payload)

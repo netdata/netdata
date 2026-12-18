@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from capture import BUILTIN_OPTIONS, HERE, source_commands, validate_evaluation
+from build import scratch_root
 
 
 class MemoryPath:
@@ -123,8 +124,7 @@ class EvaluationCaptureMutationTests(unittest.TestCase):
             validate(metadata, entries, files, expected)
 
     def test_indented_original_command_is_included(self):
-        output = HERE / ".tmp"
-        output.mkdir(exist_ok=True)
+        output = scratch_root()
         root = Path(tempfile.mkdtemp(prefix="inventory-", dir=output))
         target = root / "promql/promqltest/testdata"
         target.mkdir(parents=True)

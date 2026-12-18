@@ -13,7 +13,7 @@ from collections import Counter
 from copy import deepcopy
 from pathlib import Path
 
-from build import directory, tool_path
+from build import directory, scratch_root, tool_path
 from capture import verify_facade
 from compare import checked_results
 from histogram_reference import COMMIT, MODULE, input_ledger
@@ -242,7 +242,7 @@ def capture(
     inputs = cases() if inputs is None else inputs
     run = subprocess.run if process_runner is None else process_runner
     task = directory(
-        tempfile.mkdtemp(prefix=subject + "-capture-", dir=directory(parent or HERE / ".tmp"))
+        tempfile.mkdtemp(prefix=subject + "-capture-", dir=directory(parent or scratch_root()))
     )
     for name, raw in helper_files(construction_errors).items():
         path = task / name
@@ -253,7 +253,7 @@ def capture(
     private.mkdir(mode=0o700)
     env = os.environ.copy() | {
         "GOMODCACHE": str(directory(upstream.parents[2])),
-        "GOCACHE": str(directory(HERE / ".tmp/go-build")),
+        "GOCACHE": str(scratch_root("go-build")),
         "GOPROXY": "off",
         "GOSUMDB": "off",
         "GOTOOLCHAIN": "local",
@@ -377,7 +377,7 @@ def qualify(
     if type(page_size) is not int or page_size < 1:
         raise ValueError("page size must be positive")
     task = directory(
-        tempfile.mkdtemp(prefix=subject + "-compare-", dir=directory(HERE / ".tmp"))
+        tempfile.mkdtemp(prefix=subject + "-compare-", dir=scratch_root())
     )
     groups, rows = candidate_packets(inputs, page_size)
     (task / "requests.jsonl").write_text(

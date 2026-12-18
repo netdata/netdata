@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from build import directory, tool_path
+from build import directory, scratch_root, tool_path
 from capture import verify_facade
 from histogram_capture import COMMIT
 from histogram_reference import input_ledger
@@ -83,7 +83,7 @@ def capture(upstream):
     digest = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     if digest != input_ledger()["source_manifest_sha256"]:
         raise ValueError("original preprocessing source changed")
-    task = directory(tempfile.mkdtemp(prefix="preprocessing-capture-", dir=directory(HERE / ".tmp")))
+    task = directory(tempfile.mkdtemp(prefix="preprocessing-capture-", dir=scratch_root()))
     shutil.copy2(HERE / "capture/preprocessing.go", task / "preprocessing.go")
     for name in ("go.mod", "go.sum"):
         shutil.copy2(HERE / "oracle" / name, task / name)
@@ -91,7 +91,7 @@ def capture(upstream):
     private.mkdir(mode=0o700)
     env = os.environ.copy() | {
         "GOMODCACHE": str(directory(source.parents[2])),
-        "GOCACHE": str(directory(HERE / ".tmp/go-build")),
+        "GOCACHE": str(scratch_root("go-build")),
         "GOPROXY": "off",
         "GOSUMDB": "off",
         "GOTOOLCHAIN": "local",
@@ -167,7 +167,7 @@ def qualify(reference, binary):
     original = json.loads((reference / "original.json").read_text())
     if original["commit"] != COMMIT:
         raise ValueError("original preprocessing output reference changed")
-    task = directory(tempfile.mkdtemp(prefix="preprocessing-compare-", dir=directory(HERE / ".tmp")))
+    task = directory(tempfile.mkdtemp(prefix="preprocessing-compare-", dir=scratch_root()))
     rows = [{"op": "dataset", "dataset_id": "flags", "page_size": 1,
              "dataset": dataset_hex({"schema_version": 1, "series": []})}]
     rows += [dict(request_hex(request, "flags"), op="prepare") for request in requests()]

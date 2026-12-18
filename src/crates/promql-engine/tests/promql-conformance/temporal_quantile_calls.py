@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 
 import cursor_calls
-from build import directory
+from build import directory, scratch_root
 from native_matrix_calls import recorded_run
 from query import checked_candidate_ids, qualify_outputs
 from temporal_quantile_cases import cases
@@ -33,7 +33,7 @@ def qualify(reference, binary, page_size=1024):
     task = directory(
         tempfile.mkdtemp(
             prefix="temporal-quantile-compare-",
-            dir=directory(cursor_calls.HERE / ".tmp"),
+            dir=scratch_root(),
         )
     )
     before = cursor_calls.sha(binary)

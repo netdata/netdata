@@ -7,7 +7,7 @@ from pathlib import Path
 import shlex
 import subprocess
 
-from build import directory, generated_rust, tool_path
+from build import directory, generated_rust, scratch_root, tool_path
 
 HERE = Path(__file__).resolve().parent
 
@@ -20,7 +20,7 @@ def generate(mod_cache, write=False):
     go = tool_path("go", env)
     command = [go, "run", str(HERE / "capture/regex_unicode.go")]
     env.update(GOTOOLCHAIN="local", GOPROXY="off", GOSUMDB="off", GOWORK="off",
-               GOMODCACHE=str(directory(mod_cache)), GOCACHE=str(directory(HERE / ".tmp") / "go-build"),
+               GOMODCACHE=str(directory(mod_cache)), GOCACHE=str(scratch_root() / "go-build"),
                GOFLAGS="-mod=readonly")
     print(f"{HERE} > {shlex.join(command)}", flush=True)
     result = subprocess.run(command, cwd=HERE, env=env, capture_output=True, timeout=600)

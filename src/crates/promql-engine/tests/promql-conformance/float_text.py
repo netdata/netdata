@@ -8,7 +8,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from build import directory, module_cache, tool_path
+from build import directory, module_cache, scratch_root, tool_path
 from float_literals import COMMIT, SOURCES, decode, digest, invoke
 from float_text_cases import generate
 from numerical_reference import PROFILE
@@ -59,8 +59,7 @@ def original_requests(original):
 
 
 def capture(mod_cache=None):
-    parent = HERE / ".tmp"
-    parent.mkdir(exist_ok=True)
+    parent = scratch_root()
     parent = directory(parent)
     task = directory(tempfile.mkdtemp(prefix="float-text-capture-", dir=parent))
     private = task / "tmp"
@@ -183,7 +182,7 @@ def compare(task, binary):
     binary = Path(binary).expanduser().resolve(strict=True)
     if not binary.is_file():
         raise ValueError("float formatting candidate must be an existing standalone frontend binary")
-    output = directory(tempfile.mkdtemp(prefix="float-text-compare-", dir=directory(HERE / ".tmp")))
+    output = directory(tempfile.mkdtemp(prefix="float-text-compare-", dir=scratch_root()))
     payload = "".join(
         f"{case['id']}\tg\t{MODES[case['mode']]}\t{case['bits']}\n" for case in reference["cases"]
     ).encode()

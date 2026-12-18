@@ -16,7 +16,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from build import directory, tool_path
+from build import directory, scratch_root, tool_path
 
 HERE = Path(__file__).resolve().parent
 PREVIOUS_HEADER_COMMIT = "f14c541028a9047da34bed7eb41b705abe9bd741"
@@ -664,9 +664,7 @@ def qualify(library, sanitizers, abort_check, cross_target=None):
         )
     root = directory(HERE.parent.parent)
     crate = root
-    scratch = HERE / ".tmp"
-    scratch.mkdir(exist_ok=True)
-    directory(scratch)
+    scratch = scratch_root()
     task = directory(tempfile.mkdtemp(prefix="c-embedding-", dir=scratch))
     print(json.dumps({"evidence": str(task)}), flush=True)
     sources = source_hashes(root, crate)

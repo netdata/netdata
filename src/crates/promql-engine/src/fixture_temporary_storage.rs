@@ -23,7 +23,14 @@ mod disk {
     const O_TMPFILE: i32 = 0o20200000;
     #[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
     const O_TMPFILE: i32 = 0o20040000;
-    const DIRECTORY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/promql-conformance/.tmp");
+    /// The conformance harness's scratch directory: `NETDATA_PROMQL_SCRATCH`, else a directory in cargo's
+    /// target directory of the workspace. The harness scripts use the same rule.
+    fn directory() -> std::path::PathBuf {
+        match std::env::var_os("NETDATA_PROMQL_SCRATCH") {
+            Some(path) if !path.is_empty() => path.into(),
+            _ => concat!(env!("CARGO_MANIFEST_DIR"), "/../target/promql-conformance").into(),
+        }
+    }
 
     fn error(
         request: TemporaryFloatBitsRequest<'_>,
@@ -108,14 +115,15 @@ mod disk {
         ) -> Result<Self, StorageError> {
             control.check()?;
             let bytes = request.extent_bytes()?;
-            std::fs::create_dir_all(DIRECTORY)
+            let directory = directory();
+            std::fs::create_dir_all(&directory)
                 .map_err(|cause| error(request, "fixture directory", cause))?;
             let file = OpenOptions::new()
                 .read(true)
                 .write(true)
                 .custom_flags(O_TMPFILE)
                 .mode(0o600)
-                .open(DIRECTORY)
+                .open(&directory)
                 .map_err(|cause| error(request, "create", cause))?;
             file.set_len(bytes)
                 .map_err(|cause| error(request, "extent", cause))?;

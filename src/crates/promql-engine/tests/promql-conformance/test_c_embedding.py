@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import build
 import c_embedding
+from build import scratch_root
 
 
 def witnesses():
@@ -29,8 +30,7 @@ def witnesses():
 
 class ToolSelection(unittest.TestCase):
     def setUp(self):
-        scratch = c_embedding.HERE / ".tmp"
-        scratch.mkdir(exist_ok=True)
+        scratch = scratch_root()
         self.task = build.directory(tempfile.mkdtemp(prefix="tool-path-", dir=build.directory(scratch)))
         # Compilers and rustup shims use their invocation name to select a mode.
         self.alias = self.task / "compiler-alias"

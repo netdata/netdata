@@ -8,7 +8,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from build import directory
+from build import directory, scratch_root
 from float_literals import COMMIT, decode, digest, invoke
 from histogram_reference import COMMIT as PROMETHEUS_COMMIT
 from numerical_reference import PROFILE
@@ -43,7 +43,7 @@ def capture(upstream):
     owner = upstream / "promql/functions.go"
     if digest(owner) != PROMETHEUS_SOURCE:
         raise ValueError("pinned Prometheus heap comparators changed")
-    parent = directory(HERE / ".tmp")
+    parent = scratch_root()
     task = directory(tempfile.mkdtemp(prefix="selection-order-capture-", dir=parent))
     private = task / "tmp"
     private.mkdir(mode=0o700)
@@ -175,7 +175,7 @@ def compare(reference, binary):
     requests, expected = load(reference)
     binary = Path(binary).expanduser().resolve(strict=True)
     binary_hash = digest(binary)
-    task = directory(tempfile.mkdtemp(prefix="selection-order-compare-", dir=directory(HERE / ".tmp")))
+    task = directory(tempfile.mkdtemp(prefix="selection-order-compare-", dir=scratch_root()))
     packets = [{"id": row["id"], "mode": "selection-order", "borrowed": True,
                 "request": {key: value for key, value in row.items() if key != "id"}} for row in requests]
     payload = b"".join(json.dumps(row, separators=(",", ":")).encode() + b"\n" for row in packets)

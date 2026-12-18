@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import tempfile
 
-from build import directory, run, tool_path
+from build import directory, run, scratch_root, tool_path
 from capture import verify_facade
 from upstream_inventory import inventory
 
@@ -247,9 +247,7 @@ def capture(mod_cache, write_input_ledger=False):
     cache = directory(mod_cache)
     source = directory(cache / MODULE)
     inventory(source)
-    parent = HERE / ".tmp"
-    parent.mkdir(exist_ok=True)
-    directory(parent)
+    parent = scratch_root()
     task = directory(tempfile.mkdtemp(prefix="histogram-capture-", dir=parent))
     facade = task / "reference"
     private_tmp = task / "tmp"

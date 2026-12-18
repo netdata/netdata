@@ -6,7 +6,7 @@ workspace state is private and does not define another source authority.
 
 ## Scope
 
-This crate owns the Rust frontend, evaluator, ABI4 C header and generic source-bound
+This crate owns the Rust frontend, evaluator, ABI5 C header and generic source-bound
 conformance suite. Netdata supplies contexts metadata, paged retained samples, temporary backing and API/output
 consumers. Keep that library boundary intact when changing its physical repository layout.
 
@@ -35,7 +35,9 @@ Run these from this directory:
   - When the user asks: add `--release`, or `--profile release-min` with `CARGO_PROFILE_RELEASE_MIN_PANIC=unwind`.
 - Conformance: python3 -m pytest tests/promql-conformance. It builds the helper programs and the Prometheus oracle
   itself (dev profile), skips a check whose input is missing and says why; `--promql-require all` turns a missing
-  input into a failure. The table of test groups is `tests/promql-conformance/test_conformance.py`.
+  input into a failure. The table of test groups is `tests/promql-conformance/test_conformance.py`; the query case
+  lists and the cases known to differ from Prometheus are `case_lists.py` and `known_differences.json` there.
+  Scratch data goes to `../target/promql-conformance` (`--promql-scratch` moves it, `--promql-keep` keeps a run's).
 - Conformance scripts run by hand: pass each helper program with `--binary` (dev build:
   `../target/debug/promql-*-fixture`, from `cargo build --locked --features fixtures,qualification --bins`). No
   script builds or guesses one.

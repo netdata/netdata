@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import tempfile
 
-from build import directory, run
+from build import directory, run, scratch_root
 from capture import verify_facade
 from parser import difference
 from upstream_inventory import inventory
@@ -24,9 +24,7 @@ def capture(cache):
     cache = directory(cache)
     source = directory(cache / "github.com/prometheus/prometheus@v0.315.0")
     inventory(source)
-    parent = HERE / ".tmp"
-    parent.mkdir(exist_ok=True)
-    directory(parent)
+    parent = scratch_root()
     task = directory(tempfile.mkdtemp(prefix="parser-cases-", dir=parent))
     facade = task / "reference"
     shutil.copytree(source, facade)
@@ -99,10 +97,11 @@ def qualify(path, binary):
                           {key: actual[case["id"]][key] for key in ("ast", "errors")})
         if diff:
             failures.append({"id": case["id"], "input": case["input"], "difference": diff})
-    (HERE / ".tmp/parser-additional-differences.json").write_text(json.dumps(failures, indent=2)+"\n")
+    report = scratch_root() / "parser-additional-differences.json"
+    report.write_text(json.dumps(failures, indent=2)+"\n")
     print(json.dumps({"cases": len(data["cases"]), "exact_passed": len(data["cases"])-len(failures),
                       "failed": len(failures), "first_failure_ids": [item["id"] for item in failures[:20]],
-                      "failure_report": ".tmp/parser-additional-differences.json"}))
+                      "failure_report": str(report)}))
     if failures:
         raise SystemExit(1)
 

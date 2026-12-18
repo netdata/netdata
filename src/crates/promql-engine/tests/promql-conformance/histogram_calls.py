@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from build import directory, tool_path
+from build import directory, scratch_root, tool_path
 from capture import verify_facade
 from compare import checked_results, compare
 from histogram_call_cases import cases, provider_cases, provider_messages
@@ -34,7 +34,7 @@ def capture(upstream, oracle, provider=False):
     digest = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     if digest != input_ledger()["source_manifest_sha256"]:
         raise ValueError("original histogram-call source changed")
-    task = directory(tempfile.mkdtemp(prefix="histogram-call-capture-", dir=directory(HERE / ".tmp")))
+    task = directory(tempfile.mkdtemp(prefix="histogram-call-capture-", dir=scratch_root()))
     if provider:
         shutil.copy2(HERE / "capture/histogram_provider.go", task / "provider.go")
         for name in ("go.mod", "go.sum"):
@@ -43,7 +43,7 @@ def capture(upstream, oracle, provider=False):
         private.mkdir(mode=0o700)
         env = os.environ.copy() | {
             "GOMODCACHE": str(directory(source.parents[2])),
-            "GOCACHE": str(directory(HERE / ".tmp/go-build")),
+            "GOCACHE": str(scratch_root("go-build")),
             "GOPROXY": "off",
             "GOSUMDB": "off",
             "GOTOOLCHAIN": "local",
@@ -121,7 +121,7 @@ def qualify(reference, binary, page_size):
         raise ValueError("page size must be positive")
     expected = json.loads((reference / "original.json").read_text())
     checked_results(expected)
-    task = directory(tempfile.mkdtemp(prefix="histogram-call-compare-", dir=directory(HERE / ".tmp")))
+    task = directory(tempfile.mkdtemp(prefix="histogram-call-compare-", dir=scratch_root()))
     identifiers = ["server-default", "upstream-tests"] if provider else ["call"]
     rows = []
     for ident in identifiers:

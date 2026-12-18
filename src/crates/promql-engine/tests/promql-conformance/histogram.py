@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from build import directory
+from build import directory, scratch_root
 from histogram_reference import compare_declared, compare_value, fields, load
 
 BORROWED = {
@@ -66,7 +66,7 @@ def compare(capture, binary):
     data, counts = load(capture)
     binary = Path(binary).resolve(strict=True)
     inputs, expected = requests(data)
-    parent = directory(Path(__file__).resolve().parent / ".tmp")
+    parent = scratch_root()
     task = directory(tempfile.mkdtemp(prefix="histogram-compare-", dir=parent))
     payload = "".join(json.dumps(row, separators=(",", ":")) + "\n" for row in inputs)
     (task / "requests.jsonl").write_text(payload)

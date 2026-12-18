@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 
 import yaml
+from build import scratch_root
 
 HERE = Path(__file__).resolve().parent
 INFRA_COMMIT = "05c9aa6d5bf38e2c5064df83845b0cc16e7cb483"
@@ -389,11 +390,7 @@ def inventory(root, module_root):
 
 def write_inventory(root, module_root):
     data = inventory(root, module_root)
-    scratch = HERE / ".tmp"
-    scratch.mkdir(exist_ok=True)
-    scratch = scratch.resolve(strict=True)
-    if not scratch.is_relative_to(HERE) or len(scratch.parts) < 4:
-        raise ValueError("unsafe scratch directory")
+    scratch = scratch_root()
     out = Path(tempfile.mkdtemp(prefix="sre-", dir=scratch))
     (out / "manifest.json").write_text(json.dumps(data, indent=2) + "\n")
     requests = [{k: value for k, value in e.items() if k in {"id", "query", "profile", "mode", "time_ms"}}

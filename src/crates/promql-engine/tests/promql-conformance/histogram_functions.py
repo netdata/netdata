@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from build import directory
+from build import directory, scratch_root
 from histogram_reference import compare_value, fields
 from histogram_functions_reference import load, validate_declaration, validate_outcome
 
@@ -45,7 +45,7 @@ def compare_outcomes(cases, output):
 def compare(capture, binary):
     cases, counts = load(capture)
     binary = Path(binary).resolve(strict=True)
-    parent = directory(Path(__file__).resolve().parent / ".tmp")
+    parent = scratch_root()
     task = directory(tempfile.mkdtemp(prefix="histogram-functions-compare-", dir=parent))
     inputs = [{key: row[key] for key in ("id", "mode", "request")} | {"borrowed": True} for row in cases]
     payload = "".join(json.dumps(row, separators=(",", ":")) + "\n" for row in inputs)

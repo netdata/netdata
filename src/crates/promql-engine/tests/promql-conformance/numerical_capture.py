@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import tempfile
 
-from build import directory, run, tool_path
+from build import directory, run, scratch_root, tool_path
 from histogram_reference import input_ledger as histogram_ledger, load as load_histograms
 
 HERE = Path(__file__).resolve().parent
@@ -33,7 +33,7 @@ def source_manifest(root):
 
 
 def capture(histogram_capture, write_input_ledger=False):
-    parent = directory(HERE / ".tmp")
+    parent = scratch_root()
     task = directory(tempfile.mkdtemp(prefix="numerical-capture-", dir=parent))
     private_tmp = task / "tmp"
     private_tmp.mkdir(mode=0o700)

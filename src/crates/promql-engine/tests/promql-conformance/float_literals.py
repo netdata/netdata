@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from build import directory
+from build import directory, scratch_root
 from float_literal_cases import generate
 from numerical_reference import PROFILE
 
@@ -62,8 +62,7 @@ def decode(raw):
 
 
 def capture():
-    parent = HERE / ".tmp"
-    parent.mkdir(exist_ok=True)
+    parent = scratch_root()
     parent = directory(parent)
     task = directory(tempfile.mkdtemp(prefix="float-literals-capture-", dir=parent))
     private = task / "tmp"
@@ -154,7 +153,7 @@ def compare(task, binary):
     binary = Path(binary).expanduser().resolve(strict=True)
     if not binary.is_file():
         raise ValueError("float candidate must be an existing standalone frontend binary")
-    output = directory(tempfile.mkdtemp(prefix="float-literals-compare-", dir=directory(HERE / ".tmp")))
+    output = directory(tempfile.mkdtemp(prefix="float-literals-compare-", dir=scratch_root()))
     payload = "".join(f"{case['id']}\tf\t0\t{base64.b64decode(case['input'], validate=True).hex()}\n"
                       for case in reference["cases"]).encode()
     (output / "requests.tsv").write_bytes(payload)

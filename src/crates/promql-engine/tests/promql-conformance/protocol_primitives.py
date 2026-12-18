@@ -8,6 +8,7 @@ import json
 import subprocess
 import tempfile
 from pathlib import Path
+from build import scratch_root
 
 HERE = Path(__file__).resolve().parent
 
@@ -100,11 +101,7 @@ def compare(binary, reference):
             "5241a27fe3c6983549fccc32f6e65917408c63cd"):
         raise ValueError("original reference identity changed")
     inputs, expected = requests(original)
-    parent = HERE / ".tmp"
-    parent.mkdir(exist_ok=True)
-    parent = parent.resolve(strict=True)
-    if not parent.is_dir() or not parent.is_relative_to(HERE.resolve()):
-        raise ValueError("invalid project scratch directory")
+    parent = scratch_root()
     task = Path(tempfile.mkdtemp(prefix="protocol-primitives-", dir=parent))
     raw = b"".join(json.dumps(value).encode() + b"\n" for value in inputs)
     (task / "candidate-input.jsonl").write_bytes(raw)

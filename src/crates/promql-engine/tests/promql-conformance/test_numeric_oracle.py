@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from compare import compare, same_number
+from build import scratch_root
 
 # The pytest driver builds the oracle before these tests, or skips them when it cannot (conftest.py).
 PROMQL_NEEDS = ("go", "prometheus")
@@ -16,7 +17,7 @@ PROMQL_NEEDS = ("go", "prometheus")
 
 class NumericReferenceTests(unittest.TestCase):
     def test_binary64_comparator_against_pinned_upstream(self):
-        scratch = Path(__file__).resolve().parent / ".tmp"
+        scratch = scratch_root()
         oracle = scratch / "oracle"
         self.assertTrue(oracle.is_file(), "build the pinned oracle before running conformance tests")
         rng = random.Random(315)
@@ -44,7 +45,7 @@ class NumericReferenceTests(unittest.TestCase):
         self.assertEqual(actual, expected)
 
     def test_bucket_layout_equivalence_against_upstream_compact(self):
-        scratch = Path(__file__).resolve().parent / ".tmp"
+        scratch = scratch_root()
         oracle = scratch / "oracle"
         self.assertTrue(oracle.is_file(), "build the pinned oracle before running conformance tests")
 

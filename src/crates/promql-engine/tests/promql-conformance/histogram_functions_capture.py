@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import tempfile
 
-from build import directory, run, tool_path
+from build import directory, run, scratch_root, tool_path
 from capture import verify_facade
 from histogram_capture import COMMIT, MODULE
 from histogram_reference import input_ledger as histogram_ledger
@@ -146,7 +146,7 @@ def capture(mod_cache, write_input_ledger=False):
     cache = directory(mod_cache)
     source = directory(cache / MODULE)
     inventory(source)
-    parent = directory(HERE / ".tmp")
+    parent = scratch_root()
     task = directory(tempfile.mkdtemp(prefix="histogram-functions-capture-", dir=parent))
     private_tmp = task / "tmp"
     private_tmp.mkdir(mode=0o700)

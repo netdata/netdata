@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Callable
 
 import cursor_calls
-from build import directory
+from build import directory, scratch_root
 from compare import checked_results, labels
 from query import checked_candidate_ids, dataset_hex, qualify_outputs, request_hex, result_base64
 
@@ -576,7 +576,7 @@ def replay(row, reference, binary, oracle, page_sizes, output=None, keep=False):
     started = time.monotonic()
     reference = directory(reference)
     binary = Path(binary).resolve(strict=True)
-    task = directory(tempfile.mkdtemp(prefix="case-list-replay-", dir=directory(output or HERE / ".tmp")))
+    task = directory(tempfile.mkdtemp(prefix="case-list-replay-", dir=directory(output or scratch_root())))
     # The capture binds the cases to Prometheus's answers; regenerating the list here would only repeat that work.
     rows = json.loads((reference / "inputs.json").read_bytes())
     rows, expected = cursor_calls.load_reference(reference, rows, construction_errors=row.construction_errors,
@@ -649,7 +649,7 @@ def main():
     parser.add_argument("--oracle", help="the oracle built by build.py, for its expression analysis (replay)")
     parser.add_argument("--page-size", default="1024", help="one page size, or several separated by commas (replay)")
     parser.add_argument("--input", action="append", default=[], help="NAME=DIR: another capture a row needs")
-    parser.add_argument("--output", help="directory for the capture or the replay evidence (default: .tmp)")
+    parser.add_argument("--output", help="directory for the capture or the replay evidence (default: the scratch root)")
     parser.add_argument("--keep", action="store_true", help="keep the helper's input and output of a passing replay")
     args = parser.parse_args()
     if args.list:

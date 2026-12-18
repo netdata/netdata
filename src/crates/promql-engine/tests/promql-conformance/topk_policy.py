@@ -10,7 +10,7 @@ from pathlib import Path
 
 import cursor_calls
 import topk_calls
-from build import directory
+from build import directory, scratch_root
 from compare import compare, labels
 from query import checked_candidate_packets
 
@@ -96,7 +96,7 @@ def capture(base):
     base = directory(base)
     inputs, _ = topk_calls.load_reference(base)
     declared, inner_inputs = declarations(inputs)
-    task = directory(tempfile.mkdtemp(prefix="topk-policy-source-", dir=directory(HERE / ".tmp")))
+    task = directory(tempfile.mkdtemp(prefix="topk-policy-source-", dir=scratch_root()))
     bindings = {name: cursor_calls.sha(base / name) for name in BINDINGS}
     expected = None
     for phase in ("inner", "outer"):

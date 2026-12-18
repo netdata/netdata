@@ -22,6 +22,7 @@ import pytest
 
 import c_embedding
 from conftest import CRATE, HERE, KnownFailure
+from build import scratch_root
 
 EMBEDDING = ("c_embedding", "abi3-rejection")
 # The rows of the table program, one test each. The program's --list must name the same rows.
@@ -237,4 +238,4 @@ def test_panic_abort_does_not_compile(toolbox):
     """The engine contains panics at its C boundary, which needs panic=unwind; another setting must not build."""
     if shutil.which("cargo") is None:
         pytest.skip("cargo is not installed")
-    c_embedding.check_abort_rejected(toolbox.scratch("panic-abort"), HERE / ".tmp", CRATE, dict(os.environ))
+    c_embedding.check_abort_rejected(toolbox.scratch("panic-abort"), scratch_root(), CRATE, dict(os.environ))

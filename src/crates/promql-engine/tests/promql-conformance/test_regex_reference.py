@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import regex_reference as reference
 from regex_capture import verify_extras
+from build import scratch_root
 
 
 def b(value):
@@ -111,8 +112,7 @@ class RegexReferenceTests(unittest.TestCase):
             reference.bindings([request])
 
     def test_source_digests_bytes_hooks_and_extra_files_are_required(self):
-        parent = reference.HERE / ".tmp"
-        parent.mkdir(exist_ok=True)
+        parent = scratch_root()
         task = Path(tempfile.mkdtemp(prefix="regex-validator-test-", dir=parent))
         manifests, baseline, hooks = {}, {}, {}
         for name, entries in reference.HOOKS.items():

@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from build import directory
+from build import directory, scratch_root
 from capture import verify_facade
 from compare import checked_results, compare
 from histogram_capture import COMMIT
@@ -36,7 +36,7 @@ def capture(upstream):
     digest = manifest_digest(manifest)
     if digest != input_ledger()["source_manifest_sha256"]:
         raise ValueError("original plural source pin changed")
-    task = directory(tempfile.mkdtemp(prefix="plural-histogram-capture-", dir=directory(HERE / ".tmp")))
+    task = directory(tempfile.mkdtemp(prefix="plural-histogram-capture-", dir=scratch_root()))
     private = task / "build-tmp"
     private.mkdir(mode=0o700)
     directory(private)
@@ -44,7 +44,7 @@ def capture(upstream):
     shutil.copy2(PROBE, probe)
     env = os.environ.copy() | {
         "GOMODCACHE": str(directory(source.parents[2])),
-        "GOCACHE": str(directory(HERE / ".tmp/go-build")),
+        "GOCACHE": str(scratch_root("go-build")),
         "GOPROXY": "off",
         "GOSUMDB": "off",
         "GOTOOLCHAIN": "local",
@@ -129,7 +129,7 @@ def qualify(reference, binary, page_size):
     if type(page_size) is not int or page_size < 1:
         raise ValueError("page size must be positive")
     dataset, requests, expected = load(reference)
-    task = directory(tempfile.mkdtemp(prefix="plural-histogram-compare-", dir=directory(HERE / ".tmp")))
+    task = directory(tempfile.mkdtemp(prefix="plural-histogram-compare-", dir=scratch_root()))
     rows = [{"op": "dataset", "dataset_id": "plural", "page_size": page_size, "dataset": dataset_hex(dataset)}]
     for request in requests:
         payload = request_hex(request, "plural")

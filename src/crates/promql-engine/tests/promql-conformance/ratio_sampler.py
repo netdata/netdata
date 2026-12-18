@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 
 import cursor_calls
-from build import directory, tool_path
+from build import directory, scratch_root, tool_path
 from capture import verify_facade
 from count_values_cases import FIRST, SECOND
 from histogram_reference import COMMIT, input_ledger
@@ -267,7 +267,7 @@ def qualify(reference, binary):
     binary = Path(binary).resolve(strict=True)
     digest = cursor_calls.sha(binary)
     task = directory(
-        tempfile.mkdtemp(prefix="ratio-sampler-compare-", dir=directory(HERE / ".tmp"))
+        tempfile.mkdtemp(prefix="ratio-sampler-compare-", dir=scratch_root())
     )
     (task / "requests.jsonl").write_text(
         "".join(json.dumps(row) + "\n" for row in candidate_packets(original))
@@ -311,7 +311,7 @@ def capture(upstream):
     if cursor_calls.manifest_digest(source) != input_ledger()["source_manifest_sha256"]:
         raise ValueError("original sampler source changed")
     task = directory(
-        tempfile.mkdtemp(prefix="ratio-sampler-capture-", dir=directory(HERE / ".tmp"))
+        tempfile.mkdtemp(prefix="ratio-sampler-capture-", dir=scratch_root())
     )
     helpers = helper_files()
     for name, raw in helpers.items():
@@ -324,7 +324,7 @@ def capture(upstream):
     private.mkdir(mode=0o700)
     env = os.environ.copy() | {
         "GOMODCACHE": str(directory(upstream.parents[2])),
-        "GOCACHE": str(directory(HERE / ".tmp/go-build")),
+        "GOCACHE": str(scratch_root("go-build")),
         "GOPROXY": "off",
         "GOSUMDB": "off",
         "GOTOOLCHAIN": "local",

@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import cursor_calls
 import ratio_sampler
-from build import directory
+from build import directory, scratch_root
 
 
 class SamplerCaptureTests(unittest.TestCase):
@@ -101,7 +101,7 @@ class SamplerCaptureTests(unittest.TestCase):
         self.task = directory(
             tempfile.mkdtemp(
                 prefix="sampler-capture-falsification-",
-                dir=directory(ratio_sampler.HERE / ".tmp"),
+                dir=scratch_root(),
             )
         )
         helpers = ratio_sampler.helper_files()

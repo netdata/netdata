@@ -11,6 +11,7 @@ from pathlib import Path
 import shlex
 import subprocess
 import tempfile
+from build import scratch_root
 
 HERE = Path(__file__).resolve().parent
 COMMIT = "5241a27fe3c6983549fccc32f6e65917408c63cd"
@@ -41,9 +42,7 @@ def main():
             depth -= 1
         end += 1
     original = source[begin:end]
-    parent = (HERE / ".tmp").resolve(strict=True)
-    if not parent.is_dir() or not parent.is_relative_to(HERE.resolve()) or len(parent.parts) < 4:
-        raise ValueError("invalid project capture directory")
+    parent = scratch_root()
     task = Path(tempfile.mkdtemp(prefix="api-limit-original-", dir=parent))
     inputs = [
         b"", b"0", b"-0", b"+0", b"1", b"+0007", b"-1", b"-0001", b"2147483648",

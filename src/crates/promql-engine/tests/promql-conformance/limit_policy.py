@@ -10,7 +10,7 @@ from pathlib import Path
 
 import cursor_calls
 import limit_calls
-from build import directory
+from build import directory, scratch_root
 from compare import compare, labels
 from query import checked_candidate_packets
 from topk_policy import BINDINGS, FILES, injected_inputs
@@ -95,7 +95,7 @@ def capture(base, sampler):
     inputs, _ = limit_calls.load_reference(base, sampler)
     declared, children = declarations(inputs)
     task = directory(
-        tempfile.mkdtemp(prefix="limits-policy-source-", dir=directory(HERE / ".tmp"))
+        tempfile.mkdtemp(prefix="limits-policy-source-", dir=scratch_root())
     )
     bindings = {name: cursor_calls.sha(base / name) for name in BINDINGS}
     expected = None

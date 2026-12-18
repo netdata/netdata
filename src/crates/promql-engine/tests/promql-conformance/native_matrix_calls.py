@@ -10,7 +10,7 @@ from copy import deepcopy
 from pathlib import Path
 
 import cursor_calls
-from build import directory
+from build import directory, scratch_root
 from compare import checked_results
 from native_matrix_cases import PANELS, cases
 from query import checked_candidate_ids, qualify_outputs, result_base64
@@ -228,7 +228,7 @@ def qualify(reference, binary, panel, page_size=1024):
     task = directory(
         tempfile.mkdtemp(
             prefix="native-matrix-" + panel + "-compare-",
-            dir=directory(cursor_calls.HERE / ".tmp"),
+            dir=scratch_root(),
         )
     )
     groups, packets = cursor_calls.candidate_packets(inputs, page_size)

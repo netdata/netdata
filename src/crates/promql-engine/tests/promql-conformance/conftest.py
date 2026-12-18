@@ -18,6 +18,7 @@ import sys
 import tempfile
 
 import pytest
+from build import scratch_root
 
 HERE = Path(__file__).resolve().parent
 CRATE = HERE.parents[1]
@@ -44,7 +45,10 @@ def pytest_addoption(parser):
                     help="the native libraries --promql-library needs, as rustc prints them for "
                          "--print native-static-libs; write it as --promql-link-libraries='-lm -ldl ...'")
     group.addoption("--promql-keep", action="store_true",
-                    help="keep what this run builds under .tmp (compiled C programs, their evidence)")
+                    help="keep what this run builds in the scratch directory (captures, evidence, C programs)")
+    group.addoption("--promql-scratch", default=os.environ.get("NETDATA_PROMQL_SCRATCH"),
+                    help="directory for everything the harness builds and captures; "
+                         "default: promql-conformance under cargo's target directory of the workspace")
     group.addoption("--promql-pages", default="1,17,1024",
                     help="page sizes the query replays use (default: 1,17,1024)")
 
@@ -66,6 +70,9 @@ def pytest_configure(config):
     except ValueError:
         raise pytest.UsageError("--promql-pages: expected comma-separated integers") from None
     config.promql_required = required
+    if config.getoption("--promql-scratch"):
+        # The scripts and helper programs this run starts, and the modules it imports, read the variable.
+        os.environ["NETDATA_PROMQL_SCRATCH"] = str(Path(config.getoption("--promql-scratch")).resolve())
 
 
 def pytest_generate_tests(metafunc):
@@ -116,7 +123,7 @@ class Toolbox:
     def scratch(self, name):
         """A fresh directory for what this run builds; removed when the run ends, unless --promql-keep."""
         if self._scratch is None:
-            self._scratch = Path(tempfile.mkdtemp(prefix="run-", dir=HERE / ".tmp"))
+            self._scratch = Path(tempfile.mkdtemp(prefix="run-", dir=scratch_root()))
         directory = self._scratch / name
         directory.mkdir()
         return directory
@@ -217,7 +224,7 @@ class Toolbox:
         cache, which is where GOTOOLCHAIN puts a toolchain. Entries are symlinks, except VERSION: the capture
         rejects symlinked source files.
         """
-        shadow = HERE / ".tmp" / f"goroot-{GO_VERSION}"
+        shadow = scratch_root() / f"goroot-{GO_VERSION}"
 
         def faithful(directory):
             try:
@@ -267,7 +274,7 @@ class Toolbox:
                                cwd=CRATE, env=self.env, capture_output=True, text=True)
         if build.returncode:
             return Broken("building the oracle failed:\n" + (build.stdout + build.stderr)[-4000:])
-        return {"source": source, "oracle": HERE / ".tmp/oracle", "modcache": go["modcache"]}
+        return {"source": source, "oracle": scratch_root() / "oracle", "modcache": go["modcache"]}
 
     def _find_testdata(self):
         override = os.environ.get("NETDATA_PROMQL_TESTDATA_DIR")
@@ -397,7 +404,6 @@ class Toolbox:
 
 @pytest.fixture(scope="session")
 def toolbox(pytestconfig):
-    (HERE / ".tmp").mkdir(exist_ok=True)
     toolbox = Toolbox(pytestconfig)
     yield toolbox
     toolbox.close()

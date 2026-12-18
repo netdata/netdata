@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import subprocess
 
-from build import directory
+from build import directory, scratch_root
 from parser import difference
 from regex_reference import load
 
@@ -53,12 +53,12 @@ def qualify(capture, binary):
                              "subject": case.get("subject"), "difference": diff})
         else:
             passed[case["mode"]] += 1
-    destination = HERE / ".tmp/regex-differences.json"
+    destination = scratch_root() / "regex-differences.json"
     destination.write_text(json.dumps(failures, indent=2)+"\n")
     print(json.dumps({"cases": len(cases), "exact_passed": len(cases)-len(failures), "failed": len(failures),
                       "mode_cases": totals, "mode_exact_passed": passed, "field_results": fields,
                       "first_failure_ids": [row["id"] for row in failures[:20]],
-                      "failure_report": ".tmp/regex-differences.json",
+                      "failure_report": str(destination),
                       "status": "Finite regex corpus qualification only; complete core gates remain required."}))
     if failures:
         raise SystemExit(1)

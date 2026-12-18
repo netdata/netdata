@@ -9,7 +9,7 @@ from pathlib import Path
 import shutil
 import tempfile
 
-from build import directory, run
+from build import directory, run, scratch_root
 from capture import verify_facade
 from upstream_inventory import inventory
 from regex_reference import (GRAFANA_COMMIT, PROMETHEUS_COMMIT, HOOKS, bindings, validate_cases)
@@ -32,9 +32,7 @@ def verify_extras(facade, manifest, extras):
 
 def capture(mod_cache):
     cache = directory(mod_cache)
-    parent = HERE / ".tmp"
-    parent.mkdir(exist_ok=True)
-    directory(parent)
+    parent = scratch_root()
     task = directory(tempfile.mkdtemp(prefix="regex-capture-", dir=parent))
     request_bytes = reference_json.fixture_path("regex-requests.json").read_bytes()
     requests = json.loads(request_bytes)

@@ -6,7 +6,7 @@ import unittest
 from copy import deepcopy
 from unittest.mock import patch
 
-from build import directory
+from build import directory, scratch_root
 from cursor_calls import (
     COMMIT,
     HERE,
@@ -46,7 +46,7 @@ class CursorCaptureTests(unittest.TestCase):
             for index in range(2)
         ]
         self.source = {"promql/engine.go": "0" * 64}
-        self.task = directory(tempfile.mkdtemp(prefix="cursor-capture-falsification-", dir=directory(HERE / ".tmp")))
+        self.task = directory(tempfile.mkdtemp(prefix="cursor-capture-falsification-", dir=scratch_root()))
         for name, raw in helper_files().items():
             path = self.task / name
             path.parent.mkdir(parents=True, exist_ok=True)

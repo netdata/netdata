@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import tempfile
 
-from build import directory
+from build import directory, scratch_root
 from capture import verify_facade
 from compare import checked_results, compare
 from float_literals import SOURCES as FLOAT_SOURCES
@@ -61,7 +61,7 @@ def runtime_sources(root):
 
 
 def task_directory(prefix):
-    return directory(tempfile.mkdtemp(prefix=prefix, dir=directory(HERE / ".tmp")))
+    return directory(tempfile.mkdtemp(prefix=prefix, dir=scratch_root()))
 
 
 def run(command, task, name, env=None):
@@ -85,7 +85,7 @@ def capture(upstream):
     before = owners()
     env = os.environ.copy() | {
         "GOMODCACHE": str(directory(source.parents[2])),
-        "GOCACHE": str(directory(HERE / ".tmp/go-build")),
+        "GOCACHE": str(scratch_root("go-build")),
         "GOPROXY": "off",
         "GOSUMDB": "off",
         "GOTOOLCHAIN": "local",

@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from build import directory, module_cache, tool_path
+from build import directory, module_cache, scratch_root, tool_path
 from capture import verify_facade
 from float_literals import COMMIT, decode, digest, invoke
 from float_text import GO_SOURCES, PROMETHEUS_COMMIT, PROMETHEUS_SOURCES
@@ -29,8 +29,7 @@ REQUIRED = {"histogram_annotations.go", "histogram_annotations_cases.py", "histo
 
 
 def capture(mod_cache=None):
-    parent = HERE / ".tmp"
-    parent.mkdir(exist_ok=True)
+    parent = scratch_root()
     task = directory(tempfile.mkdtemp(prefix="histogram-annotations-capture-", dir=directory(parent)))
     private = task / "tmp"
     private.mkdir(mode=0o700)
@@ -130,7 +129,7 @@ def load(task):
 def compare(reference, binary):
     requests, expected = load(reference)
     binary = Path(binary).expanduser().resolve(strict=True)
-    task = directory(tempfile.mkdtemp(prefix="histogram-annotations-compare-", dir=directory(HERE / ".tmp")))
+    task = directory(tempfile.mkdtemp(prefix="histogram-annotations-compare-", dir=scratch_root()))
     payload = "".join(
         f"{r['id']}\ta\t0\t{json.dumps(r, separators=(',', ':')).encode().hex()}\n" for r in requests
     ).encode()

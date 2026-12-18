@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import subprocess
 
-from build import directory
+from build import directory, scratch_root
 from capture import validate_frontend
 
 HERE = Path(__file__).resolve().parent
@@ -72,7 +72,7 @@ def qualify(capture_directory, binary):
               "status": ("Captured expression table matches; complete regex/profile/evaluator gates remain required."
                          if not failures else "Incomplete: every captured AST/error mismatch remains required."),
               "failures": failures}
-    private = HERE / ".tmp/parser-differences.json"
+    private = scratch_root() / "parser-differences.json"
     private.write_text(json.dumps(report, indent=2)+"\n")
     print(json.dumps({key: value for key, value in report.items() if key != "failures"}
                      | {"failing_ids": [failure["id"] for failure in failures]}))

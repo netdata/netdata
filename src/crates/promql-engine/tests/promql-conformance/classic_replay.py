@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from build import directory
+from build import directory, scratch_root
 from capture import verify_facade
 from classic_reference import load as load_classic
 from classic_reference import validate_outcome
@@ -28,9 +28,9 @@ def capture(mod_cache):
     manifest = verify_facade(source, source)
     if digest(manifest) != input_ledger()["source_manifest_sha256"]:
         raise ValueError("original replay module pin changed")
-    task = directory(tempfile.mkdtemp(prefix="classic-replay-capture-", dir=directory(HERE / ".tmp")))
+    task = directory(tempfile.mkdtemp(prefix="classic-replay-capture-", dir=scratch_root()))
     env = os.environ.copy()
-    env.update(GOMODCACHE=str(cache), GOCACHE=str(HERE / ".tmp/go-build"), GOPROXY="off", GOSUMDB="off",
+    env.update(GOMODCACHE=str(cache), GOCACHE=str(scratch_root() / "go-build"), GOPROXY="off", GOSUMDB="off",
                GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="-mod=readonly", GOAMD64="v1")
     profile = json.loads(subprocess.check_output(["go", "env", "-json", *PROFILE], cwd=HERE / "oracle", env=env))
     if profile != PROFILE:
@@ -182,7 +182,7 @@ def compare_outcomes(cases, output):
 def compare(reference, supplement, binary):
     cases = single_calls(load_classic(reference)[0]) + load_supplement(supplement)
     binary = Path(binary).resolve(strict=True)
-    task = directory(tempfile.mkdtemp(prefix="classic-replay-compare-", dir=directory(HERE / ".tmp")))
+    task = directory(tempfile.mkdtemp(prefix="classic-replay-compare-", dir=scratch_root()))
     payload = "".join(json.dumps({"id": row["id"], "mode": "classic-replay", "borrowed": True,
                                   "request": row["request"]}, separators=(",", ":")) + "\n" for row in cases)
     (task / "requests.jsonl").write_text(payload)

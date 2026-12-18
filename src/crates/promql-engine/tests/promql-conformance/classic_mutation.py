@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from build import directory
+from build import directory, scratch_root
 from classic import compare_outcomes
 from classic_reference import load
 
@@ -45,7 +45,7 @@ def qualify(reference, binary):
     binary = Path(binary).resolve(strict=True)
     original, counts = load(reference)
     cases = quantile_runs(original)
-    task = directory(tempfile.mkdtemp(prefix="classic-mutation-compare-", dir=directory(HERE / ".tmp")))
+    task = directory(tempfile.mkdtemp(prefix="classic-mutation-compare-", dir=scratch_root()))
     payload = [{"id": row["id"], "mode": "classic-mutating-replay", "borrowed": True,
                 "request": {"buckets": row["request"]["buckets"],
                             "quantiles": [op["quantile"] for op in row["request"]["operations"]]}}

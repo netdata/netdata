@@ -12,7 +12,7 @@ from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
 
-from build import directory
+from build import directory, scratch_root
 from capture import HERE, source_commands, validate_evaluation, verify_facade
 from compare import checked_results, compare
 from upstream_inventory import REFERENCE, inventory
@@ -293,7 +293,7 @@ def qualify(capture, upstream, oracle, binary, page_size=1024):
     capture, upstream, hashes, entries, counts = load(capture, upstream)
     oracle = Path(oracle).expanduser().resolve(strict=True)
     binary = Path(binary).expanduser().resolve(strict=True)
-    parent = directory(HERE / ".tmp")
+    parent = scratch_root()
     task = directory(tempfile.mkdtemp(prefix="query-compare-", dir=parent))
     numeric_contracts(entries, oracle, task)
     grouped = defaultdict(list)
@@ -338,7 +338,7 @@ def qualify(capture, upstream, oracle, binary, page_size=1024):
                 "open": len(report["open"]),
                 "open_reasons": reasons,
                 "bitwise_differences": len(report["bitwise_differences"]),
-                "evidence": task.relative_to(HERE.parent.parent).as_posix(),
+                "evidence": str(task),
             }
         ),
         flush=True,
