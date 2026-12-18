@@ -3,20 +3,14 @@
 package ntpd
 
 import (
-	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
-	"maps"
 	"math"
 	"net"
 	"os"
 	"slices"
-	"strings"
 	"testing"
 	"time"
-
-	"github.com/facebook/time/ntp/control"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -412,62 +406,6 @@ func (f *fakeNTPD) peerVariables(assocID uint16) (map[string]string, error) {
 }
 
 func (f *fakeNTPD) close() { f.closed++ }
-
-// serveNTPD answers NTP control messages with the variables of daemon on a local UDP port and returns its address.
-// It only reads daemon, which must not change while it serves.
-func serveNTPD(t *testing.T, daemon *fakeNTPD) string {
-	t.Helper()
-	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = conn.Close() })
-
-	go func() {
-		buf := make([]byte, 1024)
-		for {
-			n, from, err := conn.ReadFrom(buf)
-			if err != nil {
-				return
-			}
-			var req control.NTPControlMsgHead
-			if binary.Read(bytes.NewReader(buf[:n]), binary.BigEndian, &req) != nil {
-				continue
-			}
-			_, _ = conn.WriteTo(controlResponse(daemon, req), from)
-		}
-	}()
-
-	return conn.LocalAddr().String()
-}
-
-func controlResponse(daemon *fakeNTPD, req control.NTPControlMsgHead) []byte {
-	var data []byte
-	switch req.GetOperation() {
-	case control.OpReadStatus:
-		// Unsorted, as ntpd does not promise an order.
-		for _, id := range slices.Backward(daemon.assocs) {
-			data = binary.BigEndian.AppendUint16(data, id)
-			data = binary.BigEndian.AppendUint16(data, 0)
-		}
-	case control.OpReadVariables:
-		vars := daemon.system
-		if req.AssociationID != 0 {
-			vars = daemon.peers[req.AssociationID]
-		}
-		var pairs []string
-		for _, k := range slices.Sorted(maps.Keys(vars)) {
-			pairs = append(pairs, k+"="+vars[k])
-		}
-		data = []byte(strings.Join(pairs, ", "))
-	}
-
-	resp := req
-	resp.REMOp = control.MakeREMOp(true, false, false, int(req.GetOperation()))
-	resp.Count = uint16(len(data))
-	var out bytes.Buffer
-	_ = binary.Write(&out, binary.BigEndian, resp)
-	out.Write(data)
-	return out.Bytes()
-}
 
 func readFile(t *testing.T, path string) []byte {
 	t.Helper()
