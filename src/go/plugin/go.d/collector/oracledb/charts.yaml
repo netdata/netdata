@@ -130,10 +130,12 @@ groups:
                 name: sql_resp_time
                 options:
                   divisor: 100000
+          # The rate of the time waited, in centiseconds, divided by 100 is the average number of sessions waiting.
           - context: wait_class_wait_time
-            title: Wait Class Wait Time
-            units: milliseconds
+            title: Average Waiting Sessions
+            units: sessions
             priority: 70009
+            algorithm: incremental
             instances:
               by_labels: [wait_class]
             lifecycle:
@@ -142,7 +144,7 @@ groups:
               - selector: wait_class_wait_time
                 name: wait_time
                 options:
-                  divisor: 1000
+                  divisor: 100
           - context: enqueue_timeouts
             id: enqueue_timeouts
             title: Enqueue Timeouts
@@ -251,8 +253,8 @@ groups:
           - sysmetric_cursor_hit_ratio
           - sysmetric_library_hit_ratio
           - sysmetric_row_hit_ratio
-          - sysmetric_blocks_corrupted
-          - sysmetric_blocks_lost
+          - sysstat_gc_blocks_corrupted
+          - sysstat_gc_blocks_lost
         charts:
           - context: cache_hit_ratio
             id: cache_hit_ratio
@@ -283,11 +285,7 @@ groups:
             priority: 70017
             algorithm: incremental
             dimensions:
-              - selector: sysmetric_blocks_corrupted
+              - selector: sysstat_gc_blocks_corrupted
                 name: corrupted
-                options:
-                  divisor: 1000
-              - selector: sysmetric_blocks_lost
+              - selector: sysstat_gc_blocks_lost
                 name: lost
-                options:
-                  divisor: 1000

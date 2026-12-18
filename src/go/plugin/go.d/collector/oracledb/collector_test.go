@@ -122,8 +122,6 @@ func TestCollector_Collect(t *testing.T) {
 		"sysmetric_buffer_hit_ratio":          100000,
 		"sysmetric_cursor_hit_ratio":          377385,
 		"sysmetric_wait_time_ratio":           0,
-		"sysmetric_blocks_corrupted":          0,
-		"sysmetric_blocks_lost":               0,
 		"sysmetric_library_hit_ratio":         98779,
 		"sysmetric_row_hit_ratio":             99640,
 		"sysmetric_sql_response_time":         247,
@@ -144,6 +142,8 @@ func TestCollector_Collect(t *testing.T) {
 		"sysstat_short_scans":                 798515,
 		"sysstat_commits":                     16056,
 		"sysstat_rollbacks":                   2,
+		"sysstat_gc_blocks_corrupted":         0,
+		"sysstat_gc_blocks_lost":              0,
 		"tablespace_avail/SYSAUX":             33662762496,
 		"tablespace_used/SYSAUX":              697237504,
 		"tablespace_utilization/SYSAUX":       2029,
@@ -157,15 +157,14 @@ func TestCollector_Collect(t *testing.T) {
 		"tablespace_used/USERS":               2818048,
 		"tablespace_utilization/USERS":        8,
 		"wait_class_wait_time/Administrative": 0,
-		"wait_class_wait_time/Application":    0,
 		"wait_class_wait_time/Commit":         0,
-		"wait_class_wait_time/Concurrency":    0,
-		"wait_class_wait_time/Configuration":  0,
+		"wait_class_wait_time/Concurrency":    87,
+		"wait_class_wait_time/Configuration":  101,
 		"wait_class_wait_time/Network":        0,
-		"wait_class_wait_time/Other":          0,
-		"wait_class_wait_time/Scheduler":      0,
-		"wait_class_wait_time/System I/O":     4,
-		"wait_class_wait_time/User I/O":       0,
+		"wait_class_wait_time/Other":          899,
+		"wait_class_wait_time/Scheduler":      923,
+		"wait_class_wait_time/System I/O":     2,
+		"wait_class_wait_time/User I/O":       43,
 	}, readings(c))
 	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 }
@@ -257,7 +256,7 @@ func TestCollector_AbortAndRecover(t *testing.T) {
 			prepare: func(t *testing.T, m sqlmock.Sqlmock) {
 				mockExpect(t, m, querySysMetrics, nil)
 				mockExpect(t, m, querySysStat, dataVer2130XESysStat)
-				mockExpect(t, m, queryWaitClass, []byte("WAIT_CLASS|WAIT_TIME\nCommit|NaN"))
+				mockExpect(t, m, queryWaitClass, []byte("WAIT_CLASS|TIME_WAITED\nCommit|NaN"))
 			},
 			wantErr: "non-finite",
 		},
@@ -302,6 +301,58 @@ func TestCollector_AbortAndRecover(t *testing.T) {
 	}
 }
 
+func TestCollector_SysMetricsContainer(t *testing.T) {
+	for name, tt := range map[string]struct {
+		version     string
+		containerID string // empty: the container is not queried
+		wantQuery   string
+	}{
+		"11g":                  {version: "11.2.0.4.0", wantQuery: querySysMetrics},
+		"12.1 PDB":             {version: "12.1.0.2.0", wantQuery: querySysMetrics},
+		"12.2 non-CDB":         {version: "12.2.0.1.0", containerID: "0", wantQuery: querySysMetrics},
+		"19c CDB root":         {version: "19.0.0.0.0", containerID: "1", wantQuery: querySysMetrics},
+		"12.2 PDB":             {version: "12.2.0.1.0", containerID: "3", wantQuery: queryConSysMetrics},
+		"23ai PDB":             {version: "23.0.0.0.0", containerID: "3", wantQuery: queryConSysMetrics},
+		"unrecognized version": {version: "unknown", wantQuery: querySysMetrics},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, m := mockCollector(t)
+			c.sysMetricsQuery = ""
+			mockExpect(t, m, queryVersion, []byte("VERSION\n"+tt.version))
+			if tt.containerID != "" {
+				mockExpect(t, m, queryContainerID, []byte("CON_ID\n"+tt.containerID))
+			}
+			mockExpect(t, m, tt.wantQuery, dataVer2130XESysMetric)
+			mockExpect(t, m, querySysStat, dataVer2130XESysStat)
+			mockExpect(t, m, queryWaitClass, dataVer2130XEWaitClass)
+			mockExpect(t, m, queryTablespace, dataVer2130XETablespace)
+			require.NoError(t, collectCycle(c, t.Context()))
+
+			// The choice holds for the life of the job.
+			mockExpect(t, m, tt.wantQuery, dataVer2130XESysMetric)
+			mockExpect(t, m, querySysStat, dataVer2130XESysStat)
+			mockExpect(t, m, queryWaitClass, dataVer2130XEWaitClass)
+			mockExpect(t, m, queryTablespace, dataVer2130XETablespace)
+			require.NoError(t, collectCycle(c, t.Context()))
+		})
+	}
+
+	t.Run("failure retries", func(t *testing.T) {
+		c, m := mockCollector(t)
+		c.sysMetricsQuery = ""
+		m.ExpectQuery(queryVersion).WillReturnError(errors.New("access denied"))
+		require.ErrorContains(t, collectCycle(c, t.Context()), "read version: access denied")
+
+		mockExpect(t, m, queryVersion, []byte("VERSION\n21.0.0.0.0"))
+		mockExpect(t, m, queryContainerID, []byte("CON_ID\n3"))
+		mockExpect(t, m, queryConSysMetrics, dataVer2130XESysMetric)
+		mockExpect(t, m, querySysStat, dataVer2130XESysStat)
+		mockExpect(t, m, queryWaitClass, dataVer2130XEWaitClass)
+		mockExpect(t, m, queryTablespace, dataVer2130XETablespace)
+		require.NoError(t, collectCycle(c, t.Context()))
+	})
+}
+
 func TestCollector_Cancelled(t *testing.T) {
 	c, _ := mockCollector(t)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -316,6 +367,8 @@ func mockCollector(t *testing.T) (*Collector, sqlmock.Sqlmock) {
 	c := New()
 	c.DSN = "oracle://test@localhost:1521/XE"
 	c.db = db
+	// TestCollector_SysMetricsContainer covers choosing the system metrics view.
+	c.sysMetricsQuery = querySysMetrics
 	t.Cleanup(func() {
 		m.ExpectClose()
 		c.Cleanup(t.Context())
