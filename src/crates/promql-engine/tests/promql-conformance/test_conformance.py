@@ -35,13 +35,21 @@ STALE_FAULTS = ("its storage-fault cases follow Prometheus's Seek and Next calls
 ORACLE_DIGEST = ("it pins the SHA-256 of the oracle binary, which embeds the build paths and the git revision and "
                  "so differs on every machine")
 REMOVED_SOURCES = "it hashes engine source files that were removed with the legacy evaluators"
-UNSUPPORTED_PARAMETER = ("the engine answers 'does not cover this expression' for scalar(<range function>(v[d] @ t)) "
-                         "as an aggregation parameter, and the script aborts on that answer")
+SELECTION = ("the engine answers 'does not cover this expression' for scalar(<range function>(v[d] @ t)) as the "
+             "parameter; count_values's 64-bit hash rule reaches these operators; an aggregation over a vector fixed "
+             "in time is evaluated at every step; some storage-fault cases are stale; the script also fails instant "
+             "answers whose rows only come in another order; and Prometheus's own answer to {} cases changes from "
+             "one capture to the next (Go map order), so the failure count is a range")
 
 
-def failing(count):
-    """The summary a comparison prints when exactly this many cases fail. A different count is a real failure."""
-    return rf'"(failures|failed)": {count}\b'
+def failing(count, unsupported=0):
+    """The summary a comparison prints when exactly this many cases fail. A different count is a real failure.
+
+    count is a number, or a (low, high) range when Prometheus's own answers vary between captures. A summary that
+    also counts "unsupported" answers must show exactly that many.
+    """
+    counts = "|".join(map(str, range(count[0], count[1] + 1))) if isinstance(count, tuple) else str(count)
+    return rf'"(failures|failed)": ({counts})(, "unsupported": {unsupported}\b|(?!\d|, "unsupported"))'
 
 
 @dataclass(frozen=True)
@@ -145,16 +153,19 @@ GROUPS = [
     calls("matrix_reader_calls", "--roster", "zero", name="matrix_reader_calls[zero]"),
     *(calls("matrix_reader_calls", "--roster", roster, name=f"matrix_reader_calls[{roster}]", broken=STALE_FAULTS,
             symptom=failing(count)) for roster, count in (("ordinary", 250), ("clipped", 88), ("timestamp", 28))),
-    calls("count_values_calls", symptom=failing(10), broken=STALE_FAULTS + "; and count_values treats label sets that share one 64-bit "
-          "hash as duplicates, which differs from Prometheus"),
-    calls("scheduled_selector_calls", symptom="canonical row order differs", broken="the engine returns two series where Prometheus merges series that end "
-          "with the same labels at different times, and keeps a __name__ written by a label function through "
-          "later arithmetic"),
-    calls("plural_histogram", symptom=failing(4), broken="the engine drops the annotations when histogram_quantiles fails on an empty "
-          "destination label name"),
-    calls("topk_calls", symptom="candidate cursor result is incomplete or unsupported", broken=UNSUPPORTED_PARAMETER),
-    calls("quantile_aggregate_calls", symptom="candidate cursor result is incomplete or unsupported", broken=UNSUPPORTED_PARAMETER),
-    calls("limit_calls", "--sampler-reference", "{capture:ratio_sampler}", symptom="candidate cursor result is incomplete or unsupported", broken=UNSUPPORTED_PARAMETER),
+    calls("count_values_calls", symptom=failing(10),
+          broken=STALE_FAULTS + "; and count_values treats label sets that share one 64-bit hash as duplicates, "
+          "which differs from Prometheus"),
+    calls("scheduled_selector_calls", symptom="canonical row order differs",
+          broken="the engine returns two series where Prometheus merges series that end with the same labels at "
+          "different times, and keeps a __name__ written by a label function through later arithmetic"),
+    calls("plural_histogram", symptom=failing(4),
+          broken="the engine drops the annotations when histogram_quantiles fails on an empty destination label "
+          "name"),
+    calls("topk_calls", symptom=failing((176, 197), unsupported=40), broken=SELECTION.format(21)),
+    calls("quantile_aggregate_calls", symptom=failing((123, 125), unsupported=20), broken=SELECTION.format(2)),
+    calls("limit_calls", "--sampler-reference", "{capture:ratio_sampler}", symptom=failing((323, 328), unsupported=20),
+          broken=SELECTION.format(5)),
     calls("info_calls", capture=("--capture", "--upstream", "{upstream}", "--oracle", "{oracle}"),
           symptom="canonical original query binary changed", broken=ORACLE_DIGEST),
     calls("histogram_calls", capture=("--capture", "--upstream", "{upstream}", "--oracle", "{oracle}"),

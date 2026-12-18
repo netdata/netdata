@@ -1,5 +1,6 @@
 """Falsify cursor capture owners, fault context and complete result packets."""
 import json
+import subprocess
 import tempfile
 import unittest
 from copy import deepcopy
@@ -16,6 +17,7 @@ from cursor_calls import (
     helper_files,
     load_reference,
     manifest_digest,
+    qualify,
     sha,
     wire_request,
 )
@@ -99,6 +101,22 @@ class CursorCaptureTests(unittest.TestCase):
         changed["cases"][0]["request"].pop("subquery_step_ms")
         with self.assertRaises(ValueError):
             checked_original(changed, self.inputs)
+
+    def test_unsupported_and_differing_answers_are_reported_per_case(self):
+        differing = empty_result("case-1") | {"kind": "scalar", "rows": [
+            {"labels": [], "points": [{"time_ms": 1000, "kind": "float", "float": "3ff0000000000000"}]}]}
+        answers = [{"dataset_id": "case-0"}, {"id": "case-0", "unsupported": b"selector".hex(), "observations": {}},
+                   {"dataset_id": "case-1"}, {"id": "case-1", "result": differing}]
+
+        def helper(command, stdout, **options):
+            stdout.write("".join(json.dumps(row) + "\n" for row in answers).encode())
+            return subprocess.CompletedProcess(command, 0)
+
+        report = qualify(self.task, self.task / "cursor-oracle", 17, self.inputs, process_runner=helper)
+        self.assertEqual(report["open"], {"case-0": "c2VsZWN0b3I="})
+        self.assertEqual(list(report["semantic_failures"]), ["case-1"])
+        self.assertEqual([row["status"] for row in report["dispositions"]], ["open", "fail"])
+        self.assertFalse(report["semantic_pass"] or report["bitwise_pass"])
 
     def test_explicit_expression_cases_bind_inputs_without_loading_the_legacy_roster(self):
         with patch("cursor_calls.cases", side_effect=AssertionError("legacy cases loaded")):

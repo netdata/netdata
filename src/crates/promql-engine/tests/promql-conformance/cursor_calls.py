@@ -3,19 +3,21 @@
 import reference_json
 
 import argparse
+import base64
 import hashlib
 import json
 import os
 import subprocess
 import tempfile
+from collections import Counter
 from copy import deepcopy
 from pathlib import Path
 
 from build import directory, tool_path
 from capture import verify_facade
-from compare import checked_results, compare
+from compare import checked_results
 from histogram_reference import COMMIT, MODULE, input_ledger
-from query import checked_candidate_packets, dataset_hex, request_hex
+from query import checked_candidate_ids, dataset_hex, qualify_outputs, request_hex
 
 HERE = Path(__file__).resolve().parent
 INPUT_SHA256 = "8e571234c7f841b4c89059dc2934981869968bb87bb1017cc0d1f53444b9186d"
@@ -402,18 +404,18 @@ def qualify(
     responses = [
         json.loads(line) for line in (task / "candidate.jsonl").read_text().splitlines()
     ]
-    actual = checked_candidate_packets(responses, groups, "cursor")
-    report = compare(
-        expected,
-        actual,
+    # An "unsupported" answer is an outcome of its case, not a broken replay.
+    report, _ = qualify_outputs(
         [
             {
-                "id": row["request"]["id"],
-                "ordered": query_order(ordered, row["request"]),
+                "request": row["request"],
+                "result": result,
+                "source_command": {"ordered": query_order(ordered, row["request"])},
                 "exact_numeric": exact_numeric,
             }
-            for row in inputs
+            for row, result in zip(inputs, expected["results"], strict=True)
         ],
+        checked_candidate_ids(responses, groups, "cursor"),
     )
     report.update(
         cases=len(inputs),
@@ -429,6 +431,11 @@ def qualify(
             {key: report[key] for key in ("cases", "semantic_pass", "bitwise_pass")}
             | {
                 "failures": len(report["semantic_failures"]),
+                "unsupported": len(report["open"]),
+                "unsupported_reasons": Counter(
+                    base64.b64decode(reason).decode("utf-8", errors="backslashreplace")
+                    for reason in report["open"].values()
+                ),
                 "paired_bits": len(report["bitwise_differences"]),
                 "evidence": str(task),
             }
