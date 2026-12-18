@@ -232,82 +232,82 @@ modules:
               unit: requests/s
               chart_type: stacked
               dimensions:
-                - name: db_reads
-                - name: db_writes
-                - name: view_reads
+                - name: DB reads
+                - name: DB writes
+                - name: View reads
             - name: couchdb.request_methods
               description: HTTP request methods
               unit: requests/s
               chart_type: stacked
               dimensions:
-                - name: copy
-                - name: delete
-                - name: get
-                - name: head
-                - name: options
-                - name: post
-                - name: put
+                - name: COPY
+                - name: DELETE
+                - name: GET
+                - name: HEAD
+                - name: OPTIONS
+                - name: POST
+                - name: PUT
             - name: couchdb.response_codes
               description: HTTP response status codes
               unit: responses/s
               chart_type: stacked
               dimensions:
-                - name: "200"
-                - name: "201"
-                - name: "202"
-                - name: "204"
-                - name: "206"
-                - name: "301"
-                - name: "302"
-                - name: "304"
-                - name: "400"
-                - name: "401"
-                - name: "403"
-                - name: "404"
-                - name: "406"
-                - name: "409"
-                - name: "412"
-                - name: "413"
-                - name: "414"
-                - name: "415"
-                - name: "416"
-                - name: "417"
-                - name: "500"
-                - name: "501"
-                - name: "503"
+                - name: 200 OK
+                - name: 201 Created
+                - name: 202 Accepted
+                - name: 204 No Content
+                - name: 206 Partial Content
+                - name: 301 Moved Permanently
+                - name: 302 Found
+                - name: 304 Not Modified
+                - name: 400 Bad Request
+                - name: 401 Unauthorized
+                - name: 403 Forbidden
+                - name: 404 Not Found
+                - name: 406 Not Acceptable
+                - name: 409 Conflict
+                - name: 412 Precondition Failed
+                - name: 413 Request Entity Too Long
+                - name: 414 Request URI Too Long
+                - name: 415 Unsupported Media Type
+                - name: 416 Requested Range Not Satisfiable
+                - name: 417 Expectation Failed
+                - name: 500 Internal Server Error
+                - name: 501 Not Implemented
+                - name: 503 Service Unavailable
             - name: couchdb.response_code_classes
               description: HTTP response status code classes
               unit: responses/s
               chart_type: stacked
               dimensions:
-                - name: 2xx
-                - name: 3xx
-                - name: 4xx
-                - name: 5xx
+                - name: 2xx Success
+                - name: 3xx Redirection
+                - name: 4xx Client error
+                - name: 5xx Server error
             - name: couchdb.active_tasks
               description: Active task breakdown
               unit: tasks
               chart_type: stacked
               dimensions:
-                - name: indexer
-                - name: db_compaction
-                - name: replication
-                - name: view_compaction
+                - name: Indexer
+                - name: DB Compaction
+                - name: Replication
+                - name: View Compaction
             - name: couchdb.replicator_jobs
               description: Replicator job breakdown
               unit: jobs
               chart_type: stacked
               dimensions:
-                - name: running
-                - name: pending
-                - name: crashed
-                - name: internal_replication_jobs
+                - name: Running
+                - name: Pending
+                - name: Crashed
+                - name: Internal replication jobs
             - name: couchdb.open_files
               description: Open files
               unit: files
               chart_type: line
               dimensions:
-                - name: files
+                - name: "# files"
             - name: couchdb.erlang_vm_memory
               description: Erlang VM memory usage
               unit: B
@@ -324,35 +324,35 @@ modules:
               unit: processes
               chart_type: line
               dimensions:
-                - name: os_procs
-                - name: erl_procs
+                - name: OS procs
+                - name: erl procs
             - name: couchdb.peakmsgqueue
               description: Peak message queue size
               unit: messages
               chart_type: line
               dimensions:
-                - name: peak_size
+                - name: peak size
             - name: couchdb.reductions
               description: Erlang reductions
               unit: reductions
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: reductions
             - name: couchdb.db_sizes_file
               description: Database sizes (file)
-              unit: KiB
+              unit: B
               chart_type: line
               dimensions:
                 - name: a dimension per database
             - name: couchdb.db_sizes_external
               description: Database sizes (external)
-              unit: KiB
+              unit: B
               chart_type: line
               dimensions:
                 - name: a dimension per database
             - name: couchdb.db_sizes_active
               description: Database sizes (active)
-              unit: KiB
+              unit: B
               chart_type: line
               dimensions:
                 - name: a dimension per database
