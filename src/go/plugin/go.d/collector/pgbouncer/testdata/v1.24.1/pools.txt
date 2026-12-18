@@ -1,0 +1,5 @@
+ database  |   user    | cl_active | cl_waiting | cl_active_cancel_req | cl_waiting_cancel_req | sv_active | sv_active_cancel | sv_being_canceled | sv_idle | sv_used | sv_tested | sv_login | maxwait | maxwait_us |  pool_mode  | load_balance_hosts
+-----------+-----------+-----------+------------+----------------------+-----------------------+-----------+------------------+-------------------+---------+---------+-----------+----------+---------+------------+-------------+--------------------
+ app       | alice     |         1 |          1 |                    1 |                     2 |         1 |                1 |                 0 |       0 |       0 |         0 |        0 |       9 |     127514 | transaction |
+ app       | bob       |         1 |          1 |                    0 |                     0 |         1 |                0 |                 0 |       0 |       0 |         0 |        0 |       5 |     919453 | transaction |
+ pgbouncer | pgbouncer |         1 |          0 |                    0 |                     0 |         0 |                0 |                 0 |       0 |       0 |         0 |        0 |       0 |          0 | statement   |

@@ -4,8 +4,15 @@
 
 package fail2ban
 
-func (c *Collector) initFail2banClientCliExec() (fail2banClientCli, error) {
-	f2bClientExec := newFail2BanClientCliExec(c.Timeout.Duration(), c.Logger)
+import "os"
 
-	return f2bClientExec, nil
+func (c *Collector) initFail2banClient() fail2banClient {
+	// The setup of a containerized Agent mounts the /var/run directory of the host here.
+	_, err := os.Stat("/host/var/run")
+
+	return &ndsudoFail2banClient{
+		Logger:        c.Logger,
+		timeout:       c.Timeout.Duration(),
+		useHostSocket: err == nil,
+	}
 }

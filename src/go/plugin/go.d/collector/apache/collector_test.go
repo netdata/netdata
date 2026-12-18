@@ -4,12 +4,15 @@ package apache
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/pkg/web"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
@@ -20,23 +23,22 @@ var (
 	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
 	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
 
-	dataSimpleStatusMPMEvent, _     = os.ReadFile("testdata/simple-status-mpm-event.txt")
-	dataExtendedStatusMPMEvent, _   = os.ReadFile("testdata/extended-status-mpm-event.txt")
-	dataExtendedStatusMPMPrefork, _ = os.ReadFile("testdata/extended-status-mpm-prefork.txt")
-	dataLighttpdStatus, _           = os.ReadFile("testdata/lighttpd-status.txt")
+	dataEventStatus, _           = os.ReadFile("testdata/simple-status-mpm-event.txt")
+	dataEventExtendedStatus, _   = os.ReadFile("testdata/extended-status-mpm-event.txt")
+	dataPreforkExtendedStatus, _ = os.ReadFile("testdata/extended-status-mpm-prefork.txt")
+	dataLighttpdStatus, _        = os.ReadFile("testdata/lighttpd-status.txt")
 )
 
 func Test_testDataIsValid(t *testing.T) {
 	for name, data := range map[string][]byte{
-		"dataConfigJSON":               dataConfigJSON,
-		"dataConfigYAML":               dataConfigYAML,
-		"dataSimpleStatusMPMEvent":     dataSimpleStatusMPMEvent,
-		"dataExtendedStatusMPMEvent":   dataExtendedStatusMPMEvent,
-		"dataExtendedStatusMPMPrefork": dataExtendedStatusMPMPrefork,
-		"dataLighttpdStatus":           dataLighttpdStatus,
+		"dataConfigJSON":            dataConfigJSON,
+		"dataConfigYAML":            dataConfigYAML,
+		"dataEventStatus":           dataEventStatus,
+		"dataEventExtendedStatus":   dataEventExtendedStatus,
+		"dataPreforkExtendedStatus": dataPreforkExtendedStatus,
+		"dataLighttpdStatus":        dataLighttpdStatus,
 	} {
-		require.NotNil(t, data, name)
-
+		require.NotEmpty(t, data, name)
 	}
 }
 
@@ -46,301 +48,202 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
-		wantFail bool
-		config   Config
+		prepare func(*Collector)
+		wantErr bool
 	}{
-		"success with default": {
-			wantFail: false,
-			config:   New().Config,
+		"default config": {prepare: func(*Collector) {}},
+		"no URL": {
+			prepare: func(c *Collector) { c.URL = "" },
+			wantErr: true,
 		},
-		"success when URL has no wantMetrics suffix": {
-			wantFail: false,
-			config: Config{
-				HTTPConfig: web.HTTPConfig{
-					RequestConfig: web.RequestConfig{URL: "http://127.0.0.1:38001"},
-				},
-			},
-		},
-		"fail when URL not set": {
-			wantFail: true,
-			config: Config{
-				HTTPConfig: web.HTTPConfig{
-					RequestConfig: web.RequestConfig{URL: ""},
-				},
-			},
+		"missing TLS CA file": {
+			prepare: func(c *Collector) { c.TLSCA = "testdata/missing.pem" },
+			wantErr: true,
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
+			c := New()
+			test.prepare(c)
 
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
+			err := c.Init(t.Context())
+
+			if test.wantErr {
+				assert.Error(t, err)
 			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+				assert.NoError(t, err)
 			}
 		})
 	}
 }
 
-func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		wantFail bool
-		prepare  func(t *testing.T) (collr *Collector, cleanup func())
-	}{
-		"success on simple status MPM Event": {
-			wantFail: false,
-			prepare:  caseMPMEventSimpleStatus,
-		},
-		"success on extended status MPM Event": {
-			wantFail: false,
-			prepare:  caseMPMEventExtendedStatus,
-		},
-		"success on extended status MPM Prefork": {
-			wantFail: false,
-			prepare:  caseMPMPreforkExtendedStatus,
-		},
-		"fail on Lighttpd response": {
-			wantFail: true,
-			prepare:  caseLighttpdResponse,
-		},
-		"fail on invalid data response": {
-			wantFail: true,
-			prepare:  caseInvalidDataResponse,
-		},
-		"fail on connection refused": {
-			wantFail: true,
-			prepare:  caseConnectionRefused,
-		},
-		"fail on 404 response": {
-			wantFail: true,
-			prepare:  case404,
-		},
-	}
+func TestCollector_Cleanup(t *testing.T) {
+	c := New()
+	assert.NotPanics(t, func() { c.Cleanup(context.Background()) })
 
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare(t)
-			defer cleanup()
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
-			} else {
-				assert.NoError(t, collr.Check(context.Background()))
-			}
-		})
-	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
+	require.NoError(t, c.Init(t.Context()))
+	assert.NotPanics(t, func() { c.Cleanup(context.Background()) })
 }
 
 func TestCollector_Collect(t *testing.T) {
 	tests := map[string]struct {
-		prepare         func(t *testing.T) (collr *Collector, cleanup func())
-		wantNumOfCharts int
-		wantMetrics     map[string]int64
+		status         []byte
+		want           map[string]float64
+		wantSlotStates map[string]float64 // the others are 0
 	}{
-		"success on simple status MPM Event": {
-			prepare:         caseMPMEventSimpleStatus,
-			wantNumOfCharts: len(baseCharts),
-			wantMetrics: map[string]int64{
-				"busy_workers":            1,
-				"conns_async_closing":     0,
-				"conns_async_keep_alive":  0,
-				"conns_async_writing":     0,
-				"conns_total":             0,
-				"idle_workers":            74,
-				"scoreboard_closing":      0,
-				"scoreboard_dns_lookup":   0,
-				"scoreboard_finishing":    0,
-				"scoreboard_idle_cleanup": 0,
-				"scoreboard_keepalive":    0,
-				"scoreboard_logging":      0,
-				"scoreboard_open":         325,
-				"scoreboard_reading":      0,
-				"scoreboard_sending":      1,
-				"scoreboard_starting":     0,
-				"scoreboard_waiting":      74,
+		"event": {
+			status: dataEventStatus,
+			want: map[string]float64{
+				"workers_busy":                1,
+				"workers_idle":                74,
+				"connections_total":           0,
+				"async_connections_keepalive": 0,
+				"async_connections_closing":   0,
+				"async_connections_writing":   0,
 			},
+			wantSlotStates: map[string]float64{"waiting": 74, "sending": 1, "open": 325},
 		},
-		"success on extended status MPM Event": {
-			prepare:         caseMPMEventExtendedStatus,
-			wantNumOfCharts: len(baseCharts) + len(extendedCharts),
-			wantMetrics: map[string]int64{
-				"busy_workers":            1,
-				"bytes_per_req":           136533000,
-				"bytes_per_sec":           4800000,
-				"conns_async_closing":     0,
-				"conns_async_keep_alive":  0,
-				"conns_async_writing":     0,
-				"conns_total":             0,
-				"idle_workers":            99,
-				"req_per_sec":             3515,
-				"scoreboard_closing":      0,
-				"scoreboard_dns_lookup":   0,
-				"scoreboard_finishing":    0,
-				"scoreboard_idle_cleanup": 0,
-				"scoreboard_keepalive":    0,
-				"scoreboard_logging":      0,
-				"scoreboard_open":         300,
-				"scoreboard_reading":      0,
-				"scoreboard_sending":      1,
-				"scoreboard_starting":     0,
-				"scoreboard_waiting":      99,
-				"total_accesses":          9,
-				"total_kBytes":            12,
-				"uptime":                  256,
+		"event with open connections": {
+			status: []byte("BusyWorkers: 2\nIdleWorkers: 3\nConnsTotal: 10\n" +
+				"ConnsAsyncWriting: 1\nConnsAsyncKeepAlive: 6\nConnsAsyncClosing: 3\nScoreboard: RW___\n"),
+			want: map[string]float64{
+				"workers_busy":                2,
+				"workers_idle":                3,
+				"connections_total":           10,
+				"async_connections_keepalive": 6,
+				"async_connections_closing":   3,
+				"async_connections_writing":   1,
 			},
+			wantSlotStates: map[string]float64{"waiting": 3, "reading": 1, "sending": 1},
 		},
-		"success on extended status MPM Prefork": {
-			prepare:         caseMPMPreforkExtendedStatus,
-			wantNumOfCharts: len(baseCharts) + len(extendedCharts) - 2,
-			wantMetrics: map[string]int64{
-				"busy_workers":            70,
-				"bytes_per_req":           3617880000,
-				"bytes_per_sec":           614250000000,
-				"idle_workers":            1037,
-				"req_per_sec":             16978100,
-				"scoreboard_closing":      0,
-				"scoreboard_dns_lookup":   0,
-				"scoreboard_finishing":    0,
-				"scoreboard_idle_cleanup": 0,
-				"scoreboard_keepalive":    0,
-				"scoreboard_logging":      0,
-				"scoreboard_open":         3,
-				"scoreboard_reading":      0,
-				"scoreboard_sending":      0,
-				"scoreboard_starting":     0,
-				"scoreboard_waiting":      3,
-				"total_accesses":          120358784,
-				"total_kBytes":            4252382776,
-				"uptime":                  708904,
+		"event with extended status": {
+			status: dataEventExtendedStatus,
+			want: map[string]float64{
+				"workers_busy":                1,
+				"workers_idle":                99,
+				"connections_total":           0,
+				"async_connections_keepalive": 0,
+				"async_connections_closing":   0,
+				"async_connections_writing":   0,
+				"total_accesses":              9,
+				"total_kilobytes":             12,
+				"average_requests_per_second": 3515,
+				"average_bytes_per_second":    4800000,
+				"average_bytes_per_request":   136533000,
+				"uptime_seconds":              256,
 			},
+			wantSlotStates: map[string]float64{"waiting": 99, "sending": 1, "open": 300},
 		},
-		"fail on Lighttpd response": {
-			prepare:         caseLighttpdResponse,
-			wantNumOfCharts: 0,
-			wantMetrics:     nil,
-		},
-		"fail on invalid data response": {
-			prepare:         caseInvalidDataResponse,
-			wantNumOfCharts: 0,
-			wantMetrics:     nil,
-		},
-		"fail on connection refused": {
-			prepare:         caseConnectionRefused,
-			wantNumOfCharts: 0,
-			wantMetrics:     nil,
-		},
-		"fail on 404 response": {
-			prepare:         case404,
-			wantNumOfCharts: 0,
-			wantMetrics:     nil,
+		"prefork with extended status": {
+			status: dataPreforkExtendedStatus,
+			want: map[string]float64{
+				"workers_busy":                70,
+				"workers_idle":                1037,
+				"total_accesses":              120358784,
+				"total_kilobytes":             4252382776,
+				"average_requests_per_second": 16978100,
+				"average_bytes_per_second":    614250000000,
+				"average_bytes_per_request":   3617880000,
+				"uptime_seconds":              708904,
+			},
+			wantSlotStates: map[string]float64{"waiting": 3, "open": 3},
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare(t)
-			defer cleanup()
+			c, _ := newTestCollector(t, test.status)
+			require.NoError(t, c.Check(t.Context()))
 
-			_ = collr.Check(context.Background())
-
-			collected := collr.Collect(context.Background())
-
-			require.Equal(t, test.wantMetrics, collected)
-			assert.Equal(t, test.wantNumOfCharts, len(*collr.Charts()))
+			for _, state := range workerSlotStates {
+				test.want["scoreboard_"+state.name] = test.wantSlotStates[state.name]
+			}
+			assert.Equal(t, test.want, collectReadings(t, c))
+			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
 }
 
-func caseMPMEventSimpleStatus(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write(dataSimpleStatusMPMEvent)
-		}))
-	collr := New()
-	collr.URL = srv.URL + "/server-status?auto"
-	require.NoError(t, collr.Init(context.Background()))
+func TestCollector_CollectErrors(t *testing.T) {
+	respond := func(body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }
+	}
+	tests := map[string]struct {
+		handler http.HandlerFunc // nil: nothing listens on the address
+		wantErr string
+	}{
+		"connection refused": {wantErr: "error on HTTP request"},
+		"HTTP error": {
+			handler: http.NotFound,
+			wantErr: "404",
+		},
+		"not a status page": {
+			handler: respond("<html>\nstyle: none\n</html>"),
+			wantErr: "no Apache status in the response",
+		},
+		"no valid values": {
+			handler: respond("Uptime: -\nReqPerSec: NaN\nBytesPerSec: +Inf\nBytesPerReq: 1e300\n"),
+			wantErr: "no Apache status in the response",
+		},
+		"status page of Lighttpd": {
+			handler: respond(string(dataLighttpdStatus)),
+			wantErr: "the status page of Lighttpd",
+		},
+		"truncated response": {
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Length", "100")
+				respond("BusyWorkers: 1\n")(w, r)
+			},
+			wantErr: "read server status",
+		},
+	}
 
-	return collr, srv.Close
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(test.handler)
+			t.Cleanup(srv.Close)
+			if test.handler == nil {
+				srv.Close()
+			}
+			c := New()
+			c.URL = srv.URL + "/server-status?auto"
+			require.NoError(t, c.Init(t.Context()))
+
+			assert.ErrorContains(t, c.Check(t.Context()), test.wantErr)
+			_, err := collecttest.CollectScalarSeries(c)
+			assert.ErrorContains(t, err, test.wantErr)
+		})
+	}
 }
 
-func caseMPMEventExtendedStatus(t *testing.T) (*Collector, func()) {
+// newTestCollector returns a collector of a server that reports status, and a function that changes the report.
+func newTestCollector(t *testing.T, status []byte) (c *Collector, setStatus func([]byte)) {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write(dataExtendedStatusMPMEvent)
-		}))
-	collr := New()
-	collr.URL = srv.URL + "/server-status?auto"
-	require.NoError(t, collr.Init(context.Background()))
+	var response atomic.Pointer[[]byte]
+	response.Store(&status)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(*response.Load())
+	}))
+	t.Cleanup(srv.Close)
 
-	return collr, srv.Close
+	c = New()
+	c.URL = srv.URL + "/server-status?auto"
+	require.NoError(t, c.Init(t.Context()))
+
+	return c, func(status []byte) { response.Store(&status) }
 }
 
-func caseMPMPreforkExtendedStatus(t *testing.T) (*Collector, func()) {
+// collectReadings runs a collection and returns its readings by metric name.
+func collectReadings(t *testing.T, c *Collector) map[string]float64 {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write(dataExtendedStatusMPMPrefork)
-		}))
-	collr := New()
-	collr.URL = srv.URL + "/server-status?auto"
-	require.NoError(t, collr.Init(context.Background()))
+	series, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
+	require.NoError(t, err)
 
-	return collr, srv.Close
-}
-
-func caseLighttpdResponse(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write(dataLighttpdStatus)
-		}))
-	collr := New()
-	collr.URL = srv.URL + "/server-status?auto"
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
-}
-
-func caseInvalidDataResponse(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte("hello and\n goodbye"))
-		}))
-	collr := New()
-	collr.URL = srv.URL + "/server-status?auto"
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
-}
-
-func caseConnectionRefused(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	collr := New()
-	collr.URL = "http://127.0.0.1:65001/server-status?auto"
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, func() {}
-}
-
-func case404(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusNotFound)
-		}))
-	collr := New()
-	collr.URL = srv.URL + "/server-status?auto"
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
+	readings := make(map[string]float64, len(series))
+	for key, value := range series {
+		name, _, _ := strings.Cut(key, "{")
+		readings[name] = value
+	}
+	return readings
 }

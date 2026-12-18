@@ -13,6 +13,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/require"
 )
@@ -97,10 +98,7 @@ func newChartRenderer() *chartRenderer {
 func (r *chartRenderer) plan(t *testing.T, c *Collector) []renderedChart {
 	t.Helper()
 	if r.engine == nil {
-		engine, err := chartengine.New()
-		require.NoError(t, err)
-		require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
-		r.engine = engine
+		r.engine = collecttest.NewChartEngine(t, c)
 	}
 	r.removed = r.removed[:0]
 

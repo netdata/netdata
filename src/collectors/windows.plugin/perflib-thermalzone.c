@@ -15,7 +15,8 @@ static inline void initialize_thermal_zone_keys(struct thermal_zone *p)
     p->thermalZoneTemperature.key = "Temperature";
 }
 
-void dict_thermal_zone_insert_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
+static void
+dict_thermal_zone_insert_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
 {
     struct thermal_zone *p = value;
     initialize_thermal_zone_keys(p);

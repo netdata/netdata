@@ -1,0 +1,236 @@
+version: v1
+context_namespace: pgbouncer
+
+# The charts of a database go away at the first successful poll that does not report it.
+groups:
+  - family: client connections
+    metrics:
+      - client_connections_utilization
+    charts:
+      - context: client_connections_utilization
+        title: Client connections utilization
+        units: percentage
+        dimensions:
+          - selector: client_connections_utilization
+            name: used
+
+  # A chart ID ends with the database name. The explicit IDs keep a name such as
+  # "time_app" from making the ID of another chart.
+  - chart_defaults:
+      instances:
+        by_labels: [database]
+    groups:
+      - family: client connections
+        metrics:
+          - cl_active
+          - cl_waiting
+          - cl_cancel_req
+        charts:
+          - context: db_client_connections
+            title: Database client connections
+            units: connections
+            type: stacked
+            priority: 70001
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: cl_active
+                name: active
+              - selector: cl_waiting
+                name: waiting
+              - selector: cl_cancel_req
+                name: cancel_req
+
+      - family: server connections
+        metrics:
+          - sv_active
+          - sv_idle
+          - sv_used
+          - sv_tested
+          - sv_login
+          - sv_active_cancel
+          - sv_being_canceled
+        charts:
+          - context: db_server_connections
+            id: pgbouncer_db_server_connection_count
+            title: Database server connections
+            units: connections
+            type: stacked
+            priority: 70002
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: sv_active
+                name: active
+              - selector: sv_idle
+                name: idle
+              - selector: sv_used
+                name: used
+              - selector: sv_tested
+                name: tested
+              - selector: sv_login
+                name: login
+              - selector: sv_active_cancel
+                name: active_cancel
+              - selector: sv_being_canceled
+                name: being_canceled
+
+      - family: server connections limit
+        metrics:
+          - server_connections_utilization
+        charts:
+          - context: db_server_connections_utilization
+            title: Database server connections utilization
+            units: percentage
+            priority: 70003
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: server_connections_utilization
+                name: used
+
+      - family: clients wait time
+        metrics:
+          - total_wait_time
+        charts:
+          - context: db_clients_wait_time
+            title: Database clients wait time
+            units: seconds
+            priority: 70004
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: total_wait_time
+                name: time
+                options:
+                  divisor: 1000000
+
+      - family: client max wait time
+        metrics:
+          - maxwait
+        charts:
+          - context: db_client_max_wait_time
+            title: Database client max wait time
+            units: seconds
+            priority: 70005
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: maxwait
+                name: time
+                options:
+                  divisor: 1000000
+
+      - family: transactions
+        metrics:
+          - total_xact_count
+        charts:
+          - context: db_transactions
+            id: pgbouncer_db_transaction_count
+            title: Database pooled SQL transactions
+            units: transactions/s
+            priority: 70006
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: total_xact_count
+                name: transactions
+
+      - family: transactions time
+        metrics:
+          - total_xact_time
+        charts:
+          - context: db_transactions_time
+            title: Database transactions time
+            units: seconds
+            priority: 70007
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: total_xact_time
+                name: time
+                options:
+                  divisor: 1000000
+
+      - family: transaction avg time
+        metrics:
+          - avg_xact_time
+        charts:
+          - context: db_transaction_avg_time
+            title: Database transaction average time
+            units: seconds
+            priority: 70008
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: avg_xact_time
+                name: time
+                options:
+                  divisor: 1000000
+
+      - family: queries
+        metrics:
+          - total_query_count
+        charts:
+          - context: db_queries
+            id: pgbouncer_db_query_count
+            title: Database pooled SQL queries
+            units: queries/s
+            priority: 70009
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: total_query_count
+                name: queries
+
+      - family: queries time
+        metrics:
+          - total_query_time
+        charts:
+          - context: db_queries_time
+            title: Database queries time
+            units: seconds
+            priority: 70010
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: total_query_time
+                name: time
+                options:
+                  divisor: 1000000
+
+      - family: query avg time
+        metrics:
+          - avg_query_time
+        charts:
+          - context: db_query_avg_time
+            title: Database query average time
+            units: seconds
+            priority: 70011
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: avg_query_time
+                name: time
+                options:
+                  divisor: 1000000
+
+      - family: traffic
+        metrics:
+          - total_received
+          - total_sent
+        charts:
+          - context: db_network_io
+            title: Database traffic
+            units: B/s
+            type: area
+            priority: 70012
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: total_received
+                name: received
+              - selector: total_sent
+                name: sent
+                options:
+                  multiplier: -1

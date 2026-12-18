@@ -4,18 +4,10 @@ package cockroachdb
 
 import (
 	"context"
-	"errors"
 
 	"github.com/netdata/netdata/go/plugins/pkg/prometheus"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
-
-func (c *Collector) validateConfig() error {
-	if c.URL == "" {
-		return errors.New("URL is not set")
-	}
-	return nil
-}
 
 func (c *Collector) initPrometheusClient(ctx context.Context) (prometheus.Prometheus, error) {
 	client, err := web.NewHTTPClient(ctx, c.ClientConfig)

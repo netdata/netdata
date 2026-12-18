@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/pgdsn"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/sqlpool"
 )
 
 func (c *Collector) openPrimaryConnection() (*sql.DB, error) {
@@ -53,7 +54,7 @@ func (c *Collector) newConnectionPool() (*sql.DB, error) {
 // connections the server refuses because of a connection limit (shareMetricsConnAfterRefusal): a Function session
 // can be what took the slot.
 func (c *Collector) newDSNPool(connector driver.Connector) *sql.DB {
-	return newPool(refusalObserver{Connector: connector, refused: c.shareMetricsConnAfterRefusal})
+	return newPool(refusalObserver{Connector: connector, refused: c.shareMetricsConnAfterRefusal}, c.Timeout.Duration())
 }
 
 func (c *Collector) openSecondaryConnection(dbname string) (*sql.DB, error) {
@@ -74,7 +75,7 @@ func (c *Collector) openSecondaryConnection(dbname string) (*sql.DB, error) {
 	} else {
 		connector = stdlib.GetConnector(*cfg)
 	}
-	db := newPool(connector)
+	db := newPool(connector, c.Timeout.Duration())
 	if err := c.ping(db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("error on pinging the %s: %w", target, err)
@@ -96,17 +97,11 @@ func (c *Collector) ping(db *sql.DB) error {
 	return db.PingContext(ctx)
 }
 
-// connMaxLifetime is the age at which a pool closes a connection and opens a new one on next use.
-const connMaxLifetime = 10 * time.Minute
-
 // newPool opens a single-connection pool over connector, without dialing. Its sessions mark every statement they
-// send (markedConn).
-func newPool(connector driver.Connector) *sql.DB {
-	db := sql.OpenDB(markingConnector{connector})
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	db.SetConnMaxLifetime(connMaxLifetime)
-	return db
+// send (markedConn). timeout limits the connection attempts that have no deadline, including their Azure AD token
+// request.
+func newPool(connector driver.Connector, timeout time.Duration) *sql.DB {
+	return sqlpool.OpenSingle(markingConnector{connector}, timeout)
 }
 
 func (c *Collector) azureADBeforeConnect(ctx context.Context, cfg *pgx.ConnConfig) error {
