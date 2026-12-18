@@ -1,0 +1,319 @@
+version: v1
+context_namespace: couchdb
+
+# Keep the existing chart IDs and order, reserving five positions for configured databases.
+groups:
+  - chart_defaults:
+      # Database names and measure fields identify dimensions, not chart labels.
+      label_promotion: []
+    groups:
+      - family: dbactivity
+        metrics:
+          - node_database_reads
+          - node_database_writes
+          - node_view_reads
+        charts:
+          - id: activity
+            context: activity
+            title: Overall Activity
+            units: requests/s
+            type: stacked
+            algorithm: incremental
+            dimensions:
+              - selector: node_database_reads
+                name: DB reads
+              - selector: node_database_writes
+                name: DB writes
+              - selector: node_view_reads
+                name: View reads
+
+      - family: httptraffic
+        metrics:
+          - method_COPY
+          - method_DELETE
+          - method_GET
+          - method_HEAD
+          - method_OPTIONS
+          - method_POST
+          - method_PUT
+          - response_200
+          - response_201
+          - response_202
+          - response_204
+          - response_206
+          - response_301
+          - response_302
+          - response_304
+          - response_400
+          - response_401
+          - response_403
+          - response_404
+          - response_406
+          - response_409
+          - response_412
+          - response_413
+          - response_414
+          - response_415
+          - response_416
+          - response_417
+          - response_500
+          - response_501
+          - response_503
+          - class_2xx
+          - class_3xx
+          - class_4xx
+          - class_5xx
+        charts:
+          - id: request_methods
+            context: request_methods
+            title: HTTP request methods
+            units: requests/s
+            type: stacked
+            priority: 70001
+            algorithm: incremental
+            dimensions:
+              - selector: method_COPY
+                name: COPY
+              - selector: method_DELETE
+                name: DELETE
+              - selector: method_GET
+                name: GET
+              - selector: method_HEAD
+                name: HEAD
+              - selector: method_OPTIONS
+                name: OPTIONS
+              - selector: method_POST
+                name: POST
+              - selector: method_PUT
+                name: PUT
+          - id: response_codes
+            context: response_codes
+            title: HTTP response status codes
+            units: responses/s
+            type: stacked
+            priority: 70002
+            algorithm: incremental
+            dimensions:
+              - selector: response_200
+                name: 200 OK
+              - selector: response_201
+                name: 201 Created
+              - selector: response_202
+                name: 202 Accepted
+              - selector: response_204
+                name: 204 No Content
+              - selector: response_206
+                name: 206 Partial Content
+              - selector: response_301
+                name: 301 Moved Permanently
+              - selector: response_302
+                name: 302 Found
+              - selector: response_304
+                name: 304 Not Modified
+              - selector: response_400
+                name: 400 Bad Request
+              - selector: response_401
+                name: 401 Unauthorized
+              - selector: response_403
+                name: 403 Forbidden
+              - selector: response_404
+                name: 404 Not Found
+              - selector: response_406
+                name: 406 Not Acceptable
+              - selector: response_409
+                name: 409 Conflict
+              - selector: response_412
+                name: 412 Precondition Failed
+              - selector: response_413
+                name: 413 Request Entity Too Long
+              - selector: response_414
+                name: 414 Request URI Too Long
+              - selector: response_415
+                name: 415 Unsupported Media Type
+              - selector: response_416
+                name: 416 Requested Range Not Satisfiable
+              - selector: response_417
+                name: 417 Expectation Failed
+              - selector: response_500
+                name: 500 Internal Server Error
+              - selector: response_501
+                name: 501 Not Implemented
+              - selector: response_503
+                name: 503 Service Unavailable
+          - id: response_code_classes
+            context: response_code_classes
+            title: HTTP response status code classes
+            units: responses/s
+            type: stacked
+            priority: 70003
+            algorithm: incremental
+            dimensions:
+              - selector: class_2xx
+                name: 2xx Success
+              - selector: class_3xx
+                name: 3xx Redirection
+              - selector: class_4xx
+                name: 4xx Client error
+              - selector: class_5xx
+                name: 5xx Server error
+
+      - family: ops
+        metrics:
+          - tasks_indexer
+          - tasks_database_compaction
+          - tasks_replication
+          - tasks_view_compaction
+          - node_jobs_running
+          - node_jobs_pending
+          - node_jobs_crashed
+          - system_internal_replication_jobs
+          - node_open_os_files
+        charts:
+          - id: active_tasks
+            context: active_tasks
+            title: Active task breakdown
+            units: tasks
+            type: stacked
+            priority: 70004
+            dimensions:
+              - selector: tasks_indexer
+                name: Indexer
+              - selector: tasks_database_compaction
+                name: DB Compaction
+              - selector: tasks_replication
+                name: Replication
+              - selector: tasks_view_compaction
+                name: View Compaction
+          - id: replicator_jobs
+            context: replicator_jobs
+            title: Replicator job breakdown
+            units: jobs
+            type: stacked
+            priority: 70005
+            dimensions:
+              - selector: node_jobs_running
+                name: Running
+              - selector: node_jobs_pending
+                name: Pending
+              - selector: node_jobs_crashed
+                name: Crashed
+              - selector: system_internal_replication_jobs
+                name: Internal replication jobs
+          - id: open_files
+            context: open_files
+            title: Open files
+            units: files
+            priority: 70006
+            dimensions:
+              - selector: node_open_os_files
+                name: "# files"
+
+      - family: perdbstats
+        metrics:
+          - db_sizes_file
+          - db_sizes_external
+          - db_sizes_active
+          - db_doc_count
+          - db_doc_del_count
+        charts:
+          - id: db_sizes_file
+            context: db_sizes_file
+            title: Database sizes (file)
+            units: B
+            priority: 70007
+            dimensions:
+              - selector: db_sizes_file
+                name_from_label: database
+          - id: db_sizes_external
+            context: db_sizes_external
+            title: Database sizes (external)
+            units: B
+            priority: 70008
+            dimensions:
+              - selector: db_sizes_external
+                name_from_label: database
+          - id: db_sizes_active
+            context: db_sizes_active
+            title: Database sizes (active)
+            units: B
+            priority: 70009
+            dimensions:
+              - selector: db_sizes_active
+                name_from_label: database
+          - id: db_doc_counts
+            context: db_doc_count
+            title: "Database # of docs"
+            units: docs
+            priority: 70010
+            dimensions:
+              - selector: db_doc_count
+                name_from_label: database
+          - id: db_doc_del_counts
+            context: db_doc_del_count
+            title: "Database # of deleted docs"
+            units: docs
+            priority: 70011
+            dimensions:
+              - selector: db_doc_del_count
+                name_from_label: database
+
+      - family: erlang
+        metrics:
+          - system_memory_atom
+          - system_memory_binary
+          - system_memory_code
+          - system_memory_ets
+          - system_memory_processes
+          - system_memory_other
+          - system_os_proc_count
+          - system_process_count
+          - system_peak_msg_queue
+          - system_reductions
+        charts:
+          - id: erlang_memory
+            context: erlang_vm_memory
+            title: Erlang VM memory usage
+            units: B
+            type: stacked
+            priority: 70012
+            dimensions:
+              - selector: system_memory_atom
+                name: atom
+              - selector: system_memory_binary
+                name: binaries
+              - selector: system_memory_code
+                name: code
+              - selector: system_memory_ets
+                name: ets
+              - selector: system_memory_processes
+                name: procs
+              - selector: system_memory_other
+                name: other
+          - id: erlang_proc_counts
+            context: proccounts
+            title: Process counts
+            units: processes
+            priority: 70013
+            dimensions:
+              - selector: system_os_proc_count
+                name: OS procs
+              - selector: system_process_count
+                name: erl procs
+          - id: erlang_peak_msg_queue
+            context: peakmsgqueue
+            title: Peak message queue size
+            units: messages
+            priority: 70014
+            dimensions:
+              - selector: system_peak_msg_queue
+                name: peak size
+          - id: erlang_reductions
+            context: reductions
+            title: Erlang reductions
+            units: reductions
+            type: stacked
+            priority: 70015
+            algorithm: incremental
+            dimensions:
+              - selector: system_reductions
+                name: reductions

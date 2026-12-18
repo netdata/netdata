@@ -32,7 +32,7 @@ SD_COLLECTORS_WITHOUT_METADATA = frozenset({'bind'})
 # work tracked separately; remove a module here when its field is written. The test fails if a listed module no longer
 # needs the exemption, so the list can only shrink.
 SD_AUTO_DETECTION_BACKLOG = frozenset({
-    'coredns', 'couchdb', 'dnsdist', 'fluentd', 'hdfs', 'k8s_kubelet', 'k8s_kubeproxy',
+    'coredns', 'dnsdist', 'fluentd', 'hdfs', 'k8s_kubelet', 'k8s_kubeproxy',
     'logstash', 'openvpn', 'pika', 'powerdns', 'powerdns_recursor',
     'proxysql', 'rabbitmq', 'supervisord', 'tengine', 'traefik', 'unbound', 'vernemq',
 })
