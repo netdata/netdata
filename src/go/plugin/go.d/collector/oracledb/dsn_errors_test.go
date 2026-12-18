@@ -35,12 +35,14 @@ func TestCollector_ConnectionErrorsDoNotShowPasswords(t *testing.T) {
 			c.DSN = dsn
 			require.NoError(t, c.Init(t.Context()))
 
+			defer c.Cleanup(t.Context())
 			err := c.Check(t.Context())
 
 			require.ErrorContains(t, err, "dial tcp 127.0.0.1:1")
 			assert.NotContains(t, err.Error(), "sentinel")
-			assert.Nil(t, c.Collect(t.Context()))
-			assert.Contains(t, logs.String(), "dial tcp 127.0.0.1:1")
+			err = collectCycle(c, t.Context())
+			require.ErrorContains(t, err, "dial tcp 127.0.0.1:1")
+			assert.NotContains(t, err.Error(), "sentinel")
 			assert.NotContains(t, logs.String(), "sentinel")
 		})
 	}

@@ -49,7 +49,9 @@ modules:
 
             > **Note**: Oracle DB requires a username and password. While Netdata can automatically discover Oracle DB instances and create data collection jobs, these jobs will fail unless you provide the correct credentials.
         limits:
-          description: ""
+          description: |
+            Tablespaces whose names produce the same chart ID share a single set of charts. Netdata replaces spaces, periods and backslashes with underscores and removes apostrophes from chart IDs.
+            For example, `A.B` and `A_B` share charts. Netdata adds their byte counts and their utilization percentages, so reported utilization can exceed 100%.
         performance_impact:
           description: ""
       additional_permissions:
@@ -438,7 +440,7 @@ modules:
               unit: sessions
               chart_type: line
               dimensions:
-                - name: session
+                - name: sessions
             - name: oracledb.average_active_sessions
               description: Average Active Sessions
               unit: sessions

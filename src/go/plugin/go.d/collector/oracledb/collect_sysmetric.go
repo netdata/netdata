@@ -3,8 +3,9 @@
 package oracledb
 
 import (
+	"context"
 	"fmt"
-	"strconv"
+	"math"
 )
 
 const querySysMetrics = `
@@ -32,26 +33,15 @@ WHERE
     = (SELECT max(intsize_csec) FROM sys.v_$sysmetric)
 `
 
-func (c *Collector) collectSysMetrics(mx map[string]int64) error {
-	q := querySysMetrics
-	c.Debugf("executing query: %s", q)
-
-	var name, val string
-
-	return c.doQuery(q, func(column, value string, lineEnd bool) error {
-		switch column {
-		case "METRIC_NAME":
-			name = value
-		case "VALUE":
-			val = value
+func (c *Collector) collectSysMetrics(ctx context.Context, s *snapshot) error {
+	return c.forEachRow(ctx, querySysMetrics, func(r row) error {
+		name := r["METRIC_NAME"]
+		value, err := r.number("VALUE")
+		if err != nil {
+			return fmt.Errorf("metric %q: %w", name, err)
 		}
-		if lineEnd {
-			v, err := strconv.ParseFloat(val, 64)
-			if err != nil {
-				return fmt.Errorf("could not parse metric '%s' value '%s': %w", name, val, err)
-			}
-			mx[name] = int64(v * precision)
-
+		if field, ok := sysMetricFields[name]; ok {
+			s.sysMetrics[field] = math.Trunc(value * precision)
 		}
 		return nil
 	})

@@ -3,8 +3,9 @@
 package oracledb
 
 import (
+	"context"
 	"fmt"
-	"strconv"
+	"math"
 )
 
 const queryWaitClass = `
@@ -19,42 +20,14 @@ WHERE
     AND n.wait_class != 'Idle'
 `
 
-func (c *Collector) collectWaitClass(mx map[string]int64) error {
-	q := queryWaitClass
-	c.Debugf("executing query: %s", q)
-
-	seen := make(map[string]bool)
-	var wclass, wtime string
-
-	err := c.doQuery(q, func(column, value string, lineEnd bool) error {
-		switch column {
-		case "WAIT_CLASS":
-			wclass = value
-		case "WAIT_TIME":
-			wtime = value
+func (c *Collector) collectWaitClass(ctx context.Context, s *snapshot) error {
+	return c.forEachRow(ctx, queryWaitClass, func(r row) error {
+		class := r["WAIT_CLASS"]
+		value, err := r.number("WAIT_TIME")
+		if err != nil {
+			return fmt.Errorf("wait class %q: %w", class, err)
 		}
-		if lineEnd {
-			seen[wclass] = true
-
-			v, err := strconv.ParseFloat(wtime, 64)
-			if err != nil {
-				return fmt.Errorf("could not parse class '%s' value '%s': %w", wclass, wtime, err)
-			}
-			mx["wait_class_"+wclass+"_wait_time"] = int64(v * precision)
-		}
-
+		s.waitClasses[class] = math.Trunc(value * precision)
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-
-	for name := range seen {
-		if !c.seenWaitClasses[name] {
-			c.seenWaitClasses[name] = true
-			c.addWaitClassCharts(name)
-		}
-	}
-
-	return nil
 }

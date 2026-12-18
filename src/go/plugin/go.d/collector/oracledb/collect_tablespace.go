@@ -3,8 +3,8 @@
 package oracledb
 
 import (
-	"fmt"
-	"strconv"
+	"context"
+	"math"
 	"strings"
 )
 
@@ -94,106 +94,52 @@ ORDER BY
     ts.tablespace_name
 `
 
-type tablespaceInfo struct {
-	name       string
-	typ        string
-	autoExtent string
-	allocBytes float64
-	maxBytes   float64
-	usedBytes  float64
+type tablespace struct {
+	autoextend  string
+	used        float64
+	available   float64
+	utilization float64
 }
 
-func (c *Collector) collectTablespace(mx map[string]int64) error {
-	q := queryTablespace
-	c.Debugf("executing query: %s", q)
-
-	var ts tablespaceInfo
-
-	seen := make(map[string]tablespaceInfo)
-
-	err := c.doQuery(q, func(column, value string, lineEnd bool) error {
-		var err error
-
-		switch column {
-		case "TABLESPACE_NAME":
-			ts.name = value
-		case "TABLESPACE_TYPE":
-			ts.typ = value
-		case "AUTOEXTEND_STATUS":
-			switch {
-			case value == "YES":
-				value = "enabled"
-			case value == "NO":
-				value = "disabled"
-			case strings.HasPrefix(value, "MIXED"):
-				value = "mixed"
-			}
-			ts.autoExtent = value
-		case "ALLOCATED_BYTES":
-			ts.allocBytes, err = strconv.ParseFloat(value, 64)
-		case "MAX_BYTES":
-			ts.maxBytes, err = strconv.ParseFloat(value, 64)
-		case "USED_BYTES":
-			ts.usedBytes, err = strconv.ParseFloat(value, 64)
-		}
+func (c *Collector) collectTablespace(ctx context.Context, s *snapshot) error {
+	return c.forEachRow(ctx, queryTablespace, func(r row) error {
+		allocated, err := r.number("ALLOCATED_BYTES")
 		if err != nil {
-			return fmt.Errorf("could not parse column '%s' value '%s': %w", column, value, err)
+			return err
+		}
+		limit, err := r.number("MAX_BYTES")
+		if err != nil {
+			return err
+		}
+		used, err := r.number("USED_BYTES")
+		if err != nil {
+			return err
+		}
+		if r["TABLESPACE_TYPE"] == "TEMPORARY" {
+			return nil
 		}
 
-		if lineEnd {
-			if ts.typ == "TEMPORARY" {
-				return nil
-			}
-			seen[ts.name] = ts
-
-			limit := ts.maxBytes
-			if ts.autoExtent == "disabled" {
-				limit = ts.allocBytes
-			}
-
-			used := ts.usedBytes
-			if used > limit {
-				used = limit
-			}
-
-			avail := limit - used
-
-			var util float64
-			if limit > 0 {
-				if util = used / limit * 100; util > 100 {
-					util = 100
-				}
-			}
-
-			px := fmt.Sprintf("tablespace_%s_", ts.name)
-
-			mx[px+"max_size_bytes"] = int64(limit)
-			mx[px+"used_bytes"] = int64(used)
-			mx[px+"avail_bytes"] = int64(avail)
-			mx[px+"utilization"] = 0
-			if limit > 0 {
-				mx[px+"utilization"] = int64(util * precision)
-			}
+		status := r["AUTOEXTEND_STATUS"]
+		switch {
+		case status == "YES":
+			status = "enabled"
+		case status == "NO":
+			status = "disabled"
+			limit = allocated
+		case strings.HasPrefix(status, "MIXED"):
+			status = "mixed"
 		}
-
+		used = min(used, limit)
+		var utilization float64
+		if limit > 0 {
+			utilization = math.Trunc(used / limit * 100 * precision)
+		}
+		s.tablespaces[r["TABLESPACE_NAME"]] = tablespace{
+			autoextend:  status,
+			used:        used,
+			available:   limit - used,
+			utilization: utilization,
+		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-
-	for _, ts := range seen {
-		if !c.seenTablespaces[ts.name] {
-			c.seenTablespaces[ts.name] = true
-			c.addTablespaceCharts(ts)
-		}
-	}
-	for name := range c.seenTablespaces {
-		if _, ok := seen[name]; !ok {
-			delete(c.seenTablespaces, name)
-			c.removeTablespaceChart(name)
-		}
-	}
-
-	return nil
 }

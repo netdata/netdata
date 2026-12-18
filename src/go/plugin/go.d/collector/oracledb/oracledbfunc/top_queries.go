@@ -1,21 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package oracledb
+package oracledbfunc
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
-const (
-	topQueriesMethodID      = "top-queries"
-	topQueriesMaxTextLength = 4096
-)
+const topQueriesMethodID = "top-queries"
 
 func topQueriesFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
@@ -28,24 +23,7 @@ func topQueriesFunctionConfig() funcapi.FunctionConfig {
 	}
 }
 
-// topQueriesColumn embeds funcapi.ColumnMeta and adds OracleDB-specific fields.
-type topQueriesColumn struct {
-	funcapi.ColumnMeta
-	SelectExpr     string // SQL expression for SELECT clause
-	sortOpt        bool   // whether this column appears as a sort option
-	sortLbl        string // label for sort option dropdown
-	defaultSort    bool   // default sort column
-	RequiresColumn string // only include if this column exists in the view
-}
-
-// funcapi.SortableColumn interface implementation for topQueriesColumn.
-func (c topQueriesColumn) IsSortOption() bool  { return c.sortOpt }
-func (c topQueriesColumn) SortLabel() string   { return c.sortLbl }
-func (c topQueriesColumn) IsDefaultSort() bool { return c.defaultSort }
-func (c topQueriesColumn) ColumnName() string  { return c.Name }
-func (c topQueriesColumn) SortColumn() string  { return "" }
-
-var topQueriesColumns = []topQueriesColumn{
+var topQueriesColumns = []queryColumn{
 	{ColumnMeta: funcapi.ColumnMeta{Name: "sqlId", Tooltip: "SQL ID", Type: funcapi.FieldTypeString, Visible: false, Sortable: true, Filter: funcapi.FieldFilterMultiselect, Transform: funcapi.FieldTransformText, UniqueKey: true, Sort: funcapi.FieldSortAscending, Summary: funcapi.FieldSummaryCount}, SelectExpr: "s.sql_id"},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "query", Tooltip: "Query", Type: funcapi.FieldTypeString, Visible: true, Sortable: false, Filter: funcapi.FieldFilterMultiselect, Transform: funcapi.FieldTransformSQL, Sticky: true, FullWidth: true, Wrap: true}, SelectExpr: "s.sql_text"},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "schema", Tooltip: "Schema", Type: funcapi.FieldTypeString, Visible: true, Sortable: true, Filter: funcapi.FieldFilterMultiselect, Transform: funcapi.FieldTransformText, Sort: funcapi.FieldSortAscending, Summary: funcapi.FieldSummaryCount, GroupBy: &funcapi.GroupByOptions{IsDefault: true}}, SelectExpr: "s.parsing_schema_name"},
@@ -66,53 +44,40 @@ var topQueriesColumns = []topQueriesColumn{
 }
 
 type topQueriesLayout struct {
-	cols []topQueriesColumn
+	cols []queryColumn
 	join string
 }
 
 // funcTopQueries handles the top-queries function.
 type funcTopQueries struct {
-	router *funcRouter
+	db  Deps
+	cfg QueryConfig
 }
-
-func newFuncTopQueries(r *funcRouter) *funcTopQueries {
-	return &funcTopQueries{router: r}
-}
-
-// Compile-time interface check.
-var _ funcapi.MethodHandler = (*funcTopQueries)(nil)
 
 func (f *funcTopQueries) MethodParams(ctx context.Context, method string) ([]funcapi.ParamConfig, error) {
-	if f.router.collector.Functions.TopQueries.Disabled {
+	if f.cfg.Disabled {
 		return nil, fmt.Errorf("top-queries function disabled in configuration")
 	}
-	cols := topQueriesColumns
-	if f.router.collector.db != nil {
-		cols = f.layout(ctx).cols
-	}
+	queryCtx, cancel := context.WithTimeout(ctx, f.cfg.Timeout.Duration())
+	defer cancel()
+	cols := f.layout(queryCtx).cols
 	return []funcapi.ParamConfig{funcapi.BuildSortParam(cols)}, nil
 }
 
 func (f *funcTopQueries) Cleanup(ctx context.Context) {}
 
 func (f *funcTopQueries) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
-	if f.router.collector.Functions.TopQueries.Disabled {
+	if f.cfg.Disabled {
 		return funcapi.UnavailableResponse("top-queries function has been disabled in configuration")
 	}
-	if f.router.collector.db == nil {
-		if err := f.router.collector.openConnection(); err != nil {
-			return funcapi.UnavailableResponse("collector is still initializing, please retry in a few seconds")
-		}
-	}
-
-	queryCtx, cancel := context.WithTimeout(ctx, f.router.collector.topQueriesTimeout())
+	queryCtx, cancel := context.WithTimeout(ctx, f.cfg.Timeout.Duration())
 	defer cancel()
 
 	layout := f.layout(queryCtx)
 	cols := layout.cols
-	limit := f.router.topQueriesLimit()
+	limit := f.cfg.Limit
 
-	sortColumn := f.resolveSortColumn(cols, params.Column("__sort"))
+	sortColumn := resolveSortColumn(cols, params.Column("__sort"))
 	if sortColumn == "" {
 		return funcapi.InternalErrorResponse("no sortable columns available")
 	}
@@ -128,9 +93,9 @@ FROM v$sqlstats s
 WHERE NVL(s.executions, 0) > 0
 ORDER BY %s DESC NULLS LAST
 FETCH FIRST %d ROWS ONLY
-`, f.buildSelectClause(cols), joinClause, sortColumn, limit)
+`, buildSelectClause(cols), joinClause, sortColumn, limit)
 
-	rows, err := f.router.collector.db.QueryContext(queryCtx, query)
+	rows, err := f.db.QueryContext(queryCtx, query)
 	if err != nil {
 		if queryCtx.Err() == context.DeadlineExceeded {
 			return funcapi.ErrorResponse(504, "query timed out")
@@ -139,12 +104,12 @@ FETCH FIRST %d ROWS ONLY
 	}
 	defer rows.Close()
 
-	data, err := f.scanRows(rows, cols)
+	data, err := scanRows(rows, cols)
 	if err != nil {
 		return funcapi.InternalErrorResponse("%s", err)
 	}
 
-	cs := f.columnSet(cols)
+	cs := columnSet(cols)
 	if len(data) == 0 {
 		return &funcapi.FunctionResponse{
 			Status:            200,
@@ -169,20 +134,23 @@ FETCH FIRST %d ROWS ONLY
 	}
 }
 
-func (f *funcTopQueries) columnSet(cols []topQueriesColumn) funcapi.ColumnSet[topQueriesColumn] {
-	return funcapi.Columns(cols, func(c topQueriesColumn) funcapi.ColumnMeta { return c.ColumnMeta })
-}
-
 func (f *funcTopQueries) layout(ctx context.Context) topQueriesLayout {
 	available, err := f.fetchSQLStatsColumns(ctx)
 	if err != nil {
-		return topQueriesLayout{cols: f.filterColumns(topQueriesColumns, nil)}
+		// If the probe fails, keep the standard columns and omit optional ones.
+		cols := make([]queryColumn, 0, len(topQueriesColumns))
+		for _, col := range topQueriesColumns {
+			if col.RequiresColumn == "" {
+				cols = append(cols, col)
+			}
+		}
+		return topQueriesLayout{cols: cols}
 	}
 	return f.buildLayout(available)
 }
 
 func (f *funcTopQueries) fetchSQLStatsColumns(ctx context.Context) (map[string]bool, error) {
-	rows, err := f.router.collector.db.QueryContext(ctx, "SELECT * FROM v$sqlstats WHERE 1=0")
+	rows, err := f.db.QueryContext(ctx, "SELECT * FROM v$sqlstats WHERE 1=0")
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +171,7 @@ func (f *funcTopQueries) fetchSQLStatsColumns(ctx context.Context) (map[string]b
 
 func (f *funcTopQueries) buildLayout(available map[string]bool) topQueriesLayout {
 	schemaExpr, schemaJoin := f.resolveSchemaExpr(available)
-	filtered := make([]topQueriesColumn, 0, len(topQueriesColumns))
+	filtered := make([]queryColumn, 0, len(topQueriesColumns))
 	for _, col := range topQueriesColumns {
 		if col.Name == "schema" {
 			if schemaExpr == "" {
@@ -230,120 +198,4 @@ func (f *funcTopQueries) resolveSchemaExpr(available map[string]bool) (string, s
 	default:
 		return "", ""
 	}
-}
-
-func (f *funcTopQueries) filterColumns(cols []topQueriesColumn, available map[string]bool) []topQueriesColumn {
-	filtered := make([]topQueriesColumn, 0, len(cols))
-	for _, col := range cols {
-		if col.RequiresColumn != "" {
-			if available == nil {
-				continue
-			}
-			if !available[strings.ToUpper(col.RequiresColumn)] {
-				continue
-			}
-		}
-		filtered = append(filtered, col)
-	}
-	return filtered
-}
-
-func (f *funcTopQueries) resolveSortColumn(cols []topQueriesColumn, requested string) string {
-	for _, col := range cols {
-		if col.IsSortOption() && col.Name == requested {
-			return col.Name
-		}
-	}
-	for _, col := range cols {
-		if col.IsDefaultSort() {
-			return col.Name
-		}
-	}
-	for _, col := range cols {
-		if col.IsSortOption() {
-			return col.Name
-		}
-	}
-	return ""
-}
-
-func (f *funcTopQueries) buildSelectClause(cols []topQueriesColumn) string {
-	parts := make([]string, 0, len(cols))
-	for _, col := range cols {
-		expr := col.SelectExpr
-		if expr == "" {
-			expr = col.Name
-		}
-		parts = append(parts, fmt.Sprintf("%s AS %s", expr, col.Name))
-	}
-	return strings.Join(parts, ", ")
-}
-
-func (f *funcTopQueries) scanRows(rows *sql.Rows, cols []topQueriesColumn) ([][]any, error) {
-	data := make([][]any, 0, 500)
-
-	for rows.Next() {
-		values := make([]any, len(cols))
-		valuePtrs := make([]any, len(cols))
-
-		for i, col := range cols {
-			switch col.Type {
-			case funcapi.FieldTypeString:
-				var v sql.NullString
-				values[i] = &v
-			case funcapi.FieldTypeInteger:
-				var v sql.NullInt64
-				values[i] = &v
-			case funcapi.FieldTypeDuration:
-				var v sql.NullFloat64
-				values[i] = &v
-			default:
-				var v any
-				values[i] = &v
-			}
-			valuePtrs[i] = values[i]
-		}
-
-		if err := rows.Scan(valuePtrs...); err != nil {
-			return nil, fmt.Errorf("row scan failed: %w", err)
-		}
-
-		row := make([]any, len(cols))
-		for i, col := range cols {
-			switch v := values[i].(type) {
-			case *sql.NullString:
-				if v.Valid {
-					s := v.String
-					if col.Name == "query" {
-						s = strmutil.TruncateText(s, topQueriesMaxTextLength)
-					}
-					row[i] = s
-				} else {
-					row[i] = ""
-				}
-			case *sql.NullInt64:
-				if v.Valid {
-					row[i] = v.Int64
-				} else {
-					row[i] = int64(0)
-				}
-			case *sql.NullFloat64:
-				if v.Valid {
-					row[i] = v.Float64
-				} else {
-					row[i] = float64(0)
-				}
-			default:
-				row[i] = nil
-			}
-		}
-
-		data = append(data, row)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("rows iteration error: %w", err)
-	}
-
-	return data, nil
 }

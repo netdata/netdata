@@ -1,21 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package oracledb
+package oracledbfunc
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
-	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
-const (
-	runningQueriesMethodID      = "running-queries"
-	runningQueriesMaxTextLength = 4096
-)
+const runningQueriesMethodID = "running-queries"
 
 func runningQueriesFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
@@ -28,23 +22,7 @@ func runningQueriesFunctionConfig() funcapi.FunctionConfig {
 	}
 }
 
-// runningQueriesColumn embeds funcapi.ColumnMeta and adds OracleDB-specific fields.
-type runningQueriesColumn struct {
-	funcapi.ColumnMeta
-	SelectExpr  string // SQL expression for SELECT clause
-	sortOpt     bool   // whether this column appears as a sort option
-	sortLbl     string // label for sort option dropdown
-	defaultSort bool   // default sort column
-}
-
-// funcapi.SortableColumn interface implementation for runningQueriesColumn.
-func (c runningQueriesColumn) IsSortOption() bool  { return c.sortOpt }
-func (c runningQueriesColumn) SortLabel() string   { return c.sortLbl }
-func (c runningQueriesColumn) IsDefaultSort() bool { return c.defaultSort }
-func (c runningQueriesColumn) ColumnName() string  { return c.Name }
-func (c runningQueriesColumn) SortColumn() string  { return "" }
-
-var runningQueriesColumns = []runningQueriesColumn{
+var runningQueriesColumns = []queryColumn{
 	{ColumnMeta: funcapi.ColumnMeta{Name: "sessionId", Tooltip: "Session", Type: funcapi.FieldTypeString, Visible: true, Sortable: false, Filter: funcapi.FieldFilterMultiselect, Transform: funcapi.FieldTransformText, UniqueKey: true, Sort: funcapi.FieldSortAscending, Summary: funcapi.FieldSummaryCount}, SelectExpr: "s.sid || ',' || s.serial#"},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "username", Tooltip: "User", Type: funcapi.FieldTypeString, Visible: true, Sortable: true, Filter: funcapi.FieldFilterMultiselect, Transform: funcapi.FieldTransformText, Sort: funcapi.FieldSortAscending, Summary: funcapi.FieldSummaryCount}, SelectExpr: "s.username"},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "status", Tooltip: "Status", Type: funcapi.FieldTypeString, Visible: true, Sortable: true, Filter: funcapi.FieldFilterMultiselect, Transform: funcapi.FieldTransformText, Sort: funcapi.FieldSortAscending, Summary: funcapi.FieldSummaryCount}, SelectExpr: "s.status"},
@@ -61,18 +39,12 @@ var runningQueriesColumns = []runningQueriesColumn{
 
 // funcRunningQueries handles the running-queries function.
 type funcRunningQueries struct {
-	router *funcRouter
+	db  Deps
+	cfg QueryConfig
 }
-
-func newFuncRunningQueries(r *funcRouter) *funcRunningQueries {
-	return &funcRunningQueries{router: r}
-}
-
-// Compile-time interface check.
-var _ funcapi.MethodHandler = (*funcRunningQueries)(nil)
 
 func (f *funcRunningQueries) MethodParams(ctx context.Context, method string) ([]funcapi.ParamConfig, error) {
-	if f.router.collector.Functions.RunningQueries.Disabled {
+	if f.cfg.Disabled {
 		return nil, fmt.Errorf("running-queries function disabled in configuration")
 	}
 	return []funcapi.ParamConfig{funcapi.BuildSortParam(runningQueriesColumns)}, nil
@@ -81,21 +53,15 @@ func (f *funcRunningQueries) MethodParams(ctx context.Context, method string) ([
 func (f *funcRunningQueries) Cleanup(ctx context.Context) {}
 
 func (f *funcRunningQueries) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
-	if f.router.collector.Functions.RunningQueries.Disabled {
+	if f.cfg.Disabled {
 		return funcapi.UnavailableResponse("running-queries function has been disabled in configuration")
 	}
-	if f.router.collector.db == nil {
-		if err := f.router.collector.openConnection(); err != nil {
-			return funcapi.UnavailableResponse("collector is still initializing, please retry in a few seconds")
-		}
-	}
-
-	queryCtx, cancel := context.WithTimeout(ctx, f.router.collector.runningQueriesTimeout())
+	queryCtx, cancel := context.WithTimeout(ctx, f.cfg.Timeout.Duration())
 	defer cancel()
 
-	limit := f.router.collector.runningQueriesLimit()
+	limit := f.cfg.Limit
 
-	sortColumn := f.resolveSortColumn(params.Column("__sort"))
+	sortColumn := resolveSortColumn(runningQueriesColumns, params.Column("__sort"))
 	if sortColumn == "" {
 		return funcapi.InternalErrorResponse("no sortable columns available")
 	}
@@ -110,9 +76,9 @@ WHERE s.type = 'USER'
   AND s.sql_id IS NOT NULL
 ORDER BY %s DESC NULLS LAST
 FETCH FIRST %d ROWS ONLY
-`, f.buildSelectClause(), sortColumn, limit)
+`, buildSelectClause(runningQueriesColumns), sortColumn, limit)
 
-	rows, err := f.router.collector.db.QueryContext(queryCtx, query)
+	rows, err := f.db.QueryContext(queryCtx, query)
 	if err != nil {
 		if queryCtx.Err() == context.DeadlineExceeded {
 			return funcapi.ErrorResponse(504, "query timed out")
@@ -121,12 +87,12 @@ FETCH FIRST %d ROWS ONLY
 	}
 	defer rows.Close()
 
-	data, err := f.scanRows(rows)
+	data, err := scanRows(rows, runningQueriesColumns)
 	if err != nil {
 		return funcapi.InternalErrorResponse("%s", err)
 	}
 
-	cs := f.columnSet()
+	cs := columnSet(runningQueriesColumns)
 	if len(data) == 0 {
 		return &funcapi.FunctionResponse{
 			Status:            200,
@@ -147,109 +113,4 @@ FETCH FIRST %d ROWS ONLY
 		DefaultSortColumn: sortColumn,
 		RequiredParams:    []funcapi.ParamConfig{funcapi.BuildSortParam(runningQueriesColumns)},
 	}
-}
-
-func (f *funcRunningQueries) columnSet() funcapi.ColumnSet[runningQueriesColumn] {
-	return funcapi.Columns(runningQueriesColumns, func(c runningQueriesColumn) funcapi.ColumnMeta { return c.ColumnMeta })
-}
-
-func (f *funcRunningQueries) resolveSortColumn(requested string) string {
-	for _, col := range runningQueriesColumns {
-		if col.IsSortOption() && col.Name == requested {
-			return col.Name
-		}
-	}
-	for _, col := range runningQueriesColumns {
-		if col.IsDefaultSort() {
-			return col.Name
-		}
-	}
-	for _, col := range runningQueriesColumns {
-		if col.IsSortOption() {
-			return col.Name
-		}
-	}
-	return ""
-}
-
-func (f *funcRunningQueries) buildSelectClause() string {
-	parts := make([]string, 0, len(runningQueriesColumns))
-	for _, col := range runningQueriesColumns {
-		expr := col.SelectExpr
-		if expr == "" {
-			expr = col.Name
-		}
-		parts = append(parts, fmt.Sprintf("%s AS %s", expr, col.Name))
-	}
-	return strings.Join(parts, ", ")
-}
-
-func (f *funcRunningQueries) scanRows(rows *sql.Rows) ([][]any, error) {
-	cols := runningQueriesColumns
-	data := make([][]any, 0, 500)
-
-	for rows.Next() {
-		values := make([]any, len(cols))
-		valuePtrs := make([]any, len(cols))
-
-		for i, col := range cols {
-			switch col.Type {
-			case funcapi.FieldTypeString:
-				var v sql.NullString
-				values[i] = &v
-			case funcapi.FieldTypeInteger:
-				var v sql.NullInt64
-				values[i] = &v
-			case funcapi.FieldTypeDuration:
-				var v sql.NullFloat64
-				values[i] = &v
-			default:
-				var v any
-				values[i] = &v
-			}
-			valuePtrs[i] = values[i]
-		}
-
-		if err := rows.Scan(valuePtrs...); err != nil {
-			return nil, fmt.Errorf("row scan failed: %w", err)
-		}
-
-		row := make([]any, len(cols))
-		for i, col := range cols {
-			switch v := values[i].(type) {
-			case *sql.NullString:
-				if v.Valid {
-					s := v.String
-					if col.Name == "query" {
-						s = strmutil.TruncateText(s, runningQueriesMaxTextLength)
-					}
-					row[i] = s
-				} else {
-					row[i] = ""
-				}
-			case *sql.NullInt64:
-				if v.Valid {
-					row[i] = v.Int64
-				} else {
-					row[i] = int64(0)
-				}
-			case *sql.NullFloat64:
-				if v.Valid {
-					row[i] = v.Float64
-				} else {
-					row[i] = float64(0)
-				}
-			default:
-				row[i] = nil
-			}
-		}
-
-		data = append(data, row)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("rows iteration error: %w", err)
-	}
-
-	return data, nil
 }

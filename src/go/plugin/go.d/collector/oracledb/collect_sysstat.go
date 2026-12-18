@@ -3,6 +3,7 @@
 package oracledb
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 )
@@ -33,25 +34,15 @@ WHERE
     )
 `
 
-func (c *Collector) collectSysStat(mx map[string]int64) error {
-	q := querySysStat
-	c.Debugf("executing query: %s", q)
-
-	var name, val string
-
-	return c.doQuery(q, func(column, value string, lineEnd bool) error {
-		switch column {
-		case "NAME":
-			name = value
-		case "VALUE":
-			val = value
+func (c *Collector) collectSysStat(ctx context.Context, s *snapshot) error {
+	return c.forEachRow(ctx, querySysStat, func(r row) error {
+		name := r["NAME"]
+		value, err := strconv.ParseInt(r["VALUE"], 10, 64)
+		if err != nil {
+			return fmt.Errorf("activity %q: %w", name, err)
 		}
-		if lineEnd {
-			v, err := strconv.ParseInt(val, 10, 64)
-			if err != nil {
-				return fmt.Errorf("could not parse activity '%s' value '%s': %w", name, val, err)
-			}
-			mx[name] = v
+		if field, ok := sysStatFields[name]; ok {
+			s.sysStat[field] = float64(value)
 		}
 		return nil
 	})

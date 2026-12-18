@@ -17,6 +17,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
@@ -47,228 +49,299 @@ func Test_testDataIsValid(t *testing.T) {
 	}
 }
 
+func TestRegistration(t *testing.T) {
+	creator, ok := collectorapi.DefaultRegistry.Lookup("oracledb")
+	require.True(t, ok)
+	require.NotNil(t, creator.CreateV2)
+	require.NotNil(t, creator.MethodHandler)
+	require.NotNil(t, creator.SharedFunctions)
+	c := creator.CreateV2()
+	require.IsType(t, &Collector{}, c)
+	// Keep the existing form timeout and retry interval distinct from file-based jobs.
+	collecttest.AssertConfigSchemaDefaults(t, creator, c.Configuration().(Config), "timeout", "autodetection_retry")
+
+	var ids []string
+	for _, method := range creator.SharedFunctions() {
+		ids = append(ids, method.ID)
+		require.NotEmpty(t, method.Name)
+		require.NotEmpty(t, method.RequiredParams)
+		assert.Equal(t, "__sort", method.RequiredParams[0].ID)
+		assert.NotEmpty(t, method.RequiredParams[0].Options)
+	}
+	assert.ElementsMatch(t, []string{"top-queries", "running-queries"}, ids)
+}
+
 func TestCollector_ConfigurationSerialize(t *testing.T) {
 	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
 }
 
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
-}
-
 func TestCollector_Init(t *testing.T) {
-	tests := map[string]struct {
-		config   Config
-		wantFail bool
-	}{
-		"empty DSN": {
-			config:   Config{DSN: ""},
-			wantFail: true,
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
-
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
-			} else {
-				assert.NoError(t, collr.Init(context.Background()))
-			}
-		})
-	}
-}
-
-func TestCollector_Cleanup(t *testing.T) {
-	tests := map[string]func(t *testing.T) (collr *Collector, cleanup func()){
-		"db connection not initialized": func(t *testing.T) (collr *Collector, cleanup func()) {
-			return New(), func() {}
-		},
-		"db connection initialized": func(t *testing.T) (collr *Collector, cleanup func()) {
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-
-			mock.ExpectClose()
-			collr = New()
-			collr.db = db
-			cleanup = func() { _ = db.Close() }
-
-			return collr, cleanup
-		},
-	}
-
-	for name, prepare := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr, cleanup := prepare(t)
-			defer cleanup()
-
-			assert.NotPanics(t, func() { collr.Cleanup(context.Background()) })
-			assert.Nil(t, collr.db)
-		})
-	}
-
+	c := New()
+	require.ErrorContains(t, c.Init(t.Context()), "dsn required")
+	c.Cleanup(t.Context())
+	c.DSN = "oracle://test@localhost:1521/XE"
+	require.NoError(t, c.Init(t.Context()))
+	assert.NotNil(t, c.MetricStore())
+	c.Cleanup(t.Context())
+	c.Cleanup(t.Context())
 }
 
 func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		prepareMock func(t *testing.T, m sqlmock.Sqlmock)
-		wantFail    bool
+	for name, tt := range map[string]struct {
+		prepare func(t *testing.T, m sqlmock.Sqlmock)
+		wantErr string
 	}{
-		"success on all queries": {
-			wantFail: false,
-			prepareMock: func(t *testing.T, m sqlmock.Sqlmock) {
+		"all views": {prepare: expectXE},
+		"no rows": {
+			prepare: func(t *testing.T, m sqlmock.Sqlmock) { expectRows(t, m, nil, nil, nil, nil) },
+			wantErr: "no metrics",
+		},
+		"missing grant": {
+			prepare: func(t *testing.T, m sqlmock.Sqlmock) {
 				mockExpect(t, m, querySysMetrics, dataVer2130XESysMetric)
 				mockExpect(t, m, querySysStat, dataVer2130XESysStat)
 				mockExpect(t, m, queryWaitClass, dataVer2130XEWaitClass)
-				mockExpect(t, m, queryTablespace, dataVer2130XETablespace)
+				m.ExpectQuery(queryTablespace).WillReturnError(errors.New("access denied"))
 			},
+			wantErr: "access denied",
 		},
-		"fail if any query fails": {
-			wantFail: true,
-			prepareMock: func(t *testing.T, m sqlmock.Sqlmock) {
-				mockExpectErr(m, querySysMetrics)
-			},
-		},
-	}
-
-	for name, test := range tests {
+	} {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New(
-				sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual),
-			)
-			require.NoError(t, err)
-			collr := New()
-			collr.DSN = "oracle://user:pass@127.0.0.1:32001/XE"
-			collr.db = db
-			defer func() { _ = db.Close() }()
-
-			require.NoError(t, collr.Init(context.Background()))
-
-			test.prepareMock(t, mock)
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
+			c, m := mockCollector(t)
+			tt.prepare(t, m)
+			err := c.Check(t.Context())
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
 			} else {
-				assert.NoError(t, collr.Check(context.Background()))
+				require.NoError(t, err)
 			}
-			assert.NoError(t, mock.ExpectationsWereMet())
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+			assert.Empty(t, readings(c))
 		})
 	}
 }
 
 func TestCollector_Collect(t *testing.T) {
-	tests := map[string]struct {
-		prepareMock func(t *testing.T, m sqlmock.Sqlmock)
-		wantCharts  int
-		wantMetrics map[string]int64
+	c, m := mockCollector(t)
+	c.Vnode = "configured-node"
+	expectXE(t, m)
+	require.NoError(t, collectCycle(c, t.Context()))
+	// The job owns the configured vnode. The collector does not generate additional hosts.
+	assert.Nil(t, c.VirtualNode())
+	assert.Equal(t, []metrix.HostScope{{}}, c.MetricStore().Read().HostScopes())
+	assert.Equal(t, map[string]float64{
+		"sysmetric_active_sessions":           93,
+		"sysmetric_buffer_hit_ratio":          100000,
+		"sysmetric_cursor_hit_ratio":          377385,
+		"sysmetric_wait_time_ratio":           0,
+		"sysmetric_blocks_corrupted":          0,
+		"sysmetric_blocks_lost":               0,
+		"sysmetric_library_hit_ratio":         98779,
+		"sysmetric_row_hit_ratio":             99640,
+		"sysmetric_sql_response_time":         247,
+		"sysmetric_sessions":                  142000,
+		"sysmetric_session_limit":             7274,
+		"sysstat_enqueue_timeouts":            229,
+		"sysstat_executes":                    4066130,
+		"sysstat_logons":                      8717,
+		"sysstat_current_logons":              93,
+		"sysstat_parses":                      1251128,
+		"sysstat_read_bytes":                  538132480,
+		"sysstat_reads":                       65690,
+		"sysstat_write_bytes":                 785661952,
+		"sysstat_writes":                      95906,
+		"sysstat_disk_sorts":                  0,
+		"sysstat_memory_sorts":                220071,
+		"sysstat_long_scans":                  998,
+		"sysstat_short_scans":                 798515,
+		"sysstat_commits":                     16056,
+		"sysstat_rollbacks":                   2,
+		"tablespace_avail/SYSAUX":             33662762496,
+		"tablespace_used/SYSAUX":              697237504,
+		"tablespace_utilization/SYSAUX":       2029,
+		"tablespace_avail/SYSTEM":             32950320640,
+		"tablespace_used/SYSTEM":              1409679360,
+		"tablespace_utilization/SYSTEM":       4102,
+		"tablespace_avail/UNDOTBS1":           34348203520,
+		"tablespace_used/UNDOTBS1":            11796480,
+		"tablespace_utilization/UNDOTBS1":     34,
+		"tablespace_avail/USERS":              34357181952,
+		"tablespace_used/USERS":               2818048,
+		"tablespace_utilization/USERS":        8,
+		"wait_class_wait_time/Administrative": 0,
+		"wait_class_wait_time/Application":    0,
+		"wait_class_wait_time/Commit":         0,
+		"wait_class_wait_time/Concurrency":    0,
+		"wait_class_wait_time/Configuration":  0,
+		"wait_class_wait_time/Network":        0,
+		"wait_class_wait_time/Other":          0,
+		"wait_class_wait_time/Scheduler":      0,
+		"wait_class_wait_time/System I/O":     4,
+		"wait_class_wait_time/User I/O":       0,
+	}, readings(c))
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+}
+
+func TestTablespaceUsage(t *testing.T) {
+	c, m := mockCollector(t)
+	spaces := []byte(`TABLESPACE_NAME|TABLESPACE_TYPE|AUTOEXTEND_STATUS|USED_BYTES|ALLOCATED_BYTES|MAX_BYTES
+ FIXED|PERMANENT|NO|25|100|1000
+ GROW|PERMANENT|YES|40|100|200
+ MIX|UNDO|MIXED (1/2)|30|100|150
+ OVER|PERMANENT|NO|110|100|100
+ EMPTY|PERMANENT|YES|0|0|0
+ TEMP|TEMPORARY|YES|40|100|200`)
+	expectRows(t, m, nil, nil, nil, spaces)
+	s, err := c.collect(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, map[string]tablespace{
+		"FIXED": {autoextend: "disabled", used: 25, available: 75, utilization: 25000},
+		"GROW":  {autoextend: "enabled", used: 40, available: 160, utilization: 20000},
+		"MIX":   {autoextend: "mixed", used: 30, available: 120, utilization: 20000},
+		"OVER":  {autoextend: "disabled", used: 100, available: 0, utilization: 100000},
+		"EMPTY": {autoextend: "enabled"},
+	}, s.tablespaces)
+}
+
+func TestCollector_AbortAndRecover(t *testing.T) {
+	for name, tt := range map[string]struct {
+		prepare func(t *testing.T, m sqlmock.Sqlmock)
+		wantErr string
 	}{
-		"success on all queries": {
-			prepareMock: func(t *testing.T, m sqlmock.Sqlmock) {
+		"query failure": {
+			prepare: func(t *testing.T, m sqlmock.Sqlmock) {
+				m.ExpectQuery(querySysMetrics).WillReturnError(errors.New("connection lost"))
+			},
+			wantErr: "connection lost",
+		},
+		"invalid metric": {
+			prepare: func(t *testing.T, m sqlmock.Sqlmock) {
+				mockExpect(t, m, querySysMetrics, []byte("METRIC_NAME|VALUE\nSession Count|not a number"))
+			},
+			wantErr: "Session Count",
+		},
+		"invalid activity": {
+			prepare: func(t *testing.T, m sqlmock.Sqlmock) {
 				mockExpect(t, m, querySysMetrics, dataVer2130XESysMetric)
+				mockExpect(t, m, querySysStat, []byte("NAME|VALUE\nlogons current|bad"))
+			},
+			wantErr: "logons current",
+		},
+		"invalid wait": {
+			prepare: func(t *testing.T, m sqlmock.Sqlmock) {
+				mockExpect(t, m, querySysMetrics, nil)
 				mockExpect(t, m, querySysStat, dataVer2130XESysStat)
-				mockExpect(t, m, queryWaitClass, dataVer2130XEWaitClass)
-				mockExpect(t, m, queryTablespace, dataVer2130XETablespace)
+				mockExpect(t, m, queryWaitClass, []byte("WAIT_CLASS|WAIT_TIME\nCommit|NaN"))
 			},
-			wantCharts: len(globalCharts) + len(tablespaceChartsTmpl)*4 + len(waitClassChartsTmpl)*10,
-			wantMetrics: map[string]int64{
-				"Average Active Sessions":             93,
-				"Buffer Cache Hit Ratio":              100000,
-				"Cursor Cache Hit Ratio":              377385,
-				"Database Wait Time Ratio":            0,
-				"Global Cache Blocks Corrupted":       0,
-				"Global Cache Blocks Lost":            0,
-				"Library Cache Hit Ratio":             98779,
-				"Row Cache Hit Ratio":                 99640,
-				"SQL Service Response Time":           247,
-				"Session Count":                       142000,
-				"Session Limit %":                     7274,
-				"enqueue timeouts":                    229,
-				"execute count":                       4066130,
-				"logons cumulative":                   8717,
-				"logons current":                      93,
-				"parse count (total)":                 1251128,
-				"physical read bytes":                 538132480,
-				"physical reads":                      65690,
-				"physical write bytes":                785661952,
-				"physical writes":                     95906,
-				"sorts (disk)":                        0,
-				"sorts (memory)":                      220071,
-				"table scans (long tables)":           998,
-				"table scans (short tables)":          798515,
-				"tablespace_SYSAUX_avail_bytes":       33662762496,
-				"tablespace_SYSAUX_max_size_bytes":    34360000000,
-				"tablespace_SYSAUX_used_bytes":        697237504,
-				"tablespace_SYSAUX_utilization":       2029,
-				"tablespace_SYSTEM_avail_bytes":       32950320640,
-				"tablespace_SYSTEM_max_size_bytes":    34360000000,
-				"tablespace_SYSTEM_used_bytes":        1409679360,
-				"tablespace_SYSTEM_utilization":       4102,
-				"tablespace_UNDOTBS1_avail_bytes":     34348203520,
-				"tablespace_UNDOTBS1_max_size_bytes":  34360000000,
-				"tablespace_UNDOTBS1_used_bytes":      11796480,
-				"tablespace_UNDOTBS1_utilization":     34,
-				"tablespace_USERS_avail_bytes":        34357181952,
-				"tablespace_USERS_max_size_bytes":     34360000000,
-				"tablespace_USERS_used_bytes":         2818048,
-				"tablespace_USERS_utilization":        8,
-				"user commits":                        16056,
-				"user rollbacks":                      2,
-				"wait_class_Administrative_wait_time": 0,
-				"wait_class_Application_wait_time":    0,
-				"wait_class_Commit_wait_time":         0,
-				"wait_class_Concurrency_wait_time":    0,
-				"wait_class_Configuration_wait_time":  0,
-				"wait_class_Network_wait_time":        0,
-				"wait_class_Other_wait_time":          0,
-				"wait_class_Scheduler_wait_time":      0,
-				"wait_class_System I/O_wait_time":     4,
-				"wait_class_User I/O_wait_time":       0,
-			},
+			wantErr: "non-finite",
 		},
-		"fail if any query fails": {
-			prepareMock: func(t *testing.T, m sqlmock.Sqlmock) {
-				mockExpectErr(m, querySysMetrics)
+		"invalid tablespace": {
+			prepare: func(t *testing.T, m sqlmock.Sqlmock) {
+				expectRows(t, m, dataVer2130XESysMetric, dataVer2130XESysStat, dataVer2130XEWaitClass,
+					[]byte("TABLESPACE_NAME|ALLOCATED_BYTES|MAX_BYTES|USED_BYTES\nSPACE|10|10|bad"))
 			},
+			wantErr: "USED_BYTES",
 		},
-	}
-
-	for name, test := range tests {
+		"late row error": {
+			prepare: func(t *testing.T, m sqlmock.Sqlmock) {
+				mockExpect(t, m, querySysMetrics, []byte("METRIC_NAME|VALUE\nSession Count|7"))
+				mockExpect(t, m, querySysStat, nil)
+				mockExpect(t, m, queryWaitClass, nil)
+				rows, err := prepareMockRows(dataVer2130XETablespace)
+				require.NoError(t, err)
+				m.ExpectQuery(queryTablespace).WillReturnRows(rows.RowError(1, errors.New("read failed"))).RowsWillBeClosed()
+			},
+			wantErr: "read failed",
+		},
+		"empty poll": {
+			prepare: func(t *testing.T, m sqlmock.Sqlmock) { expectRows(t, m, nil, nil, nil, nil) },
+			wantErr: "no metrics",
+		},
+	} {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New(
-				sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual),
-			)
-			require.NoError(t, err)
-			collr := New()
-			collr.DSN = "oracle://user:pass@127.0.0.1:32001/XE"
-			collr.db = db
-			defer func() { _ = db.Close() }()
-
-			require.NoError(t, collr.Init(context.Background()))
-
-			test.prepareMock(t, mock)
-
-			mx := collr.Collect(context.Background())
-
-			require.Equal(t, test.wantMetrics, mx)
-			if len(test.wantMetrics) > 0 {
-				assert.Equal(t, test.wantCharts, len(*collr.Charts()), "wantCharts")
-				collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
-			}
-
-			assert.NoError(t, mock.ExpectationsWereMet())
+			c, m := mockCollector(t)
+			expectXE(t, m)
+			require.NoError(t, collectCycle(c, t.Context()))
+			before := readings(c)
+			tt.prepare(t, m)
+			require.ErrorContains(t, collectCycle(c, t.Context()), tt.wantErr)
+			meta := c.MetricStore().Read().CollectMeta()
+			assert.Equal(t, metrix.CollectStatusFailed, meta.LastAttemptStatus)
+			assert.Equal(t, uint64(1), meta.LastSuccessSeq)
+			assert.Equal(t, before, readings(c, metrix.ReadRaw()))
+			expectXE(t, m)
+			require.NoError(t, collectCycle(c, t.Context()))
+			assert.Equal(t, before, readings(c))
 		})
 	}
+}
+
+func TestCollector_Cancelled(t *testing.T) {
+	c, _ := mockCollector(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, collectCycle(c, ctx), context.Canceled)
+}
+
+func mockCollector(t *testing.T) (*Collector, sqlmock.Sqlmock) {
+	t.Helper()
+	db, m, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	c := New()
+	c.DSN = "oracle://test@localhost:1521/XE"
+	c.db = db
+	t.Cleanup(func() {
+		m.ExpectClose()
+		c.Cleanup(t.Context())
+		c.Cleanup(t.Context())
+		assert.NoError(t, m.ExpectationsWereMet())
+	})
+	require.NoError(t, c.Init(t.Context()))
+	return c, m
+}
+
+func collectCycle(c *Collector, ctx context.Context) error {
+	managed, _ := metrix.AsCycleManagedStore(c.MetricStore())
+	cc := managed.CycleController()
+	cc.BeginCycle()
+	if err := c.Collect(ctx); err != nil {
+		cc.AbortCycle()
+		return err
+	}
+	return cc.CommitCycleSuccess()
+}
+
+func readings(c *Collector, opts ...metrix.ReadOption) map[string]float64 {
+	got := make(map[string]float64)
+	c.MetricStore().Read(append(opts, metrix.ReadFlatten())...).ForEachSeries(func(name string, labels metrix.LabelView, v float64) {
+		if class, ok := labels.Get("wait_class"); ok {
+			name += "/" + class
+		}
+		if space, ok := labels.Get("tablespace"); ok {
+			name += "/" + space
+		}
+		got[name] = v
+	})
+	return got
+}
+
+func expectXE(t *testing.T, m sqlmock.Sqlmock) {
+	t.Helper()
+	expectRows(t, m, dataVer2130XESysMetric, dataVer2130XESysStat, dataVer2130XEWaitClass, dataVer2130XETablespace)
+}
+
+func expectRows(t *testing.T, m sqlmock.Sqlmock, metrics, stat, wait, spaces []byte) {
+	t.Helper()
+	mockExpect(t, m, querySysMetrics, metrics)
+	mockExpect(t, m, querySysStat, stat)
+	mockExpect(t, m, queryWaitClass, wait)
+	mockExpect(t, m, queryTablespace, spaces)
 }
 
 func mockExpect(t *testing.T, mock sqlmock.Sqlmock, query string, rows []byte) {
 	mockRows, err := prepareMockRows(rows)
 	require.NoError(t, err)
 	mock.ExpectQuery(query).WillReturnRows(mockRows).RowsWillBeClosed()
-}
-
-func mockExpectErr(mock sqlmock.Sqlmock, query string) {
-	mock.ExpectQuery(query).WillReturnError(fmt.Errorf("mock error (%s)", query))
 }
 
 func prepareMockRows(data []byte) (*sqlmock.Rows, error) {
