@@ -208,7 +208,7 @@ modules:
               required: false
               group: Virtual Node
               detailed_description: |
-                A job is identified by the host and port of `url`.
+                A job is identified by the host and port of `url`. If `url` holds a secret reference, such as `${env+urienc:SUPERVISOR_PASSWORD}`, a job for a remote Supervisor is identified by its name instead.
         examples:
           folding:
             title: Config
@@ -273,6 +273,11 @@ modules:
               `[inet_http_server]` requires a login, and `url` has no username and password, or wrong ones.
             fix: |
               Put the `username` and `password` of `[inet_http_server]` in `url`, as in the HTTP authentication example, and check them with the command in Prerequisites.
+          - error: "call 'supervisor.getAllProcessInfo': POST 'http://unix/RPC2' returned HTTP status code: 401"
+            cause: |
+              `[unix_http_server]` sets `username` and `password`. Netdata cannot log in over a Unix socket, and it ignores credentials in a `unix://` URL.
+            fix: |
+              Remove `username` and `password` from `[unix_http_server]`, and limit access to the socket with `chmod` and `chown`, as described in Prerequisites. Or connect over HTTP.
           - error: "call 'supervisor.getAllProcessInfo': POST '`url`' returned HTTP status code: 400"
             cause: |
               The path in `url` is not `/RPC2`, the only path where Supervisor answers XML-RPC calls.
@@ -329,6 +334,11 @@ modules:
               `url` has no scheme, its host or port is not valid, or the password has characters that a URL cannot hold as they are, such as `#` or `/`.
             fix: |
               Start `url` with `http://` or `unix://`. Refer to the password as a secret with `+urienc`, as in the HTTP authentication example, so that its special characters are encoded.
+          - error: "init Supervisor client: parse 'url': the URL must start with 'http://' or 'https://', written once and followed by the host or 'user:password@host'"
+            cause: |
+              `url` has no scheme and starts with a username and password, such as `netdata:password@127.0.0.1:9001/RPC2`.
+            fix: |
+              Start `url` with `http://`, as in the HTTP authentication example.
           - error: "init Supervisor client: 'force_http2' is not supported with a Unix socket"
             cause: |
               The job sets `force_http2`, and `url` starts with `unix://`.

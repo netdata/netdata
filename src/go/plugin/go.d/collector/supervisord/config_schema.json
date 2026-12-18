@@ -8,7 +8,6 @@
         "title": "URL",
         "description": "URL of the Supervisor XML-RPC interface: an `http://` address that ends with `/RPC2`, or `unix://` followed by the path of the socket file.",
         "type": "string",
-        "format": "uri",
         "default": "http://127.0.0.1:9001/RPC2"
       },
       "timeout": {
@@ -197,7 +196,8 @@
       ]
     },
     "url": {
-      "ui:help": "For `[inet_http_server]`, use its `port` and the path `/RPC2`, such as `http://127.0.0.1:9001/RPC2`. For `[unix_http_server]`, use its `file`, such as `unix:///var/run/supervisor.sock`.\n\nIf `[inet_http_server]` sets `username` and `password`, add them to the URL. The integration page shows how to refer to the password as a secret."
+      "ui:widget": "password",
+      "ui:help": "For `[inet_http_server]`, use its `port` and the path `/RPC2`, such as `http://127.0.0.1:9001/RPC2`. For `[unix_http_server]`, use its `file`, such as `unix:///var/run/supervisor.sock`.\n\nIf `[inet_http_server]` sets `username` and `password`, add them to the URL, with the password as a secret: `http://netdata:${env+urienc:SUPERVISOR_PASSWORD}@127.0.0.1:9001/RPC2`."
     },
     "timeout": {
       "ui:help": "Accepts decimals, for example `1.5`."
