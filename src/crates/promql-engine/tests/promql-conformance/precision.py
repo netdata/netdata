@@ -1,6 +1,4 @@
-#!/usr/bin/env python3
 """Replay precise engine requests against frozen original Go outcomes."""
-import argparse
 import json
 import subprocess
 import tempfile
@@ -9,10 +7,11 @@ from pathlib import Path
 
 from protocol_primitives import digest
 from query import result_base64
-from build import scratch_root
+from verdict import Verdict
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
+REFERENCE = HERE / "precision-original.json"
 
 
 def source_identity():
@@ -20,8 +19,9 @@ def source_identity():
             for path in sorted((ROOT / "src").rglob("*.rs"))}
 
 
-def compare(binary, reference):
-    binary, reference = binary.resolve(strict=True), reference.resolve(strict=True)
+def check(binary, *, output):
+    """Replay the nine original requests at pages 1, 17 and 1024; a failing id is `<request id>:page<N>`."""
+    binary, reference = Path(binary).resolve(strict=True), REFERENCE.resolve(strict=True)
     original = json.loads(reference.read_bytes())
     if (original["schema_version"] != 1 or original["reference"]["commit"] !=
             "5241a27fe3c6983549fccc32f6e65917408c63cd"):
@@ -29,8 +29,7 @@ def compare(binary, reference):
     cases = original["cases"]
     if len(cases) != 9 or len({case["request"]["id"] for case in cases}) != len(cases):
         raise ValueError("original precision roster changed")
-    parent = scratch_root()
-    task = Path(tempfile.mkdtemp(prefix="precision-", dir=parent))
+    task = Path(tempfile.mkdtemp(prefix="precision-", dir=output))
     sources, identity = source_identity(), digest(binary)
     failures = []
     for page_size in (1, 17, 1024):
@@ -41,7 +40,7 @@ def compare(binary, reference):
             packets.extend((dataset, case["request"]))
         raw = b"".join(json.dumps(value).encode() + b"\n" for value in packets)
         (task / f"page-{page_size}.input.jsonl").write_bytes(raw)
-        process = subprocess.run([str(binary)], input=raw, capture_output=True)
+        process = subprocess.run([str(binary)], input=raw, capture_output=True, timeout=600)
         (task / f"page-{page_size}.output.jsonl").write_bytes(process.stdout)
         (task / f"page-{page_size}.stderr").write_bytes(process.stderr)
         if process.returncode:
@@ -65,19 +64,7 @@ def compare(binary, reference):
               "reference_sha256": digest(reference), "reference": original["reference"],
               "scope": original["scope"], "http_router_executed": False}
     (task / "comparison.json").write_text(json.dumps(result, indent=2) + "\n")
-    return task, result
+    return Verdict(cases=result["comparisons"],
+                   failing=tuple(f"{failure['id']}:page{failure['page_size']}" for failure in failures),
+                   evidence=task, summary={"failures": failures})
 
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", required=True, type=Path)
-    parser.add_argument("--reference", type=Path, default=HERE / "precision-original.json")
-    args = parser.parse_args()
-    task, result = compare(args.binary, args.reference)
-    print(json.dumps({"receipt": str(task / "comparison.json"),
-                      "comparisons": result["comparisons"], "failures": result["failures"]}, indent=2))
-    return bool(result["failures"])
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

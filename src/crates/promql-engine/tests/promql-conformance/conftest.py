@@ -35,6 +35,8 @@ INPUTS = ("helpers", "go", "prometheus", "testdata", "rustfmt", "library", "cc")
 # Decoding caches of the comparison modules (module, function). A check run in this process empties them when it
 # ends; full, each holds about 300 MB, which a worker would otherwise keep for the rest of the session.
 CACHES = (("compare", "_bits"), ("compare", "_byte_value"), ("query", "_byte_base64"))
+# Variables of the scripts' environment (Toolbox.env) that harness code run in this process needs as well.
+EXPORTED = ("PATH", "GOROOT", "GOTOOLCHAIN", "GOFLAGS", "NETDATA_PROMQL_TESTDATA_DIR")
 
 
 def pytest_addoption(parser):
@@ -162,6 +164,21 @@ class Toolbox:
     def close(self):
         if self._scratch is not None and not self.config.getoption("--promql-keep"):
             shutil.rmtree(self._scratch, ignore_errors=True)
+
+    def export_environment(self):
+        """Give harness code run in this process the scripts' Go and test data settings (EXPORTED).
+
+        The pinned Go comes first on PATH, GOROOT is its root (or unset), GOTOOLCHAIN is local, GOFLAGS is unset,
+        and NETDATA_PROMQL_TESTDATA_DIR names the test data found. The session fixture calls this once, before the
+        first test, so the tests of one process see the same environment whatever order they run in.
+        """
+        self.find("go")
+        self.find("testdata")
+        for name in EXPORTED:
+            if name in self.env:
+                os.environ[name] = self.env[name]
+            else:
+                os.environ.pop(name, None)
 
     # -- inputs -----------------------------------------------------------------------------------------------
 
@@ -481,6 +498,7 @@ class Toolbox:
 @pytest.fixture(scope="session")
 def toolbox(pytestconfig):
     toolbox = Toolbox(pytestconfig)
+    toolbox.export_environment()
     yield toolbox
     toolbox.close()
 

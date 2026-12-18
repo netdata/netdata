@@ -1,15 +1,15 @@
-#!/usr/bin/env python3
 """Qualify literal helpers against independently captured pinned Go results."""
-import argparse
 import base64
 import json
 from pathlib import Path
 import subprocess
 
+from verdict import Verdict
+
 HERE = Path(__file__).resolve().parent
 
 
-def qualify(binary):
+def check(binary):
     reference = json.loads((HERE / "literal-cases.json").read_text())
     if reference["commit"] != "5241a27fe3c6983549fccc32f6e65917408c63cd":
         raise ValueError("literal reference pin changed")
@@ -29,7 +29,7 @@ def qualify(binary):
         expected[ident] += [("ERROR", "0", base64.b64decode(error, validate=True).hex())
                             for error in case["errors"]]
     output = subprocess.check_output(
-        [Path(binary).expanduser().resolve(strict=True)], input=("\n".join(requests) + "\n").encode()
+        [Path(binary).expanduser().resolve(strict=True)], input=("\n".join(requests) + "\n").encode(), timeout=600
     ).decode()
     actual, ended = {}, set()
     for line in output.splitlines():
@@ -47,13 +47,6 @@ def qualify(binary):
         raise ValueError("missing literal candidate case")
     failed = [{"id": ident, "expected": items, "actual": actual.get(ident)}
               for ident, items in expected.items() if actual.get(ident) != items]
-    print(json.dumps({"literal_cases": len(expected), "passed": len(expected) - len(failed),
-                      "architecture": reference["architecture"], "failed": failed}))
-    if failed:
-        raise SystemExit(1)
+    return Verdict(cases=len(expected), failing=tuple(failure["id"] for failure in failed),
+                   summary={"architecture": reference["architecture"], "failed": failed})
 
-
-if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--binary", required=True, help="existing standalone Rust frontend fixture binary")
-    qualify(cli.parse_args().binary)

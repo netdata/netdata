@@ -1,10 +1,10 @@
-#!/usr/bin/env python3
 """Account for pinned upstream evaluation sources without treating them as passed tests."""
-import argparse
 import hashlib
 import json
 from pathlib import Path
 import re
+
+from verdict import Verdict
 
 REFERENCE = "5241a27fe3c6983549fccc32f6e65917408c63cd"
 HERE = Path(__file__).resolve().parent
@@ -62,8 +62,7 @@ def inventory(root):
     return result
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--upstream", required=True, help="existing pinned Prometheus module source directory")
-    args = parser.parse_args()
-    print(json.dumps(inventory(args.upstream), indent=2))
+def check(upstream):
+    """The pinned sources match the reviewed manifest; a difference raises ValueError."""
+    summary = inventory(upstream)["summary"]
+    return Verdict(cases=summary["files"], summary=summary)

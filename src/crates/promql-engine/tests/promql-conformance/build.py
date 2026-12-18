@@ -59,7 +59,7 @@ def run(command, cwd, env):
     print(f"{cwd} > {shlex.join(map(str, command))}", flush=True)
     result = subprocess.run(list(map(str, command)), cwd=cwd, env=env)
     if result.returncode:
-        raise SystemExit(f"command failed ({result.returncode}): {shlex.join(map(str, command))}")
+        raise RuntimeError(f"command failed ({result.returncode}): {shlex.join(map(str, command))}")
 
 
 def formatted_rust(name, text):

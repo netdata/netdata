@@ -1,7 +1,5 @@
-#!/usr/bin/env python3
 """Capture source-derived histogram kernels in an unchanged pinned Go facade."""
 import reference_json
-import argparse
 import hashlib
 import json
 import os
@@ -243,18 +241,21 @@ def generate_hook(tables):
     return template.encode()
 
 
-def capture(mod_cache, write_input_ledger=False):
+def capture(mod_cache, *, output, write_input_ledger=False):
+    """Capture into a new directory below `output` and return it.
+
+    write_input_ledger also rewrites histogram-original-inputs.json in the test data from this capture.
+    """
     cache = directory(mod_cache)
     source = directory(cache / MODULE)
     inventory(source)
-    parent = scratch_root()
-    task = directory(tempfile.mkdtemp(prefix="histogram-capture-", dir=parent))
+    task = directory(tempfile.mkdtemp(prefix="histogram-capture-", dir=output))
     facade = task / "reference"
     private_tmp = task / "tmp"
     private_tmp.mkdir(mode=0o700)
     env = os.environ.copy()
     go = tool_path("go", env)
-    env.update(GOMODCACHE=str(cache), GOCACHE=str(parent / "go-build"), GOPROXY="off", GOSUMDB="off",
+    env.update(GOMODCACHE=str(cache), GOCACHE=str(scratch_root("go-build")), GOPROXY="off", GOSUMDB="off",
                GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="-mod=readonly",
                TMPDIR=str(directory(private_tmp)), GOTMPDIR=str(private_tmp))
     run([go, "mod", "verify"], HERE / "oracle", env)
@@ -269,7 +270,7 @@ def capture(mod_cache, write_input_ledger=False):
     result = subprocess.run(list(map(str, command)), cwd=HERE / "oracle", env=env,
                             capture_output=True, text=True, check=False)
     if result.returncode:
-        raise SystemExit(f"histogram table extraction failed ({result.returncode}): {result.stderr}")
+        raise RuntimeError(f"histogram table extraction failed ({result.returncode}): {result.stderr}")
     tables = json.loads(result.stdout)
     if len(tables) != 25 or sum(row["cases"] for row in tables) != 238:
         raise ValueError("changed histogram table coverage")
@@ -320,17 +321,5 @@ def capture(mod_cache, write_input_ledger=False):
                 "tables_sha256": hashlib.sha256((task / "tables.json").read_bytes()).hexdigest(),
                 "output_sha256": hashlib.sha256(output).hexdigest(), "counts": counts}
     (task / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
-    print(json.dumps({"capture": str(task), "counts": counts}), flush=True)
     return task
 
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mod-cache", required=True, help="existing pinned module cache; downloads disabled")
-    parser.add_argument(
-        "--write-input-ledger",
-        action="store_true",
-        help="explicitly regenerate public input bindings from verified Go execution",
-    )
-    args = parser.parse_args()
-    capture(args.mod_cache, args.write_input_ledger)
