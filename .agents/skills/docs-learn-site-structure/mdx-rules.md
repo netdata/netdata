@@ -31,9 +31,9 @@ Not covered by the transforms, each fails the MDX build:
 
 - `<word>` placeholders in prose (`<service-name>`, `<scope>`), which MDX reads as an unclosed tag (the build reports
   `Expected a closing tag for <word>`);
-- any other `<` that is not followed by a space or tab and more text in the same heading, table cell or paragraph:
+- any other `<` that is not followed by whitespace and more text in the same heading, table cell or paragraph:
   a digit (`<100 minutes`), a quote (`'<'`), `!` (an HTML comment; step 1 converts only the first `<!--`), `-`
-  (`<--`, `<-->`), or the end of a heading or cell. The build reports `Unexpected character ... before name` or
+  (`<--`, `<-->`), or the end of a heading, cell or paragraph. The build reports `Unexpected character ... before name` or
   `Unexpected end of file before name`; `a < b` and `< =` are text (`@mdx-js/mdx` 3.1.1,
   `micromark-extension-mdx-jsx` 3.0.2 `lib/factory-tag.js`, `startAfter` and `nameBefore`);
 - generic type syntax (`Vec<u32>`, `List<String>`);
