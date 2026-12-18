@@ -1,0 +1,278 @@
+version: v1
+context_namespace: ntpd
+groups:
+  - family: system
+    chart_defaults:
+      # Keep the measure_field label from flattened readings off the charts.
+      label_promotion: []
+    metrics:
+      - system_offset
+      - system_sys_jitter
+      - system_clk_jitter
+      - system_frequency
+      - system_clk_wander
+      - system_rootdelay
+      - system_rootdisp
+      - system_stratum
+      - system_tc
+      - system_mintc
+      - system_precision
+    charts:
+      - context: sys_offset
+        title: Combined offset of server relative to this host
+        units: milliseconds
+        type: area
+        dimensions:
+          - selector: system_offset
+            name: offset
+            options:
+              divisor: 1000000
+      - context: sys_jitter
+        title: Combined system jitter and clock jitter
+        units: milliseconds
+        priority: 70001
+        dimensions:
+          - selector: system_sys_jitter
+            name: system
+            options:
+              divisor: 1000000
+          - selector: system_clk_jitter
+            name: clock
+            options:
+              divisor: 1000000
+      - context: sys_frequency
+        title: Frequency offset relative to hardware clock
+        units: ppm
+        type: area
+        priority: 70002
+        dimensions:
+          - selector: system_frequency
+            name: frequency
+            options:
+              divisor: 1000000
+      - context: sys_wander
+        title: Clock frequency wander
+        units: ppm
+        type: area
+        priority: 70003
+        dimensions:
+          - selector: system_clk_wander
+            name: clock
+            options:
+              divisor: 1000000
+      - context: sys_rootdelay
+        title: Total roundtrip delay to the primary reference clock
+        units: milliseconds
+        type: area
+        priority: 70004
+        dimensions:
+          - selector: system_rootdelay
+            name: delay
+            options:
+              divisor: 1000000
+      - context: sys_rootdisp
+        title: Total root dispersion to the primary reference clock
+        units: milliseconds
+        type: area
+        priority: 70005
+        dimensions:
+          - selector: system_rootdisp
+            name: dispersion
+            options:
+              divisor: 1000000
+      - context: sys_stratum
+        title: Stratum
+        units: stratum
+        priority: 70006
+        dimensions:
+          - selector: system_stratum
+            name: stratum
+            options:
+              divisor: 1000000
+      - context: sys_tc
+        title: Time constant and poll exponent
+        units: log2
+        priority: 70007
+        dimensions:
+          - selector: system_tc
+            name: current
+            options:
+              divisor: 1000000
+          - selector: system_mintc
+            name: minimum
+            options:
+              divisor: 1000000
+      - context: sys_precision
+        title: Precision
+        units: log2
+        priority: 70008
+        dimensions:
+          - selector: system_precision
+            name: precision
+            options:
+              divisor: 1000000
+  - family: peers
+    chart_defaults:
+      # Keep the measure_field label from flattened readings off the charts.
+      label_promotion: []
+      instances:
+        by_labels: [peer_address]
+    metrics:
+      - peer_offset
+      - peer_delay
+      - peer_dispersion
+      - peer_jitter
+      - peer_xleave
+      - peer_rootdelay
+      - peer_rootdisp
+      - peer_stratum
+      - peer_hmode
+      - peer_pmode
+      - peer_hpoll
+      - peer_ppoll
+      - peer_precision
+    charts:
+      - context: peer_offset
+        title: Peer offset
+        units: milliseconds
+        priority: 70009
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: peer_offset
+            name: offset
+            options:
+              divisor: 1000000
+      - context: peer_delay
+        title: Peer delay
+        units: milliseconds
+        priority: 70010
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: peer_delay
+            name: delay
+            options:
+              divisor: 1000000
+      - context: peer_dispersion
+        title: Peer dispersion
+        units: milliseconds
+        priority: 70011
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: peer_dispersion
+            name: dispersion
+            options:
+              divisor: 1000000
+      - context: peer_jitter
+        title: Peer jitter
+        units: milliseconds
+        priority: 70012
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: peer_jitter
+            name: jitter
+            options:
+              divisor: 1000000
+      - context: peer_xleave
+        title: Peer interleave delay
+        units: milliseconds
+        priority: 70013
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: peer_xleave
+            name: xleave
+            options:
+              divisor: 1000000
+      - context: peer_rootdelay
+        title: Peer roundtrip delay to the primary reference clock
+        units: milliseconds
+        priority: 70014
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: peer_rootdelay
+            name: rootdelay
+            options:
+              divisor: 1000000
+      - context: peer_rootdisp
+        title: Peer root dispersion to the primary reference clock
+        units: milliseconds
+        priority: 70015
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: peer_rootdisp
+            name: dispersion
+            options:
+              divisor: 1000000
+      - context: peer_stratum
+        title: Peer stratum
+        units: stratum
+        priority: 70016
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: peer_stratum
+            name: stratum
+            options:
+              divisor: 1000000
+      - context: peer_hmode
+        title: Peer host mode
+        units: hmode
+        priority: 70017
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: peer_hmode
+            name: hmode
+            options:
+              divisor: 1000000
+      - context: peer_pmode
+        title: Peer mode
+        units: pmode
+        priority: 70018
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: peer_pmode
+            name: pmode
+            options:
+              divisor: 1000000
+      - context: peer_hpoll
+        title: Peer host poll exponent
+        units: log2
+        priority: 70019
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: peer_hpoll
+            name: hpoll
+            options:
+              divisor: 1000000
+      - context: peer_ppoll
+        title: Peer poll exponent
+        units: log2
+        priority: 70020
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: peer_ppoll
+            # The peer poll chart has always exposed this dimension as hpoll.
+            name: hpoll
+            options:
+              divisor: 1000000
+      - context: peer_precision
+        title: Peer precision
+        units: log2
+        priority: 70021
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: peer_precision
+            name: precision
+            options:
+              divisor: 1000000
