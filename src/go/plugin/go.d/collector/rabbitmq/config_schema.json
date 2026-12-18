@@ -4,48 +4,116 @@
     "title": "RabbitMQ collector configuration.",
     "type": "object",
     "properties": {
+      "url": {
+        "title": "URL",
+        "description": "URL of the RabbitMQ management API.",
+        "type": "string",
+        "format": "uri",
+        "default": "http://localhost:15672"
+      },
+      "timeout": {
+        "title": "Timeout",
+        "description": "HTTP request timeout, in seconds.",
+        "type": "number",
+        "minimum": 0.5,
+        "default": 1
+      },
+      "username": {
+        "title": "Username",
+        "description": "Username for HTTP basic authentication.",
+        "type": "string",
+        "default": "guest"
+      },
+      "password": {
+        "title": "Password",
+        "description": "Password for HTTP basic authentication.",
+        "type": "string",
+        "default": "guest"
+      },
+      "bearer_token_file": {
+        "title": "Bearer token file",
+        "description": "Path to a file with a bearer token for HTTP authentication. It takes priority over the username and password.",
+        "type": "string"
+      },
+      "tls_skip_verify": {
+        "title": "Skip TLS verification",
+        "description": "Skip verification of the server certificate chain and hostname.",
+        "type": "boolean",
+        "default": false
+      },
+      "tls_ca": {
+        "title": "TLS CA",
+        "description": "Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.",
+        "type": "string",
+        "pattern": "^$|^/"
+      },
+      "tls_cert": {
+        "title": "TLS client certificate",
+        "description": "Path to a client certificate file for mutual TLS. Requires a client key.",
+        "type": "string",
+        "pattern": "^$|^/"
+      },
+      "tls_key": {
+        "title": "TLS client key",
+        "description": "Path to the client key file for mutual TLS. Requires a client certificate.",
+        "type": "string",
+        "pattern": "^$|^/"
+      },
+      "proxy_url": {
+        "title": "Proxy URL",
+        "description": "HTTP proxy URL. Leave empty to use the proxy environment variables.",
+        "type": "string"
+      },
+      "proxy_username": {
+        "title": "Proxy username",
+        "description": "Username for proxy authentication.",
+        "type": "string"
+      },
+      "proxy_password": {
+        "title": "Proxy password",
+        "description": "Password for proxy authentication.",
+        "type": "string"
+      },
+      "headers": {
+        "title": "Headers",
+        "description": "HTTP headers to add to every request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "additionalProperties": {
+          "type": "string"
+        }
+      },
+      "not_follow_redirects": {
+        "title": "Reject redirects",
+        "description": "Treat a redirect as an error instead of following it.",
+        "type": "boolean",
+        "default": false
+      },
+      "collect_queues_metrics": {
+        "title": "Collect queue metrics",
+        "description": "Add status, message count, and message rate charts for every queue.",
+        "type": "boolean",
+        "default": false
+      },
       "update_every": {
         "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
+        "description": "Data collection interval, in seconds.",
         "type": "integer",
         "minimum": 1,
         "default": 1
       },
       "autodetection_retry": {
         "title": "Detection retry",
-        "description": "Recheck interval in seconds. Zero means no recheck will be scheduled.",
+        "description": "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.",
         "type": "integer",
         "minimum": 0,
-        "default": 60
-      },
-      "url": {
-        "title": "URL",
-        "description": "The base URL of the RabbitMQ [management API](https://rabbitmq-website.pages.dev/docs/management).",
-        "type": "string",
-        "default": "http://localhost:15672",
-        "format": "uri"
-      },
-      "timeout": {
-        "title": "Timeout",
-        "description": "The timeout in seconds for the HTTP request.",
-        "type": "number",
-        "minimum": 0.5,
-        "default": 1
-      },
-      "not_follow_redirects": {
-        "title": "Not follow redirects",
-        "description": "If set, the client will not follow HTTP redirects automatically.",
-        "type": "boolean"
-      },
-      "collect_queues_metrics": {
-        "title": "Collect Queues Metrics",
-        "description": "Collect stats for each queue of each virtual host. Enabling this can introduce serious overhead on both Netdata and RabbitMQ if many queues are configured and used.",
-        "type": "boolean",
-        "default": false
+        "default": 0
       },
       "vnode": {
-        "title": "Vnode",
-        "description": "Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
+        "title": "Virtual node",
+        "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
         "type": "string"
       },
       "ha": {
@@ -89,83 +157,16 @@
           }
         ]
       },
-      "username": {
-        "title": "Username",
-        "description": "The username for basic authentication.",
-        "type": "string",
-        "default": "guest"
-      },
-      "password": {
-        "title": "Password",
-        "description": "The password for basic authentication.",
-        "type": "string",
-        "default": "guest"
-      },
-      "bearer_token_file": {
-        "title": "Bearer Token File",
-        "description": "Path to a file containing a bearer token for HTTP authentication.",
-        "type": "string"
-      },
       "force_http2": {
-        "title": "Force HTTP2",
-        "description": "If set, forces the use of HTTP/2 protocol for all requests, even over plain TCP (h2c).",
+        "title": "Force HTTP/2",
         "type": "boolean"
-      },
-      "proxy_url": {
-        "title": "Proxy URL",
-        "description": "The URL of the proxy server.",
-        "type": "string"
-      },
-      "proxy_username": {
-        "title": "Proxy username",
-        "description": "The username for proxy authentication.",
-        "type": "string"
-      },
-      "proxy_password": {
-        "title": "Proxy password",
-        "description": "The password for proxy authentication.",
-        "type": "string"
-      },
-      "headers": {
-        "title": "Headers",
-        "description": "Additional HTTP headers to include in the request.",
-        "type": [
-          "object",
-          "null"
-        ],
-        "additionalProperties": {
-          "type": "string"
-        }
-      },
-      "tls_skip_verify": {
-        "title": "Skip TLS verification",
-        "description": "If set, TLS certificate verification will be skipped.",
-        "type": "boolean"
-      },
-      "tls_ca": {
-        "title": "TLS CA",
-        "description": "The path to the CA certificate file for TLS verification.",
-        "type": "string",
-        "pattern": "^$|^/"
-      },
-      "tls_cert": {
-        "title": "TLS certificate",
-        "description": "The path to the client certificate file for TLS authentication.",
-        "type": "string",
-        "pattern": "^$|^/"
-      },
-      "tls_key": {
-        "title": "TLS key",
-        "description": "The path to the client key file for TLS authentication.",
-        "type": "string",
-        "pattern": "^$|^/"
-      },
-      "body": {
-        "title": "Body",
-        "type": "string"
       },
       "method": {
         "title": "Method",
+        "type": "string"
+      },
+      "body": {
+        "title": "Body",
         "type": "string"
       }
     },
@@ -200,23 +201,18 @@
     "ui:options": {
       "tabs": [
         {
-          "title": "Base",
+          "title": "Target",
           "fields": [
-            "update_every",
-            "autodetection_retry",
             "url",
-            "timeout",
-            "not_follow_redirects",
-            "collect_queues_metrics",
-            "vnode",
-            "ha"
+            "timeout"
           ]
         },
         {
           "title": "Auth",
           "fields": [
             "username",
-            "password"
+            "password",
+            "bearer_token_file"
           ]
         },
         {
@@ -237,31 +233,65 @@
           ]
         },
         {
-          "title": "Headers",
+          "title": "Request",
           "fields": [
-            "headers"
+            "headers",
+            "not_follow_redirects"
+          ]
+        },
+        {
+          "title": "Queues",
+          "fields": [
+            "collect_queues_metrics"
+          ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every",
+            "autodetection_retry"
+          ]
+        },
+        {
+          "title": "Virtual Node",
+          "fields": [
+            "vnode",
+            "ha"
           ]
         }
       ]
     },
-    "body": {
-      "ui:widget": "hidden"
+    "url": {
+      "ui:help": "Use the address of any node: one job covers the whole cluster. If the management UI has a path prefix, add it to the URL."
     },
-    "method": {
-      "ui:widget": "hidden"
+    "timeout": {
+      "ui:help": "Accepts decimals, for example `1.5`."
+    },
+    "username": {
+      "ui:help": "The user needs the `monitoring` tag. With only the `management` tag the job fails to start. RabbitMQ packages allow the default `guest` user to log in only from localhost."
+    },
+    "password": {
+      "ui:widget": "password"
     },
     "bearer_token_file": {
-      "ui:help": "The token is sent in the Authorization header as `Bearer <token>`. **Takes priority over basic authentication**.",
-      "ui:widget": "hidden"
+      "ui:placeholder": "/etc/netdata/rabbitmq-token",
+      "ui:help": "RabbitMQ accepts a JSON Web Token as the bearer token when its OAuth 2.0 plugin (`rabbitmq_auth_backend_oauth2`) is enabled."
     },
-    "force_http2": {
-      "ui:widget": "hidden"
+    "proxy_url": {
+      "ui:placeholder": "http://proxy.example.com:3128"
     },
-    "autodetection_retry": {
-      "ui:help": "This option determines how frequently (in seconds) Netdata will retry data collection jobs that failed initially, with the value of 60 meaning it retries to start data collection jobs every 60 seconds, while setting it to 0 disables this retry mechanism entirely."
+    "proxy_username": {
+      "ui:help": "The user name and password replace any credentials in the proxy URL and in the proxy environment variables."
+    },
+    "proxy_password": {
+      "ui:widget": "password"
+    },
+    "collect_queues_metrics": {
+      "ui:help": "Each queue gets three charts, and RabbitMQ builds the list of all queues on every collection: on a broker with thousands of queues this costs it noticeable CPU and Netdata many charts. RabbitMQ lists only the queues of virtual hosts in which the user has permissions; an empty permission entry is enough."
     },
     "vnode": {
-      "ui:placeholder": "To use this option, first create a Virtual Node and then reference its name here."
+      "ui:placeholder": "rabbitmq-cluster",
+      "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
     },
     "ha": {
       "ui:help": "If the job's `vnode` option names a virtual node, the job is shared through that node: set high availability on the virtual node and leave this section empty. Otherwise set it here, also for a job that creates its own node. How this collector identifies a job is on its integration page.",
@@ -274,14 +304,14 @@
         "ui:placeholder": "dc1"
       }
     },
-    "timeout": {
-      "ui:help": "Accepts decimals for precise control (e.g., type 1.5 for 1.5 seconds)."
+    "force_http2": {
+      "ui:widget": "hidden"
     },
-    "password": {
-      "ui:widget": "password"
+    "method": {
+      "ui:widget": "hidden"
     },
-    "proxy_password": {
-      "ui:widget": "password"
+    "body": {
+      "ui:widget": "hidden"
     }
   }
 }
