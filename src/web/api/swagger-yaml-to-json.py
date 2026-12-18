@@ -4,11 +4,12 @@
 
 The YAML file is the source of truth. Edit it, then run this script to
 regenerate the JSON copy. With --check, nothing is written and the exit
-status is non-zero when the committed JSON is out of date.
+status is non-zero when the committed JSON is out of date. Requires PyYAML.
 """
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -20,7 +21,27 @@ JSON_PATH = HERE / "netdata-swagger.json"
 
 
 class StrictLoader(yaml.SafeLoader):
-    """SafeLoader that rejects duplicate and non-string mapping keys."""
+    """SafeLoader with YAML 1.2 core scalars, rejecting duplicate and non-string keys.
+
+    PyYAML follows YAML 1.1, where plain `yes`, `no`, `on`, `off`, `012` and `1:20`
+    become booleans and numbers. Here only `true`/`false`, decimal integers and
+    plain floats are typed; everything else stays a string.
+    """
+
+
+StrictLoader.yaml_implicit_resolvers = {
+    first: [(tag, regexp) for tag, regexp in resolvers
+            if tag not in ("tag:yaml.org,2002:bool", "tag:yaml.org,2002:int", "tag:yaml.org,2002:float")]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+StrictLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:bool", re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF"))
+StrictLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:int", re.compile(r"^[-+]?[0-9]+$"), list("-+0123456789"))
+StrictLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:float",
+    re.compile(r"^(?:[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$"),
+    list("-+.0123456789"))
 
 
 def _construct_mapping(loader, node, deep=False):
@@ -40,11 +61,16 @@ def _construct_mapping(loader, node, deep=False):
 
 StrictLoader.add_constructor(
     yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping)
+# YAML 1.1 reads a leading 0 as octal; YAML 1.2 (and JSON) read it as decimal.
+StrictLoader.add_constructor(
+    "tag:yaml.org,2002:int", lambda loader, node: int(loader.construct_scalar(node), 10))
 
 
 def render() -> bytes:
     with YAML_PATH.open(encoding="utf-8") as f:
         spec = yaml.load(f, Loader=StrictLoader)
+    if not isinstance(spec, dict) or "openapi" not in spec:
+        raise ValueError("not an OpenAPI document (no top-level 'openapi' key)")
     text = json.dumps(spec, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
     return text.encode("utf-8")
 
@@ -57,17 +83,15 @@ def main() -> int:
 
     try:
         data = render()
-    except yaml.YAMLError as e:
+        if args.check:
+            if not JSON_PATH.exists() or JSON_PATH.read_bytes() != data:
+                print(f"{JSON_PATH.name} is out of date: run {Path(__file__).name}", file=sys.stderr)
+                return 1
+            return 0
+        JSON_PATH.write_bytes(data)
+    except (yaml.YAMLError, TypeError, ValueError, OSError) as e:
         print(f"{YAML_PATH.name}: {e}", file=sys.stderr)
         return 1
-
-    if args.check:
-        if JSON_PATH.read_bytes() != data:
-            print(f"{JSON_PATH.name} is out of date: run {Path(__file__).name}", file=sys.stderr)
-            return 1
-        return 0
-
-    JSON_PATH.write_bytes(data)
     return 0
 
 

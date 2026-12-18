@@ -103,7 +103,6 @@ paths:
         - $ref: '#/components/parameters/after'
         - $ref: '#/components/parameters/before'
         - $ref: '#/components/parameters/timeoutMS'
-        - $ref: '#/components/parameters/cardinalityLimit'
       responses:
         "200":
           description: OK
@@ -153,7 +152,6 @@ paths:
         - $ref: '#/components/parameters/after'
         - $ref: '#/components/parameters/before'
         - $ref: '#/components/parameters/timeoutMS'
-        - $ref: '#/components/parameters/cardinalityLimit'
       responses:
         "200":
           description: OK
@@ -273,7 +271,7 @@ paths:
       parameters:
         - name: q
           in: query
-          description: The strings to search for, formatted as a simple pattern. When omitted, no full-text filter is applied and all contexts matching the other filters are returned.
+          description: The strings to search for, formatted as a simple pattern. When omitted, no full-text filter is applied; results remain subject to the query scope, the time window and the cardinality limit.
           required: false
           schema:
             type: string
@@ -317,7 +315,7 @@ paths:
       parameters:
         - name: q
           in: query
-          description: The strings to search for, formatted as a simple pattern. When omitted, no full-text filter is applied and all contexts matching the other filters are returned.
+          description: The strings to search for, formatted as a simple pattern. When omitted, no full-text filter is applied; results remain subject to the query scope, the time window and the cardinality limit.
           required: false
           schema:
             type: string
@@ -733,6 +731,9 @@ paths:
               - restart
               - remove
               - userconfig
+              - add
+              - test
+              - update
             default: tree
         - name: id
           in: query
@@ -1238,8 +1239,8 @@ paths:
         - name: names
           in: query
           description: |
-            Defaults to the exporting configuration (`send names instead of ids`).
-            When enabled netdata will report dimension names. When disabled netdata will report dimension IDs. The default is controlled in netdata.conf.
+            Defaults to the exporting configuration (`send names instead of ids` in `exporting.conf`).
+            When enabled netdata will report dimension names. When disabled netdata will report dimension IDs.
           required: false
           schema:
             type: string
@@ -1888,7 +1889,7 @@ paths:
             **Examples:**
             - `system.*` - Export only system charts
             - `disk.* net.*` - Export disk and network charts
-            - `!*.mdstat *` - Export all except mdstat charts (exclusions first: the first match decides)
+            - `!mdstat.* *` - Export all except mdstat charts (exclusions first: the first match decides)
           required: false
           schema:
             type: string
@@ -2097,7 +2098,7 @@ paths:
             Bad request. The response body contains an error message.
 
             Common causes:
-            - Invalid or missing 'format' parameter
+            - Unknown `format` value
             - Unsupported format value
             - Invalid filter pattern syntax
   /api/v3/alerts:
@@ -2228,7 +2229,7 @@ paths:
         - name: options
           in: query
           description: |
-            Comma or pipe-separated list of options to control response content. Without `summary`, `instances` or `values` the response carries no alert data.
+            Comma, pipe or space separated list of options to control response content. Without `summary`, `instances` or `values` the response carries no alert data. The list below describes the ordinary JSON output; with `mcp` the response uses a different, compact representation.
 
             - `summary` - Include the `alerts` summary array and the counters by type, component, classification, recipient and module
             - `instances` - Include `alert_instances`
@@ -2256,7 +2257,7 @@ paths:
         - name: cardinality
           in: query
           description: |
-            Limit the number of alert instances returned to prevent response explosion.
+            Limit the number of alert instances returned to prevent response explosion. Applied only with `options=mcp`; the ordinary JSON output ignores it.
 
             When monitoring large infrastructures, some alert types may have hundreds or thousands of instances (e.g., disk space alerts for every disk on every node).
 
@@ -2308,7 +2309,6 @@ paths:
           description: |
             Bad request. Common causes:
             - Invalid parameter values
-            - Invalid timeout or cardinality values
         "404":
           description: The `transition` ID is malformed or unknown.
         "504":
@@ -2400,7 +2400,7 @@ paths:
 
             **Examples:**
             - `scope_nodes=web*` - All nodes starting with "web"
-            - `scope_nodes=web* db*` - All web and database nodes
+            - `scope_nodes=web*,db*` - All web and database nodes
             - `scope_nodes=!test*,*` - All nodes except test nodes
             - `scope_nodes=prod-web-01` - Specific node only
 
@@ -2423,11 +2423,9 @@ paths:
         - name: nodes
           in: query
           description: |
-            Filter transitions to specific nodes by their exact names.
+            Filter transitions to specific nodes. A simple pattern (comma or pipe separated, first match decides) matched against each node's hostname, machine GUID and node ID.
 
-            Unlike `scope_nodes` which supports patterns, this parameter requires exact node names. Multiple nodes are separated by comma or pipe.
-
-            **Format:** Comma or pipe-separated list of exact node names
+            **Format:** Comma or pipe-separated list of names or patterns
 
             **Examples:**
             - `nodes=web-server-01` - Single specific node
@@ -2448,7 +2446,7 @@ paths:
         - name: scope_contexts
           in: query
           description: |
-            Filter transitions to only include alerts from specific metric contexts using pattern matching.
+            Select the nodes that have contexts matching this pattern. It does not filter individual transitions: a selected node contributes transitions of all its contexts. Use `f_context` to filter transitions by context pattern, or `contexts` for one exact context.
 
             Contexts group similar metrics across instances (e.g., `system.cpu` groups CPU metrics from all nodes, `disk.io` groups disk I/O from all disks).
 
@@ -2467,7 +2465,7 @@ paths:
 
             **Examples:**
             - `scope_contexts=system.cpu` - Only CPU alerts
-            - `scope_contexts=disk.* net.*` - All disk and network alerts
+            - `scope_contexts=disk.*,net.*` - Nodes with disk or network contexts
             - `scope_contexts=!system.ip*,*` - All contexts except IP-related
 
             **Use Cases:**
@@ -2484,7 +2482,7 @@ paths:
               value: "disk.*"
               summary: All disk-related alerts
             critical_systems:
-              value: "system.* disk.* net.*"
+              value: "system.*,disk.*,net.*"
               summary: System, disk, and network alerts
         - name: contexts
           in: query
@@ -2555,7 +2553,7 @@ paths:
 
             This controls how many transition records to include in the response, ordered by time (most recent first).
 
-            **Format:** Positive integer
+            **Format:** Non-negative integer
 
             **Default:** 1 (returns only the most recent transition)
 
@@ -2569,7 +2567,7 @@ paths:
             - API clients with pagination
             - Limiting response size for performance
 
-            To page back through older transitions, narrow the time window (`before`) rather than using `anchor_gi`, which only selects transitions newer than the anchor.
+            To read older transitions, use an earlier `before` bound rather than `anchor_gi`, which only selects transitions newer than the anchor. Time bounds have one-second resolution, so use overlapping windows and deduplicate by `transition_id` when complete coverage matters.
 
             **Performance Note:** Smaller values of `last` result in faster queries and smaller responses.
 
@@ -2577,7 +2575,7 @@ paths:
           required: false
           schema:
             type: integer
-            minimum: 1
+            minimum: 0
             default: 1
           example: 100
         - name: anchor_gi
@@ -2585,14 +2583,14 @@ paths:
           description: |
             Return only transitions with a global ID greater than this value (newer than the anchor), newest first, at most `last` of them.
 
-            Each transition has a unique, increasing global ID, returned as `gi` (`global_id` with the `long-json-keys` option).
+            The global ID, returned as `gi` (`global_id` with the `long-json-keys` option), is the wall-clock time of the transition in microseconds. It is not guaranteed to be unique or strictly increasing (for example after a clock change).
 
-            **Use it for polling:** remember the highest `gi` you have seen and pass it as `anchor_gi` to get only newer transitions. If more than `last` new transitions arrived, only the newest `last` are returned and the older ones in between are skipped, so use a `last` large enough for your polling interval.
+            **Use it for polling:** remember the highest `gi` you have seen and pass it as `anchor_gi` to get only newer transitions. If more than `last` new transitions arrived, only the newest `last` are returned and the older ones in between are skipped, so use a `last` large enough for your polling interval. For reliable polling, overlap requests and deduplicate by `transition_id`.
 
-            It does not page backwards: passing the lowest `gi` of a page returns the newest transitions again. To read older history, move the `before` bound instead.
+            It does not page backwards: passing the lowest `gi` of a page returns the newest transitions again. To read older history, use an earlier `before` bound.
 
             **Examples:**
-            - `anchor_gi=12345&last=100` - Up to 100 newest transitions with global ID above 12345
+            - `after=-86400&anchor_gi=12345&last=100` - Up to 100 newest transitions of the last day with global ID above 12345
 
             When not specified, the newest transitions are returned.
           required: false
@@ -2604,7 +2602,7 @@ paths:
         - name: f_status
           in: query
           description: |
-            **Facet Filter:** Filter transitions by their NEW status (the status the alert transitioned TO).
+            **Facet Filter:** Filter transitions by their NEW status (the status the alert transitioned TO). Facet values are matched case-insensitively.
 
             **Available Status Values:**
             - `CRITICAL` - Alert in critical state (highest severity)
@@ -2866,37 +2864,6 @@ paths:
         - $ref: '#/components/parameters/before'
         - $ref: '#/components/parameters/contextsQueryOptions'
         - $ref: '#/components/parameters/timeoutMS'
-        - name: cardinality
-          in: query
-          description: |
-            Limit the number of transition records returned to prevent response explosion.
-
-            **Format:** Integer (maximum number of transitions)
-
-            **Default:** No limit (but respects `last` parameter)
-
-            **Relationship with `last`:**
-            - `last`: Controls result set size (pagination)
-            - `cardinality`: Hard limit on response size
-
-            **Use Cases:**
-            - Ensure responses stay within size limits
-            - Protect against accidentally requesting huge result sets
-            - API clients with memory constraints
-
-            **Example:**
-            - `cardinality=1000` - Never return more than 1000 transitions
-
-            **Alias:** Can also be specified as `cardinality_limit`
-
-            **Best Practice:** Use `last` for normal pagination, use `cardinality` as a safety limit.
-
-            When the limit is exceeded, the response may indicate how many transitions were omitted.
-          required: false
-          schema:
-            type: integer
-            minimum: 1
-          example: 1000
       responses:
         "200":
           description: |
@@ -2922,7 +2889,7 @@ paths:
             When not in MCP mode, the response includes facet information showing all available values for each facet filter (f_status, f_type, etc.) with counts.
 
             **Pagination:**
-            - See `anchor_gi`: it selects transitions newer than the anchor; move `before` to read older history
+            - See `anchor_gi`: it selects transitions newer than the anchor; use an earlier `before` bound to read older history
 
             **Response Characteristics:**
             - JSON format
@@ -2939,13 +2906,6 @@ paths:
               schema:
                 type: object
                 description: Alert transition history with pagination support
-        "400":
-          description: |
-            Bad request. Common causes:
-            - Invalid parameter values
-            - Malformed filter patterns
-            - Invalid facet values
-            - Invalid timeout or cardinality values
         "504":
           description: The `timeout` expired. No partial result is returned.
         "500":
@@ -3597,8 +3557,8 @@ paths:
         # Get info for nodes matching pattern
         GET /api/v3/info?scope_nodes=prod-*
 
-        # Include specific options
-        GET /api/v3/info?options=full
+        # Minified output
+        GET /api/v3/info?options=minify
         ```
 
         **Response Format:**
@@ -3639,9 +3599,7 @@ paths:
         - name: nodes
           in: query
           description: |
-            Filter to specific nodes by exact names.
-
-            Unlike `scope_nodes`, this requires exact node names (no patterns).
+            Filter to specific nodes. A simple pattern (comma or pipe separated, first match decides) matched against each node's hostname, machine GUID and node ID.
 
             **Format:** Comma or pipe-separated list
 
@@ -3660,10 +3618,7 @@ paths:
             type: string
           example: "web-server-01,db-server-01"
         - $ref: '#/components/parameters/contextsQueryOptions'
-        - $ref: '#/components/parameters/after'
-        - $ref: '#/components/parameters/before'
         - $ref: '#/components/parameters/timeoutMS'
-        - $ref: '#/components/parameters/cardinalityLimit'
       responses:
         "200":
           description: |
@@ -3906,7 +3861,6 @@ paths:
         - $ref: '#/components/parameters/after'
         - $ref: '#/components/parameters/before'
         - $ref: '#/components/parameters/timeoutMS'
-        - $ref: '#/components/parameters/cardinalityLimit'
       responses:
         "200":
           description: |
@@ -4085,7 +4039,7 @@ paths:
             **Pattern Syntax:**
             - `*` matches any number of characters
             - Use `|` to separate multiple patterns (OR logic)
-            - Matches are case-insensitive
+            - Matches are case-sensitive
             - No regex support - only simple wildcards
 
             **Examples:**
@@ -4120,7 +4074,6 @@ paths:
         - $ref: '#/components/parameters/after'
         - $ref: '#/components/parameters/before'
         - $ref: '#/components/parameters/timeoutMS'
-        - $ref: '#/components/parameters/cardinalityLimit'
       responses:
         "200":
           description: |
@@ -4234,7 +4187,7 @@ paths:
             **Pattern Syntax:**
             - `*` matches any number of characters
             - Use `|` to separate multiple patterns (OR logic)
-            - Matches are case-insensitive
+            - Matches are case-sensitive
             - No regex support - only simple wildcards
 
             **Examples:**
@@ -4265,10 +4218,7 @@ paths:
             default: "*"
           example: "*"
         - $ref: '#/components/parameters/contextsQueryOptions'
-        - $ref: '#/components/parameters/after'
-        - $ref: '#/components/parameters/before'
         - $ref: '#/components/parameters/timeoutMS'
-        - $ref: '#/components/parameters/cardinalityLimit'
       responses:
         "200":
           description: |
@@ -4628,7 +4578,7 @@ paths:
 
             **Timeout Behavior:**
             - If execution completes before timeout: Returns results immediately
-            - If timeout expires: Function is cancelled and HTTP 504 is returned
+            - If the Agent's wait for the result expires (timeout plus a one-second grace period): HTTP 504 is returned. The function itself may keep running; functions handled inside the Agent enforce their own timeouts
             - Omitted or `0`: the timeout the function registered with the Agent is used
             - The request always waits for the result; there is no asynchronous mode
 
@@ -4876,7 +4826,7 @@ paths:
             **Pattern Syntax:**
             - `*` matches any number of characters
             - Use `|` to separate multiple patterns (OR logic)
-            - Matches are case-insensitive
+            - Matches are case-sensitive
             - No regex support - only simple wildcards
 
             **Examples:**
@@ -4910,7 +4860,6 @@ paths:
         - $ref: '#/components/parameters/after'
         - $ref: '#/components/parameters/before'
         - $ref: '#/components/parameters/timeoutMS'
-        - $ref: '#/components/parameters/cardinalityLimit'
       responses:
         "200":
           description: |
@@ -5152,7 +5101,7 @@ paths:
               - Returns: Success/error status
 
             - **`test`**: Validate configuration without applying
-              - Required params: `id` (`name` is optional; it defaults to the last colon-separated part of `id`)
+              - Required params: `id`. `name` is optional: when omitted, `id` is split at its last colon, the part before it is the target and the part after it is the name (with no colon, the name is `test`)
               - Request body: JSON with configuration to test
               - Returns: Validation results
 
@@ -5207,7 +5156,7 @@ paths:
 
             **ID Validation:**
             - Colons separate hierarchy levels
-            - IDs containing whitespace or a single quote (`'`) return 400 Bad Request
+            - For actions other than `tree`, IDs containing whitespace or a single quote (`'`) return 400 Bad Request
           schema:
             type: string
           example: "collectors:go.d:prometheus"
@@ -5215,7 +5164,7 @@ paths:
           in: query
           required: false
           description: |
-            Name for new job/instance. Required with `action=add` and `action=userconfig`. With `action=test` it is optional: when omitted, the part of `id` after its last colon is used (or `test`).
+            Name for new job/instance. Required with `action=add` and `action=userconfig`. With `action=test` it is optional: when omitted, `id` is split at its last colon into target and name (with no colon, the name is `test`).
 
             **Name Requirements:**
             - Must not contain whitespace or a single quote (`'`)
@@ -5245,7 +5194,7 @@ paths:
             - Test operations: 60-120 seconds (may involve validation checks)
             - Restart operations: 120-300 seconds (component restart time)
 
-            **Default:** 120 seconds. Values below 10 are raised to 10. There is no upper limit.
+            **Default:** 120 seconds. Values below 10 are raised to 10. No maximum is enforced.
           schema:
             type: integer
             default: 120
@@ -5439,7 +5388,7 @@ paths:
         ```
 
         **Size Limit:**
-        Maximum settings file size: 20 MiB. Direct HTTP requests larger than 1 MiB (headers and body together) are rejected earlier with a plain-text HTTP 400.
+        Maximum settings file size: 20 MiB. Over direct HTTP, keep the whole request (headers and body) within 1 MiB: while a request is still incomplete above that size, the web server rejects it with a plain-text HTTP 400.
 
         **Security & Access Control:**
         - 📊 **Public Data API** - Bearer token optional, IP-based ACL restrictions apply
@@ -5559,7 +5508,7 @@ paths:
         - MUST be valid JSON
         - MUST include an integer `version` field with the current version (1 when nothing is stored yet)
         - MAY include any additional fields
-        - Maximum size: 20 MiB (20,971,520 bytes); larger payloads return 413 Payload Too Large. Direct HTTP requests larger than 1 MiB (headers and body together) are rejected earlier by the web server with a plain-text HTTP 400, so over direct HTTP the 20 MiB limit and its 413 are not reached.
+        - Maximum size: 20 MiB (20,971,520 bytes); larger payloads return 413 Payload Too Large. Over direct HTTP, keep the whole request (headers and body) within 1 MiB: while a request is still incomplete above that size, the web server rejects it with a plain-text HTTP 400 before this limit is checked.
 
         **Version Management:**
         - Client provides current version in payload
@@ -5602,7 +5551,7 @@ paths:
           - Any user-defined fields
 
           **Size Limit:**
-          Maximum 20 MiB (20,971,520 bytes); larger payloads return 413 Payload Too Large. Direct HTTP requests larger than 1 MiB (headers and body together) are rejected earlier by the web server with a plain-text HTTP 400, so over direct HTTP the 20 MiB limit and its 413 are not reached.
+          Maximum 20 MiB (20,971,520 bytes); larger payloads return 413 Payload Too Large. Over direct HTTP, keep the whole request (headers and body) within 1 MiB: while a request is still incomplete above that size, the web server rejects it with a plain-text HTTP 400 before this limit is checked.
 
           **Version Rules:**
           - MUST be a JSON integer from 1 to 9223372036854775806 (strings, decimals and booleans return 400)
@@ -5683,7 +5632,7 @@ paths:
                     type: string
                     example: "Payload version does not match the version of the stored object"
         "413":
-          description: Payload too large. The PUT payload exceeds the 20 MiB (20,971,520-byte) maximum. Over direct HTTP, requests above 1 MiB get a plain-text 400 from the web server first.
+          description: Payload too large. The PUT payload exceeds the 20 MiB (20,971,520-byte) maximum. Over direct HTTP, a request still incomplete above 1 MiB gets a plain-text 400 from the web server first.
         "500":
           description: Internal server error during settings update.
   /api/v3/stream_info:
@@ -5722,12 +5671,7 @@ paths:
 
         **Common Usage Patterns:**
 
-        1. **Get streaming info for localhost:**
-           ```
-           /api/v3/stream_info
-           ```
-
-        2. **Get streaming info for specific node:**
+        1. **Get streaming info for a node** (the local Agent too: pass its own machine GUID; omitting it returns HTTP 404):
            ```
            /api/v3/stream_info?machine_guid=12345678-1234-1234-1234-123456789012
            ```
@@ -6876,7 +6820,7 @@ paths:
           schema:
             type: string
             format: uuid
-          description: Return only the alert that produced this transition ID. An unknown or malformed ID returns HTTP 404.
+          description: Filter current alerts by transition ID (UUID). Request `options=instances` or `options=values` to receive the matching alert instance. An unknown or malformed ID returns HTTP 404.
         - $ref: '#/components/parameters/contextsQueryOptions'
         - $ref: '#/components/parameters/after'
         - $ref: '#/components/parameters/before'
@@ -6908,7 +6852,7 @@ paths:
         Returns historical alert state transitions showing how alerts changed over time.
         Supports faceted filtering by status, type, role, class, component, node, alert name, chart name, and context.
 
-        Give `after` and/or `before`: with neither, the query matches no transitions.
+        Give `after` and/or `before`: with neither, the query matches no transitions (unless `transition=<uuid>` is given).
 
         **Security & Access Control:**
         - 📊 **Public Data API** - Bearer token optional, IP-based ACL restrictions apply
@@ -6923,7 +6867,11 @@ paths:
         - $ref: '#/components/parameters/scopeNodes'
         - $ref: '#/components/parameters/filterNodes'
         - $ref: '#/components/parameters/scopeContexts'
-        - $ref: '#/components/parameters/filterContexts'
+        - name: contexts
+          in: query
+          schema:
+            type: string
+          description: One exact context name (alias `context`); lists and patterns do not work here.
         - name: alert
           in: query
           schema:
@@ -6947,7 +6895,7 @@ paths:
           schema:
             type: integer
             format: int64
-          description: Return only transitions with a global ID greater than this value (for polling newer transitions; it does not page backwards). See `/api/v3/alert_transitions`.
+          description: Return only transitions with a global ID (wall-clock microseconds, not guaranteed unique) greater than this value, for polling newer transitions; it does not page backwards. See `/api/v3/alert_transitions`.
         - name: f_status
           in: query
           schema:
@@ -6997,7 +6945,6 @@ paths:
         - $ref: '#/components/parameters/after'
         - $ref: '#/components/parameters/before'
         - $ref: '#/components/parameters/timeoutMS'
-        - $ref: '#/components/parameters/cardinalityLimit'
       responses:
         "200":
           description: Alert transitions successfully retrieved
@@ -7070,10 +7017,7 @@ paths:
         - $ref: '#/components/parameters/scopeNodes'
         - $ref: '#/components/parameters/filterNodes'
         - $ref: '#/components/parameters/contextsQueryOptions'
-        - $ref: '#/components/parameters/after'
-        - $ref: '#/components/parameters/before'
         - $ref: '#/components/parameters/timeoutMS'
-        - $ref: '#/components/parameters/cardinalityLimit'
       responses:
         "200":
           description: Agent information successfully retrieved
@@ -7112,7 +7056,6 @@ paths:
         - $ref: '#/components/parameters/after'
         - $ref: '#/components/parameters/before'
         - $ref: '#/components/parameters/timeoutMS'
-        - $ref: '#/components/parameters/cardinalityLimit'
       responses:
         "200":
           description: Node instances successfully retrieved
@@ -7148,7 +7091,6 @@ paths:
         - $ref: '#/components/parameters/filterNodes'
         - $ref: '#/components/parameters/contextsQueryOptions'
         - $ref: '#/components/parameters/timeoutMS'
-        - $ref: '#/components/parameters/cardinalityLimit'
       responses:
         "200":
           description: Version information successfully retrieved
@@ -7222,7 +7164,6 @@ paths:
         - $ref: '#/components/parameters/filterNodes'
         - $ref: '#/components/parameters/contextsQueryOptions'
         - $ref: '#/components/parameters/timeoutMS'
-        - $ref: '#/components/parameters/cardinalityLimit'
       responses:
         "200":
           description: Functions list successfully retrieved
@@ -7496,7 +7437,7 @@ paths:
         "400":
           description: The given parameters are invalid.
         "404":
-          description: The method did not produce any result (no matching metrics, or no data in the time-frame).
+          description: The method produced no results (no matching metrics, no usable data, or every score was excluded by `nonzero`).
         "499":
           description: The query was interrupted (for example, the client disconnected).
         "503":
@@ -7546,7 +7487,7 @@ paths:
         "400":
           description: The given parameters are invalid.
         "404":
-          description: The method did not produce any result (no matching metrics, or no data in the time-frame).
+          description: The method produced no results (no matching metrics, no usable data, or every score was excluded by `nonzero`).
         "499":
           description: The query was interrupted (for example, the client disconnected).
         "503":
@@ -8587,9 +8528,9 @@ components:
       in: query
       description: |
         Options that affect data generation. Given options are added to the endpoint's built-in defaults; they cannot remove them.
-        * `/api/v1/data` and `/api/v1/badge.svg`: no options by default.
+        * `/api/v1/data`, `/api/v1/badge.svg` and `/api/v3/badge.svg`: no options by default.
         * `/api/v2/data` and `/api/v3/data`: `virtual-points`, `jsonwrap` and `jw-anomaly-rates` are always set.
-        * weights endpoints: `unaligned` and `null2zero` are always set; `nonzero` is set unless `options` or a valid `tier` is given.
+        * weights endpoints: `unaligned` and `null2zero` are always set; `nonzero` is set only when no recognised option and no valid `tier` is given.
 
         * `jsonwrap` - Wrap the output in a JSON object with metadata about the query.
         * `raw` - change the output so that it is aggregatable across multiple such queries. Supported by `/api/v2` data queries and `json2` format.
@@ -8826,7 +8767,7 @@ components:
       name: cardinality_limit
       in: query
       description: |
-        Limits the number of unique items returned, to prevent excessive memory usage and response sizes when a request matches a large number of items. For data queries, the query engine keeps the top contributing dimensions and folds the rest into one `remaining` aggregate dimension, so a data query returns at most this many dimensions (fewer when `nonzero` hides all-zero ones); the `jsonwrap` summary metadata (nodes, instances, dimensions, labels) stays complete unless the `cardinality-limit-all` option is also given. Other endpoints (alerts, contexts) apply this limit to their own result items. Weights endpoints define separate result-limit semantics.
+        Limits the number of unique items returned, to prevent excessive memory usage and response sizes when a request matches a large number of items. For data queries, the query engine keeps the top contributing dimensions and folds the rest into one `remaining` aggregate dimension, so a data query returns at most this many dimensions (fewer when `nonzero` hides all-zero ones); the `jsonwrap` summary metadata (nodes, instances, dimensions, labels) stays complete unless the `cardinality-limit-all` option is also given. The contexts and q endpoints apply this limit to their output; alerts apply it only with `options=mcp`; other metadata endpoints ignore it. Weights endpoints define separate result-limit semantics.
 
         Omitted or `0` means no limit. For data queries, an explicit `cardinality_limit` (including `0`) takes precedence over `limit`.
       required: false
@@ -8935,7 +8876,7 @@ components:
       name: timeout
       in: query
       description: |
-        Timeout in milliseconds. When it expires the Agent aborts the query, discards the partial result and returns HTTP 504. `0` (the default) means no timeout. Data queries also return HTTP 499 when the query is interrupted (for example, the client disconnected).
+        Timeout in milliseconds. When the Agent detects that it expired, it discards the partial result and returns HTTP 504. `0` (the default) means no timeout. Data queries are interrupted while running, and also return HTTP 499 when the query is interrupted (for example, the client disconnected). The nodes, contexts, q, alerts, alert_transitions, info, node_instances, stream_path, versions and functions endpoints check the deadline only between nodes, so the work on one node (and the whole `alert_transitions` database query) runs to completion.
       required: false
       schema:
         type: integer
@@ -8975,7 +8916,7 @@ components:
       description: |
         `after` and `before` define the time-frame of a query. `after` can be a negative number of seconds, up to 3 years (-94608000), relative to `before`. When non-data endpoints support the `after` and `before`, they use the time-frame to limit their response for objects having data retention within the time-frame given.
 
-        Defaults differ per endpoint: data and weights queries use -600; `badge.svg` uses minus the chart's update interval; contexts, nodes, q and alerts apply no time-frame when both `after` and `before` are omitted; `alert_transitions` matches no transitions when both are omitted.
+        Defaults differ per endpoint: data and weights queries use -600; `badge.svg` uses minus the chart's update interval; contexts, nodes, q and alerts apply no time-frame when both `after` and `before` are omitted; `alert_transitions` matches no transitions when both are omitted, unless `transition=<uuid>` is given.
       required: false
       schema:
         type: integer
