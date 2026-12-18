@@ -33,6 +33,21 @@ WHERE
     = (SELECT max(intsize_csec) FROM sys.v_$sysmetric)
 `
 
+// sysMetricFields maps the metrics that querySysMetrics selects to their measure fields.
+var sysMetricFields = map[string]string{
+	"Session Count":                 "sessions",
+	"Session Limit %":               "session_limit",
+	"Average Active Sessions":       "active_sessions",
+	"Buffer Cache Hit Ratio":        "buffer_hit_ratio",
+	"Cursor Cache Hit Ratio":        "cursor_hit_ratio",
+	"Library Cache Hit Ratio":       "library_hit_ratio",
+	"Row Cache Hit Ratio":           "row_hit_ratio",
+	"Global Cache Blocks Corrupted": "blocks_corrupted",
+	"Global Cache Blocks Lost":      "blocks_lost",
+	"Database Wait Time Ratio":      "wait_time_ratio",
+	"SQL Service Response Time":     "sql_response_time",
+}
+
 func (c *Collector) collectSysMetrics(ctx context.Context, s *snapshot) error {
 	return c.forEachRow(ctx, querySysMetrics, func(r row) error {
 		name := r["METRIC_NAME"]

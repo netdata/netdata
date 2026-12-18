@@ -4,6 +4,7 @@ package oracledb
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"strings"
 )
@@ -94,52 +95,62 @@ ORDER BY
     ts.tablespace_name
 `
 
-type tablespace struct {
-	autoextend  string
-	used        float64
-	available   float64
-	utilization float64
-}
-
 func (c *Collector) collectTablespace(ctx context.Context, s *snapshot) error {
 	return c.forEachRow(ctx, queryTablespace, func(r row) error {
-		allocated, err := r.number("ALLOCATED_BYTES")
+		name := r["TABLESPACE_NAME"]
+		space, err := parseTablespace(r)
 		if err != nil {
-			return err
+			return fmt.Errorf("tablespace %q: %w", name, err)
 		}
-		limit, err := r.number("MAX_BYTES")
-		if err != nil {
-			return err
-		}
-		used, err := r.number("USED_BYTES")
-		if err != nil {
-			return err
-		}
-		if r["TABLESPACE_TYPE"] == "TEMPORARY" {
-			return nil
-		}
-
-		status := r["AUTOEXTEND_STATUS"]
-		switch {
-		case status == "YES":
-			status = "enabled"
-		case status == "NO":
-			status = "disabled"
-			limit = allocated
-		case strings.HasPrefix(status, "MIXED"):
-			status = "mixed"
-		}
-		used = min(used, limit)
-		var utilization float64
-		if limit > 0 {
-			utilization = math.Trunc(used / limit * 100 * precision)
-		}
-		s.tablespaces[r["TABLESPACE_NAME"]] = tablespace{
-			autoextend:  status,
-			used:        used,
-			available:   limit - used,
-			utilization: utilization,
+		if r["TABLESPACE_TYPE"] != "TEMPORARY" {
+			s.tablespaces[name] = space
 		}
 		return nil
 	})
+}
+
+// parseTablespace measures a tablespace against its size limit: the allocated size when none of its files can grow,
+// otherwise MAX_BYTES, which counts each file that can grow at its maximum size.
+func parseTablespace(r row) (tablespace, error) {
+	allocated, err := r.number("ALLOCATED_BYTES")
+	if err != nil {
+		return tablespace{}, err
+	}
+	limit, err := r.number("MAX_BYTES")
+	if err != nil {
+		return tablespace{}, err
+	}
+	used, err := r.number("USED_BYTES")
+	if err != nil {
+		return tablespace{}, err
+	}
+
+	autoextend := autoextendStatus(r["AUTOEXTEND_STATUS"])
+	if autoextend == "disabled" {
+		limit = allocated
+	}
+	used = min(used, limit)
+	var utilization float64
+	if limit > 0 {
+		utilization = math.Trunc(used / limit * 100 * precision)
+	}
+	return tablespace{
+		autoextend:  autoextend,
+		used:        used,
+		available:   limit - used,
+		utilization: utilization,
+	}, nil
+}
+
+// autoextendStatus names the AUTOEXTEND_STATUS values YES, NO and MIXED (n/m) for the autoextend_status label.
+func autoextendStatus(status string) string {
+	switch {
+	case status == "YES":
+		return "enabled"
+	case status == "NO":
+		return "disabled"
+	case strings.HasPrefix(status, "MIXED"):
+		return "mixed"
+	}
+	return status
 }

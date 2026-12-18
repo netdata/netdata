@@ -17,31 +17,18 @@ type Deps interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-type Config struct {
-	TopQueries     QueryConfig `yaml:"top_queries,omitempty" json:"top_queries"`
-	RunningQueries QueryConfig `yaml:"running_queries,omitempty" json:"running_queries"`
-}
-
-type QueryConfig struct {
-	Disabled bool             `yaml:"disabled" json:"disabled"`
-	Timeout  confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	Limit    int              `yaml:"limit,omitempty" json:"limit"`
-}
-
-const DefaultLimit = 500
-
-func (cfg QueryConfig) withDefaults(timeout confopt.Duration) QueryConfig {
-	if cfg.Timeout == 0 {
-		cfg.Timeout = timeout
+// Methods returns the Functions every oracledb job offers.
+func Methods() []funcapi.FunctionConfig {
+	return []funcapi.FunctionConfig{
+		topQueriesFunctionConfig(),
+		runningQueriesFunctionConfig(),
 	}
-	if cfg.Limit <= 0 {
-		cfg.Limit = DefaultLimit
-	}
-	return cfg
 }
 
 type router map[string]funcapi.MethodHandler
 
+// NewRouter returns the Function handler of a job. timeout is the job timeout, which a Function uses when it has
+// none of its own.
 func NewRouter(db Deps, cfg Config, timeout confopt.Duration) funcapi.MethodHandler {
 	return router{
 		topQueriesMethodID: &funcTopQueries{
@@ -72,12 +59,5 @@ func (r router) Handle(ctx context.Context, method string, params funcapi.Resolv
 func (r router) Cleanup(ctx context.Context) {
 	for _, h := range r {
 		h.Cleanup(ctx)
-	}
-}
-
-func Methods() []funcapi.FunctionConfig {
-	return []funcapi.FunctionConfig{
-		topQueriesFunctionConfig(),
-		runningQueriesFunctionConfig(),
 	}
 }

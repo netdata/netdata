@@ -6,8 +6,6 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
-	"fmt"
-	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -47,46 +45,43 @@ type Collector struct {
 	store   metrix.CollectorStore
 	metrics metrics
 
+	// db is the job's connection pool. Collection and the Functions share it for the life of the job.
 	db         *sql.DB
 	funcRouter funcapi.MethodHandler
-	detected   *snapshot
+
+	// probe is what Check read. The first successful poll charts its wait classes and tablespaces even when it
+	// does not read them itself.
+	probe *snapshot
 }
 
 func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(context.Context) error {
-	if err := c.validateDSN(); err != nil {
+	if err := c.validateConfig(); err != nil {
 		return err
 	}
-	// sql.Open creates the pool without dialing. Functions and collection share it for the life of the job.
+	// A test sets db before Init.
 	if c.db == nil {
-		db, err := sql.Open("oracle", c.DSN)
+		db, err := openDB(c.DSN)
 		if err != nil {
-			return fmt.Errorf("open Oracle connection pool: %w", err)
+			return err
 		}
-		db.SetConnMaxLifetime(10 * time.Minute)
 		c.db = db
 	}
 	c.funcRouter = oracledbfunc.NewRouter(c.db, c.Functions, c.Timeout)
 	return nil
 }
 
-// Check needs all four queries because each view can require a different grant.
+// Check runs all four queries because each view can need a different grant.
 func (c *Collector) Check(ctx context.Context) error {
-	pingCtx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
-	err := c.db.PingContext(pingCtx)
-	cancel()
-	if err != nil {
-		return fmt.Errorf("ping Oracle: %w", err)
+	if err := c.ping(ctx); err != nil {
+		return err
 	}
 	s, err := c.collect(ctx)
 	if err != nil {
 		return err
 	}
-	c.detected = &snapshot{
-		waitClasses: s.waitClasses,
-		tablespaces: s.tablespaces,
-	}
+	c.probe = s
 	return nil
 }
 
@@ -95,8 +90,11 @@ func (c *Collector) Collect(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	c.metrics.write(s, c.detected)
-	c.detected = nil
+	if c.probe != nil {
+		s.addMissingEntities(c.probe)
+		c.probe = nil
+	}
+	c.metrics.write(s)
 	return nil
 }
 
@@ -114,13 +112,5 @@ func (c *Collector) Cleanup(ctx context.Context) {
 		}
 		c.db = nil
 	}
-	c.detected = nil
-}
-
-func oracledbFunctionHandler(job collectorapi.RuntimeJob) funcapi.MethodHandler {
-	c, ok := job.Collector().(*Collector)
-	if !ok {
-		return nil
-	}
-	return c.funcRouter
+	c.probe = nil
 }

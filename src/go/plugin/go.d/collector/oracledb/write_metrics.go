@@ -9,31 +9,15 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-func (m *metrics) write(s, detected *snapshot) {
-	// Chart the identities that Check found even when the first successful poll omits them.
-	// Use only labels from the probe, never its readings.
-	if detected != nil {
-		for name, space := range detected.tablespaces {
-			if _, ok := s.tablespaces[name]; !ok {
-				s.tablespaces[name] = tablespace{
-					autoextend:  space.autoextend,
-					used:        math.NaN(),
-					available:   math.NaN(),
-					utilization: math.NaN(),
-				}
-			}
-		}
-		for name := range detected.waitClasses {
-			if _, ok := s.waitClasses[name]; !ok {
-				s.waitClasses[name] = math.NaN()
-			}
-		}
-	}
-
+func (m *metrics) write(s *snapshot) {
 	m.sysMetrics.ObserveFields(withGaps(s.sysMetrics, sysMetricFields))
 	m.sysStat.ObserveFields(withGaps(s.sysStat, sysStatFields))
+	m.writeWaitClasses(s.waitClasses)
 	m.writeTablespaces(s.tablespaces)
-	for class, wait := range s.waitClasses {
+}
+
+func (m *metrics) writeWaitClasses(classes map[string]float64) {
+	for class, wait := range classes {
 		m.waitClass.WithLabelValues(class).ObservePoint(metrix.MeasureSetPoint{
 			Values: []float64{wait},
 		})
@@ -53,8 +37,14 @@ func (m *metrics) writeTablespaces(spaces map[string]tablespace) {
 			labels = tablespaceLabels{
 				autoextend: space.autoextend,
 				set: m.meter.LabelSet(
-					metrix.Label{Key: "tablespace", Value: name},
-					metrix.Label{Key: "autoextend_status", Value: space.autoextend},
+					metrix.Label{
+						Key:   "tablespace",
+						Value: name,
+					},
+					metrix.Label{
+						Key:   "autoextend_status",
+						Value: space.autoextend,
+					},
 				),
 			}
 			m.spaceLabels[name] = labels
@@ -65,6 +55,7 @@ func (m *metrics) writeTablespaces(spaces map[string]tablespace) {
 	}
 }
 
+// withGaps adds the fields that the query did not return as unavailable, so their dimensions show a gap.
 func withGaps(values map[string]float64, fields map[string]string) map[string]float64 {
 	for _, name := range fields {
 		if _, ok := values[name]; !ok {

@@ -12,12 +12,12 @@ import (
 )
 
 type Config struct {
-	Vnode              string              `yaml:"vnode,omitempty" json:"vnode"`
-	UpdateEvery        int                 `yaml:"update_every,omitempty" json:"update_every"`
+	Vnode              string              `yaml:"vnode,omitempty"               json:"vnode"`
+	UpdateEvery        int                 `yaml:"update_every,omitempty"        json:"update_every"`
 	AutoDetectionRetry int                 `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	DSN                string              `json:"dsn" yaml:"dsn"`
-	Timeout            confopt.Duration    `yaml:"timeout,omitempty" json:"timeout"`
-	Functions          oracledbfunc.Config `yaml:"functions,omitempty" json:"functions"`
+	DSN                string              `yaml:"dsn"                           json:"dsn"`
+	Timeout            confopt.Duration    `yaml:"timeout,omitempty"             json:"timeout"`
+	Functions          oracledbfunc.Config `yaml:"functions,omitempty"           json:"functions"`
 }
 
 func defaultConfig() Config {
@@ -34,7 +34,7 @@ func defaultConfig() Config {
 	}
 }
 
-func (c *Collector) validateDSN() error {
+func (c *Collector) validateConfig() error {
 	if c.DSN == "" {
 		return errors.New("invalid oracle DSN: dsn required but not set")
 	}

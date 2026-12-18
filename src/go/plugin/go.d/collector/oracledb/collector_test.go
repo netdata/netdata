@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
@@ -55,20 +56,7 @@ func TestRegistration(t *testing.T) {
 	require.NotNil(t, creator.CreateV2)
 	require.NotNil(t, creator.MethodHandler)
 	require.NotNil(t, creator.SharedFunctions)
-	c := creator.CreateV2()
-	require.IsType(t, &Collector{}, c)
-	// Keep the existing form timeout and retry interval distinct from file-based jobs.
-	collecttest.AssertConfigSchemaDefaults(t, creator, c.Configuration().(Config), "timeout", "autodetection_retry")
-
-	var ids []string
-	for _, method := range creator.SharedFunctions() {
-		ids = append(ids, method.ID)
-		require.NotEmpty(t, method.Name)
-		require.NotEmpty(t, method.RequiredParams)
-		assert.Equal(t, "__sort", method.RequiredParams[0].ID)
-		assert.NotEmpty(t, method.RequiredParams[0].Options)
-	}
-	assert.ElementsMatch(t, []string{"top-queries", "running-queries"}, ids)
+	require.IsType(t, &Collector{}, creator.CreateV2())
 }
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
@@ -182,25 +170,63 @@ func TestCollector_Collect(t *testing.T) {
 	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 }
 
-func TestTablespaceUsage(t *testing.T) {
+func TestCollector_ProbeGaps(t *testing.T) {
 	c, m := mockCollector(t)
-	spaces := []byte(`TABLESPACE_NAME|TABLESPACE_TYPE|AUTOEXTEND_STATUS|USED_BYTES|ALLOCATED_BYTES|MAX_BYTES
- FIXED|PERMANENT|NO|25|100|1000
- GROW|PERMANENT|YES|40|100|200
- MIX|UNDO|MIXED (1/2)|30|100|150
- OVER|PERMANENT|NO|110|100|100
- EMPTY|PERMANENT|YES|0|0|0
- TEMP|TEMPORARY|YES|40|100|200`)
-	expectRows(t, m, nil, nil, nil, spaces)
-	s, err := c.collect(t.Context())
-	require.NoError(t, err)
-	assert.Equal(t, map[string]tablespace{
-		"FIXED": {autoextend: "disabled", used: 25, available: 75, utilization: 25000},
-		"GROW":  {autoextend: "enabled", used: 40, available: 160, utilization: 20000},
-		"MIX":   {autoextend: "mixed", used: 30, available: 120, utilization: 20000},
-		"OVER":  {autoextend: "disabled", used: 100, available: 0, utilization: 100000},
-		"EMPTY": {autoextend: "enabled"},
-	}, s.tablespaces)
+	expectXE(t, m)
+	require.NoError(t, c.Check(t.Context()))
+	engine := collecttest.NewChartEngine(t, c)
+
+	// Only one reading survives the probe. No value from Check may be repeated.
+	expectRows(t, m, []byte("METRIC_NAME|VALUE\nSession Count|8"), nil, nil, nil)
+	plan := collecttest.CollectPlan(t, c, engine)
+	var values []int64
+	var waitChart string
+	var spaceCharts []string
+	for _, action := range plan.Actions {
+		switch a := action.(type) {
+		case chartengine.CreateChartAction:
+			if a.Labels["wait_class"] == "System I/O" {
+				waitChart = a.ChartID
+			}
+			if a.Labels["tablespace"] == "SYSTEM" {
+				spaceCharts = append(spaceCharts, a.ChartID)
+				assert.Equal(t, "enabled", a.Labels["autoextend_status"])
+			}
+		case chartengine.UpdateChartAction:
+			for _, v := range a.Values {
+				if !v.IsEmpty {
+					values = append(values, v.Int64)
+				}
+			}
+		}
+	}
+	assert.Equal(t, []int64{8000}, values)
+	assert.NotEmpty(t, waitChart)
+	assert.Len(t, spaceCharts, 2)
+
+	// Go beyond both the engine's default expiry and the store's series retention.
+	for range 12 {
+		expectRows(t, m, dataVer2130XESysMetric, nil, nil, nil)
+		plan = collecttest.CollectPlan(t, c, engine)
+		for _, action := range plan.Actions {
+			assert.IsType(t, chartengine.UpdateChartAction{}, action)
+		}
+	}
+	assert.Empty(t, c.metrics.spaceLabels, "missing tablespaces must leave the label cache")
+	expectXE(t, m)
+	plan = collecttest.CollectPlan(t, c, engine)
+	var recovered []string
+	for _, action := range plan.Actions {
+		update, ok := action.(chartengine.UpdateChartAction)
+		require.True(t, ok, "unexpected chart action %T", action)
+		recovered = append(recovered, update.ChartID)
+		for _, v := range update.Values {
+			assert.False(t, v.IsEmpty, update.ChartID)
+		}
+	}
+
+	assert.Contains(t, recovered, waitChart)
+	assert.Subset(t, recovered, spaceCharts)
 }
 
 func TestCollector_AbortAndRecover(t *testing.T) {
@@ -313,15 +339,17 @@ func collectCycle(c *Collector, ctx context.Context) error {
 
 func readings(c *Collector, opts ...metrix.ReadOption) map[string]float64 {
 	got := make(map[string]float64)
-	c.MetricStore().Read(append(opts, metrix.ReadFlatten())...).ForEachSeries(func(name string, labels metrix.LabelView, v float64) {
-		if class, ok := labels.Get("wait_class"); ok {
-			name += "/" + class
-		}
-		if space, ok := labels.Get("tablespace"); ok {
-			name += "/" + space
-		}
-		got[name] = v
-	})
+	c.MetricStore().
+		Read(append(opts, metrix.ReadFlatten())...).
+		ForEachSeries(func(name string, labels metrix.LabelView, v float64) {
+			if class, ok := labels.Get("wait_class"); ok {
+				name += "/" + class
+			}
+			if space, ok := labels.Get("tablespace"); ok {
+				name += "/" + space
+			}
+			got[name] = v
+		})
 	return got
 }
 

@@ -14,18 +14,20 @@ import (
 
 const maxQueryTextLength = 4096
 
+// queryColumn is a table column and the SQL expression of its values. Name is also the alias in the SQL query.
 type queryColumn struct {
 	funcapi.ColumnMeta
-	SelectExpr     string // SQL expression for SELECT clause
-	sortOpt        bool   // whether this column appears as a sort option
-	sortLbl        string // label for sort option dropdown
-	defaultSort    bool   // default sort column
-	RequiresColumn string // only include if this column exists in the view
+
+	selectExpr     string // the column name when empty
+	sortOption     bool   // the sort dropdown offers the column
+	sortLabel      string // its label there
+	defaultSort    bool
+	requiresColumn string // the view column it reads, when the view may lack it; the table then omits the column
 }
 
 // funcapi.SortableColumn interface implementation for queryColumn.
-func (c queryColumn) IsSortOption() bool  { return c.sortOpt }
-func (c queryColumn) SortLabel() string   { return c.sortLbl }
+func (c queryColumn) IsSortOption() bool  { return c.sortOption }
+func (c queryColumn) SortLabel() string   { return c.sortLabel }
 func (c queryColumn) IsDefaultSort() bool { return c.defaultSort }
 func (c queryColumn) ColumnName() string  { return c.Name }
 func (c queryColumn) SortColumn() string  { return "" }
@@ -34,6 +36,8 @@ func columnSet(cols []queryColumn) funcapi.ColumnSet[queryColumn] {
 	return funcapi.Columns(cols, func(c queryColumn) funcapi.ColumnMeta { return c.ColumnMeta })
 }
 
+// resolveSortColumn returns the requested column if it is a sort option, else the default one. The result goes into the
+// SQL text, so it is never the requested string itself.
 func resolveSortColumn(cols []queryColumn, requested string) string {
 	for _, col := range cols {
 		if col.IsSortOption() && col.Name == requested {
@@ -56,7 +60,7 @@ func resolveSortColumn(cols []queryColumn, requested string) string {
 func buildSelectClause(cols []queryColumn) string {
 	parts := make([]string, 0, len(cols))
 	for _, col := range cols {
-		expr := col.SelectExpr
+		expr := col.selectExpr
 		if expr == "" {
 			expr = col.Name
 		}

@@ -34,6 +34,25 @@ WHERE
     )
 `
 
+// sysStatFields maps the statistics that querySysStat selects to their measure fields.
+var sysStatFields = map[string]string{
+	"enqueue timeouts":           "enqueue_timeouts",
+	"table scans (long tables)":  "long_scans",
+	"table scans (short tables)": "short_scans",
+	"sorts (disk)":               "disk_sorts",
+	"sorts (memory)":             "memory_sorts",
+	"physical write bytes":       "write_bytes",
+	"physical read bytes":        "read_bytes",
+	"physical writes":            "writes",
+	"physical reads":             "reads",
+	"logons cumulative":          "logons",
+	"logons current":             "current_logons",
+	"parse count (total)":        "parses",
+	"execute count":              "executes",
+	"user commits":               "commits",
+	"user rollbacks":             "rollbacks",
+}
+
 func (c *Collector) collectSysStat(ctx context.Context, s *snapshot) error {
 	return c.forEachRow(ctx, querySysStat, func(r row) error {
 		name := r["NAME"]

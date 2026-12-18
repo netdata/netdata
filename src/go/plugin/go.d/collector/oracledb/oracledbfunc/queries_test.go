@@ -50,7 +50,9 @@ func TestQueries(t *testing.T) {
 			}, confopt.Duration(time.Second))
 			if name == topQueriesMethodID {
 				for range 2 {
-					mock.ExpectQuery(`SELECT \* FROM v\$sqlstats WHERE 1=0`).WillReturnRows(sqlmock.NewRows([]string{"PARSING_SCHEMA_ID"})).RowsWillBeClosed()
+					mock.ExpectQuery(`SELECT \* FROM v\$sqlstats WHERE 1=0`).
+						WillReturnRows(sqlmock.NewRows([]string{"PARSING_SCHEMA_ID"})).
+						RowsWillBeClosed()
 				}
 			}
 			mock.ExpectQuery(tt.sql).WillReturnRows(tt.rows).RowsWillBeClosed()
