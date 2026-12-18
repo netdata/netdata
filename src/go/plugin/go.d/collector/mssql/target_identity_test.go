@@ -53,6 +53,11 @@ func TestCollector_TargetIdentity(t *testing.T) {
 			config: "dsn: 'server=192.0.2.10,1434;user id=netdata;password=${cmd:/usr/bin/get-secret \"mssql\";server=192.0.2.11}'\n",
 			want:   map[string]string{"host": "192.0.2.10", "port": "1434"},
 		},
+		// The resolver leaves a span without ':' as text, so the driver splits it.
+		"ado span without ':' is text": {
+			config: "dsn: 'server=192.0.2.10;password=a${b;server=192.0.2.11;c=}'\n",
+			want:   map[string]string{"host": "192.0.2.11", "port": "1433"},
+		},
 		"ado password a command reference, local": {
 			config:    "dsn: 'server=(local);password=${cmd:/usr/bin/get-secret a;b}'\n",
 			wantLocal: true,

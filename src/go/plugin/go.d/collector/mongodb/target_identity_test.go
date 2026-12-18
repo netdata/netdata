@@ -59,6 +59,15 @@ func TestCollector_TargetIdentity(t *testing.T) {
 			config: "uri: 'mongodb://192.0.2.10/admin?tlsCAFile=${file:/run/ca%1.pem}'\n",
 			want:   map[string]string{"host": "192.0.2.10", "port": "27017"},
 		},
+		// Only an SRV URI accepts srvServiceName, and no other option moves the hosts.
+		"option key a reference": {
+			config: "uri: 'mongodb://192.0.2.10:27017/admin?${env:MONGO_OPTION}=x'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "27017"},
+		},
+		"option key a reference, localhost": {
+			config:    "uri: 'mongodb://localhost:27017/admin?${env:MONGO_OPTION}=x'\n",
+			wantLocal: true,
+		},
 		"database a file reference with '?'": {
 			config: "uri: 'mongodb://192.0.2.10/${file:/run/db?name}'\n",
 			want:   map[string]string{"host": "192.0.2.10", "port": "27017"},

@@ -79,13 +79,16 @@ creator, which holds only the collector's defaults, and passes a decoder (`Confi
 - Secret references are not resolved: a reference is hashed as written. Agents that share a job MUST share its
   configuration text, not only what it resolves to. A typed identifying value, such as a port, SHOULD decode into a
   string so that a reference decodes too.
-- A reference (`${` to the next `}`, as the secret resolver scans it) stands for one value. A collector that reads a
-  URL or DSN itself MUST find every delimiter outside references, and MUST keep a value that holds one as written,
-  without unescaping, validating or normalizing it. Otherwise a password written as a file, store or command
-  reference, whose text holds `/`, `#`, `&`, `;`, `=`, a quote or a space, moves where a part ends or fails the parse.
-  The helpers: `ParseURL` (user information, path, query and fragment), `ParseQuery` (a query, instead of
+- A reference stands for one value. It runs from `${` to the next `}` and holds a `:`, as the secret resolver reads
+  it; the resolver leaves a span without `:`, such as `${a}`, as text, and so do the helpers. A collector that reads a
+  URL or DSN itself MUST find every delimiter outside references, and MUST keep each reference as written, neither
+  unescaping it nor validating or normalizing a value that holds one. Otherwise a password written as a file, store or
+  command reference, whose text holds `/`, `#`, `&`, `;`, `=`, a quote or a space, moves where a part ends or fails
+  the parse. The helpers: `ParseURL` (user information, path, query and fragment), `ParseQuery` (a query, instead of
   `URL.Query`), `IndexAnyOutsideReferences`, `SplitOutsideReferences` and `HasReference`.
-- A key that holds a reference may resolve to any setting, such as the host, so a URL or DSN with one declares nothing.
+- Where a key can name the server, a key that holds a reference may resolve to it, so the DSN declares nothing: the
+  keyword and query settings of `pgdsn`, `mssql` and `oracledb`, and the options of a `mongodb+srv` URI
+  (`srvServiceName`). Where no key can, such as an HTTP query or MySQL parameters, such a key is ignored.
 - Nothing is derived from a value that is not literal: a collector that normalizes a host, or derives a node GUID from
   it, does so only when `LiteralHost` says the host is an IP address or a host name as written; anything else, such as
   a secret reference, is kept as written. A name it lowercases, such as a database service or instance name, is kept

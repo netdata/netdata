@@ -17,16 +17,19 @@ func TestIndexAnyOutsideReferences(t *testing.T) {
 		chars string
 		want  int
 	}{
-		"no reference":                  {s: "user@host/db", chars: "@/", want: 4},
-		"not found":                     {s: "host", chars: "@/", want: -1},
-		"empty":                         {s: "", chars: "@", want: -1},
-		"inside a reference":            {s: "u:${file:/run/pw}@host/db", chars: "@/", want: 17},
-		"only inside a reference":       {s: "${store:vault:prod:a/b#c}", chars: "/#", want: -1},
-		"adjacent references":           {s: "${env:A}${file:/b}/x", chars: "/", want: 18},
-		"reference ends at the next }":  {s: "${env:A}}/", chars: "}/", want: 8},
-		"unclosed reference is text":    {s: "u:${file:/run/pw@host", chars: "/", want: 9},
-		"'$' without '{' is text":       {s: "a$b/c", chars: "$", want: 1},
-		"'}' before a reference counts": {s: "}${env:A}", chars: "}", want: 0},
+		"no reference":                 {s: "user@host/db", chars: "@/", want: 4},
+		"not found":                    {s: "host", chars: "@/", want: -1},
+		"empty":                        {s: "", chars: "@", want: -1},
+		"inside a reference":           {s: "u:${file:/run/pw}@host/db", chars: "@/", want: 17},
+		"only inside a reference":      {s: "${store:vault:prod:a/b#c}", chars: "/#", want: -1},
+		"adjacent references":          {s: "${env:A}${file:/b}/x", chars: "/", want: 18},
+		"reference ends at the next }": {s: "${env:A}}/", chars: "}/", want: 8},
+		"unclosed reference is text":   {s: "u:${file:/run/pw@host", chars: "/", want: 9},
+		// The resolver leaves a span without ':' as text, and scans on after it.
+		"span without ':' is text":           {s: "a${b&c}", chars: "&", want: 4},
+		"span without ':', then a reference": {s: "${a}${env:B&}&", chars: "&", want: 13},
+		"'$' without '{' is text":            {s: "a$b/c", chars: "$", want: 1},
+		"'}' before a reference counts":      {s: "}${env:A}", chars: "}", want: 0},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -49,6 +52,7 @@ func TestSplitOutsideReferences(t *testing.T) {
 		"separator inside reference": {s: "p=${cmd:/bin/get a;b&c}&x=1", seps: ";&", want: []string{"p=${cmd:/bin/get a;b&c}", "x=1"}},
 		"only a reference":           {s: "${cmd:/bin/get a;b}", seps: ";", want: []string{"${cmd:/bin/get a;b}"}},
 		"unclosed reference is text": {s: "p=${cmd:/bin/get a;b", seps: ";", want: []string{"p=${cmd:/bin/get a", "b"}},
+		"span without ':' is text":   {s: "p=a${b;c}", seps: ";", want: []string{"p=a${b", "c}"}},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -76,6 +80,10 @@ func TestParseQuery(t *testing.T) {
 			want:  url.Values{"ca": {"${file:/run/50%+x}"}, "b": {"A c"}},
 		},
 		"key a reference": {query: "${env:KEY}=x", want: url.Values{"${env:KEY}": {"x"}}},
+		"span without ':' is text": {
+			query: "password=a${b&host=192.0.2.11&c=}",
+			want:  url.Values{"password": {"a${b"}, "host": {"192.0.2.11"}, "c": {"}"}},
+		},
 		"pairs url.ParseQuery skips": {
 			query: "${env:A}=1&a;b=2&c=%zz&&d",
 			want:  url.Values{"${env:A}": {"1"}, "d": {""}},
@@ -104,6 +112,8 @@ func TestHasReference(t *testing.T) {
 		"unclosed":                    {s: "a${env:PASSWORD", want: false},
 		"'}' before '${' only":        {s: "}a${env", want: false},
 		"unclosed, then a reference":  {s: "${a ${env:B}", want: true},
+		"span without ':'":            {s: "${PASSWORD}", want: false},
+		"span without ':', then one":  {s: "${a}${env:B}", want: true},
 		"'$' and braces not adjacent": {s: "$ {a}", want: false},
 	}
 	for name, test := range tests {

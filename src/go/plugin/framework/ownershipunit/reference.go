@@ -47,10 +47,11 @@ func SplitOutsideReferences(s, seps string) iter.Seq[string] {
 	}
 }
 
-// HasReference reports whether s holds a secret reference. Its value, and so
-// its length, case and encoding, is known only once it resolves, so a
-// collector keeps a value that holds one as written: it neither decodes,
-// validates nor normalizes it.
+// HasReference reports whether s holds a secret reference: "${", then text
+// with a ':', then '}'. The resolver leaves a span without ':' as text, so it
+// does not count. A reference's value, and so its length, case and encoding,
+// is known only once it resolves, so a collector keeps a value that holds one
+// as written: it neither decodes, validates nor normalizes it.
 func HasReference(s string) bool {
 	for range referenceSpans(s) {
 		return true
@@ -145,10 +146,12 @@ func outsideReferences(s string) iter.Seq[int] {
 }
 
 // referenceSpans yields the start and end (exclusive) of each secret
-// reference in s. A reference runs from "${" to the next '}', as the secret
-// resolver scans it (secretresolver's visitAtomicReferenceSpans, which the
-// framework does not import); a "${" without a closing '}' is plain text, and
-// so is the rest of s, since no later "${" can close either.
+// reference in s, as the secret resolver reads them (secretresolver's
+// visitAtomicReferenceSpans and parseAtomicReference, which the framework
+// does not import). A span runs from "${" to the next '}'; it is a reference
+// only when it holds a ':', since the resolver leaves a span without one, such
+// as "${a}", as text. A "${" without a closing '}' is plain text, and so is the
+// rest of s, since no later "${" can close either.
 func referenceSpans(s string) iter.Seq2[int, int] {
 	return func(yield func(int, int) bool) {
 		for i := 0; ; {
@@ -162,6 +165,9 @@ func referenceSpans(s string) iter.Seq2[int, int] {
 				return
 			}
 			i = start + 2 + closing + 1
+			if !strings.Contains(s[start+2:i-1], ":") {
+				continue
+			}
 			if !yield(start, i) {
 				return
 			}

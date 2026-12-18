@@ -149,6 +149,24 @@ func TestTarget(t *testing.T) {
 			wantLocal: true,
 		},
 		"keywords host a command reference": {dsn: "host=${cmd:/usr/bin/get-host pg} port=5432"},
+		"keywords port a command reference with ',', localhost": {
+			dsn:       "host=localhost port='${cmd:/usr/bin/get-port a,b}'",
+			wantLocal: true,
+		},
+		// The resolver replaces the reference before libpq reads the escape.
+		"keywords escaped reference": {
+			dsn:  "host=192.0.2.10 password=\\${cmd:/usr/bin/get-secret a=1 host=192.0.2.11 b=}",
+			want: endpoint("192.0.2.10", "5432"),
+		},
+		// The resolver leaves a span without ':' as text, so libpq splits it.
+		"keywords span without ':' is text": {
+			dsn:  "host=192.0.2.10 password=a${b host=192.0.2.11 c=}",
+			want: endpoint("192.0.2.11", "5432"),
+		},
+		"url query span without ':' is text": {
+			dsn:  "postgres://192.0.2.10:5432/db?password=a${b&host=192.0.2.11&c=}",
+			want: endpoint("192.0.2.11", "5432"),
+		},
 		// A key that holds a reference could set the host.
 		"keywords key a reference":                   {dsn: "${env:PGKEY}=192.0.2.10"},
 		"keywords key a reference with '='":          {dsn: "host=192.0.2.10 ${cmd:/usr/bin/get-key--a=b}=c"},

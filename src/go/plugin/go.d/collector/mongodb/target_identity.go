@@ -60,7 +60,7 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 		}
 		rest, path = rest[:end], rest[end:]
 	}
-	serviceName, ok := srvServiceName(path)
+	serviceName, ok := srvServiceName(path, srv)
 	if !ok || (!srv && serviceName != "") {
 		return ownershipunit.TargetIdentity{}, nil
 	}
@@ -124,9 +124,10 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 // a '=' and query-unescaped, the key in any case, the last setting winning,
 // and a name of 1 to 62 characters. It reports false for options the driver
 // rejects. A name that holds a secret reference is kept as written, since its
-// length is known only once the reference resolves; a key that holds one is
-// an option it cannot read.
-func srvServiceName(path string) (name string, ok bool) {
+// length is known only once the reference resolves. A key that holds one may
+// resolve to srvServiceName, so in an SRV URI it reports false too; the driver
+// accepts srvServiceName only there, and no other option moves the hosts.
+func srvServiceName(path string, srv bool) (name string, ok bool) {
 	q := ownershipunit.IndexAnyOutsideReferences(path, "?")
 	if q < 0 {
 		return "", true
@@ -135,9 +136,8 @@ func srvServiceName(path string) (name string, ok bool) {
 		if pair == "" {
 			continue
 		}
-		// A key that holds a reference may be srvServiceName.
 		eq := ownershipunit.IndexAnyOutsideReferences(pair, "=")
-		if eq <= 0 || ownershipunit.HasReference(pair[:eq]) {
+		if eq <= 0 {
 			return "", false
 		}
 		key, err := unescape(pair[:eq])
@@ -148,7 +148,12 @@ func srvServiceName(path string) (name string, ok bool) {
 		if err != nil {
 			return "", false
 		}
-		if strings.EqualFold(key, "srvServiceName") {
+		switch {
+		case ownershipunit.HasReference(key):
+			if srv {
+				return "", false
+			}
+		case strings.EqualFold(key, "srvServiceName"):
 			if !ownershipunit.HasReference(value) && (len(value) < 1 || len(value) > 62) {
 				return "", false
 			}

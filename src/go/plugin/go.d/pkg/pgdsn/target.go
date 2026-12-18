@@ -55,7 +55,9 @@ func Target(dsn string) (ownershipunit.TargetIdentity, error) {
 	}
 
 	host, port := settings["host"], settings["port"]
-	if strings.Contains(host, ",") || strings.Contains(port, ",") {
+	several := ownershipunit.IndexAnyOutsideReferences(host, ",") >= 0 ||
+		ownershipunit.IndexAnyOutsideReferences(port, ",") >= 0
+	if several {
 		return ownershipunit.TargetIdentity{}, nil
 	}
 	if host == "" || strings.HasPrefix(host, "/") || strings.HasPrefix(host, "@") {
@@ -257,6 +259,14 @@ func parseKeywords(dsn string) (map[string]string, bool) {
 			value.WriteString(s[i : i+j])
 			i += j
 			if s[i] == '\\' {
+				// The resolver replaces a reference before libpq reads the
+				// escape, which then applies to the resolved text: the
+				// reference is copied whole.
+				if startsWithReference(s[i+1:]) {
+					value.WriteByte('\\')
+					i++
+					continue
+				}
 				if i+1 < len(s) {
 					value.WriteByte(s[i+1])
 					i++
@@ -279,4 +289,11 @@ func parseKeywords(dsn string) (map[string]string, bool) {
 		s = strings.TrimLeft(s[i:], space)
 	}
 	return settings, true
+}
+
+// startsWithReference reports whether s begins with a secret reference: its
+// leading '$' is then inside the reference, where IndexAnyOutsideReferences
+// does not look.
+func startsWithReference(s string) bool {
+	return strings.HasPrefix(s, "${") && ownershipunit.IndexAnyOutsideReferences(s, "$") != 0
 }
