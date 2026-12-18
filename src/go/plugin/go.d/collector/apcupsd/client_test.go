@@ -21,20 +21,34 @@ import (
 const testReport = "APC      : 001,017,0427\nSTATUS   : ONLINE\nEND APC  : 2024-09-07 19:26:34 +0300\n"
 
 func TestNISClient_Status(t *testing.T) {
-	srv := startNISServer(t, func(int) nisAnswer { return answerReport })
-	client := newTestNISClient(srv.addr)
-	defer client.close()
-
-	for range 2 {
-		resp, err := client.status()
-		require.NoError(t, err)
-		assert.Equal(t, testReport, string(resp))
+	tests := map[string]struct {
+		answer nisAnswer
+	}{
+		"server keeps the connection open": {
+			answer: answerReport,
+		},
+		// apcupsd closes a connection that waits more than 15 s for the next request.
+		"server closes the connection after answering": {
+			answer: answerReportThenClose,
+		},
 	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			srv := startNISServer(t, func(int) nisAnswer { return tc.answer })
+			client := newTestNISClient(srv.addr)
 
-	assert.Equal(t, nisServerLog{
-		connections: 1,
-		commands:    []string{"status", "status"},
-	}, srv.log())
+			for range 2 {
+				resp, err := client.status()
+				require.NoError(t, err)
+				assert.Equal(t, testReport, string(resp))
+			}
+
+			assert.Equal(t, nisServerLog{
+				connections: 2,
+				commands:    []string{"status", "status"},
+			}, srv.log())
+		})
+	}
 }
 
 func TestNISClient_StatusFailures(t *testing.T) {
@@ -63,7 +77,6 @@ func TestNISClient_StatusFailures(t *testing.T) {
 				return answerReport
 			})
 			client := newTestNISClient(srv.addr)
-			defer client.close()
 
 			_, err := client.status()
 			require.ErrorContains(t, err, "request apcupsd status")
@@ -90,25 +103,6 @@ func TestNISClient_ConnectFailure(t *testing.T) {
 	client := newTestNISClient(addr)
 	_, err = client.status()
 	require.ErrorContains(t, err, "connect to apcupsd")
-	client.close()
-}
-
-func TestNISClient_Close(t *testing.T) {
-	srv := startNISServer(t, func(int) nisAnswer { return answerReport })
-	client := newTestNISClient(srv.addr)
-
-	_, err := client.status()
-	require.NoError(t, err)
-	client.close()
-	client.close()
-
-	_, err = client.status()
-	require.NoError(t, err)
-	client.close()
-	assert.Equal(t, nisServerLog{
-		connections: 2,
-		commands:    []string{"status", "status"},
-	}, srv.log())
 }
 
 func newTestNISClient(addr string) apcupsdClient {
@@ -121,10 +115,11 @@ func newTestNISClient(addr string) apcupsdClient {
 type nisAnswer int
 
 const (
-	answerReport    nisAnswer = iota // each line of testReport in its own message, then an empty message
-	answerClose                      // close the connection
-	answerTruncated                  // a message shorter than its length, then close
-	answerNothing                    // keep the connection open without an answer
+	answerReport          nisAnswer = iota // each line of testReport in its own message, then an empty message
+	answerReportThenClose                  // answerReport, then close the connection
+	answerClose                            // close the connection
+	answerTruncated                        // a message shorter than its length, then close
+	answerNothing                          // keep the connection open without an answer
 )
 
 type nisServerLog struct {
@@ -140,6 +135,7 @@ type nisServer struct {
 
 	mu    sync.Mutex
 	state nisServerLog
+	conns []net.Conn
 }
 
 func startNISServer(t *testing.T, answer func(conn int) nisAnswer) *nisServer {
@@ -151,13 +147,20 @@ func startNISServer(t *testing.T, answer func(conn int) nisAnswer) *nisServer {
 		addr:   ln.Addr().String(),
 		answer: answer,
 	}
-	var wg sync.WaitGroup
+	var accepting, serving sync.WaitGroup
 	t.Cleanup(func() {
 		_ = ln.Close()
-		wg.Wait()
+		accepting.Wait()
+		// Close the connections a client left open, so a failing test does not hang here.
+		srv.mu.Lock()
+		for _, conn := range srv.conns {
+			_ = conn.Close()
+		}
+		srv.mu.Unlock()
+		serving.Wait()
 	})
 
-	wg.Go(func() {
+	accepting.Go(func() {
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
@@ -166,8 +169,9 @@ func startNISServer(t *testing.T, answer func(conn int) nisAnswer) *nisServer {
 			srv.mu.Lock()
 			srv.state.connections++
 			id := srv.state.connections
+			srv.conns = append(srv.conns, conn)
 			srv.mu.Unlock()
-			wg.Go(func() { srv.serve(conn, srv.answer(id)) })
+			serving.Go(func() { srv.serve(conn, srv.answer(id)) })
 		}
 	})
 
@@ -208,6 +212,9 @@ func (s *nisServer) serve(conn net.Conn, answer nisAnswer) {
 		}
 		reply = binary.BigEndian.AppendUint16(reply, 0)
 		if _, err := conn.Write(reply); err != nil {
+			return
+		}
+		if answer == answerReportThenClose {
 			return
 		}
 	}
