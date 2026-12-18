@@ -97,12 +97,12 @@ SCHEDULED_POLICY = frozenset(f"scheduled:projection:{profile}:{index}:fold"
                              for profile in ("server-default", "upstream-tests") for index in range(4))
 
 
-def scheduled_order(request):
-    # These four-step child maps reach the unspecified-order boundary; their rows must be in label order instead.
-    return request["id"] not in SCHEDULED_POLICY
-
-
 def scheduled_canonical(cases, outcomes):
+    """Ids among these four-step child maps whose rows are not in label order.
+
+    Prometheus's order there follows Go map iteration; the engine's contract (decision 9.A) orders those rows by
+    their stored label bytes instead, so this check holds whatever Prometheus answered.
+    """
     failing = set()
     for outcome in outcomes:
         if outcome["id"] in SCHEDULED_POLICY:
@@ -116,17 +116,19 @@ def scheduled_canonical(cases, outcomes):
     return failing
 
 
-# Rows of lists that had a dedicated script mirror that script: the same cases and the same comparison.
+# Lists that a dedicated script ran before this table keep its strictness: exact numbers, paired bits and row order.
+# Rows that set ordered=False compare row order only where Prometheus defines it, as the other lists do.
 SCRIPTED = dict(ordered=True, exact_numeric=True, strict_bits=True)
 ROWS = [
     Row("cursor", "cursor_calls", ("cases",), **SCRIPTED | {"exact_numeric": False}, construction_errors=False),
     Row("mad", "mad_cases", ("cases",), **SCRIPTED | {"ordered": mad_order}),
     Row("count_values", "count_values_cases", ("cases",), **SCRIPTED | {"ordered": False},
         construction_errors=False),
-    Row("topk", "topk_cases", ("cases",), **SCRIPTED, construction_errors=False),
-    Row("quantile_aggregate", "quantile_aggregate_cases", ("cases",), **SCRIPTED, construction_errors=False),
-    Row("limit", "limit_cases", ("cases",), arguments=sampler, inputs=("ratio_sampler",), **SCRIPTED,
+    Row("topk", "topk_cases", ("cases",), **SCRIPTED | {"ordered": False}, construction_errors=False),
+    Row("quantile_aggregate", "quantile_aggregate_cases", ("cases",), **SCRIPTED | {"ordered": False},
         construction_errors=False),
+    Row("limit", "limit_cases", ("cases",), arguments=sampler, inputs=("ratio_sampler",),
+        **SCRIPTED | {"ordered": False}, construction_errors=False),
     *(Row(f"matrix_reader[{roster}]", "matrix_reader_cases", ("cases",), arguments=lambda _, r=roster: (r,),
           **SCRIPTED) for roster in ("zero", "ordinary", "clipped", "timestamp")),
     *(Row(f"native_matrix[{panel}]", "native_matrix_cases", ("cases",), arguments=lambda _, p=panel: (p,),
@@ -135,7 +137,7 @@ ROWS = [
                     "native-notes", "matrix-copy", "instant-copy", "native-recovery")),
     Row("temporal_quantile", "temporal_quantile_cases", ("cases",), **SCRIPTED),
     Row("temporary_quantile", "temporary_quantile_cases", ("cases",), **SCRIPTED),
-    Row("scheduled_selector", "scheduled_selector_cases", ("cases",), **SCRIPTED | {"ordered": scheduled_order},
+    Row("scheduled_selector", "scheduled_selector_cases", ("cases",), **SCRIPTED | {"ordered": False},
         extra_failures=scheduled_canonical, extra_ids=SCHEDULED_POLICY),
     Row("logical_bucket", "logical_bucket_cases", ("cases",), **SCRIPTED, construction_errors=False),
     Row("output_label", "output_label_cases", ("cases",), **SCRIPTED, construction_errors=False),

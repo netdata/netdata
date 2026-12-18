@@ -60,9 +60,9 @@
    "description": "Prometheus's own answer changes from one run to the next, because it follows Go's random map iteration order, and the verdict of the engine's answer changes with it. These cases are left out of the verdict.",
    "example": null
   },
-  "strict-order": {
-   "description": "Only the order of the rows differs, where Prometheus defines none. The list's dedicated script compared the order, so the table does too for that list.",
-   "example": null
+  "canonical-order": {
+   "description": "Prometheus returns these rows in Go's random map order. The engine's contract orders rows by their stored labels at such map boundaries (decision 9.A), but here it returns them out of label order. The check is the engine's own, so it holds whatever order Prometheus gave.",
+   "example": "count_over_time((round(clamp(abs(m), 2, time() * 4), 0.5))[4s:1s]) as an instant query, where m has series instance=\"0\" and instance=\"1\""
   }
  },
  "lists": {
@@ -546,20 +546,6 @@
     "limits:limitk:topk:body-producers-topk:upstream-tests:3:2",
     "limits:limitk:topk:parents-topk:upstream-tests:5:0",
     "limits:limitk:topk:parents-topk:upstream-tests:5:1"
-   ],
-   "strict-order": [
-    "limits:limit_ratio:topk:body-producers-topk:upstream-tests:1:1",
-    "limits:limit_ratio:topk:groups-topk:upstream-tests:0:1",
-    "limits:limit_ratio:topk:groups-topk:upstream-tests:1:1",
-    "limits:limit_ratio:topk:groups-topk:upstream-tests:2:1",
-    "limits:limit_ratio:topk:native-topk-float_histogram:upstream-tests:1:1",
-    "limits:limit_ratio:topk:native-topk-histogram:upstream-tests:1:1",
-    "limits:limitk:topk:body-producers-topk:upstream-tests:1:1",
-    "limits:limitk:topk:groups-topk:upstream-tests:0:1",
-    "limits:limitk:topk:groups-topk:upstream-tests:1:1",
-    "limits:limitk:topk:groups-topk:upstream-tests:2:1",
-    "limits:limitk:topk:native-topk-float_histogram:upstream-tests:1:1",
-    "limits:limitk:topk:native-topk-histogram:upstream-tests:1:1"
    ]
   },
   "literal_filter": {
@@ -1642,24 +1628,6 @@
     "aggregate-quantile:native-flags-float-float_histogram-0:upstream-tests:2:3",
     "aggregate-quantile:native-flags-float-float_histogram-1:upstream-tests:0:3",
     "aggregate-quantile:native-flags-float-float_histogram-1:upstream-tests:2:3"
-   ],
-   "strict-order": [
-    "aggregate-quantile:groups:server-default:0:1",
-    "aggregate-quantile:groups:server-default:1:1",
-    "aggregate-quantile:groups:server-default:2:1",
-    "aggregate-quantile:groups:upstream-tests:0:1",
-    "aggregate-quantile:groups:upstream-tests:1:1",
-    "aggregate-quantile:groups:upstream-tests:2:1",
-    "aggregate-quantile:native-float_histogram-mixed:server-default:1:1",
-    "aggregate-quantile:native-float_histogram-mixed:upstream-tests:1:1",
-    "aggregate-quantile:native-histogram-mixed:server-default:1:1",
-    "aggregate-quantile:native-histogram-mixed:upstream-tests:1:1",
-    "aggregate-quantile:parents:server-default:2:1",
-    "aggregate-quantile:parents:server-default:3:1",
-    "aggregate-quantile:parents:server-default:6:1",
-    "aggregate-quantile:parents:upstream-tests:2:1",
-    "aggregate-quantile:parents:upstream-tests:3:1",
-    "aggregate-quantile:parents:upstream-tests:6:1"
    ]
   },
   "range_rate": {
@@ -1718,7 +1686,7 @@
    "E2": [
     "scheduled:projection:server-default:2:matrix"
    ],
-   "strict-order": [
+   "canonical-order": [
     "scheduled:projection:server-default:0:fold",
     "scheduled:projection:server-default:1:fold",
     "scheduled:projection:server-default:2:fold",
@@ -2227,32 +2195,6 @@
     "topk:parents-topk:upstream-tests:4:3",
     "topk:parents-topk:upstream-tests:5:0",
     "topk:parents-topk:upstream-tests:5:1"
-   ],
-   "strict-order": [
-    "topk:body-producers-bottomk:server-default:1:1",
-    "topk:body-producers-bottomk:upstream-tests:1:1",
-    "topk:body-producers-topk:server-default:1:1",
-    "topk:body-producers-topk:upstream-tests:1:1",
-    "topk:groups-bottomk:server-default:0:1",
-    "topk:groups-bottomk:server-default:1:1",
-    "topk:groups-bottomk:server-default:2:1",
-    "topk:groups-bottomk:upstream-tests:0:1",
-    "topk:groups-bottomk:upstream-tests:1:1",
-    "topk:groups-bottomk:upstream-tests:2:1",
-    "topk:groups-topk:server-default:0:1",
-    "topk:groups-topk:server-default:1:1",
-    "topk:groups-topk:server-default:2:1",
-    "topk:groups-topk:upstream-tests:0:1",
-    "topk:groups-topk:upstream-tests:1:1",
-    "topk:groups-topk:upstream-tests:2:1",
-    "topk:native-bottomk-float_histogram:server-default:1:1",
-    "topk:native-bottomk-float_histogram:upstream-tests:1:1",
-    "topk:native-bottomk-histogram:server-default:1:1",
-    "topk:native-bottomk-histogram:upstream-tests:1:1",
-    "topk:native-topk-float_histogram:server-default:1:1",
-    "topk:native-topk-float_histogram:upstream-tests:1:1",
-    "topk:native-topk-histogram:server-default:1:1",
-    "topk:native-topk-histogram:upstream-tests:1:1"
    ]
   },
   "topk-unscripted": {
