@@ -1,8 +1,6 @@
-#!/usr/bin/env python3
 """Capture complete original cursor outcomes and qualify paged candidate replay."""
 import reference_json
 
-import argparse
 import base64
 import hashlib
 import json
@@ -441,22 +439,3 @@ def qualify(
         flush=True,
     )
     return report
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capture", action="store_true")
-    parser.add_argument("--upstream")
-    parser.add_argument("--reference")
-    parser.add_argument("--binary")
-    parser.add_argument("--page-size", type=int, default=1024)
-    arguments = parser.parse_args()
-    if arguments.capture:
-        if not arguments.upstream:
-            parser.error("capture requires --upstream")
-        capture(arguments.upstream)
-    else:
-        if not arguments.reference or not arguments.binary:
-            parser.error("comparison requires --reference and --binary")
-        report = qualify(arguments.reference, arguments.binary, arguments.page_size)
-        raise SystemExit(not report["bitwise_pass"])
