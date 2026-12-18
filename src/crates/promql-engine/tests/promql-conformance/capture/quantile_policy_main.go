@@ -53,7 +53,7 @@ func quantilePolicyMain() error {
 		if r.Mode != "range" || r.Profile != "upstream-tests" || r.Lookback <= 0 {
 			return fmt.Errorf("unsupported declared policy scope")
 		}
-		engine, err := newEngine(r.Profile, r.SubqueryStep)
+		engine, err := newEngine(r.Profile, r.SubqueryStep, r.DelayedNameRemoval)
 		if err != nil {
 			return err
 		}

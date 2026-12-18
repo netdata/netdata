@@ -30,7 +30,7 @@ func parserOptions(profile string) (parser.Options, error) {
 		return parser.Options{}, fmt.Errorf("unknown profile %q", profile)
 	}
 }
-func newEngine(profile string, subqueryStep int64) (*promql.Engine, error) {
+func newEngine(profile string, subqueryStep int64, delayedNameRemoval *bool) (*promql.Engine, error) {
 	options, err := parserOptions(profile)
 	if err != nil {
 		return nil, err
@@ -41,9 +41,13 @@ func newEngine(profile string, subqueryStep int64) (*promql.Engine, error) {
 	if subqueryStep < 1 || subqueryStep > math.MaxInt64/int64(time.Millisecond) {
 		return nil, fmt.Errorf("subquery step must be positive")
 	}
+	delayed := profile == "upstream-tests"
+	if delayedNameRemoval != nil {
+		delayed = *delayedNameRemoval
+	}
 	return promql.NewEngine(promql.EngineOpts{Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		MaxSamples: 10000000, Timeout: time.Minute, LookbackDelta: 5 * time.Minute,
-		EnableAtModifier: true, EnableNegativeOffset: true, EnableDelayedNameRemoval: profile == "upstream-tests",
+		EnableAtModifier: true, EnableNegativeOffset: true, EnableDelayedNameRemoval: delayed,
 		UseStartTimestamps: profile == "upstream-tests", NoStepSubqueryIntervalFn: func(int64) int64 { return subqueryStep },
 		Parser: parser.NewParser(options)}), nil
 }
@@ -56,7 +60,7 @@ func evaluate(d dataset, r request) result {
 		out.Error = encodeError("request", err)
 		return out
 	}
-	engine, err := newEngine(r.Profile, r.SubqueryStep)
+	engine, err := newEngine(r.Profile, r.SubqueryStep, r.DelayedNameRemoval)
 	if err != nil {
 		out.Error = encodeError("request", err)
 		return out

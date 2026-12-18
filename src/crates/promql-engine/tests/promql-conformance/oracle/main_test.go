@@ -184,3 +184,25 @@ func TestRejectsAmbiguousInput(t *testing.T) {
 		t.Fatal("lossy float input accepted")
 	}
 }
+func TestDelayedNameRemovalFollowsRequest(t *testing.T) {
+	// The metric name is visible to label_replace only while its removal is delayed.
+	d := fixture("m", floatPoint(0, 1))
+	yes, no := true, false
+	for _, c := range []struct {
+		profile string
+		delayed *bool
+		want    string
+	}{{"server-default", nil, ""}, {"upstream-tests", nil, "m"}, {"server-default", &yes, "m"},
+		{"upstream-tests", &no, ""}} {
+		q := instant(`label_replace(abs(m), "x", "$1", "__name__", "(.+)")`, 0)
+		q.Profile, q.DelayedNameRemoval = c.profile, c.delayed
+		r := evaluate(d, q)
+		if r.Kind != "vector" || len(r.Rows) != 1 {
+			t.Fatalf("%s %v: %+v", c.profile, c.delayed, r)
+		}
+		ls, err := r.Rows[0].Labels.Decode()
+		if err != nil || ls.Get("x") != c.want || ls.Has("__name__") {
+			t.Fatalf("%s %v: labels %v, want x=%q", c.profile, c.delayed, ls, c.want)
+		}
+	}
+}

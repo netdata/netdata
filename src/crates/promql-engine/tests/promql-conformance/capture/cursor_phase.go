@@ -26,6 +26,8 @@ type phaseFault struct {
 	SeekEOF     bool    `json:"seek_eof,omitempty"`
 	Message     string  `json:"message,omitempty"`
 	SetError    string  `json:"set_error,omitempty"`
+	// A storage warning on the selector's series set, as a provider would attach one.
+	Warning string `json:"warning,omitempty"`
 }
 type phaseCase struct {
 	Request request               `json:"request"`
@@ -145,7 +147,14 @@ func (s *phaseSet) Err() error {
 }
 func (s *phaseSet) Warnings() annotations.Annotations {
 	s.state.add(phaseEvent{Event: "set_warnings", Name: s.name})
-	return s.SeriesSet.Warnings()
+	warnings := s.SeriesSet.Warnings()
+	if msg := s.state.Faults[s.name].Warning; msg != "" {
+		var out annotations.Annotations
+		out.Merge(warnings)
+		out.Add(errors.New(msg))
+		return out
+	}
+	return warnings
 }
 
 type phaseSeries struct {
@@ -295,7 +304,7 @@ func runPhaseProbe(path string) error {
 		if err != nil {
 			return err
 		}
-		eng, err := newEngine(c.Request.Profile, c.Request.SubqueryStep)
+		eng, err := newEngine(c.Request.Profile, c.Request.SubqueryStep, c.Request.DelayedNameRemoval)
 		if err != nil {
 			return err
 		}

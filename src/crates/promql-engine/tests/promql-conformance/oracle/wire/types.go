@@ -228,6 +228,8 @@ type Request struct {
 	Step         int64  `json:"step_ms"`
 	Lookback     int64  `json:"lookback_ms"`
 	SubqueryStep int64  `json:"subquery_step_ms"`
+	// Nil keeps the profile's default; plural histogram calls are pinned under both settings.
+	DelayedNameRemoval *bool `json:"delayed_name_removal,omitempty"`
 }
 
 func (r Request) Text() (string, error) {
