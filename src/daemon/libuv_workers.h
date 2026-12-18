@@ -41,7 +41,6 @@ enum event_loop_job {
     UV_EVENT_DBENGINE_FLUSH_DIRTY,
     UV_EVENT_DBENGINE_QUIESCE,
     UV_EVENT_DBENGINE_MRG_LOAD,
-    UV_EVENT_DBENGINE_RETENTION_SUMMARY,
     UV_EVENT_DBENGINE_SHUTDOWN,
 
     // metadata
@@ -95,6 +94,9 @@ enum event_loop_job {
 
     // netdatacli
     UV_EVENT_SCHEDULE_CMD,
+
+    // appended: the ids above are recorded in crash reports
+    UV_EVENT_DBENGINE_RETENTION_SUMMARY,
 };
 
 #define MAX_ACTIVE_WORKERS (256)

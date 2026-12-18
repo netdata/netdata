@@ -84,12 +84,18 @@ static bool rs_write_full(int fd, const void *buf, size_t len) {
 }
 
 static bool rs_fsync_dir(const char *path) {
+#if defined(OS_WINDOWS)
+    // a directory cannot be opened and synced there (machine-guid.c skips it too)
+    UNUSED(path);
+    return true;
+#else
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd == -1)
         return false;
     bool ok = fsync(fd) == 0;
     close(fd);
     return ok;
+#endif
 }
 
 // a block given up on: cannot be summarised, or failed this many times (until restart)
@@ -664,8 +670,10 @@ static bool rs_header_valid(struct rrdengine_instance *ctx, const struct retenti
         rs_expected_file_size(h->record_count) != file_size)
         return false;
 
-    // the per-file walk clamps a last time in the future; a summary cannot
-    if (h->max_last_time_s > max_acceptable_collected_time())
+    // the per-file walk clamps a last time in the future; a summary cannot.
+    // journal times cannot be zero or negative (unsigned start + deltas): reject a base that is
+    time_t now_s = max_acceptable_collected_time();
+    if (h->max_last_time_s > now_s || h->base_time_s <= 0 || h->base_time_s > now_s)
         return false;
 
     for (size_t i = 0; i < RETENTION_SUMMARY_FILES_PER_BLOCK; i++)
