@@ -316,8 +316,9 @@ class Toolbox:
         # Build and test the oracle when its sources or the reference changed, not at every start: a rebuild
         # would replace the program while another worker of a parallel run is using it.
         state = hashlib.sha256()
-        for part in (GO_VERSION, str(source), *sorted(str(path.relative_to(HERE)) + "\0" + path.read_text()
-                                                      for path in (HERE / "oracle").rglob("*") if path.is_file())):
+        for part in (GO_VERSION, str(source), (HERE / "build.py").read_text(),
+                     *sorted(str(path.relative_to(HERE)) + "\0" + path.read_text()
+                             for path in (HERE / "oracle").rglob("*") if path.is_file())):
             state.update(part.encode() + b"\0")
         if not oracle.is_file() or not stamp.is_file() or stamp.read_text() != state.hexdigest():
             build = subprocess.run([sys.executable, str(HERE / "build.py"), "--mod-cache", str(go["modcache"])],

@@ -26,7 +26,11 @@ def cases():
         {"request": row["request"], "dataset": dataset, "faults": {}}
         for row in fixture["default_original"]["cases"]
     ]
-    original = cursor_calls.checked_original(fixture["default_original"], inputs)
+    # The stored answers predate the oracle's --cases mode and still carry the fault hooks' event logs.
+    stored = fixture["default_original"]
+    stored = stored | {"cases": [{key: value for key, value in row.items() if key != "events"}
+                                 for row in stored["cases"]]}
+    original = cursor_calls.checked_original(stored, inputs)
     entries = [
         {
             "request": source["request"],

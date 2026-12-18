@@ -168,9 +168,9 @@ Netdata metadata, dbengine formats, HTTP transports and rule scheduling are call
   check preparation reset, sparse/nonmonotone ordinal translation and every credit charge. The root and nested
   procedures are in `src/crates/promql-engine/tests/promql-conformance/README.md#completed-vector-sort-emission`
   and `src/crates/promql-engine/tests/promql-conformance/README.md#nested-vector-sort-prefixes`.
-- Cursor-fault qualification uses Netdata's `src/crates/promql-engine/tests/promql-conformance/cursor_policy_calls.py`.
-  Its procedure and separate original/control reports are in
-  `src/crates/promql-engine/tests/promql-conformance/README.md#physical-cursor-fault-qualification`.
+- Cursor-fault qualification: the cases that inject storage faults are rows of the case table
+  (`src/crates/promql-engine/tests/promql-conformance/case_lists.py`). The oracle's `--cases` mode injects the same
+  faults into Prometheus; the conformance command captures and replays them.
 - Foreign page-wrapper changes MUST preserve public marker/lifetime properties and whole-page validation phases.
   Run the focused ownership checks before broader rebuilds; the installed-tool and actual caller scopes are in
   `src/crates/promql-engine/tests/promql-conformance/README.md#borrowed-foreign-sample-pages`.

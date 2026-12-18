@@ -2,6 +2,7 @@
 """Build the pinned reference offline, using existing module sources."""
 import argparse
 import difflib
+import json
 import os
 from pathlib import Path
 import shlex
@@ -10,6 +11,8 @@ import subprocess
 import tempfile
 
 HERE = Path(__file__).resolve().parent
+# The Go build every stored reference was captured with; the oracle is built the same way.
+GO_PROFILE = {"GOVERSION": "go1.27.1", "GOOS": "linux", "GOARCH": "amd64", "GOAMD64": "v1", "GOEXPERIMENT": ""}
 
 
 def directory(path):
@@ -110,11 +113,18 @@ def build(mod_cache, test=True):
     directory(HERE)
     output = scratch_root()
     env = os.environ.copy()
-    env.update(GOMODCACHE=str(directory(mod_cache)), GOCACHE=str(output / "go-build"),
+    # GOAMD64=v1 keeps the compiler from fusing x*y+z, which changes results in the last bit; every reference
+    # was captured that way. Without -buildvcs=false the program would embed the git revision and differ per commit.
+    env.update(GOMODCACHE=str(directory(mod_cache)), GOCACHE=str(output / "go-build"), GOAMD64="v1",
                GOPROXY="off", GOSUMDB="off", GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="-mod=readonly")
     oracle = HERE / "oracle"
+    found = json.loads(subprocess.check_output(
+        [tool_path("go", env), "env", "-json", "GOVERSION", "GOOS", "GOARCH", "GOAMD64", "GOEXPERIMENT"],
+        cwd=oracle, env=env, text=True))
+    if found != GO_PROFILE:
+        raise ValueError(f"the oracle needs the Go profile {GO_PROFILE}; this one is {found}")
     run(["go", "mod", "verify"], oracle, env)
-    run(["go", "build", "-p", "4", "-o", output / "oracle", "."], oracle, env)
+    run(["go", "build", "-p", "4", "-buildvcs=false", "-o", output / "oracle", "."], oracle, env)
     if test:
         run(["go", "test", "-p", "4", "-count=1", "./..."], oracle, env)
     return output / "oracle"

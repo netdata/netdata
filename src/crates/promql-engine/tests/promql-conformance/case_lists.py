@@ -556,8 +556,13 @@ def shared_datasets(rows):
 
 def oracle_asker(oracle, rows, task):
     by_id = {case["request"]["id"]: case for case in rows}
+    oracle = Path(oracle)
+    made_by = cursor_calls.sha(oracle)
 
     def ask(ids):
+        # The oracle is shared with other runs, which rebuild it when its sources change.
+        if cursor_calls.sha(oracle) != made_by:
+            raise RuntimeError("the oracle changed while this replay was running; run it again")
         path = task / "recheck-inputs.json"
         path.write_text(json.dumps([by_id[ident] for ident in ids]) + "\n")
         done = subprocess.run([str(oracle), "--cases", str(path)], capture_output=True, timeout=1800, check=False)
