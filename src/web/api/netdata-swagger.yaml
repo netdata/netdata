@@ -3453,7 +3453,7 @@ paths:
         - nodes
       summary: Retrieve detailed information about this Netdata agent
       description: |
-        Returns information about the Netdata agent that answers the request (on a Parent, the Parent itself, not its children). This endpoint provides detailed metadata about each agent including version information, capabilities, collection status, and system configuration.
+        Returns information about the Netdata agent that answers the request (on a Parent, the Parent itself, not its children). This endpoint provides detailed metadata about the agent including version information, capabilities, collection status, and system configuration.
 
         **What is Netdata Agent Information?**
         The `info` endpoint provides detailed metadata about the Netdata monitoring agent itself, including:
@@ -3533,7 +3533,7 @@ paths:
         ```
 
         **Response Format:**
-        Returns JSON with agent information grouped by node, including complete details about each agent's capabilities, configuration, and current status.
+        Returns JSON with one `agents` entry for this agent, with its capabilities, configuration, and current status.
 
         **Security & Access Control:**
         - **Route ACL:** `HTTP_ACL_NOCHECK` skips only this endpoint's route-table ACL comparison
@@ -3549,10 +3549,10 @@ paths:
             Success. Returns detailed Netdata agent information.
 
             **Response Structure:**
-            The response is a JSON object containing comprehensive agent information grouped by node.
+            The response is a JSON object describing this agent.
 
             **Top-Level Structure:**
-            - `agents`: Array of agent information objects, one per node
+            - `agents`: Array with one entry, for this agent
 
             **Per-Agent Information Includes:**
 
@@ -3653,11 +3653,6 @@ paths:
               schema:
                 type: object
                 description: Comprehensive Netdata agent information
-        "400":
-          description: |
-            Bad request. Common causes:
-            - Invalid parameter values
-            - Malformed filter patterns
         "500":
           description: Internal server error during info retrieval.
         "504":
