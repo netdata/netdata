@@ -7,7 +7,8 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
-// The Functions get the job's connection pool itself: it satisfies oracledbfunc.Deps.
+// oracledbFunctionHandler returns the Function router of a job. The router queries the job's connection pool,
+// which satisfies oracledbfunc.Deps.
 func oracledbFunctionHandler(job collectorapi.RuntimeJob) funcapi.MethodHandler {
 	c, ok := job.Collector().(*Collector)
 	if !ok {

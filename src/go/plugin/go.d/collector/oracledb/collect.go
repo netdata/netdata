@@ -11,7 +11,7 @@ import (
 // precision keeps three decimal places of fractional readings; charts.yaml divides them back.
 const precision = 1000
 
-// collect reads all four views. Any query or parse failure fails the whole poll.
+// collect runs all four queries. Any query or parse failure fails the whole poll.
 func (c *Collector) collect(ctx context.Context) (*snapshot, error) {
 	s := newSnapshot()
 	if err := c.collectSysMetrics(ctx, s); err != nil {

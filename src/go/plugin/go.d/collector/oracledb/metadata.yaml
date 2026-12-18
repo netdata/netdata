@@ -32,11 +32,13 @@ modules:
           Charts cover the session count and limit, average active sessions, logons, parses, executions, commits and
           rollbacks, physical reads and writes, sorts and table scans, buffer, cursor, library and row cache hit
           ratios, SQL response time, time spent in each wait class, and the used and available space of every
-          permanent and undo tablespace.
+          permanent tablespace.
 
-          A job monitors the database it connects to. Connected to a non-container database or to the root of a
-          container database (CDB), it charts the whole instance. Connected to a pluggable database (PDB), it charts
-          that PDB's own activity and tablespaces (see Limits for the charts that stay empty there).
+          A job monitors the database it connects to. Connected to a non-container database, it charts the whole
+          database. Connected to the root of a container database (CDB), it charts the activity, sessions, and wait
+          classes of the whole instance, but only the root's own tablespaces. Connected to a pluggable database (PDB),
+          it charts that PDB's own activity and tablespaces (see Limits for the charts that stay empty there). To see
+          the tablespaces of every PDB, add a job per PDB.
 
           Two Functions add on-demand troubleshooting from the dashboard: `top-queries` lists the SQL statements with
           the highest totals in the shared pool, and `running-queries` lists the statements user sessions are running
@@ -79,7 +81,8 @@ modules:
               `V$WAITCLASSMETRIC`. A job connected to a PDB then has empty session, average active session, session
               limit, cache hit ratio, global cache, database wait time ratio, and SQL response time charts, and no wait
               class charts. Add a job for the CDB root to get them for the instance.
-            - Temporary tablespaces are not charted.
+            - Temporary tablespaces are not charted. Undo tablespaces are charted with zero used space: undo segments
+              are not counted.
             - Tablespaces whose names produce the same chart ID share a single set of charts. Netdata replaces spaces,
               periods and backslashes with underscores and removes apostrophes from chart IDs. For example, `A.B` and
               `A_B` share charts. Netdata adds their byte counts and their utilization percentages, so reported
@@ -87,12 +90,14 @@ modules:
             - `top-queries` and `running-queries` return at most `functions.top_queries.limit` and
               `functions.running_queries.limit` statements (500 each). Oracle keeps the first 1000 characters of each
               statement's text.
+            - In the CDB root, the Functions show the root's own statements and sessions. Use a job per PDB to see
+              those of the PDB.
         performance_impact:
           description: |
             Negligible on the Agent host. On the database, each collection runs four read-only queries. Three read
             in-memory statistics views; the tablespace query reads the data dictionary, and its cost grows with the
-            number of data files and free space extents. With the default `update_every` of 1 second these queries run
-            every second; raise `update_every` to lower the rate.
+            number of data files, free space extents, and segments. With the default `update_every` of 1 second these
+            queries run every second; raise `update_every` to lower the rate.
 
             Functions run only when someone opens them. `top-queries` sorts every statement in the shared pool and
             `running-queries` reads the sessions of the database; both are bounded by their `timeout`. Set
@@ -104,8 +109,7 @@ modules:
           | Grant | Needed for |
           |:------|:-----------|
           | `CREATE SESSION` | Connecting |
-          | `SELECT_CATALOG_ROLE` | All metrics and both Functions. Granting `SELECT` on each view listed in the collection table, and on `V$SQLSTATS`, `V$SESSION` and `V$SQL` for the Functions, works too. |
-          | `CONTAINER_DATA=ALL` on a common user | Optional, CDB root jobs only: lets the Functions show the statements and sessions of every PDB instead of the root's only |
+          | `SELECT_CATALOG_ROLE` | All metrics and both Functions |
 
           The user only reads. No DBA role, `ALTER`, or write privilege is needed.
       supported_platforms:
@@ -192,7 +196,8 @@ modules:
               required: false
               group: Base
               detailed_description: |
-                A job is identified by the host and port in `dsn` and the SID or service name it connects to. A DSN that names its servers with the `connStr` or `server` option is identified by the job name.
+                A job is identified by the host and port in `dsn` and the SID or service name it connects to. A DSN that
+                names its servers with the `connStr` or `server` option is identified by the job name.
             - name: functions.top_queries.disabled
               description: Turns off the `top-queries` Function.
               default_value: false
@@ -236,8 +241,8 @@ modules:
                     dsn: oracle://netdata:${env+urienc:ORACLE_PASSWORD}@127.0.0.1:1521/FREEPDB1
             - name: Whole container database
               description: |
-                Connect to the CDB root with a common user to chart the whole instance. The `#` characters of the user
-                name are percent-encoded.
+                Connect to the CDB root with a common user to chart the activity, sessions, and wait classes of the
+                whole instance. The `#` characters of the user name are percent-encoded.
               config: |
                 jobs:
                   - name: cdb
@@ -255,7 +260,8 @@ modules:
                   - name: remote
                     dsn: 'oracle://netdata:${env+urienc:ORACLE_PASSWORD}@db.example.com:2484/FREEPDB1?SSL=true'
             - name: TLS with an Oracle wallet
-              description: A listener whose certificate is signed by an authority stored in an Oracle wallet on the Agent host.
+              description: |
+                A listener whose certificate is signed by an authority stored in an Oracle wallet on the Agent host.
               config: |
                 jobs:
                   - name: remote
@@ -315,12 +321,16 @@ modules:
               The monitoring user is locked, for example after too many failed logins with a wrong password.
             fix: |
               Fix the password in `dsn` first, then unlock the user: `ALTER USER netdata ACCOUNT UNLOCK;`.
+              Then restart the job or Netdata: a job that failed to start does not try again by itself unless
+              `autodetection_retry` is set.
           - error: "`check failed: ping Oracle: ORA-28001: The account has expired. The password must be changed.`"
             cause: |
               The monitoring user's password reached the lifetime of its profile.
             fix: |
               Set a new password with `ALTER USER netdata IDENTIFIED BY "<password>";` and update `dsn`. To stop it from
               expiring, assign the user a profile whose `PASSWORD_LIFE_TIME` fits your password policy.
+              Then restart the job or Netdata: a job that failed to start does not try again by itself unless
+              `autodetection_retry` is set.
           - error: "`check failed: collect system metrics: ORA-00942: table or view \"SYS\".\"V_$SYSMETRIC\" does not exist`"
             when: |
               At job start, right after the connection succeeded. Releases before 23ai print `ORA-00942: table or view
@@ -329,6 +339,8 @@ modules:
               The monitoring user cannot read the statistics views.
             fix: |
               Grant the catalog role as described under Prerequisites: `GRANT SELECT_CATALOG_ROLE TO netdata;`.
+              Then restart the job or Netdata: a job that failed to start does not try again by itself unless
+              `autodetection_retry` is set.
           - error: "`init failed: invalid oracle DSN: expected oracle://user:password@host:port/service[?option=value], with special characters in the user name and password percent-encoded`"
             cause: |
               `dsn` is not an `oracle://` URL, lacks the port, has unencoded special characters in the user or
@@ -358,14 +370,24 @@ modules:
             when: |
               The job connects to the CDB root with a common user.
             cause: |
-              A common user sees the rows of other containers in these views only when its `CONTAINER_DATA` attribute
-              allows it.
+              A common user in the root sees the statements and sessions of the root only.
             fix: |
-              In the root, run `ALTER USER c##netdata SET CONTAINER_DATA=ALL CONTAINER=CURRENT;`.
+              Add a job for each PDB whose statements you want to see, as in the "Basic" example, and open the
+              Functions of that job.
+          - error: "`job output: collector lifecycle failed; resolved configuration details redacted`"
+            when: |
+              `dsn` has a secret reference, such as `${env+urienc:ORACLE_PASSWORD}`.
+            cause: |
+              The job failed for another reason on this list. Netdata hides the message, because it could contain the
+              secret.
+            fix: |
+              Connect from the Netdata host with `sqlplus` and the address, service, and user in `dsn`, and run the
+              verification queries of [Create a read-only monitoring user](#create-a-read-only-monitoring-user). If
+              Netdata cannot read the secret itself, see [secrets management](/src/collectors/SECRETS.md#troubleshooting).
     functions:
       description: |
-        Two Functions show what the database is running, on demand from the dashboard. They read the shared pool and
-        the session list of the database the job connects to.
+        Two Functions show what the database is running, on demand from the dashboard. They read the statements and
+        sessions of the database or container the job connects to.
       list:
         - id: top-queries
           name: Top Queries
@@ -404,7 +426,7 @@ modules:
               - name: Schema
                 type: string
                 unit: ""
-                description: "Schema the statement was parsed in."
+                description: "Schema the statement was parsed in or, when the server's `V$SQLSTATS` does not record it, the user who last ran it."
               - name: Executions
                 type: integer
                 unit: ""
@@ -454,7 +476,7 @@ modules:
                 visibility: hidden
                 description: "When the statement last ran."
           performance: |
-            One query per request that sorts every statement in the shared pool by the selected column, so its cost grows with the number of cached statements. Limited by `functions.top_queries.timeout`.
+            Each request checks the columns of `V$SQLSTATS` and runs one query that sorts every statement in the shared pool by the selected column, so its cost grows with the number of cached statements. Limited by `functions.top_queries.timeout`.
           security: |
             Query text can hold literal values, such as personal data in conditions or inserted values. Restrict access to authorized people, or turn the Function off with `functions.top_queries.disabled`.
           prerequisites:

@@ -266,7 +266,7 @@ func TestCollector_AbortAndRecover(t *testing.T) {
 				expectRows(t, m, dataVer2130XESysMetric, dataVer2130XESysStat, dataVer2130XEWaitClass,
 					[]byte("TABLESPACE_NAME|ALLOCATED_BYTES|MAX_BYTES|USED_BYTES\nSPACE|10|10|bad"))
 			},
-			wantErr: "USED_BYTES",
+			wantErr: `tablespace "SPACE": parse USED_BYTES`,
 		},
 		"late row error": {
 			prepare: func(t *testing.T, m sqlmock.Sqlmock) {
