@@ -15,7 +15,8 @@ import (
 type ntpdClient interface {
 	// systemVariables returns the variables of the daemon itself, which `ntpq -c readvar` shows.
 	systemVariables() (map[string]string, error)
-	// associations returns the IDs of the daemon's associations: its servers, peers and reference clocks.
+	// associations returns the IDs of the daemon's associations, its servers, peers and reference clocks, in
+	// ascending order.
 	associations() ([]uint16, error)
 	// peerVariables returns the variables of one association.
 	peerVariables(assocID uint16) (map[string]string, error)

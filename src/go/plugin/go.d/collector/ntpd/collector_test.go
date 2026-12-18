@@ -181,11 +181,15 @@ func TestCollector_Collect(t *testing.T) {
 			daemon := fixtureNTPD()
 			c := newTestCollector(t, daemon, collectPeers)
 			require.NoError(t, c.Check(t.Context()))
+			checkQueries := slices.Clone(daemon.queries)
 			require.NoError(t, collectCycle(t.Context(), c))
 
 			assert.Equal(t, fixtureSamples(collectPeers), samples(c))
 			if collectPeers {
 				assert.Equal(t, 1, daemon.lists)
+				// With usable system variables, Check queries the peer only to discover it.
+				assert.Equal(t, []uint16{1}, checkQueries)
+				assert.Equal(t, []uint16{1, 1}, daemon.queries)
 				collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 			} else {
 				assert.Zero(t, daemon.lists)

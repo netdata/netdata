@@ -147,7 +147,7 @@
       "ui:help": "The daemon answers on UDP port 123. In the default configuration of Debian, Ubuntu and many other distributions, ntpd answers queries only from the same host. To monitor it from another host, allow that host in the `restrict` lines of `ntp.conf`, as the integration page shows."
     },
     "timeout": {
-      "ui:help": "Applies to each query. Netdata sends one query for the daemon and, with peers, one more for each server. Accepts decimals, for example `1.5`."
+      "ui:help": "Applies to each query. Netdata sends one query for the daemon and, with peers, one more for each server, so a slow daemon can make one collection take several timeouts. Accepts decimals, for example `1.5`."
     },
     "collect_peers": {
       "ui:help": "Each server gets its own charts and one more query on every collection. A `pool` line in `ntp.conf` often brings in ten servers or more. Reference clocks get no charts."

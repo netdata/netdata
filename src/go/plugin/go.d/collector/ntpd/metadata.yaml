@@ -45,7 +45,7 @@ modules:
           description: |
             The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates one automatically:
 
-            - The `net_listeners` discoverer matches a process named `ntpd`, which NTPsec also uses, or any process that listens on port 123. It creates a job named `local` with the address `127.0.0.1:123` and peer metrics off. The rule is in `go.d/sd/net_listeners.conf`.
+            - The `net_listeners` discoverer matches a process named `ntpd`, which NTPsec also uses, or any process that listens on port 123. It creates a job named `local` with the address that the process listens on, usually `127.0.0.1:123`, and peer metrics off. The rule is in `go.d/sd/net_listeners.conf`.
 
             The rule also matches other NTP servers, such as chrony. They do not answer the queries, so their job fails to start. Add a job yourself for peer metrics, or for a daemon on another host.
         limits:
@@ -192,7 +192,7 @@ modules:
             cause: The query for one server or peer failed. Its charts have a gap for that collection.
             fix: If the warning repeats, raise `timeout`.
           - error: A server has no peer charts
-            cause: The job does not collect peer metrics, the server is a reference clock, or the daemon started to use it less than about 3 minutes ago.
+            cause: The job does not collect peer metrics, the server is a reference clock, the daemon started to use it less than about 3 minutes ago, or its query failed when Netdata last read the list.
             fix: Set `collect_peers` to `yes`, or wait for the next read of the list. Reference clocks have no peer charts.
     metrics:
       folding:
