@@ -131,8 +131,12 @@ GROUPS = [
       for panel in ("unvisited-primary", "native-valid", "native-checked", "native-notes", "matrix-copy",
                     "instant-copy", "native-recovery")),
     *(calls("native_matrix_calls", "--panel", panel, name=f"native_matrix_calls[{panel}]", symptom=failing(count),
-            broken=f"{count} of its cases differ from Prometheus; the cause is not established yet")
-      for panel, count in (("unvisited-supplement", 325), ("unvisited-phases", 128))),
+            broken="Prometheus evaluates an aggregation over a vector fixed in time (v @ t) once, parameter "
+            "included; the engine evaluates the parameter at every step and rejects a range selector in it" + more)
+      for panel, count, more in (
+          ("unvisited-supplement", 325, "; the engine also accepts anchored and smoothed selectors over native "
+           "histograms, and reports a different selector's error when storage faults are injected"),
+          ("unvisited-phases", 128, ""))),
     calls("logical_bucket_calls", capture=("--upstream", "{upstream}")),
     Group("preprocessing_flags", ("preprocessing_flags.py", "--reference", "{capture}", "--binary", "{query}"),
           ("preprocessing_flags.py", "--capture", "--upstream", "{upstream}"), needs=REFERENCES),
