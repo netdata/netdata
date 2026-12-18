@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package proxysql
+package proxysqlfunc
 
 import (
 	"context"
 	"database/sql"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
@@ -19,15 +21,15 @@ const (
 	paramSort          = "__sort"
 )
 
-func topQueriesFunctionConfig() funcapi.FunctionConfig {
-	return funcapi.FunctionConfig{
+func Methods() []funcapi.FunctionConfig {
+	return []funcapi.FunctionConfig{{
 		ID:             topQueriesMethodID,
 		Name:           "Top Queries",
 		UpdateEvery:    10,
 		Help:           "Top SQL queries from ProxySQL query digest stats",
 		RequireCloud:   true,
 		RequiredParams: []funcapi.ParamConfig{funcapi.BuildSortParam(proxysqlAllColumns)},
-	}
+	}}
 }
 
 // proxysqlColumn defines metadata for a ProxySQL query digest column.
@@ -82,80 +84,72 @@ var proxysqlAllColumns = []proxysqlColumn{
 	{ColumnMeta: funcapi.ColumnMeta{Name: "lastSeen", Tooltip: "Last Seen", Type: funcapi.FieldTypeString, Visible: false, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect, Sortable: true}, DBColumn: "last_seen"},
 }
 
-// Compile-time interface check.
-var _ funcapi.MethodHandler = (*funcTopQueries)(nil)
-
-// funcTopQueries handles the "top-queries" function for ProxySQL.
-type funcTopQueries struct {
-	router *funcRouter
+type Deps interface {
+	DB() (*sql.DB, error)
 }
 
-func newFuncTopQueries(r *funcRouter) *funcTopQueries {
-	return &funcTopQueries{router: r}
+type Config struct {
+	Disabled bool
+	Limit    int
+	Timeout  time.Duration
 }
 
-// MethodParams implements funcapi.MethodHandler.
-func (f *funcTopQueries) MethodParams(ctx context.Context, method string) ([]funcapi.ParamConfig, error) {
+type handler struct {
+	deps Deps
+	cfg  Config
+
+	mu      sync.Mutex
+	columns map[string]bool
+}
+
+func New(deps Deps, cfg Config) funcapi.MethodHandler {
+	return &handler{deps: deps, cfg: cfg}
+}
+
+func (h *handler) MethodParams(ctx context.Context, method string) ([]funcapi.ParamConfig, error) {
 	if method != topQueriesMethodID {
-		return nil, nil
+		return nil, fmt.Errorf("unknown method: %s", method)
 	}
-
-	c := f.router.collector
-	if c.Functions.TopQueries.Disabled {
+	if h.cfg.Disabled {
 		return nil, fmt.Errorf("top-queries function disabled in configuration")
 	}
-	if c.db == nil {
-		if err := c.openConnection(); err != nil {
-			return nil, err
-		}
+	db, err := h.deps.DB()
+	if err != nil {
+		return nil, err
 	}
-
-	return c.topQueriesParams(ctx)
+	cols, err := h.availableColumns(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	return []funcapi.ParamConfig{funcapi.BuildSortParam(cols)}, nil
 }
 
-// Handle implements funcapi.MethodHandler.
-func (f *funcTopQueries) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
+func (h *handler) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
 	if method != topQueriesMethodID {
 		return funcapi.NotFoundResponse(method)
 	}
-
-	c := f.router.collector
-	if c.Functions.TopQueries.Disabled {
+	if h.cfg.Disabled {
 		return funcapi.UnavailableResponse("top-queries function has been disabled in configuration")
 	}
-	if c.db == nil {
-		if err := c.openConnection(); err != nil {
-			return funcapi.UnavailableResponse(fmt.Sprintf("failed to open connection: %v", err))
-		}
+	db, err := h.deps.DB()
+	if err != nil {
+		return funcapi.UnavailableResponse(fmt.Sprintf("failed to open connection: %v", err))
 	}
-
-	queryCtx, cancel := context.WithTimeout(ctx, c.topQueriesTimeout())
+	ctx, cancel := context.WithTimeout(ctx, h.cfg.Timeout)
 	defer cancel()
-	return c.collectTopQueries(queryCtx, params.Column(paramSort))
+	return h.collectTopQueries(ctx, db, params.Column(paramSort))
 }
 
-func (f *funcTopQueries) Cleanup(ctx context.Context) {}
+func (h *handler) Cleanup(context.Context) {}
 
-func buildProxySQLSortParam(cols []proxysqlColumn) funcapi.ParamConfig {
-	return funcapi.BuildSortParam(cols)
-}
-
-func (c *Collector) detectProxySQLDigestColumns(ctx context.Context) (map[string]bool, error) {
-	c.queryDigestColsMu.RLock()
-	if c.queryDigestCols != nil {
-		cols := c.queryDigestCols
-		c.queryDigestColsMu.RUnlock()
-		return cols, nil
-	}
-	c.queryDigestColsMu.RUnlock()
-
-	c.queryDigestColsMu.Lock()
-	defer c.queryDigestColsMu.Unlock()
-	if c.queryDigestCols != nil {
-		return c.queryDigestCols, nil
+func (h *handler) detectColumns(ctx context.Context, db *sql.DB) (map[string]bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.columns != nil {
+		return h.columns, nil
 	}
 
-	rows, err := c.db.QueryContext(ctx, "SELECT * FROM stats_mysql_query_digest WHERE 1=0")
+	rows, err := db.QueryContext(ctx, "SELECT * FROM stats_mysql_query_digest WHERE 1=0")
 	if err != nil {
 		return nil, fmt.Errorf("failed to query stats_mysql_query_digest columns: %w", err)
 	}
@@ -170,33 +164,28 @@ func (c *Collector) detectProxySQLDigestColumns(ctx context.Context) (map[string
 	for _, name := range names {
 		cols[strings.ToLower(name)] = true
 	}
-	c.queryDigestCols = cols
+	h.columns = cols
 	return cols, nil
 }
 
-func (c *Collector) buildAvailableProxySQLColumns(available map[string]bool) []proxysqlColumn {
+func (h *handler) availableColumns(ctx context.Context, db *sql.DB) ([]proxysqlColumn, error) {
+	available, err := h.detectColumns(ctx, db)
+	if err != nil {
+		return nil, err
+	}
 	var cols []proxysqlColumn
 	for _, col := range proxysqlAllColumns {
 		if col.DBColumn == "" || available[strings.ToLower(col.DBColumn)] {
 			cols = append(cols, col)
 		}
 	}
-	return cols
-}
-
-func (c *Collector) topQueriesParams(ctx context.Context) ([]funcapi.ParamConfig, error) {
-	availableCols, err := c.detectProxySQLDigestColumns(ctx)
-	if err != nil {
-		return nil, err
-	}
-	cols := c.buildAvailableProxySQLColumns(availableCols)
 	if len(cols) == 0 {
 		return nil, fmt.Errorf("no columns available in stats_mysql_query_digest")
 	}
-	return []funcapi.ParamConfig{buildProxySQLSortParam(cols)}, nil
+	return cols, nil
 }
 
-func (c *Collector) mapAndValidateProxySQLSortColumn(input string, cs funcapi.ColumnSet[proxysqlColumn]) string {
+func mapAndValidateProxySQLSortColumn(input string, cs funcapi.ColumnSet[proxysqlColumn]) string {
 	if cs.ContainsColumn(input) {
 		return input
 	}
@@ -213,7 +202,7 @@ func (c *Collector) mapAndValidateProxySQLSortColumn(input string, cs funcapi.Co
 	return ""
 }
 
-func (c *Collector) buildProxySQLDynamicSQL(cols []proxysqlColumn, sortColumn string, limit int) string {
+func buildProxySQLDynamicSQL(cols []proxysqlColumn, sortColumn string, limit int) string {
 	selectParts := make([]string, 0, len(cols))
 	for _, col := range cols {
 		expr := col.DBColumn
@@ -231,7 +220,7 @@ LIMIT %d
 `, strings.Join(selectParts, ", "), sortColumn, limit)
 }
 
-func (c *Collector) scanProxySQLDynamicRows(rows *sql.Rows, cols []proxysqlColumn) ([][]any, error) {
+func scanProxySQLDynamicRows(rows *sql.Rows, cols []proxysqlColumn) ([][]any, error) {
 	data := make([][]any, 0, 500)
 
 	valuePtrs := make([]any, len(cols))
@@ -299,24 +288,18 @@ func (c *Collector) scanProxySQLDynamicRows(rows *sql.Rows, cols []proxysqlColum
 	return data, nil
 }
 
-func (c *Collector) collectTopQueries(ctx context.Context, sortColumn string) *funcapi.FunctionResponse {
-	availableCols, err := c.detectProxySQLDigestColumns(ctx)
+func (h *handler) collectTopQueries(ctx context.Context, db *sql.DB, sortColumn string) *funcapi.FunctionResponse {
+	cols, err := h.availableColumns(ctx, db)
 	if err != nil {
 		return &funcapi.FunctionResponse{Status: 500, Message: fmt.Sprintf("failed to detect available columns: %v", err)}
 	}
-
-	cols := c.buildAvailableProxySQLColumns(availableCols)
-	if len(cols) == 0 {
-		return &funcapi.FunctionResponse{Status: 500, Message: "no columns available in stats_mysql_query_digest"}
-	}
-
 	cs := proxysqlColumnSet(cols)
-	sortColumn = c.mapAndValidateProxySQLSortColumn(sortColumn, cs)
+	sortColumn = mapAndValidateProxySQLSortColumn(sortColumn, cs)
 
-	limit := c.topQueriesLimit()
+	limit := h.cfg.Limit
 
-	query := c.buildProxySQLDynamicSQL(cols, sortColumn, limit)
-	rows, err := c.db.QueryContext(ctx, query)
+	query := buildProxySQLDynamicSQL(cols, sortColumn, limit)
+	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return &funcapi.FunctionResponse{Status: 504, Message: "query timed out"}
@@ -325,7 +308,7 @@ func (c *Collector) collectTopQueries(ctx context.Context, sortColumn string) *f
 	}
 	defer rows.Close()
 
-	data, err := c.scanProxySQLDynamicRows(rows, cols)
+	data, err := scanProxySQLDynamicRows(rows, cols)
 	if err != nil {
 		return &funcapi.FunctionResponse{Status: 500, Message: err.Error()}
 	}
@@ -341,7 +324,7 @@ func (c *Collector) collectTopQueries(ctx context.Context, sortColumn string) *f
 		Columns:           cs.BuildColumns(),
 		Data:              data,
 		DefaultSortColumn: defaultSort,
-		RequiredParams:    []funcapi.ParamConfig{buildProxySQLSortParam(cols)},
+		RequiredParams:    []funcapi.ParamConfig{funcapi.BuildSortParam(cols)},
 		ChartingConfig:    cs.BuildCharting(),
 	}
 }

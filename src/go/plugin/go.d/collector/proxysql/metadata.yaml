@@ -35,7 +35,10 @@ modules:
         auto_detection:
           description: ""
         limits:
-          description: ""
+          description: |
+            Usernames that produce the same chart ID share a set of charts. For example, `app.one` and `app_one`
+            both map to `app_one`. The charts add their connection counts and utilization percentages, so the
+            displayed values can exceed those of either user.
         performance_impact:
           description: ""
     setup:
@@ -295,10 +298,10 @@ modules:
                 - name: sent
             - name: proxysql.active_transactions_count
               description: Client connections that are currently processing a transaction
-              unit: connections
+              unit: transactions
               chart_type: line
               dimensions:
-                - name: client
+                - name: active
             - name: proxysql.questions_rate
               description: Client requests / statements executed
               unit: questions/s
@@ -318,6 +321,7 @@ modules:
               dimensions:
                 - name: autocommit
                 - name: autocommit_filtered
+                - name: commit
                 - name: commit_filtered
                 - name: rollback
                 - name: rollback_filtered
@@ -433,7 +437,7 @@ modules:
                 - name: failed
             - name: proxysql.jemalloc_memory_used
               description: Jemalloc used memory
-              unit: B
+              unit: bytes
               chart_type: stacked
               dimensions:
                 - name: active
@@ -444,7 +448,7 @@ modules:
                 - name: retained
             - name: proxysql.memory_used
               description: Memory used
-              unit: B
+              unit: bytes
               chart_type: stacked
               dimensions:
                 - name: auth
@@ -472,10 +476,10 @@ modules:
           metrics:
             - name: proxysql.mysql_command_execution_rate
               description: MySQL command execution
-              unit: seconds
+              unit: commands/s
               chart_type: line
               dimensions:
-                - name: uptime
+                - name: commands
             - name: proxysql.mysql_command_execution_time
               description: MySQL command execution time
               unit: microseconds
@@ -484,7 +488,7 @@ modules:
                 - name: time
             - name: proxysql.mysql_command_execution_duration
               description: MySQL command execution duration histogram
-              unit: microseconds
+              unit: commands/s
               chart_type: stacked
               dimensions:
                 - name: 100us
@@ -554,7 +558,7 @@ modules:
             - name: proxysql.backend_connections_usage
               description: Backend connections usage
               unit: connections
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: free
                 - name: used
@@ -577,7 +581,7 @@ modules:
               chart_type: line
               dimensions:
                 - name: recv
-                - name: send
+                - name: sent
             - name: proxysql.backend_latency
               description: Backend latency
               unit: microseconds
