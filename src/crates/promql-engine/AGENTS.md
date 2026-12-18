@@ -38,6 +38,7 @@ Run these from this directory:
   input into a failure. The table of test groups is `tests/promql-conformance/test_conformance.py`; the query case
   lists and the cases known to differ from Prometheus are `case_lists.py` and `known_differences.json` there.
   Scratch data goes to `../target/promql-conformance` (`--promql-scratch` moves it, `--promql-keep` keeps a run's).
+  A serial run takes about 23 minutes; with pytest-xdist installed, add `-n 6` for about 11.
 - Conformance scripts run by hand: pass each helper program with `--binary` (dev build:
   `../target/debug/promql-*-fixture`, from `cargo build --locked --features fixtures,qualification --bins`). No
   script builds or guesses one.

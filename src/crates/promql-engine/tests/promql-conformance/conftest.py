@@ -5,7 +5,10 @@ One command runs every check: `python3 -m pytest tests/promql-conformance` from 
 A check whose input is missing is reported as skipped with the reason. Name the inputs a run must have with
 `--promql-require` (or NETDATA_PROMQL_REQUIRE) and a missing one fails the run instead.
 """
+import contextlib
 from dataclasses import dataclass
+import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -51,6 +54,19 @@ def pytest_addoption(parser):
                          "default: promql-conformance under cargo's target directory of the workspace")
     group.addoption("--promql-pages", default="1,17,1024",
                     help="page sizes the query replays use (default: 1,17,1024)")
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_cmdline_main(config):
+    # A parallel run (pytest-xdist, -n N) must keep the tests that share a capture or a build in one worker;
+    # they carry an xdist_group mark. Plain load balancing would make every worker redo that work.
+    if getattr(config.option, "numprocesses", None) and getattr(config.option, "dist", "no") in ("no", "load"):
+        config.option.dist = "loadgroup"
+
+
+def together(name):
+    """Mark tests that share a capture or a build, so a parallel run gives them to one worker."""
+    return pytest.mark.xdist_group(name)
 
 
 def pytest_configure(config):
@@ -119,6 +135,7 @@ class Toolbox:
         self._found = {}
         self._captures = {}
         self._scratch = None
+        self._preparing = False
 
     def scratch(self, name):
         """A fresh directory for what this run builds; removed when the run ends, unless --promql-keep."""
@@ -151,8 +168,23 @@ class Toolbox:
 
     def find(self, name):
         if name not in self._found:
-            self._found[name] = getattr(self, "_find_" + name)()
+            with self._alone():
+                self._found[name] = getattr(self, "_find_" + name)()
         return self._found[name]
+
+    @contextlib.contextmanager
+    def _alone(self):
+        """Prepare inputs one process at a time: parallel workers and other runs build into the same places."""
+        if self._preparing:
+            yield  # one input is preparing another it depends on
+            return
+        with open(scratch_root() / "inputs.lock", "w") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            self._preparing = True
+            try:
+                yield
+            finally:
+                self._preparing = False
 
     def _find_helpers(self):
         directory = self.config.getoption("--promql-helpers")
@@ -270,11 +302,20 @@ class Toolbox:
         if not source.is_dir():
             return Missing(f"{PROMETHEUS_MODULE} is not in the Go module cache {go['modcache']} "
                            "(see README.md, \"Getting the reference\")")
-        build = subprocess.run([sys.executable, str(HERE / "build.py"), "--mod-cache", str(go["modcache"])],
-                               cwd=CRATE, env=self.env, capture_output=True, text=True)
-        if build.returncode:
-            return Broken("building the oracle failed:\n" + (build.stdout + build.stderr)[-4000:])
-        return {"source": source, "oracle": scratch_root() / "oracle", "modcache": go["modcache"]}
+        oracle, stamp = scratch_root() / "oracle", scratch_root() / "oracle.built-from"
+        # Build and test the oracle when its sources or the reference changed, not at every start: a rebuild
+        # would replace the program while another worker of a parallel run is using it.
+        state = hashlib.sha256()
+        for part in (GO_VERSION, str(source), *sorted(str(path.relative_to(HERE)) + "\0" + path.read_text()
+                                                      for path in (HERE / "oracle").rglob("*") if path.is_file())):
+            state.update(part.encode() + b"\0")
+        if not oracle.is_file() or not stamp.is_file() or stamp.read_text() != state.hexdigest():
+            build = subprocess.run([sys.executable, str(HERE / "build.py"), "--mod-cache", str(go["modcache"])],
+                                   cwd=CRATE, env=self.env, capture_output=True, text=True)
+            if build.returncode:
+                return Broken("building the oracle failed:\n" + (build.stdout + build.stderr)[-4000:])
+            stamp.write_text(state.hexdigest())
+        return {"source": source, "oracle": oracle, "modcache": go["modcache"]}
 
     def _find_testdata(self):
         override = os.environ.get("NETDATA_PROMQL_TESTDATA_DIR")

@@ -28,7 +28,7 @@ import warnings
 import pytest
 
 import case_lists
-from conftest import INPUTS, KnownFailure, ScriptFailed
+from conftest import INPUTS, KnownFailure, ScriptFailed, together
 
 HELPERS = ("helpers",)
 GO = ("helpers", "go")
@@ -227,10 +227,20 @@ check_table()
 case_lists.known_differences()
 
 
+def family(group):
+    """The capture a group's tests hang on; a parallel run keeps a family in one worker."""
+    for arguments in (group.capture[1:], group.replay[1:]):
+        for key in PLACEHOLDER.findall(" ".join(arguments)):
+            if key.startswith("capture:"):
+                return family(BY_NAME[key[8:]])
+    return group.name
+
+
 def parameters(paged):
     return [pytest.param(group, id=group.name,
-                         marks=[pytest.mark.xfail(strict=True, raises=KnownFailure, reason=group.broken)]
-                         if group.broken else [])
+                         marks=[together(family(group)),
+                                *([pytest.mark.xfail(strict=True, raises=KnownFailure, reason=group.broken)]
+                                  if group.broken else [])])
             for group in GROUPS if group.paged == paged]
 
 
@@ -304,7 +314,9 @@ def replayed(toolbox, row, tmp_path):
     return summaries, failure
 
 
-@pytest.mark.parametrize("row", [pytest.param(row, id=row.name) for row in case_lists.ROWS])
+@pytest.mark.parametrize("row", [
+    pytest.param(row, id=row.name, marks=[together(family(BY_NAME[row.inputs[0]]) if row.inputs else row.name)])
+    for row in case_lists.ROWS])
 def test_case_list(toolbox, row, page_size, tmp_path):
     toolbox.need(*REFERENCES)
     summaries, failure = replayed(toolbox, row, tmp_path)

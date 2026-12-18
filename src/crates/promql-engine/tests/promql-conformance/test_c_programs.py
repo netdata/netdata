@@ -21,7 +21,10 @@ import subprocess
 import pytest
 
 import c_embedding
-from conftest import CRATE, HERE, KnownFailure
+from conftest import CRATE, HERE, KnownFailure, together
+
+# One worker of a parallel run builds the library and compiles the programs, once.
+pytestmark = together("C programs")
 from build import scratch_root
 
 EMBEDDING = ("c_embedding", "abi3-rejection")
