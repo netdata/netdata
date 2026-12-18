@@ -24,12 +24,14 @@ Module: couchdb
 
 Monitor the requests, background tasks, replication jobs, and Erlang VM of Apache CouchDB nodes, and the size of selected databases.
 
-You see how many document reads and writes a node serves, its HTTP requests by method and its responses by status code, the indexing, compaction, and replication tasks that run, the replication jobs by state, and the memory, processes, and open files of its Erlang VM. For the databases you list, you also see their size and their number of documents and deleted documents.
+You see how many document reads and writes a node serves, its HTTP requests by method and its responses by status code, the indexing, compaction, and replication tasks that run on it, the replication jobs by state, and the memory, processes, and open files of its Erlang VM. For the databases you list, you also see their size and their number of documents and deleted documents.
 
-The request, replication job, and Erlang VM values describe the node that answers. The active tasks and the databases cover the whole cluster, so every job of a cluster shows the same tasks. In a cluster, monitor every node with its own job, and list `databases` in one of them.
+The request, task, replication job, and Erlang VM values describe the node that the job monitors. The databases belong to the whole cluster. In a cluster, monitor every node with its own job, and list `databases` in one of them.
 
 
 Every time Netdata collects data, it sends three requests to the CouchDB HTTP API, usually on port 5984: `GET /_node/_local/_stats` for the statistics of the node, `GET /_node/_local/_system` for its Erlang VM, and `GET /_active_tasks` for the tasks that run. The option `node` can replace `_local` with a node name. If you list databases in `databases`, it also sends `POST /_dbs_info` with their names. When a job starts, it requests the root URL, which must answer with the CouchDB welcome message. Netdata only reads and changes nothing in CouchDB.
+
+CouchDB lists the tasks of every node of a cluster, and Netdata counts only those of the monitored node. While tasks run, it also sends `GET /_node/_local` for the name of the node, unless `node` sets the name.
 
 It logs in with a user name and password, or with a bearer token that CouchDB accepts as a JSON Web Token. CouchDB 3.0 and later require a login for all of these requests except the root URL. If CouchDB requires TLS client certificates, Netdata presents the one you configure.
 
@@ -61,11 +63,12 @@ These jobs connect over plain HTTP, without credentials. CouchDB 3.0 and later r
 
 - Charts for active tasks and databases need a server admin account. With a user that has only the `_metrics` role, they show gaps.
 - Database charts need CouchDB 2.2 or later, and show only the databases you list in `databases`.
+- On CouchDB 2.x, the active tasks chart needs `node` set to the name of the node. With the default `_local`, it shows a gap while tasks run, because CouchDB 2.x does not tell the name of `_local`.
 
 
 #### Performance Impact
 
-CouchDB answers three small requests every 10 seconds by default, four when you list databases. These requests count in its own request and response statistics. To reduce them, raise `update_every`.
+CouchDB answers three small requests every 10 seconds by default. It answers one more while tasks run, unless `node` sets a node name, and one more when you list databases. These requests count in its own request and response statistics. To reduce them, raise `update_every`.
 
 
 ## Setup
@@ -163,7 +166,7 @@ If a reverse proxy serves CouchDB under a path, include the path, for example `h
 <a id="option-target-node"></a>
 ##### node
 
-In a cluster, every node reports only its own statistics. The simplest way to monitor all of them is a job for each node, with the address of that node in `url` and the default `_local`. To read the statistics of a node through another one, set its name, such as `couchdb@db2.example.com`. This list shows the names:
+In a cluster, every node reports only its own statistics, and the active tasks chart counts only the tasks of this node. The simplest way to monitor all of them is a job for each node, with the address of that node in `url` and the default `_local`. To read the statistics of a node through another one, set its name, such as `couchdb@db2.example.com`. This list shows the names:
 
 ```bash
 curl -u netdata http://127.0.0.1:5984/_membership
@@ -313,7 +316,7 @@ jobs:
 
 ###### Cluster
 
-One job for each node of a three-node cluster. Each node reports its own statistics. Active tasks and databases cover the whole cluster, so list `databases` in one job only.
+One job for each node of a three-node cluster. Each node reports its own statistics and tasks. Databases belong to the whole cluster, so list `databases` in one job only.
 
 <details open><summary>Config</summary>
 
@@ -391,7 +394,7 @@ A request that fails leaves a gap in the charts it feeds, not a zero. The databa
 
 ### Per CouchDB instance
 
-These metrics refer to the CouchDB node that the job monitors. Active tasks and databases cover its whole cluster.
+These metrics refer to the CouchDB node that the job monitors. The database metrics cover its whole cluster.
 
 This scope has no labels.
 
@@ -624,6 +627,22 @@ The user of the job has the `_metrics` role, which does not include the list of 
 **Fix**
 
 To chart active tasks, use a server admin account. Otherwise you can ignore the message.
+
+
+#### failed to collect active tasks: get node name: GET '`url`/_node/_local' returned HTTP status code: 400 (error 'bad_request', reason 'Incomplete path to _node request')
+
+**Cause**
+
+CouchDB 2.x does not tell the name of the node `_local`, which Netdata needs to count the tasks of the node. The active tasks chart shows a gap while tasks run. Netdata logs this warning at most once an hour.
+
+
+**Fix**
+
+Set `node` to the name of the node. This list shows the names; on a single node, it has one:
+
+```bash
+curl -u netdata http://127.0.0.1:5984/_membership
+```
 
 
 #### failed to collect database info: POST '`url`/_dbs_info' returned HTTP status code: 401 (error 'unauthorized', reason 'You are not a server admin.')
