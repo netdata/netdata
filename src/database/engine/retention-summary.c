@@ -676,18 +676,22 @@ static bool rs_header_valid(struct rrdengine_instance *ctx, const struct retenti
 }
 
 // a summary that cannot be used for this block is deleted; the builder makes a new one
+// not a name this code writes: leave it, but report it like scan_data_files() reports unknown files
+static RETENTION_SUMMARY_BLOCK *rs_unknown_name(struct rrdengine_instance *ctx, const char *name) {
+    nd_log_daemon(NDLP_WARNING, "Unknown file detected : \"%s/%s\"", ctx->config.dbfiles_path, name);
+    return NULL;
+}
+
 static RETENTION_SUMMARY_BLOCK *rs_claim_one(struct rrdengine_instance *ctx, const char *name) {
     uint32_t block_id;
     char tail[16];
-    char path[RRDENG_PATH_MAX] = "";
-    if (sscanf(name, RETENTION_SUMMARY_PREFIX "%10u%15s", &block_id, tail) == 2 && strcmp(tail, RETENTION_SUMMARY_EXTENSION) == 0)
-        rs_path(ctx, block_id, false, path, sizeof(path));
+    if (sscanf(name, RETENTION_SUMMARY_PREFIX "%10u%15s", &block_id, tail) != 2 || strcmp(tail, RETENTION_SUMMARY_EXTENSION) != 0)
+        return rs_unknown_name(ctx, name);
 
-    if (!*path || strcmp(strrchr(path, '/') + 1, name) != 0) {
-        // not a name this code writes: leave it, but report it like scan_data_files() reports unknown files
-        nd_log_daemon(NDLP_WARNING, "Unknown file detected : \"%s/%s\"", ctx->config.dbfiles_path, name);
-        return NULL;
-    }
+    char path[RRDENG_PATH_MAX];
+    rs_path(ctx, block_id, false, path, sizeof(path));
+    if (strcmp(strrchr(path, '/') + 1, name) != 0)
+        return rs_unknown_name(ctx, name);
 
     RETENTION_SUMMARY_BLOCK *block = callocz(1, sizeof(*block));
     block->ctx = ctx;
