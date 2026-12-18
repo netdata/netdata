@@ -56,15 +56,19 @@ Netdata metadata, dbengine formats, HTTP transports and rule scheduling are call
 3. Choose the meaningful unit/differential/C embedding panels for that behavior.
    Create `tests/promql-conformance/.tmp` before fixture-backed units. Build the pinned oracle with `build.py`
    before running `test_numeric_oracle.py`; this test executes the original numerical helpers.
-4. Run both release profiles when arithmetic, layout or optimization can affect behavior.
+4. When arithmetic, layout or optimization can affect behavior, report that the release profiles were not checked,
+   unless the user asked for an optimized run.
 5. Retain new receipts under ignored `.tmp/`; update public qualification only with actual new evidence.
 
 ## Validation checklist
 
-- `cargo test --locked --features fixtures --release` checks owned core behavior.
-- Use both `fixtures,qualification` query binaries with the [streaming panel](../../../src/crates/promql-engine/tests/promql-conformance/streaming_chain_calls.py).
-  Run it with Python and `--oracle <pinned-oracle> --binary <release-fixture> <release-min-fixture> --output <scratch>` to check answers and fetched positions.
-- `cargo test --locked --features fixtures --profile release-min` checks the size-optimized profile.
+- Build profile: validation uses the dev profile. You MUST NOT run a `--release` or `--profile release-min` build or
+  test unless the user asks for one. An optimized run adds `--release`, or `--profile release-min` with
+  `CARGO_PROFILE_RELEASE_MIN_PANIC=unwind`, to the commands below.
+- `cargo test --locked --features fixtures` checks owned core behavior.
+- Use a `fixtures,qualification` query binary with the [streaming panel](../../../src/crates/promql-engine/tests/promql-conformance/streaming_chain_calls.py).
+  Run it with Python and `--oracle <pinned-oracle> --binary <fixture>... --output <scratch>` to check answers and
+  fetched positions. It accepts several binaries; an optimized run passes the release and release-min ones.
 - `tests/promql-conformance/c_embedding.py` builds actual C/C++ callers; inspect `--help` for installed targets.
 - `protocol_primitives.py --binary <protocol-fixture>` replays frozen parsing/formatting/selectors. Its two
   time-parameter and twelve batch-wrapper exclusions are caller coverage, not passing core cases.

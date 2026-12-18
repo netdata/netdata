@@ -28,9 +28,13 @@ qualification cohorts. Use the Netdata root's review and approval rules; source 
 
 Run these from this directory:
 
-- Build: cargo build --locked --release.
-- Fixture units: cargo test --locked --features fixtures --release.
-- Size-optimized units: cargo test --locked --features fixtures --profile release-min.
+- Build: cargo build --locked.
+- Fixture units: cargo test --locked --features fixtures.
+- Build profile: use the default dev profile. You MUST NOT run a `--release` or `--profile release-min` build or
+  test unless the user asks for one.
+  - `tests/promql-conformance/build_frontend.py` and `c_embedding.py` build only release profiles; the same rule
+    applies to them.
+  - When the user asks: add `--release`, or `--profile release-min` with `CARGO_PROFILE_RELEASE_MIN_PANIC=unwind`.
 - C/C++ embedding: python tests/promql-conformance/c_embedding.py --help.
 - Differential qualification: follow tests/promql-conformance/README.md and its pinned original-source inputs.
 
