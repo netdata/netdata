@@ -215,7 +215,8 @@ modules:
         | `REPLACEBATT` | The UPS asks for a battery replacement. |
         | `NOBATT` | No battery is present. |
         | `CAL` | A runtime calibration runs. |
-        | `SLAVE`, `SLAVEDOWN` | apcupsd runs as a network slave of another apcupsd, and a slave does not respond. |
+        | `SLAVE` | apcupsd reads the UPS through another apcupsd on the network (`UPSTYPE net`). |
+        | `SLAVEDOWN` | A network slave does not respond. apcupsd 3.14 never sets it. |
         | `COMMLOST` | apcupsd has lost contact with the UPS. |
         | `SHUTTING_DOWN` | apcupsd is shutting the host down. |
 

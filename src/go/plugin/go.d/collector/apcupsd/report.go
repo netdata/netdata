@@ -89,7 +89,7 @@ func parseStatusReport(resp []byte) (*statusReport, error) {
 			report.timeleft, err = parseNumber(value)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("line '%s': %w", strings.TrimSpace(string(line)), err)
+			return nil, fmt.Errorf("line '%s': %w", bytes.TrimRight(line, "\r\n"), err)
 		}
 	}
 

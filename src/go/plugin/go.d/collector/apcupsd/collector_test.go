@@ -39,7 +39,7 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
 		config  Config
-		wantErr bool
+		wantErr string
 	}{
 		"default config": {
 			config: New().Config,
@@ -48,7 +48,7 @@ func TestCollector_Init(t *testing.T) {
 			config: Config{
 				Timeout: New().Timeout,
 			},
-			wantErr: true,
+			wantErr: "config validation: address is not set",
 		},
 	}
 	for name, tc := range tests {
@@ -56,10 +56,11 @@ func TestCollector_Init(t *testing.T) {
 			c := New()
 			c.Config = tc.config
 
-			if tc.wantErr {
-				assert.Error(t, c.Init(t.Context()))
+			err := c.Init(t.Context())
+			if tc.wantErr != "" {
+				assert.EqualError(t, err, tc.wantErr)
 			} else {
-				assert.NoError(t, c.Init(t.Context()))
+				assert.NoError(t, err)
 			}
 		})
 	}
@@ -80,7 +81,7 @@ func TestCollector_Check(t *testing.T) {
 			require.NoError(t, c.Check(t.Context()))
 			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
 
-			// The first collection reuses the connection that Check opened.
+			// Collect after Check does not close the client.
 			require.NoError(t, collectOnce(t, c))
 			assert.Equal(t, 2, client.requests)
 			assert.Zero(t, client.closes)
@@ -92,29 +93,48 @@ func TestCollector_Check(t *testing.T) {
 }
 
 func TestCollector_Errors(t *testing.T) {
-	tests := map[string]fakeClient{
+	tests := map[string]struct {
+		client  fakeClient
+		wantErr string
+	}{
 		"request": {
-			err: errors.New("connection refused"),
+			client: fakeClient{
+				err: errors.New("connection refused"),
+			},
+			wantErr: "connection refused",
 		},
 		"no status": {
-			response: []byte("BCHARGE: 42\n"),
+			client: fakeClient{
+				response: []byte("BCHARGE: 42\n"),
+			},
+			wantErr: "apcupsd status report has no STATUS value",
 		},
 		"unavailable status": {
-			response: []byte("STATUS: N/A\n"),
+			client: fakeClient{
+				response: []byte("STATUS: N/A\n"),
+			},
+			wantErr: "apcupsd status report has no STATUS value",
 		},
 		"invalid reading": {
-			response: []byte("STATUS: ONLINE\nLINEV: invalid\n"),
+			// The error quotes the line as sent, without its line ending.
+			client: fakeClient{
+				response: []byte("STATUS: ONLINE\nLINEV: invalid \r\n"),
+			},
+			wantErr: "parse apcupsd status: line 'LINEV: invalid ': ",
 		},
 		"invalid nominal output voltage": {
-			response: []byte("STATUS: ONLINE\nNOMOUTV: invalid\n"),
+			client: fakeClient{
+				response: []byte("STATUS: ONLINE\nNOMOUTV: invalid\n"),
+			},
+			wantErr: "parse apcupsd status: line 'NOMOUTV: invalid': ",
 		},
 	}
-	for name, client := range tests {
+	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			c := newTestCollector(t, &client)
+			c := newTestCollector(t, &tc.client)
 
-			require.Error(t, c.Check(t.Context()))
-			require.Error(t, collectOnce(t, c))
+			assert.ErrorContains(t, c.Check(t.Context()), tc.wantErr)
+			assert.ErrorContains(t, collectOnce(t, c), tc.wantErr)
 
 			meta := c.MetricStore().Read().CollectMeta()
 			assert.Equal(t, metrix.CollectStatusFailed, meta.LastAttemptStatus)
