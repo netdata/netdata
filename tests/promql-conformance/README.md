@@ -16,7 +16,6 @@ captures do not qualify a different source revision or live dbengine integration
 From the Netdata root, run generic tools through the library, for example:
 
 ```sh
-python src/crates/promql-engine/tests/promql-conformance/build_frontend.py
 python src/crates/promql-engine/tests/promql-conformance/c_embedding.py --profiles release release-min --abort-check
 ```
 
