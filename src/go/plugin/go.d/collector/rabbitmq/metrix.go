@@ -4,39 +4,14 @@ package rabbitmq
 
 import (
 	"math"
+	"slices"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-type metrics struct {
-	meter                        metrix.SnapshotMeter
-	overview                     metrix.SnapshotMeasureSetGauge
-	churn                        metrix.SnapshotMeasureSetCounter
-	messages                     metrix.SnapshotMeasureSetCounter
-	nodes, peers, vhosts, queues entityGroup
-}
-
-func newMetrics(store metrix.CollectorStore) metrics {
-	meter := store.Write().SnapshotMeter("")
-
-	// Known entities must publish gaps even on the first poll after detection.
-	// Only snapshot measure set gauges accept NaN. The template applies incremental
-	// to their cumulative fields and absolute to counts and status flags.
-	group := func(name string, fields ...string) entityGroup {
-		values := make([]metrix.SampleValue, len(fields))
-		for i := range values {
-			values[i] = math.NaN()
-		}
-		return entityGroup{
-			gauge: meter.MeasureSetGauge(name, measureFields(fields...)),
-			gap: metrix.MeasureSetPoint{
-				Values: values,
-			},
-			members: make(map[string]*entity),
-		}
-	}
-
-	messageFields := []string{
+var (
+	// messageStatFields are the message statistics of virtual hosts and queues. The overview has more.
+	messageStatFields = []string{
 		"ack",
 		"confirm",
 		"deliver",
@@ -46,6 +21,21 @@ func newMetrics(store metrix.CollectorStore) metrics {
 		"redeliver",
 		"return_unroutable",
 	}
+	vhostStates = []string{"running", "stopped", "partial"}
+	queueStates = []string{"running", "down", "idle", "crashed", "stopped", "minority", "terminated"}
+)
+
+type metrics struct {
+	meter    metrix.SnapshotMeter
+	overview metrix.SnapshotMeasureSetGauge
+	churn    metrix.SnapshotMeasureSetCounter
+	messages metrix.SnapshotMeasureSetCounter
+
+	nodes, peers, vhosts, queues entityGroup
+}
+
+func newMetrics(store metrix.CollectorStore) metrics {
+	meter := store.Write().SnapshotMeter("")
 	return metrics{
 		meter: meter,
 		overview: meter.MeasureSetGauge("overview", measureFields(
@@ -55,21 +45,42 @@ func newMetrics(store metrix.CollectorStore) metrics {
 			"connection_created", "connection_closed", "channel_created", "channel_closed",
 			"queue_created", "queue_deleted", "queue_declared",
 		)),
-		messages: meter.MeasureSetCounter("messages", measureFields(append(messageFields,
-			"publish_in", "publish_out", "deliver_no_ack", "get_empty", "deliver_get",
+		messages: meter.MeasureSetCounter("messages", measureFields(slices.Concat(
+			messageStatFields,
+			[]string{"publish_in", "publish_out", "deliver_no_ack", "get_empty", "deliver_get"},
 		)...)),
-		nodes: group("node",
+		nodes: newEntityGroup(meter, "node",
 			"running", "down", "partition_clear", "partition_detected", "mem_clear", "mem_triggered",
 			"disk_clear", "disk_triggered", "fds", "sockets", "procs", "run_queue", "memory", "disk_free", "uptime",
 		),
-		peers: group("peer", "received", "sent"),
-		vhosts: group(
-			"vhost",
-			append([]string{"running", "stopped", "partial", "ready", "unacknowledged"}, messageFields...)...),
-		queues: group("queue", append([]string{
-			"running", "down", "idle", "crashed", "stopped", "minority", "terminated",
-			"ready", "unacknowledged", "paged_out", "persistent",
-		}, messageFields...)...),
+		peers: newEntityGroup(meter, "peer", "received", "sent"),
+		vhosts: newEntityGroup(meter, "vhost", slices.Concat(
+			vhostStates,
+			[]string{"ready", "unacknowledged"},
+			messageStatFields,
+		)...),
+		queues: newEntityGroup(meter, "queue", slices.Concat(
+			queueStates,
+			[]string{"ready", "unacknowledged", "paged_out", "persistent"},
+			messageStatFields,
+		)...),
+	}
+}
+
+// newEntityGroup uses a measure set gauge because only gauges accept NaN, and known entities must publish gaps even
+// on the first poll after detection. The template applies incremental to the cumulative fields and absolute to
+// counts and status flags.
+func newEntityGroup(meter metrix.SnapshotMeter, name string, fields ...string) entityGroup {
+	gap := make([]metrix.SampleValue, len(fields))
+	for i := range gap {
+		gap[i] = math.NaN()
+	}
+	return entityGroup{
+		gauge: meter.MeasureSetGauge(name, measureFields(fields...)),
+		gap: metrix.MeasureSetPoint{
+			Values: gap,
+		},
+		members: make(map[string]*entity),
 	}
 }
 
@@ -79,24 +90,4 @@ func measureFields(names ...string) metrix.InstrumentOption {
 		fields[i].Name = name
 	}
 	return metrix.WithMeasureSetFields(fields...)
-}
-
-func flag(active bool) float64 {
-	if active {
-		return 1
-	}
-	return 0
-}
-
-func (stats *apiMessageStats) counters() map[string]metrix.SampleValue {
-	return map[string]metrix.SampleValue{
-		"ack":               float64(stats.Ack),
-		"confirm":           float64(stats.Confirm),
-		"deliver":           float64(stats.Deliver),
-		"get":               float64(stats.Get),
-		"get_no_ack":        float64(stats.GetNoAck),
-		"publish":           float64(stats.Publish),
-		"redeliver":         float64(stats.Redeliver),
-		"return_unroutable": float64(stats.ReturnUnroutable),
-	}
 }

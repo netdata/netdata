@@ -7,20 +7,14 @@ import (
 	"fmt"
 )
 
-const (
-	urlPathAPIWhoami      = "/api/whoami"
-	urlPathAPIDefinitions = "/api/definitions"
-	urlPathAPIOverview    = "/api/overview"
-	urlPathAPINodes       = "/api/nodes"
-	urlPathAPIVhosts      = "/api/vhosts"
-	urlPathAPIQueues      = "/api/queues"
-)
+// Responses of the management API, reduced to the fields the collector reads.
 
-type apiWhoamiResp struct {
+type apiWhoami struct {
 	Name string        `json:"name"`
 	Tags apiWhoamiTags `json:"tags"`
 }
 
+// apiWhoamiTags accepts both forms of the tags field: an array, or one comma-separated string (RabbitMQ before 3.8.3).
 type apiWhoamiTags []string
 
 func (a *apiWhoamiTags) UnmarshalJSON(data []byte) error {
@@ -38,7 +32,7 @@ func (a *apiWhoamiTags) UnmarshalJSON(data []byte) error {
 	return fmt.Errorf("unexpected whoami tags format")
 }
 
-type apiDefinitionsResp struct {
+type apiDefinitions struct {
 	GlobalParams []struct {
 		Name  string `json:"name"`
 		Value any    `json:"value"`
@@ -46,7 +40,7 @@ type apiDefinitionsResp struct {
 }
 
 // https://www.rabbitmq.com/monitoring.html#cluster-wide-metrics
-type apiOverviewResp struct {
+type apiOverview struct {
 	ObjectTotals struct {
 		Consumers   int64 `json:"consumers"`
 		Queues      int64 `json:"queues"`
@@ -72,7 +66,7 @@ type apiOverviewResp struct {
 
 // https://www.rabbitmq.com/monitoring.html#node-metrics
 type (
-	apiNodeResp struct {
+	apiNode struct {
 		Name          string           `json:"name"`
 		OsPid         string           `json:"os_pid"`
 		Partitions    []string         `json:"partitions"` // network partitions https://www.rabbitmq.com/docs/partitions#detecting
@@ -86,16 +80,16 @@ type (
 		Running       bool             `json:"running"`
 		MemAlarm      bool             `json:"mem_alarm"`
 		DiskFreeAlarm bool             `json:"disk_free_alarm"`
-		ClusterLinks  []apiClusterPeer `json:"cluster_links"`
+		ClusterLinks  []apiClusterLink `json:"cluster_links"`
 	}
-	apiClusterPeer struct {
+	apiClusterLink struct {
 		Name      string `json:"name"`
 		RecvBytes int64  `json:"recv_bytes"`
 		SendBytes int64  `json:"send_bytes"`
 	}
 )
 
-type apiVhostResp struct {
+type apiVhost struct {
 	Name                   string            `json:"name"`
 	ClusterState           map[string]string `json:"cluster_state"`
 	MessagesReady          int64             `json:"messages_ready"`
@@ -104,7 +98,7 @@ type apiVhostResp struct {
 }
 
 // https://www.rabbitmq.com/monitoring.html#queue-metrics
-type apiQueueResp struct {
+type apiQueue struct {
 	Name                   string          `json:"name"`
 	Node                   string          `json:"node"`
 	Vhost                  string          `json:"vhost"`

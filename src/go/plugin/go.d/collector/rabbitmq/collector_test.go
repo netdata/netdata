@@ -36,7 +36,8 @@ func TestCollector_Init(t *testing.T) {
 		wantErr string
 	}{
 		"defaults":       {},
-		"missing URL":    {prepare: func(c *Collector) { c.URL = "" }, wantErr: "url not set"},
+		"missing URL":    {prepare: func(c *Collector) { c.URL = "" }, wantErr: "check configuration: 'url' not set"},
+		"URL no scheme":  {prepare: func(c *Collector) { c.URL = "127.0.0.1:15672" }, wantErr: "check configuration"},
 		"invalid TLS CA": {prepare: func(c *Collector) { c.TLSCA = "testdata/missing.pem" }, wantErr: "init HTTP client"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -50,7 +51,6 @@ func TestCollector_Init(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 				assert.NotNil(t, c.MetricStore())
-				assert.False(t, c.CollectQueues)
 			}
 			c.Cleanup(t.Context())
 		})

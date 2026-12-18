@@ -5,12 +5,10 @@ package rabbitmq
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"net/http"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -18,6 +16,9 @@ import (
 
 //go:embed "config_schema.json"
 var configSchema string
+
+//go:embed "charts.yaml"
+var chartTemplateYAML string
 
 func init() {
 	collectorapi.Register("rabbitmq", collectorapi.Creator{
@@ -30,58 +31,37 @@ func init() {
 func New() *Collector {
 	store := metrix.NewCollectorStore()
 	return &Collector{
-		Config: Config{
-			HTTPConfig: web.HTTPConfig{
-				RequestConfig: web.RequestConfig{
-					URL:      "http://localhost:15672",
-					Username: "guest",
-					Password: "guest",
-				},
-				ClientConfig: web.ClientConfig{
-					Timeout: confopt.Duration(time.Second),
-				},
-			},
-			CollectQueues: false,
-		},
-
+		Config:  defaultConfig(),
 		store:   store,
 		metrics: newMetrics(store),
 	}
-}
-
-type Config struct {
-	Vnode              string `yaml:"vnode,omitempty"               json:"vnode"`
-	UpdateEvery        int    `yaml:"update_every,omitempty"        json:"update_every"`
-	AutoDetectionRetry int    `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	web.HTTPConfig     `       yaml:",inline"                       json:""`
-	CollectQueues      bool `yaml:"collect_queues_metrics"        json:"collect_queues_metrics"`
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	store      metrix.CollectorStore
-	metrics    metrics
+	store   metrix.CollectorStore
+	metrics metrics
+
 	httpClient *http.Client
 
+	// cluster is read once and kept for the life of the job.
 	cluster *clusterMeta
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
-	if c.URL == "" {
-		return errors.New("config: url not set")
+	if err := c.validateConfig(ctx); err != nil {
+		return fmt.Errorf("check configuration: %w", err)
 	}
 
-	client, err := web.NewHTTPClient(ctx, c.ClientConfig)
+	httpClient, err := web.NewHTTPClient(ctx, c.ClientConfig)
 	if err != nil {
-		return fmt.Errorf("init HTTP client: %v", err)
+		return fmt.Errorf("init HTTP client: %w", err)
 	}
-	c.httpClient = client
+	c.httpClient = httpClient
 
 	c.Debugf("using URL %s", c.RedactedURL())
 	c.Debugf("using timeout: %s", c.Timeout)
@@ -90,40 +70,41 @@ func (c *Collector) Init(ctx context.Context) error {
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	// Detection must verify every enabled endpoint and remember its entities without writing observations.
-	s, err := c.scrape(ctx)
+	res, err := c.poll(ctx)
 	if err != nil {
 		return err
 	}
-	c.updateEntities(s, probe)
+	// Detection needs every enabled endpoint. It admits the entities it finds but writes no readings.
+	c.updateEntities(res, probe)
 	return nil
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	s, err := c.scrape(ctx)
+	res, err := c.poll(ctx)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if s == nil {
+	if res == nil {
 		return err
 	}
+
 	mode := complete
 	if err != nil {
 		mode = partial
 		c.Limit("rabbitmq:partial", 1, time.Hour).Warningf("incomplete RabbitMQ poll: %v", err)
 	}
 
-	c.metrics.writeOverview(&s.overview, c.cluster.labels)
-	c.updateEntities(s, mode)
+	c.metrics.writeOverview(&res.overview, c.cluster.labelSet)
+	c.updateEntities(res, mode)
 	return nil
 }
-
-func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
-
-func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
 
 func (c *Collector) Cleanup(context.Context) {
 	if c.httpClient != nil {
 		c.httpClient.CloseIdleConnections()
 	}
 }
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
