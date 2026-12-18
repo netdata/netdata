@@ -1,4 +1,4 @@
-Active connections: 1
+Active connections: 10 
 server accepts handled requests
-36 36 126
-Reading: 0 Writing: 1 Waiting: 0
+ 18 18 78 
+Reading: 2 Writing: 1 Waiting: 7 

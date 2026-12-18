@@ -161,8 +161,9 @@ sequenceDiagram
 4. A group without a listener promotes itself at once, unless it is held.
 5. `Run` registers with the ownership service and makes the first decision from the units the service holds,
    persisting a new epoch first.
-6. It opens the listener, publishes again with the listener's status and advertised address, and only then signals
-   readiness.
+6. If configured, it tries to open the listener and evaluates again with the listener's status and advertised address.
+7. It publishes the initial member and unit rows together with the control hook, then signals readiness. Other
+   running groups can already be serving requests while this group starts.
 
 #### The evaluation loop
 
@@ -754,7 +755,11 @@ creates the listener and carry-over registries. Every group job shares them:
 | Carry-over registry | The decision state a stopped runtime leaves for the next runtime of the same group ([A runtime is replaced](#a-runtime-is-replaced)). |
 | Ownership service | Also run by the framework as a process service ([A plugin asks who collects a unit](#a-plugin-asks-who-collects-a-unit)). A group's runtime registers with it while it runs. |
 
-The Functions are process Function providers, so the plugin runs, and answers them, with no group configured.
+The two process Function providers both require a running `group` job. Job Manager announces the four Functions
+when the first group is ready and withdraws them when the last one stops. A member in forced standby or with a
+listener error still has a running group. Restarting the only group temporarily withdraws the Functions.
+The plugin stays up for Dynamic Configuration with no groups. Withdrawal keeps the control handler's choice
+signing key and request history intact for the rest of the run.
 
 ## How memberlist works
 

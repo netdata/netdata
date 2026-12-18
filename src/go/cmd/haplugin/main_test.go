@@ -243,6 +243,12 @@ func (a *haAgent) waitEpochs(t *testing.T, want map[string]uint64) {
 
 func (a *haAgent) waitEpochsUntil(t *testing.T, want map[string]uint64, deadline time.Time, poll time.Duration) {
 	t.Helper()
+	// The first running group publishes the status route. Wait for a fresh announcement after withdrawal.
+	require.Eventually(t, func() bool {
+		wire := a.wire.String()
+		announced := strings.LastIndex(wire, `FUNCTION GLOBAL "ha-status"`)
+		return announced > strings.LastIndex(wire, `FUNCTION_DEL GLOBAL "ha-status"`)
+	}, time.Until(deadline), time.Millisecond)
 	// Keep the status request on the test goroutine so it cannot race cleanup on timeout.
 	for {
 		got := make(map[string]uint64)
@@ -274,7 +280,8 @@ func TestDynamicConfiguration(t *testing.T) {
 	stateDir := t.TempDir()
 	a := startAgent(t, configDir(t, "jobs:\n  - name: files\n"), stateDir)
 	a.waitWire(t, "CONFIG ha:collector:group create")
-	a.waitWire(t, `FUNCTION GLOBAL "ha-status"`)
+	a.waitWire(t, "CONFIG ha:collector:group:files create ")
+	a.checkFunctions(t, 0, 0)
 	a.enable(t, "ha:collector:group:files")
 	a.waitEpochs(t, map[string]uint64{"files": 1})
 
@@ -388,14 +395,67 @@ func TestNoVnodeEntry(t *testing.T) {
 	a.stop(t)
 }
 
-// With no group configured the plugin stays up and serves an empty status.
+func (a *haAgent) checkFunctions(t *testing.T, announcements, withdrawals int) {
+	t.Helper()
+	wire := a.wire.String()
+	for _, name := range []string{"ha-status", "ha-takeover", "ha-standby", "ha-resume"} {
+		assert.Equal(t, announcements, strings.Count(wire, `FUNCTION GLOBAL "`+name+`"`), name)
+		assert.Equal(t, withdrawals, strings.Count(wire, `FUNCTION_DEL GLOBAL "`+name+`"`), name)
+		code, _ := a.requestAs(t, "0x7b", name, "")
+		if announcements == withdrawals {
+			assert.Equal(t, 404, code, name)
+		} else {
+			assert.Equal(t, 200, code, name)
+		}
+	}
+}
+
+// With no group configured the plugin stays up for Dynamic Configuration.
 func TestNoGroupKeepsThePluginRunning(t *testing.T) {
 	a := startAgent(t, configDir(t, "jobs: []\n"), t.TempDir())
 	a.waitWire(t, "CONFIG ha:collector:group create")
-	a.waitWire(t, `FUNCTION GLOBAL "ha-status"`)
-	assert.Empty(t, a.groups(t))
+	a.checkFunctions(t, 0, 0)
 	a.stop(t)
 	assert.NotContains(t, a.wire.String(), "DISABLE")
+}
+
+func TestFunctionsFollowRunningGroups(t *testing.T) {
+	a := startAgent(t, configDir(t, "jobs: []\n"), t.TempDir())
+	a.waitWire(t, "CONFIG ha:collector:group create")
+	const group = "ha:collector:group:"
+	for _, name := range []string{"first", "second"} {
+		a.mustRequest(t, "config ha:collector:group add "+name, `{"update_every":1}`)
+	}
+	a.checkFunctions(t, 0, 0)
+	a.enable(t, group+"first")
+	a.waitEpochs(t, map[string]uint64{"first": 1})
+	a.checkFunctions(t, 1, 0)
+	a.enable(t, group+"second")
+	a.waitEpochs(t, map[string]uint64{"first": 1, "second": 1})
+	a.mustRequest(t, "config "+group+"first remove", "")
+	a.waitEpochs(t, map[string]uint64{"second": 1})
+	a.checkFunctions(t, 1, 0)
+	a.mustRequest(t, "config "+group+"second disable", "")
+	a.checkFunctions(t, 1, 1)
+	a.enable(t, group+"second")
+	a.waitEpochs(t, map[string]uint64{"second": 1})
+	a.checkFunctions(t, 2, 1)
+	a.mustRequest(t, "config "+group+"second restart", "")
+	a.checkFunctions(t, 3, 2)
+	a.mustRequest(t, "config "+group+"second remove", "")
+	a.checkFunctions(t, 3, 3)
+	a.stop(t)
+}
+
+func TestFailedStartupDoesNotAnnounceFunctions(t *testing.T) {
+	stateDir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(stateDir, "ha"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(stateDir, "ha", "files.json"), []byte("{"), 0o600))
+	a := startAgent(t, configDir(t, "jobs:\n  - name: files\n"), stateDir)
+	a.enable(t, "ha:collector:group:files")
+	a.waitWire(t, "CONFIG ha:collector:group:files status failed")
+	a.checkFunctions(t, 0, 0)
+	a.stop(t)
 }
 
 // The status Function answers info and data requests the way the Cloud UI sends
@@ -641,6 +701,7 @@ func TestControlFunctionsDashboardChoice(t *testing.T) {
 	role, result, _ := send(a, "ha-standby", standby)
 	assert.Equal(t, "forced_standby", role)
 	assert.Equal(t, "forced standby", result)
+	a.checkFunctions(t, 1, 0)
 	for range 2 {
 		role, result, _ = send(a, "ha-standby", standby)
 		assert.Equal(t, "forced_standby", role)
@@ -666,6 +727,8 @@ func TestControlFunctionsDashboardChoice(t *testing.T) {
 	assert.Equal(t, "active", role)
 	assert.Equal(t, "active", result)
 	assert.Equal(t, float64(2), epoch)
+	// A sole group restart withdraws and republishes the routes. The handler retains the applied choice.
+	a.mustRequest(t, "config ha:collector:group:files restart", "")
 	role, result, epoch = send(a, "ha-takeover", takeover)
 	assert.Equal(t, "active", role)
 	assert.True(t, strings.HasPrefix(result, "active"+applied), result)
@@ -694,9 +757,6 @@ func TestControlFunctionsDashboardChoice(t *testing.T) {
 func TestControlFunctions(t *testing.T) {
 	schema := uiSchema(t)
 	a := startAgent(t, configDir(t, "jobs:\n  - name: files\n"), t.TempDir())
-	for _, name := range []string{"ha-takeover", "ha-standby", "ha-resume"} {
-		a.waitWire(t, `FUNCTION GLOBAL "`+name+`"`)
-	}
 	a.enable(t, "ha:collector:group:files")
 	a.waitEpochs(t, map[string]uint64{"files": 1})
 

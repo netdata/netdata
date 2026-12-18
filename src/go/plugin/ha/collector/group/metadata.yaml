@@ -393,7 +393,7 @@ modules:
           require_cloud: false
           performance: Reads the plugin's own state; no network requests.
           security: Shows member host names and addresses of the groups on this Agent.
-          availability: Available while the plugin runs; lists groups whose job is running.
+          availability: Available while at least one group runs on this Agent.
         - id: takeover
           function_name: ha-takeover
           name: High Availability Takeover
@@ -416,7 +416,7 @@ modules:
           require_cloud: true
           performance: Saves the takeover to the group's state file and informs the members.
           security: Changes which Agent collects the group's targets. Needs permission to edit the Agent's configuration.
-          availability: Available while the plugin runs. A chosen group applies once; choose it again to repeat.
+          availability: Available while at least one group runs on this Agent. A choice applies once. Select the group again to repeat.
         - id: standby
           function_name: ha-standby
           name: High Availability Forced Standby
@@ -439,7 +439,7 @@ modules:
           require_cloud: true
           performance: Saves the hold to the group's state file.
           security: Stops this Agent collecting units the group coordinates. Needs permission to edit the Agent's configuration.
-          availability: Available while the plugin runs. A chosen group applies once; choose it again to repeat.
+          availability: Available while at least one group runs on this Agent. A choice applies once. Select the group again to repeat.
         - id: resume
           function_name: ha-resume
           name: High Availability Resume
@@ -460,4 +460,4 @@ modules:
           require_cloud: true
           performance: Saves the end of the hold to the group's state file.
           security: Lets this Agent collect the group's targets again. Needs permission to edit the Agent's configuration.
-          availability: Available while the plugin runs. A chosen group applies once; choose it again to repeat.
+          availability: Available while at least one group runs on this Agent. A choice applies once. Select the group again to repeat.

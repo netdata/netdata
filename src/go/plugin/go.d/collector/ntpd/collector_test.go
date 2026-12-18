@@ -3,372 +3,476 @@
 package ntpd
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
-	"fmt"
+	"maps"
+	"math"
+	"net"
 	"os"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/facebook/time/ntp/control"
+
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-)
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON": dataConfigJSON,
-		"dataConfigYAML": dataConfigYAML,
-	} {
-		require.NotNil(t, data, name)
-	}
-}
-
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+	collecttest.TestConfigurationSerialize(
+		t,
+		&Collector{},
+		readFile(t, "testdata/config.json"),
+		readFile(t, "testdata/config.yaml"),
+	)
 }
 
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
-		config   Config
-		wantFail bool
+		config  func(*Config)
+		wantErr bool
 	}{
 		"default config": {
-			config: New().Config,
+			config: func(*Config) {},
 		},
-		"unset 'address'": {
-			wantFail: true,
-			config: Config{
-				Address: "",
-			},
+		"empty address": {
+			config:  func(cfg *Config) { cfg.Address = "" },
+			wantErr: true,
 		},
 	}
-
-	for name, test := range tests {
+	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
-
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
+			c := New()
+			tc.config(&c.Config)
+			if tc.wantErr {
+				assert.Error(t, c.Init(t.Context()))
 			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+				assert.NoError(t, c.Init(t.Context()))
 			}
 		})
 	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	assert.Equal(t, len(systemCharts), len(*New().Charts()))
 }
 
 func TestCollector_Cleanup(t *testing.T) {
-	tests := map[string]struct {
-		prepare   func(*Collector)
-		wantClose bool
-	}{
-		"after New": {
-			wantClose: false,
-			prepare:   func(*Collector) {},
-		},
-		"after Init": {
-			wantClose: false,
-			prepare:   func(n *Collector) { _ = n.Init(context.Background()) },
-		},
-		"after Check": {
-			wantClose: true,
-			prepare:   func(n *Collector) { _ = n.Init(context.Background()); _ = n.Check(context.Background()) },
-		},
-		"after Collect": {
-			wantClose: true,
-			prepare:   func(n *Collector) { _ = n.Init(context.Background()); n.Collect(context.Background()) },
-		},
-	}
-
-	for name, test := range tests {
+	for name, prepare := range map[string]func(*testing.T, *Collector) error{
+		"after check":   func(t *testing.T, c *Collector) error { return c.Check(t.Context()) },
+		"after collect": func(t *testing.T, c *Collector) error { return collectCycle(t.Context(), c) },
+	} {
 		t.Run(name, func(t *testing.T) {
-			m := &mockClient{}
-			collr := prepareNTPdWithMock(m, true)
-			test.prepare(collr)
+			daemon := fixtureNTPD()
+			c := New()
+			c.Cleanup(t.Context())
+			c.newClient = func(Config) (ntpdClient, error) { return daemon, nil }
+			require.NoError(t, c.Init(t.Context()))
+			c.Cleanup(t.Context())
+			assert.Zero(t, daemon.closed)
 
-			require.NotPanics(t, func() { collr.Cleanup(context.Background()) })
-
-			if test.wantClose {
-				assert.True(t, m.closeCalled)
-			} else {
-				assert.False(t, m.closeCalled)
-			}
+			require.NoError(t, prepare(t, c))
+			c.Cleanup(t.Context())
+			c.Cleanup(t.Context())
+			assert.Equal(t, 1, daemon.closed)
 		})
 	}
 }
 
-func TestCollector_Check(t *testing.T) {
+func TestCollector_CollectFromDaemon(t *testing.T) {
+	daemon := fixtureNTPD()
+	daemon.assocs = append(daemon.assocs, 2)
+	daemon.peers[2] = map[string]string{"srcadr": "127.127.1.0", "offset": "0"} // a reference clock
+	c := New()
+	c.Address = serveNTPD(t, daemon)
+	c.CollectPeers = true
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+
+	require.NoError(t, c.Check(t.Context()))
+	require.NoError(t, collectCycle(t.Context(), c))
+	assert.Equal(t, fixtureSamples(true), samples(c))
+}
+
+func TestCollector_DaemonDoesNotAnswer(t *testing.T) {
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	c := New()
+	c.Address = conn.LocalAddr().String()
+	c.Timeout = confopt.Duration(50 * time.Millisecond)
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+
+	require.ErrorIs(t, c.Check(t.Context()), os.ErrDeadlineExceeded)
+}
+
+func TestCollector_CheckAndCollect(t *testing.T) {
 	tests := map[string]struct {
-		prepare  func() *Collector
-		wantFail bool
+		daemon     *fakeNTPD
+		wantErr    string
+		wantSystem bool
+		wantPeer   bool
 	}{
-		"system: success, peers: success": {
-			wantFail: false,
-			prepare:  func() *Collector { return prepareNTPdWithMock(&mockClient{}, true) },
+		"system and peers": {
+			daemon:     fixtureNTPD(),
+			wantSystem: true,
+			wantPeer:   true,
 		},
-		"system: success, list peers: fails": {
-			wantFail: false,
-			prepare:  func() *Collector { return prepareNTPdWithMock(&mockClient{errOnPeerIDs: true}, true) },
+		"list failed": {
+			daemon: &fakeNTPD{
+				system:  map[string]string{"offset": "0"},
+				listErr: true,
+			},
+			wantSystem: true,
 		},
-		"system: success, peers info: fails": {
-			wantFail: false,
-			prepare:  func() *Collector { return prepareNTPdWithMock(&mockClient{errOnPeerInfo: true}, true) },
+		"peer failed during discovery": {
+			daemon: &fakeNTPD{
+				system: map[string]string{"offset": "0"},
+				assocs: []uint16{1},
+			},
+			wantSystem: true,
 		},
-		"system: fails": {
-			wantFail: true,
-			prepare:  func() *Collector { return prepareNTPdWithMock(&mockClient{errOnSystemInfo: true}, true) },
+		"only peer data": {
+			daemon: &fakeNTPD{
+				system: map[string]string{"version": "ntpd"},
+				assocs: []uint16{1},
+				peers:  map[uint16]map[string]string{1: {"srcadr": "203.0.113.1", "offset": "0"}},
+			},
+			wantPeer: true,
 		},
-		"fail on creating client": {
-			wantFail: true,
-			prepare:  func() *Collector { return prepareNTPdWithMock(nil, true) },
+		"client failed": {wantErr: "connect to ntpd"},
+		"system failed": {daemon: &fakeNTPD{}, wantErr: "query ntpd system variables"},
+		"no usable readings": {
+			daemon: &fakeNTPD{
+				system: map[string]string{"frequency": "- 7.734", "offset": "NaN", "stratum": "+Inf", "leap": "0"},
+			},
+			wantErr: "ntpd reports no usable system or peer variables",
 		},
 	}
-
-	for name, test := range tests {
+	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := test.prepare()
-
-			require.NoError(t, collr.Init(context.Background()))
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
-			} else {
-				assert.NoError(t, collr.Check(context.Background()))
+			c := newTestCollector(t, tc.daemon, true)
+			err := c.Check(t.Context())
+			assert.Empty(t, samples(c))
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.ErrorContains(t, collectCycle(t.Context(), c), tc.wantErr)
+				assert.Empty(t, samples(c))
+				return
 			}
+			require.NoError(t, err)
+			require.NoError(t, collectCycle(t.Context(), c))
+			got := samples(c)
+			assert.Equal(t, tc.wantSystem, len(got[""]) > 0)
+			assert.Equal(t, tc.wantPeer, len(got["203.0.113.1"]) > 0)
 		})
 	}
-
 }
 
 func TestCollector_Collect(t *testing.T) {
-	tests := map[string]struct {
-		prepare        func() *Collector
-		expected       map[string]int64
-		expectedCharts int
-	}{
-		"system: success, peers: success": {
-			prepare: func() *Collector { return prepareNTPdWithMock(&mockClient{}, true) },
-			expected: map[string]int64{
-				"clk_jitter":                  626000,
-				"clk_wander":                  81000,
-				"mintc":                       3000000,
-				"offset":                      -149638,
-				"peer_203.0.113.1_delay":      10464000,
-				"peer_203.0.113.1_dispersion": 5376000,
-				"peer_203.0.113.1_hmode":      3000000,
-				"peer_203.0.113.1_hpoll":      7000000,
-				"peer_203.0.113.1_jitter":     5204000,
-				"peer_203.0.113.1_offset":     312000,
-				"peer_203.0.113.1_pmode":      4000000,
-				"peer_203.0.113.1_ppoll":      7000000,
-				"peer_203.0.113.1_precision":  -21000000,
-				"peer_203.0.113.1_rootdelay":  198000,
-				"peer_203.0.113.1_rootdisp":   14465000,
-				"peer_203.0.113.1_stratum":    2000000,
-				"peer_203.0.113.1_xleave":     95000,
-				"peer_203.0.113.2_delay":      10464000,
-				"peer_203.0.113.2_dispersion": 5376000,
-				"peer_203.0.113.2_hmode":      3000000,
-				"peer_203.0.113.2_hpoll":      7000000,
-				"peer_203.0.113.2_jitter":     5204000,
-				"peer_203.0.113.2_offset":     312000,
-				"peer_203.0.113.2_pmode":      4000000,
-				"peer_203.0.113.2_ppoll":      7000000,
-				"peer_203.0.113.2_precision":  -21000000,
-				"peer_203.0.113.2_rootdelay":  198000,
-				"peer_203.0.113.2_rootdisp":   14465000,
-				"peer_203.0.113.2_stratum":    2000000,
-				"peer_203.0.113.2_xleave":     95000,
-				"peer_203.0.113.3_delay":      10464000,
-				"peer_203.0.113.3_dispersion": 5376000,
-				"peer_203.0.113.3_hmode":      3000000,
-				"peer_203.0.113.3_hpoll":      7000000,
-				"peer_203.0.113.3_jitter":     5204000,
-				"peer_203.0.113.3_offset":     312000,
-				"peer_203.0.113.3_pmode":      4000000,
-				"peer_203.0.113.3_ppoll":      7000000,
-				"peer_203.0.113.3_precision":  -21000000,
-				"peer_203.0.113.3_rootdelay":  198000,
-				"peer_203.0.113.3_rootdisp":   14465000,
-				"peer_203.0.113.3_stratum":    2000000,
-				"peer_203.0.113.3_xleave":     95000,
-				"precision":                   -24000000,
-				"rootdelay":                   10385000,
-				"rootdisp":                    23404000,
-				"stratum":                     2000000,
-				"sys_jitter":                  1648010,
-				"tc":                          7000000,
-			},
-			expectedCharts: len(systemCharts) + len(peerChartsTmpl)*3,
-		},
-		"system: success, list peers: fails": {
-			prepare: func() *Collector { return prepareNTPdWithMock(&mockClient{errOnPeerIDs: true}, true) },
-			expected: map[string]int64{
-				"clk_jitter": 626000,
-				"clk_wander": 81000,
-				"mintc":      3000000,
-				"offset":     -149638,
-				"precision":  -24000000,
-				"rootdelay":  10385000,
-				"rootdisp":   23404000,
-				"stratum":    2000000,
-				"sys_jitter": 1648010,
-				"tc":         7000000,
-			},
-			expectedCharts: len(systemCharts),
-		},
-		"system: success, peers info: fails": {
-			prepare: func() *Collector { return prepareNTPdWithMock(&mockClient{errOnPeerInfo: true}, true) },
-			expected: map[string]int64{
-				"clk_jitter": 626000,
-				"clk_wander": 81000,
-				"mintc":      3000000,
-				"offset":     -149638,
-				"precision":  -24000000,
-				"rootdelay":  10385000,
-				"rootdisp":   23404000,
-				"stratum":    2000000,
-				"sys_jitter": 1648010,
-				"tc":         7000000,
-			},
-			expectedCharts: len(systemCharts),
-		},
-		"system: fails": {
-			prepare:        func() *Collector { return prepareNTPdWithMock(&mockClient{errOnSystemInfo: true}, true) },
-			expected:       nil,
-			expectedCharts: len(systemCharts),
-		},
-		"fail on creating client": {
-			prepare:        func() *Collector { return prepareNTPdWithMock(nil, true) },
-			expected:       nil,
-			expectedCharts: len(systemCharts),
-		},
-	}
-
-	for name, test := range tests {
+	for name, collectPeers := range map[string]bool{"system only": false, "with peers": true} {
 		t.Run(name, func(t *testing.T) {
-			collr := test.prepare()
+			daemon := fixtureNTPD()
+			c := newTestCollector(t, daemon, collectPeers)
+			require.NoError(t, c.Check(t.Context()))
+			checkQueries := slices.Clone(daemon.queries)
+			require.NoError(t, collectCycle(t.Context(), c))
 
-			require.NoError(t, collr.Init(context.Background()))
-
-			_ = collr.Check(context.Background())
-
-			mx := collr.Collect(context.Background())
-
-			assert.Equal(t, test.expected, mx)
-			assert.Equal(t, test.expectedCharts, len(*collr.Charts()))
+			assert.Equal(t, fixtureSamples(collectPeers), samples(c))
+			if collectPeers {
+				assert.Equal(t, 1, daemon.lists)
+				// With usable system variables, Check queries the peer only to discover it.
+				assert.Equal(t, []uint16{1}, checkQueries)
+				assert.Equal(t, []uint16{1, 1}, daemon.queries)
+				collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+			} else {
+				assert.Zero(t, daemon.lists)
+				assert.Empty(t, daemon.queries)
+			}
 		})
 	}
 }
 
-func prepareNTPdWithMock(m *mockClient, collectPeers bool) *Collector {
-	collr := New()
-	collr.CollectPeers = collectPeers
-	if m == nil {
-		collr.newClient = func(_ Config) (ntpConn, error) { return nil, errors.New("mock.newClient error") }
-	} else {
-		collr.newClient = func(_ Config) (ntpConn, error) { return m, nil }
+func TestCollector_PeerSelection(t *testing.T) {
+	daemon := &fakeNTPD{
+		system: map[string]string{"offset": "0"},
+		assocs: []uint16{1, 2, 3, 4, 5, 6, 7, 8},
+		peers: map[uint16]map[string]string{
+			1: {"srcadr": "0.0.0.0", "offset": "1"},
+			2: {"srcadr": "127.127.1.0", "offset": "2"},
+			3: {"srcadr": "invalid", "offset": "3"},
+			4: {"offset": "4"},
+			5: {"srcadr": "203.0.113.1", "offset": "5", "delay": "5"},
+			6: {"srcadr": "203.0.113.1", "offset": "6", "delay": "invalid"},
+			7: {"srcadr": "2001:db8::1", "offset": "7"},
+		},
 	}
-	return collr
+	c := newTestCollector(t, daemon, true)
+	require.NoError(t, c.Check(t.Context()))
+	daemon.queries = nil
+	require.NoError(t, collectCycle(t.Context(), c))
+	assert.Equal(t, []uint16{5, 6, 7}, daemon.queries)
+	assert.Equal(t, map[string]map[string]float64{
+		"":            {"system_offset": 0},
+		"203.0.113.1": {"peer_offset": 6000000, "peer_delay": 5000000},
+		"2001:db8::1": {"peer_offset": 7000000},
+	}, samples(c))
+
+	// A reused association must not bypass discovery or update the old address.
+	daemon.peers[7]["srcadr"] = "127.0.0.1"
+	require.NoError(t, collectCycle(t.Context(), c))
+	assert.NotContains(t, samples(c), "2001:db8::1")
+	assert.NotContains(t, samples(c), "127.0.0.1")
 }
 
-type mockClient struct {
-	errOnSystemInfo bool
-	errOnPeerInfo   bool
-	errOnPeerIDs    bool
-	closeCalled     bool
+func TestCollector_AbortAndRecover(t *testing.T) {
+	daemon := fixtureNTPD()
+	c := newTestCollector(t, daemon, true)
+	require.NoError(t, collectCycle(t.Context(), c))
+	first := samples(c)
+	success := c.MetricStore().Read().CollectMeta().LastSuccessSeq
+
+	system := daemon.system
+	daemon.system = nil
+	require.Error(t, collectCycle(t.Context(), c))
+	assert.Empty(t, samples(c))
+	daemon.system = system
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	daemon.onPeer = cancel
+	require.ErrorIs(t, collectCycle(ctx, c), context.Canceled)
+	assert.Empty(t, samples(c))
+	assert.Equal(t, success, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+
+	daemon.onPeer = nil
+	require.NoError(t, collectCycle(t.Context(), c))
+	assert.Equal(t, first, samples(c))
 }
 
-func (m *mockClient) systemInfo() (map[string]string, error) {
-	if m.errOnSystemInfo {
-		return nil, errors.New("mockClient.info() error")
-	}
+func TestCollector_InterruptedDiscovery(t *testing.T) {
+	daemon := fixtureNTPD()
+	c := newTestCollector(t, daemon, true)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 
-	info := map[string]string{
-		"rootdelay":  "10.385",
-		"tc":         "7",
-		"mintc":      "3",
-		"processor":  "x86_64",
-		"refid":      "194.177.210.54",
-		"reftime":    "0xe7504a10.74414244",
-		"clock":      "0xe7504e80.8c46aa3f",
-		"peer":       "14835",
-		"sys_jitter": "1.648010",
-		"leapsec":    "201701010000",
-		"expire":     "202306280000",
-		"leap":       "0",
-		"stratum":    "2",
-		"precision":  "-24",
-		"offset":     "-0.149638",
-		"frequency":  "- 7.734",
-		"clk_wander": "0.081",
-		"tai":        "37",
-		"version":    "ntpd 4.2.8p15@1.3728-o Wed Sep 23 11:46:38 UTC 2020 (1)",
-		"rootdisp":   "23.404",
-		"clk_jitter": "0.626",
-		"system":     "Linux/5.10.0-19-amd64",
-	}
+	// Cancellation during the last association lookup must not cache an empty inventory.
+	peers := daemon.peers
+	daemon.peers = nil
+	daemon.onPeer = cancel
+	require.ErrorIs(t, collectCycle(ctx, c), context.Canceled)
 
-	return info, nil
+	daemon.peers = peers
+	daemon.onPeer = nil
+	require.NoError(t, collectCycle(t.Context(), c))
+	assert.Contains(t, samples(c), "203.0.113.1")
 }
 
-func (m *mockClient) peerInfo(id uint16) (map[string]string, error) {
-	if m.errOnPeerInfo {
-		return nil, errors.New("mockClient.peerInfo() error")
+func newTestCollector(t *testing.T, daemon *fakeNTPD, collectPeers bool) *Collector {
+	t.Helper()
+	c := New()
+	c.CollectPeers = collectPeers
+	c.newClient = func(Config) (ntpdClient, error) {
+		if daemon == nil {
+			return nil, errors.New("dial failed")
+		}
+		return daemon, nil
 	}
-
-	info := map[string]string{
-		"delay":      "10.464",
-		"dispersion": "5.376",
-		"dstadr":     "10.10.10.20",
-		"dstport":    "123",
-		"filtdelay":  "11.34 10.53 10.49 10.46 10.92 10.56 10.69 37.99",
-		"filtdisp":   "0.00 2.01 4.01 5.93 7.89 9.84 11.81 13.73",
-		"filtoffset": "0.66 0.32 0.18 0.31 0.33 0.10 0.34 14.07",
-		"flash":      "0x0",
-		"headway":    "0",
-		"hmode":      "3",
-		"hpoll":      "7",
-		"jitter":     "5.204",
-		"keyid":      "0",
-		"leap":       "0",
-		"offset":     "0.312",
-		"pmode":      "4",
-		"ppoll":      "7",
-		"precision":  "-21",
-		"reach":      "0xff",
-		"rec":        "0xe7504df8.74802284",
-		"refid":      "193.93.164.193",
-		"reftime":    "0xe7504b8b.0c98a518",
-		"rootdelay":  "0.198",
-		"rootdisp":   "14.465",
-		"srcadr":     fmt.Sprintf("203.0.113.%d", id),
-		"srcport":    "123",
-		"stratum":    "2",
-		"unreach":    "0",
-		"xleave":     "0.095",
-	}
-
-	return info, nil
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c
 }
 
-func (m *mockClient) peerIDs() ([]uint16, error) {
-	if m.errOnPeerIDs {
-		return nil, errors.New("mockClient.peerIDs() error")
+func collectCycle(ctx context.Context, c *Collector) error {
+	store, _ := metrix.AsCycleManagedStore(c.MetricStore())
+	cycle := store.CycleController()
+	cycle.BeginCycle()
+	if err := c.Collect(ctx); err != nil {
+		cycle.AbortCycle()
+		return err
 	}
-	return []uint16{1, 2, 3}, nil
+	return cycle.CommitCycleSuccess()
 }
 
-func (m *mockClient) close() {
-	m.closeCalled = true
+// samples returns only measured fields, grouped by peer address. The system has no address.
+func samples(c *Collector) map[string]map[string]float64 {
+	out := make(map[string]map[string]float64)
+	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(name string, labels metrix.LabelView, v float64) {
+		if math.IsNaN(v) {
+			return
+		}
+		addr, _ := labels.Get("peer_address")
+		if out[addr] == nil {
+			out[addr] = make(map[string]float64)
+		}
+		out[addr][name] = v
+	})
+	return out
+}
+
+// fakeNTPD answers from its variables. A nil system or a missing association fails the query.
+type fakeNTPD struct {
+	system  map[string]string
+	assocs  []uint16
+	peers   map[uint16]map[string]string
+	listErr bool
+	onPeer  func()
+	lists   int
+	queries []uint16
+	closed  int
+}
+
+// fixtureNTPD answers with values adapted from ntpd 4.2.8p15 responses, with distinct host and peer poll exponents.
+func fixtureNTPD() *fakeNTPD {
+	return &fakeNTPD{
+		system: map[string]string{
+			"rootdelay": "10.385", "tc": "7", "mintc": "3", "sys_jitter": "1.648010",
+			"stratum": "2", "precision": "-24", "offset": "-0.149638", "frequency": "-7.734",
+			"clk_wander": "0.081", "rootdisp": "23.404", "clk_jitter": "0.626", "leap": "0",
+		},
+		assocs: []uint16{1},
+		peers: map[uint16]map[string]string{
+			1: {
+				"srcadr": "203.0.113.1", "delay": "10.464", "dispersion": "5.376", "hmode": "3",
+				"hpoll": "7", "jitter": "5.204", "offset": "0.312", "pmode": "4", "ppoll": "6",
+				"precision": "-21", "rootdelay": "0.198", "rootdisp": "14.465", "stratum": "2",
+				"unreach": "0", "xleave": "0.095",
+			},
+		},
+	}
+}
+
+// fixtureSamples returns the values that collecting from fixtureNTPD stores.
+func fixtureSamples(collectPeers bool) map[string]map[string]float64 {
+	want := map[string]map[string]float64{
+		"": {
+			"system_offset":     -149638,
+			"system_sys_jitter": 1648010,
+			"system_clk_jitter": 626000,
+			"system_frequency":  -7734000,
+			"system_clk_wander": 81000,
+			"system_rootdelay":  10385000,
+			"system_rootdisp":   23404000,
+			"system_stratum":    2000000,
+			"system_tc":         7000000,
+			"system_mintc":      3000000,
+			"system_precision":  -24000000,
+		},
+	}
+	if collectPeers {
+		want["203.0.113.1"] = map[string]float64{
+			"peer_delay":      10464000,
+			"peer_dispersion": 5376000,
+			"peer_hmode":      3000000,
+			"peer_hpoll":      7000000,
+			"peer_jitter":     5204000,
+			"peer_offset":     312000,
+			"peer_pmode":      4000000,
+			"peer_ppoll":      6000000,
+			"peer_precision":  -21000000,
+			"peer_rootdelay":  198000,
+			"peer_rootdisp":   14465000,
+			"peer_stratum":    2000000,
+			"peer_xleave":     95000,
+		}
+	}
+	return want
+}
+
+func (f *fakeNTPD) systemVariables() (map[string]string, error) {
+	if f.system == nil {
+		return nil, errors.New("system unavailable")
+	}
+	return f.system, nil
+}
+
+func (f *fakeNTPD) associations() ([]uint16, error) {
+	f.lists++
+	if f.listErr {
+		return nil, errors.New("list unavailable")
+	}
+	return f.assocs, nil
+}
+
+func (f *fakeNTPD) peerVariables(assocID uint16) (map[string]string, error) {
+	f.queries = append(f.queries, assocID)
+	if f.onPeer != nil {
+		f.onPeer()
+	}
+	if f.peers[assocID] == nil {
+		return nil, errors.New("peer unavailable")
+	}
+	return f.peers[assocID], nil
+}
+
+func (f *fakeNTPD) close() { f.closed++ }
+
+// serveNTPD answers NTP control messages with the variables of daemon on a local UDP port and returns its address.
+// It only reads daemon, which must not change while it serves.
+func serveNTPD(t *testing.T, daemon *fakeNTPD) string {
+	t.Helper()
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	go func() {
+		buf := make([]byte, 1024)
+		for {
+			n, from, err := conn.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			var req control.NTPControlMsgHead
+			if binary.Read(bytes.NewReader(buf[:n]), binary.BigEndian, &req) != nil {
+				continue
+			}
+			_, _ = conn.WriteTo(controlResponse(daemon, req), from)
+		}
+	}()
+
+	return conn.LocalAddr().String()
+}
+
+func controlResponse(daemon *fakeNTPD, req control.NTPControlMsgHead) []byte {
+	var data []byte
+	switch req.GetOperation() {
+	case control.OpReadStatus:
+		// Unsorted, as ntpd does not promise an order.
+		for _, id := range slices.Backward(daemon.assocs) {
+			data = binary.BigEndian.AppendUint16(data, id)
+			data = binary.BigEndian.AppendUint16(data, 0)
+		}
+	case control.OpReadVariables:
+		vars := daemon.system
+		if req.AssociationID != 0 {
+			vars = daemon.peers[req.AssociationID]
+		}
+		var pairs []string
+		for _, k := range slices.Sorted(maps.Keys(vars)) {
+			pairs = append(pairs, k+"="+vars[k])
+		}
+		data = []byte(strings.Join(pairs, ", "))
+	}
+
+	resp := req
+	resp.REMOp = control.MakeREMOp(true, false, false, int(req.GetOperation()))
+	resp.Count = uint16(len(data))
+	var out bytes.Buffer
+	_ = binary.Write(&out, binary.BigEndian, resp)
+	out.Write(data)
+	return out.Bytes()
+}
+
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NotEmpty(t, data)
+	return data
 }

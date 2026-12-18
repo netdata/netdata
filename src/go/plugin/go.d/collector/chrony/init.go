@@ -3,31 +3,17 @@
 package chrony
 
 import (
-	"errors"
 	"net"
 )
 
-func (c *Collector) validateConfig() error {
-	if c.Address == "" {
-		return errors.New("empty 'address'")
-	}
-	return nil
-}
-
-func (c *Collector) initChronycBinary() (chronyBinary, error) {
+// initChronyc returns the chronyc runner for a job on the chronyd host, and nil for any other job: chronyd answers
+// serverstats only on its Unix socket. An address without a port also gets nil; connecting reports that error.
+func (c *Collector) initChronyc() chronycRunner {
 	host, _, err := net.SplitHostPort(c.Address)
-	if err != nil {
-		return nil, err
+	if err != nil || !isLocalhost(host) {
+		return nil
 	}
-
-	// 'serverstats' allowed only through the Unix domain socket
-	if !isLocalhost(host) {
-		return nil, nil
-	}
-
-	chronyc := newChronycExec(c.Timeout.Duration(), c.Logger)
-
-	return chronyc, nil
+	return newNdsudoChronyc(c.Timeout.Duration(), c.Logger)
 }
 
 func isLocalhost(host string) bool {

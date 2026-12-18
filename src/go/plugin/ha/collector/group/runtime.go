@@ -73,25 +73,31 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 			return err
 		}
 	}
-	r.publication = c.deps.Registry.Publish(c.Name, nil, r.control)
-	defer r.publication.Close()
 	// Every return releases the control requests that wait for this runtime.
 	defer close(r.stopped)
 	defer c.setReport(nil)
 	r.ownership = c.deps.Ownership.Register(c.Name, r.unitsChanged)
 	defer r.ownership.Close()
 
-	if err := r.evaluate(); err != nil {
+	snapshot, err := r.decide()
+	if err != nil {
 		return err
 	}
 	retry := r.startNetwork()
 	if r.membership != nil {
-		// Publish the listener status and the advertised address; the decision does not change.
-		if err := r.evaluate(); err != nil {
+		// Include the listener status and the advertised address in the initial snapshot.
+		if snapshot, err = r.decide(); err != nil {
 			r.stop(false)
 			return err
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		r.stop(true)
+		return err
+	}
+	// Other groups may already serve requests. Expose the rows and control hook together at readiness.
+	r.publication = c.deps.Registry.Publish(snapshot, r.control)
+	defer r.publication.Close()
 	ready()
 
 	timer := time.NewTimer(0)
@@ -241,7 +247,9 @@ func (r *groupRuntime) schedule(timer *time.Timer) {
 func (r *groupRuntime) stop(keepCarryOver bool) {
 	c := r.c
 	r.ownership.Close()
-	r.publication.Close()
+	if r.publication != nil {
+		r.publication.Close()
+	}
 	if keepCarryOver {
 		c.proc.carryOvers.Put(c.Name, c.deps.Member.ID, carryOver{
 			snapshot:  r.core.Snapshot(c.now()),
