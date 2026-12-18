@@ -22,24 +22,72 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors Couchbase servers.
-        method_description: ""
+          Monitor the buckets of a Couchbase cluster: operations, items, memory and disk use, quota use, and items that are not in memory.
+
+          | Area | What you get |
+          |:---|:---|
+          | Activity | Operations per second and disk fetches of every bucket. |
+          | Items | Items of every bucket, and how many of them are not resident in memory. |
+          | Memory | Memory that every bucket uses, and the share of its memory quota. |
+          | Disk | Disk space and data size of every bucket. |
+
+          The [Top Queries](#top-queries) Function lists the SQL++ (N1QL) requests that the Query service recorded, with their timing and results.
+        method_description: |
+          Netdata reads the list of buckets with their basic statistics from the cluster management REST API of Couchbase (`GET /pools/default/buckets`, port 8091 by default), every 5 seconds. It logs in with HTTP basic authentication, only reads, and changes nothing.
+
+          When you open [Top Queries](#top-queries), Netdata sends one `SELECT` statement on the `system:completed_requests` keyspace to the REST API of the Query service (`POST /query/service`, port 8093 by default), with the same credentials.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          The user of the job needs a Couchbase role. [Create a monitoring user](#create-a-monitoring-user) has the steps.
+
+          | Role | Needed for |
+          |:---|:---|
+          | Read-Only Admin (`ro_admin`) | Charts of all buckets. In Community Edition, also Top Queries. |
+          | Query System Catalog (`query_system_catalog`) | Top Queries in Enterprise Edition. |
+
+          A user with only Application Access (`bucket_full_access`) gets charts of its own buckets, and no Top Queries.
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) detects Couchbase on the same host and in Docker containers:
+
+            - Its `net_listeners` discoverer matches a process that listens on TCP port 8091 or has `couchbase` in its command line, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
+            - Its `docker` discoverer matches a container that exposes port 8091 or runs a `couchbase` image, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
+
+            Detected jobs have no credentials, and Couchbase answers them with HTTP status 401 once the cluster is set up. Add a job with the user from [Create a monitoring user](#create-a-monitoring-user) and the same name, such as `local`, to replace the detected one.
         limits:
-          description: ""
+          description: |
+            - A job reports the buckets of the whole cluster, whichever node `url` names. Jobs for several nodes of one cluster show the same values, so one job per cluster is enough.
+            - A cluster without buckets has nothing to chart: the job fails until you create one.
         performance_impact:
-          description: ""
+          description: |
+            Each data collection is one HTTP request, and its answer has one entry for each bucket. When you open Top Queries, the Query service reads the requests that it keeps, 4000 by default.
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Create a monitoring user
+            description: |
+              Netdata needs a Couchbase user that can read the cluster statistics. Users belong to the cluster, so create it once.
+
+              1. Create the user with the Read-Only Admin role, in the web console under **Security**, or with `couchbase-cli` on a node of the cluster. The command reads the password of your administrator and of the new user from environment variables:
+
+                 ```bash
+                 couchbase-cli user-manage -c 127.0.0.1 -u Administrator -p "$CB_ADMIN_PASSWORD" \
+                   --set --rbac-username netdata --rbac-password "$NETDATA_PASSWORD" \
+                   --roles ro_admin --auth-domain local
+                 ```
+
+              2. In Enterprise Edition, also give it the Query System Catalog role for [Top Queries](#top-queries): use `--roles ro_admin,query_system_catalog`. The system catalog has the text of everyone's statements, so skip this if Netdata users must not see them.
+
+              3. Check the user from the Netdata host. Replace `127.0.0.1` if Couchbase is on another host. The command asks for the password and prints the buckets:
+
+                 ```bash
+                 curl -u netdata 'http://127.0.0.1:8091/pools/default/buckets?skipMap=true'
+                 ```
       configuration:
         file:
           name: go.d/couchbase.conf
@@ -47,128 +95,112 @@ modules:
           description: |
             The following options can be defined globally: update_every, autodetection_retry.
           folding:
-            title: All options
+            title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 5
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
+              description: URL of the Couchbase cluster management REST API.
               default_value: http://127.0.0.1:8091
               required: true
               group: Target
+              detailed_description: |
+                Couchbase uses port 8091 for HTTP and port 18091 for HTTPS.
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds.
               default_value: 1
               required: false
               group: Target
-
             - name: username
-              description: Username for Basic HTTP authentication.
+              description: Username for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: Password for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
-            - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
-              default_value: ""
-              required: false
-              group: HTTP Auth
-
+              group: Auth
+              detailed_description: |
+                To keep the password out of the configuration file, use a [secret reference](/src/collectors/SECRETS.md), for example `${env:COUCHBASE_PASSWORD}` or `${file:/run/secrets/couchbase_password}`.
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
-
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
-
-            - name: method
-              description: HTTP method to use.
-              default_value: "GET"
-              required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
-              required: false
-              group: Request
             - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
+              description: "HTTP headers to add to the request. Refer to a secret as `${env:VARIABLE}` instead of entering its value."
               default_value: ""
               required: false
               group: Request
             - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
+              description: Fail when the server answers with a redirect, instead of following it.
               default_value: no
               required: false
               group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
-              default_value: no
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 5
               required: false
-              group: Request
-
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+            - name: query_url
+              description: URL of the Couchbase Query service, for the Top Queries Function. Leave empty to use the host of `url` with the Query service port.
+              default_value: ""
+              required: false
+              group: Functions
+              detailed_description: |
+                The Query service port is 8093 when `url` has port 8091 or none, and 18093 when `url` has port 18091. With another port, `url` itself is used, as when a proxy serves both APIs. Set this option when the node in `url` does not run the Query service.
             - name: functions.top_queries.disabled
-              description: Disable the [top-queries](#top-queries) function.
-              default_value: false
+              description: Disable the Top Queries Function.
+              default_value: no
               required: false
               group: Functions
             - name: functions.top_queries.timeout
-              description: Query timeout (seconds). Uses collector timeout if not set.
+              description: Timeout of a Top Queries request, in seconds. Zero uses the job's `timeout`, and a value above it has no effect.
               default_value: ""
               required: false
               group: Functions
             - name: functions.top_queries.limit
-              description: Maximum number of queries to return.
+              description: Maximum number of requests to return. Zero uses the default (500).
               default_value: 500
               required: false
               group: Functions
-
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
               default_value: ""
               required: false
               group: Virtual Node
@@ -185,159 +217,209 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: An example configuration.
+              description: A local node, with the user from [Create a monitoring user](#create-a-monitoring-user). The password comes from the `COUCHBASE_PASSWORD` environment variable of the Netdata service.
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:8091
-            - name: Basic HTTP auth
-              description: Local server with basic HTTP authentication.
+                    username: netdata
+                    password: "${env:COUCHBASE_PASSWORD}"
+            - name: HTTPS with a private CA
+              description: The certificate of the cluster is signed by your own certificate authority.
               config: |
                 jobs:
-                  - name: local
-                    url: http://127.0.0.1:8091
-                    username: foo
-                    password: bar
+                  - name: couchbase1
+                    url: https://couchbase1.example.com:18091
+                    username: netdata
+                    password: "${env:COUCHBASE_PASSWORD}"
+                    tls_ca: /etc/ssl/couchbase-ca.pem
+            - name: Query service on another node
+              description: The node in `url` runs only the Data service, so Top Queries uses a node with the Query service.
+              config: |
+                jobs:
+                  - name: cluster1
+                    url: http://203.0.113.10:8091
+                    username: netdata
+                    password: "${env:COUCHBASE_PASSWORD}"
+                    query_url: http://203.0.113.11:8093
             - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
-
-                Collecting metrics from local and remote instances.
+              description: Two clusters. Job names must be unique.
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:8091
-
+                    username: netdata
+                    password: "${env:COUCHBASE_PASSWORD}"
                   - name: remote
-                    url: http://203.0.113.0:8091
+                    url: http://203.0.113.10:8091
+                    username: netdata
+                    password: "${env:COUCHBASE_REMOTE_PASSWORD}"
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "fetch Couchbase buckets: GET '`url`/pools/default/buckets?skipMap=true' returned HTTP status code: 401"
+            when: Often the first message for an automatically detected node, because detected jobs have no credentials.
+            cause: Couchbase refused the login. The job has no `username` and `password`, or they are wrong.
+            fix: |
+              Set the user from [Create a monitoring user](#create-a-monitoring-user), and check it with the `curl` command of its last step. To replace the detected job, give yours the same name, such as `local`.
+          - error: "fetch Couchbase buckets: GET '`url`/pools/default/buckets?skipMap=true' returned HTTP status code: 404"
+            cause: "`url` has the port of another Couchbase service, such as 8093 for the Query service, or of another web service."
+            fix: Set the port of the cluster management REST API in `url`, 8091 by default.
+          - error: "dial tcp `address`: connect: connection refused"
+            cause: Nothing accepts connections at the address in `url`. Couchbase is stopped, or listens on another address or port.
+            fix: Check that Couchbase is running and that `url` has its address and port, 8091 by default.
+          - error: "context deadline exceeded"
+            when: "The error can also end with `(Client.Timeout exceeded while awaiting headers)`."
+            cause: Couchbase did not answer within `timeout`, which is 1 second by default. A firewall drops the connection, or the node is busy.
+            fix: Check that the Netdata host can reach the port. If it can, raise `timeout`, for example to 5 seconds.
+          - error: "http: server gave HTTP response to HTTPS client"
+            cause: "`url` starts with `https://`, but the port uses HTTP."
+            fix: Use `http://` with port 8091, or `https://` with port 18091.
+          - error: "tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: The Netdata host does not trust the certificate authority that signed the certificate of Couchbase. A new cluster uses a self-signed certificate.
+            fix: |
+              Set `tls_ca` to the CA certificate of the cluster. The `netdata` user must be able to read the file.
+              :::caution
+              `tls_skip_verify` also removes the error, but then any server can pose as yours and receive the credentials.
+              :::
+          - error: Couchbase reports no buckets
+            cause: The cluster has no buckets, the node is not set up yet, or the user of the job has access to no bucket.
+            fix: Create a bucket, finish the setup of the cluster, or give the user the Read-Only Admin role.
+          - error: "check failed: job output: collector lifecycle failed; resolved configuration details redacted"
+            when: "The job has a secret reference, such as `${env:COUCHBASE_PASSWORD}`."
+            cause: The job cannot start for another reason on this list. Netdata hides the reason, because the error text can contain the secret.
+            fix: Connect from the Netdata host with the last step of [Create a monitoring user](#create-a-monitoring-user), using the address and user of the job. If Netdata cannot read the secret itself, see [secrets management](/src/collectors/SECRETS.md#troubleshooting).
+          - error: "User does not have credentials to run queries accessing the system tables. Add role admin to allow the statement to run."
+            when: You open Top Queries.
+            cause: The user of the job may not read the system catalog.
+            fix: Give the user the Read-Only Admin role in Community Edition, or the Query System Catalog role in Enterprise Edition. See [Create a monitoring user](#create-a-monitoring-user).
+          - error: "query failed: error on HTTP request to '`query URL`': Post \"`query URL`\": dial tcp `address`: connect: connection refused"
+            when: You open Top Queries.
+            cause: The node does not run the Query service, or the service listens on another port.
+            fix: Set `query_url` to a node of the cluster that runs the Query service, for example `http://203.0.113.11:8093`.
+          - error: query timed out
+            when: "You open Top Queries."
+            cause: The Query service did not answer within the timeout, which is the job's `timeout`, 1 second by default.
+            fix: Raise `timeout`, for example to 5 seconds. If the job sets `functions.top_queries.timeout`, raise it too.
+          - error: No completed requests found.
+            when: Top Queries shows no rows.
+            cause: The Query service records only requests that run longer than its `completed-threshold`, 1000 ms by default, and no request was that slow.
+            fix: |
+              Lower the threshold for the whole cluster, for example to 100 ms. The setting also makes the Query service record more requests:
+              ```bash
+              curl -u Administrator 'http://127.0.0.1:8091/settings/querySettings' -d queryCompletedThreshold=100
+              ```
     functions:
       description: |
-        This collector exposes real-time functions for interactive troubleshooting in the Live tab.
+        Find the slowest SQL++ requests of the cluster without leaving Netdata.
       list:
         - id: top-queries
           name: Top Queries
           description: |
-            Retrieves completed N1QL query statistics from Couchbase [system:completed_requests](https://docs.couchbase.com/server/current/manage/monitor/monitoring-n1ql-query.html#sys-completed-req) keyspace.
-
-            This function queries the `system:completed_requests` keyspace which stores information about recently completed N1QL requests. It provides timing metrics, result statistics, and error/warning counts for each completed query.
-
-            Use cases:
-            - Identify slow N1QL queries consuming the most elapsed time
-            - Find queries with high error or warning counts
-            - Analyze query patterns by user to understand workload distribution
-
-            Statement text is truncated at 4096 characters for display purposes.
+            Lists the requests that the Query service recorded in [`system:completed_requests`](https://docs.couchbase.com/server/current/manage/monitor/monitoring-n1ql-query.html), with their timing and results. Use it to find the requests that take the most time or return the most results.
+            By default, the Query service records only requests that run longer than 1000 ms, and keeps the latest 4000 of them. Statement text is cut at 4096 characters.
           parameters:
+            - id: __job
+              name: Instance
+              type: select
+              description: Select the Couchbase collection job.
+              required: false
+              default: First available job
+              options: []
             - id: __sort
               name: Filter By
-              description: Select the primary sort column. Options include elapsed time, service time, request time, and result count. Defaults to elapsed time to focus on slowest queries.
+              description: The column that ranks the requests. Up to `functions.top_queries.limit` requests are returned.
               type: select
               required: true
               default: elapsedTime
-              options: []
+              options:
+                - {id: requestId, name: Top queries by Request ID}
+                - {id: requestTime, name: Top queries by Request Time}
+                - {id: elapsedTime, name: Top queries by Elapsed Time, default: true}
+                - {id: serviceTime, name: Top queries by Service Time}
+                - {id: resultCount, name: Top queries by Result Count}
           returns:
-            description: Completed N1QL request statistics. Each row represents a single completed query with its timing and result metrics.
+            description: One row per recorded request.
             columns:
               - name: Request ID
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Unique identifier for the N1QL request. Can be used for correlation with Couchbase logs."
+                description: Identifier of the request.
               - name: Request Time
                 type: timestamp
                 unit: ""
-                description: "Timestamp when the request was received by the query service."
+                description: When the Query service received the request.
               - name: Statement
                 type: string
                 unit: ""
-                description: "The N1QL statement that was executed. Truncated to 4096 characters."
+                description: The statement, with its literal values.
               - name: Elapsed Time
                 type: duration
                 unit: "milliseconds"
-                description: "Total time from request receipt to response completion, including queue time, planning, execution, and result streaming."
+                description: Time from receiving the request to sending the last result.
               - name: Service Time
                 type: duration
                 unit: "milliseconds"
-                description: "Time spent actively processing the request, excluding network latency and queue wait time. Compare with elapsed time to identify network or queueing delays."
+                description: Time that the Query service worked on the request.
               - name: Result Count
                 type: integer
                 unit: ""
-                description: "Number of documents/rows returned by the query. High values may indicate queries returning excessive data."
+                description: Results that the request returned.
               - name: Result Size
                 type: integer
                 unit: ""
                 visibility: hidden
-                description: "Total size of the result set in bytes. Large result sizes may indicate inefficient queries or missing projections."
+                description: Size of the results, in bytes.
               - name: Error Count
                 type: integer
                 unit: ""
                 visibility: hidden
-                description: "Number of errors encountered during query execution. Non-zero values require investigation."
+                description: Errors of the request.
               - name: Warning Count
                 type: integer
                 unit: ""
                 visibility: hidden
-                description: "Number of warnings generated during query execution. Warnings may indicate suboptimal query patterns or index usage."
+                description: Warnings of the request.
               - name: User
                 type: string
                 unit: ""
-                description: "Couchbase user who executed the query. Useful for identifying workload by user or application."
+                description: The user that sent the request, with its domain, such as `local:app`.
               - name: Client Context ID
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Client-provided context identifier for request tracking and correlation."
+                description: Identifier that the client sent with the request.
           performance: |
-            Queries `system:completed_requests` via the N1QL query service:<br/>• The `completed_requests` keyspace has a configurable size limit (`completed-limit` setting)<br/>• Default limit of 500 rows balances usefulness with performance
+            Every request reads all the requests that the Query service keeps, 4000 by default, and sorts them in Netdata.
           security: |
-            Query text may contain unmasked literal values including potentially sensitive data:<br/>• Personal information in WHERE clauses or INSERT values<br/>• Business data embedded in queries<br/>• Access should be restricted to authorized personnel only
+            Statements can contain literal values, including personal data. Restrict access to authorized people, or turn the Function off with `functions.top_queries.disabled`.
           prerequisites:
             list:
-              - title: Grant access to `system:completed_requests`
+              - title: Grant access to the system catalog
                 description: |
-                  The user must have appropriate privileges to query system keyspaces and the N1QL service must be available.
+                  The user of the job must be able to read `system:completed_requests`. In Community Edition, the Read-Only Admin role from [Create a monitoring user](#create-a-monitoring-user) can. In Enterprise Edition, give the user the Query System Catalog role.
 
-                  1. Ensure the N1QL (Query) service is running on the cluster
-
-                  2. Grant query system catalog privileges to the monitoring user:
-
-                     ```sql
-                     GRANT QUERY_SYSTEM_CATALOG TO netdata_user;
-                     ```
-
-                  3. Verify access to `completed_requests`:
-
-                     ```sql
-                     SELECT * FROM system:completed_requests LIMIT 1;
-                     ```
-
-                     :::info
-
-                     - The `system:completed_requests` keyspace stores recently completed queries based on Couchbase server settings `completed-limit` and `completed-threshold`
-                     - Only queries exceeding `completed-threshold` (default 1000ms) are logged to `completed_requests`
-                     - Adjust `completed-threshold` in Couchbase Query Settings to capture faster queries if needed
-
-                     :::
+                  At least one node of the cluster must run the Query service. If the node in `url` does not, set `query_url`.
           availability: |
-            Available when:<br/>• The collector has successfully connected to Couchbase<br/>• The N1QL (Query) service is running<br/>• Returns HTTP 503 if collector is still initializing<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out
+            Needs a running job. The request returns HTTP 500 when the Query service cannot be reached or refuses the statement, and HTTP 504 when it takes longer than the timeout.
           require_cloud: true
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        - Every chart has a dimension for each bucket that the user of the job can see. A bucket that Couchbase stops reporting keeps its dimension, without values.
+        - The values cover the whole cluster.
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: These metrics refer to the Couchbase cluster that the job connects to.
           labels: []
           metrics:
             - name: couchbase.bucket_quota_percent_used
               description: Quota Percent Used Per Bucket
-              unit: percentage
+              unit: "%"
               chart_type: line
               dimensions:
                 - name: a dimension per bucket

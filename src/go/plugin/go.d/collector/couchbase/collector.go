@@ -54,9 +54,9 @@ func New() *Collector {
 					Timeout: confopt.Duration(time.Second),
 				},
 			},
-			Functions: FunctionsConfig{
-				TopQueries: TopQueriesConfig{
-					Limit: defaultTopQueriesLimit,
+			Functions: couchbasefunc.FunctionsConfig{
+				TopQueries: couchbasefunc.TopQueriesConfig{
+					Limit: couchbasefunc.DefaultTopQueriesLimit,
 				},
 			},
 		},
@@ -69,11 +69,10 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	httpClient      *http.Client
-	funcRouter      funcapi.MethodHandler
-	store           metrix.CollectorStore
-	metrics         bucketMetrics
-	detectedBuckets map[string]struct{}
+	httpClient *http.Client
+	funcRouter funcapi.MethodHandler
+	store      metrix.CollectorStore
+	metrics    bucketMetrics
 }
 
 func (c *Collector) Configuration() any { return c.Config }
@@ -91,27 +90,13 @@ func (c *Collector) Init(ctx context.Context) error {
 		return fmt.Errorf("init HTTP client: %w", err)
 	}
 	c.httpClient = client
-	c.funcRouter = couchbasefunc.New(web.DoHTTP(client), couchbasefunc.Config{
-		Request:  c.RequestConfig,
-		QueryURL: c.QueryURL,
-		Disabled: c.Functions.TopQueries.Disabled,
-		Timeout:  c.topQueriesTimeout(),
-		Limit:    c.topQueriesLimit(),
-	})
+	c.funcRouter = c.newFuncRouter()
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	buckets, err := c.fetchBuckets(ctx)
-	if err != nil {
-		return err
-	}
-	// V1 defined dimensions during detection, even for buckets missing on the first poll.
-	c.detectedBuckets = make(map[string]struct{}, len(buckets))
-	for _, b := range buckets {
-		c.detectedBuckets[b.Name] = struct{}{}
-	}
-	return nil
+	_, err := c.fetchBuckets(ctx)
+	return err
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
@@ -119,15 +104,7 @@ func (c *Collector) Collect(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for i := range buckets {
-		b := &buckets[i]
-		c.metrics.observe(b.Name, &b.BasicStats)
-		delete(c.detectedBuckets, b.Name)
-	}
-	for name := range c.detectedBuckets {
-		c.metrics.observe(name, nil)
-	}
-	c.detectedBuckets = nil
+	c.metrics.write(buckets)
 	return nil
 }
 

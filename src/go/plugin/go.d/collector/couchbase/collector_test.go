@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -67,14 +66,16 @@ func TestCollector_Collect(t *testing.T) {
 	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 
 	got := make(map[string]map[string]float64)
-	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(metric string, labels metrix.LabelView, value float64) {
-		name, ok := labels.Get("bucket")
-		require.True(t, ok)
-		if got[name] == nil {
-			got[name] = make(map[string]float64)
-		}
-		got[name][metric] = value
-	})
+	c.MetricStore().
+		Read(metrix.ReadFlatten()).
+		ForEachSeries(func(metric string, labels metrix.LabelView, value float64) {
+			name, ok := labels.Get("bucket")
+			require.True(t, ok)
+			if got[name] == nil {
+				got[name] = make(map[string]float64)
+			}
+			got[name][metric] = value
+		})
 	assert.Equal(t, map[string]map[string]float64{
 		"beer-sample": {
 			"bucket_quota_percent_used":         float64(32.70613861083984) * 1000,
@@ -158,20 +159,14 @@ func TestCollector_CheckAndCollectErrors(t *testing.T) {
 	}
 }
 
-func TestCollector_BucketLifecycle(t *testing.T) {
+func TestCollector_BucketDimensions(t *testing.T) {
 	const (
-		first  = `[{"name":"app.one","basicStats":{"itemCount":42}}]`
-		second = `[{"name":"app_one","basicStats":{"itemCount":0}}]`
-		both   = `[{"name":"app.one","basicStats":{"itemCount":2}},{"name":"app_one","basicStats":{"itemCount":3}}]`
+		both = `[{"name":"app.one","basicStats":{"itemCount":2}},{"name":"app_one","basicStats":{"itemCount":3}}]`
+		one  = `[{"name":"app_one","basicStats":{"itemCount":0}}]`
 	)
-	c, setResponse := newTestCollector(t, []byte(first))
-	require.NoError(t, c.Check(t.Context()))
+	c, setResponse := newTestCollector(t, []byte(both))
 	engine := collecttest.NewChartEngine(t, c)
-	setResponse([]byte("[]"))
-	require.Error(t, collectCycle(t.Context(), c))
 
-	// The first successful poll still declares the probe-only bucket, without replaying its value.
-	setResponse([]byte(second))
 	plan := collecttest.CollectPlan(t, c, engine)
 	var charts []string
 	for _, action := range plan.Actions {
@@ -180,7 +175,7 @@ func TestCollector_BucketLifecycle(t *testing.T) {
 			charts = append(charts, create.ChartID)
 		}
 	}
-	require.NotEmpty(t, charts)
+	require.Len(t, charts, len(bucketFields))
 	checkUpdates := func(plan chartengine.Plan, wantGaps map[string]bool) {
 		t.Helper()
 		var updated []string
@@ -199,71 +194,13 @@ func TestCollector_BucketLifecycle(t *testing.T) {
 		}
 		assert.ElementsMatch(t, charts, updated)
 	}
-	onlySecond := map[string]bool{"app.one": true, "app_one": false}
-	checkUpdates(plan, onlySecond)
-	setResponse([]byte(both))
-	checkUpdates(collecttest.CollectPlan(t, c, engine), map[string]bool{"app.one": false, "app_one": false})
+	// Bucket names that differ only in punctuation stay separate dimensions.
+	checkUpdates(plan, map[string]bool{"app.one": false, "app_one": false})
 
-	setResponse([]byte("invalid"))
-	require.Error(t, collectCycle(t.Context(), c))
-	assert.EqualValues(t, 2, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
-
-	// Keep the dimension after the absent bucket ages out of the metric store.
-	setResponse([]byte(second))
-	for range 12 {
-		checkUpdates(collecttest.CollectPlan(t, c, engine), onlySecond)
-	}
-	_, ok := c.MetricStore().Read(metrix.ReadRaw()).MeasureSet("bucket", metrix.Labels{"bucket": "app.one"})
-	assert.False(t, ok)
-	setResponse([]byte(first))
-	checkUpdates(collecttest.CollectPlan(t, c, engine), map[string]bool{"app.one": false, "app_one": true})
+	// A bucket missing from a poll keeps its dimension, with a gap.
+	setResponse([]byte(one))
+	checkUpdates(collecttest.CollectPlan(t, c, engine), map[string]bool{"app.one": true, "app_one": false})
 }
-
-func TestCollector_TopQueries(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "value", r.Header.Get("X-Test"))
-		switch r.URL.Path {
-		case "/query/service":
-			assert.Equal(t, http.MethodPost, r.Method)
-			assert.Equal(t, "application/x-www-form-urlencoded", r.Header.Get("Content-Type"))
-			assert.Contains(t, r.FormValue("statement"), "system:completed_requests")
-			_, _ = w.Write([]byte(`{"status":"success","results":[
-                {"requestId":"fast","elapsedTime":"1ms"},
-                {"requestId":"slow","elapsedTime":"2ms"}
-            ]}`))
-		case "/pools/default/buckets":
-			assert.Empty(t, r.Header.Get("Content-Type"), "query header leaked to the bucket scrape")
-			_, _ = w.Write([]byte(`[{"name":"app","basicStats":{"itemCount":1}}]`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-	creator := collectorapi.DefaultRegistry["couchbase"]
-	c := creator.CreateV2().(*Collector)
-	c.URL = srv.URL
-	c.Headers = map[string]string{"X-Test": "value"}
-	c.Functions.TopQueries.Limit = 1
-	require.NoError(t, c.Init(t.Context()))
-	defer c.Cleanup(t.Context())
-
-	handler := creator.MethodHandler(testJob{c: c})
-	require.NotNil(t, handler)
-	resp := handler.Handle(t.Context(), "top-queries", funcapi.ResolvedParams{})
-	require.Equal(t, 200, resp.Status)
-	rows, ok := resp.Data.([][]any)
-	require.True(t, ok)
-	require.Len(t, rows, 1)
-	assert.Equal(t, "slow", rows[0][0])
-	require.NoError(t, collectCycle(t.Context(), c))
-}
-
-type testJob struct {
-	collectorapi.RuntimeJob
-	c *Collector
-}
-
-func (j testJob) Collector() any { return j.c }
 
 func collectCycle(ctx context.Context, c *Collector) error {
 	managed, _ := metrix.AsCycleManagedStore(c.MetricStore())

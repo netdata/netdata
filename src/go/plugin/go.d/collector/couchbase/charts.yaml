@@ -1,6 +1,8 @@
 version: v1
 context_namespace: couchbase
 
+# The explicit chart IDs keep existing references to the charts valid, such as couchbase_local.bucket_disk_used_stats.
+# The priorities keep the published chart order.
 groups:
   - family: buckets basic stats
     chart_defaults:

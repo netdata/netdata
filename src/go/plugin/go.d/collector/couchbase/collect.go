@@ -11,7 +11,11 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
-const urlPathBucketsStats = "/pools/default/buckets"
+const (
+	urlPathBuckets = "/pools/default/buckets"
+	// skipMap=true leaves out the vBucket maps, which the collector does not use.
+	urlQueryBuckets = "skipMap=true"
+)
 
 type bucket struct {
 	Name       string     `json:"name"`
@@ -29,19 +33,20 @@ type basicStats struct {
 	VbActiveNumNonResident float64 `json:"vbActiveNumNonResident"`
 }
 
+// fetchBuckets returns the buckets of the cluster. A cluster without buckets is an error: there is nothing to chart.
 func (c *Collector) fetchBuckets(ctx context.Context) ([]bucket, error) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathBucketsStats)
+	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathBuckets)
 	if err != nil {
 		return nil, fmt.Errorf("create Couchbase buckets request: %w", err)
 	}
-	req.URL.RawQuery = "skipMap=true"
+	req.URL.RawQuery = urlQueryBuckets
 
 	var buckets []bucket
 	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &buckets); err != nil {
 		return nil, fmt.Errorf("fetch Couchbase buckets: %w", err)
 	}
 	if len(buckets) == 0 {
-		return nil, errors.New("no metrics collected")
+		return nil, errors.New("Couchbase reports no buckets")
 	}
 	for _, b := range buckets {
 		if strings.TrimSpace(b.Name) == "" {
