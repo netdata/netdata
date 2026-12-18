@@ -1,0 +1,31 @@
+chart	context	family	title	type	units	priority	dimension	algorithm	multiplier	divisor	hidden	float	value
+group_app.one_processes	supervisord.processes	group app.one	Processes	stacked	processes	70020	non-running	absolute	1	1	false	false	1
+group_app.one_processes	supervisord.processes	group app.one	Processes	stacked	processes	70020	running	absolute	1	1	false	false	0
+group_app.one_processes_downtime	supervisord.process_downtime	group app.one	Downtime	line	seconds	70024	worker	absolute	1	1	false	false	0
+group_app.one_processes_exit_status	supervisord.process_exit_status	group app.one	Exit status	line	status	70022	worker	absolute	1	1	false	false	0
+group_app.one_processes_state_code	supervisord.process_state_code	group app.one	State code	line	code	70021	worker	absolute	1	1	false	false	0
+group_app.one_processes_uptime	supervisord.process_uptime	group app.one	Uptime	line	seconds	70023	worker	absolute	1	1	false	false	0
+group_app_one_processes	supervisord.processes	group app_one	Processes	stacked	processes	70020	non-running	absolute	1	1	false	false	0
+group_app_one_processes	supervisord.processes	group app_one	Processes	stacked	processes	70020	running	absolute	1	1	false	false	1
+group_app_one_processes_downtime	supervisord.process_downtime	group app_one	Downtime	line	seconds	70024	worker	absolute	1	1	false	false	0
+group_app_one_processes_exit_status	supervisord.process_exit_status	group app_one	Exit status	line	status	70022	worker	absolute	1	1	false	false	0
+group_app_one_processes_state_code	supervisord.process_state_code	group app_one	State code	line	code	70021	worker	absolute	1	1	false	false	20
+group_app_one_processes_uptime	supervisord.process_uptime	group app_one	Uptime	line	seconds	70023	worker	absolute	1	1	false	false	100
+group_web_processes	supervisord.processes	group web	Processes	stacked	processes	70020	non-running	absolute	1	1	false	false	1
+group_web_processes	supervisord.processes	group web	Processes	stacked	processes	70020	running	absolute	1	1	false	false	0
+group_web_processes_downtime	supervisord.process_downtime	group web	Downtime	line	seconds	70024	api.00	absolute	1	1	false	false	40
+group_web_processes_exit_status	supervisord.process_exit_status	group web	Exit status	line	status	70022	api.00	absolute	1	1	false	false	0
+group_web_processes_state_code	supervisord.process_state_code	group web	State code	line	code	70021	api.00	absolute	1	1	false	false	200
+group_web_processes_uptime	supervisord.process_uptime	group web	Uptime	line	seconds	70023	api.00	absolute	1	1	false	false	0
+group_web_worker_processes	supervisord.processes	group web_worker	Processes	stacked	processes	70020	non-running	absolute	1	1	false	false	1
+group_web_worker_processes	supervisord.processes	group web_worker	Processes	stacked	processes	70020	running	absolute	1	1	false	false	1
+group_web_worker_processes_downtime	supervisord.process_downtime	group web_worker	Downtime	line	seconds	70024	api.00	absolute	1	1	false	false	0
+group_web_worker_processes_downtime	supervisord.process_downtime	group web_worker	Downtime	line	seconds	70024	api_00	absolute	1	1	false	false	40
+group_web_worker_processes_exit_status	supervisord.process_exit_status	group web_worker	Exit status	line	status	70022	api.00	absolute	1	1	false	false	0
+group_web_worker_processes_exit_status	supervisord.process_exit_status	group web_worker	Exit status	line	status	70022	api_00	absolute	1	1	false	false	7
+group_web_worker_processes_state_code	supervisord.process_state_code	group web_worker	State code	line	code	70021	api.00	absolute	1	1	false	false	20
+group_web_worker_processes_state_code	supervisord.process_state_code	group web_worker	State code	line	code	70021	api_00	absolute	1	1	false	false	100
+group_web_worker_processes_uptime	supervisord.process_uptime	group web_worker	Uptime	line	seconds	70023	api.00	absolute	1	1	false	false	100
+group_web_worker_processes_uptime	supervisord.process_uptime	group web_worker	Uptime	line	seconds	70023	api_00	absolute	1	1	false	false	0
+processes	supervisord.summary_processes	summary	Processes	stacked	processes	70000	non-running	absolute	1	1	false	false	3
+processes	supervisord.summary_processes	summary	Processes	stacked	processes	70000	running	absolute	1	1	false	false	2
