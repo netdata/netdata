@@ -1,13 +1,13 @@
 ---
 name: packaging-native-packages
-description: Change, review or troubleshoot native DEB/RPM packages, add or retire a distro, or diagnose a package-builder image. Covers CPack dependencies, versioned payloads, account creation, scriptlets and installed ownership. Repository submission uses packaging-component-releases. Static builds use packaging-static-installer.
+description: Change, review or troubleshoot FreeBSD packages built with Poudriere or native DEB/RPM packages, add or retire a distro, or diagnose a package-builder image. Covers CPack dependencies, versioned payloads, account creation, scriptlets and installed ownership. Repository submission uses packaging-component-releases. Static builds use packaging-static-installer.
 ---
 
 # Native Package Changes
 
-Use this skill for the repository's CPack DEB/RPM packages. Static artifacts and their build checks use
-`.agents/skills/packaging-static-installer/SKILL.md`; collector runtime behavior uses
-`.agents/skills/collectors-authoring/SKILL.md`.
+For FreeBSD, follow `packaging/freebsd/README.md` for release inputs, the ports overlay, Poudriere and jail checks.
+The CPack and distro rules below apply to DEB/RPM. Static artifacts and their checks use
+`.agents/skills/packaging-static-installer/SKILL.md`. Collectors use `.agents/skills/collectors-authoring/SKILL.md`.
 
 Review and diagnosis start from source and existing artifacts. Loading this skill does not authorize package
 installation, service changes or publication. An authorized test transaction SHOULD use a disposable target matching

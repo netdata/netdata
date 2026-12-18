@@ -1,0 +1,16 @@
+path = "%%PREFIX%%/sbin/netdata";
+trigger {
+    type = "lua";
+    sandbox = false;
+    script = <<EOS
+-- pkg_upgrade belongs to this package. The shell's PKG_UPGRADE can outlive it.
+-- Require the live-root environment set by Netdata's own install script.
+if pkg_name == "netdata" and pkg_upgrade == true and
+    os.getenv("PKG_NAME") == pkg_name and os.getenv("PKG_ROOTDIR") == "/" and
+    not os.getenv("PKG_CHROOTED") and not os.getenv("PKG_METALOG") then
+    if not pkg.exec({"%%PREFIX%%/libexec/netdata/pkg-upgrade"}) then
+        error("Netdata upgrade could not verify the service. Check service netdata onestatus and the Agent logs.")
+    end
+end
+EOS
+}

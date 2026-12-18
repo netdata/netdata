@@ -1,0 +1,75 @@
+%%ETCDIR%%/.install-type
+%%ETCDIR%%/edit-config
+@sample(netdata,netdata,0640) lib/netdata/conf.d/apps_groups.conf.sample
+@sample(netdata,netdata,0640) lib/netdata/conf.d/charts.d.conf.sample
+@sample(netdata,netdata,0640) lib/netdata/conf.d/charts.d/example.conf.sample
+@sample(netdata,netdata,0640) lib/netdata/conf.d/charts.d/libreswan.conf.sample
+@sample(netdata,netdata,0640) lib/netdata/conf.d/charts.d/opensips.conf.sample
+@sample(netdata,netdata,0640) lib/netdata/conf.d/exporting.conf.sample
+@sample(netdata,netdata,0640) lib/netdata/conf.d/go.d.conf.sample
+@sample(netdata,netdata,0640) lib/netdata/conf.d/health_alarm_notify.conf.sample
+@sample(netdata,netdata,0640) lib/netdata/conf.d/health_email_recipients.conf.sample
+lib/netdata/conf.d/log2journal.d/default.yaml
+lib/netdata/conf.d/log2journal.d/nginx-combined.yaml
+lib/netdata/conf.d/log2journal.d/nginx-json.yaml
+@sample(netdata,netdata,0640) lib/netdata/conf.d/netdata.conf.sample
+lib/netdata/conf.d/schema.d/health%3Aalert%3Aprototype.json
+lib/netdata/conf.d/schema.d/systemd-journal%3Amonitored-directories.json
+@sample(netdata,netdata,0640) lib/netdata/conf.d/scripts.d.conf.sample
+@sample(netdata,netdata,0640) lib/netdata/conf.d/scripts.d/nagios.conf.sample
+@sample(netdata,netdata,0640) lib/netdata/conf.d/statsd.d/asterisk.conf.sample
+@sample(netdata,netdata,0640) lib/netdata/conf.d/statsd.d/example.conf.sample
+@sample(netdata,netdata,0640) lib/netdata/conf.d/statsd.d/k6.conf.sample
+@sample(netdata,netdata,0640) lib/netdata/conf.d/stream.conf.sample
+@sample(netdata,netdata,0640) lib/netdata/conf.d/vnodes/vnodes.conf.sample
+libexec/netdata/charts.d/example.chart.sh
+libexec/netdata/charts.d/libreswan.chart.sh
+libexec/netdata/charts.d/opensips.chart.sh
+libexec/netdata/install-service.sh
+libexec/netdata/pkg-upgrade
+libexec/netdata/plugins.d/alarm-notify.sh
+@(root,netdata,4750) libexec/netdata/plugins.d/apps.plugin
+libexec/netdata/plugins.d/cgroup-network-helper.sh
+libexec/netdata/plugins.d/charts.d.dryrun-helper.sh
+libexec/netdata/plugins.d/charts.d.plugin
+libexec/netdata/plugins.d/get-kubernetes-labels.sh
+@(root,netdata,0750) libexec/netdata/plugins.d/go.d.plugin
+libexec/netdata/plugins.d/loopsleepms.sh.inc
+@(root,netdata,4750) libexec/netdata/plugins.d/ndsudo
+@(root,netdata,0750) libexec/netdata/plugins.d/scripts.d.plugin
+libexec/netdata/plugins.d/snmp-trap-profile-gen
+libexec/netdata/plugins.d/system-info.sh
+sbin/log2journal
+sbin/nd-mcp
+sbin/nd-run
+sbin/netdata
+sbin/netdata-claim.sh
+sbin/netdata-support-bundle
+sbin/netdatacli
+sbin/systemd-cat-native
+%%DATADIR%%/build-info-cmake-cache.gz
+%%DATADIR%%/web/netdata-swagger.json
+%%DATADIR%%/web/netdata-swagger.yaml
+share/pkg/triggers/post_install/netdata.ucl
+@(netdata,netdata,0640) %%ETCDIR%%/.opt-out-from-anonymous-statistics
+@sample(netdata,netdata,0640) %%ETCDIR%%/netdata.conf.sample
+@sample %%ETCDIR%%/netdata.newsyslog.conf.sample etc/newsyslog.conf.d/netdata.conf
+@sample etc/rc.d/netdata_required.sample
+@mode
+@owner
+@group
+@dir etc/newsyslog.conf.d
+@dir(netdata,netdata,0750) %%ETCDIR%%/charts.d
+@dir(netdata,netdata,0750) %%ETCDIR%%/custom-plugins.d
+@dir(netdata,netdata,0750) %%ETCDIR%%/go.d
+@dir(root,netdata,0750) %%ETCDIR%%/scripts.d
+@dir(netdata,netdata,0750) %%ETCDIR%%/health.d
+@dir(netdata,netdata,0750) %%ETCDIR%%/ssl
+@dir(netdata,netdata,0750) %%ETCDIR%%/statsd.d
+@dir(netdata,netdata,0750) %%NETDATA_CACHE%%
+@dir(netdata,netdata,0750) %%NETDATA_PERST%%/cloud.d
+@dir(netdata,netdata,0750) %%NETDATA_PERST%%/registry
+@dir(netdata,netdata,0750) %%NETDATA_PERST%%
+@dir(netdata,netdata,0750) %%NETDATA_LOG%%
+@dir(netdata,netdata,0750) %%NETDATA_RUN%%
+@postexec /bin/chmod -h 0750 "${PKG_ROOTDIR}%%NETDATA_CACHE%%"
