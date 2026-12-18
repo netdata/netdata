@@ -21,7 +21,7 @@
    "example": "topk(scalar(rate(p[2s] @ 0)) + 1, m) as an instant query"
   },
   "F": {
-   "description": "The case injects storage faults keyed to Prometheus's Seek and Next calls. The engine's storage interface has no Seek since point cursors replaced it, so the faults do not fire at the same points; without the faults both answers are equal.",
+   "description": "The case injects storage faults keyed to Prometheus's Seek and Next calls. The two engines seek and read at different points, so the fault does not fire at the same point in both, and often fires in only one; without the faults both answers are equal.",
    "example": null
   },
   "N1": {
