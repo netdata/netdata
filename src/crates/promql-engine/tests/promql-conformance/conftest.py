@@ -20,9 +20,10 @@ import subprocess
 import sys
 import tempfile
 import traceback
+import unittest
 
 import pytest
-from build import scratch_root
+from build import directory, scratch_root
 
 HERE = Path(__file__).resolve().parent
 CRATE = HERE.parents[1]
@@ -37,6 +38,11 @@ INPUTS = ("helpers", "go", "prometheus", "testdata", "rustfmt", "library", "cc")
 CACHES = (("compare", "_bits"), ("compare", "_byte_value"), ("query", "_byte_base64"))
 # Variables of the scripts' environment (Toolbox.env) that harness code run in this process needs as well.
 EXPORTED = ("PATH", "GOROOT", "GOTOOLCHAIN", "GOFLAGS", "NETDATA_PROMQL_TESTDATA_DIR")
+# What harness code tried to do when it raised one of these instead of returning; only the driver decides outcomes.
+ATTEMPTS = ((pytest.xfail.Exception, "mark the test as an expected failure (pytest.xfail)"),
+            (pytest.skip.Exception, "skip the test (pytest.skip)"),
+            (unittest.SkipTest, "skip the test (unittest.SkipTest)"),
+            (SystemExit, "exit the process (SystemExit)"))
 
 
 def pytest_addoption(parser):
@@ -153,13 +159,22 @@ class Toolbox:
         self._scratch = None
         self._preparing = False
 
-    def scratch(self, name):
-        """A fresh directory for what this run builds; removed when the run ends, unless --promql-keep."""
+    def run_root(self):
+        """This run's directory in the scratch root; removed when the run ends, unless --promql-keep."""
         if self._scratch is None:
             self._scratch = Path(tempfile.mkdtemp(prefix="run-", dir=scratch_root()))
-        directory = self._scratch / name
-        directory.mkdir()
-        return directory
+        return self._scratch
+
+    def scratch(self, name):
+        """A new directory in this run's directory, named after `name`; every call gets a directory of its own."""
+        return Path(tempfile.mkdtemp(prefix=name + "-", dir=self.run_root()))
+
+    def redact(self, text):
+        """Replace paths in this run's directory, which the run removes, unless the run keeps them."""
+        if self._scratch is None or self.config.getoption("--promql-keep"):
+            return text
+        return re.sub(re.escape(str(self._scratch)) + r"[^\s;,'\")]*",
+                      "<in this run's scratch, removed when it ends; keep it with --promql-keep>", text)
 
     def close(self):
         if self._scratch is not None and not self.config.getoption("--promql-keep"):
@@ -172,8 +187,12 @@ class Toolbox:
         and NETDATA_PROMQL_TESTDATA_DIR names the test data found. The session fixture calls this once, before the
         first test, so the tests of one process see the same environment whatever order they run in.
         """
-        self.find("go")
-        self.find("testdata")
+        for name in ("go", "testdata"):
+            try:
+                self.find(name)
+            except Exception:
+                # Only the tests that need the input fail; the others run.
+                self._found[name] = Broken(f"preparing {name} raised:\n" + traceback.format_exc()[-4000:])
         for name in EXPORTED:
             if name in self.env:
                 os.environ[name] = self.env[name]
@@ -462,16 +481,25 @@ class Toolbox:
     def call(self, function):
         """Run harness code in this process and return what it returns.
 
-        An exception from it, SkipTest and SystemExit included, fails the calling test with the formatted traceback.
-        The exception is not kept: its frames would keep the data the code loaded alive. With --pdb it is raised as
-        is, for post-mortem debugging.
+        Only a plain test failure (pytest.fail), KeyboardInterrupt and pytest.exit pass through. Anything else it
+        raises, a skip, an expected failure or SystemExit included, fails the calling test with the formatted
+        traceback: harness code cannot decide a test's outcome. The exception is not kept: its frames would keep
+        the data the code loaded alive. With --pdb it is raised as is, for post-mortem debugging.
         """
         try:
             return function()
-        except (Exception, SystemExit) as error:
-            if self.config.getoption("usepdb"):
+        except (KeyboardInterrupt, pytest.exit.Exception):
+            raise
+        except BaseException as error:
+            if (isinstance(error, pytest.fail.Exception) and not isinstance(error, pytest.xfail.Exception)
+                    or self.config.getoption("usepdb")):
                 raise
+            attempt = next((what for kind, what in ATTEMPTS if isinstance(error, kind)), None)
             text = "".join(traceback.format_exception(error)).rstrip()
+            if attempt is not None or not isinstance(error, Exception):
+                text = (f"harness code tried to {attempt or 'raise ' + type(error).__name__}, which only the driver "
+                        f"may decide; the test fails instead:\n{text}")
+            text = self.redact(text)
         finally:
             for module, name in CACHES:
                 if module in sys.modules:
@@ -479,15 +507,26 @@ class Toolbox:
         # Raised outside the except clause, so the new failure does not chain to the original exception.
         pytest.fail(text, pytrace=False)
 
-    def capture(self, name, produce):
+    def capture(self, name, produce, inside):
         """Run a capture once per session and return the directory produce() returns.
 
-        produce is called only when the capture has to run, so the captures it depends on run first.
-        A failed capture is remembered as text and fails every test that needs it, with the same message.
+        produce is called only when the capture has to run, so the captures it depends on run first. Its result
+        must be an existing directory below `inside`. A failed capture, a wrong result included, is remembered as
+        text and fails every test that needs it, with the same message.
         """
+        def produced():
+            result = produce()
+            try:
+                found = directory(result)
+            except (TypeError, OSError, ValueError):
+                found = None
+            if found is None or not found.is_relative_to(directory(inside)):
+                raise ValueError(f"the capture returned {result!r}, not a directory below {inside}")
+            return found
+
         if name not in self._captures:
             try:
-                self._captures[name] = Path(self.call(produce))
+                self._captures[name] = self.call(produced)
             except pytest.fail.Exception as failure:
                 self._captures[name] = f"the capture for {name} failed: {failure.msg}"
         if isinstance(self._captures[name], str):

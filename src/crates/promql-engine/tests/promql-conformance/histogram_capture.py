@@ -268,7 +268,7 @@ def capture(mod_cache, *, output, write_input_ledger=False):
     command = [go, "run", HERE / "capture/histogram_tables.go", facade / "model/histogram"]
     print(f"{HERE / 'oracle'} > {shlex.join(map(str, command))}", flush=True)
     result = subprocess.run(list(map(str, command)), cwd=HERE / "oracle", env=env,
-                            capture_output=True, text=True, check=False)
+                            capture_output=True, text=True, timeout=1800, check=False)
     if result.returncode:
         raise RuntimeError(f"histogram table extraction failed ({result.returncode}): {result.stderr}")
     tables = json.loads(result.stdout)

@@ -33,6 +33,7 @@ import warnings
 
 import pytest
 
+from build import scratch_root
 import case_lists
 from conftest import INPUTS, Broken, Missing, together
 from verdict import Verdict
@@ -71,10 +72,11 @@ def module(name):
     return import_module(name)
 
 
-def kernel(name, producer):
-    """A kernel group: a Go capture from the module cache, compared through the kernel helper."""
-    return Group(name, check=lambda run: module(name).check(run.captured(), run.helper("kernel"), output=run.output),
-                 capture=lambda run: module(producer).capture(run.modcache, output=run.output), needs=REFERENCES)
+def kernel(name, producer, helper="kernel", source=lambda run: run.modcache, **rest):
+    """A kernel group: a Go capture of `source(run)` (the module cache by default), compared through `helper`."""
+    return Group(name, check=lambda run: module(name).check(run.captured(), run.helper(helper), output=run.output),
+                 capture=lambda run: module(producer).capture(source(run), output=run.output),
+                 **{"needs": REFERENCES} | rest)
 
 
 def script_kernel(name, capture_tool, *capture_arguments, binary="{kernel}"):
@@ -155,18 +157,39 @@ PLACEHOLDERS = {"helpers": ("query", "kernel", "frontend", "protocol"), "go": ("
                 "prometheus": ("upstream", "oracle")}
 
 
-def check_table():
+def shared_variables(groups):
+    """Pairs of groups whose functions read one variable: a loop variable bound late gives every row its last value.
+
+    Bind such a value early, with a default argument or functools.partial.
+    """
+    owners, shared = {}, []
+    for group in groups:
+        if isinstance(group, Group):
+            for function in (group.check, group.capture):
+                for cell in getattr(function, "__closure__", None) or ():
+                    owner = owners.setdefault(id(cell), group.name)
+                    if owner != group.name:
+                        shared.append((owner, group.name))
+    return shared
+
+
+def check_table(groups):
     """Reject a table entry that could only fail for a reason of its own making."""
-    assert len(BY_NAME) == len(GROUPS), "test group names must be unique"
-    for group in GROUPS:
+    by_name = {group.name: group for group in groups}
+    assert len(by_name) == len(groups), "test group names must be unique"
+    shared = shared_variables(groups)
+    assert not shared, f"groups whose functions share a variable (bind it early): {shared}"
+    for group in groups:
         assert set(group.needs) <= set(INPUTS), f"{group.name}: unknown input in {group.needs}"
         if isinstance(group, Group):
             assert callable(group.check), f"{group.name}: check is not callable"
             assert group.capture is None or callable(group.capture), f"{group.name}: capture is not callable"
             for name in group.uses:
-                other = BY_NAME.get(name)
+                other = by_name.get(name)
                 assert other and other.capture and other is not group, f"{group.name}: no capture named {name}"
                 assert set(other.needs) <= set(group.needs), f"{group.name}: lacks the inputs of {other.name}"
+            families = {family(by_name[name], by_name) for name in group.uses}
+            assert len(families) <= 1, f"{group.name}: uses captures of several families {sorted(families)}"
             continue
         known = {"here", "output"} | {key for need in group.needs for key in PLACEHOLDERS.get(need, ())}
         for part, arguments in (("capture", group.capture[1:]), ("replay", group.replay[1:])):
@@ -174,7 +197,7 @@ def check_table():
                 if key == "capture":
                     assert part == "replay" and group.capture, f"{group.name}: {{capture}} has no capture to name"
                 elif key.startswith("capture:"):
-                    other = BY_NAME.get(key[8:])
+                    other = by_name.get(key[8:])
                     assert other and other.capture and other is not group, f"{group.name}: no capture named {key[8:]}"
                     assert set(other.needs) <= set(group.needs), f"{group.name}: lacks the inputs of {other.name}"
                 elif key == "page":
@@ -183,19 +206,20 @@ def check_table():
                     assert key in known, f"{group.name}: unknown placeholder {{{key}}}"
 
 
-check_table()
-case_lists.known_differences()
-
-
-def family(group):
+def family(group, by_name=None):
     """The capture a group's tests hang on; a parallel run keeps a family in one worker."""
+    by_name = BY_NAME if by_name is None else by_name
     if isinstance(group, Group):
-        return family(BY_NAME[group.uses[0]]) if group.uses else group.name
+        return family(by_name[group.uses[0]], by_name) if group.uses else group.name
     for arguments in (group.capture[1:], group.replay[1:]):
         for key in PLACEHOLDER.findall(" ".join(arguments)):
             if key.startswith("capture:"):
-                return family(BY_NAME[key[8:]])
+                return family(by_name[key[8:]], by_name)
     return group.name
+
+
+check_table(GROUPS)
+case_lists.known_differences()
 
 
 def parameters(paged):
@@ -246,7 +270,10 @@ class Run:
 
     @property
     def output(self):
-        """A fresh directory for this capture or check in the run's scratch, removed at the end unless --promql-keep."""
+        """A new directory for this capture or check in the run's scratch, removed at the end unless --promql-keep.
+
+        Every Run gets its own, so a capture that runs again after a failure never meets the first one's files.
+        """
         if self._output is None:
             self._output = self._toolbox.scratch(self._directory)
         return self._output
@@ -281,9 +308,10 @@ def captured(toolbox, group, tmp_path):
     """The directory of a group's capture, made once per session."""
     if isinstance(group, Group):
         return toolbox.capture(group.name, lambda: group.capture(
-            Run(toolbox, group, tmp_path, f"capture-{group.name}")))
+            Run(toolbox, group, tmp_path, f"capture-{group.name}")), toolbox.run_root())
     script, *arguments = group.capture
-    return toolbox.capture(group.name, lambda: toolbox.reported(script, fill(toolbox, group, arguments, tmp_path)))
+    return toolbox.capture(group.name, lambda: toolbox.reported(script, fill(toolbox, group, arguments, tmp_path)),
+                           scratch_root())
 
 
 def rerun_hint(group, page_size):
@@ -295,20 +323,21 @@ def rerun_hint(group, page_size):
             f"-k '{test}'{pages} --promql-keep")
 
 
-def failure(group, verdict, failing, page_size):
-    """The message of a failed check: what failed, the counts, where the evidence is and how to run it again."""
+def failure(group, verdict, failing, page_size, keep):
+    """The message of a failed check: what failed, the counts, the evidence if the run keeps it, how to run it again."""
     where = group.name if page_size is None else f"{group.name} at page size {page_size}"
-    shown = ", ".join(map(str, failing[:20])) + (f", and {len(failing) - 20} more" if len(failing) > 20 else "")
+    shown = ", ".join(failing[:20]) + (f", and {len(failing) - 20} more" if len(failing) > 20 else "")
     lines = [f"{where}: {len(failing)} of {verdict.cases} cases fail: {shown}"]
     if verdict.summary:
         lines.append("summary: " + json.dumps(verdict.summary, default=str)[:4000])
-    if verdict.evidence is not None:
-        lines.append(f"evidence: {verdict.evidence} (removed when the run ends, unless --promql-keep)")
+    if verdict.evidence is not None and keep:
+        lines.append(f"evidence: {verdict.evidence}")
     lines.append(rerun_hint(group, page_size))
     return "\n".join(lines)
 
 
-def run_group(toolbox, group, tmp_path, page_size=None):
+def run_group(toolbox, group, tmp_path, properties, page_size=None):
+    """Run one test of a group; a Group's counts go to `properties` (the test's JUnit properties)."""
     toolbox.need(*group.needs)
     if isinstance(group, Script):
         script, *arguments = group.replay
@@ -316,22 +345,33 @@ def run_group(toolbox, group, tmp_path, page_size=None):
         return
     directory = f"group-{group.name}" + ("" if page_size is None else f"-page{page_size}")
     run = Run(toolbox, group, tmp_path, directory, page_size)
-    verdict = toolbox.call(lambda: group.check(run))
-    if not isinstance(verdict, Verdict):
-        pytest.fail(f"{group.name}: the check returned {type(verdict).__name__}, not a Verdict", pytrace=False)
+    try:
+        verdict, problem = toolbox.call(lambda: group.check(run)), None
+    except pytest.fail.Exception as error:
+        verdict, problem = None, error.msg
+    if problem is None and not isinstance(verdict, Verdict):
+        problem = f"{group.name}: the check returned {type(verdict).__name__}, not a Verdict"
+    if problem is None and group.strict_bits and not verdict.bits_checked:
+        problem = (f"{group.name} fails on bit differences, but its check did not compare bit patterns "
+                   "(build its Verdict with Verdict.from_report)")
+    if problem is not None:
+        pytest.fail(f"{problem}\n{rerun_hint(group, page_size)}", pytrace=False)
+    properties.extend((("cases", verdict.cases), ("failing", len(verdict.failing)),
+                       ("bit_differences", len(verdict.bits))))
     failing = verdict.failing + (verdict.bits if group.strict_bits else ())
     if failing:
-        pytest.fail(failure(group, verdict, failing, page_size), pytrace=False)
+        message = failure(group, verdict, failing, page_size, toolbox.config.getoption("--promql-keep"))
+        pytest.fail(toolbox.redact(message), pytrace=False)
 
 
 @pytest.mark.parametrize("group", parameters(paged=True))
-def test_group_by_page_size(toolbox, group, page_size, tmp_path):
-    run_group(toolbox, group, tmp_path, page_size)
+def test_group_by_page_size(toolbox, group, page_size, tmp_path, request):
+    run_group(toolbox, group, tmp_path, request.node.user_properties, page_size)
 
 
 @pytest.mark.parametrize("group", parameters(paged=False))
-def test_group(toolbox, group, tmp_path):
-    run_group(toolbox, group, tmp_path)
+def test_group(toolbox, group, tmp_path, request):
+    run_group(toolbox, group, tmp_path, request.node.user_properties)
 
 
 REPLAYS = {}  # row name -> {page size: summary}, or the replay's failure as text
@@ -345,7 +385,8 @@ def replayed(toolbox, row, tmp_path):
         # The evidence of this run lives in its scratch directory, removed at the end unless --promql-keep.
         scratch = re.sub(r"[^\w.-]", "_", row.name)
         reference = toolbox.capture(f"case list {row.name}", lambda: case_lists.capture(
-            row, values["upstream"], values["oracle"], inputs, toolbox.scratch(f"list-{scratch}"))["capture"])
+            row, values["upstream"], values["oracle"], inputs, toolbox.scratch(f"list-{scratch}"))["capture"],
+            toolbox.run_root())
         try:
             summaries = toolbox.call(lambda: case_lists.replay(
                 row, reference, values["query"], values["oracle"], toolbox.config.promql_pages,
@@ -362,9 +403,16 @@ def replayed(toolbox, row, tmp_path):
 @pytest.mark.parametrize("row", [
     pytest.param(row, id=row.name, marks=[together(family(BY_NAME[row.inputs[0]]) if row.inputs else row.name)])
     for row in case_lists.ROWS])
-def test_case_list(toolbox, row, page_size, tmp_path):
+def test_case_list(toolbox, row, page_size, tmp_path, request):
     toolbox.need(*REFERENCES)
-    summary = replayed(toolbox, row, tmp_path)[page_size]
+    try:
+        summary, problem = replayed(toolbox, row, tmp_path)[page_size], None
+    except pytest.fail.Exception as error:
+        summary, problem = None, error.msg
+    if problem is not None:
+        pytest.fail(f"{problem}\n{case_lists.rerun_hint(row.name, page_size)}", pytrace=False)
+    request.node.user_properties.extend((("cases", summary["cases"]), ("failing", summary["failing"]),
+                                         ("bit_differences", summary["bit_differences"])))
     if summary["varying"]:
         warnings.warn(f"{row.name} at page size {page_size}: the verdict of these cases changes with Prometheus's "
                       f"answer from one run to the next; record them under R in known_differences.json: "

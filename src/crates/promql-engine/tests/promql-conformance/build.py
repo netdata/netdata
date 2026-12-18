@@ -54,10 +54,13 @@ def module_cache(path=None):
     return directory(path)
 
 
-def run(command, cwd, env):
+def run(command, cwd, env, timeout=1800):
     command = [tool_path(command[0], env), *command[1:]]
     print(f"{cwd} > {shlex.join(map(str, command))}", flush=True)
-    result = subprocess.run(list(map(str, command)), cwd=cwd, env=env)
+    try:
+        result = subprocess.run(list(map(str, command)), cwd=cwd, env=env, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"command did not finish in {timeout} seconds: {shlex.join(map(str, command))}") from None
     if result.returncode:
         raise RuntimeError(f"command failed ({result.returncode}): {shlex.join(map(str, command))}")
 

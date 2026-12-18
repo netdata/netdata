@@ -605,18 +605,14 @@ def replay(row, reference, binary, oracle, page_sizes, output=None, keep=False):
         began = time.monotonic()
         page = task / f"page{page_size}"
         page.mkdir()
-        try:
-            outcomes = run_helper(binary, rows, page_size, page, encoded)
-        except RuntimeError as error:
-            raise RuntimeError(f"{error}. A pytest run removes this evidence when it ends; "
-                               f"{rerun_hint(row.name, page_size)}") from None
-        outcomes = {outcome["id"]: outcome for outcome in outcomes}
+        outcomes = {outcome["id"]: outcome for outcome in run_helper(binary, rows, page_size, page, encoded)}
         asked = sum(recheck.asked.values())
         failing, report, new, fixed, varying = decide(row, judge, recheck, stored, outcomes, recorded)
         summary = {"list": row.name, "page_size": page_size, "cases": len(rows), "failing": len(failing),
                    "recorded": len(set(classes) - set(recorded.get("R", ()))), "new_failures": sorted(new),
                    "now_passing": {ident: classes[ident] for ident in sorted(fixed)},
-                   "varying": sorted(varying), "oracle_asks": sum(recheck.asked.values()) - asked,
+                   "varying": sorted(varying), "bit_differences": len(report["bitwise_differences"]),
+                   "oracle_asks": sum(recheck.asked.values()) - asked,
                    "unsupported_reasons": Counter(base64.b64decode(reason).decode("utf-8", "backslashreplace")
                                                   for reason in report["open"].values()),
                    "seconds": round(time.monotonic() - began, 1), "setup_seconds": setup, "evidence": str(page)}

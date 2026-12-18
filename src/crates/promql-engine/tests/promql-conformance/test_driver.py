@@ -1,24 +1,35 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The driver's in-process path: Toolbox.call and Toolbox.capture, Verdict, Run and the families of the groups."""
+"""The driver's in-process path: Toolbox.call and Toolbox.capture, Verdict, Run, run_group and the group table."""
+import ast
 import gc
+import os
 from pathlib import Path
+import re
+import shutil
+import tempfile
+import time
 import unittest
+from unittest.mock import patch
 import weakref
 
 import pytest
 
+import build
 import compare
-from conftest import ScriptFailed, Toolbox
+from conftest import Broken, ScriptFailed, Toolbox
 import query
 from reference_json import MissingTestdata
 import test_conformance
-from test_conformance import BY_NAME, GROUPS, Group, Run, family
+from test_conformance import BY_NAME, GROUPS, Group, Run, check_table, family, kernel, run_group
 from verdict import Verdict
+
+HERE = Path(__file__).resolve().parent
+ENTRY = re.compile(r'^if __name__ == "__main__":', re.MULTILINE)
 
 
 class Config:
-    def __init__(self, pdb=False):
-        self.options = {"usepdb": pdb, "--promql-keep": False}
+    def __init__(self, pdb=False, keep=False):
+        self.options = {"usepdb": pdb, "--promql-keep": keep}
 
     def getoption(self, name):
         return self.options[name]
@@ -26,6 +37,21 @@ class Config:
 
 class Data:
     """Stands for what a check loads; a weak reference shows whether a failure keeps it alive."""
+
+
+def toolbox_in_scratch(case, keep=False):
+    """A toolbox whose run directory is a fresh directory the test removes."""
+    toolbox = Toolbox(Config(keep=keep))
+    toolbox._scratch = Path(tempfile.mkdtemp(prefix="driver-test-", dir=build.scratch_root()))
+    case.addCleanup(shutil.rmtree, toolbox._scratch, True)
+    return toolbox
+
+
+def raising(error):
+    def function(*_):
+        raise error
+
+    return function
 
 
 class CallTests(unittest.TestCase):
@@ -53,13 +79,34 @@ class CallTests(unittest.TestCase):
 
     def test_a_test_failure_passes_through(self):
         failure = ScriptFailed("a script failed")
-
-        def fail():
-            raise failure
-
         with self.assertRaises(ScriptFailed) as raised:
-            Toolbox(Config()).call(fail)
+            Toolbox(Config()).call(raising(failure))
         self.assertIs(raised.exception, failure)
+
+    def test_harness_code_cannot_skip_or_xfail_a_test(self):
+        # F2: a skip or an expected failure raised inside harness code becomes a plain failure that says so.
+        def skip():
+            pytest.skip("not today")
+
+        def xfail():
+            pytest.xfail("not today")
+
+        for function, attempt in ((skip, "skip the test (pytest.skip)"),
+                                  (xfail, "mark the test as an expected failure (pytest.xfail)"),
+                                  (raising(unittest.SkipTest("no")), "skip the test (unittest.SkipTest)"),
+                                  (raising(SystemExit(0)), "exit the process (SystemExit)"),
+                                  (raising(GeneratorExit()), "raise GeneratorExit")):
+            with self.subTest(attempt), self.assertRaises(pytest.fail.Exception) as raised:
+                Toolbox(Config()).call(function)
+            self.assertIs(type(raised.exception), pytest.fail.Exception)
+            self.assertTrue(raised.exception.msg.startswith(f"harness code tried to {attempt}, "), raised.exception.msg)
+
+    def test_interrupts_and_exits_pass_through(self):
+        # F2: the person or pytest ending the run is not a failure of the check.
+        for error in (KeyboardInterrupt(), pytest.exit.Exception("stop")):
+            with self.subTest(type(error).__name__), self.assertRaises(type(error)) as raised:
+                Toolbox(Config()).call(raising(error))
+            self.assertIs(raised.exception, error)
 
     def test_pdb_gets_the_original_exception(self):
         with self.assertRaises(KeyError):
@@ -82,16 +129,28 @@ class CallTests(unittest.TestCase):
                 for cache in (compare._bits, compare._byte_value, query._byte_base64):
                     self.assertEqual(cache.cache_info().currsize, 0)
 
+    def test_paths_the_run_removes_are_shown_only_when_it_keeps_them(self):
+        # F9: an evidence path in a harness fault names a directory the run deletes.
+        for keep in (False, True):
+            with self.subTest(keep=keep):
+                toolbox = toolbox_in_scratch(self, keep=keep)
+                evidence = toolbox.run_root() / "group-x" / "task"
+                with self.assertRaises(pytest.fail.Exception) as raised:
+                    toolbox.call(raising(RuntimeError(f"helper failed; evidence: {evidence}")))
+                self.assertEqual(str(evidence) in raised.exception.msg, keep)
+                self.assertEqual("keep it with --promql-keep" in raised.exception.msg, not keep)
+
 
 class CaptureTests(unittest.TestCase):
     def test_a_capture_runs_once_and_its_directory_is_kept(self):
-        toolbox, calls = Toolbox(Config()), []
+        toolbox, calls = toolbox_in_scratch(self), []
+        made = toolbox.scratch("capture-x")
         for _ in range(2):
-            self.assertEqual(toolbox.capture("x", lambda: calls.append(1) or "/tmp"), Path("/tmp"))
+            self.assertEqual(toolbox.capture("x", lambda: calls.append(1) or str(made), toolbox.run_root()), made)
         self.assertEqual(len(calls), 1)
 
     def test_a_failed_capture_is_remembered_as_text(self):
-        toolbox, calls = Toolbox(Config()), []
+        toolbox, calls = toolbox_in_scratch(self), []
 
         def produce():
             calls.append(1)
@@ -100,7 +159,7 @@ class CaptureTests(unittest.TestCase):
         messages = []
         for _ in range(2):
             with self.assertRaises(pytest.fail.Exception) as raised:
-                toolbox.capture("x", produce)
+                toolbox.capture("x", produce, toolbox.run_root())
             messages.append(raised.exception.msg)
         self.assertEqual(len(calls), 1)
         self.assertEqual(messages[0], messages[1])
@@ -108,13 +167,67 @@ class CaptureTests(unittest.TestCase):
         self.assertTrue(messages[0].endswith("RuntimeError: the capture broke"))
         self.assertIsInstance(toolbox._captures["x"], str)
 
+    def test_a_wrong_result_or_a_skip_is_remembered_as_a_failed_capture(self):
+        # F2 and F3: only an existing directory below the given one is a capture.
+        toolbox = toolbox_in_scratch(self)
+        outside = Path(tempfile.mkdtemp(prefix="driver-test-outside-", dir=build.scratch_root()))
+        self.addCleanup(shutil.rmtree, outside, True)
+
+        def skip():
+            pytest.skip("no capture today")
+
+        for name, produce, said in (("none", lambda: None, "not a directory below"),
+                                    ("missing", lambda: toolbox.run_root() / "missing", "not a directory below"),
+                                    ("outside", lambda: outside, "not a directory below"),
+                                    ("skip", skip, "tried to skip the test")):
+            with self.subTest(name):
+                calls = []
+                for _ in range(2):
+                    with self.assertRaises(pytest.fail.Exception) as raised:
+                        toolbox.capture(name, lambda: calls.append(1) or produce(), toolbox.run_root())
+                    self.assertIn(said, raised.exception.msg)
+                self.assertEqual(len(calls), 1)
+
+    def test_every_scratch_directory_is_new(self):
+        # F3: a capture that runs again after a failure must not meet the first attempt's directory.
+        toolbox = toolbox_in_scratch(self)
+        first, second = toolbox.scratch("capture-x"), toolbox.scratch("capture-x")
+        self.assertNotEqual(first, second)
+        self.assertTrue(first.name.startswith("capture-x-") and second.name.startswith("capture-x-"))
+
+
+class TimeLimitTests(unittest.TestCase):
+    def test_a_command_that_runs_too_long_is_stopped(self):
+        # F1: build.run is the Go build and test of every capture.
+        started = time.monotonic()
+        with self.assertRaisesRegex(RuntimeError, r"did not finish in 0.5 seconds: \S*sleep 30"):
+            build.run(["sleep", "30"], HERE, dict(os.environ), timeout=0.5)
+        self.assertLess(time.monotonic() - started, 10)
+
+    def test_harness_code_without_a_command_line_gives_every_subprocess_a_timeout(self):
+        # F1: harness code run in the test process has no other time limit.
+        missing = []
+        for path in sorted(HERE.glob("*.py")):
+            text = path.read_text()
+            if path.name.startswith("test_") or path.name == "conftest.py" or ENTRY.search(text):
+                continue
+            for node in ast.walk(ast.parse(text)):
+                if isinstance(node, ast.Call):
+                    name = ast.unparse(node.func)
+                    if ((name.startswith("subprocess.") and name.split(".")[1] in ("run", "call", "check_call",
+                                                                                 "check_output"))
+                            or name.endswith(".communicate")) and not any(k.arg == "timeout" for k in node.keywords):
+                        missing.append(f"{path.name}:{node.lineno} {name}")
+        self.assertEqual(missing, [])
+
 
 class VerdictTests(unittest.TestCase):
     def report(self, semantic, bitwise):
         return {"semantic_pass": semantic, "bitwise_pass": bitwise}
 
     def test_ids_that_explain_the_report(self):
-        self.assertEqual(Verdict.from_report(self.report(True, True), [], [], cases=3), Verdict(cases=3))
+        self.assertEqual(Verdict.from_report(self.report(True, True), [], [], cases=3),
+                         Verdict(cases=3, bits_checked=True))
         verdict = Verdict.from_report(self.report(True, False), [], ["b", "b"], cases=3)
         self.assertEqual((verdict.failing, verdict.bits), ((), ("b",)))
         verdict = Verdict.from_report(self.report(False, False), ["a", "a", "c"], [], cases=3)
@@ -127,6 +240,29 @@ class VerdictTests(unittest.TestCase):
             with self.subTest(report=report, ids=ids, bits=bits), self.assertRaises(ValueError):
                 Verdict.from_report(report, ids, bits, cases=1)
 
+    def test_a_verdict_names_its_cases(self):
+        # F4: a check that read nothing must not pass; ids are strings in tuples.
+        verdict = Verdict(cases=2, failing=["a"], bits=["b"])
+        self.assertEqual((verdict.failing, verdict.bits), (("a",), ("b",)))
+        for arguments, error in (({"cases": 0}, ValueError), ({"cases": 1, "failing": ["a", "b"]}, ValueError),
+                                 ({"cases": True}, ValueError), ({"cases": 1.0}, ValueError),
+                                 ({"cases": 1, "failing": [1]}, TypeError), ({"cases": 1, "bits": [None]}, TypeError)):
+            with self.subTest(arguments), self.assertRaises(error):
+                Verdict(**arguments)
+
+
+class EnvironmentTests(unittest.TestCase):
+    def test_a_failure_while_locating_go_breaks_only_go(self):
+        # F5: the export runs before every test; an exception there must not stop the tests that need no Go.
+        toolbox = Toolbox(Config())
+        with (patch.dict(os.environ), patch.object(Toolbox, "_find_go", raising(OSError("no lock here"))),
+              patch.object(Toolbox, "_find_testdata", lambda self: {"directory": HERE})):
+            toolbox.export_environment()
+        found = toolbox.find("go")
+        self.assertIsInstance(found, Broken)
+        self.assertIn("OSError: no lock here", found.reason)
+        self.assertEqual(toolbox.find("testdata"), {"directory": HERE})
+
 
 class RunTests(unittest.TestCase):
     def test_a_check_reads_only_what_its_group_declares(self):
@@ -136,6 +272,47 @@ class RunTests(unittest.TestCase):
                      lambda: run.captured(), lambda: run.captured("classic")):
             with self.subTest(read), self.assertRaises(LookupError):
                 read()
+
+
+class RunGroupTests(unittest.TestCase):
+    def run_group(self, group, keep=False):
+        properties = []
+        run_group(toolbox_in_scratch(self, keep=keep), group, None, properties)
+        return properties
+
+    def test_the_counts_of_a_check_go_to_the_test_properties(self):
+        # F7: parity between runs is read from the JUnit file.
+        verdict = Verdict(cases=3, bits=("b",))
+        properties = self.run_group(Group("x", check=lambda run: verdict, needs=()))
+        self.assertEqual(properties, [("cases", 3), ("failing", 0), ("bit_differences", 1)])
+
+    def test_a_strict_group_needs_a_check_that_compared_bits(self):
+        # F8: a Verdict built by hand has no bits even where there were bit differences.
+        with self.assertRaises(pytest.fail.Exception) as raised:
+            self.run_group(Group("x", check=lambda run: Verdict(cases=1), strict_bits=True, needs=()))
+        self.assertIn("did not compare bit patterns", raised.exception.msg)
+        report = {"semantic_pass": True, "bitwise_pass": True}
+        self.run_group(Group("x", check=lambda run: Verdict.from_report(report, [], [], cases=1), strict_bits=True,
+                             needs=()))
+
+    def test_every_failure_says_how_to_run_it_again(self):
+        # F9: a harness fault carries the same rerun line as a failed check.
+        failed = Verdict(cases=1, failing=("a",))
+        for check in (raising(RuntimeError("helper crashed")), lambda run: None, lambda run: failed):
+            with self.subTest(check), self.assertRaises(pytest.fail.Exception) as raised:
+                self.run_group(Group("x", check=check, needs=()))
+            self.assertIn("-k 'test_group[x]' --promql-keep", raised.exception.msg)
+
+    def test_a_failed_check_shows_its_evidence_only_when_the_run_keeps_it(self):
+        # F9
+        for keep in (False, True):
+            with self.subTest(keep=keep):
+                toolbox = toolbox_in_scratch(self, keep=keep)
+                evidence = toolbox.scratch("group-x")
+                group = Group("x", check=lambda run: Verdict(cases=1, failing=("a",), evidence=evidence), needs=())
+                with self.assertRaises(pytest.fail.Exception) as raised:
+                    run_group(toolbox, group, None, [])
+                self.assertEqual(str(evidence) in raised.exception.msg, keep)
 
 
 class FamilyTests(unittest.TestCase):
@@ -149,3 +326,50 @@ class FamilyTests(unittest.TestCase):
     def test_case_rows_with_inputs_follow_their_input(self):
         rows = {row.name: family(BY_NAME[row.inputs[0]]) for row in test_conformance.case_lists.ROWS if row.inputs}
         self.assertEqual(rows, {"limit": "ratio_sampler", "default_profile": "upstream_evaluation"})
+
+
+class TableTests(unittest.TestCase):
+    def test_a_group_uses_captures_of_one_family(self):
+        # F9: a family is what a parallel run keeps in one worker.
+        def nothing(run):
+            return None
+
+        groups = [Group("a", check=nothing, capture=nothing), Group("b", check=nothing, capture=nothing),
+                  Group("c", check=nothing, uses=("a", "b"))]
+        with self.assertRaisesRegex(AssertionError, "several families"):
+            check_table(groups)
+        check_table(groups[:2] + [Group("c", check=nothing, uses=("a",))])
+
+    def test_rows_made_in_a_loop_must_bind_their_values_early(self):
+        # F9: every lambda of the first table reads the loop's last name.
+        late = [Group(name, check=lambda run: name) for name in ("a", "b")]
+        with self.assertRaisesRegex(AssertionError, "share a variable"):
+            check_table(late)
+        check_table([Group(name, check=lambda run, name=name: name) for name in ("a", "b")])
+        check_table([kernel(name, "producer") for name in ("a", "b")])
+
+    def test_kernel_passes_its_helper_source_and_other_fields(self):
+        # F9
+        class Module:
+            def check(self, capture, helper, *, output):
+                return (capture, helper, output)
+
+            def capture(self, source, *, output):
+                return (source, output)
+
+        class FakeRun:
+            output = "out"
+
+            def captured(self):
+                return "captured"
+
+            def helper(self, name):
+                return f"helper:{name}"
+
+        group = kernel("x", "y", helper="frontend", source=lambda run: "histogram capture", uses=("histogram",),
+                       strict_bits=True)
+        self.assertEqual((group.uses, group.strict_bits, group.needs),
+                         (("histogram",), True, test_conformance.REFERENCES))
+        with patch.object(test_conformance, "module", lambda name: Module()):
+            self.assertEqual(group.check(FakeRun()), ("captured", "helper:frontend", "out"))
+            self.assertEqual(group.capture(FakeRun()), ("histogram capture", "out"))
