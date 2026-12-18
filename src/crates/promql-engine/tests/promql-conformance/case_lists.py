@@ -103,19 +103,24 @@ def mad_order(request):
     return mad_cases.ordered(request)
 
 
+def scheduled_order(request):
+    # Prometheus assembles these eight results from a Go map, so their row order changes from run to run.
+    return not request["id"].startswith("scheduled:projection:") or not request["id"].endswith(":fold")
+
+
 # Lists that a dedicated script ran before this table keep its strictness: exact numbers, paired bits and row order.
-# Rows that set ordered=False compare row order only where Prometheus defines it, as the other lists do.
+# Prometheus builds an instant result in a fixed order (groups by their first series present, topk and bottomk by
+# value), so these rows compare it. Rows that set ordered=False compare row order only where upstream's tests do.
 SCRIPTED = dict(ordered=True, exact_numeric=True, strict_bits=True)
 ROWS = [
     Row("cursor", "cursor_calls", ("cases",), **SCRIPTED | {"exact_numeric": False}, construction_errors=False),
     Row("mad", "mad_cases", ("cases",), **SCRIPTED | {"ordered": mad_order}),
     Row("count_values", "count_values_cases", ("cases",), **SCRIPTED | {"ordered": False},
         construction_errors=False),
-    Row("topk", "topk_cases", ("cases",), **SCRIPTED | {"ordered": False}, construction_errors=False),
-    Row("quantile_aggregate", "quantile_aggregate_cases", ("cases",), **SCRIPTED | {"ordered": False},
-        construction_errors=False),
+    Row("topk", "topk_cases", ("cases",), **SCRIPTED, construction_errors=False),
+    Row("quantile_aggregate", "quantile_aggregate_cases", ("cases",), **SCRIPTED, construction_errors=False),
     Row("limit", "limit_cases", ("cases",), arguments=sampler, inputs=("ratio_sampler",),
-        **SCRIPTED | {"ordered": False}, construction_errors=False),
+        **SCRIPTED, construction_errors=False),
     *(Row(f"matrix_reader[{roster}]", "matrix_reader_cases", ("cases",), arguments=lambda _, r=roster: (r,),
           **SCRIPTED) for roster in ("zero", "ordinary", "clipped", "timestamp")),
     *(Row(f"native_matrix[{panel}]", "native_matrix_cases", ("cases",), arguments=lambda _, p=panel: (p,),
@@ -124,7 +129,7 @@ ROWS = [
                     "native-notes", "matrix-copy", "instant-copy", "native-recovery")),
     Row("temporal_quantile", "temporal_quantile_cases", ("cases",), **SCRIPTED),
     Row("temporary_quantile", "temporary_quantile_cases", ("cases",), **SCRIPTED),
-    Row("scheduled_selector", "scheduled_selector_cases", ("cases",), **SCRIPTED | {"ordered": False}),
+    Row("scheduled_selector", "scheduled_selector_cases", ("cases",), **SCRIPTED | {"ordered": scheduled_order}),
     Row("logical_bucket", "logical_bucket_cases", ("cases",), **SCRIPTED, construction_errors=False),
     Row("output_label", "output_label_cases", ("cases",), **SCRIPTED, construction_errors=False),
     Row("scalar_trim", "scalar_trim_cases", ("cases",), **SCRIPTED),
