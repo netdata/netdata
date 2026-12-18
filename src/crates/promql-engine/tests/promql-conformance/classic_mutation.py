@@ -1,6 +1,4 @@
-#!/usr/bin/env python3
 """Qualify reference-based bucket mutations against actual original Go backing states."""
-import argparse
 import hashlib
 import json
 import math
@@ -8,9 +6,10 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from build import directory, scratch_root
+from build import directory
 from classic import compare_outcomes
 from classic_reference import load
+from histogram import kernel_verdict
 
 HERE = Path(__file__).resolve().parent
 
@@ -40,12 +39,13 @@ def quantile_runs(original):
     return cases
 
 
-def qualify(reference, binary):
+def check(reference, binary, *, output):
+    """Replay the quantile runs of a classic capture as mutating calls; a bit difference is reported apart."""
     reference = directory(reference)
     binary = Path(binary).resolve(strict=True)
     original, counts = load(reference)
     cases = quantile_runs(original)
-    task = directory(tempfile.mkdtemp(prefix="classic-mutation-compare-", dir=scratch_root()))
+    task = directory(tempfile.mkdtemp(prefix="classic-mutation-compare-", dir=output))
     payload = [{"id": row["id"], "mode": "classic-mutating-replay", "borrowed": True,
                 "request": {"buckets": row["request"]["buckets"],
                             "quantiles": [op["quantile"] for op in row["request"]["operations"]]}}
@@ -83,16 +83,4 @@ def qualify(reference, binary):
                   reference_sha256=hashlib.sha256((reference / "observations.json").read_bytes()).hexdigest(),
                   observations=observations)
     (task / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(json.dumps({key: report[key] for key in ["cases", "steps", "semantic_pass", "bitwise_pass"]}
-                     | {"failures": len(report["failures"]), "paired_bits": len(report["bit_differences"]),
-                        "evidence": str(task)}), flush=True)
-    return report
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--reference", required=True)
-    parser.add_argument("--binary", required=True)
-    args = parser.parse_args()
-    report = qualify(args.reference, args.binary)
-    raise SystemExit(not report["bitwise_pass"])
+    return kernel_verdict(report, task)

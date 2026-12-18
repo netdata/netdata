@@ -1,7 +1,5 @@
-#!/usr/bin/env python3
 """Capture original classic assertions and independently executed Go helper sequences."""
 import reference_json
-import argparse
 import hashlib
 import json
 import os
@@ -74,19 +72,22 @@ def generate_hook(definitions):
     return hook.encode()
 
 
-def capture(mod_cache, write_input_ledger=False):
+def capture(mod_cache, *, output, write_input_ledger=False):
+    """Capture into a new directory below `output` and return it.
+
+    write_input_ledger rewrites the stored input ledger in the test data; only a person refreshing it passes it.
+    """
     cache = directory(mod_cache)
     source = directory(cache / MODULE)
     inventory(source)
-    parent = scratch_root()
-    task = directory(tempfile.mkdtemp(prefix="classic-capture-", dir=parent))
+    task = directory(tempfile.mkdtemp(prefix="classic-capture-", dir=output))
     private_tmp = task / "tmp"
     private_tmp.mkdir(mode=0o700)
     env = os.environ.copy()
     go = tool_path("go", env)
     env.update(
         GOMODCACHE=str(cache),
-        GOCACHE=str(parent / "go-build"),
+        GOCACHE=str(scratch_root("go-build")),
         GOPROXY="off",
         GOSUMDB="off",
         GOTOOLCHAIN="local",
@@ -97,7 +98,8 @@ def capture(mod_cache, write_input_ledger=False):
         GOTMPDIR=str(private_tmp),
     )
     profile = json.loads(
-        subprocess.check_output([go, "env", "-json", *PROFILE, "GOROOT"], cwd=HERE / "oracle", env=env)
+        subprocess.check_output([go, "env", "-json", *PROFILE, "GOROOT"], cwd=HERE / "oracle", env=env,
+                                timeout=1800)
     )
     goroot = directory(profile.pop("GOROOT"))
     if profile != PROFILE:
@@ -122,7 +124,7 @@ def capture(mod_cache, write_input_ledger=False):
     generator = HERE / "capture/classic_sources.go"
     command = [go, "run", generator, facade, goroot]
     print(f"{HERE / 'oracle'} > {shlex.join(map(str, command))}", flush=True)
-    definitions = json.loads(subprocess.check_output(command, cwd=HERE / "oracle", env=env))
+    definitions = json.loads(subprocess.check_output(command, cwd=HERE / "oracle", env=env, timeout=1800))
     hook = generate_hook(definitions)
     destination = facade / HOOK
     if destination.exists():
@@ -186,15 +188,4 @@ def capture(mod_cache, write_input_ledger=False):
         "output_sha256": hashlib.sha256((task / "observations.json").read_bytes()).hexdigest(),
     }
     (task / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
-    print(json.dumps({"capture": str(task), "counts": counts}), flush=True)
     return task
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mod-cache", required=True, help="existing pinned Go module cache; downloads disabled")
-    parser.add_argument(
-        "--write-input-ledger", action="store_true", help="explicitly extend independent Go source/input bindings"
-    )
-    args = parser.parse_args()
-    capture(args.mod_cache, args.write_input_ledger)

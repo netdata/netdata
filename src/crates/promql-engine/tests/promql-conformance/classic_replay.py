@@ -1,6 +1,4 @@
-#!/usr/bin/env python3
 """Qualify single-call, bounded classic count replay against original Go states."""
-import argparse
 import hashlib
 import json
 import os
@@ -14,6 +12,7 @@ from capture import verify_facade
 from classic_reference import load as load_classic
 from classic_reference import validate_outcome
 from classic_replay_cases import requests
+from histogram import kernel_verdict
 from histogram_capture import COMMIT, MODULE
 from histogram_functions_capture import digest
 from histogram_reference import compare_value, fields, input_ledger
@@ -22,17 +21,19 @@ from numerical_reference import PROFILE
 HERE = Path(__file__).resolve().parent
 
 
-def capture(mod_cache):
+def capture(mod_cache, *, output):
+    """Capture the original single-call supplement into a new directory below `output` and return it."""
     cache = directory(mod_cache)
     source = directory(cache / MODULE)
     manifest = verify_facade(source, source)
     if digest(manifest) != input_ledger()["source_manifest_sha256"]:
         raise ValueError("original replay module pin changed")
-    task = directory(tempfile.mkdtemp(prefix="classic-replay-capture-", dir=scratch_root()))
+    task = directory(tempfile.mkdtemp(prefix="classic-replay-capture-", dir=output))
     env = os.environ.copy()
-    env.update(GOMODCACHE=str(cache), GOCACHE=str(scratch_root() / "go-build"), GOPROXY="off", GOSUMDB="off",
+    env.update(GOMODCACHE=str(cache), GOCACHE=str(scratch_root("go-build")), GOPROXY="off", GOSUMDB="off",
                GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="-mod=readonly", GOAMD64="v1")
-    profile = json.loads(subprocess.check_output(["go", "env", "-json", *PROFILE], cwd=HERE / "oracle", env=env))
+    profile = json.loads(subprocess.check_output(["go", "env", "-json", *PROFILE], cwd=HERE / "oracle", env=env,
+                                                 timeout=1800))
     if profile != PROFILE:
         raise ValueError("original replay runtime changed")
     shutil.copy2(HERE / "capture/classic_replay.go", task / "capture.go")
@@ -62,7 +63,6 @@ def capture(mod_cache):
     (task / "capture-binding.json").write_text(json.dumps(metadata, indent=2) + "\n")
     (task / "source-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     load_supplement(task)
-    print(json.dumps({"original_cases": len(inputs), "capture": str(task)}), flush=True)
     return task
 
 
@@ -179,10 +179,11 @@ def compare_outcomes(cases, output):
             "failures": failures, "bit_differences": differences}
 
 
-def compare(reference, supplement, binary):
+def check(reference, supplement, binary, *, output):
+    """Replay single calls from a classic capture and the supplement; a bit difference is reported apart."""
     cases = single_calls(load_classic(reference)[0]) + load_supplement(supplement)
     binary = Path(binary).resolve(strict=True)
-    task = directory(tempfile.mkdtemp(prefix="classic-replay-compare-", dir=scratch_root()))
+    task = directory(tempfile.mkdtemp(prefix="classic-replay-compare-", dir=output))
     payload = "".join(json.dumps({"id": row["id"], "mode": "classic-replay", "borrowed": True,
                                   "request": row["request"]}, separators=(",", ":")) + "\n" for row in cases)
     (task / "requests.jsonl").write_text(payload)
@@ -194,21 +195,4 @@ def compare(reference, supplement, binary):
     report = compare_outcomes(cases, [json.loads(line) for line in result.stdout.splitlines()])
     report["binary_sha256"] = hashlib.sha256(binary.read_bytes()).hexdigest()
     (task / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(json.dumps({key: value for key, value in report.items() if key not in ("failures", "bit_differences")}
-                     | {"failures": len(report["failures"]), "bit_differences": len(report["bit_differences"]),
-                        "evidence": str(task)}), flush=True)
-    return report
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--reference", required=True, help="unchanged original classic helper capture")
-    parser.add_argument("--supplement", help="existing original operand capture")
-    parser.add_argument("--capture", action="store_true", help="capture original operand inputs first")
-    parser.add_argument("--mod-cache", help="existing pinned Go module cache for capture")
-    parser.add_argument("--binary", required=True, help="existing standalone Rust kernel fixture")
-    args = parser.parse_args()
-    if args.capture == bool(args.supplement) or (args.capture and not args.mod_cache):
-        parser.error("choose --supplement DIR or --capture --mod-cache DIR")
-    supplement = capture(args.mod_cache) if args.capture else args.supplement
-    raise SystemExit(not compare(args.reference, supplement, args.binary)["bitwise_pass"])
+    return kernel_verdict(report, task)
