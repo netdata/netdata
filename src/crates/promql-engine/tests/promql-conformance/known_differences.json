@@ -13,7 +13,7 @@
    "example": null
   },
   "E4": {
-   "description": "Both fail with the same error, but Prometheus also returns the warnings it collected before the error. The engine returns the error without them. Seen with histogram_quantiles and an empty destination label name, and with limit_ratio above 1 whose output series then collide.",
+   "description": "Both fail with the same error, but Prometheus also returns the annotations (warnings and infos) it collected before the error. The engine returns the error without them. Seen with histogram_quantiles and an empty destination label name, and with limit_ratio above 1 whose output series then collide.",
    "example": "-limit_ratio(1.1, {tag=\"x\"}) as a range query, where two series differ only in __name__"
   },
   "E5": {
@@ -1473,6 +1473,14 @@
     "binary-labels:rate:mapped-rate-collision-server-default-2:server-default:d0",
     "binary-labels:rate:mapped-rate-collision-upstream-tests-1:upstream-tests:d0",
     "binary-labels:rate:mapped-rate-collision-upstream-tests-2:upstream-tests:d0"
+   ]
+  },
+  "plural_histogram": {
+   "E4": [
+    "plural:1:19:one-step-range",
+    "plural:1:19:range",
+    "plural:1:61:one-step-range",
+    "plural:1:61:range"
    ]
   },
   "quantile_aggregate": {

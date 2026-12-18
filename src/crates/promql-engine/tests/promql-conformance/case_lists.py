@@ -47,7 +47,8 @@ class Row:
     name: str
     module: str
     producers: tuple
-    # Arguments for every producer, from the named inputs (other captures) the row needs.
+    # Arguments for every producer, from the named inputs (other captures) the row needs, and "upstream", the
+    # Prometheus sources of the capture.
     arguments: Callable = lambda inputs: ()
     inputs: tuple = ()
     # Row order counts for range results always; True or a predicate on the request extends it to instant results.
@@ -56,7 +57,7 @@ class Row:
     exact_numeric: object = "analyze"
     strict_bits: bool = False
     construction_errors: bool = True
-    validator: Callable = None          # replaces the result check of a capture (raw-payload answers)
+    validator: Callable = None          # replaces the result check of a capture (raw payloads, reference checks)
     comparator: Callable = None         # (cases, expected, outcomes) -> report shaped like qualify_outputs
     # The later producers take the first one's cases as `seed` instead of producing them again.
     seeded: bool = False
@@ -82,6 +83,14 @@ def sampler(inputs):
     import ratio_sampler
 
     return ratio_sampler.load_reference(inputs["ratio_sampler"])
+
+
+def checked_answers(module):
+    """The validator a case module declares: checks of Prometheus's answers that the list was built around."""
+    def validate(document):
+        return import_module(module).checked_answers(document)
+
+    return validate
 
 
 def mad_order(request):
@@ -115,6 +124,16 @@ ROWS = [
     Row("logical_bucket", "logical_bucket_cases", ("cases",), **SCRIPTED, construction_errors=False),
     Row("output_label", "output_label_cases", ("cases",), **SCRIPTED, construction_errors=False),
     Row("scalar_trim", "scalar_trim_cases", ("cases",), **SCRIPTED),
+    Row("info", "info_cases", ("cases",), **SCRIPTED | {"ordered": False, "exact_numeric": False},
+        validator=checked_answers("info_cases")),
+    Row("histogram_call", "histogram_call_cases", ("cases", "provider_fault_cases"),
+        **SCRIPTED | {"exact_numeric": False}),
+    Row("plural_histogram", "plural_histogram_cases", ("cases",), **SCRIPTED | {"ordered": False}),
+    Row("streaming_identity", "streaming_identity_cases", ("cases",), **SCRIPTED | {"ordered": False}),
+    Row("streaming_chain", "streaming_chain_cases", ("cases",), **SCRIPTED,
+        validator=checked_answers("streaming_chain_cases")),
+    Row("streaming_numeric", "streaming_numeric_cases", ("cases",), **SCRIPTED,
+        validator=checked_answers("streaming_numeric_cases")),
     # Producers of the same modules that no script ran.
     Row("count_values-unscripted", "count_values_cases", ("lookup_cases", "borrowed_input_cases")),
     Row("topk-unscripted", "topk_cases", ("grouped_input_cases", "capacity_cases", "capacity_timing_cases")),
@@ -343,7 +362,7 @@ def cases(row, inputs):
 
 def capture(row, upstream, inputs, output=None):
     started = time.monotonic()
-    rows = cases(row, inputs)
+    rows = cases(row, inputs | {"upstream": str(directory(upstream))})
     reference = cursor_calls.capture(upstream, rows, subject="case-list", construction_errors=row.construction_errors,
                                      result_validator=row.validator, parent=output, events=False)
     return {"list": row.name, "capture": str(reference), "cases": len(rows),
