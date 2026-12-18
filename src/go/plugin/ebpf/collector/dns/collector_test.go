@@ -186,9 +186,7 @@ func testManagedDNSPublication(t *testing.T) {
 func assertDNSChartTopology(t *testing.T, c *Collector) {
 	t.Helper()
 	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
+	engine := collecttest.NewChartEngine(t, c)
 	attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadFlatten()))
 	require.NoError(t, err)
 	defer attempt.Abort()

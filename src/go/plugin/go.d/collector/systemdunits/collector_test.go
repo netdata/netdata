@@ -6,14 +6,15 @@ package systemdunits
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"os"
-	"path/filepath"
-	"slices"
+	"path"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/coreos/go-systemd/v22/dbus"
@@ -31,7 +32,7 @@ func Test_testDataIsValid(t *testing.T) {
 		"dataConfigJSON": dataConfigJSON,
 		"dataConfigYAML": dataConfigYAML,
 	} {
-		require.NotNil(t, data, name)
+		require.NotEmpty(t, data, name)
 	}
 }
 
@@ -41,32 +42,25 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
-		config   Config
-		wantFail bool
+		include []string
+		wantErr bool
 	}{
-		"success on default config": {
-			config: New().Config,
-		},
-		"success when 'include' option set": {
-			config: Config{
-				Include: []string{"*"},
-			},
-		},
-		"fails when 'include' option not set": {
-			wantFail: true,
-			config:   Config{Include: []string{}},
-		},
+		"default patterns": {include: New().Include},
+		"no patterns":      {include: []string{}, wantErr: true},
+		"invalid pattern":  {include: []string{"ssh[.service"}, wantErr: true},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
+			c := New()
+			c.Include = test.include
 
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
+			err := c.Init(t.Context())
+
+			if test.wantErr {
+				assert.Error(t, err)
 			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+				assert.NoError(t, err)
 			}
 		})
 	}
@@ -74,1066 +68,575 @@ func TestCollector_Init(t *testing.T) {
 
 func TestCollector_Check(t *testing.T) {
 	tests := map[string]struct {
-		prepare  func() *Collector
-		wantFail bool
+		version          int
+		include          string
+		collectUnitFiles bool
+		wantErr          string
 	}{
-		"success on systemd v230+": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.Include = []string{"*"}
-				collr.client = prepareOKClient(230)
-				return collr
-			},
-		},
-		"success on systemd v230-": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.Include = []string{"*"}
-				collr.client = prepareOKClient(220)
-				return collr
-			},
-		},
-		"fails when all unites are filtered": {
-			wantFail: true,
-			prepare: func() *Collector {
-				collr := New()
-				collr.Include = []string{"*.not_exists"}
-				collr.client = prepareOKClient(230)
-				return collr
-			},
-		},
-		"fails on error on connect": {
-			wantFail: true,
-			prepare: func() *Collector {
-				collr := New()
-				collr.client = prepareClientErrOnConnect()
-				return collr
-			},
-		},
-		"fails on error on get manager property": {
-			wantFail: true,
-			prepare: func() *Collector {
-				collr := New()
-				collr.client = prepareClientErrOnGetManagerProperty()
-				return collr
-			},
-		},
-		"fails on error on list units": {
-			wantFail: true,
-			prepare: func() *Collector {
-				collr := New()
-				collr.client = prepareClientErrOnListUnits()
-				return collr
-			},
+		"units match":                  {version: 257, include: "*.service"},
+		"only unit files match":        {version: 257, include: "*.timer", collectUnitFiles: true},
+		"only unit files match on 230": {version: 230, include: "*.timer", collectUnitFiles: true},
+		"nothing matches":              {version: 257, include: "*.timer", wantErr: "no matching units or unit files"},
+		"units match on old systemd":   {version: 229, include: "*.service"},
+		"no unit files on old systemd": {
+			version:          229,
+			include:          "*.timer",
+			collectUnitFiles: true,
+			wantErr:          "no matching units or unit files",
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := test.prepare()
-			require.NoError(t, collr.Init(context.Background()))
+			c := newTestCollector(t, &fakeSystemd{
+				version:   test.version,
+				units:     []dbus.UnitStatus{loadedUnit("ssh.service", "active")},
+				unitFiles: []dbus.UnitFile{installedUnitFile("ssh.service", "enabled")},
+			})
+			c.Include = []string{test.include}
+			c.CollectUnitFiles = test.collectUnitFiles
+			require.NoError(t, c.Init(t.Context()))
 
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
+			err := c.Check(t.Context())
+
+			if test.wantErr != "" {
+				assert.EqualError(t, err, test.wantErr)
 			} else {
-				assert.NoError(t, collr.Check(context.Background()))
+				assert.NoError(t, err)
 			}
 		})
 	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	collr := New()
-	require.NoError(t, collr.Init(context.Background()))
-	assert.NotNil(t, collr.Charts())
-}
-
-func TestCollector_Cleanup(t *testing.T) {
-	collr := New()
-	collr.Include = []string{"*"}
-	client := prepareOKClient(230)
-	collr.client = client
-
-	require.NoError(t, collr.Init(context.Background()))
-	require.NotNil(t, collr.Collect(context.Background()))
-	conn := collr.conn
-	collr.Cleanup(context.Background())
-
-	assert.Nil(t, collr.conn)
-	v, _ := conn.(*mockConn)
-	assert.True(t, v.closeCalled)
 }
 
 func TestCollector_Collect(t *testing.T) {
 	tests := map[string]struct {
-		prepare       func() *Collector
-		wantCollected map[string]int64
+		systemd fakeSystemd
+		config  func(*Config)
+		want    map[string]string
 	}{
-		"success v230+ on collecting all unit type": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.Include = []string{"*"}
-				collr.client = prepareOKClient(230)
-				return collr
+		"default config": {
+			systemd: fakeSystemd{
+				version: 257,
+				units: []dbus.UnitStatus{
+					loadedUnit("ssh.service", "active"),
+					loadedUnit("ssh.socket", "active"),
+				},
+				unitFiles: []dbus.UnitFile{
+					installedUnitFile("ssh.service", "enabled"),
+				},
 			},
-			wantCollected: map[string]int64{
-				"unit_dbus_socket_state_activating":                                0,
-				"unit_dbus_socket_state_active":                                    1,
-				"unit_dbus_socket_state_deactivating":                              0,
-				"unit_dbus_socket_state_failed":                                    0,
-				"unit_dbus_socket_state_inactive":                                  0,
-				"unit_dev-disk-by-uuid-DE44-CEE0_device_state_activating":          0,
-				"unit_dev-disk-by-uuid-DE44-CEE0_device_state_active":              1,
-				"unit_dev-disk-by-uuid-DE44-CEE0_device_state_deactivating":        0,
-				"unit_dev-disk-by-uuid-DE44-CEE0_device_state_failed":              0,
-				"unit_dev-disk-by-uuid-DE44-CEE0_device_state_inactive":            0,
-				"unit_dev-nvme0n1_device_state_activating":                         0,
-				"unit_dev-nvme0n1_device_state_active":                             1,
-				"unit_dev-nvme0n1_device_state_deactivating":                       0,
-				"unit_dev-nvme0n1_device_state_failed":                             0,
-				"unit_dev-nvme0n1_device_state_inactive":                           0,
-				"unit_docker_socket_state_activating":                              0,
-				"unit_docker_socket_state_active":                                  1,
-				"unit_docker_socket_state_deactivating":                            0,
-				"unit_docker_socket_state_failed":                                  0,
-				"unit_docker_socket_state_inactive":                                0,
-				"unit_getty-pre_target_state_activating":                           0,
-				"unit_getty-pre_target_state_active":                               0,
-				"unit_getty-pre_target_state_deactivating":                         0,
-				"unit_getty-pre_target_state_failed":                               0,
-				"unit_getty-pre_target_state_inactive":                             1,
-				"unit_init_scope_state_activating":                                 0,
-				"unit_init_scope_state_active":                                     1,
-				"unit_init_scope_state_deactivating":                               0,
-				"unit_init_scope_state_failed":                                     0,
-				"unit_init_scope_state_inactive":                                   0,
-				"unit_logrotate_timer_state_activating":                            0,
-				"unit_logrotate_timer_state_active":                                1,
-				"unit_logrotate_timer_state_deactivating":                          0,
-				"unit_logrotate_timer_state_failed":                                0,
-				"unit_logrotate_timer_state_inactive":                              0,
-				"unit_lvm2-lvmetad_socket_state_activating":                        0,
-				"unit_lvm2-lvmetad_socket_state_active":                            1,
-				"unit_lvm2-lvmetad_socket_state_deactivating":                      0,
-				"unit_lvm2-lvmetad_socket_state_failed":                            0,
-				"unit_lvm2-lvmetad_socket_state_inactive":                          0,
-				"unit_lvm2-lvmpolld_socket_state_activating":                       0,
-				"unit_lvm2-lvmpolld_socket_state_active":                           1,
-				"unit_lvm2-lvmpolld_socket_state_deactivating":                     0,
-				"unit_lvm2-lvmpolld_socket_state_failed":                           0,
-				"unit_lvm2-lvmpolld_socket_state_inactive":                         0,
-				"unit_man-db_timer_state_activating":                               0,
-				"unit_man-db_timer_state_active":                                   1,
-				"unit_man-db_timer_state_deactivating":                             0,
-				"unit_man-db_timer_state_failed":                                   0,
-				"unit_man-db_timer_state_inactive":                                 0,
-				"unit_org.cups.cupsd_path_state_activating":                        0,
-				"unit_org.cups.cupsd_path_state_active":                            1,
-				"unit_org.cups.cupsd_path_state_deactivating":                      0,
-				"unit_org.cups.cupsd_path_state_failed":                            0,
-				"unit_org.cups.cupsd_path_state_inactive":                          0,
-				"unit_pamac-cleancache_timer_state_activating":                     0,
-				"unit_pamac-cleancache_timer_state_active":                         1,
-				"unit_pamac-cleancache_timer_state_deactivating":                   0,
-				"unit_pamac-cleancache_timer_state_failed":                         0,
-				"unit_pamac-cleancache_timer_state_inactive":                       0,
-				"unit_pamac-mirrorlist_timer_state_activating":                     0,
-				"unit_pamac-mirrorlist_timer_state_active":                         1,
-				"unit_pamac-mirrorlist_timer_state_deactivating":                   0,
-				"unit_pamac-mirrorlist_timer_state_failed":                         0,
-				"unit_pamac-mirrorlist_timer_state_inactive":                       0,
-				"unit_proc-sys-fs-binfmt_misc_automount_state_activating":          0,
-				"unit_proc-sys-fs-binfmt_misc_automount_state_active":              1,
-				"unit_proc-sys-fs-binfmt_misc_automount_state_deactivating":        0,
-				"unit_proc-sys-fs-binfmt_misc_automount_state_failed":              0,
-				"unit_proc-sys-fs-binfmt_misc_automount_state_inactive":            0,
-				"unit_remote-fs-pre_target_state_activating":                       0,
-				"unit_remote-fs-pre_target_state_active":                           0,
-				"unit_remote-fs-pre_target_state_deactivating":                     0,
-				"unit_remote-fs-pre_target_state_failed":                           0,
-				"unit_remote-fs-pre_target_state_inactive":                         1,
-				"unit_rpc_pipefs_target_state_activating":                          0,
-				"unit_rpc_pipefs_target_state_active":                              0,
-				"unit_rpc_pipefs_target_state_deactivating":                        0,
-				"unit_rpc_pipefs_target_state_failed":                              0,
-				"unit_rpc_pipefs_target_state_inactive":                            1,
-				"unit_run-user-1000-gvfs_mount_state_activating":                   0,
-				"unit_run-user-1000-gvfs_mount_state_active":                       1,
-				"unit_run-user-1000-gvfs_mount_state_deactivating":                 0,
-				"unit_run-user-1000-gvfs_mount_state_failed":                       0,
-				"unit_run-user-1000-gvfs_mount_state_inactive":                     0,
-				"unit_run-user-1000_mount_state_activating":                        0,
-				"unit_run-user-1000_mount_state_active":                            1,
-				"unit_run-user-1000_mount_state_deactivating":                      0,
-				"unit_run-user-1000_mount_state_failed":                            0,
-				"unit_run-user-1000_mount_state_inactive":                          0,
-				"unit_session-1_scope_state_activating":                            0,
-				"unit_session-1_scope_state_active":                                1,
-				"unit_session-1_scope_state_deactivating":                          0,
-				"unit_session-1_scope_state_failed":                                0,
-				"unit_session-1_scope_state_inactive":                              0,
-				"unit_session-2_scope_state_activating":                            0,
-				"unit_session-2_scope_state_active":                                1,
-				"unit_session-2_scope_state_deactivating":                          0,
-				"unit_session-2_scope_state_failed":                                0,
-				"unit_session-2_scope_state_inactive":                              0,
-				"unit_session-3_scope_state_activating":                            0,
-				"unit_session-3_scope_state_active":                                1,
-				"unit_session-3_scope_state_deactivating":                          0,
-				"unit_session-3_scope_state_failed":                                0,
-				"unit_session-3_scope_state_inactive":                              0,
-				"unit_session-6_scope_state_activating":                            0,
-				"unit_session-6_scope_state_active":                                1,
-				"unit_session-6_scope_state_deactivating":                          0,
-				"unit_session-6_scope_state_failed":                                0,
-				"unit_session-6_scope_state_inactive":                              0,
-				"unit_shadow_timer_state_activating":                               0,
-				"unit_shadow_timer_state_active":                                   1,
-				"unit_shadow_timer_state_deactivating":                             0,
-				"unit_shadow_timer_state_failed":                                   0,
-				"unit_shadow_timer_state_inactive":                                 0,
-				"unit_sound_target_state_activating":                               0,
-				"unit_sound_target_state_active":                                   1,
-				"unit_sound_target_state_deactivating":                             0,
-				"unit_sound_target_state_failed":                                   0,
-				"unit_sound_target_state_inactive":                                 0,
-				"unit_sys-devices-virtual-net-loopback1_device_state_activating":   0,
-				"unit_sys-devices-virtual-net-loopback1_device_state_active":       1,
-				"unit_sys-devices-virtual-net-loopback1_device_state_deactivating": 0,
-				"unit_sys-devices-virtual-net-loopback1_device_state_failed":       0,
-				"unit_sys-devices-virtual-net-loopback1_device_state_inactive":     0,
-				"unit_sys-module-fuse_device_state_activating":                     0,
-				"unit_sys-module-fuse_device_state_active":                         1,
-				"unit_sys-module-fuse_device_state_deactivating":                   0,
-				"unit_sys-module-fuse_device_state_failed":                         0,
-				"unit_sys-module-fuse_device_state_inactive":                       0,
-				"unit_sysinit_target_state_activating":                             0,
-				"unit_sysinit_target_state_active":                                 1,
-				"unit_sysinit_target_state_deactivating":                           0,
-				"unit_sysinit_target_state_failed":                                 0,
-				"unit_sysinit_target_state_inactive":                               0,
-				"unit_system-getty_slice_state_activating":                         0,
-				"unit_system-getty_slice_state_active":                             1,
-				"unit_system-getty_slice_state_deactivating":                       0,
-				"unit_system-getty_slice_state_failed":                             0,
-				"unit_system-getty_slice_state_inactive":                           0,
-				"unit_system-netctl_slice_state_activating":                        0,
-				"unit_system-netctl_slice_state_active":                            1,
-				"unit_system-netctl_slice_state_deactivating":                      0,
-				"unit_system-netctl_slice_state_failed":                            0,
-				"unit_system-netctl_slice_state_inactive":                          0,
-				"unit_system-systemd-fsck_slice_state_activating":                  0,
-				"unit_system-systemd-fsck_slice_state_active":                      1,
-				"unit_system-systemd-fsck_slice_state_deactivating":                0,
-				"unit_system-systemd-fsck_slice_state_failed":                      0,
-				"unit_system-systemd-fsck_slice_state_inactive":                    0,
-				"unit_system_slice_state_activating":                               0,
-				"unit_system_slice_state_active":                                   1,
-				"unit_system_slice_state_deactivating":                             0,
-				"unit_system_slice_state_failed":                                   0,
-				"unit_system_slice_state_inactive":                                 0,
-				"unit_systemd-ask-password-console_path_state_activating":          0,
-				"unit_systemd-ask-password-console_path_state_active":              1,
-				"unit_systemd-ask-password-console_path_state_deactivating":        0,
-				"unit_systemd-ask-password-console_path_state_failed":              0,
-				"unit_systemd-ask-password-console_path_state_inactive":            0,
-				"unit_systemd-ask-password-wall_path_state_activating":             0,
-				"unit_systemd-ask-password-wall_path_state_active":                 1,
-				"unit_systemd-ask-password-wall_path_state_deactivating":           0,
-				"unit_systemd-ask-password-wall_path_state_failed":                 0,
-				"unit_systemd-ask-password-wall_path_state_inactive":               0,
-				"unit_systemd-ask-password-wall_service_state_activating":          0,
-				"unit_systemd-ask-password-wall_service_state_active":              0,
-				"unit_systemd-ask-password-wall_service_state_deactivating":        0,
-				"unit_systemd-ask-password-wall_service_state_failed":              0,
-				"unit_systemd-ask-password-wall_service_state_inactive":            1,
-				"unit_systemd-fsck-root_service_state_activating":                  0,
-				"unit_systemd-fsck-root_service_state_active":                      0,
-				"unit_systemd-fsck-root_service_state_deactivating":                0,
-				"unit_systemd-fsck-root_service_state_failed":                      0,
-				"unit_systemd-fsck-root_service_state_inactive":                    1,
-				"unit_systemd-udevd-kernel_socket_state_activating":                0,
-				"unit_systemd-udevd-kernel_socket_state_active":                    1,
-				"unit_systemd-udevd-kernel_socket_state_deactivating":              0,
-				"unit_systemd-udevd-kernel_socket_state_failed":                    0,
-				"unit_systemd-udevd-kernel_socket_state_inactive":                  0,
-				"unit_tmp_mount_state_activating":                                  0,
-				"unit_tmp_mount_state_active":                                      1,
-				"unit_tmp_mount_state_deactivating":                                0,
-				"unit_tmp_mount_state_failed":                                      0,
-				"unit_tmp_mount_state_inactive":                                    0,
-				"unit_user-runtime-dir@1000_service_state_activating":              0,
-				"unit_user-runtime-dir@1000_service_state_active":                  1,
-				"unit_user-runtime-dir@1000_service_state_deactivating":            0,
-				"unit_user-runtime-dir@1000_service_state_failed":                  0,
-				"unit_user-runtime-dir@1000_service_state_inactive":                0,
-				"unit_user@1000_service_state_activating":                          0,
-				"unit_user@1000_service_state_active":                              1,
-				"unit_user@1000_service_state_deactivating":                        0,
-				"unit_user@1000_service_state_failed":                              0,
-				"unit_user@1000_service_state_inactive":                            0,
-				"unit_user_slice_state_activating":                                 0,
-				"unit_user_slice_state_active":                                     1,
-				"unit_user_slice_state_deactivating":                               0,
-				"unit_user_slice_state_failed":                                     0,
-				"unit_user_slice_state_inactive":                                   0,
-				"unit_var-lib-nfs-rpc_pipefs_mount_state_activating":               0,
-				"unit_var-lib-nfs-rpc_pipefs_mount_state_active":                   0,
-				"unit_var-lib-nfs-rpc_pipefs_mount_state_deactivating":             0,
-				"unit_var-lib-nfs-rpc_pipefs_mount_state_failed":                   0,
-				"unit_var-lib-nfs-rpc_pipefs_mount_state_inactive":                 1,
+			want: map[string]string{
+				"ssh.service": "active",
 			},
 		},
-		"success v230+ on collecting all unit type with skip transient": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.Include = []string{"*"}
-				collr.SkipTransient = true
-				collr.client = prepareOKClient(230)
-				return collr
+		"all unit types": {
+			systemd: fakeSystemd{
+				version: 257,
+				units: []dbus.UnitStatus{
+					loadedUnit("a.service", "active"),
+					loadedUnit("a.socket", "inactive"),
+					loadedUnit("a.target", "activating"),
+					loadedUnit("a.path", "deactivating"),
+					loadedUnit("a.device", "failed"),
+					loadedUnit("a.mount", "active"),
+					loadedUnit("a.automount", "active"),
+					loadedUnit("a.swap", "active"),
+					loadedUnit("a.timer", "active"),
+					loadedUnit("a.scope", "active"),
+					loadedUnit("a.slice", "active"),
+				},
 			},
-			wantCollected: map[string]int64{
-				"unit_systemd-ask-password-wall_service_state_activating":   0,
-				"unit_systemd-ask-password-wall_service_state_active":       0,
-				"unit_systemd-ask-password-wall_service_state_deactivating": 0,
-				"unit_systemd-ask-password-wall_service_state_failed":       0,
-				"unit_systemd-ask-password-wall_service_state_inactive":     1,
-				"unit_systemd-fsck-root_service_state_activating":           0,
-				"unit_systemd-fsck-root_service_state_active":               0,
-				"unit_systemd-fsck-root_service_state_deactivating":         0,
-				"unit_systemd-fsck-root_service_state_failed":               0,
-				"unit_systemd-fsck-root_service_state_inactive":             1,
-				"unit_user-runtime-dir@1000_service_state_activating":       0,
-				"unit_user-runtime-dir@1000_service_state_active":           1,
-				"unit_user-runtime-dir@1000_service_state_deactivating":     0,
-				"unit_user-runtime-dir@1000_service_state_failed":           0,
-				"unit_user-runtime-dir@1000_service_state_inactive":         0,
-				"unit_user@1000_service_state_activating":                   0,
-				"unit_user@1000_service_state_active":                       1,
-				"unit_user@1000_service_state_deactivating":                 0,
-				"unit_user@1000_service_state_failed":                       0,
-				"unit_user@1000_service_state_inactive":                     0,
-			},
-		},
-		"success v230- on collecting all unit types": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.Include = []string{"*"}
-				collr.client = prepareOKClient(220)
-				return collr
-			},
-			wantCollected: map[string]int64{
-				"unit_dbus_socket_state_activating":                                0,
-				"unit_dbus_socket_state_active":                                    1,
-				"unit_dbus_socket_state_deactivating":                              0,
-				"unit_dbus_socket_state_failed":                                    0,
-				"unit_dbus_socket_state_inactive":                                  0,
-				"unit_dev-disk-by-uuid-DE44-CEE0_device_state_activating":          0,
-				"unit_dev-disk-by-uuid-DE44-CEE0_device_state_active":              1,
-				"unit_dev-disk-by-uuid-DE44-CEE0_device_state_deactivating":        0,
-				"unit_dev-disk-by-uuid-DE44-CEE0_device_state_failed":              0,
-				"unit_dev-disk-by-uuid-DE44-CEE0_device_state_inactive":            0,
-				"unit_dev-nvme0n1_device_state_activating":                         0,
-				"unit_dev-nvme0n1_device_state_active":                             1,
-				"unit_dev-nvme0n1_device_state_deactivating":                       0,
-				"unit_dev-nvme0n1_device_state_failed":                             0,
-				"unit_dev-nvme0n1_device_state_inactive":                           0,
-				"unit_docker_socket_state_activating":                              0,
-				"unit_docker_socket_state_active":                                  1,
-				"unit_docker_socket_state_deactivating":                            0,
-				"unit_docker_socket_state_failed":                                  0,
-				"unit_docker_socket_state_inactive":                                0,
-				"unit_getty-pre_target_state_activating":                           0,
-				"unit_getty-pre_target_state_active":                               0,
-				"unit_getty-pre_target_state_deactivating":                         0,
-				"unit_getty-pre_target_state_failed":                               0,
-				"unit_getty-pre_target_state_inactive":                             1,
-				"unit_init_scope_state_activating":                                 0,
-				"unit_init_scope_state_active":                                     1,
-				"unit_init_scope_state_deactivating":                               0,
-				"unit_init_scope_state_failed":                                     0,
-				"unit_init_scope_state_inactive":                                   0,
-				"unit_logrotate_timer_state_activating":                            0,
-				"unit_logrotate_timer_state_active":                                1,
-				"unit_logrotate_timer_state_deactivating":                          0,
-				"unit_logrotate_timer_state_failed":                                0,
-				"unit_logrotate_timer_state_inactive":                              0,
-				"unit_lvm2-lvmetad_socket_state_activating":                        0,
-				"unit_lvm2-lvmetad_socket_state_active":                            1,
-				"unit_lvm2-lvmetad_socket_state_deactivating":                      0,
-				"unit_lvm2-lvmetad_socket_state_failed":                            0,
-				"unit_lvm2-lvmetad_socket_state_inactive":                          0,
-				"unit_lvm2-lvmpolld_socket_state_activating":                       0,
-				"unit_lvm2-lvmpolld_socket_state_active":                           1,
-				"unit_lvm2-lvmpolld_socket_state_deactivating":                     0,
-				"unit_lvm2-lvmpolld_socket_state_failed":                           0,
-				"unit_lvm2-lvmpolld_socket_state_inactive":                         0,
-				"unit_man-db_timer_state_activating":                               0,
-				"unit_man-db_timer_state_active":                                   1,
-				"unit_man-db_timer_state_deactivating":                             0,
-				"unit_man-db_timer_state_failed":                                   0,
-				"unit_man-db_timer_state_inactive":                                 0,
-				"unit_org.cups.cupsd_path_state_activating":                        0,
-				"unit_org.cups.cupsd_path_state_active":                            1,
-				"unit_org.cups.cupsd_path_state_deactivating":                      0,
-				"unit_org.cups.cupsd_path_state_failed":                            0,
-				"unit_org.cups.cupsd_path_state_inactive":                          0,
-				"unit_pamac-cleancache_timer_state_activating":                     0,
-				"unit_pamac-cleancache_timer_state_active":                         1,
-				"unit_pamac-cleancache_timer_state_deactivating":                   0,
-				"unit_pamac-cleancache_timer_state_failed":                         0,
-				"unit_pamac-cleancache_timer_state_inactive":                       0,
-				"unit_pamac-mirrorlist_timer_state_activating":                     0,
-				"unit_pamac-mirrorlist_timer_state_active":                         1,
-				"unit_pamac-mirrorlist_timer_state_deactivating":                   0,
-				"unit_pamac-mirrorlist_timer_state_failed":                         0,
-				"unit_pamac-mirrorlist_timer_state_inactive":                       0,
-				"unit_proc-sys-fs-binfmt_misc_automount_state_activating":          0,
-				"unit_proc-sys-fs-binfmt_misc_automount_state_active":              1,
-				"unit_proc-sys-fs-binfmt_misc_automount_state_deactivating":        0,
-				"unit_proc-sys-fs-binfmt_misc_automount_state_failed":              0,
-				"unit_proc-sys-fs-binfmt_misc_automount_state_inactive":            0,
-				"unit_remote-fs-pre_target_state_activating":                       0,
-				"unit_remote-fs-pre_target_state_active":                           0,
-				"unit_remote-fs-pre_target_state_deactivating":                     0,
-				"unit_remote-fs-pre_target_state_failed":                           0,
-				"unit_remote-fs-pre_target_state_inactive":                         1,
-				"unit_rpc_pipefs_target_state_activating":                          0,
-				"unit_rpc_pipefs_target_state_active":                              0,
-				"unit_rpc_pipefs_target_state_deactivating":                        0,
-				"unit_rpc_pipefs_target_state_failed":                              0,
-				"unit_rpc_pipefs_target_state_inactive":                            1,
-				"unit_run-user-1000-gvfs_mount_state_activating":                   0,
-				"unit_run-user-1000-gvfs_mount_state_active":                       1,
-				"unit_run-user-1000-gvfs_mount_state_deactivating":                 0,
-				"unit_run-user-1000-gvfs_mount_state_failed":                       0,
-				"unit_run-user-1000-gvfs_mount_state_inactive":                     0,
-				"unit_run-user-1000_mount_state_activating":                        0,
-				"unit_run-user-1000_mount_state_active":                            1,
-				"unit_run-user-1000_mount_state_deactivating":                      0,
-				"unit_run-user-1000_mount_state_failed":                            0,
-				"unit_run-user-1000_mount_state_inactive":                          0,
-				"unit_session-1_scope_state_activating":                            0,
-				"unit_session-1_scope_state_active":                                1,
-				"unit_session-1_scope_state_deactivating":                          0,
-				"unit_session-1_scope_state_failed":                                0,
-				"unit_session-1_scope_state_inactive":                              0,
-				"unit_session-2_scope_state_activating":                            0,
-				"unit_session-2_scope_state_active":                                1,
-				"unit_session-2_scope_state_deactivating":                          0,
-				"unit_session-2_scope_state_failed":                                0,
-				"unit_session-2_scope_state_inactive":                              0,
-				"unit_session-3_scope_state_activating":                            0,
-				"unit_session-3_scope_state_active":                                1,
-				"unit_session-3_scope_state_deactivating":                          0,
-				"unit_session-3_scope_state_failed":                                0,
-				"unit_session-3_scope_state_inactive":                              0,
-				"unit_session-6_scope_state_activating":                            0,
-				"unit_session-6_scope_state_active":                                1,
-				"unit_session-6_scope_state_deactivating":                          0,
-				"unit_session-6_scope_state_failed":                                0,
-				"unit_session-6_scope_state_inactive":                              0,
-				"unit_shadow_timer_state_activating":                               0,
-				"unit_shadow_timer_state_active":                                   1,
-				"unit_shadow_timer_state_deactivating":                             0,
-				"unit_shadow_timer_state_failed":                                   0,
-				"unit_shadow_timer_state_inactive":                                 0,
-				"unit_sound_target_state_activating":                               0,
-				"unit_sound_target_state_active":                                   1,
-				"unit_sound_target_state_deactivating":                             0,
-				"unit_sound_target_state_failed":                                   0,
-				"unit_sound_target_state_inactive":                                 0,
-				"unit_sys-devices-virtual-net-loopback1_device_state_activating":   0,
-				"unit_sys-devices-virtual-net-loopback1_device_state_active":       1,
-				"unit_sys-devices-virtual-net-loopback1_device_state_deactivating": 0,
-				"unit_sys-devices-virtual-net-loopback1_device_state_failed":       0,
-				"unit_sys-devices-virtual-net-loopback1_device_state_inactive":     0,
-				"unit_sys-module-fuse_device_state_activating":                     0,
-				"unit_sys-module-fuse_device_state_active":                         1,
-				"unit_sys-module-fuse_device_state_deactivating":                   0,
-				"unit_sys-module-fuse_device_state_failed":                         0,
-				"unit_sys-module-fuse_device_state_inactive":                       0,
-				"unit_sysinit_target_state_activating":                             0,
-				"unit_sysinit_target_state_active":                                 1,
-				"unit_sysinit_target_state_deactivating":                           0,
-				"unit_sysinit_target_state_failed":                                 0,
-				"unit_sysinit_target_state_inactive":                               0,
-				"unit_system-getty_slice_state_activating":                         0,
-				"unit_system-getty_slice_state_active":                             1,
-				"unit_system-getty_slice_state_deactivating":                       0,
-				"unit_system-getty_slice_state_failed":                             0,
-				"unit_system-getty_slice_state_inactive":                           0,
-				"unit_system-netctl_slice_state_activating":                        0,
-				"unit_system-netctl_slice_state_active":                            1,
-				"unit_system-netctl_slice_state_deactivating":                      0,
-				"unit_system-netctl_slice_state_failed":                            0,
-				"unit_system-netctl_slice_state_inactive":                          0,
-				"unit_system-systemd-fsck_slice_state_activating":                  0,
-				"unit_system-systemd-fsck_slice_state_active":                      1,
-				"unit_system-systemd-fsck_slice_state_deactivating":                0,
-				"unit_system-systemd-fsck_slice_state_failed":                      0,
-				"unit_system-systemd-fsck_slice_state_inactive":                    0,
-				"unit_system_slice_state_activating":                               0,
-				"unit_system_slice_state_active":                                   1,
-				"unit_system_slice_state_deactivating":                             0,
-				"unit_system_slice_state_failed":                                   0,
-				"unit_system_slice_state_inactive":                                 0,
-				"unit_systemd-ask-password-console_path_state_activating":          0,
-				"unit_systemd-ask-password-console_path_state_active":              1,
-				"unit_systemd-ask-password-console_path_state_deactivating":        0,
-				"unit_systemd-ask-password-console_path_state_failed":              0,
-				"unit_systemd-ask-password-console_path_state_inactive":            0,
-				"unit_systemd-ask-password-wall_path_state_activating":             0,
-				"unit_systemd-ask-password-wall_path_state_active":                 1,
-				"unit_systemd-ask-password-wall_path_state_deactivating":           0,
-				"unit_systemd-ask-password-wall_path_state_failed":                 0,
-				"unit_systemd-ask-password-wall_path_state_inactive":               0,
-				"unit_systemd-ask-password-wall_service_state_activating":          0,
-				"unit_systemd-ask-password-wall_service_state_active":              0,
-				"unit_systemd-ask-password-wall_service_state_deactivating":        0,
-				"unit_systemd-ask-password-wall_service_state_failed":              0,
-				"unit_systemd-ask-password-wall_service_state_inactive":            1,
-				"unit_systemd-fsck-root_service_state_activating":                  0,
-				"unit_systemd-fsck-root_service_state_active":                      0,
-				"unit_systemd-fsck-root_service_state_deactivating":                0,
-				"unit_systemd-fsck-root_service_state_failed":                      0,
-				"unit_systemd-fsck-root_service_state_inactive":                    1,
-				"unit_systemd-udevd-kernel_socket_state_activating":                0,
-				"unit_systemd-udevd-kernel_socket_state_active":                    1,
-				"unit_systemd-udevd-kernel_socket_state_deactivating":              0,
-				"unit_systemd-udevd-kernel_socket_state_failed":                    0,
-				"unit_systemd-udevd-kernel_socket_state_inactive":                  0,
-				"unit_tmp_mount_state_activating":                                  0,
-				"unit_tmp_mount_state_active":                                      1,
-				"unit_tmp_mount_state_deactivating":                                0,
-				"unit_tmp_mount_state_failed":                                      0,
-				"unit_tmp_mount_state_inactive":                                    0,
-				"unit_user-runtime-dir@1000_service_state_activating":              0,
-				"unit_user-runtime-dir@1000_service_state_active":                  1,
-				"unit_user-runtime-dir@1000_service_state_deactivating":            0,
-				"unit_user-runtime-dir@1000_service_state_failed":                  0,
-				"unit_user-runtime-dir@1000_service_state_inactive":                0,
-				"unit_user@1000_service_state_activating":                          0,
-				"unit_user@1000_service_state_active":                              1,
-				"unit_user@1000_service_state_deactivating":                        0,
-				"unit_user@1000_service_state_failed":                              0,
-				"unit_user@1000_service_state_inactive":                            0,
-				"unit_user_slice_state_activating":                                 0,
-				"unit_user_slice_state_active":                                     1,
-				"unit_user_slice_state_deactivating":                               0,
-				"unit_user_slice_state_failed":                                     0,
-				"unit_user_slice_state_inactive":                                   0,
-				"unit_var-lib-nfs-rpc_pipefs_mount_state_activating":               0,
-				"unit_var-lib-nfs-rpc_pipefs_mount_state_active":                   0,
-				"unit_var-lib-nfs-rpc_pipefs_mount_state_deactivating":             0,
-				"unit_var-lib-nfs-rpc_pipefs_mount_state_failed":                   0,
-				"unit_var-lib-nfs-rpc_pipefs_mount_state_inactive":                 1,
+			config: func(c *Config) { c.Include = []string{"*"} },
+			want: map[string]string{
+				"a.service":   "active",
+				"a.socket":    "inactive",
+				"a.target":    "activating",
+				"a.path":      "deactivating",
+				"a.device":    "failed",
+				"a.mount":     "active",
+				"a.automount": "active",
+				"a.swap":      "active",
+				"a.timer":     "active",
+				"a.scope":     "active",
+				"a.slice":     "active",
 			},
 		},
-		"success v230+ on collecting only 'service' units": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.Include = []string{"*.service"}
-				collr.client = prepareOKClient(230)
-				return collr
+		"units that are not loaded": {
+			systemd: fakeSystemd{
+				version: 257,
+				units: []dbus.UnitStatus{
+					{Name: "httpd.service", LoadState: "not-found", ActiveState: "inactive"},
+					{Name: "x11.service", LoadState: "masked", ActiveState: "inactive"},
+					loadedUnit("ssh.service", "active"),
+				},
 			},
-			wantCollected: map[string]int64{
-				"unit_systemd-ask-password-wall_service_state_activating":   0,
-				"unit_systemd-ask-password-wall_service_state_active":       0,
-				"unit_systemd-ask-password-wall_service_state_deactivating": 0,
-				"unit_systemd-ask-password-wall_service_state_failed":       0,
-				"unit_systemd-ask-password-wall_service_state_inactive":     1,
-				"unit_systemd-fsck-root_service_state_activating":           0,
-				"unit_systemd-fsck-root_service_state_active":               0,
-				"unit_systemd-fsck-root_service_state_deactivating":         0,
-				"unit_systemd-fsck-root_service_state_failed":               0,
-				"unit_systemd-fsck-root_service_state_inactive":             1,
-				"unit_user-runtime-dir@1000_service_state_activating":       0,
-				"unit_user-runtime-dir@1000_service_state_active":           1,
-				"unit_user-runtime-dir@1000_service_state_deactivating":     0,
-				"unit_user-runtime-dir@1000_service_state_failed":           0,
-				"unit_user-runtime-dir@1000_service_state_inactive":         0,
-				"unit_user@1000_service_state_activating":                   0,
-				"unit_user@1000_service_state_active":                       1,
-				"unit_user@1000_service_state_deactivating":                 0,
-				"unit_user@1000_service_state_failed":                       0,
-				"unit_user@1000_service_state_inactive":                     0,
+			want: map[string]string{
+				"ssh.service": "active",
 			},
 		},
-		"success v230- on collecting only 'service' units": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.Include = []string{"*.service"}
-				collr.client = prepareOKClient(220)
-				return collr
+		"escaped and dotted names": {
+			systemd: fakeSystemd{
+				version: 257,
+				units: []dbus.UnitStatus{
+					loadedUnit(`dev-disk-by\x2duuid-DE44\x2dCEE0.device`, "active"),
+					loadedUnit("org.cups.cupsd.path", "active"),
+				},
+				unitFiles: []dbus.UnitFile{
+					installedUnitFile(`system-systemd\x2dfsck.slice`, "static"),
+				},
 			},
-			wantCollected: map[string]int64{
-				"unit_systemd-ask-password-wall_service_state_activating":   0,
-				"unit_systemd-ask-password-wall_service_state_active":       0,
-				"unit_systemd-ask-password-wall_service_state_deactivating": 0,
-				"unit_systemd-ask-password-wall_service_state_failed":       0,
-				"unit_systemd-ask-password-wall_service_state_inactive":     1,
-				"unit_systemd-fsck-root_service_state_activating":           0,
-				"unit_systemd-fsck-root_service_state_active":               0,
-				"unit_systemd-fsck-root_service_state_deactivating":         0,
-				"unit_systemd-fsck-root_service_state_failed":               0,
-				"unit_systemd-fsck-root_service_state_inactive":             1,
-				"unit_user-runtime-dir@1000_service_state_activating":       0,
-				"unit_user-runtime-dir@1000_service_state_active":           1,
-				"unit_user-runtime-dir@1000_service_state_deactivating":     0,
-				"unit_user-runtime-dir@1000_service_state_failed":           0,
-				"unit_user-runtime-dir@1000_service_state_inactive":         0,
-				"unit_user@1000_service_state_activating":                   0,
-				"unit_user@1000_service_state_active":                       1,
-				"unit_user@1000_service_state_deactivating":                 0,
-				"unit_user@1000_service_state_failed":                       0,
-				"unit_user@1000_service_state_inactive":                     0,
+			config: func(c *Config) {
+				c.Include = []string{"*"}
+				c.CollectUnitFiles = true
+				c.IncludeUnitFiles = []string{"*"}
+			},
+			want: map[string]string{
+				"dev-disk-by-uuid-DE44-CEE0.device":   "active",
+				"org.cups.cupsd.path":                 "active",
+				"unit file system-systemd-fsck.slice": "static",
 			},
 		},
-		"success v230+ on collecting only 'service' units and files": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.Include = []string{"*.service"}
-				collr.IncludeUnitFiles = []string{"*.service", "*.slice"}
-				collr.CollectUnitFiles = true
-				collr.client = prepareOKClient(230)
-				return collr
+		"transient units skipped": {
+			systemd: fakeSystemd{
+				version: 257,
+				units: []dbus.UnitStatus{
+					loadedUnit("ssh.service", "active"),
+					loadedUnit(`systemd-fsck@dev-disk-by\x2duuid-DE44.service`, "active"),
+					loadedUnit("run-u42.service", "active"),
+					loadedUnit(`my\x2djob.service`, "active"),
+				},
+				transient: []string{"run-u42.service", `my\x2djob.service`},
 			},
-			wantCollected: map[string]int64{
-				"unit_file_/lib/systemd/system/machine.slice_state_alias":                             0,
-				"unit_file_/lib/systemd/system/machine.slice_state_bad":                               0,
-				"unit_file_/lib/systemd/system/machine.slice_state_disabled":                          0,
-				"unit_file_/lib/systemd/system/machine.slice_state_enabled":                           0,
-				"unit_file_/lib/systemd/system/machine.slice_state_enabled-runtime":                   0,
-				"unit_file_/lib/systemd/system/machine.slice_state_generated":                         0,
-				"unit_file_/lib/systemd/system/machine.slice_state_indirect":                          0,
-				"unit_file_/lib/systemd/system/machine.slice_state_linked":                            0,
-				"unit_file_/lib/systemd/system/machine.slice_state_linked-runtime":                    0,
-				"unit_file_/lib/systemd/system/machine.slice_state_masked":                            0,
-				"unit_file_/lib/systemd/system/machine.slice_state_masked-runtime":                    0,
-				"unit_file_/lib/systemd/system/machine.slice_state_static":                            1,
-				"unit_file_/lib/systemd/system/machine.slice_state_transient":                         0,
-				"unit_file_/lib/systemd/system/system-systemd-cryptsetup.slice_state_alias":           0,
-				"unit_file_/lib/systemd/system/system-systemd-cryptsetup.slice_state_bad":             0,
-				"unit_file_/lib/systemd/system/system-systemd-cryptsetup.slice_state_disabled":        0,
-				"unit_file_/lib/systemd/system/system-systemd-cryptsetup.slice_state_enabled":         0,
-				"unit_file_/lib/systemd/system/system-systemd-cryptsetup.slice_state_enabled-runtime": 0,
-				"unit_file_/lib/systemd/system/system-systemd-cryptsetup.slice_state_generated":       0,
-				"unit_file_/lib/systemd/system/system-systemd-cryptsetup.slice_state_indirect":        0,
-				"unit_file_/lib/systemd/system/system-systemd-cryptsetup.slice_state_linked":          0,
-				"unit_file_/lib/systemd/system/system-systemd-cryptsetup.slice_state_linked-runtime":  0,
-				"unit_file_/lib/systemd/system/system-systemd-cryptsetup.slice_state_masked":          0,
-				"unit_file_/lib/systemd/system/system-systemd-cryptsetup.slice_state_masked-runtime":  0,
-				"unit_file_/lib/systemd/system/system-systemd-cryptsetup.slice_state_static":          1,
-				"unit_file_/lib/systemd/system/system-systemd-cryptsetup.slice_state_transient":       0,
-				"unit_file_/lib/systemd/system/user.slice_state_alias":                                0,
-				"unit_file_/lib/systemd/system/user.slice_state_bad":                                  0,
-				"unit_file_/lib/systemd/system/user.slice_state_disabled":                             0,
-				"unit_file_/lib/systemd/system/user.slice_state_enabled":                              0,
-				"unit_file_/lib/systemd/system/user.slice_state_enabled-runtime":                      0,
-				"unit_file_/lib/systemd/system/user.slice_state_generated":                            0,
-				"unit_file_/lib/systemd/system/user.slice_state_indirect":                             0,
-				"unit_file_/lib/systemd/system/user.slice_state_linked":                               0,
-				"unit_file_/lib/systemd/system/user.slice_state_linked-runtime":                       0,
-				"unit_file_/lib/systemd/system/user.slice_state_masked":                               0,
-				"unit_file_/lib/systemd/system/user.slice_state_masked-runtime":                       0,
-				"unit_file_/lib/systemd/system/user.slice_state_static":                               1,
-				"unit_file_/lib/systemd/system/user.slice_state_transient":                            0,
-				"unit_file_/lib/systemd/system/uuidd.service_state_alias":                             0,
-				"unit_file_/lib/systemd/system/uuidd.service_state_bad":                               0,
-				"unit_file_/lib/systemd/system/uuidd.service_state_disabled":                          0,
-				"unit_file_/lib/systemd/system/uuidd.service_state_enabled":                           0,
-				"unit_file_/lib/systemd/system/uuidd.service_state_enabled-runtime":                   0,
-				"unit_file_/lib/systemd/system/uuidd.service_state_generated":                         0,
-				"unit_file_/lib/systemd/system/uuidd.service_state_indirect":                          1,
-				"unit_file_/lib/systemd/system/uuidd.service_state_linked":                            0,
-				"unit_file_/lib/systemd/system/uuidd.service_state_linked-runtime":                    0,
-				"unit_file_/lib/systemd/system/uuidd.service_state_masked":                            0,
-				"unit_file_/lib/systemd/system/uuidd.service_state_masked-runtime":                    0,
-				"unit_file_/lib/systemd/system/uuidd.service_state_static":                            0,
-				"unit_file_/lib/systemd/system/uuidd.service_state_transient":                         0,
-				"unit_file_/lib/systemd/system/x11-common.service_state_alias":                        0,
-				"unit_file_/lib/systemd/system/x11-common.service_state_bad":                          0,
-				"unit_file_/lib/systemd/system/x11-common.service_state_disabled":                     0,
-				"unit_file_/lib/systemd/system/x11-common.service_state_enabled":                      0,
-				"unit_file_/lib/systemd/system/x11-common.service_state_enabled-runtime":              0,
-				"unit_file_/lib/systemd/system/x11-common.service_state_generated":                    0,
-				"unit_file_/lib/systemd/system/x11-common.service_state_indirect":                     0,
-				"unit_file_/lib/systemd/system/x11-common.service_state_linked":                       0,
-				"unit_file_/lib/systemd/system/x11-common.service_state_linked-runtime":               0,
-				"unit_file_/lib/systemd/system/x11-common.service_state_masked":                       1,
-				"unit_file_/lib/systemd/system/x11-common.service_state_masked-runtime":               0,
-				"unit_file_/lib/systemd/system/x11-common.service_state_static":                       0,
-				"unit_file_/lib/systemd/system/x11-common.service_state_transient":                    0,
-				"unit_file_/run/systemd/generator.late/monit.service_state_alias":                     0,
-				"unit_file_/run/systemd/generator.late/monit.service_state_bad":                       0,
-				"unit_file_/run/systemd/generator.late/monit.service_state_disabled":                  0,
-				"unit_file_/run/systemd/generator.late/monit.service_state_enabled":                   0,
-				"unit_file_/run/systemd/generator.late/monit.service_state_enabled-runtime":           0,
-				"unit_file_/run/systemd/generator.late/monit.service_state_generated":                 1,
-				"unit_file_/run/systemd/generator.late/monit.service_state_indirect":                  0,
-				"unit_file_/run/systemd/generator.late/monit.service_state_linked":                    0,
-				"unit_file_/run/systemd/generator.late/monit.service_state_linked-runtime":            0,
-				"unit_file_/run/systemd/generator.late/monit.service_state_masked":                    0,
-				"unit_file_/run/systemd/generator.late/monit.service_state_masked-runtime":            0,
-				"unit_file_/run/systemd/generator.late/monit.service_state_static":                    0,
-				"unit_file_/run/systemd/generator.late/monit.service_state_transient":                 0,
-				"unit_file_/run/systemd/generator.late/sendmail.service_state_alias":                  0,
-				"unit_file_/run/systemd/generator.late/sendmail.service_state_bad":                    0,
-				"unit_file_/run/systemd/generator.late/sendmail.service_state_disabled":               0,
-				"unit_file_/run/systemd/generator.late/sendmail.service_state_enabled":                0,
-				"unit_file_/run/systemd/generator.late/sendmail.service_state_enabled-runtime":        0,
-				"unit_file_/run/systemd/generator.late/sendmail.service_state_generated":              1,
-				"unit_file_/run/systemd/generator.late/sendmail.service_state_indirect":               0,
-				"unit_file_/run/systemd/generator.late/sendmail.service_state_linked":                 0,
-				"unit_file_/run/systemd/generator.late/sendmail.service_state_linked-runtime":         0,
-				"unit_file_/run/systemd/generator.late/sendmail.service_state_masked":                 0,
-				"unit_file_/run/systemd/generator.late/sendmail.service_state_masked-runtime":         0,
-				"unit_file_/run/systemd/generator.late/sendmail.service_state_static":                 0,
-				"unit_file_/run/systemd/generator.late/sendmail.service_state_transient":              0,
-				"unit_systemd-ask-password-wall_service_state_activating":                             0,
-				"unit_systemd-ask-password-wall_service_state_active":                                 0,
-				"unit_systemd-ask-password-wall_service_state_deactivating":                           0,
-				"unit_systemd-ask-password-wall_service_state_failed":                                 0,
-				"unit_systemd-ask-password-wall_service_state_inactive":                               1,
-				"unit_systemd-fsck-root_service_state_activating":                                     0,
-				"unit_systemd-fsck-root_service_state_active":                                         0,
-				"unit_systemd-fsck-root_service_state_deactivating":                                   0,
-				"unit_systemd-fsck-root_service_state_failed":                                         0,
-				"unit_systemd-fsck-root_service_state_inactive":                                       1,
-				"unit_user-runtime-dir@1000_service_state_activating":                                 0,
-				"unit_user-runtime-dir@1000_service_state_active":                                     1,
-				"unit_user-runtime-dir@1000_service_state_deactivating":                               0,
-				"unit_user-runtime-dir@1000_service_state_failed":                                     0,
-				"unit_user-runtime-dir@1000_service_state_inactive":                                   0,
-				"unit_user@1000_service_state_activating":                                             0,
-				"unit_user@1000_service_state_active":                                                 1,
-				"unit_user@1000_service_state_deactivating":                                           0,
-				"unit_user@1000_service_state_failed":                                                 0,
-				"unit_user@1000_service_state_inactive":                                               0,
+			config: func(c *Config) { c.SkipTransient = true },
+			want: map[string]string{
+				"ssh.service": "active",
+				"systemd-fsck@dev-disk-by-uuid-DE44.service": "active",
 			},
 		},
-		"fails when all unites are filtered": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.Include = []string{"*.not_exists"}
-				collr.client = prepareOKClient(230)
-				return collr
+		"unit states without a dimension": {
+			systemd: fakeSystemd{
+				version: 257,
+				units: []dbus.UnitStatus{
+					loadedUnit("a.service", "reloading"),
+					loadedUnit("b.service", "refreshing"),
+					loadedUnit("c.service", "maintenance"),
+					loadedUnit("d.service", "new-state"),
+				},
 			},
-			wantCollected: nil,
+			want: map[string]string{
+				"a.service": "active",
+				"b.service": "active",
+				"c.service": "inactive",
+				"d.service": "none",
+			},
 		},
-		"fails on error on connect": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.client = prepareClientErrOnConnect()
-				return collr
+		"all unit file states": {
+			systemd: fakeSystemd{
+				version: 257,
+				unitFiles: []dbus.UnitFile{
+					installedUnitFile("a.service", "enabled"),
+					installedUnitFile("b.service", "enabled-runtime"),
+					installedUnitFile("c.service", "linked"),
+					installedUnitFile("d.service", "linked-runtime"),
+					installedUnitFile("e.service", "alias"),
+					installedUnitFile("f.service", "masked"),
+					installedUnitFile("g.service", "masked-runtime"),
+					installedUnitFile("h.service", "static"),
+					installedUnitFile("i.service", "disabled"),
+					installedUnitFile("j.service", "indirect"),
+					installedUnitFile("k.service", "generated"),
+					installedUnitFile("l.service", "transient"),
+					installedUnitFile("m.service", "bad"),
+					installedUnitFile("n.service", "new-state"),
+					installedUnitFile("o.service", "MASKED"),
+					installedUnitFile("a.socket", "enabled"),
+				},
 			},
-			wantCollected: nil,
+			config: func(c *Config) { c.CollectUnitFiles = true },
+			want: map[string]string{
+				"unit file a.service": "enabled",
+				"unit file b.service": "enabled-runtime",
+				"unit file c.service": "linked",
+				"unit file d.service": "linked-runtime",
+				"unit file e.service": "alias",
+				"unit file f.service": "masked",
+				"unit file g.service": "masked-runtime",
+				"unit file h.service": "static",
+				"unit file i.service": "disabled",
+				"unit file j.service": "indirect",
+				"unit file k.service": "generated",
+				"unit file l.service": "transient",
+				"unit file m.service": "bad",
+				"unit file n.service": "none",
+				"unit file o.service": "masked",
+			},
 		},
-		"fails on error on get manager property": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.client = prepareClientErrOnGetManagerProperty()
-				return collr
+		"old systemd": {
+			systemd: fakeSystemd{
+				version: 229,
+				units: []dbus.UnitStatus{
+					loadedUnit("ssh.service", "active"),
+					loadedUnit("nginx.service", "reloading"),
+					loadedUnit("ssh.socket", "active"),
+				},
+				unitFiles: []dbus.UnitFile{
+					installedUnitFile("ssh.service", "enabled"),
+				},
 			},
-			wantCollected: nil,
+			config: func(c *Config) { c.CollectUnitFiles = true },
+			want: map[string]string{
+				"ssh.service":   "active",
+				"nginx.service": "active",
+			},
 		},
-		"fails on error on list units": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.client = prepareClientErrOnListUnits()
-				return collr
+		"no units": {
+			systemd: fakeSystemd{
+				version: 257,
 			},
-			wantCollected: nil,
+			want: map[string]string{},
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := test.prepare()
-			require.NoError(t, collr.Init(context.Background()))
-
-			var mx map[string]int64
-
-			for range 10 {
-				mx = collr.Collect(context.Background())
+			c := newTestCollector(t, &test.systemd)
+			if test.config != nil {
+				test.config(&c.Config)
 			}
+			require.NoError(t, c.Init(t.Context()))
 
-			assert.Equal(t, test.wantCollected, mx)
-			if len(test.wantCollected) > 0 {
-				collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
+			assert.Equal(t, test.want, newTestCharts(t, c).collect())
+			if len(test.want) > 0 {
+				collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 			}
 		})
 	}
 }
 
-func TestCollector_connectionReuse(t *testing.T) {
-	collr := New()
-	collr.Include = []string{"*"}
-	client := prepareOKClient(230)
-	collr.client = client
-	require.NoError(t, collr.Init(context.Background()))
-
-	var collected map[string]int64
-	for range 10 {
-		collected = collr.Collect(context.Background())
-	}
-
-	assert.NotEmpty(t, collected)
-	assert.Equal(t, 1, client.connectCalls)
-}
-
-func prepareOKClient(ver int) *mockClient {
-	return &mockClient{
-		conn: &mockConn{
-			version:   ver,
-			units:     mockSystemdUnits,
-			unitFiles: mockSystemdUnitFiles,
+func TestCollector_CollectErrors(t *testing.T) {
+	tests := map[string]struct {
+		version int
+		failing string
+		wantErr string
+	}{
+		"no connection":           {version: 257, failing: callConnect, wantErr: "connect to systemd"},
+		"no version":              {version: 257, failing: callGetVersion, wantErr: "get systemd version"},
+		"unexpected version":      {version: 1, wantErr: "get systemd version: unexpected version format"},
+		"units not listed":        {version: 257, failing: callListUnitsByPatterns, wantErr: "list units"},
+		"units not listed on old": {version: 229, failing: callListUnits, wantErr: "list units"},
+		"transient property failed": {
+			version: 257,
+			failing: callGetTransient,
+			wantErr: "check whether unit 'ssh.service' is transient",
 		},
 	}
-}
 
-func prepareClientErrOnConnect() *mockClient {
-	return &mockClient{
-		errOnConnect: true,
-	}
-}
-
-func prepareClientErrOnGetManagerProperty() *mockClient {
-	return &mockClient{
-		conn: &mockConn{
-			version:                 230,
-			errOnGetManagerProperty: true,
-			units:                   mockSystemdUnits,
-		},
-	}
-}
-
-func prepareClientErrOnListUnits() *mockClient {
-	return &mockClient{
-		conn: &mockConn{
-			version:        230,
-			errOnListUnits: true,
-			units:          mockSystemdUnits,
-		},
-	}
-}
-
-type mockClient struct {
-	conn         systemdConnection
-	connectCalls int
-	errOnConnect bool
-}
-
-func (m *mockClient) connect() (systemdConnection, error) {
-	m.connectCalls++
-	if m.errOnConnect {
-		return nil, errors.New("mock 'connect' error")
-	}
-	return m.conn, nil
-}
-
-type mockConn struct {
-	version                 int
-	errOnGetManagerProperty bool
-
-	units          []dbus.UnitStatus
-	errOnListUnits bool
-
-	unitFiles          []dbus.UnitFile
-	errOnListUnitFiles bool
-
-	closeCalled bool
-}
-
-func (m *mockConn) Close() {
-	m.closeCalled = true
-}
-
-func (m *mockConn) GetManagerProperty(prop string) (string, error) {
-	if m.errOnGetManagerProperty {
-		return "", errors.New("'GetManagerProperty' call error")
-	}
-	if prop != versionProperty {
-		return "", fmt.Errorf("'GetManagerProperty' unkown property: %s", prop)
-	}
-
-	return fmt.Sprintf("%d.6-1-manjaro", m.version), nil
-}
-
-func (m *mockConn) GetUnitPropertyContext(_ context.Context, unit string, propertyName string) (*dbus.Property, error) {
-	if propertyName != transientProperty {
-		return nil, fmt.Errorf("'GetUnitProperty' unkown property name: %s", propertyName)
-	}
-
-	var prop dbus.Property
-
-	if strings.HasSuffix(unit, ".service") {
-		prop = dbus.PropDescription("false")
-	} else {
-		prop = dbus.PropDescription("true")
-	}
-
-	prop.Name = propertyName
-
-	return &prop, nil
-}
-
-func (m *mockConn) ListUnitsContext(_ context.Context) ([]dbus.UnitStatus, error) {
-	if m.errOnListUnits {
-		return nil, errors.New("'ListUnits' call error")
-	}
-	if m.version >= 230 {
-		return nil, errors.New("'ListUnits' unsupported function error")
-	}
-
-	return append([]dbus.UnitStatus{}, m.units...), nil
-}
-
-func (m *mockConn) ListUnitsByPatternsContext(_ context.Context, _ []string, patterns []string) ([]dbus.UnitStatus, error) {
-	if m.errOnListUnits {
-		return nil, errors.New("'ListUnitsByPatterns' call error")
-	}
-	if m.version < 230 {
-		return nil, errors.New("'ListUnitsByPatterns' unsupported function error")
-	}
-
-	if len(m.units) == 0 {
-		return nil, nil
-	}
-
-	units := append([]dbus.UnitStatus{}, m.units...)
-
-	units = slices.DeleteFunc(units, func(u dbus.UnitStatus) bool {
-		name := cleanUnitName(u.Name)
-		for _, p := range patterns {
-			if ok, _ := filepath.Match(p, name); ok {
-				return false
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			systemd := &fakeSystemd{
+				version: test.version,
+				units:   []dbus.UnitStatus{loadedUnit("ssh.service", "active")},
+				failing: test.failing,
 			}
-		}
-		return true
+			c := newTestCollector(t, systemd)
+			c.SkipTransient = true
+			require.NoError(t, c.Init(t.Context()))
+
+			assert.ErrorContains(t, c.Check(t.Context()), test.wantErr)
+			_, err := collecttest.CollectScalarSeries(c)
+			assert.ErrorContains(t, err, test.wantErr)
+
+			assert.Equal(t, 2, systemd.calls[callConnect], "connections after two failures")
+			if test.failing != callConnect {
+				assert.Equal(t, 2, systemd.closed, "closed connections")
+			}
+		})
+	}
+}
+
+func TestCollector_ChartsFollowUnits(t *testing.T) {
+	systemd := &fakeSystemd{
+		version: 257,
+		units: []dbus.UnitStatus{
+			loadedUnit("ssh.service", "active"),
+			loadedUnit("nginx.service", "active"),
+		},
+	}
+	c := newTestCollector(t, systemd)
+	require.NoError(t, c.Init(t.Context()))
+	charts := newTestCharts(t, c)
+
+	assert.Equal(t, map[string]string{"ssh.service": "active", "nginx.service": "active"}, charts.collect())
+
+	systemd.units = []dbus.UnitStatus{loadedUnit("ssh.service", "failed")}
+	assert.Equal(t, map[string]string{"ssh.service": "failed"}, charts.collect())
+
+	systemd.units = nil
+	assert.Empty(t, charts.collect())
+}
+
+func TestCollector_UnitFilesNotListed(t *testing.T) {
+	systemd := &fakeSystemd{
+		version:   257,
+		units:     []dbus.UnitStatus{loadedUnit("ssh.service", "active")},
+		unitFiles: []dbus.UnitFile{installedUnitFile("ssh.service", "enabled")},
+		failing:   callListUnitFiles,
+	}
+	c := newTestCollector(t, systemd)
+	c.CollectUnitFiles = true
+	c.CollectUnitFilesEvery = confopt.Duration(0)
+	require.NoError(t, c.Init(t.Context()))
+	charts := newTestCharts(t, c)
+
+	assert.ErrorContains(t, c.Check(t.Context()), "list unit files")
+	assert.Equal(t, map[string]string{"ssh.service": "active"}, charts.collect())
+
+	systemd.failing = ""
+	assert.Equal(t, map[string]string{"ssh.service": "active", "unit file ssh.service": "enabled"}, charts.collect())
+
+	// The unit is still monitored, and the chart of the unit file stays.
+	systemd.failing = callListUnitFiles
+	systemd.units = []dbus.UnitStatus{loadedUnit("ssh.service", "failed")}
+	assert.Equal(t, map[string]string{"ssh.service": "failed", "unit file ssh.service": "gap"}, charts.collect())
+
+	// The chart of the last unit is removed. After that, there is nothing to report.
+	systemd.units = nil
+	assert.Equal(t, map[string]string{"unit file ssh.service": "gap"}, charts.collect())
+	_, err := collecttest.CollectScalarSeries(c)
+	assert.ErrorContains(t, err, "list unit files")
+
+	systemd.failing = ""
+	systemd.unitFiles = []dbus.UnitFile{installedUnitFile("ssh.service", "masked")}
+	assert.Equal(t, map[string]string{"unit file ssh.service": "masked"}, charts.collect())
+	assert.Equal(t, 5, systemd.closed, "the connection is closed after each failure")
+	assert.Equal(t, 6, systemd.calls[callConnect])
+}
+
+func TestCollector_CanceledWhileListingUnitFiles(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	c := newTestCollector(t, &fakeSystemd{
+		version:         257,
+		units:           []dbus.UnitStatus{loadedUnit("ssh.service", "active")},
+		onListUnitFiles: cancel,
+	})
+	c.CollectUnitFiles = true
+	require.NoError(t, c.Init(ctx))
+
+	_, err := collecttest.CollectScalarSeries(collectWith{
+		Collector: c,
+		ctx:       ctx,
 	})
 
-	return units, nil
+	assert.ErrorIs(t, err, context.Canceled)
 }
 
-func (m *mockConn) ListUnitFilesByPatternsContext(_ context.Context, _ []string, patterns []string) ([]dbus.UnitFile, error) {
-	if m.errOnListUnitFiles {
-		return nil, errors.New("'ListUnitFilesByPatternsContex' call error")
-	}
-	if m.version < 230 {
-		return nil, errors.New("'ListUnitFilesByPatternsContex' unsupported function error")
-	}
-
-	if len(m.unitFiles) == 0 {
-		return nil, nil
-	}
-
-	unitFiles := append([]dbus.UnitFile{}, m.unitFiles...)
-
-	unitFiles = slices.DeleteFunc(unitFiles, func(file dbus.UnitFile) bool {
-		_, name := filepath.Split(file.Path)
-		for _, p := range patterns {
-			if ok, _ := filepath.Match(p, name); ok {
-				return false
-			}
+func TestCollector_UnitFilesAreListedAtInterval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		systemd := &fakeSystemd{
+			version:   257,
+			units:     []dbus.UnitStatus{loadedUnit("ssh.service", "active")},
+			unitFiles: []dbus.UnitFile{installedUnitFile("ssh.service", "enabled")},
 		}
-		return true
+		c := newTestCollector(t, systemd)
+		c.CollectUnitFiles = true
+		require.NoError(t, c.Init(t.Context()))
+		charts := newTestCharts(t, c)
+
+		require.NoError(t, c.Check(t.Context()))
+		systemd.unitFiles = []dbus.UnitFile{installedUnitFile("ssh.service", "masked")}
+
+		want := map[string]string{"ssh.service": "active", "unit file ssh.service": "enabled"}
+		assert.Equal(t, want, charts.collect())
+		time.Sleep(c.CollectUnitFilesEvery.Duration())
+		assert.Equal(t, want, charts.collect())
+		assert.Equal(t, 1, systemd.calls[callListUnitFiles])
+
+		time.Sleep(time.Second)
+		systemd.failing = callListUnitFiles
+		want["unit file ssh.service"] = "gap"
+		assert.Equal(t, want, charts.collect())
+
+		// The next collection tries again, without waiting for the interval.
+		systemd.failing = ""
+		want["unit file ssh.service"] = "masked"
+		assert.Equal(t, want, charts.collect())
+		assert.Equal(t, want, charts.collect())
+		assert.Equal(t, 3, systemd.calls[callListUnitFiles])
 	})
-
-	return unitFiles, nil
 }
 
-var mockSystemdUnits = []dbus.UnitStatus{
-	{Name: `proc-sys-fs-binfmt_misc.automount`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `dev-nvme0n1.device`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `sys-devices-virtual-net-loopback1.device`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `sys-module-fuse.device`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `dev-disk-by\x2duuid-DE44\x2dCEE0.device`, LoadState: "loaded", ActiveState: "active"},
+func TestCollector_TransientPropertyIsQueriedOnce(t *testing.T) {
+	permanent, transient := loadedUnit("ssh.service", "active"), loadedUnit("job.service", "active")
+	systemd := &fakeSystemd{
+		version:   257,
+		units:     []dbus.UnitStatus{permanent, transient},
+		transient: []string{"job.service"},
+	}
+	c := newTestCollector(t, systemd)
+	c.SkipTransient = true
+	require.NoError(t, c.Init(t.Context()))
+	charts := newTestCharts(t, c)
 
-	{Name: `var-lib-nfs-rpc_pipefs.mount`, LoadState: "loaded", ActiveState: "inactive"},
-	{Name: `var.mount`, LoadState: "not-found", ActiveState: "inactive"},
-	{Name: `run-user-1000.mount`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `tmp.mount`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `run-user-1000-gvfs.mount`, LoadState: "loaded", ActiveState: "active"},
+	require.NoError(t, c.Check(t.Context()))
+	for range 3 {
+		assert.Equal(t, map[string]string{"ssh.service": "active"}, charts.collect())
+	}
+	assert.Equal(t, 2, systemd.calls[callGetTransient], "one request for each unit")
 
-	{Name: `org.cups.cupsd.path`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `systemd-ask-password-wall.path`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `systemd-ask-password-console.path`, LoadState: "loaded", ActiveState: "active"},
-
-	{Name: `init.scope`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `session-3.scope`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `session-6.scope`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `session-1.scope`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `session-2.scope`, LoadState: "loaded", ActiveState: "active"},
-
-	{Name: `systemd-fsck-root.service`, LoadState: "loaded", ActiveState: "inactive"},
-	{Name: `httpd.service`, LoadState: "not-found", ActiveState: "inactive"},
-	{Name: `user-runtime-dir@1000.service`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `systemd-ask-password-wall.service`, LoadState: "loaded", ActiveState: "inactive"},
-	{Name: `user@1000.service`, LoadState: "loaded", ActiveState: "active"},
-
-	{Name: `user.slice`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `system-getty.slice`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `system-netctl.slice`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `system.slice`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `system-systemd\x2dfsck.slice`, LoadState: "loaded", ActiveState: "active"},
-
-	{Name: `lvm2-lvmpolld.socket`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `docker.socket`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `systemd-udevd-kernel.socket`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `dbus.socket`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `lvm2-lvmetad.socket`, LoadState: "loaded", ActiveState: "active"},
-
-	{Name: `getty-pre.target`, LoadState: "loaded", ActiveState: "inactive"},
-	{Name: `rpc_pipefs.target`, LoadState: "loaded", ActiveState: "inactive"},
-	{Name: `remote-fs-pre.target`, LoadState: "loaded", ActiveState: "inactive"},
-	{Name: `sysinit.target`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `sound.target`, LoadState: "loaded", ActiveState: "active"},
-
-	{Name: `man-db.timer`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `pamac-mirrorlist.timer`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `pamac-cleancache.timer`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `shadow.timer`, LoadState: "loaded", ActiveState: "active"},
-	{Name: `logrotate.timer`, LoadState: "loaded", ActiveState: "active"},
+	// A unit that comes back can be another unit with the same name.
+	systemd.units = []dbus.UnitStatus{permanent}
+	assert.Equal(t, map[string]string{"ssh.service": "active"}, charts.collect())
+	systemd.units, systemd.transient = []dbus.UnitStatus{permanent, transient}, nil
+	assert.Equal(t, map[string]string{"ssh.service": "active", "job.service": "active"}, charts.collect())
+	assert.Equal(t, 3, systemd.calls[callGetTransient])
 }
 
-var mockSystemdUnitFiles = []dbus.UnitFile{
-	{Path: "/lib/systemd/system/systemd-tmpfiles-clean.timer", Type: "static"},
-	{Path: "/lib/systemd/system/sysstat-summary.timer", Type: "disabled"},
-	{Path: "/lib/systemd/system/sysstat-collect.timer", Type: "disabled"},
-	{Path: "/lib/systemd/system/pg_dump@.timer", Type: "disabled"},
+func TestCollector_Cleanup(t *testing.T) {
+	systemd := &fakeSystemd{
+		version: 257,
+		units:   []dbus.UnitStatus{loadedUnit("ssh.service", "active")},
+	}
+	c := newTestCollector(t, systemd)
+	assert.NotPanics(t, func() { c.Cleanup(context.Background()) })
 
-	{Path: "/lib/systemd/system/veritysetup.target", Type: "static"},
-	{Path: "/lib/systemd/system/veritysetup-pre.target", Type: "static"},
-	{Path: "/lib/systemd/system/usb-gadget.target", Type: "static"},
-	{Path: "/lib/systemd/system/umount.target", Type: "static"},
+	require.NoError(t, c.Init(t.Context()))
+	charts := newTestCharts(t, c)
+	for range 3 {
+		charts.collect()
+	}
+	assert.Equal(t, 1, systemd.calls[callConnect])
+	assert.Equal(t, 1, systemd.calls[callGetVersion])
+	assert.Equal(t, 0, systemd.closed)
 
-	{Path: "/lib/systemd/system/syslog.socket", Type: "static"},
-	{Path: "/lib/systemd/system/ssh.socket", Type: "disabled"},
-	{Path: "/lib/systemd/system/docker.socket", Type: "enabled"},
-	{Path: "/lib/systemd/system/dbus.socket", Type: "static"},
+	c.Cleanup(context.Background())
+	c.Cleanup(context.Background())
+	assert.Equal(t, 1, systemd.closed)
+}
 
-	{Path: "/lib/systemd/system/user.slice", Type: "static"},
-	{Path: "/lib/systemd/system/system-systemd\x2dcryptsetup.slice", Type: "static"},
-	{Path: "/lib/systemd/system/machine.slice", Type: "static"},
+func TestParseSystemdVersion(t *testing.T) {
+	tests := map[string]struct {
+		version string
+		want    int
+		wantErr bool
+	}{
+		"release":          {version: `"257"`, want: 257},
+		"with v":           {version: `"v255"`, want: 255},
+		"Debian package":   {version: `"257.13-1~deb13u1"`, want: 257},
+		"unknown format":   {version: `"unknown"`, wantErr: true},
+		"too short number": {version: `"42"`, wantErr: true},
+	}
 
-	{Path: "/run/systemd/generator.late/sendmail.service", Type: "generated"},
-	{Path: "/run/systemd/generator.late/monit.service", Type: "generated"},
-	{Path: "/lib/systemd/system/x11-common.service", Type: "masked"},
-	{Path: "/lib/systemd/system/uuidd.service", Type: "indirect"},
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, err := parseSystemdVersion(test.version)
 
-	{Path: "/run/systemd/transient/session-144.scope", Type: "transient"},
-	{Path: "/run/systemd/transient/session-139.scope", Type: "transient"},
-	{Path: "/run/systemd/transient/session-132.scope", Type: "transient"},
+			if test.wantErr {
+				assert.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, test.want, got)
+		})
+	}
+}
 
-	{Path: "/lib/systemd/system/systemd-ask-password-wall.path", Type: "static"},
-	{Path: "/lib/systemd/system/systemd-ask-password-console.path", Type: "static"},
-	{Path: "/lib/systemd/system/postfix-resolvconf.path", Type: "disabled"},
-	{Path: "/lib/systemd/system/ntpsec-systemd-netif.path", Type: "enabled"},
+func newTestCollector(t *testing.T, systemd *fakeSystemd) *Collector {
+	t.Helper()
+	c := New()
+	c.connect = systemd.connect
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c
+}
 
-	{Path: "/run/systemd/generator/media-cdrom0.mount", Type: "generated"},
-	{Path: "/run/systemd/generator/boot.mount", Type: "generated"},
-	{Path: "/run/systemd/generator/-.mount", Type: "generated"},
-	{Path: "/lib/systemd/system/sys-kernel-tracing.mount", Type: "static"},
+// testCharts follows the charts of a collector from one collection to the next.
+type testCharts struct {
+	t         *testing.T
+	collector *Collector
+	engine    *chartengine.Engine
+	names     map[string]string // the unit or unit file of each chart
+}
+
+func newTestCharts(t *testing.T, c *Collector) *testCharts {
+	t.Helper()
+	return &testCharts{
+		t:         t,
+		collector: c,
+		engine:    collecttest.NewChartEngine(t, c),
+		names:     make(map[string]string),
+	}
+}
+
+// collect runs one collection and returns the state that each chart shows: the dimension with the value 1, "none" if all
+// values are 0, or "gap" if there are no values.
+func (tc *testCharts) collect() map[string]string {
+	tc.t.Helper()
+
+	states := make(map[string]string)
+	for _, action := range collecttest.CollectPlan(tc.t, tc.collector, tc.engine).Actions {
+		switch action := action.(type) {
+		case chartengine.CreateChartAction:
+			tc.names[action.ChartID] = chartSubject(tc.t, action)
+		case chartengine.UpdateChartAction:
+			states[tc.names[action.ChartID]] = shownState(tc.t, action.Values)
+		case chartengine.RemoveChartAction:
+			delete(tc.names, action.ChartID)
+		}
+	}
+	assert.Len(tc.t, states, len(tc.names), "every chart must be updated or removed")
+	return states
+}
+
+// chartSubject returns the unit or unit file of a chart, and checks that the chart has the labels for it.
+func chartSubject(t *testing.T, chart chartengine.CreateChartAction) string {
+	t.Helper()
+
+	if chart.Meta.Context == "systemd.unit_file_state" {
+		name := chart.Labels["unit_file_name"]
+		assert.Equal(t, map[string]string{
+			"unit_file_name": name,
+			"unit_file_type": strings.TrimPrefix(path.Ext(name), "."),
+		}, chart.Labels)
+		return "unit file " + name
+	}
+
+	name := chart.Labels["unit_name"]
+	assert.Equal(t, map[string]string{"unit_name": name}, chart.Labels)
+	typ := strings.TrimSuffix(strings.TrimPrefix(chart.Meta.Context, "systemd."), "_unit_state")
+	return name + "." + typ
+}
+
+func shownState(t *testing.T, values []chartengine.UpdateDimensionValue) string {
+	t.Helper()
+	require.NotEmpty(t, values)
+
+	var shown []string
+	gaps := 0
+	for _, value := range values {
+		switch {
+		case value.IsEmpty:
+			gaps++
+		case value.Int64 == 1:
+			shown = append(shown, value.Name)
+		default:
+			assert.Zero(t, value.Int64, value.Name)
+		}
+	}
+	switch {
+	case gaps == len(values):
+		return "gap"
+	case len(shown) == 0 && gaps == 0:
+		return "none"
+	}
+	assert.Zero(t, gaps, "a chart with some values only")
+	return strings.Join(shown, ", ")
+}
+
+// collectWith runs the collection with its own context.
+type collectWith struct {
+	*Collector
+	ctx context.Context
+}
+
+func (c collectWith) Collect(context.Context) error {
+	return c.Collector.Collect(c.ctx)
 }

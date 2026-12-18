@@ -12,14 +12,14 @@ import (
 // contain gives the zero value, which has no readings.
 type raidReport struct {
 	adapters map[string]*adapterInfo // by adapter number, only adapters with physical drives
-	drives   map[string]driveInfo    // by WWN
+	drives   map[driveID]driveInfo   // once even if several virtual drives share the drive
 	bbus     map[string]bbuInfo      // by adapter number
 }
 
 func newRAIDReport(adapters map[string]*adapterInfo, bbus map[string]*bbuInfo) *raidReport {
 	report := &raidReport{
 		adapters: make(map[string]*adapterInfo),
-		drives:   make(map[string]driveInfo),
+		drives:   make(map[driveID]driveInfo),
 		bbus:     make(map[string]bbuInfo),
 	}
 	for number, adapter := range adapters {
@@ -27,7 +27,9 @@ func newRAIDReport(adapters map[string]*adapterInfo, bbus map[string]*bbuInfo) *
 			report.adapters[number] = adapter
 		}
 		for _, drive := range adapter.drives {
-			report.drives[drive.wwn] = *drive
+			if id, ok := drive.id(); ok {
+				report.drives[id] = *drive
+			}
 		}
 	}
 	for number, bbu := range bbus {

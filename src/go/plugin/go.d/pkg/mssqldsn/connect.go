@@ -18,7 +18,8 @@ import (
 )
 
 // OpenConnector returns a connector of the "sqlserver" or the "azuresql" driver whose errors do not show the password
-// of the DSN. It does not dial. Cloud authentication adds its settings to the DSN and always uses "azuresql".
+// of the DSN, and whose connection attempts end with their context. It does not dial. Cloud authentication adds its
+// settings to the DSN and always uses "azuresql".
 func OpenConnector(driverName, dsn string, auth cloudauth.Config) (driver.Connector, error) {
 	// The configured DSN, because cloud authentication percent-encodes the one it builds.
 	misread := isMisread(dsn)
@@ -34,9 +35,13 @@ func OpenConnector(driverName, dsn string, auth cloudauth.Config) (driver.Connec
 		return safeConnector{Connector: azureConnector{dsn: dsn}, misread: misread}, nil
 	}
 
-	connector, err := mssqldb.NewConnector(dsn)
+	config, err := msdsn.Parse(dsn)
 	if err != nil {
 		return nil, safeError(err, misread)
+	}
+	connector := sqlServerConnector{
+		Connector: mssqldb.NewConnectorConfig(config),
+		dialer:    newDialer(config),
 	}
 	return safeConnector{Connector: connector, misread: misread}, nil
 }
@@ -56,13 +61,31 @@ func (c safeConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	return conn, nil
 }
 
-// azureConnector connects as sql.Open does with this driver: without the context, so that the timeout of a query does
-// not interrupt a slow token request.
+type sqlServerConnector struct {
+	*mssqldb.Connector
+	dialer mssqldb.Dialer
+}
+
+func (c sqlServerConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	return connect(ctx, c.Connector, c.dialer)
+}
+
+// azureConnector reads the DSN for each connection, as sql.Open does with this driver.
 type azureConnector struct {
 	dsn string
 }
 
-func (c azureConnector) Connect(context.Context) (driver.Conn, error) { return c.Driver().Open(c.dsn) }
+func (c azureConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	config, err := msdsn.Parse(c.dsn)
+	if err != nil {
+		return nil, err
+	}
+	connector, err := azuread.NewConnector(c.dsn)
+	if err != nil {
+		return nil, err
+	}
+	return connect(ctx, connector, newDialer(config))
+}
 
 func (azureConnector) Driver() driver.Driver { return &azuread.Driver{} }
 

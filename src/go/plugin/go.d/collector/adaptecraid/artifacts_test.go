@@ -3,7 +3,6 @@
 package adaptecraid
 
 import (
-	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
@@ -77,7 +76,7 @@ func TestMetadataDocumentsChartLabels(t *testing.T) {
 		physical: []byte(physicalDeviceReport(0, "Online") + "Temperature : 42 C/ 107 F\n"),
 	})
 	created := make(map[string][]string)
-	for context, charts := range createdCharts(collectPlan(t, c, newTestEngine(t, c))) {
+	for context, charts := range createdCharts(collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))) {
 		created[context] = slices.Sorted(maps.Keys(charts[0]))
 	}
 
@@ -85,30 +84,5 @@ func TestMetadataDocumentsChartLabels(t *testing.T) {
 }
 
 func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
-	var schema struct {
-		JSONSchema struct {
-			Properties map[string]struct {
-				Default any `json:"default"`
-			} `json:"properties"`
-		} `json:"jsonSchema"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(configSchema), &schema))
-
-	defaults := make(map[string]any)
-	for name, property := range schema.JSONSchema.Properties {
-		if property.Default != nil {
-			defaults[name] = property.Default
-		}
-	}
-	data, err := json.Marshal(defaults)
-	require.NoError(t, err)
-	var fromSchema Config
-	require.NoError(t, json.Unmarshal(data, &fromSchema))
-
-	// The framework sets update_every in every job config before the collector decodes it.
-	creator, ok := collectorapi.DefaultRegistry.Lookup("adaptec_raid")
-	require.True(t, ok)
-	want := New().Config
-	want.UpdateEvery = creator.Defaults.UpdateEvery
-	assert.Equal(t, want, fromSchema)
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["adaptec_raid"], New().Config)
 }

@@ -4,7 +4,6 @@ package megacli
 
 import (
 	"math"
-	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
@@ -14,8 +13,8 @@ func (c *Collector) writeMetrics(report *raidReport) {
 	for number, labels := range c.hardware.adapters {
 		c.metrics.writeAdapter(labels, report.adapters[number])
 	}
-	for wwn, labels := range c.hardware.drives {
-		c.metrics.writeDrive(labels, report.drives[wwn])
+	for id, labels := range c.hardware.drives {
+		c.metrics.writeDrive(labels, report.drives[id])
 	}
 	for adapterNumber, tracked := range c.hardware.bbus {
 		bbu := report.bbus[adapterNumber]
@@ -26,24 +25,24 @@ func (c *Collector) writeMetrics(report *raidReport) {
 	}
 }
 
-// writeAdapter takes nil for an adapter missing from the report. A state MegaCLI reports that has
-// no dimension leaves all of them at zero.
+// writeAdapter takes nil for an adapter missing from the report. An unknown state has no dimension
+// and leaves all of them at zero.
 func (m *raidMetrics) writeAdapter(labels metrix.LabelSet, adapter *adapterInfo) {
-	inState := func(state string) metrix.SampleValue {
+	inState := func(state virtualDriveState) metrix.SampleValue {
 		switch {
 		case adapter == nil:
 			return math.NaN()
-		case strings.EqualFold(adapter.state, state):
+		case adapter.state == state:
 			return 1
 		default:
 			return 0
 		}
 	}
 	m.adapterHealth.ObserveFields(map[string]metrix.SampleValue{
-		"optimal":            inState("Optimal"),
-		"degraded":           inState("Degraded"),
-		"partially_degraded": inState("Partially Degraded"),
-		"failed":             inState("Failed"),
+		"optimal":            inState(stateOptimal),
+		"degraded":           inState(stateDegraded),
+		"partially_degraded": inState(statePartiallyDegraded),
+		"failed":             inState(stateFailed),
 	}, labels)
 }
 

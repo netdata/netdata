@@ -11,9 +11,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	promcollector "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/prometheus"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
 func TestCephHealthDetailKeepsNameIdentityAcrossObservedLabelChangesThenExpires(t *testing.T) {
@@ -62,24 +62,13 @@ ceph_health_status 0
 	require.NoError(t, collector.Check(context.Background()))
 	defer collector.Cleanup(context.Background())
 
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(collector.ChartTemplateYAML()), 1))
-	cycles, ok := metrix.AsCycleManagedStore(collector.MetricStore())
-	require.True(t, ok)
+	engine := collecttest.NewChartEngine(t, collector)
 
 	collectPlan := func(body string) chartengine.Plan {
 		input.Lock()
 		input.body = body
 		input.Unlock()
-		cycles.CycleController().BeginCycle()
-		require.NoError(t, collector.Collect(context.Background()))
-		require.NoError(t, cycles.CycleController().CommitCycleSuccess())
-		attempt, err := engine.PreparePlan(collector.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-		require.NoError(t, err)
-		plan := attempt.Plan()
-		require.NoError(t, attempt.Commit())
-		return plan
+		return collecttest.CollectPlan(t, collector, engine)
 	}
 
 	activePlan := collectPlan(active)

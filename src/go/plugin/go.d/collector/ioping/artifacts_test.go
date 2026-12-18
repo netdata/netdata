@@ -5,14 +5,13 @@
 package ioping
 
 import (
-	"encoding/json"
 	"os"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -37,28 +36,6 @@ func TestArtifacts(t *testing.T) {
 		})
 }
 
-// The DynCfg form submits every schema default, so each one must decode to the constructor's value.
 func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
-	var schema struct {
-		JSONSchema struct {
-			Properties map[string]struct {
-				Default any `json:"default"`
-			} `json:"properties"`
-		} `json:"jsonSchema"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(configSchema), &schema))
-
-	defaults := map[string]any{}
-	for name, prop := range schema.JSONSchema.Properties {
-		if prop.Default != nil {
-			defaults[name] = prop.Default
-		}
-	}
-	require.NotEmpty(t, defaults)
-	data, err := json.Marshal(defaults)
-	require.NoError(t, err)
-	var fromSchema Config
-	require.NoError(t, json.Unmarshal(data, &fromSchema))
-
-	assert.Equal(t, New().Config, fromSchema)
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["ioping"], New().Config)
 }

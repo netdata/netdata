@@ -914,9 +914,7 @@ func mustCycleController(t *testing.T, store metrix.CollectorStore) metrix.Cycle
 
 func prepareChartPlan(t *testing.T, c *Collector) chartengine.Plan {
 	t.Helper()
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
+	engine := collecttest.NewChartEngine(t, c)
 	attempt, err := engine.PreparePlan(c.store.Read(metrix.ReadRaw(), metrix.ReadFlatten()))
 	require.NoError(t, err)
 	plan := attempt.Plan()

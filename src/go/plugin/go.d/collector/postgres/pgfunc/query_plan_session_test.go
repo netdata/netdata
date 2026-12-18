@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -227,22 +228,18 @@ func TestFuncQueryPlan_MetricsPriority(t *testing.T) {
 		{"canceled during BEGIN", false, 499},
 		{"deadline during BEGIN", false, 504},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		run := func(t *testing.T) {
 			pt := newPlanTest(t, Config{})
 			pt.expectVersion("170002")
 			pt.expectStatements(stmtJoin)
-			ctx, cancel := context.WithCancel(t.Context())
+			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 			defer cancel()
-			if tc.wantStatus == 504 {
-				var stop context.CancelFunc
-				ctx, stop = context.WithTimeout(ctx, 100*time.Millisecond)
-				defer stop()
-			}
 			allowed := !tc.beforeDial
 			deps := pt.router.deps.(testDeps)
 			deps.planAllowed = func() bool { return allowed }
 			pt.router.deps = deps
 			pt.conn.afterBegin = func(ctx context.Context) {
+				require.NoError(t, ctx.Err())
 				allowed = false
 				switch tc.wantStatus {
 				case 499:
@@ -263,6 +260,10 @@ func TestFuncQueryPlan_MetricsPriority(t *testing.T) {
 			require.Len(t, pt.conn.calls, 1)
 			assert.True(t, strings.HasPrefix(pt.conn.calls[0].sql, "BEGIN "))
 			assert.True(t, pt.conn.closed)
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			// Let the deadline expire while BEGIN waits, even on a slow statement listing.
+			synctest.Test(t, run)
 		})
 	}
 }

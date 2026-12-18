@@ -885,7 +885,7 @@ static bool netframework_read(const struct perflib_instance *inst, COUNTER_DATA 
     return false;
 }
 
-void dict_net_framework_processes_insert_cb(
+static void dict_net_framework_processes_insert_cb(
     const DICTIONARY_ITEM *item __maybe_unused,
     void *value,
     void *data __maybe_unused)

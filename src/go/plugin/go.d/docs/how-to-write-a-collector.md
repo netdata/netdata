@@ -446,11 +446,12 @@ Tests SHOULD be table-driven with `map[string]struct{}` when cases share setup a
 Recommended test coverage:
 
 - config JSON/YAML serialization with `collecttest.TestConfigurationSerialize`;
+- `config_schema.json` defaults against the constructor with `collecttest.AssertConfigSchemaDefaults`;
 - config validation, including required credentials and unsafe URLs;
 - `Init`, cheap `Check`, `Collect`, `Cleanup`, `MetricStore`;
 - hard failure, partial failure, context cancellation, and recovery behavior;
 - chart-template schema validation with `collecttest.AssertChartTemplateSchema` and chart-template compile validation
-  through the chartengine path used by nearby V2 collectors;
+  with `collecttest.NewChartEngine`, or `chartengine.NewTemplateSet` for a native set;
 - post-collect chart coverage with `collecttest.AssertChartCoverage`;
 - artifact drift checks between `metadata.yaml`, `charts.yaml` and `health.d` with the `collecttest` checks named in
   `.agents/skills/collectors-go-framework-v2/chart-template.md#tests`; never restate template contexts or dimensions;
