@@ -1263,6 +1263,112 @@ static size_t test_dbengine_datafile_names(void) {
     return errors;
 }
 
+#define DBENGINE_INTERRUPT_WHEN_ALL_QUERIED ((size_t)-1)
+
+struct dbengine_interrupt_test {
+    size_t calls;
+    size_t interrupt_at_call; // 0 = never, DBENGINE_INTERRUPT_WHEN_ALL_QUERIED = once every metric has run
+    QUERY_TARGET *qt;
+};
+
+static size_t dbengine_interrupt_test_queried(QUERY_TARGET *qt) {
+    size_t queried = 0;
+    for(size_t i = 0; i < qt->query.used; i++)
+        if(query_metric(qt, i)->status & RRDR_DIMENSION_QUERIED)
+            queried++;
+    return queried;
+}
+
+static bool dbengine_interrupt_test_callback(void *data) {
+    struct dbengine_interrupt_test *t = data;
+    t->calls++;
+
+    if(t->interrupt_at_call == DBENGINE_INTERRUPT_WHEN_ALL_QUERIED)
+        return t->qt && t->qt->query.used && dbengine_interrupt_test_queried(t->qt) == t->qt->query.used;
+
+    return t->interrupt_at_call && t->calls >= t->interrupt_at_call;
+}
+
+// fixed_calls: the checks made whatever the timing; rrd2rrdr() may add one more per QUERY_INTERRUPT_CHECK_EVERY_UT
+static size_t dbengine_interrupt_test_run(
+    RRDSET *st, time_t after, time_t before, size_t interrupt_at_call, const char *name,
+    size_t fixed_calls, size_t expected_queried, bool expect_cancel) {
+
+    struct dbengine_interrupt_test t = { .interrupt_at_call = interrupt_at_call };
+    QUERY_TARGET_REQUEST qtr = {
+        .version = 1,
+        .st = st,
+        .points = 2,
+        .after = after,
+        .before = before,
+        .time_group_method = RRDR_GROUPING_AVERAGE,
+        .query_source = QUERY_SOURCE_UNITTEST,
+        .priority = STORAGE_PRIORITY_NORMAL,
+        .interrupt_callback = dbengine_interrupt_test_callback,
+        .interrupt_callback_data = &t,
+    };
+
+    ONEWAYALLOC *owa = onewayalloc_create(0);
+    QUERY_TARGET *qt = query_target_create(&qtr);
+    if(!qt) {
+        fprintf(stderr, " >>> DBENGINE: interrupt check '%s': cannot create the query target\n", name);
+        onewayalloc_destroy(owa);
+        return 1;
+    }
+    t.qt = qt;
+
+    usec_t started_ut = now_monotonic_usec();
+    RRDR *r = rrd2rrdr(owa, qt);
+    size_t max_calls = fixed_calls + (now_monotonic_usec() - started_ut) / QUERY_INTERRUPT_CHECK_EVERY_UT;
+    bool cancelled = r && (r->view.flags & RRDR_RESULT_FLAG_CANCEL);
+    size_t queried = dbengine_interrupt_test_queried(qt);
+
+    if(r) {
+        r->internal.release_with_rrdr_qt = qt;
+        rrdr_free(owa, r);
+    }
+    else
+        query_target_release(qt);
+    onewayalloc_destroy(owa);
+
+    size_t errors = 0;
+    if(queried != expected_queried) {
+        fprintf(stderr, " >>> DBENGINE: interrupt check '%s': %zu of %d metrics queried, expected %zu\n",
+                name, queried, DIMS, expected_queried);
+        errors++;
+    }
+    if(!t.calls || t.calls > max_calls) {
+        fprintf(stderr, " >>> DBENGINE: interrupt check '%s': %zu callback calls for %d metrics, expected 1 to %zu\n",
+                name, t.calls, DIMS, max_calls);
+        errors++;
+    }
+    if(cancelled != expect_cancel) {
+        fprintf(stderr, " >>> DBENGINE: interrupt check '%s': query %s cancelled\n",
+                name, cancelled ? "was" : "was not");
+        errors++;
+    }
+
+    fprintf(stderr, "DBENGINE interrupt check '%s': %zu callback calls, %zu of %d metrics queried, %s\n",
+            name, t.calls, queried, DIMS, cancelled ? "cancelled" : "completed");
+    return errors;
+}
+
+// rrd2rrdr() calls the interrupt callback at most every few ms and once more after the last metric,
+// not once per metric; an interrupt seen at any of these checks still cancels the query
+static size_t test_dbengine_query_interrupt_checks(RRDSET *st, time_t after, time_t before) {
+    fprintf(stderr, "DBENGINE Testing query interrupt checks on %d metrics...\n", DIMS);
+
+    // check 1 is made while the query target is built, once per node, and check 2 at the first metric;
+    // an interrupt that appears only once every metric has run is caught by the check after the loop
+    size_t errors = 0;
+    errors += dbengine_interrupt_test_run(st, after, before, 0, "never interrupted", 3, DIMS, false);
+    errors += dbengine_interrupt_test_run(st, after, before, 1, "interrupted while building the target", 1, 0, true);
+    errors += dbengine_interrupt_test_run(st, after, before, 2, "interrupted at the first metric", 2, 1, true);
+    errors += dbengine_interrupt_test_run(st, after, before, DBENGINE_INTERRUPT_WHEN_ALL_QUERIED,
+                                          "interrupted after the last metric", 3, DIMS, true);
+    return errors;
+}
+
 int test_dbengine(void) {
     // provide enough threads to dbengine
     setenv("UV_THREADPOOL_SIZE", "48", 1);
@@ -1322,6 +1428,8 @@ int test_dbengine(void) {
     for (size_t current_region = 0 ; current_region < REGIONS ; current_region++) {
         errors += dbengine_test_rrdr_single_region(st, rd, current_region, time_start[current_region], time_end[current_region]);
     }
+
+    errors += test_dbengine_query_interrupt_checks(st[0], time_start[0], time_start[0] + 2);
 
     errors += test_dbengine_long_collection_cadence(host);
     errors += test_dbengine_zero_page_cadence_is_repaired(host);
