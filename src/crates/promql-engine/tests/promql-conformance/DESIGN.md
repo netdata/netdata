@@ -69,7 +69,7 @@ The [README](README.md#standalone-expression-core) summarizes implementation and
 - **Reason:** upstream release, parser options, Go arithmetic and Unicode behavior all affect observable results.
 - **Consequence:** optional support is implemented and gated, rather than silently folded into server defaults.
   Upstream upgrades require deliberate source/profile qualification.
-- **Evidence:** [reference and profiles](README.md#reference-and-profiles), [language catalog](language-catalog.json).
+- **Evidence:** [reference and profiles](README.md#reference-and-profiles), [language catalog](data/language-catalog.json).
 
 ### 5. Own the byte lexer, Pratt parser and ordered typed validator
 
