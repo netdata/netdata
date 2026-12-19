@@ -4,39 +4,75 @@
     "title": "Dnsmasq DHCP collector configuration.",
     "type": "object",
     "properties": {
-      "update_every": {
-        "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
-        "type": "integer",
-        "minimum": 1,
-        "default": 1
-      },
       "leases_path": {
-        "title": "Leases file",
-        "description": "File path to the Dnsmasq DHCP server's lease database.",
+        "title": "Lease file",
+        "description": "Absolute path of the Dnsmasq DHCP lease file, which the `dhcp-leasefile` option of Dnsmasq sets.",
         "type": "string",
         "default": "/var/lib/misc/dnsmasq.leases",
-        "pattern": "^$|^/"
+        "pattern": "^/"
       },
       "conf_path": {
-        "title": "Config file",
-        "description": "File path for the Dnsmasq configuration. Used to find all configured DHCP ranges.",
+        "title": "Configuration file",
+        "description": "Absolute path of the main Dnsmasq configuration file, read for DHCP ranges and static hosts together with the files it includes. Leave empty to read only the configuration directory.",
         "type": "string",
         "default": "/etc/dnsmasq.conf",
         "pattern": "^$|^/"
       },
       "conf_dir": {
-        "title": "Config directory",
-        "description": "Directory path for Dnsmasq configurations. The syntax follows the same format as the [--conf-dir](https://thekelleys.org.uk/dnsmasq/docs/dnsmasq-man.html) option.",
+        "title": "Configuration directory",
+        "description": "Directory of additional Dnsmasq configuration files, in the format of the `--conf-dir` option of Dnsmasq. Leave empty to read only the configuration file.",
         "type": "string",
         "default": "/etc/dnsmasq.d,.dpkg-dist,.dpkg-old,.dpkg-new",
         "pattern": "^$|^/"
+      },
+      "update_every": {
+        "title": "Update every",
+        "description": "Data collection interval, in seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 1
+      },
+      "autodetection_retry": {
+        "title": "Detection retry",
+        "description": "How often to retry the initial lease file check when the job fails to start, in seconds. Zero disables retries.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
       }
     },
     "required": [
-      "leases_path",
-      "conf_path"
+      "leases_path"
     ]
   },
-  "uiSchema": {}
+  "uiSchema": {
+    "ui:flavour": "tabs",
+    "ui:options": {
+      "tabs": [
+        {
+          "title": "Files",
+          "fields": [
+            "leases_path",
+            "conf_path",
+            "conf_dir"
+          ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every",
+            "autodetection_retry"
+          ]
+        }
+      ]
+    },
+    "leases_path": {
+      "ui:help": "The Debian and Ubuntu packages of Dnsmasq use `/var/lib/misc/dnsmasq.leases`. Pi-hole uses `/etc/pihole/dhcp.leases`."
+    },
+    "conf_path": {
+      "ui:help": "Pi-hole v6 writes its Dnsmasq configuration, DHCP ranges included, to `/etc/pihole/dnsmasq.conf` and allows only the `pihole` group to read it: see the integration page."
+    },
+    "conf_dir": {
+      "ui:help": "The value is a directory, optionally followed by comma-separated file name suffixes. Files with these suffixes are skipped. A suffix written as `*.conf` instead reads only the files that end with `.conf`. Like Dnsmasq, the collector also skips files whose names start with `.`, end with `~`, or start and end with `#`.\n\nThe default is the value of `CONFIG_DIR` in `/etc/default/dnsmasq` of the Debian package."
+    }
+  }
 }

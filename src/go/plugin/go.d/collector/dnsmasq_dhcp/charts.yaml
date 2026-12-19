@@ -1,0 +1,71 @@
+version: v1
+context_namespace: dnsmasq_dhcp
+groups:
+  - family: dhcp range utilization
+    chart_defaults:
+      priority: 70000
+      instances:
+        by_labels: [dhcp_range]
+    metrics:
+      - dhcp_range_utilization
+    charts:
+      - id: dhcp_range_utilization
+        context: dhcp_range_utilization
+        title: DHCP Range utilization
+        units: percentage
+        type: area
+        dimensions:
+          - selector: dhcp_range_utilization
+            name: used
+
+  - family: dhcp range leases
+    chart_defaults:
+      priority: 70001
+      instances:
+        by_labels: [dhcp_range]
+    metrics:
+      - dhcp_range_allocated_leases
+    charts:
+      - id: dhcp_range_allocated_leases
+        context: dhcp_range_allocated_leases
+        title: DHCP Range Allocated Leases
+        units: leases
+        dimensions:
+          - selector: dhcp_range_allocated_leases
+            name: leases
+
+  - family: dhcp ranges
+    chart_defaults:
+      priority: 70002
+    metrics:
+      - ipv4_dhcp_ranges
+      - ipv6_dhcp_ranges
+    charts:
+      - id: dhcp_ranges
+        context: dhcp_ranges
+        title: Number of DHCP Ranges
+        units: ranges
+        type: stacked
+        dimensions:
+          - selector: ipv4_dhcp_ranges
+            name: ipv4
+          - selector: ipv6_dhcp_ranges
+            name: ipv6
+
+  - family: dhcp hosts
+    chart_defaults:
+      priority: 70003
+    metrics:
+      - ipv4_dhcp_hosts
+      - ipv6_dhcp_hosts
+    charts:
+      - id: dhcp_hosts
+        context: dhcp_host
+        title: Number of DHCP Hosts
+        units: hosts
+        type: stacked
+        dimensions:
+          - selector: ipv4_dhcp_hosts
+            name: ipv4
+          - selector: ipv6_dhcp_hosts
+            name: ipv6
