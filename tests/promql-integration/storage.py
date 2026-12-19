@@ -307,7 +307,7 @@ def make_fixture(parent, codec):
         (root / name).mkdir(mode=0o700)
     for tier in range(5):
         (root / "cache" / f"storage-tier{tier}").mkdir(mode=0o700)
-    (root / ".promql-prototype-fixture").write_text("isolated-promql-prototype\n")
+    (root / ".promql-fixture").write_text("isolated-promql-fixture\n")
     directories = [("cache", "cache"), ("lib", "lib"), ("log", "log"), ("config", "config"),
                    ("stock config", "stock"), ("stock data", "stock"), ("web", "web"), ("plugins", "plugins")]
     config = "[directories]\n" + "".join(f"    {key} = {safe_parent(root / name)}\n" for key, name in directories)
@@ -400,7 +400,7 @@ def main():
                 if phase == "journal-order":
                     root = make_fixture(run, codec + "-journal-order")
                 environment = os.environ.copy()
-                environment.update(PROMQL_PROTOTYPE_FIXTURE_ROOT=str(root),
+                environment.update(PROMQL_FIXTURE_ROOT=str(root),
                                    PROMQL_STORAGE_FIXTURE_PHASE=phase, PROMQL_STORAGE_FIXTURE_CODEC=codec)
                 command = [str(binary), "-c", "config/netdata.conf", "-W", "promql-dbengine-storage"]
                 print(f"{root.name}/{phase}: {shlex.join(command)}", flush=True)

@@ -110,7 +110,7 @@ def qualify(binary, codec, run, observe=None):
     if len(os.fsencode(pipe)) >= 104:
         raise RuntimeError("fixture command-pipe path exceeds the portable local-socket length")
     environment = {key: value for key, value in os.environ.items() if not key.startswith("NETDATA_")}
-    environment.update(PROMQL_PROTOTYPE_FIXTURE_ROOT=str(root), DO_NOT_TRACK="1",
+    environment.update(PROMQL_FIXTURE_ROOT=str(root), DO_NOT_TRACK="1",
                        NETDATA_RUN_DIR=str(runtime), NETDATA_PIPENAME=str(pipe))
     command = [str(binary), "-D", "-c", "config/netdata.conf", "-W", "promql-http-fixture"]
     print(f"{codec}: {shlex.join(command)}", flush=True)

@@ -279,8 +279,7 @@ int perflib_object_scope_unittest(void);
 int query_plan_unittest(void);
 int api_v1_allmetrics_json_unittest(void);
 #ifdef ENABLE_DBENGINE
-int promql_prototype_validate_paths(void);
-int promql_prototype_dbengine_export(void);
+int promql_fixture_validate_paths(void);
 int promql_dbengine_storage_fixture(void);
 #if defined(ENABLE_PROMQL) && defined(NETDATA_INTERNAL_CHECKS)
 int promql_http_fixture_seed(void);
@@ -945,19 +944,14 @@ int netdata_main(int argc, char **argv) {
                             unittest_running = true;
                             return mrg_read_promises_unittest();
                         }
-                        else if(strcmp(optarg, "promql-dbengine-export") == 0) {
-                            if(promql_prototype_validate_paths())
-                                return 1;
-                            return unittest_run_with_rrd(promql_prototype_dbengine_export);
-                        }
                         else if(strcmp(optarg, "promql-dbengine-storage") == 0) {
-                            if(promql_prototype_validate_paths())
+                            if(promql_fixture_validate_paths())
                                 return 1;
                             return unittest_run_with_rrd(promql_dbengine_storage_fixture);
                         }
 #if defined(ENABLE_PROMQL) && defined(NETDATA_INTERNAL_CHECKS)
                         else if(strcmp(optarg, "promql-http-fixture") == 0) {
-                            if(promql_prototype_validate_paths()) return 1;
+                            if(promql_fixture_validate_paths()) return 1;
                             promql_http_fixture = true;
                             dont_fork = 1;
                         }

@@ -52,7 +52,8 @@ The implementation summary (old guide, section "Standalone expression core") cov
 
 ### 3. Choose Rust after comparable C, C++ and Rust experiments
 
-- **Choice:** preserve all three native prototypes and complete the modular engine in Rust with a C interface.
+- **Choice:** complete the modular engine in Rust with a C interface. The three native prototypes are no longer in
+  the tree; the pull request's history keeps them (`git show b67e487961:tests/promql-prototype/README.md`).
 - **Reason:** gradual migration of Netdata to Rust is a project objective. The experiment established working
   implementations and a C boundary, then profiled and reduced confirmed Rust costs before selecting it.
 - **Consequence:** native ownership benefits come with a Rust toolchain, C-boundary qualification and ongoing
@@ -60,7 +61,8 @@ The implementation summary (old guide, section "Standalone expression core") cov
   establish completed-core performance or select production packaging flags.
 - **Experiment scope:** the approximate common dashboard/alert slice was an 80/20 feasibility threshold, not a
   measured percentage of monthly traffic. Full language and SRE completion replaced that prototype scope.
-- **Evidence:** [comparative prototypes and performance study](https://github.com/ktsaou/netdata/blob/feature/promql-rust-core/tests/promql-prototype/README.md).
+- **Evidence:** the comparative prototypes and performance study, `tests/promql-prototype/README.md` at
+  `b67e487961`.
 
 ## Language and compatibility contract
 

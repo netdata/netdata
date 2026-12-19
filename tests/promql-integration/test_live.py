@@ -42,7 +42,7 @@ class LiveLaunchTests(unittest.TestCase):
         self.assertEqual(runtime.stat().st_uid, os.getuid())
         self.assertEqual(runtime.stat().st_mode & 0o077, 0)
         self.assertEqual(pipe.parent.resolve(strict=True), runtime)
-        self.assertEqual(environment["PROMQL_PROTOTYPE_FIXTURE_ROOT"], str(fixture))
+        self.assertEqual(environment["PROMQL_FIXTURE_ROOT"], str(fixture))
         self.assertEqual(environment["DO_NOT_TRACK"], "1")
         self.assertLess(len(os.fsencode(pipe)), 104)
 

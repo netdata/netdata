@@ -814,7 +814,7 @@ offline. The working copy is opened by DBengine and can acquire runtime files.
 
 From that private directory, run the internal-check binary with
 `-c config/netdata.conf -W promql-dbengine-storage`, set
-`PROMQL_PROTOTYPE_FIXTURE_ROOT` to its absolute path,
+`PROMQL_FIXTURE_ROOT` to its absolute path,
 `PROMQL_STORAGE_FIXTURE_PHASE=census` and `PROMQL_STORAGE_FIXTURE_CODEC`
 to `array` or `gorilla`. Feed one line per requested span to standard input,
 `physical-uuid tier first-second last-second`. Both ends are inclusive.
