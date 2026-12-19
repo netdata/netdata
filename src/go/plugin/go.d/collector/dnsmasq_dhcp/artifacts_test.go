@@ -20,13 +20,14 @@ func TestArtifacts(t *testing.T) {
 	health, err := os.ReadFile("../../../../../health/health.d/dnsmasq_dhcp.conf")
 	require.NoError(t, err)
 
-	c := New()
-	template := c.ChartTemplateYAML()
-	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["dnsmasq_dhcp"], c.Config)
-	collecttest.AssertChartTemplateSchema(t, template)
-	collecttest.NewChartEngine(t, c)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, template, nil)
-	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, template)
+	collecttest.AssertChartTemplateSchema(t, chartTemplateYAML)
+	collecttest.NewChartEngine(t, New())
+	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, chartTemplateYAML, nil)
+	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, chartTemplateYAML)
+	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
+		collecttest.ConfigSchemaCheck{
+			Defaults: true,
+		})
 
 	// The alert spells the chart's percentage unit as "%".
 	alerts := collecttest.ParseHealthAlerts(health)
@@ -37,6 +38,12 @@ func TestArtifacts(t *testing.T) {
 	}
 	module, err := collecttest.DecodeMetadataModule(metadata, "")
 	require.NoError(t, err)
-	err = collecttest.CheckHealthAlertsMatchMetadataMetrics(alerts, module.Metrics, collecttest.HealthAlertsCheck{})
-	require.NoError(t, err)
+	require.NoError(t, collecttest.CheckHealthAlertsMatchMetadataMetrics(alerts, module.Metrics,
+		collecttest.HealthAlertsCheck{
+			ChartTemplate: chartTemplateYAML,
+		}))
+}
+
+func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["dnsmasq_dhcp"], New().Config)
 }

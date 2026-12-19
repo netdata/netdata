@@ -33,7 +33,7 @@ func New() *Collector {
 	store := metrix.NewCollectorStore()
 	return &Collector{
 		Config: Config{
-			// Debian defaults
+			// Debian package defaults
 			LeasesPath: "/var/lib/misc/dnsmasq.leases",
 			ConfPath:   "/etc/dnsmasq.conf",
 			ConfDir:    "/etc/dnsmasq.d,.dpkg-dist,.dpkg-old,.dpkg-new",
@@ -43,13 +43,6 @@ func New() *Collector {
 	}
 }
 
-type Config struct {
-	UpdateEvery int    `yaml:"update_every,omitempty" json:"update_every"`
-	LeasesPath  string `yaml:"leases_path" json:"leases_path"`
-	ConfPath    string `yaml:"conf_path,omitempty" json:"conf_path"`
-	ConfDir     string `yaml:"conf_dir,omitempty" json:"conf_dir"`
-}
-
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
@@ -57,30 +50,20 @@ type Collector struct {
 	store   metrix.CollectorStore
 	metrics collectorMetrics
 
-	leasesModTime   time.Time
-	parseConfigTime time.Time
-	ranges          []rangeStats
-	hosts           []netip.Addr
-	ipv6Ranges      int
-	ipv6Hosts       int
+	// From the Dnsmasq configuration, read again every configRereadInterval.
+	configReadAt time.Time
+	ranges       []dhcpRange  // IPv4 ranges first, then IPv6, each family in configuration order
+	hosts        []netip.Addr // addresses of the static hosts (dhcp-host)
+	ipv6Ranges   int
+	ipv6Hosts    int
+
+	// The modification time of the lease file that the allocation counts of ranges come from. Zero makes the next
+	// refresh count again.
+	countedModTime time.Time
 }
 
 func (c *Collector) Configuration() any {
 	return c.Config
-}
-
-func (c *Collector) Init(context.Context) error {
-	if err := c.validateConfig(); err != nil {
-		return fmt.Errorf("config validation: %w", err)
-	}
-	if err := c.checkLeasesPath(); err != nil {
-		return fmt.Errorf("leases path check: %w", err)
-	}
-	return nil
-}
-
-func (c *Collector) Check(ctx context.Context) error {
-	return c.refresh(ctx)
 }
 
 func (c *Collector) MetricStore() metrix.CollectorStore {
@@ -91,12 +74,22 @@ func (c *Collector) ChartTemplateYAML() string {
 	return chartTemplateYAML
 }
 
-func (c *Collector) Collect(ctx context.Context) error {
-	if err := c.refresh(ctx); err != nil {
-		return err
+func (c *Collector) Init(context.Context) error {
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
 	}
-	c.writeMetrics()
+	if err := c.checkLeasesFile(); err != nil {
+		return fmt.Errorf("lease file check: %w", err)
+	}
 	return nil
+}
+
+func (c *Collector) Check(ctx context.Context) error {
+	return c.check(ctx)
+}
+
+func (c *Collector) Collect(ctx context.Context) error {
+	return c.collect(ctx)
 }
 
 func (c *Collector) Cleanup(context.Context) {}

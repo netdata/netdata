@@ -5,24 +5,46 @@
 package dnsmasq_dhcp
 
 import (
-	"bufio"
 	"context"
 	"fmt"
-	"io"
 	"math"
 	"math/big"
 	"net/netip"
 	"os"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/iprange"
 )
 
-const parseConfigEvery = time.Minute
+// configRereadInterval is how often the Dnsmasq configuration is read again to find changed ranges and static hosts.
+const configRereadInterval = time.Minute
 
-// Check primes the same snapshot used by Collect, without writing outside a store cycle.
+// dhcpRange is a dynamic address range of the Dnsmasq configuration with its allocation count.
+type dhcpRange struct {
+	addresses   iprange.Range
+	allocated   int64   // leases and static hosts in the range, each counted in the first range that contains it
+	utilization float64 // allocated as a whole percentage of the range size
+	gauges      rangeGauges
+}
+
+// check reads the files as collect does, so that the first collection finds the ranges and counts ready.
+func (c *Collector) check(ctx context.Context) error {
+	return c.refresh(ctx)
+}
+
+func (c *Collector) collect(ctx context.Context) error {
+	if err := c.refresh(ctx); err != nil {
+		return err
+	}
+
+	c.writeMetrics()
+
+	return nil
+}
+
+// refresh brings the ranges, static hosts and allocation counts up to date. The lease file is read again only when
+// its modification time or the configuration changes.
 func (c *Collector) refresh(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -30,51 +52,59 @@ func (c *Collector) refresh(ctx context.Context) error {
 
 	f, err := os.Open(c.LeasesPath)
 	if err != nil {
-		return fmt.Errorf("open leases: %w", err)
+		return fmt.Errorf("read lease file: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 
 	fi, err := f.Stat()
 	if err != nil {
-		return fmt.Errorf("stat leases: %w", err)
+		return fmt.Errorf("read lease file: %w", err)
 	}
 
-	now := time.Now()
-	if now.Sub(c.parseConfigTime) > parseConfigEvery {
-		ranges, hosts := c.parseDnsmasqDHCPConfiguration()
-		c.updateConfig(ranges, hosts)
-		c.parseConfigTime = now
-	}
+	c.rereadConfigWhenDue(time.Now())
 
-	if c.leasesModTime.Equal(fi.ModTime()) {
+	if c.countedModTime.Equal(fi.ModTime()) {
 		return ctx.Err()
 	}
 
-	leases, err := findLeases(ctx, f)
+	leases, err := readLeases(ctx, f)
 	if err != nil {
-		return fmt.Errorf("read leases: %w", err)
+		return fmt.Errorf("read lease file: %w", err)
 	}
 	c.countAllocations(leases)
-	c.leasesModTime = fi.ModTime()
+	c.countedModTime = fi.ModTime()
+
 	return ctx.Err()
 }
 
-func (c *Collector) updateConfig(ranges []iprange.Range, hosts []netip.Addr) {
-	sameRanges := slices.EqualFunc(c.ranges, ranges, func(prev rangeStats, next iprange.Range) bool {
-		return prev.network.Start() == next.Start() && prev.network.End() == next.End()
+func (c *Collector) rereadConfigWhenDue(now time.Time) {
+	if now.Sub(c.configReadAt) <= configRereadInterval {
+		return
+	}
+	c.applyDHCPConfig(c.readDHCPConfig())
+	c.configReadAt = now
+}
+
+// applyDHCPConfig keeps the ranges and their gauges while they stay the same. Any change of ranges or static hosts
+// can move an address to another range, so it also makes the next refresh count again.
+func (c *Collector) applyDHCPConfig(ranges []iprange.Range, hosts []netip.Addr) {
+	sameRanges := slices.EqualFunc(c.ranges, ranges, func(current dhcpRange, next iprange.Range) bool {
+		return current.addresses.Start() == next.Start() && current.addresses.End() == next.End()
 	})
 	if sameRanges && slices.Equal(c.hosts, hosts) {
 		return
 	}
 
-	// Either the first matching range or a static allocation may have changed.
-	c.leasesModTime = time.Time{}
+	c.countedModTime = time.Time{}
+
 	if !sameRanges {
-		meter := c.store.Write().SnapshotMeter("")
-		c.ranges = make([]rangeStats, len(ranges))
+		c.ranges = make([]dhcpRange, len(ranges))
 		c.ipv6Ranges = 0
 		for i, r := range ranges {
-			c.ranges[i] = newRangeStats(meter, r)
+			c.ranges[i] = dhcpRange{
+				addresses: r,
+				gauges:    c.metrics.newRangeGauges(r),
+			}
 			if r.Family() == iprange.V6Family {
 				c.ipv6Ranges++
 			}
@@ -97,53 +127,26 @@ func (c *Collector) countAllocations(leases []netip.Addr) {
 
 	for _, addrs := range [][]netip.Addr{leases, c.hosts} {
 		for _, addr := range addrs {
-			for i := range c.ranges {
-				if c.ranges[i].network.Contains(addr) {
-					c.ranges[i].allocated++
-					break
-				}
+			if i := c.firstRangeContaining(addr); i >= 0 {
+				c.ranges[i].allocated++
 			}
 		}
 	}
 
 	for i := range c.ranges {
 		r := &c.ranges[i]
-		r.utilization = math.Round(calcPercent(r.allocated, r.network.Size()))
+		r.utilization = math.Round(percentOf(r.allocated, r.addresses.Size()))
 	}
 }
 
-func findLeases(ctx context.Context, r io.Reader) ([]netip.Addr, error) {
-	/*
-		1560300536 08:00:27:61:3c:ee 2.2.2.3 debian8 *
-		duid 00:01:00:01:24:90:cf:5b:08:00:27:61:2e:2c
-		1560300414 660684014 1234::20b * 00:01:00:01:24:90:cf:a3:08:00:27:61:3c:ee
-	*/
-	var addrs []netip.Addr
-	s := bufio.NewScanner(r)
-
-	for s.Scan() {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		parts := strings.Fields(s.Text())
-		if len(parts) != 5 {
-			continue
-		}
-
-		addr, err := netip.ParseAddr(parts[2])
-		if err != nil {
-			continue
-		}
-		addrs = append(addrs, addr)
-	}
-
-	return addrs, s.Err()
+func (c *Collector) firstRangeContaining(addr netip.Addr) int {
+	return slices.IndexFunc(c.ranges, func(r dhcpRange) bool { return r.addresses.Contains(addr) })
 }
 
-func calcPercent(ips int64, hosts *big.Int) float64 {
-	h := hosts.Int64()
-	if ips == 0 || h == 0 || !hosts.IsInt64() {
+// percentOf returns zero for a size that does not fit in int64, as V1 did.
+func percentOf(allocated int64, size *big.Int) float64 {
+	if allocated == 0 || !size.IsInt64() || size.Int64() == 0 {
 		return 0
 	}
-	return float64(ips) * 100 / float64(h)
+	return float64(allocated) * 100 / float64(size.Int64())
 }

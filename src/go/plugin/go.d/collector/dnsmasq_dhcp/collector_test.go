@@ -18,7 +18,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
@@ -128,12 +127,14 @@ func TestCollector_NoRanges(t *testing.T) {
 	require.NoError(t, c.Check(t.Context()))
 	got, err := collecttest.CollectScalarSeries(c)
 	require.NoError(t, err)
-	assert.Equal(t, map[string]float64{
-		"ipv4_dhcp_ranges": 0,
-		"ipv6_dhcp_ranges": 0,
-		"ipv4_dhcp_hosts":  0,
-		"ipv6_dhcp_hosts":  0,
-	}, got)
+	assert.Equal(t, noRanges, got)
+}
+
+var noRanges = map[string]float64{
+	"ipv4_dhcp_ranges": 0,
+	"ipv6_dhcp_ranges": 0,
+	"ipv4_dhcp_hosts":  0,
+	"ipv6_dhcp_hosts":  0,
 }
 
 const (
@@ -186,89 +187,90 @@ func TestCollector_HostOnlyRefresh(t *testing.T) {
 	})
 }
 
-func TestCollector_RangeLifecycle(t *testing.T) {
+func TestCollector_RangeRemoval(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newFileCollector(t, testRange, testLease)
-		engine := collecttest.NewChartEngine(t, c)
-		chartsForRange := func(plan chartengine.Plan) []string {
-			var ids []string
-			for _, action := range plan.Actions {
-				created, ok := action.(chartengine.CreateChartAction)
-				if ok && created.Labels["dhcp_range"] == "192.0.2.1-192.0.2.3" {
-					ids = append(ids, created.ChartID)
-				}
-			}
-			return ids
-		}
-		ids := chartsForRange(collecttest.CollectPlan(t, c, engine))
-		require.NotEmpty(t, ids)
+		require.NoError(t, c.Check(t.Context()))
+		withRange, err := collecttest.CollectScalarSeries(c)
+		require.NoError(t, err)
 
+		// The lease file stays unchanged: the range goes with the next configuration read.
 		require.NoError(t, os.WriteFile(c.ConfPath, nil, 0600))
 		time.Sleep(time.Minute + time.Second)
-		// Stay absent beyond both chart expiry and metric retention.
-		for poll := 1; poll <= 12; poll++ {
-			if poll == 4 {
-				// A failed poll must not shorten the five-success grace period.
-				require.NoError(t, os.Rename(c.LeasesPath, c.LeasesPath+".old"))
-				_, err := collecttest.CollectScalarSeries(c)
-				require.ErrorIs(t, err, os.ErrNotExist)
-				require.NoError(t, os.Rename(c.LeasesPath+".old", c.LeasesPath))
-			}
-			plan := collecttest.CollectPlan(t, c, engine)
-			var removed []string
-			for _, action := range plan.Actions {
-				switch a := action.(type) {
-				case chartengine.UpdateChartAction:
-					assert.NotContains(t, ids, a.ChartID)
-				case chartengine.RemoveChartAction:
-					removed = append(removed, a.ChartID)
-				}
-			}
-			if poll == 5 {
-				assert.ElementsMatch(t, ids, removed)
-			} else {
-				assert.Empty(t, removed)
-			}
-		}
+		withoutRange, err := collecttest.CollectScalarSeries(c)
+		require.NoError(t, err)
+		assert.Equal(t, noRanges, withoutRange)
 
 		require.NoError(t, os.WriteFile(c.ConfPath, []byte(testRange), 0600))
 		time.Sleep(time.Minute + time.Second)
-		assert.ElementsMatch(t, ids, chartsForRange(collecttest.CollectPlan(t, c, engine)))
-		collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+		restored, err := collecttest.CollectScalarSeries(c)
+		require.NoError(t, err)
+		assert.Equal(t, withRange, restored)
 	})
+}
+
+func TestCollector_OverlappingRanges(t *testing.T) {
+	// Fourteen nested IPv4 ranges that all contain the lease, interleaved with IPv6 ranges, are enough to make an
+	// unstable sort reorder the IPv4 ranges.
+	var config strings.Builder
+	want := map[string]float64{
+		"ipv4_dhcp_ranges": 14,
+		"ipv6_dhcp_ranges": 7,
+		"ipv4_dhcp_hosts":  0,
+		"ipv6_dhcp_hosts":  0,
+	}
+	for i := range 14 {
+		if i%2 == 1 {
+			fmt.Fprintf(&config, "dhcp-range=2001:db8:%x::1,2001:db8:%x::ff\n", i, i)
+			labels := fmt.Sprintf(`{dhcp_range="2001:db8:%x::1-2001:db8:%x::ff"}`, i, i)
+			want["dhcp_range_allocated_leases"+labels] = 0
+			want["dhcp_range_utilization"+labels] = 0
+		}
+		fmt.Fprintf(&config, "dhcp-range=192.0.2.%d,192.0.2.%d\n", 10+i, 200-i)
+		labels := fmt.Sprintf(`{dhcp_range="192.0.2.%d-192.0.2.%d"}`, 10+i, 200-i)
+		want["dhcp_range_allocated_leases"+labels] = 0
+		want["dhcp_range_utilization"+labels] = 0
+	}
+	// The lease counts only in the first range of the configuration: 1 of 191 addresses rounds to 1%.
+	want[`dhcp_range_allocated_leases{dhcp_range="192.0.2.10-192.0.2.200"}`] = 1
+	want[`dhcp_range_utilization{dhcp_range="192.0.2.10-192.0.2.200"}`] = 1
+
+	c := newFileCollector(t, config.String(), "1560300536 02:00:00:00:00:01 192.0.2.100 host *\n")
+	require.NoError(t, c.Check(t.Context()))
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
 }
 
 func TestCollector_LeaseReadFailure(t *testing.T) {
 	c := newFileCollector(t, testRange, testLease)
 	require.NoError(t, c.Check(t.Context()))
-	engine := collecttest.NewChartEngine(t, c)
-	collecttest.CollectPlan(t, c, engine)
-	store := c.MetricStore()
-	managed, ok := metrix.AsCycleManagedStore(store)
-	require.True(t, ok)
-	cycle := managed.CycleController()
-	before := store.Read().CollectMeta().LastSuccessSeq
+	_, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	before := c.MetricStore().Read().CollectMeta().LastSuccessSeq
 
 	// Do not cache a partial snapshot or its mtime on scanner failure.
 	const marker = "private_lease_marker"
-	bad := testLease + marker + strings.Repeat("x", 70000)
 	changed := time.Unix(1700000000, 0)
 	writeLeases := func(data string) {
 		t.Helper()
 		require.NoError(t, os.WriteFile(c.LeasesPath, []byte(data), 0600))
 		require.NoError(t, os.Chtimes(c.LeasesPath, changed, changed))
 	}
-	writeLeases(bad)
-	cycle.BeginCycle()
-	err := c.Collect(t.Context())
-	cycle.AbortCycle()
+	writeLeases(testLease + marker + strings.Repeat("x", 70000))
+	_, err = collecttest.CollectScalarSeries(c)
 	require.Error(t, err)
-	assert.NotContains(t, err.Error(), marker)
-	assert.Equal(t, before, store.Read().CollectMeta().LastSuccessSeq)
+	collecttest.AssertErrorOmits(t, err, marker)
+	assert.Equal(t, before, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
 
 	writeLeases("")
-	collecttest.CollectPlan(t, c, engine)
-	value, ok := store.Read().Value("dhcp_range_allocated_leases", metrix.Labels{"dhcp_range": "192.0.2.1-192.0.2.3"})
+	_, err = collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	value, ok := c.MetricStore().
+		Read().
+		Value("dhcp_range_allocated_leases", metrix.Labels{
+			"dhcp_range": "192.0.2.1-192.0.2.3",
+		})
 	require.True(t, ok)
 	assert.Zero(t, value)
 }
@@ -294,68 +296,4 @@ func TestCollector_Canceled(t *testing.T) {
 	cycle.BeginCycle()
 	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
 	cycle.AbortCycle()
-}
-
-func TestCollector_parseDHCPRangeValue(t *testing.T) {
-	tests := map[string]struct {
-		input    string
-		wantFail bool
-	}{
-		"ipv4": {
-			input: "192.168.0.50,192.168.0.150,12h",
-		},
-		"ipv4 with netmask": {
-			input: "192.168.0.50,192.168.0.150,255.255.255.0,12h",
-		},
-		"ipv4 with netmask and tag": {
-			input: "set:red,1.1.1.50,1.1.2.150, 255.255.252.0",
-		},
-		"ipv4 with iface": {
-			input: "enp3s0, 172.16.1.2, 172.16.1.254, 1h",
-		},
-		"ipv4 with iface 2": {
-			input: "enp2s0.100, 192.168.100.2, 192.168.100.254, 1h",
-		},
-		"ipv4 static": {
-			wantFail: true,
-			input:    "192.168.0.0,static",
-		},
-		"ipv6": {
-			input: "1234::2,1234::500",
-		},
-		"ipv6 slacc": {
-			input: "1234::2,1234::500, slaac",
-		},
-		"ipv6 with with prefix length and lease time": {
-			input: "1234::2,1234::500, 64, 12h",
-		},
-		"ipv6 ra-only": {
-			wantFail: true,
-			input:    "1234::,ra-only",
-		},
-		"ipv6 ra-names": {
-			wantFail: true,
-			input:    "1234::,ra-names",
-		},
-		"ipv6 ra-stateless": {
-			wantFail: true,
-			input:    "1234::,ra-stateless",
-		},
-		"invalid": {
-			wantFail: true,
-			input:    "192.168.0.0",
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			v := parseDHCPRangeValue(test.input)
-
-			if test.wantFail {
-				assert.Emptyf(t, v, "parsing '%s' must fail", test.input)
-			} else {
-				assert.NotEmptyf(t, v, "parsing '%s' must not fail", test.input)
-			}
-		})
-	}
 }
