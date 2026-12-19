@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 
 from build import directory
-import cursor_calls
+import case_capture
 import layout
 import query
 from verdict import Verdict
@@ -29,7 +29,7 @@ def cases():
     stored = fixture["default_original"]
     stored = stored | {"cases": [{key: value for key, value in row.items() if key != "events"}
                                  for row in stored["cases"]]}
-    original = cursor_calls.checked_original(stored, inputs)
+    original = case_capture.checked_original(stored, inputs)
     entries = [
         {
             "request": source["request"],
@@ -49,7 +49,7 @@ def packets(page_size):
     if type(page_size) is not int or page_size < 1:
         raise ValueError("page size must be a positive integer")
     inputs, _ = cases()
-    return cursor_calls.candidate_packets(inputs, page_size)
+    return case_capture.candidate_packets(inputs, page_size)
 
 
 def check(binary, *, page_size, output):

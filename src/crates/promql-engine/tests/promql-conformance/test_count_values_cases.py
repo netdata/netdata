@@ -4,8 +4,8 @@ import base64
 import unittest
 from copy import deepcopy
 
+from case_capture import PROFILE, checked_original, wire_request
 from count_values_cases import FIRST, SECOND, cases
-from cursor_calls import PROFILE, checked_original, wire_request
 
 
 class CountValuesCaseTests(unittest.TestCase):

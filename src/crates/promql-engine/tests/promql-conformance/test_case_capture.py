@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from build import directory, scratch_root
-from cursor_calls import (
+from case_capture import (
     ARTIFACTS,
     COMMIT,
     PROFILE,
@@ -71,8 +71,8 @@ class CursorCaptureTests(unittest.TestCase):
                         "oracle_sha256": sha(self.oracle),
                         "files": {name: sha(self.task / name) for name in ARTIFACTS}}
         self.flush()
-        for mock in (patch("cursor_calls.cases", return_value=self.inputs),
-                     patch("cursor_calls.input_ledger", return_value={
+        for mock in (patch("case_capture.cases", return_value=self.inputs),
+                     patch("case_capture.input_ledger", return_value={
                          "source_manifest_sha256": manifest_digest(self.source)})):
             mock.start()
             self.addCleanup(mock.stop)
@@ -98,7 +98,7 @@ class CursorCaptureTests(unittest.TestCase):
             checked_original(changed, self.inputs)
 
     def test_explicit_expression_cases_bind_inputs_without_loading_the_legacy_roster(self):
-        with patch("cursor_calls.cases", side_effect=AssertionError("legacy cases loaded")):
+        with patch("case_capture.cases", side_effect=AssertionError("legacy cases loaded")):
             inputs, results = load_reference(self.task, self.inputs)
             self.assertEqual(inputs, self.inputs)
             self.assertEqual(len(results["results"]), 2)
@@ -168,7 +168,7 @@ class CursorCaptureTests(unittest.TestCase):
             stdout.write(json.dumps(self.original).encode() + b"\n")
             return subprocess.CompletedProcess(command, 0)
 
-        with patch("cursor_calls.verify_facade", return_value=self.source):
+        with patch("case_capture.verify_facade", return_value=self.source):
             task = capture(upstream, self.oracle, self.inputs, process_runner=oracle, parent=self.task)
         self.assertEqual(calls, [[str(self.oracle.resolve()), "--cases", str(task / "inputs.json")]])
         self.assertEqual(sorted(path.name for path in task.iterdir()), sorted({*ARTIFACTS, "binding.json"}))

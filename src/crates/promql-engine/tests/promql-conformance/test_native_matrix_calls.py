@@ -5,8 +5,8 @@ import json
 import unittest
 from copy import deepcopy
 
+from case_capture import PROFILE, checked_original, wire_request
 from compare import checked_results
-from cursor_calls import PROFILE, checked_original, wire_request
 from histogram_reference import COMMIT, input_ledger
 import layout
 from native_matrix_calls import exact_trim_results, qualify_outcomes, result_validator

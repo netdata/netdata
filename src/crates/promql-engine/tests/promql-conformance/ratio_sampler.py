@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-import cursor_calls
+import case_capture
 from build import directory, scratch_root, tool_path
 from upstream_capture import verify_facade
 from count_values_cases import FIRST, SECOND
@@ -107,10 +107,10 @@ def artifact_names():
 def checked_original(document, inputs):
     if (
         type(document) is not dict
-        or document.keys() != cursor_calls.PROFILE.keys() | {"cases"}
+        or document.keys() != case_capture.PROFILE.keys() | {"cases"}
         or any(
             type(document.get(key)) is not type(value) or document.get(key) != value
-            for key, value in cursor_calls.PROFILE.items()
+            for key, value in case_capture.PROFILE.items()
         )
         or type(document["cases"]) is not list
         or len(document["cases"]) != len(inputs)
@@ -182,7 +182,7 @@ def load_reference(reference):
             path.is_symlink()
             or type(digest) is not str
             or re.fullmatch(r"[0-9a-f]{64}", digest) is None
-            or cursor_calls.sha(path) != digest
+            or case_capture.sha(path) != digest
         ):
             raise ValueError("original sampler artifact changed")
     helpers = helper_files()
@@ -202,7 +202,7 @@ def load_reference(reference):
         != "go version go1.27.1 linux/amd64\n"
         or json.loads((reference / "build-command.json").read_bytes()) != COMMAND
         or json.loads((reference / "inputs.json").read_bytes()) != inputs
-        or cursor_calls.manifest_digest(
+        or case_capture.manifest_digest(
             json.loads((reference / "source.json").read_bytes())
         )
         != binding["source_manifest_sha256"]
@@ -275,7 +275,7 @@ def check(reference, binary, *, output):
     reference = directory(reference)
     _, original = load_reference(reference)
     binary = Path(binary).resolve(strict=True)
-    digest = cursor_calls.sha(binary)
+    digest = case_capture.sha(binary)
     task = directory(
         tempfile.mkdtemp(prefix="ratio-sampler-compare-", dir=output)
     )
@@ -290,7 +290,7 @@ def check(reference, binary, *, output):
         process = subprocess.run(
             [str(binary)], stdin=data, stdout=out, stderr=err, timeout=600, check=False
         )
-    if process.returncode or cursor_calls.sha(binary) != digest:
+    if process.returncode or case_capture.sha(binary) != digest:
         raise ValueError(
             f"sampler candidate failed or binary changed; evidence: {task}"
         )
@@ -300,9 +300,9 @@ def check(reference, binary, *, output):
     report = qualify_outputs(original, responses)
     report.update(
         binary_sha256=digest,
-        reference_sha256=cursor_calls.sha(reference / "original.json"),
-        input_sha256=cursor_calls.sha(task / "requests.jsonl"),
-        output_sha256=cursor_calls.sha(task / "candidate.jsonl"),
+        reference_sha256=case_capture.sha(reference / "original.json"),
+        input_sha256=case_capture.sha(task / "requests.jsonl"),
+        output_sha256=case_capture.sha(task / "candidate.jsonl"),
     )
     (task / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     return Verdict(cases=report["required"], failing=tuple(failure["id"] for failure in report["failures"]),
@@ -313,7 +313,7 @@ def capture(upstream, *, output):
     """Capture into a new directory below `output` and return it."""
     upstream = directory(upstream)
     source = verify_facade(upstream, upstream)
-    if cursor_calls.manifest_digest(source) != input_ledger()["source_manifest_sha256"]:
+    if case_capture.manifest_digest(source) != input_ledger()["source_manifest_sha256"]:
         raise ValueError("original sampler source changed")
     task = directory(
         tempfile.mkdtemp(prefix="ratio-sampler-capture-", dir=output)
@@ -388,9 +388,9 @@ def capture(upstream, *, output):
             {
                 "commit": COMMIT,
                 "cases": len(inputs),
-                "source_manifest_sha256": cursor_calls.manifest_digest(source),
+                "source_manifest_sha256": case_capture.manifest_digest(source),
                 "files": {
-                    name: cursor_calls.sha(task / name)
+                    name: case_capture.sha(task / name)
                     for name in sorted(artifact_names())
                 },
             },

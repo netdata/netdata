@@ -1,7 +1,7 @@
 """One table of query case lists: capture Prometheus's answers, replay them against the query helper.
 
 Each row names a case list (a module, its producer functions and their arguments) and how its answers are compared.
-A capture asks the oracle's `--cases` mode (`cursor_calls.capture`) for every case of a row. A replay gives the
+A capture asks the oracle's `--cases` mode (`case_capture.capture`) for every case of a row. A replay gives the
 cases the capture holds to the query helper at one page size and compares the answers; the producers run only at
 capture time. The replay passes when its failing ids equal the ids recorded for the row in `known_differences.json`,
 apart from class R (cases whose verdict changes with Prometheus's answer from run to run, left out of the verdict).
@@ -25,7 +25,7 @@ from inspect import isgenerator
 from pathlib import Path
 from typing import Callable
 
-import cursor_calls
+import case_capture
 from build import directory
 from compare import checked_results
 import layout
@@ -109,7 +109,7 @@ def scheduled_order(request):
 # value), so these rows compare it. Rows that set ordered=False compare row order only where upstream's tests do.
 SCRIPTED = dict(ordered=True, exact_numeric=True, strict_bits=True)
 ROWS = [
-    Row("cursor", "cursor_calls", ("cases",), **SCRIPTED | {"exact_numeric": False}, construction_errors=False,
+    Row("cursor", "case_capture", ("cases",), **SCRIPTED | {"exact_numeric": False}, construction_errors=False,
         cases=82),
     Row("mad", "mad_cases", ("cases",), **SCRIPTED | {"ordered": mad_order}, cases=2248),
     Row("count_values", "count_values_cases", ("cases",), **SCRIPTED | {"ordered": False},
@@ -386,7 +386,7 @@ def capture(row, upstream, oracle, inputs, output):
         raise ValueError(f"{row.name} needs the inputs {sorted(row.inputs)}, got {sorted(inputs)}")
     inputs = {name: str(directory(path)) for name, path in inputs.items()}
     rows = cases(row, inputs | {"upstream": str(directory(upstream))})
-    reference = cursor_calls.capture(upstream, oracle, rows, subject="case-list",
+    reference = case_capture.capture(upstream, oracle, rows, subject="case-list",
                                      construction_errors=row.construction_errors, result_validator=row.validator,
                                      parent=output)
     return {"list": row.name, "capture": str(reference), "cases": len(rows),
@@ -446,7 +446,7 @@ def numeric_contracts(rows, answers, oracle, task):
     if done.returncode:
         raise RuntimeError(f"oracle analysis failed: {done.stderr.decode(errors='replace')[-400:]}")
     document = json.loads(done.stdout)
-    if any(document.get(key) != value for key, value in cursor_calls.PROFILE.items()):
+    if any(document.get(key) != value for key, value in case_capture.PROFILE.items()):
         raise ValueError("the oracle's analysis comes from another reference profile than the capture")
     analyses = document["analyses"]
     if [row["id"] for row in analyses] != [case["request"]["id"] for case in rows]:
@@ -572,11 +572,11 @@ def shared_datasets(rows):
 def oracle_asker(oracle, rows, task):
     by_id = {case["request"]["id"]: case for case in rows}
     oracle = Path(oracle)
-    made_by = cursor_calls.sha(oracle)
+    made_by = case_capture.sha(oracle)
 
     def ask(ids):
         # The oracle is shared with other runs, which rebuild it when its sources change.
-        if cursor_calls.sha(oracle) != made_by:
+        if case_capture.sha(oracle) != made_by:
             raise RuntimeError("the oracle changed while this replay was running; run it again")
         path = task / "recheck-inputs.json"
         path.write_text(json.dumps([by_id[ident] for ident in ids]) + "\n")
@@ -604,7 +604,7 @@ def replay(row, reference, binary, oracle, page_sizes, output, keep=False):
     task = directory(tempfile.mkdtemp(prefix="case-list-replay-", dir=directory(output)))
     # The capture binds the cases to Prometheus's answers; regenerating the list here would only repeat that work.
     rows = json.loads((reference / "inputs.json").read_bytes())
-    rows, expected = cursor_calls.load_reference(reference, rows, construction_errors=row.construction_errors,
+    rows, expected = case_capture.load_reference(reference, rows, construction_errors=row.construction_errors,
                                                  result_validator=row.validator, oracle=oracle)
     rows = shared_datasets(rows)
     stored = {result["id"]: result for result in expected["results"]}

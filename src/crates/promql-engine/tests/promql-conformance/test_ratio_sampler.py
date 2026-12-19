@@ -7,7 +7,7 @@ import unittest
 from copy import deepcopy
 from unittest.mock import patch
 
-import cursor_calls
+import case_capture
 import ratio_sampler
 from build import directory, scratch_root
 
@@ -76,7 +76,7 @@ class SamplerCaptureTests(unittest.TestCase):
                 False,
             ],
         ]
-        self.original = cursor_calls.PROFILE | {
+        self.original = case_capture.PROFILE | {
             "cases": [
                 {
                     "id": request["id"],
@@ -124,11 +124,11 @@ class SamplerCaptureTests(unittest.TestCase):
         (self.task / "sampler-oracle").write_bytes(b"decoder-only binary fixture")
         (self.task / "toolchain.txt").write_text("go version go1.27.1 linux/amd64\n")
         self.binding = {
-            "commit": cursor_calls.COMMIT,
+            "commit": case_capture.COMMIT,
             "cases": 2,
-            "source_manifest_sha256": cursor_calls.manifest_digest(self.source),
+            "source_manifest_sha256": case_capture.manifest_digest(self.source),
             "files": {
-                name: cursor_calls.sha(self.task / name)
+                name: case_capture.sha(self.task / name)
                 for name in ratio_sampler.artifact_names()
             },
         }
@@ -138,7 +138,7 @@ class SamplerCaptureTests(unittest.TestCase):
             patch(
                 "ratio_sampler.input_ledger",
                 return_value={
-                    "source_manifest_sha256": cursor_calls.manifest_digest(self.source)
+                    "source_manifest_sha256": case_capture.manifest_digest(self.source)
                 },
             ),
         ):
@@ -153,7 +153,7 @@ class SamplerCaptureTests(unittest.TestCase):
 
     def rebind(self, name, value):
         self.write(name, value)
-        self.binding["files"][name] = cursor_calls.sha(self.task / name)
+        self.binding["files"][name] = case_capture.sha(self.task / name)
         self.flush()
 
     def test_complete_literal_capture_preserves_rounded_one_and_negative_branch(self):
@@ -283,17 +283,17 @@ class SamplerCaptureTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 ratio_sampler.load_reference(self.task)
             (self.task / name).write_bytes(original)
-            self.binding["files"][name] = cursor_calls.sha(self.task / name)
+            self.binding["files"][name] = case_capture.sha(self.task / name)
             self.flush()
         for name in ("ratio_sampler.go", "helper/ratio_sampler.go", "toolchain.txt"):
             original = (self.task / name).read_bytes()
             (self.task / name).write_bytes(original + b"changed")
-            self.binding["files"][name] = cursor_calls.sha(self.task / name)
+            self.binding["files"][name] = case_capture.sha(self.task / name)
             self.flush()
             with self.subTest(name=name), self.assertRaises(ValueError):
                 ratio_sampler.load_reference(self.task)
             (self.task / name).write_bytes(original)
-            self.binding["files"][name] = cursor_calls.sha(self.task / name)
+            self.binding["files"][name] = case_capture.sha(self.task / name)
             self.flush()
         for field, value in (("cases", True), ("commit", "0" * 40), ("files", {})):
             original = deepcopy(self.binding)

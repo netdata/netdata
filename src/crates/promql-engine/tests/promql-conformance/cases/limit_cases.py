@@ -5,7 +5,7 @@ import re
 import struct
 from copy import deepcopy
 
-import cursor_calls
+import case_capture
 import ratio_sampler
 from count_values_cases import (
     FIRST,
@@ -24,7 +24,7 @@ def cases(sampler_inputs, sampler_outputs):
     if sampler_inputs != ratio_sampler.cases():
         raise ValueError("sampler declarations changed")
     ratio_sampler.checked_original(
-        cursor_calls.PROFILE | {"cases": sampler_outputs}, sampler_inputs
+        case_capture.PROFILE | {"cases": sampler_outputs}, sampler_inputs
     )
     inputs = []
 
