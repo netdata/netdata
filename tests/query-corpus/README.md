@@ -22,11 +22,20 @@ directory; other corpus data continues to use that temporary directory too.
 
 ## Native PromQL
 
-With DBengine and PromQL enabled, run `go test -count=1 -run '^TestPromQLGeneratedCorpus$' .` from this module. Two generated streaming children supply per-second gauges and counter increments at a fixed epoch. Eight independently reported contracts cover instant and range queries, host and fleet scope, labels, selector aliases and arithmetic. Expected results come from the submitted points. Dense grids cross a gap, a counter reset and a change in rate. Aligned grids use the dashboard windows of 31, 61, 301 and 1,801 seconds and a five-minute count. A build with PromQL disabled fails the PromQL contracts in a full run.
+With DBengine and PromQL enabled, run `go test -count=1 -run '^TestPromQLGeneratedCorpus$' .` from this module. Two generated streaming children supply per-second gauges and counter increments at a fixed epoch. Eighteen independently reported contracts (seventeen query cases and `forced-tier`) cover instant and range queries, host and fleet scope, labels, selector aliases and arithmetic. Expected results come from the submitted points. Dense grids cross a gap, a counter reset and a change in rate. Aligned grids use the dashboard windows of 31, 61, 301 and 1,801 seconds and a five-minute count. A build with PromQL disabled fails the PromQL contracts in a full run.
 
 To compare the native reader with the generic evaluator on the same storage windows, run `go test -count=1 -run '^TestPromQLGeneratedCorpus$' -promql.require-forward .`. This also checks diagnostics and logical sample totals across gaps, resets and disjoint windows. Halving the evaluation step from 60 to 30 seconds over the same input interval must deliver exactly the same number of physical sample positions.
 
-For the retained-page median trial, use a qualification Agent and run `PROMQL_QUALIFICATION_MEDIAN_WINDOW=1 go test -count=1 -run '^TestPromQLGeneratedCorpus$/^retained-median$' -promql.retained-median .`. It checks exact gauge medians across gaps and overlapping windows, including windows larger than a delivery batch. It also checks that widening the selection to two metrics uses the general evaluator.
+For the retained-page median, run this command. The subtest runs only with the `-promql.retained-median` flag.
+
+```sh
+go test -count=1 -run '^TestPromQLGeneratedCorpus$/^streaming-median$' -promql.retained-median .
+```
+
+It checks exact gauge medians across gaps and overlapping windows, including windows larger than a delivery batch, on
+one host and on the fleet. For each scope it also checks the `stats=all` selection counters: one reader and one
+cursor per series, at most one open window and replayed pinned points. Halving the step over the same input must
+acquire the same number of pages.
 
 The benchmarks send HTTP requests against persisted data. Set `QUERY_CORPUS_NETDATA` to the test executable and `QUERY_CORPUS_SRC` to its source directory as for the rest of this module.
 
@@ -40,7 +49,7 @@ The default history writes one series through seven days before starting the nex
 
 The long history uses 16-bit deterministic variation per second, giving the codec frequent changes. Smoother metrics can have a different storage footprint. A separate width control, `go test -run '^$' -bench '^BenchmarkPromQLWideCatalogue$' -benchtime=1x -count=1 -v .`, uses one hour of 2,048 series. It verifies an exact-name lookup, a broad empty match, a top-ten ranking, and an instant response returning all series. Its saved dataset supports the same restore option. Each measurement-build benchmark prints the response transaction ID. Run `qualification.py --log COLLECTOR_LOG --benchmark-log BENCHMARK_LOG` from the integration-test directory to join attempts to terminal memory observations by ID and report the range of both peaks per case, HTTP status and requested deadline.
 
-To qualify a wide, time-synchronized read, run `QUERY_CORPUS_KEEP=1 go test -run '^$' -bench '^BenchmarkPromQLWideCatalogue$/^multi-page-average$' -promql.group-width -benchtime=1x -count=1 -v .`. This streams one hour of one-second data for 2,048 dimensions on a single chart, restarts the Agent and waits for all dimensions to appear in the series catalogue. The first range query reads tier 0. Its 22,528 averages must match independently summed generator values. To compare the single-series and grouped readers, restore the same completed run on each side with `-promql.history-from`, keeping `-promql.group-width` on both. Enable `PROMQL_QUALIFICATION_GROUP_READ=1` on the grouped qualification binary. The ordinary 32-chart catalogue uses its own snapshot marker.
+To qualify a wide, time-synchronized read, run `QUERY_CORPUS_KEEP=1 go test -run '^$' -bench '^BenchmarkPromQLWideCatalogue$/^multi-page-average$' -promql.group-width -benchtime=1x -count=1 -v .`. This streams one hour of one-second data for 2,048 dimensions on a single chart, restarts the Agent and waits for all dimensions to appear in the series catalogue. The first range query reads tier 0. Its 22,528 averages must match independently summed generator values. To compare two builds, restore the same completed run on each side with `-promql.history-from`, keeping `-promql.group-width` on both. The ordinary 32-chart catalogue uses its own snapshot marker.
 
 Pass `-promql.require-forward` to the stored-history and short scaling benchmarks to require the native forward reader. The checks compare physical stream opens, distinct deliveries, pinned replay, fold updates and maximum simultaneous windows with the generated input. The short benchmark checks work on a separate request after the timed observations. Receipt joins also verify the bounds and chronological ordering of each physical stream.
 
@@ -75,13 +84,14 @@ With the same flags, `tier-single-record` stops and reopens two generated histor
 
 Run `go test -count=1 -v -run '^TestPromQLGeneratedCorpus$/^tier-' -promql.tier-audit .` for the count and rate boundary cases as well. The count fixture queries `count_over_time(system_net{netdata_host_name=~"promql-count-(a|b)",netdata_dimension_id="InOctets"}[5m])` on a 24-hour grid with a 300-second step. Each five-minute window contains 75, 150, 225 or 300 samples according to the generated schedule. The test checks the ordinary fine-tier response and the underlying sample count in the forced minute-tier API's `db.dimensions.sts.cnt`. Both tiers cover the queried interval. Separate streams exercise a restart within a minute and a repeated collection timestamp.
 
-To compare the existing fine and minute PromQL semantics over the **same generated history**, start with a completed stored-history benchmark. For each query, start a fresh private corpus Agent with the benchmark's three-tier configuration and disabled time-based retention. Give one restore the entire generated `cache` directory. Give the other the same catalogue files and the `dbengine-tier1` and `dbengine-tier2` directories so it starts with an empty fine tier. Query the 20 selected `load` dimensions through ordinary `/api/v1/query_range` with the benchmark expressions, fixed timestamps, and `stats=all`. Verify that only the expected tier reports positive `storage.tiers[].points`. The integration receipt gives the input hashes, grids and results. [Minute-resolution comparison](../promql-integration/README.md#what-changes-at-minute-resolution)
+To compare the existing fine and minute PromQL semantics over the **same generated history**, start with a completed stored-history benchmark. For each query, start a fresh private corpus Agent with the benchmark's three-tier configuration and disabled time-based retention. Give one restore the entire generated `cache` directory. Give the other the same catalogue files and the `dbengine-tier1` and `dbengine-tier2` directories so it starts with an empty fine tier. Query the 20 selected `load` dimensions through ordinary `/api/v1/query_range` with the benchmark expressions, fixed timestamps, and `stats=all`. Verify that only the expected tier reports positive `storage.tiers[].points`. The results of past comparisons are in the Git history: see [Results of past runs](../promql-integration/README.md#results-of-past-runs).
 
 The paired rate fixture uses two repeating four-sample sequences in units of 2⁻²⁸, `[4, 24, 12, 16]` and `[4, 24, 14, 14]`. They have the same submitted sum, extrema and sample count. Two values per group round to a nonzero fine sample in the first series and three in the second. The test checks both fine PromQL rates and compares the two minute-tier database summaries on each five-minute window. All tier controls query persisted storage after a restart.
 
 If a stored-history query reaches the 25-second deadline, retain that observation. To measure the complete request on equally conditioned pages, repeat the case in a separate restore with `-promql.history-reference`. Its first request uses the 300-second correctness deadline. Go reports its elapsed time as `mean-ns/timed-request`, and the transaction log marks it as `extended`. Keep this run separate from latency qualification.
 
-The [generated PromQL qualification receipt](../promql-integration/generated-corpus-qualification.json) records the exact contract roster, build identities and working-set measurements.
+The record of a past qualification run of this corpus, with its contract roster, build identities and working-set
+measurements, is in the Git history: see [Results of past runs](../promql-integration/README.md#results-of-past-runs).
 
 ## The layered ladder
 
