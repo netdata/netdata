@@ -1,0 +1,54 @@
+version: v1
+context_namespace: tensorust_research
+groups:
+  - family: Sample
+    metrics: [sample_items, sample_age, sample_capped]
+    charts:
+      - title: Public Sample Entries
+        context: sample_items
+        units: entries
+        dimensions:
+          - selector: sample_items
+            name: entries
+      - title: Public Sample Age
+        context: sample_age
+        units: seconds
+        dimensions:
+          - selector: sample_age
+            name: age
+      - title: Public Sample Cap Indicator
+        context: sample_capped
+        units: status
+        dimensions:
+          - selector: sample_capped
+            name: capped
+  - family: Job Listings
+    metrics: [salary_disclosed]
+    charts:
+      - title: Listings With Disclosed Pay
+        context: salary_disclosed
+        units: listings
+        dimensions:
+          - selector: salary_disclosed
+            name: disclosed
+  - family: Public Engagement
+    metrics: [likes_known, comments_known, likes_total, comments_total]
+    charts:
+      - title: Posts With Known Engagement Counts
+        context: engagement_coverage
+        units: posts
+        dimensions:
+          - selector: likes_known
+            name: likes
+          - selector: comments_known
+            name: comments
+      - title: Sum of Available Engagement Counts
+        context: engagement_totals
+        units: interactions
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: likes_total
+            name: likes
+          - selector: comments_total
+            name: comments
