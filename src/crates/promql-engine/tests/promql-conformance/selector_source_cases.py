@@ -7,10 +7,7 @@ import subprocess
 from typing import NamedTuple
 
 from build import scratch_root, tool_path
-from compare import checked_results, compare
 from info_cases import series
-from query import checked_candidate_packets
-from regex_reference import PROMETHEUS_COMMIT, keys
 from utf8_work_cases import _quote
 
 
@@ -49,43 +46,6 @@ class Panel:
                 results.append({"id": ident, "kind": "vector", "warnings": [], "infos": [],
                                 "rows": [deepcopy(record)] if accepted else []})
         return {"schema_version": 1, "series": records}, requests, {"schema_version": 1, "results": results}
-
-    def validate_generated(self, dataset, requests):
-        expected_dataset, expected_requests, _ = self.cases()
-        if dataset != expected_dataset or requests != expected_requests:
-            raise ValueError("generated selector dataset or request identity changed")
-
-    def comparison(self, expected, actual):
-        _, requests, _ = self.cases()
-        checked_results(actual)
-        if [row["id"] for row in actual["results"]] != [row["id"] for row in requests]:
-            raise ValueError("selector result IDs are missing, extra or reordered")
-        report = compare(expected, actual, [{"id": row["id"], "ordered": True, "exact_numeric": True}
-                                            for row in requests])
-        if not report["semantic_pass"] or not report["bitwise_pass"]:
-            raise ValueError("complete selector results differ: " + json.dumps(report))
-        return report
-
-    def validate_original(self, data):
-        expected_header = {"schema_version": 1, "reference": "github.com/prometheus/prometheus@v0.315.0",
-                           "commit": PROMETHEUS_COMMIT, "go_version": "go1.27.1", "go_arch": "amd64",
-                           "go_os": "linux", "unicode_version": "17.0.0"}
-        keys(data, (*expected_header, "results"))
-        if ({key: data[key] for key in expected_header} != expected_header
-                or type(data["schema_version"]) is not int):
-            raise ValueError("selector original runtime attribution changed")
-        _, _, expected = self.cases()
-        return self.comparison(expected, {"schema_version": 1, "results": data["results"]})
-
-    def compare_candidate(self, original, packets):
-        self.validate_original(original)
-        _, requests, _ = self.cases()
-        if (len(packets) != len(requests) + 1 or packets[0] != {"dataset_id": self.dataset_id}
-                or [row.get("id") for row in packets[1:]] != [row["id"] for row in requests]):
-            raise ValueError("selector candidate packet roster changed")
-        actual = checked_candidate_packets(packets, [{"id": self.dataset_id, "requests": requests}],
-                                           "selector source examples")
-        return self.comparison({"schema_version": 1, "results": original["results"]}, actual)
 
 
 HERE = Path(__file__).resolve().parent

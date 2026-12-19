@@ -21,7 +21,6 @@ HERE = Path(__file__).resolve().parent
 HOOK = "promql/promqltest/netdata_histogram_statistics_capture_test.go"
 TEMPLATES = ("histogram_functions_common.go.in", "histogram_functions_supplemental.go.in",
              "histogram_statistics_dsl.go.in", "histogram_statistics_supplemental.go.in")
-TEST_FILES = ("extended_vectors.test", "histograms.test", "native_histograms.test")
 
 
 def generate_hook():

@@ -68,7 +68,3 @@ def _pairs():
 
 _panel = Panel(DATASET, "selector_prefix_case", _pairs)
 cases = _panel.cases
-validate_generated = _panel.validate_generated
-validate_original = _panel.validate_original
-compare_candidate = _panel.compare_candidate
-

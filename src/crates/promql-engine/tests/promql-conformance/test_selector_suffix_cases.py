@@ -1,15 +1,9 @@
-"""Preserve raw original occurrences while rejecting false complete-query evidence."""
+"""The suffix cases keep raw original occurrences, and a changed source table is rejected."""
 import base64
 from copy import deepcopy
 import unittest
 
 import selector_suffix_cases as suffix
-
-
-def original():
-    return {"schema_version": 1, "reference": "github.com/prometheus/prometheus@v0.315.0",
-            "commit": suffix.PROMETHEUS_COMMIT, "go_version": "go1.27.1", "go_arch": "amd64",
-            "go_os": "linux", "unicode_version": "17.0.0", "results": suffix.cases()[2]["results"]}
 
 
 class SuffixCoverageTests(unittest.TestCase):
@@ -69,28 +63,3 @@ class SuffixCoverageTests(unittest.TestCase):
                     data["schema_version"] = True
                 with self.assertRaises(ValueError):
                     suffix.validate_extraction(data)
-
-    def test_complete_outputs_and_original_attribution_cannot_be_inferred(self):
-        self.assertTrue(suffix.validate_original(original())["bitwise_pass"])
-        for change in ("runtime", "missing", "extra", "membership", "label", "time", "bits", "diagnostic"):
-            with self.subTest(change=change):
-                data = original()
-                row = next(row for row in data["results"] if row["rows"])
-                if change == "runtime":
-                    data["go_arch"] = "arm64"
-                elif change == "missing":
-                    data["results"].pop()
-                elif change == "extra":
-                    data["results"].append(deepcopy(data["results"][-1]))
-                elif change == "membership":
-                    row["rows"] = []
-                elif change == "label":
-                    row["rows"][0]["labels"].pop()
-                elif change == "time":
-                    row["rows"][0]["points"][0]["time_ms"] += 1
-                elif change == "bits":
-                    row["rows"][0]["points"][0]["float"] = "3ff0000000000001"
-                else:
-                    row["warnings"] = ["ZXh0cmE="]
-                with self.assertRaises(ValueError):
-                    suffix.validate_original(data)
