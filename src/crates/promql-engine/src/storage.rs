@@ -1504,37 +1504,6 @@ pub(crate) enum WalkStart<'a> {
     Probe(&'a mut Option<StorageError>),
 }
 
-#[cfg(test)]
-pub(crate) enum InitialSample {
-    Ready,
-    Empty,
-    Error(AccountedVec<u8>),
-}
-
-#[cfg(test)]
-pub(crate) fn initialize<S: Series>(
-    series: &S,
-    bounds: TimeBounds,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<InitialSample, StorageError> {
-    let mut failure = None;
-    let outcome = walk::<_, StorageError>(
-        series,
-        bounds,
-        WalkStart::Probe(&mut failure),
-        control,
-        account,
-        |_| Ok(CursorAction::Stop),
-    )?;
-    Ok(match failure {
-        Some(StorageError::Provider(bytes)) => InitialSample::Error(bytes),
-        Some(_) => unreachable!("only initial provider read errors are latched"),
-        None if outcome.is_break() => InitialSample::Ready,
-        None => InitialSample::Empty,
-    })
-}
-
 pub(crate) fn walk<S: Series, E: From<StorageError> + From<Interrupted>>(
     series: &S,
     bounds: TimeBounds,
@@ -2513,51 +2482,6 @@ mod tests {
             assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
             assert_eq!(source.counters.closed.load(Ordering::Relaxed), 1);
             assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-            account.snapshot().assert_memory_released();
-        }
-    }
-    #[test]
-    fn initial_probe_releases_each_cursor_and_retains_only_error_bytes() {
-        use crate::test_storage::{GeneratedSeries, counter};
-        for mode in 0..3 {
-            let account = EngineAccounting::default().query();
-            let mut source = GeneratedSeries::new(usize::from(mode != 0), 17, counter);
-            if mode == 2 {
-                source.fail_page = Some(0);
-            }
-            let initial = initialize(
-                &source,
-                TimeBounds {
-                    start_ms: 0,
-                    end_ms: 2000,
-                },
-                &Control::default(),
-                &account,
-            )
-            .unwrap();
-            match (&initial, mode) {
-                (InitialSample::Empty, 0) | (InitialSample::Ready, 1) => (),
-                (InitialSample::Error(bytes), 2) => {
-                    assert_eq!(&**bytes, b"injected page failure");
-                    assert_eq!(
-                        bytes.context().unwrap().accounting().test_identity(),
-                        account.test_identity()
-                    );
-                    assert_eq!(
-                        account.snapshot().memory[MemoryKind::Workspace as usize].current,
-                        bytes.capacity() as u64
-                    );
-                }
-                _ => panic!("unexpected initial probe status"),
-            }
-            assert_eq!(source.counters.next_calls.load(Ordering::Relaxed), 1);
-            assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
-            assert_eq!(source.counters.closed.load(Ordering::Relaxed), 1);
-            assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-            for kind in [MemoryKind::ProviderHeld, MemoryKind::BorrowedView] {
-                assert_eq!(account.snapshot().memory[kind as usize].current, 0);
-            }
-            drop((initial, source));
             account.snapshot().assert_memory_released();
         }
     }

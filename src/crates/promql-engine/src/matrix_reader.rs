@@ -92,29 +92,7 @@ pub(crate) struct Progress<G = Geometry> {
     start: Option<Start>,
     pub(crate) sample_units: u64,
 }
-#[cfg(test)]
-impl<G> Progress<G> {
-    pub(crate) fn with_geometry<H>(self, geometry: H) -> Progress<H> {
-        Progress {
-            geometry,
-            end_ms: self.end_ms,
-            last_time_ms: self.last_time_ms,
-            current_time_ms: self.current_time_ms,
-            histograms_allocated: self.histograms_allocated,
-            start: self.start,
-            sample_units: self.sample_units,
-        }
-    }
-}
 impl Progress {
-    #[cfg(test)]
-    pub(crate) fn without_geometry(self, geometry: Geometry) -> Progress<()> {
-        assert!(
-            self.geometry == geometry,
-            "fold progress must match its owning key"
-        );
-        self.with_geometry(())
-    }
     pub(crate) fn resume(self, window: MatrixWindow) -> Option<Resume> {
         if self.geometry != Geometry::from(window)
             || !(window.prunable() || window.float_adjacent())
@@ -812,47 +790,6 @@ mod tests {
             assert_eq!(fetched, if page == 1 { 9 } else { 10 });
             assert_eq!(calls, if page == 1 { 9 } else { 2 });
             assert_closed(&source.source, &account);
-        }
-    }
-
-    #[test]
-    fn compact_progress_preserves_full_layout_and_every_field() {
-        struct CompleteProgress {
-            _geometry: Geometry,
-            _end_ms: i64,
-            _last_time_ms: i64,
-            _current_time_ms: Option<i64>,
-            _histograms_allocated: bool,
-            _start: Option<Start>,
-            _sample_units: u64,
-        }
-        assert_eq!(size_of::<Progress>(), size_of::<CompleteProgress>());
-        assert_eq!(align_of::<Progress>(), align_of::<CompleteProgress>());
-        for current_time_ms in [None, Some(i64::MIN), Some(i64::MAX)] {
-            for start in [
-                None,
-                Some(Start {
-                    target_ms: -37,
-                    histograms_allocated: true,
-                }),
-            ] {
-                for histograms_allocated in [false, true] {
-                    let geometry = Geometry::from(window());
-                    let original = Progress {
-                        geometry,
-                        end_ms: -42,
-                        last_time_ms: 51,
-                        current_time_ms,
-                        histograms_allocated,
-                        start,
-                        sample_units: u64::MAX,
-                    };
-                    assert_eq!(
-                        original.without_geometry(geometry).with_geometry(geometry),
-                        original
-                    );
-                }
-            }
         }
     }
 

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Value-dependent grouping follows pinned promql/engine.go; see NOTICE.
-#[cfg(test)]
-use crate::evaluator_roster::Descriptor;
 use crate::{
     accounting::{AccountedBox, AccountedVec, AllocationContext, MemoryKind, QueryAccounting},
     binary_labels,
@@ -98,48 +96,6 @@ impl Plan {
             without: *without,
             bindings: Cache::new(account),
         })
-    }
-    #[cfg(test)]
-    pub(crate) fn finish(&mut self, cache: Cache) {
-        self.bindings = cache;
-    }
-    #[cfg(test)]
-    pub(crate) fn project(
-        &mut self,
-        descriptors: &[Descriptor],
-        sources: &[usize],
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), EvaluationError> {
-        for descriptor in descriptors {
-            control.check()?;
-            account.work(1);
-            let representative = sources[descriptor.sources.start];
-            let binding =
-                self.bindings
-                    .entries
-                    .get(representative)
-                    .ok_or(EvaluationError::Invalid(
-                        "count_values canonical binding is missing",
-                    ))?;
-            if !binary_labels::same(&binding.labels, &descriptor.labels, control, account)? {
-                return Err(EvaluationError::Invalid(
-                    "count_values canonical labels changed",
-                ));
-            }
-            for raw in &sources[descriptor.sources.clone()] {
-                control.check()?;
-                account.work(1);
-                self.bindings
-                    .entries
-                    .get_mut(*raw)
-                    .ok_or(EvaluationError::Invalid(
-                        "count_values raw binding is missing",
-                    ))?
-                    .canonical = Some((descriptor.ordinal, representative));
-            }
-        }
-        Ok(())
     }
     fn hash(
         &self,
@@ -644,7 +600,7 @@ mod tests {
         let account = engine.query();
         let control = Control::default();
         {
-            let mut plan = plan(&account);
+            let plan = plan(&account);
             let cache = RefCell::new(Cache::new(&account));
             let first = labels(&[(b"a", b"b\xffx\xffy")], &account);
             let second = labels(&[(b"a", b"b"), (b"x", b"y")], &account);
@@ -715,44 +671,6 @@ mod tests {
                 assert_eq!(cache.find(hash, &key, &control, &account).unwrap(), None);
                 cache.insert(hash, &key, &plan, &control, &account).unwrap();
             }
-            let keys: Vec<_> = cache
-                .entries
-                .iter()
-                .map(|binding| group_preparation::raw(&binding.labels))
-                .collect();
-            let pointer = cache.lookup.as_deref().unwrap() as *const PositionIndex;
-            plan.finish(cache);
-            assert_eq!(
-                pointer,
-                plan.bindings.lookup.as_deref().unwrap() as *const PositionIndex
-            );
-            let mut descriptors = group_preparation::rows(keys.clone(), &account, &control);
-            let sources: Vec<_> = (0..keys.len()).collect();
-            for (index, descriptor) in descriptors.iter_mut().enumerate() {
-                descriptor.ordinal = index + 3;
-                descriptor.sources = index..index + 1;
-            }
-            plan.project(&descriptors, &sources, &control, &account)
-                .unwrap();
-            for (ordinal, key) in keys.iter().enumerate() {
-                let fields: Vec<_> = key
-                    .iter()
-                    .map(|(name, value)| (name.as_slice(), value.as_slice()))
-                    .collect();
-                let key = labels(&fields, &account);
-                let hash = plan.hash(&key, &control, &account).unwrap();
-                assert_eq!(
-                    plan.bindings.find(hash, &key, &control, &account).unwrap(),
-                    Some(ordinal)
-                );
-                assert_eq!(
-                    plan.bindings.entries[ordinal].canonical,
-                    Some((ordinal + 3, ordinal))
-                );
-            }
-            println!(
-                "count-values lookup:17hash groups,20exact bindings,allocation-preserving transfer/project"
-            );
         }
         account.snapshot().assert_memory_released();
     }

@@ -39,18 +39,6 @@ where
 }
 
 #[cfg(test)]
-impl ProduceFloat for () {
-    fn produce(
-        &mut self,
-        _bounds: TimeBounds,
-        _control: &Control,
-        _emit: &mut EmitFloat<'_>,
-    ) -> Result<(), ExecutionError> {
-        Ok(())
-    }
-}
-
-#[cfg(test)]
 pub(crate) struct MemoryVector<P> {
     produce: P,
     values: AccountedVec<Point>,
@@ -62,9 +50,6 @@ pub(crate) struct MemoryVector<P> {
     terminal: Option<ExecutionError>,
     terminal_at: usize,
 }
-
-#[cfg(test)]
-pub(crate) type DirectFloatReader = SeriesReader<MemoryVector<()>>;
 
 /// The ring is allocated once from the consumer's prepared window capacity.
 #[cfg(test)]
@@ -111,16 +96,6 @@ where
     memory_vector(bounds, capacity, account, produce)
 }
 
-/// A concrete reader type permits first-appearance rings to live in consumer-owned rows.
-#[cfg(test)]
-pub(crate) fn direct_floats(
-    bounds: TimeBounds,
-    capacity: usize,
-    account: &QueryAccounting,
-) -> Result<DirectFloatReader, StorageError> {
-    memory_vector(bounds, capacity, account, ())
-}
-
 #[cfg(test)]
 fn sample(point: Point) -> SampleRef<'static> {
     SampleRef {
@@ -151,51 +126,6 @@ impl<P: ProduceFloat> MemoryVector<P> {
         *len += 1;
         samples.resize(*len as u64);
         Ok(())
-    }
-}
-
-#[cfg(test)]
-impl SeriesReader<MemoryVector<()>> {
-    /// Feed one current computed tick without invoking a producer closure or growing the ring.
-    pub(crate) fn produce(
-        &mut self,
-        time_ms: i64,
-        value: Option<f64>,
-        row: &mut Row,
-    ) -> Result<(), ExecutionError> {
-        if self.failed {
-            return Err(ExecutionError::Internal);
-        }
-        let result = (|| {
-            if self.scanned_to().is_some_and(|last| last >= time_ms) {
-                return Err(StorageError::Invalid("computed vector moved backwards").into());
-            }
-            if let Some(value) = value {
-                let source = self.source.as_mut().expect("open computed vector");
-                MemoryVector::<()>::push_parts(
-                    &mut source.value.values,
-                    source.value.head,
-                    &mut source.value.len,
-                    &mut source.value.samples,
-                    Point {
-                        time: time_ms,
-                        start: 0,
-                        value,
-                    },
-                )?;
-            }
-            let point = self.next_until(time_ms, row)?;
-            match (value, point) {
-                (Some(_), Some(point)) if point.sample.time_ms == time_ms => {}
-                (None, None) => {}
-                _ => return Err(ExecutionError::Internal),
-            }
-            Ok(())
-        })();
-        if result.is_err() {
-            self.failed = true;
-        }
-        result
     }
 }
 
