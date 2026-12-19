@@ -83,8 +83,8 @@ pub(crate) struct Resume {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct Progress<G = Geometry> {
-    geometry: G,
+pub(crate) struct Progress {
+    geometry: Geometry,
     end_ms: i64,
     last_time_ms: i64,
     current_time_ms: Option<i64>,

@@ -181,7 +181,6 @@ pub(crate) struct Cursor<'a> {
     bounds: TimeBounds,
     to: Option<i64>,
     replay: bool,
-    replay_done: bool,
 }
 
 #[derive(Default)]
@@ -702,7 +701,6 @@ impl storage::Series for Series<'_> {
             bounds: time,
             to: None,
             replay: false,
-            replay_done: false,
         })
     }
 
@@ -906,14 +904,13 @@ impl Cursor<'_> {
         snapshot: &mut ProviderResources,
         row: Option<&crate::point::Row<'_>>,
     ) -> Result<Option<SamplePage<'_>>, StorageError> {
-        let result = if self.replay && !self.replay_done {
+        let result = if self.replay {
             let until = self.to.unwrap_or(self.bounds.end_ms);
             match self.next_impl::<true>(until, callback, row) {
                 Ok(storage::CursorNext::Point(_)) => Ok(Some(())),
                 Ok(storage::CursorNext::End) => {
                     // A replay ending at `to` is not terminal: resume with the first unread point.
                     self.replay = false;
-                    self.replay_done = false;
                     return self.frozen_next(callback, snapshot, row);
                 }
                 Ok(storage::CursorNext::BeforeNext) => {
@@ -923,7 +920,6 @@ impl Cursor<'_> {
             }
         } else {
             self.replay = false;
-            self.replay_done = false;
             match self.next_impl::<false>(self.bounds.end_ms, callback, row) {
                 Ok(storage::CursorNext::Point(point)) => {
                     self.to = Some(point.sample.time_ms);
@@ -974,11 +970,9 @@ impl storage::SampleCursor for Cursor<'_> {
         if self.to.is_some_and(|to| target <= to) {
             self.window_impl(target, control)?;
             self.replay = true;
-            self.replay_done = false;
             return Ok(());
         }
         self.replay = false;
-        self.replay_done = false;
         let through = target.saturating_sub(1);
         let callback = checked::Callback::new(control, self.owner.provider.account);
         while self.to.is_none_or(|to| to < through) {

@@ -1540,11 +1540,8 @@ pub(crate) fn walk_observed<S: Series, E: From<StorageError> + From<Interrupted>
         account,
         local_seeks,
         |sample, origin, _| visit(sample, origin),
-        None,
     )
 }
-
-pub(crate) type StopPageObserver<'a, E> = dyn for<'p> FnMut(PageSamples<'p>) -> Result<(), E> + 'a;
 
 #[cfg(test)]
 pub(crate) fn walk_scheduled<S: Series, E: From<StorageError> + From<Interrupted>>(
@@ -1555,15 +1552,7 @@ pub(crate) fn walk_scheduled<S: Series, E: From<StorageError> + From<Interrupted
     account: &QueryAccounting,
     mut visit: impl for<'a> FnMut(SampleRef<'a>) -> Result<CursorAction, E>,
 ) -> Result<std::ops::ControlFlow<()>, E> {
-    walk_scheduled_pages(
-        series,
-        bounds,
-        start,
-        control,
-        account,
-        |s, _| visit(s),
-        None,
-    )
+    walk_scheduled_pages(series, bounds, start, control, account, |s, _| visit(s))
 }
 
 pub(crate) fn walk_scheduled_pages<S: Series, E: From<StorageError> + From<Interrupted>>(
@@ -1573,7 +1562,6 @@ pub(crate) fn walk_scheduled_pages<S: Series, E: From<StorageError> + From<Inter
     control: &Control,
     account: &QueryAccounting,
     mut visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, E>,
-    observer: Option<&mut StopPageObserver<'_, E>>,
 ) -> Result<std::ops::ControlFlow<()>, E> {
     walk_observed_inner(
         series,
@@ -1583,7 +1571,6 @@ pub(crate) fn walk_scheduled_pages<S: Series, E: From<StorageError> + From<Inter
         account,
         true,
         |sample, _, interval| visit(sample, interval),
-        observer,
     )
 }
 
@@ -1779,7 +1766,6 @@ fn walk_observed_inner<S: Series, E: From<StorageError> + From<Interrupted>>(
     account: &QueryAccounting,
     local_seeks: bool,
     mut visit: impl for<'a> FnMut(SampleRef<'a>, CursorOrigin, i64) -> Result<CursorAction, E>,
-    mut observer: Option<&mut StopPageObserver<'_, E>>,
 ) -> Result<std::ops::ControlFlow<()>, E> {
     let _control_observation = control.observe(account);
     control.check()?;
@@ -1854,11 +1840,6 @@ fn walk_observed_inner<S: Series, E: From<StorageError> + From<Interrupted>>(
             CursorAction::Next => (),
             CursorAction::Seek(target) | CursorAction::SeekInitial(target) => seek = Some(target),
             CursorAction::Stop => {
-                if let Some(observer) = observer.as_mut() {
-                    control.check()?;
-                    observer(page.samples)?;
-                    control.check()?;
-                }
                 return Ok(std::ops::ControlFlow::Break(()));
             }
         }
@@ -2458,7 +2439,6 @@ mod tests {
                         }
                     }
                 },
-                None,
             );
             if mode == 2 {
                 let Err(StorageError::Provider(bytes)) = result else {
