@@ -68,7 +68,7 @@ Netdata metadata, dbengine formats, HTTP transports and rule scheduling are call
   `CARGO_PROFILE_RELEASE_MIN_PANIC=unwind`, to the commands below.
 - `cargo test --locked --features fixtures` checks owned core behavior.
 - The streaming lists are rows of the case table (`case_lists.py`, cases in
-  [streaming_chain_cases.py](../../../src/crates/promql-engine/tests/promql-conformance/streaming_chain_cases.py));
+  [streaming_chain_cases.py](../../../src/crates/promql-engine/tests/promql-conformance/cases/streaming_chain_cases.py));
   the conformance command replays them against the dev-profile query helper.
 - `tests/promql-conformance/c_embedding.py` builds actual C/C++ callers; inspect `--help` for installed targets.
 - The `protocol_primitives` group (`-k 'test_group[protocol_primitives]'`) replays frozen parsing/formatting/selectors
