@@ -69,7 +69,7 @@ func TestCollector_Init(t *testing.T) {
 func TestCollector_Collect(t *testing.T) {
 	// Exercise the real socket, command framing, YAML decoders and connection reuse.
 	c := New()
-	c.Address = serveFixtures(t, false)
+	c.Address = serveReplies(t, fixtureReplies(t), false)
 	t.Cleanup(func() { c.Cleanup(context.Background()) })
 	require.NoError(t, c.Init(t.Context()))
 	require.NoError(t, c.Check(t.Context()))
@@ -183,7 +183,7 @@ func TestCollector_AbortAndRecover(t *testing.T) {
 
 func TestCollector_CleanupStalledQuit(t *testing.T) {
 	c := New()
-	c.Address = serveFixtures(t, true)
+	c.Address = serveReplies(t, fixtureReplies(t), true)
 	c.Timeout = confopt.Duration(time.Minute)
 	require.NoError(t, c.Init(t.Context()))
 	t.Cleanup(func() { c.Cleanup(context.Background()) })
@@ -227,6 +227,26 @@ func TestCollector_NonFiniteDurations(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCollector_ManyTubes(t *testing.T) {
+	// The list-tubes reply has a line for each tube, whether tube_selector selects it or not.
+	names := make([]string, 5000)
+	for i := range names {
+		names[i] = fmt.Sprintf("- tube-%04d", i)
+	}
+	replies := fixtureReplies(t)
+	replies["list-tubes"] = response(strings.Join(names, "\n"))
+	replies["stats-tube tube-4999"] = response("name: tube-4999\ncurrent-jobs-ready: 3")
+
+	c := New()
+	c.Address = serveReplies(t, replies, false)
+	c.TubeSelector = "tube-4999"
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	require.NoError(t, c.Init(t.Context()))
+	require.NoError(t, c.Check(t.Context()))
+	require.NoError(t, collectCycle(t.Context(), c))
+	assert.Equal(t, float64(3), samples(c)["tube-4999"]["tube_current_jobs_ready"])
 }
 
 func TestCollector_LateTubeReply(t *testing.T) {
@@ -306,9 +326,9 @@ func samples(c *Collector) map[string]map[string]float64 {
 	return out
 }
 
-func serveFixtures(t *testing.T, stallQuit bool) string {
+// serveReplies serves one connection of a beanstalkd that answers each command with its reply in replies.
+func serveReplies(t *testing.T, replies map[string]string, stallQuit bool) string {
 	t.Helper()
-	replies := fixtureReplies(t)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	done := make(chan error, 1)

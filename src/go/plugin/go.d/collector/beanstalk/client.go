@@ -33,21 +33,18 @@ const (
 	cmdStatsTube = "stats-tube"
 )
 
-const (
-	// maxReplyLines limits the lines of one reply. The list-tubes reply has a line for each tube.
-	maxReplyLines = 2000
-	// quitTimeout limits writing quit and waiting for the server to close the connection, each, so that stopping
-	// the job does not wait for the configured timeout.
-	quitTimeout = 500 * time.Millisecond
-)
+// quitTimeout limits writing quit and waiting for the server to close the connection, each, so that stopping the job
+// does not wait for the configured timeout.
+const quitTimeout = 500 * time.Millisecond
 
+// newBeanstalkConn reads replies without a line limit: the list-tubes reply has a line for each tube. A reply ends at
+// the byte count it declares, and the timeout bounds how long it can take.
 func newBeanstalkConn(cfg Config, log *logger.Logger) beanstalkConn {
 	return &beanstalkClient{
 		Logger: log,
 		sock: socket.New(socket.Config{
-			Address:      cfg.Address,
-			Timeout:      cfg.Timeout.Duration(),
-			MaxReadLines: maxReplyLines,
+			Address: cfg.Address,
+			Timeout: cfg.Timeout.Duration(),
 		}),
 	}
 }
