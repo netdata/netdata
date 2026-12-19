@@ -457,6 +457,11 @@ extern "C" {
  * decoded. A buffer is skipped only when it has a next one, which makes its
  * entries final on a page that is still being written.
  *
+ * Skipped buffers are not decoded, so their entries are trusted: on a disk buffer
+ * whose entries claim more values than its bits hold, a sequential read stops at
+ * the missing values, while a seek past that buffer returns the later values at
+ * positions shifted by the difference. The writer never produces such a buffer.
+ *
  * With `total`, the whole chain is walked, the sum of its entries is stored there
  * and `position` is clamped to it. Without it, the walk stops at the target
  * buffer and the caller must have clamped `position` to the page's entries.
