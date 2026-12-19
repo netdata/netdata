@@ -26,10 +26,11 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          Monitor Linux dm-cache devices: cache and metadata usage, read and write hit rates, data moved in and out of the cache, and dirty data.
+          Monitor Linux dm-cache devices: state, cache and metadata usage, read and write hit rates, data moved in and out of the cache, and dirty data.
 
           dm-cache is the Linux device-mapper target that uses a fast device, usually an SSD, as a cache for a slower one, the origin device. LVM cache volumes (`lvmcache`) are built on it. Each cache device has these charts:
 
+          - **State**: whether the cache works normally, its metadata is read-only or needs a check, or it has failed. The kernel reports no other values for a failed cache, so its other charts have no data until it is repaired.
           - **Space usage**: the used and free space of the cache, and of its metadata.
           - **Read and write efficiency**: requests served by the cache (hits) and by the origin device (misses).
           - **Activity**: data copied into the cache (promotions) and moved out of it (demotions).
@@ -55,8 +56,7 @@ modules:
 
             The stock job does not log why it did not start. To see the reason, run the collector in debug mode (see Diagnostics).
         limits:
-          description: |
-            - If the kernel reports a cache device as failed, the job collects no data for any device until that device is repaired or removed: all charts have gaps, and Netdata logs the error (see Troubleshooting). If the device had already failed when Netdata started, the job does not start (see Auto-Detection).
+          description: ""
         performance_impact:
           description: ""
     setup:
@@ -150,15 +150,15 @@ modules:
             cause: An earlier `dmsetup` command timed out and still runs. It runs as root, so Netdata cannot stop it, and it does not start the command again until it exits. The charts have gaps until then.
             fix: |
               Find the command with `pgrep -a dmsetup`. If it does not exit on its own, run `sudo kill` with its process ID.
-          - error: "parse dmsetup cache status: device \"`device`\": the kernel reports the cache status as \"Fail\""
+          - error: "device \"`device`\": cache state is \"`state`\""
+            when: Netdata logs it as a warning when a cache device leaves the `read_write` state, and the dm-cache alerts raise. It logs the return to `read_write` as information.
             cause: |
-              The kernel switched the cache device to fail mode, usually after I/O errors on its metadata. The kernel log has `switching cache to fail mode`. While a device is in this state, the job collects no data for any device.
+              - `needs_check`: a metadata operation failed, usually on I/O errors of the metadata device. The kernel made the metadata read-only and flagged it for an offline check: the kernel log has `switching cache to read-only mode`. The cache still serves reads and writes, but the kernel does not load it again until its metadata is repaired.
+              - `read_only`: the kernel made the metadata read-only without flagging it for a check.
+              - `fail`: the kernel switched the cache to fail mode, usually after I/O errors on its metadata, and permits no further I/O. The kernel log has `switching cache to fail mode`.
+              - `error`: the kernel could not read the cache metadata.
             fix: |
-              Find the cause in the kernel log with `sudo dmesg | grep device-mapper`, then repair or remove the failed device. A running job charts the other devices again at the next collection. If the device had already failed when Netdata started, restart Netdata.
-          - error: "parse dmsetup cache status: device \"`device`\": the kernel reports the cache status as \"Error\""
-            cause: The kernel could not read the metadata of the cache device, usually because of I/O errors on its metadata. While this lasts, the job collects no data for any device.
-            fix: |
-              Find the cause in the kernel log with `sudo dmesg | grep device-mapper`, then repair or remove the failed device. A running job charts the other devices again at the next collection. If the device had already failed when Netdata started, restart Netdata.
+              Find the cause in the kernel log with `sudo dmesg | grep device-mapper`. Deactivate the cache, then check and repair its metadata with `cache_check` and `cache_repair` (package `thin-provisioning-tools`), or remove the cache.
     metrics:
       folding:
         title: Metrics
@@ -172,6 +172,16 @@ modules:
             - name: device
               description: Name of the device-mapper device. For an LVM cache volume, the volume group and logical volume names joined by a hyphen, for example `vg0-data`.
           metrics:
+            - name: dmcache.device_cache_state
+              description: DMCache state
+              unit: state
+              chart_type: stacked
+              dimensions:
+                - name: read_write
+                - name: read_only
+                - name: needs_check
+                - name: fail
+                - name: error
             - name: dmcache.device_cache_space_usage
               description: DMCache space usage
               unit: bytes

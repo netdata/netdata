@@ -42,9 +42,24 @@ func (c *Collector) collectDevices(devices map[string]*cacheDevice) error {
 		}
 	}
 	for name, dev := range devices {
-		c.metrics[name].write(dev)
+		m := c.metrics[name]
+		if dev.state != "" && dev.state != m.lastState {
+			c.logStateChange(name, m.lastState, dev.state)
+			m.lastState = dev.state
+		}
+		m.write(dev)
 	}
 	return nil
+}
+
+// logStateChange logs a device that leaves the read-write state, or returns to it.
+func (c *Collector) logStateChange(name string, prev, state cacheState) {
+	switch {
+	case state != stateReadWrite:
+		c.Warningf("device %q: cache state is %q", name, state)
+	case prev != "":
+		c.Infof("device %q: cache state is %q again", name, state)
+	}
 }
 
 // hasDevices reports whether the charted devices are exactly the devices of this poll.

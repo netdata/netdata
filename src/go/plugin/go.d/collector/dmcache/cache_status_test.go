@@ -29,6 +29,7 @@ func TestParseCacheStatus(t *testing.T) {
 			want: map[string]*cacheDevice{
 				"lab.cache": {
 					name:                 "lab.cache",
+					state:                stateReadWrite,
 					metadataBlockSectors: 8,
 					metadataUsedBlocks:   9,
 					metadataTotalBlocks:  1024,
@@ -45,6 +46,7 @@ func TestParseCacheStatus(t *testing.T) {
 				},
 				"vg_lab-cached": {
 					name:                 "vg_lab-cached",
+					state:                stateReadWrite,
 					metadataBlockSectors: 8,
 					metadataUsedBlocks:   11,
 					metadataTotalBlocks:  2048,
@@ -74,12 +76,22 @@ func TestParseCacheStatus(t *testing.T) {
 			want:   map[string]*cacheDevice{},
 		},
 		"cache in fail mode": {
-			output:  string(smq) + "vg-failed: 0 131072 cache Fail\n",
-			wantErr: `device "vg-failed": the kernel reports the cache status as "Fail"`,
+			output: "vg-failed: 0 131072 cache Fail\n",
+			want: map[string]*cacheDevice{
+				"vg-failed": {
+					name:  "vg-failed",
+					state: stateFail,
+				},
+			},
 		},
 		"unreadable cache metadata": {
-			output:  "vg-failed: 0 131072 cache Error\n",
-			wantErr: `device "vg-failed": the kernel reports the cache status as "Error"`,
+			output: "vg-failed: 0 131072 cache Error\n",
+			want: map[string]*cacheDevice{
+				"vg-failed": {
+					name:  "vg-failed",
+					state: stateError,
+				},
+			},
 		},
 		"truncated line": {
 			output:  "vg-cache: 0 42 cache\n",
@@ -115,6 +127,34 @@ func TestParseCacheStatus(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, test.want, devices)
+		})
+	}
+}
+
+func TestParseCacheStatus_State(t *testing.T) {
+	const counters = "vg-cache: 0 42 cache 8 1/5 64 6/9 7 8 9 10 2 3 4"
+	const policy = " 1 writeback 2 migration_threshold 2048 smq 0"
+
+	tests := map[string]struct {
+		line string
+		want cacheState
+	}{
+		"read-write":                   {line: counters + policy + " rw -", want: stateReadWrite},
+		"read-only":                    {line: counters + policy + " ro -", want: stateReadOnly},
+		"needs check":                  {line: counters + policy + " ro needs_check", want: stateNeedsCheck},
+		"needs check while read-write": {line: counters + policy + " rw needs_check", want: stateNeedsCheck},
+		"fail mode":                    {line: "vg-cache: 0 42 cache Fail", want: stateFail},
+		"unreadable metadata":          {line: "vg-cache: 0 42 cache Error", want: stateError},
+		"no metadata mode":             {line: counters, want: ""},
+		"unknown metadata mode":        {line: counters + policy + " xx -", want: ""},
+		"unknown needs_check flag":     {line: counters + policy + " rw x", want: ""},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			devices, err := parseCacheStatus([]byte(test.line + "\n"))
+			require.NoError(t, err)
+			require.Contains(t, devices, "vg-cache")
+			assert.Equal(t, test.want, devices["vg-cache"].state)
 		})
 	}
 }

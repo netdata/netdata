@@ -15,10 +15,31 @@ import (
 // noDevicesOutput is what dmsetup prints, instead of a status line, on a host without device-mapper devices.
 const noDevicesOutput = "No devices found"
 
+// cacheState is the state of a cache device, as the kernel reports it.
+type cacheState string
+
+const (
+	stateReadWrite  cacheState = "read_write"  // metadata mode rw
+	stateReadOnly   cacheState = "read_only"   // metadata mode ro, after a failed metadata operation
+	stateNeedsCheck cacheState = "needs_check" // the metadata must be checked and repaired offline
+	stateFail       cacheState = "fail"        // fail mode: no further I/O is permitted
+	stateError      cacheState = "error"       // the kernel could not read the metadata
+)
+
+// cacheStates are the states of the state chart.
+var cacheStates = []string{
+	string(stateReadWrite),
+	string(stateReadOnly),
+	string(stateNeedsCheck),
+	string(stateFail),
+	string(stateError),
+}
+
 // cacheDevice is the status of one dm-cache device. Fields and units are those of the kernel's status line:
 // https://docs.kernel.org/admin-guide/device-mapper/cache.html#status
 type cacheDevice struct {
-	name string
+	name  string
+	state cacheState // empty when the status line does not end with the metadata mode and the needs_check flag
 
 	metadataBlockSectors int64 // size of a metadata block, in 512-byte sectors
 	metadataUsedBlocks   int64
@@ -34,6 +55,11 @@ type cacheDevice struct {
 	demotions   int64 // cache blocks moved out of the cache
 	promotions  int64 // blocks moved into the cache
 	dirtyBlocks int64 // cache blocks not yet written to the origin device
+}
+
+// hasCounters reports whether the kernel printed the counters: it does not for a failed cache.
+func (d *cacheDevice) hasCounters() bool {
+	return d.state != stateFail && d.state != stateError
 }
 
 // parseCacheStatus parses the output of `dmsetup status --target cache`, one line per device, into devices by name.
@@ -57,11 +83,11 @@ func parseCacheStatus(output []byte) (map[string]*cacheDevice, error) {
 	return devices, nil
 }
 
-// parseCacheStatusLine parses the status of one device. The fields used here come first:
+// parseCacheStatusLine parses the status of one device:
 //
 //	<name>: <start> <length> cache <metadata block size> <used>/<total metadata blocks>
 //	<cache block size> <used>/<total cache blocks> <read hits> <read misses> <write hits> <write misses>
-//	<demotions> <promotions> <dirty> ...
+//	<demotions> <promotions> <dirty> ... <metadata mode> <needs_check>
 func parseCacheStatusLine(line string) (*cacheDevice, error) {
 	fields := strings.Fields(line)
 	name, ok := strings.CutSuffix(fields[0], ":")
@@ -70,8 +96,19 @@ func parseCacheStatusLine(line string) (*cacheDevice, error) {
 	}
 
 	// The kernel reports a cache in fail mode, or one whose metadata it cannot read, with one word.
-	if len(fields) == 5 && (fields[4] == "Fail" || fields[4] == "Error") {
-		return nil, fmt.Errorf("device %q: the kernel reports the cache status as %q", name, fields[4])
+	if len(fields) == 5 {
+		switch fields[4] {
+		case "Fail":
+			return &cacheDevice{
+				name:  name,
+				state: stateFail,
+			}, nil
+		case "Error":
+			return &cacheDevice{
+				name:  name,
+				state: stateError,
+			}, nil
+		}
 	}
 	if len(fields) < 15 {
 		return nil, fmt.Errorf("device %q: want at least 15 fields, got %d", name, len(fields))
@@ -81,7 +118,8 @@ func parseCacheStatusLine(line string) (*cacheDevice, error) {
 		fields: fields,
 	}
 	dev := &cacheDevice{
-		name: name,
+		name:  name,
+		state: metadataState(fields),
 	}
 	dev.metadataBlockSectors = p.int(4, "metadata block size")
 	dev.metadataUsedBlocks, dev.metadataTotalBlocks = p.usedTotal(5, "metadata blocks")
@@ -98,6 +136,28 @@ func parseCacheStatusLine(line string) (*cacheDevice, error) {
 		return nil, fmt.Errorf("device %q: %w", name, p.err)
 	}
 	return dev, nil
+}
+
+// metadataState reads the last two fields of a status line: the metadata mode (rw or ro) and the needs_check flag
+// (needs_check or -).
+func metadataState(fields []string) cacheState {
+	n := len(fields)
+	if n < 17 {
+		return ""
+	}
+	mode, needsCheck := fields[n-2], fields[n-1]
+	switch {
+	case mode != "rw" && mode != "ro":
+		return ""
+	case needsCheck == "needs_check":
+		return stateNeedsCheck
+	case needsCheck != "-":
+		return ""
+	case mode == "ro":
+		return stateReadOnly
+	default:
+		return stateReadWrite
+	}
 }
 
 // statusFields reads the numbers of a status line and keeps the first error.

@@ -7,8 +7,16 @@ package dmcache
 // sectorSize is the unit of the block sizes in the status line, in bytes.
 const sectorSize = 512
 
-// write observes the status of one device, with block counts converted to bytes.
+// write observes the status of one device, with block counts converted to bytes. A failed cache has a state but no
+// counters: its other charts get no values.
 func (m *deviceMetrics) write(dev *cacheDevice) {
+	if dev.state != "" {
+		m.state.Enable(string(dev.state))
+	}
+	if !dev.hasCounters() {
+		return
+	}
+
 	metadataBlockBytes := dev.metadataBlockSectors * sectorSize
 	cacheBlockBytes := dev.cacheBlockSectors * sectorSize
 

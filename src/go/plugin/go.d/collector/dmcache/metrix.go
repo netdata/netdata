@@ -8,6 +8,10 @@ import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
 // deviceMetrics holds the instruments of one cache device.
 type deviceMetrics struct {
+	lastState cacheState // the last known state, to log a change once
+
+	state metrix.StateSetInstrument
+
 	cacheFree    metrix.SnapshotGauge
 	cacheUsed    metrix.SnapshotGauge
 	metadataFree metrix.SnapshotGauge
@@ -28,6 +32,10 @@ func newDeviceMetrics(store metrix.CollectorStore, metricPrefix, name string) *d
 		Value: name,
 	})
 	return &deviceMetrics{
+		state: meter.StateSet("cache_state",
+			metrix.WithStateSetMode(metrix.ModeEnum),
+			metrix.WithStateSetStates(cacheStates...),
+		),
 		cacheFree:    meter.Gauge("cache_free_bytes"),
 		cacheUsed:    meter.Gauge("cache_used_bytes"),
 		metadataFree: meter.Gauge("metadata_free_bytes"),

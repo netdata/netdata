@@ -38,7 +38,8 @@ func New() *Collector {
 			Timeout: confopt.Duration(2 * time.Second),
 		},
 		// Each successful poll reports every cache device. A device missing from it is gone: its series and
-		// descriptors are retired at once, together with its charts.
+		// descriptors are retired at once, together with its charts. A failed cache reports no counters: their
+		// series are retired too, but its charts stay while the poll still reports the device.
 		store: metrix.NewCollectorStore(metrix.WithExpireAfterSuccessCycles(1), metrix.WithDescriptorGraceCycles(0)),
 	}
 }

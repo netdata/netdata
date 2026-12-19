@@ -55,6 +55,7 @@ func TestCollector_Check(t *testing.T) {
 		"cache device":             {output: deviceStatus},
 		"no cache devices":         {output: "", wantErr: true},
 		"no device-mapper devices": {output: "No devices found\n", wantErr: true},
+		"failed cache device":      {output: failedStatus},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -70,7 +71,10 @@ func TestCollector_Check(t *testing.T) {
 	}
 }
 
-const deviceStatus = "cache: 0 2404139008 cache 8 1/5 64 6/9 7 8 9 10 2 3 4\n"
+const (
+	deviceStatus = "cache: 0 2404139008 cache 8 1/5 64 6/9 7 8 9 10 2 3 4 1 writeback 2 migration_threshold 2048 smq 0 rw -\n"
+	failedStatus = "failed: 0 2404139008 cache Fail\n"
+)
 
 func newTestCollector(t *testing.T, dmsetup *mockDmsetup) *Collector {
 	t.Helper()
@@ -165,7 +169,6 @@ func TestCollector_FailedReport(t *testing.T) {
 	tests := map[string]mockDmsetup{
 		"command failure":     {err: errors.New("dmsetup failed")},
 		"malformed line":      {data: deviceStatus + "another: 0 42 cache"},
-		"cache in fail mode":  {data: deviceStatus + "another: 0 42 cache Fail"},
 		"unparsable counters": {data: strings.Replace(deviceStatus, "1/5", "1/bad", 1)},
 	}
 	for name, report := range tests {
@@ -194,6 +197,54 @@ func TestCollector_FailedReport(t *testing.T) {
 			assert.ElementsMatch(t, chartUpdates(initial), chartUpdates(recovered))
 		})
 	}
+}
+
+func TestCollector_FailedCache(t *testing.T) {
+	dmsetup := &mockDmsetup{
+		data: deviceStatus + strings.Replace(deviceStatus, "cache:", "failed:", 1),
+	}
+	c := newTestCollector(t, dmsetup)
+	poll := newPoller(t, c)
+	first := poll()
+	failedCharts := make(map[string]bool)
+	for _, action := range first.Actions {
+		if a, ok := action.(chartengine.CreateChartAction); ok && a.Labels["device"] == "failed" {
+			failedCharts[a.ChartID] = true
+		}
+	}
+	require.NotEmpty(t, failedCharts)
+
+	// The healthy device keeps its values. The failed one reports only its state: its other charts get no values,
+	// which the Agent shows as gaps, and stay for longer than the default chart expiry.
+	dmsetup.data = deviceStatus + failedStatus
+	var failed chartengine.Plan
+	for range 10 {
+		failed = poll()
+		assert.Empty(t, removedChartIDs(failed))
+	}
+	healthy := make(map[string]chartengine.UpdateChartAction)
+	for _, a := range chartUpdates(first) {
+		if !failedCharts[a.ChartID] {
+			healthy[a.ChartID] = a
+		}
+	}
+	var failedUpdates []chartengine.UpdateChartAction
+	for _, a := range chartUpdates(failed) {
+		if failedCharts[a.ChartID] {
+			failedUpdates = append(failedUpdates, a)
+		} else {
+			assert.Equal(t, healthy[a.ChartID], a)
+		}
+	}
+	assert.Len(t, healthy, len(chartUpdates(failed))-len(failedUpdates))
+	require.Len(t, failedUpdates, 1)
+	for _, value := range failedUpdates[0].Values {
+		wantActive := value.Name == string(stateFail)
+		assert.Equalf(t, wantActive, value.Int64 == 1, "state %s", value.Name)
+	}
+
+	dmsetup.data = deviceStatus + strings.Replace(deviceStatus, "cache:", "failed:", 1)
+	assert.ElementsMatch(t, chartUpdates(first), chartUpdates(poll()))
 }
 
 func TestCollector_Cancellation(t *testing.T) {

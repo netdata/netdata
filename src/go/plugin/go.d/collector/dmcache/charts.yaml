@@ -1,7 +1,22 @@
 version: v1
 context_namespace: dmcache
-# Per-chart priorities, from the default 70000 up, keep the chart order the collector had before V2.
+# Per-chart priorities, from the default 70000 up, keep the chart order the collector had before V2; the state chart
+# comes first. Charts do not expire: a device leaves the template set when dmsetup no longer reports it. A failed cache
+# stays in it, but reports only its state: its other charts get no values.
 groups:
+  - family: state
+    metrics: [cache_state]
+    charts:
+      - context: device_cache_state
+        title: DMCache state
+        units: state
+        type: stacked
+        priority: 69999
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: cache_state
+
   - family: space usage
     metrics: [cache_free_bytes, cache_used_bytes, metadata_free_bytes, metadata_used_bytes]
     charts:
@@ -9,6 +24,8 @@ groups:
         title: DMCache space usage
         units: bytes
         type: stacked
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: cache_free_bytes
             name: free
@@ -19,6 +36,8 @@ groups:
         units: bytes
         type: stacked
         priority: 70001
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: metadata_free_bytes
             name: free
@@ -33,6 +52,8 @@ groups:
         units: requests/s
         type: stacked
         priority: 70002
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: read_hits
             name: hits
@@ -43,6 +64,8 @@ groups:
         units: requests/s
         type: stacked
         priority: 70003
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: write_hits
             name: hits
@@ -57,6 +80,8 @@ groups:
         units: bytes/s
         type: area
         priority: 70004
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: promotions_bytes
             name: promotions
@@ -73,6 +98,8 @@ groups:
         units: bytes
         type: area
         priority: 70005
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: dirty_bytes
             name: dirty
