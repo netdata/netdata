@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -32,6 +33,7 @@ class ToolSelection(unittest.TestCase):
     def setUp(self):
         scratch = scratch_root()
         self.task = build.directory(tempfile.mkdtemp(prefix="tool-path-", dir=build.directory(scratch)))
+        self.addCleanup(shutil.rmtree, self.task, True)
         # Compilers and rustup shims use their invocation name to select a mode.
         self.alias = self.task / "compiler-alias"
         self.alias.symlink_to(sys.executable)

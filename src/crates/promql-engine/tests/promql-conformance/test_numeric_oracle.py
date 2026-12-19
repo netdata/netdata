@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import random
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -38,6 +39,7 @@ class NumericReferenceTests(unittest.TestCase):
             pairs.extend([(a, rng.getrandbits(64)), (a, (a + 1) & ((1 << 64) - 1))])
         encoded = [[f"{a:016x}", f"{b:016x}"] for a, b in pairs]
         folder = Path(tempfile.mkdtemp(prefix="numeric-", dir=scratch))
+        self.addCleanup(shutil.rmtree, folder, True)
         path = folder / "pairs.json"
         path.write_text(json.dumps(encoded))
         expected = json.loads(subprocess.check_output([oracle, "--numbers", path], timeout=600))
@@ -73,6 +75,7 @@ class NumericReferenceTests(unittest.TestCase):
                 histogram[side + "_spans"], histogram[side + "_buckets"] = spans, buckets
             histograms.append(histogram)
         folder = Path(tempfile.mkdtemp(prefix="histograms-", dir=scratch))
+        self.addCleanup(shutil.rmtree, folder, True)
         path = folder / "histograms.json"
         path.write_text(json.dumps(histograms))
         compacted = json.loads(subprocess.check_output([oracle, "--compact-histograms", path], timeout=600))

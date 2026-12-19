@@ -1,5 +1,6 @@
 """Falsify cursor capture owners, fault context and complete result packets."""
 import json
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -46,6 +47,7 @@ class CursorCaptureTests(unittest.TestCase):
         ]
         self.source = {"promql/engine.go": "0" * 64}
         self.task = directory(tempfile.mkdtemp(prefix="cursor-capture-falsification-", dir=scratch_root()))
+        self.addCleanup(shutil.rmtree, self.task, True)
         self.original = PROFILE | {
             "cases": [
                 {

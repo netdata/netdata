@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 
@@ -126,6 +127,7 @@ class EvaluationCaptureMutationTests(unittest.TestCase):
     def test_indented_original_command_is_included(self):
         output = scratch_root()
         root = Path(tempfile.mkdtemp(prefix="inventory-", dir=output))
+        self.addCleanup(shutil.rmtree, root, True)
         target = root / "promql/promqltest/testdata"
         target.mkdir(parents=True)
         (target / "synthetic.test").write_text(

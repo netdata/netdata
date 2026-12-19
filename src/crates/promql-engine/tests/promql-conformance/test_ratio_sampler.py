@@ -1,6 +1,7 @@
 """Falsify complete sampler captures, unsigned rounding and strict threshold branches."""
 
 import json
+import shutil
 import tempfile
 import unittest
 from copy import deepcopy
@@ -104,6 +105,7 @@ class SamplerCaptureTests(unittest.TestCase):
                 dir=scratch_root(),
             )
         )
+        self.addCleanup(shutil.rmtree, self.task, True)
         helpers = ratio_sampler.helper_files()
         for name, raw in helpers.items():
             path = self.task / name

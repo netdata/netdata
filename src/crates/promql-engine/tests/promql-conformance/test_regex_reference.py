@@ -5,6 +5,7 @@ from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -114,6 +115,7 @@ class RegexReferenceTests(unittest.TestCase):
     def test_source_digests_bytes_hooks_and_extra_files_are_required(self):
         parent = scratch_root()
         task = Path(tempfile.mkdtemp(prefix="regex-validator-test-", dir=parent))
+        self.addCleanup(shutil.rmtree, task, True)
         manifests, baseline, hooks = {}, {}, {}
         for name, entries in reference.HOOKS.items():
             facade = task / name
