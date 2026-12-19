@@ -19,7 +19,7 @@ def witnesses():
             for arm in range(6):
                 rows.append({
                     "instant_set_case": "pass", "page": page, "request_kind": kind,
-                    "delayed": 0, "arm": arm, "status": (0, 5, 5, 3, 6, 6)[arm],
+                    "arm": arm, "status": (0, 5, 5, 3, 6, 6)[arm],
                     "chunks": (4, 0, 0, 1, 1, 4)[arm], "commit_attempts": int(arm in (0, 5)),
                     "failed_series": 1 if arm == 1 else 4 if arm == 2 else 0,
                     "fetched": 100, "work": 1000,
@@ -80,7 +80,7 @@ class CallerRecords(unittest.TestCase):
     def test_invalid_fields_and_failure_phases(self):
         changes = {
             "status": (1, "status", 0), "chunks": (4, "chunks", 4),
-            "delayed": (0, "delayed", 1), "first": (0, "commit_attempts", 4),
+            "first": (0, "commit_attempts", 4),
             "later_first": (3, "commit_attempts", 92),
             "failed": (2, "failed_series", 90), "success_failed": (0, "failed_series", 1),
             "negative": (0, "work", -1), "boolean": (0, "arm", False),
