@@ -6,7 +6,6 @@ use std::ops::ControlFlow;
 
 /// All stored and computed inputs expose the same permanent [from, to] anchors.
 pub(crate) trait Vector {
-    fn bounds(&self) -> TimeBounds;
     /// Advance `to` by one physical point, or prove the opening interval exhausted.
     fn next(&mut self, row: &mut Row) -> Result<Option<Point<'_>>, ExecutionError>;
     /// Permanently discard everything before from_ms; backward release is a no-op and replay below it is invalid.

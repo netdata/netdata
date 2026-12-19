@@ -50,17 +50,6 @@ pub(crate) fn is_selection(expression: &Expr) -> bool {
     )
 }
 
-pub(crate) fn has_step_parameter(expression: &Expr) -> bool {
-    is_selection(expression)
-        || matches!(
-            expression,
-            Expr::Aggregate {
-                operator: TokenKind::QUANTILE,
-                ..
-            }
-        )
-}
-
 pub(crate) struct Parameters {
     constant: bool,
     value: f64,
@@ -403,24 +392,6 @@ impl Plan {
         self.append_rows(rows, expression, node, control, account)
     }
 
-    pub(crate) fn add_annotations(
-        &self,
-        annotations: &mut AnnotationBuilder,
-        span: Span,
-        source: &[u8],
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
-        self.parameters.add_selection_annotations(
-            self.operator,
-            self.productive,
-            annotations,
-            span,
-            source,
-            control,
-            account,
-        )
-    }
     pub(crate) fn project(
         &mut self,
         descriptors: &[Descriptor],

@@ -100,25 +100,6 @@ pub struct TemporaryStorageObservations {
     pub written_bytes: u64,
     pub counter_overflowed: bool,
 }
-impl TemporaryStorageObservations {
-    fn transfer(&mut self, write: bool, bytes: Option<u64>) {
-        let calls = if write {
-            &mut self.write_calls
-        } else {
-            &mut self.read_calls
-        };
-        if let Some(bytes) = bytes {
-            let counter = if write {
-                &mut self.written_bytes
-            } else {
-                &mut self.read_bytes
-            };
-            add(counter, bytes, &mut self.counter_overflowed);
-        } else {
-            add(calls, 1, &mut self.counter_overflowed);
-        }
-    }
-}
 impl CancellationReferences {
     fn entry(&mut self, engine_owned: bool) -> &mut ReferenceObservation {
         if engine_owned {
@@ -402,12 +383,6 @@ impl QueryAccounting {
             query: self.clone(),
             bytes,
         }
-    }
-    pub(crate) fn temporary_transfer(&self, write: bool, bytes: Option<u64>) {
-        let mut engine = lock(&self.0.engine.0);
-        let mut query = lock(&self.0.observations);
-        engine.temporary_storage.transfer(write, bytes);
-        query.temporary_storage.transfer(write, bytes);
     }
 }
 

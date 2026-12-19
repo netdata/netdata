@@ -276,15 +276,6 @@ impl HistogramPoint {
         }
     }
 
-    fn copy(
-        sample: SampleRef<'_>,
-        window: RateWindow,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Self, StorageError> {
-        Self::copy_with(sample, window, HistogramWork::new(control, account))
-    }
-
     fn copy_with(
         sample: SampleRef<'_>,
         window: RateWindow,
@@ -1179,21 +1170,6 @@ impl InstantPoint {
 
     pub(crate) fn is_float(&self) -> bool {
         matches!(self.value, OwnedValue::Float(_))
-    }
-
-    pub(crate) fn capture(
-        sample: SampleRef<'_>,
-        use_start: bool,
-        expired: Option<Self>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Self, StorageError> {
-        Self::capture_with(
-            &sample,
-            use_start,
-            expired,
-            HistogramWork::new(control, account),
-        )
     }
 
     pub(crate) fn capture_with(

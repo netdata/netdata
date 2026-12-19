@@ -232,7 +232,6 @@ impl Cache {
 }
 #[derive(Clone, Copy)]
 pub(crate) struct Preparation<'a> {
-    pub(crate) node: NodeId,
     pub(crate) cache: &'a RefCell<Cache>,
 }
 
@@ -678,10 +677,7 @@ mod tests {
             assert!(binary_labels::same(&collided.labels, &first, &control, &account).unwrap());
             step.finish(
                 options(),
-                Some(Preparation {
-                    node: NodeId(0),
-                    cache: &cache,
-                }),
+                Some(Preparation { cache: &cache }),
                 &control,
                 &account,
             )
@@ -702,10 +698,7 @@ mod tests {
             .unwrap();
             step.finish(
                 options(),
-                Some(Preparation {
-                    node: NodeId(0),
-                    cache: &cache,
-                }),
+                Some(Preparation { cache: &cache }),
                 &control,
                 &account,
             )
@@ -1052,10 +1045,7 @@ mod tests {
             }
             step.finish(
                 options(),
-                Some(Preparation {
-                    node: NodeId(0),
-                    cache: &cache,
-                }),
+                Some(Preparation { cache: &cache }),
                 &control,
                 &account,
             )
@@ -1246,10 +1236,7 @@ mod tests {
                             {
                                 step.finish(
                                     options(),
-                                    Some(Preparation {
-                                        node: NodeId(0),
-                                        cache,
-                                    }),
+                                    Some(Preparation { cache }),
                                     &control,
                                     &account,
                                 )

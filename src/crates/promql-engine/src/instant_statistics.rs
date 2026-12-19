@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Statistics decoding and access epochs derive from pinned PromQL/storage; see NOTICE.
+#[cfg(test)]
+use crate::storage::Series;
 use crate::{
     accounting::{MemoryKind, QueryAccounting},
     histogram_stats::{Projection, StatisticsDecoder},
     instant_select::{self, InstantWindow, Projector},
     result::OwnedValue,
-    storage::{Control, Interrupted, Series, StorageError},
+    storage::{Control, Interrupted, StorageError},
     value::SampleValueRef,
 };
 
@@ -139,27 +141,6 @@ pub(crate) fn select<S: Series>(
             control,
             account,
             StatisticsDecoder::default(),
-        )?,
-        control,
-        account,
-    )
-}
-
-pub(crate) fn select_scheduled<S: Series>(
-    series: &S,
-    window: InstantWindow,
-    control: &Control,
-    account: &QueryAccounting,
-    next_lookup: impl FnMut() -> Result<Option<i64>, StorageError>,
-) -> Result<Option<(i64, i64, crate::statistics::ValueParts)>, StorageError> {
-    owned(
-        instant_select::select_scheduled(
-            series,
-            window,
-            control,
-            account,
-            StatisticsDecoder::default(),
-            next_lookup,
         )?,
         control,
         account,

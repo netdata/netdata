@@ -487,23 +487,6 @@ impl Previous {
         self.time_ms
     }
 
-    pub(crate) fn advance(
-        slot: &mut Option<Self>,
-        sample: SampleRef<'_>,
-        kind: FoldKind,
-        start_timestamps: bool,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<bool, FoldError> {
-        Self::advance_with(
-            slot,
-            sample,
-            kind,
-            start_timestamps,
-            HistogramWork::new(control, account),
-        )
-    }
-
     fn copy(
         sample: SampleRef<'_>,
         use_start: bool,
@@ -696,16 +679,6 @@ impl SelectedEndpoint {
             })
     }
 
-    pub(crate) fn update(
-        &mut self,
-        kind: FoldKind,
-        sample: SampleRef<'_>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
-        self.update_with(kind, sample, HistogramWork::new(control, account))
-    }
-
     pub(crate) fn update_with(
         &mut self,
         kind: FoldKind,
@@ -788,15 +761,6 @@ impl FoldStep {
 
     pub(crate) fn consume_native(&mut self) {
         self.forward_native = matches!(self.kind, FoldKind::Sum | FoldKind::Avg);
-    }
-
-    pub(crate) fn replace_transition_anchor(
-        &mut self,
-        sample: SampleRef<'_>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
-        self.replace_transition_anchor_with(sample, HistogramWork::new(control, account))
     }
 
     pub(crate) fn replace_transition_anchor_with(
@@ -913,15 +877,6 @@ impl FoldStep {
         work: HistogramWork<'_>,
     ) -> Result<(), FoldError> {
         self.native.fold.receive_with(self.kind, value, work)
-    }
-
-    fn receive_native(
-        &mut self,
-        value: SampleValueRef<'_>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), FoldError> {
-        self.receive_native_with(value, HistogramWork::new(control, account))
     }
 
     pub(crate) fn finish_pass(

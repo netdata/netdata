@@ -102,15 +102,6 @@ pub(crate) struct StatisticsDecoder {
     last_is_current: bool,
 }
 impl StatisticsDecoder {
-    pub(crate) fn next_accounted(
-        &mut self,
-        value: SampleValueRef<'_>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(Projection, crate::statistics::OwnedSamples), StorageError> {
-        self.next_with(value, HistogramWork::new(control, account))
-    }
-
     pub(crate) fn project_accounted(
         &mut self,
         value: SampleValueRef<'_>,

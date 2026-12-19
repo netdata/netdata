@@ -146,21 +146,6 @@ impl Kernel {
         }
     }
 
-    pub(crate) fn backed_output(&self, value: f64, account: &QueryAccounting) -> Output {
-        let Self::Quantile(step) = self else {
-            unreachable!("backed quantile continuation")
-        };
-        step.backed_output(value, account).into()
-    }
-    pub(crate) fn receive(
-        &mut self,
-        sample: SampleRef<'_>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), EvaluationError> {
-        self.receive_with(&sample, HistogramWork::new(control, account))
-    }
-
     pub(crate) fn receive_with(
         &mut self,
         sample: &SampleRef<'_>,

@@ -1108,10 +1108,6 @@ impl CollisionState {
         Self::empty_with_growth(account, false)
     }
 
-    pub(super) fn empty_appendable(account: &QueryAccounting) -> Self {
-        Self::empty_with_growth(account, true)
-    }
-
     fn empty_with_growth(account: &QueryAccounting, appendable: bool) -> Self {
         Self {
             by_ordinal: AccountedVec::new(account, MemoryKind::Workspace),
@@ -1139,24 +1135,6 @@ impl CollisionState {
         Self::new_with_growth(
             count,
             false,
-            |_| true,
-            hash,
-            |a, b| same(a, b).map_err(Into::into),
-            control,
-            account,
-        )
-    }
-
-    pub(super) fn new_appendable(
-        count: usize,
-        hash: impl FnMut(usize) -> Result<u64, ExecutionError>,
-        mut same: impl FnMut(usize, usize) -> Result<bool, Interrupted>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Self, ExecutionError> {
-        Self::new_with_growth(
-            count,
-            true,
             |_| true,
             hash,
             |a, b| same(a, b).map_err(Into::into),
@@ -1243,17 +1221,6 @@ impl CollisionState {
                 )
             }),
         })
-    }
-
-    pub(super) fn append(
-        &mut self,
-        count: usize,
-        hash: impl FnMut(usize) -> Result<u64, ExecutionError>,
-        same: impl FnMut(usize, usize) -> Result<bool, Interrupted>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), ExecutionError> {
-        self.append_available(count, |_| true, hash, same, control, account)
     }
 
     fn append_available(

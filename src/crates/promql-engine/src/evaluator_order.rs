@@ -2,14 +2,10 @@
 // Logical evaluation scope derives from pinned promql/engine.go preprocessing; see NOTICE.
 use crate::{
     accounting::{AccountedVec, MemoryKind, QueryAccounting},
-    frontend::{
-        ast::{Expr, NodeId, ParsedExpression},
-        token as tokens,
-    },
+    frontend::ast::{Expr, NodeId, ParsedExpression},
     storage::{Control, Interrupted},
 };
 use std::cmp::Ordering;
-use tokens::TokenKind;
 
 pub(crate) fn at_modifier_unsafe(name: &str) -> bool {
     matches!(
@@ -347,34 +343,4 @@ pub(crate) fn sort_by_with<T>(
         sift(values, 0, end, control, account, &mut compare)?;
     }
     Ok(())
-}
-
-pub(crate) fn unary_merge(expression: &Expr, delayed: bool) -> bool {
-    !delayed
-        && matches!(
-            expression,
-            Expr::Unary {
-                operator: TokenKind::SUB,
-                ..
-            }
-        )
-}
-
-pub(crate) fn contains<T: PartialEq>(
-    values: &[T],
-    value: &T,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<bool, Interrupted> {
-    control.check()?;
-    for candidate in values {
-        control.check()?;
-        account.work(1);
-        if candidate == value {
-            control.check()?;
-            return Ok(true);
-        }
-    }
-    control.check()?;
-    Ok(false)
 }

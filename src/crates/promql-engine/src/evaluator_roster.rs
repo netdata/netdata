@@ -45,48 +45,12 @@ impl Descriptor {
     }
 }
 
-pub(crate) fn has_multiple(
-    descriptors: &[Descriptor],
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<bool, Interrupted> {
-    has_multiple_observed(descriptors, control, account, |_| {})
-}
-
-fn has_multiple_observed(
-    descriptors: &[Descriptor],
-    control: &Control,
-    account: &QueryAccounting,
-    mut observe: impl FnMut(&Descriptor),
-) -> Result<bool, Interrupted> {
-    control.check()?;
-    for descriptor in descriptors {
-        control.check()?;
-        account.work(1);
-        observe(descriptor);
-        if descriptor.heads.multiple() {
-            control.check()?;
-            return Ok(true);
-        }
-    }
-    control.check()?;
-    Ok(false)
-}
-
 #[derive(Clone, Copy, Default)]
 pub(crate) struct PointCounts([u8; 2]);
 impl PointCounts {
     pub(crate) fn push(&mut self, kind: u8) {
         let index = usize::from(kind == 2);
         self.0[index] = self.0[index].saturating_add(1).min(2);
-    }
-    fn merge(&mut self, other: Self) {
-        for (count, value) in self.0.iter_mut().zip(other.0) {
-            *count = count.saturating_add(value).min(2);
-        }
-    }
-    pub(crate) fn repeated(self, kind: u8) -> bool {
-        self.0[usize::from(kind == 2)] == 2
     }
 }
 
@@ -145,7 +109,6 @@ impl MergeGuard {
 pub(crate) struct HeadSummary {
     times: [i64; 3],
     present: u8,
-    sorted: bool,
 }
 impl HeadSummary {
     fn time(self, index: usize) -> Option<i64> {
@@ -166,25 +129,8 @@ impl HeadSummary {
             self.record(2, time_ms);
         }
     }
-    pub(crate) fn merge(&mut self, other: Self) {
-        self.sorted |= other.sorted;
-        for index in 0..3 {
-            if let Some(time_ms) = other.time(index) {
-                self.record(index, time_ms);
-            }
-        }
-    }
     pub(crate) fn multiple(self) -> bool {
         self.present != 0
-    }
-    pub(crate) fn sorted(self) -> bool {
-        self.sorted
-    }
-    pub(crate) fn inherit_order(&mut self, sorted: bool) {
-        self.sorted = sorted;
-    }
-    pub(crate) fn repeated_kind(self) -> bool {
-        self.present & 3 != 0
     }
     pub(crate) fn accepts(self, kind: u8, time_ms: i64) -> bool {
         if kind == 1 {

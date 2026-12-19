@@ -1510,31 +1510,6 @@ pub(crate) enum InitialSample {
     Error(AccountedVec<u8>),
 }
 
-impl InitialSample {
-    pub(crate) fn range_ready(
-        &self,
-        range_ms: i64,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<bool, StorageError> {
-        control.check()?;
-        account.work(1);
-        // matrixIterSlice returns before seeking or polling Err for an empty range.
-        if range_ms == 0 {
-            return Ok(false);
-        }
-        match self {
-            Self::Ready => Ok(true),
-            Self::Empty => Ok(false),
-            Self::Error(bytes) => {
-                let mut failure = AccountedVec::new(account, MemoryKind::Workspace);
-                crate::result::append_bytes_checked(&mut failure, bytes, account, control)?;
-                Err(StorageError::Provider(failure))
-            }
-        }
-    }
-}
-
 pub(crate) fn initialize<S: Series>(
     series: &S,
     bounds: TimeBounds,
@@ -1595,27 +1570,6 @@ pub(crate) fn walk_observed<S: Series, E: From<StorageError> + From<Interrupted>
         local_seeks,
         |sample, origin, _| visit(sample, origin),
         None,
-    )
-}
-
-pub(crate) fn walk_observed_pages<S: Series, E: From<StorageError> + From<Interrupted>>(
-    series: &S,
-    bounds: TimeBounds,
-    start: WalkStart<'_>,
-    control: &Control,
-    account: &QueryAccounting,
-    mut visit: impl for<'a> FnMut(SampleRef<'a>, CursorOrigin) -> Result<CursorAction, E>,
-    observer: &mut StopPageObserver<'_, E>,
-) -> Result<std::ops::ControlFlow<()>, E> {
-    walk_observed_inner(
-        series,
-        bounds,
-        start,
-        control,
-        account,
-        false,
-        |sample, origin, _| visit(sample, origin),
-        Some(observer),
     )
 }
 

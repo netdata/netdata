@@ -79,13 +79,6 @@ impl InstantWindow {
         })
     }
 
-    // Cached floats omit their page interval. It matters only between the configured and widest possible ages.
-    pub(crate) fn cached_age_decided(self, source_ms: i64) -> bool {
-        self.span.widest_ms <= self.lookback_ms
-            || source_ms > self.lookup_ms.saturating_sub(self.lookback_ms)
-            || source_ms <= self.lookup_ms.saturating_sub(self.span.widest_ms)
-    }
-
     fn next_lookup(self, current: i64) -> Result<i64, StorageError> {
         current
             .checked_add(self.step_ms)
@@ -688,26 +681,6 @@ pub(crate) fn visit_scheduled<P: Projector>(
     )
 }
 
-pub(crate) fn visit_mapped<T, E: From<StorageError> + From<Interrupted>>(
-    series: impl ScheduledInput<E>,
-    window: InstantWindow,
-    control: &Control,
-    account: &QueryAccounting,
-    project: impl FnMut(SampleValueRef<'_>) -> Result<T, E>,
-    next_lookup: impl FnMut() -> Result<Option<i64>, StorageError>,
-    visit: impl FnMut(i64, Option<(i64, i64, &T)>) -> Result<bool, E>,
-) -> Result<Selected<T>, E> {
-    visit_scheduled(
-        series,
-        window,
-        control,
-        account,
-        Plain(project),
-        next_lookup,
-        visit,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 fn scheduled_values<P: Projector>(
     series: impl ScheduledInput<P::Error>,
@@ -735,37 +708,6 @@ fn scheduled_values<P: Projector>(
         }),
     )
     .map(|outcome| outcome.selected.map(|point| point.0.tuple()))
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn visit_once<P: Projector>(
-    series: impl ScheduledInput<P::Error>,
-    window: InstantWindow,
-    control: &Control,
-    account: &QueryAccounting,
-    projector: &mut P,
-    seed: Option<(i64, ProjectedSeed<P::Value>)>,
-) -> Result<ProjectedSeed<P::Value>, P::Error> {
-    scheduled(
-        series,
-        window,
-        control,
-        account,
-        &CheckedScheduleRow,
-        false,
-        projector,
-        || Ok(None),
-        |_, _| Ok(false),
-        seed.map(|(lookup_ms, seed)| Seed {
-            lookup_ms,
-            value: SeedValue::Projected(seed),
-        }),
-    )
-    .map(|outcome| ProjectedSeed {
-        point: outcome.selected.map(ResumePoint::from_selected),
-        last_time_ms: outcome.last_time_ms,
-        seek_on_resume: outcome.seek_on_resume,
-    })
 }
 
 #[allow(clippy::too_many_arguments)]

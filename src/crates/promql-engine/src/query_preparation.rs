@@ -425,12 +425,6 @@ impl<'p> Prepared<'p> {
             .map_or(fallback, |scopes| scopes.value(node).header(fallback))
     }
 
-    pub(crate) fn source_header(&self, node: NodeId, fallback: OutputHeader) -> OutputHeader {
-        self.scopes
-            .as_ref()
-            .map_or(fallback, |scopes| scopes.source(node).header(fallback))
-    }
-
     pub(crate) fn index_error(
         &self,
         index: i64,
@@ -464,20 +458,6 @@ impl<'p> Prepared<'p> {
             .and_then(|scopes| scopes.tracking(node))
         {
             self.index_error(index, length, control, account)?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn sample_statistics_index(
-        &self,
-        node: NodeId,
-        index: i64,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), EvaluationError> {
-        // The invariant's inner evaluator has disabled step tracking.
-        if !self.flags().boundaries[node.0] {
-            self.statistics_index(node, index, control, account)?;
         }
         Ok(())
     }

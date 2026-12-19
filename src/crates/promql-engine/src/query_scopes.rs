@@ -308,9 +308,6 @@ impl Scopes {
     pub(crate) fn value(&self, node: NodeId) -> Grid {
         self.0[node.0].value
     }
-    pub(crate) fn source(&self, node: NodeId) -> Grid {
-        self.0[node.0].source
-    }
     pub(crate) fn tracking(&self, node: NodeId) -> Option<i64> {
         self.0[node.0].tracking
     }

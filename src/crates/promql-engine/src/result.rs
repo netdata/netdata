@@ -472,22 +472,6 @@ impl OwnedHistogram {
     fn mutation(&mut self) -> HistogramMutation<'_> {
         HistogramMutation(&mut self.payload)
     }
-    pub(crate) fn copy_from_sample_checked(
-        &mut self,
-        source: SampleValueRef<'_>,
-        control: &crate::storage::Control,
-        account: &QueryAccounting,
-    ) -> Result<(), crate::storage::Interrupted> {
-        self.copy_from_sample_with(source, HistogramWork::new(control, account))
-    }
-    pub(crate) fn retain_from_sample_checked(
-        &mut self,
-        source: SampleValueRef<'_>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
-        self.retain_from_sample_with(source, HistogramWork::new(control, account))
-    }
     pub(crate) fn copy_from_sample_with(
         &mut self,
         source: SampleValueRef<'_>,
@@ -567,14 +551,6 @@ impl OwnedHistogram {
             && same_capacity(&value.negative_spans, source.negative_spans)
             && same_capacity(&value.positive_buckets, source.positive_buckets)
             && same_capacity(&value.negative_buckets, source.negative_buckets)
-    }
-    pub(crate) fn replace_expired_checked(
-        self,
-        source: crate::histogram::FloatHistogramRef<'_>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Self, Interrupted> {
-        self.replace_expired_with(source, HistogramWork::new(control, account))
     }
     pub(crate) fn copy_to_schema_checked(
         &self,

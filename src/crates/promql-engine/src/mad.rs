@@ -39,12 +39,6 @@ impl Median {
             selector: Selector::new(plan),
         }
     }
-    fn receive(&mut self, value: f64, account: &QueryAccounting) {
-        self.receive_with(
-            value,
-            crate::histogram_work::HistogramWork::accounting(account),
-        );
-    }
     fn receive_with(&mut self, value: f64, work: crate::histogram_work::HistogramWork<'_>) -> f64 {
         let value = self.center.map_or(value, |median| deviation(value, median));
         self.selector.receive_with(value, work);

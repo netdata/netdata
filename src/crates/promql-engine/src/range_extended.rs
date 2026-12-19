@@ -1039,24 +1039,6 @@ impl ForwardSmooth {
         Ok(())
     }
 
-    pub(crate) fn finish<E>(
-        self,
-        control: &Control,
-        account: &QueryAccounting,
-        visit: impl FnMut(&mut Visit<'_>) -> Result<(), E>,
-    ) -> Result<RateOutput, E>
-    where
-        E: From<StorageError> + From<Interrupted>,
-    {
-        Operands {
-            input: self.input,
-            control,
-            account,
-            row: None,
-            visit,
-        }
-        .smooth(self.description, self.float.map(|(_, value)| value), None)
-    }
     pub(crate) fn finish_with<E>(
         self,
         row: &crate::streaming::Row,

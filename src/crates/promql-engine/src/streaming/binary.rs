@@ -180,38 +180,6 @@ impl BinaryState {
         Ok(())
     }
 
-    pub(crate) fn current_descriptors(
-        &mut self,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<AccountedVec<crate::evaluator_roster::Descriptor>, ExecutionError> {
-        let count = self
-            .output
-            .as_ref()
-            .map_or(0, |output| output.samples.len());
-        let mut rows = AccountedVec::with_capacity_in(
-            count,
-            Some(&AllocationContext::new(account, MemoryKind::Workspace)),
-        );
-        for ordinal in 0..count {
-            let labels = self.output_labels[ordinal].views_checked(account, control)?;
-            let owned =
-                OwnedLabels::copy_from_checked(&labels, account, MemoryKind::Workspace, control)?;
-            let hash = crate::label_hash::full(&owned, control, account)?;
-            rows.push(crate::evaluator_roster::Descriptor {
-                labels: owned,
-                ordinal,
-                hash,
-                drop_name: false,
-                first_order: ordinal,
-                sources: 0..0,
-                kinds: 3,
-                heads: Default::default(),
-            });
-        }
-        Ok(rows)
-    }
-
     pub(crate) fn rebind<Q: QueryProvider>(
         &mut self,
         runs: &mut Runs<'_, '_, Q>,

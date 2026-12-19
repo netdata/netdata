@@ -746,10 +746,6 @@ impl<S: SeriesSource> Drop for SeriesReader<S> {
 }
 
 impl<S: SeriesSource> Vector for SeriesReader<S> {
-    fn bounds(&self) -> TimeBounds {
-        self.bounds
-    }
-
     fn next(&mut self, row: &mut Row) -> Result<Option<Point<'_>>, ExecutionError> {
         self.next_until(self.bounds.end_ms, row)
     }

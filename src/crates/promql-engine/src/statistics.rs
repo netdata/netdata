@@ -240,12 +240,6 @@ impl ValueParts {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct FloatParameters {
-    pub(crate) values: [f64; 2],
-    pub(crate) samples: [Option<OwnedSamples>; 2],
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
