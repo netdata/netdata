@@ -13,373 +13,344 @@ import (
 	"testing"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/logger"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/socket"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-
-	dataStats, _            = os.ReadFile("testdata/stats.txt")
-	dataListTubes, _        = os.ReadFile("testdata/list-tubes.txt")
-	dataStatsTubeDefault, _ = os.ReadFile("testdata/stats-tube-default.txt")
-)
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON":       dataConfigJSON,
-		"dataConfigYAML":       dataConfigYAML,
-		"dataStats":            dataStats,
-		"dataListTubes":        dataListTubes,
-		"dataStatsTubeDefault": dataStatsTubeDefault,
-	} {
-		require.NotNil(t, data, name)
-	}
+func readFile(t testing.TB, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NotEmpty(t, data)
+	return data
 }
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+	collecttest.TestConfigurationSerialize(
+		t,
+		&Collector{},
+		readFile(t, "testdata/config.json"),
+		readFile(t, "testdata/config.yaml"),
+	)
 }
 
 func TestCollector_Init(t *testing.T) {
-	tests := map[string]struct {
-		config   Config
-		wantFail bool
+	for name, tc := range map[string]struct {
+		address  string
+		selector string
+		wantErr  bool
 	}{
-		"success with default config": {
-			wantFail: false,
-			config:   New().Config,
-		},
-		"fails if address not set": {
-			wantFail: true,
-			config: func() Config {
-				conf := New().Config
-				conf.Address = ""
-				return conf
-			}(),
-		},
-	}
-
-	for name, test := range tests {
+		"defaults":         {address: New().Address, selector: "*"},
+		"empty selector":   {address: New().Address},
+		"no address":       {wantErr: true},
+		"invalid selector": {address: New().Address, selector: "[", wantErr: true},
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
-
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
+			c := New()
+			c.Address = tc.address
+			c.TubeSelector = tc.selector
+			if tc.wantErr {
+				assert.Error(t, c.Init(t.Context()))
 			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+				assert.NoError(t, c.Init(t.Context()))
 			}
-		})
-	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
-}
-
-func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		prepare  func() (*Collector, *mockBeanstalkDaemon)
-		wantFail bool
-	}{
-		"success on valid response": {
-			wantFail: false,
-			prepare:  prepareCaseOk,
-		},
-		"fails on unexpected response": {
-			wantFail: true,
-			prepare:  prepareCaseUnexpectedResponse,
-		},
-		"fails on connection refused": {
-			wantFail: true,
-			prepare:  prepareCaseConnectionRefused,
-		},
-	}
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr, daemon := test.prepare()
-
-			defer func() {
-				assert.NoError(t, daemon.Close(), "daemon.Close()")
-			}()
-			go func() {
-				assert.NoError(t, daemon.Run(), "daemon.Run()")
-			}()
-
-			select {
-			case <-daemon.started:
-			case <-time.After(time.Second * 3):
-				t.Errorf("mock collr daemon start timed out")
-			}
-
-			require.NoError(t, collr.Init(context.Background()))
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
-			} else {
-				assert.NoError(t, collr.Check(context.Background()))
-			}
-
-			collr.Cleanup(context.Background())
-
-			select {
-			case <-daemon.stopped:
-			case <-time.After(time.Second * 3):
-				t.Errorf("mock collr daemon stop timed out")
-			}
+			c.Cleanup(t.Context())
 		})
 	}
 }
 
 func TestCollector_Collect(t *testing.T) {
-	tests := map[string]struct {
-		prepare     func() (*Collector, *mockBeanstalkDaemon)
-		wantMetrics map[string]int64
-		wantCharts  int
-	}{
-		"success on valid response": {
-			prepare: prepareCaseOk,
-			wantMetrics: map[string]int64{
-				"binlog-records-migrated":            0,
-				"binlog-records-written":             0,
-				"cmd-bury":                           0,
-				"cmd-delete":                         0,
-				"cmd-ignore":                         0,
-				"cmd-kick":                           0,
-				"cmd-list-tube-used":                 0,
-				"cmd-list-tubes":                     317,
-				"cmd-list-tubes-watched":             0,
-				"cmd-pause-tube":                     0,
-				"cmd-peek":                           0,
-				"cmd-peek-buried":                    0,
-				"cmd-peek-delayed":                   0,
-				"cmd-peek-ready":                     0,
-				"cmd-put":                            0,
-				"cmd-release":                        0,
-				"cmd-reserve":                        0,
-				"cmd-reserve-with-timeout":           0,
-				"cmd-stats":                          23619,
-				"cmd-stats-job":                      0,
-				"cmd-stats-tube":                     18964,
-				"cmd-touch":                          0,
-				"cmd-use":                            0,
-				"cmd-watch":                          0,
-				"current-connections":                2,
-				"current-jobs-buried":                0,
-				"current-jobs-delayed":               0,
-				"current-jobs-ready":                 0,
-				"current-jobs-reserved":              0,
-				"current-jobs-urgent":                0,
-				"current-producers":                  0,
-				"current-tubes":                      1,
-				"current-waiting":                    0,
-				"current-workers":                    0,
-				"job-timeouts":                       0,
-				"rusage-stime":                       3922,
-				"rusage-utime":                       1602,
-				"total-connections":                  72,
-				"total-jobs":                         0,
-				"tube_default_cmd-delete":            0,
-				"tube_default_cmd-pause-tube":        0,
-				"tube_default_current-jobs-buried":   0,
-				"tube_default_current-jobs-delayed":  0,
-				"tube_default_current-jobs-ready":    0,
-				"tube_default_current-jobs-reserved": 0,
-				"tube_default_current-jobs-urgent":   0,
-				"tube_default_current-using":         2,
-				"tube_default_current-waiting":       0,
-				"tube_default_current-watching":      2,
-				"tube_default_pause":                 0,
-				"tube_default_pause-time-left":       0,
-				"tube_default_total-jobs":            0,
-				"uptime":                             105881,
-			},
-			wantCharts: len(statsCharts) + len(tubeChartsTmpl)*1,
-		},
-		"fails on unexpected response": {
-			prepare:    prepareCaseUnexpectedResponse,
-			wantCharts: len(statsCharts),
-		},
-		"fails on connection refused": {
-			prepare:    prepareCaseConnectionRefused,
-			wantCharts: len(statsCharts),
-		},
-	}
+	// Exercise the real socket, command framing, YAML decoders and connection reuse.
+	c := New()
+	c.Address = serveFixtures(t)
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	require.NoError(t, c.Init(t.Context()))
+	require.NoError(t, c.Check(t.Context()))
+	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+	collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 
-	for name, test := range tests {
+	assert.Equal(t, map[string]map[string]float64{
+		"": {
+			"current_jobs_ready":       0,
+			"current_jobs_buried":      0,
+			"current_jobs_urgent":      0,
+			"current_jobs_delayed":     0,
+			"current_jobs_reserved":    0,
+			"total_jobs":               0,
+			"job_timeouts":             0,
+			"current_tubes":            1,
+			"current_connections":      2,
+			"current_producers":        0,
+			"current_workers":          0,
+			"current_waiting":          0,
+			"total_connections":        72,
+			"cmd_put":                  0,
+			"cmd_peek":                 0,
+			"cmd_peek_ready":           0,
+			"cmd_peek_delayed":         0,
+			"cmd_peek_buried":          0,
+			"cmd_reserve":              0,
+			"cmd_reserve_with_timeout": 0,
+			"cmd_touch":                0,
+			"cmd_use":                  0,
+			"cmd_watch":                0,
+			"cmd_ignore":               0,
+			"cmd_delete":               0,
+			"cmd_release":              0,
+			"cmd_bury":                 0,
+			"cmd_kick":                 0,
+			"cmd_stats":                23619,
+			"cmd_stats_job":            0,
+			"cmd_stats_tube":           18964,
+			"cmd_list_tubes":           317,
+			"cmd_list_tube_used":       0,
+			"cmd_list_tubes_watched":   0,
+			"cmd_pause_tube":           0,
+			"binlog_records_written":   0,
+			"binlog_records_migrated":  0,
+			"rusage_utime":             1602,
+			"rusage_stime":             3922,
+			"uptime":                   105881,
+		},
+		"default": {
+			"tube_current_jobs_urgent":   0,
+			"tube_current_jobs_ready":    0,
+			"tube_current_jobs_reserved": 0,
+			"tube_current_jobs_delayed":  0,
+			"tube_current_jobs_buried":   0,
+			"tube_total_jobs":            0,
+			"tube_current_using":         2,
+			"tube_current_waiting":       0,
+			"tube_current_watching":      2,
+			"tube_cmd_delete":            0,
+			"tube_cmd_pause_tube":        0,
+			"tube_pause":                 0,
+			"tube_pause_time_left":       0,
+		},
+	}, samples(c))
+}
+
+func TestCollector_Check(t *testing.T) {
+	for name, command := range map[string]string{
+		"connection refused": "",
+		"server error":       "stats",
+		"discovery error":    "list-tubes",
+		"tube error":         "stats-tube default",
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr, daemon := test.prepare()
-
-			defer func() {
-				assert.NoError(t, daemon.Close(), "daemon.Close()")
-			}()
-			go func() {
-				assert.NoError(t, daemon.Run(), "daemon.Run()")
-			}()
-
-			select {
-			case <-daemon.started:
-			case <-time.After(time.Second * 3):
-				t.Errorf("mock collr daemon start timed out")
+			c, srv := testCollector(t, "*")
+			if command == "" {
+				srv.connectErr = errors.New("connection refused")
+			} else {
+				srv.replies[command] = "INTERNAL_ERROR\r\n"
 			}
+			require.Error(t, c.Check(t.Context()))
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+		})
+	}
+}
 
-			require.NoError(t, collr.Init(context.Background()))
+func TestCollector_AbortAndRecover(t *testing.T) {
+	c, srv := testCollector(t, "*")
+	srv.connectErr = errors.New("connection refused")
+	require.ErrorIs(t, collectCycle(t.Context(), c), srv.connectErr)
+	srv.connectErr = nil
+	require.NoError(t, collectCycle(t.Context(), c))
+	assert.Equal(t, 1, srv.connections)
 
-			mx := collr.Collect(context.Background())
+	srv.replies["stats"] = "INTERNAL_ERROR\r\n"
+	require.ErrorContains(t, collectCycle(t.Context(), c), "stats")
+	assert.Equal(t, 1, srv.disconnects)
+	assert.Equal(t, uint64(1), c.MetricStore().Read().CollectMeta().LastSuccessSeq)
 
-			require.Equal(t, test.wantMetrics, mx)
+	srv.replies["stats"] = response("uptime: 9")
+	require.NoError(t, collectCycle(t.Context(), c))
+	assert.Equal(t, float64(9), samples(c)[""]["uptime"])
+	assert.Equal(t, 2, srv.connections)
 
-			assert.Equal(t, test.wantCharts, len(*collr.Charts()), "want charts")
+	c.Cleanup(t.Context())
+	c.Cleanup(t.Context())
+	assert.Equal(t, 2, srv.disconnects)
+}
 
-			if len(test.wantMetrics) > 0 {
-				collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
-			}
+func TestCollector_CanceledTubeQuery(t *testing.T) {
+	c, srv := testCollector(t, "*")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	srv.onTube = cancel
+	srv.replies["stats-tube default"] = "INTERNAL_ERROR\r\n"
+	require.ErrorIs(t, collectCycle(ctx, c), context.Canceled)
+	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+}
 
-			collr.Cleanup(context.Background())
-
-			select {
-			case <-daemon.stopped:
-			case <-time.After(time.Second * 3):
-				t.Errorf("mock collr daemon stop timed out")
+func TestCollector_NonFiniteDurations(t *testing.T) {
+	for name, tc := range map[string]struct {
+		command string
+		body    string
+	}{
+		"invalid CPU":          {command: "stats", body: "rusage-utime: .nan"},
+		"overflow scaling CPU": {command: "stats", body: "rusage-stime: 1.0e+308"},
+		"invalid pause":        {command: "stats-tube default", body: "name: default\npause-time-left: .inf"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, srv := testCollector(t, "*")
+			srv.replies[tc.command] = response(tc.body)
+			err := collectCycle(t.Context(), c)
+			if tc.command == "stats" {
+				require.Error(t, err)
+				assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+			} else {
+				require.NoError(t, err)
+				assert.NotEmpty(t, samples(c)[""])
+				assert.NotContains(t, samples(c), "default")
 			}
 		})
 	}
 }
 
-func prepareCaseOk() (*Collector, *mockBeanstalkDaemon) {
-	daemon := &mockBeanstalkDaemon{
-		addr:          "127.0.0.1:65001",
-		started:       make(chan struct{}),
-		stopped:       make(chan struct{}),
-		dataStats:     dataStats,
-		dataListTubes: dataListTubes,
-		dataStatsTube: dataStatsTubeDefault,
-	}
-
-	collr := New()
-	collr.Address = daemon.addr
-
-	return collr, daemon
-}
-
-func prepareCaseUnexpectedResponse() (*Collector, *mockBeanstalkDaemon) {
-	daemon := &mockBeanstalkDaemon{
-		addr:          "127.0.0.1:65001",
-		started:       make(chan struct{}),
-		stopped:       make(chan struct{}),
-		dataStats:     []byte("INTERNAL_ERROR\n"),
-		dataListTubes: []byte("INTERNAL_ERROR\n"),
-		dataStatsTube: []byte("INTERNAL_ERROR\n"),
-	}
-
-	collr := New()
-	collr.Address = daemon.addr
-
-	return collr, daemon
-}
-
-func prepareCaseConnectionRefused() (*Collector, *mockBeanstalkDaemon) {
-	ch := make(chan struct{})
-	close(ch)
-	daemon := &mockBeanstalkDaemon{
-		addr:      "127.0.0.1:65001",
-		dontStart: true,
-		started:   ch,
-		stopped:   ch,
-	}
-
-	collr := New()
-	collr.Address = daemon.addr
-
-	return collr, daemon
-}
-
-type mockBeanstalkDaemon struct {
-	addr      string
-	srv       net.Listener
-	started   chan struct{}
-	stopped   chan struct{}
-	dontStart bool
-
-	dataStats     []byte
-	dataListTubes []byte
-	dataStatsTube []byte
-}
-
-func (m *mockBeanstalkDaemon) Run() error {
-	if m.dontStart {
-		return nil
-	}
-
-	srv, err := net.Listen("tcp", m.addr)
-	if err != nil {
+func collectCycle(ctx context.Context, c *Collector) error {
+	store, _ := metrix.AsCycleManagedStore(c.MetricStore())
+	cycle := store.CycleController()
+	cycle.BeginCycle()
+	if err := c.Collect(ctx); err != nil {
+		cycle.AbortCycle()
 		return err
 	}
-
-	m.srv = srv
-
-	close(m.started)
-	defer close(m.stopped)
-
-	return m.handleConnections()
+	return cycle.CommitCycleSuccess()
 }
 
-func (m *mockBeanstalkDaemon) Close() error {
-	if m.srv != nil {
-		err := m.srv.Close()
-		m.srv = nil
-		return err
+func samples(c *Collector) map[string]map[string]float64 {
+	out := make(map[string]map[string]float64)
+	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(name string, labels metrix.LabelView, value float64) {
+		tube, _ := labels.Get("tube_name")
+		if out[tube] == nil {
+			out[tube] = make(map[string]float64)
+		}
+		out[tube][name] = value
+	})
+	return out
+}
+
+func serveFixtures(t *testing.T) string {
+	t.Helper()
+	replies := fixtureReplies(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			done <- err
+			return
+		}
+		defer conn.Close()
+		sc := bufio.NewScanner(conn)
+		for sc.Scan() {
+			if sc.Text() == "quit" {
+				done <- nil
+				return
+			}
+			reply, ok := replies[sc.Text()]
+			if !ok {
+				done <- fmt.Errorf("unexpected command %q", sc.Text())
+				return
+			}
+			if _, err := conn.Write([]byte(reply)); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- errors.New("connection closed before quit")
+	}()
+
+	t.Cleanup(func() {
+		listener.Close()
+		select {
+		case err := <-done:
+			assert.NoError(t, err)
+		case <-time.After(3 * time.Second):
+			t.Error("daemon did not receive quit")
+		}
+	})
+	return listener.Addr().String()
+}
+
+func fixtureReplies(t *testing.T) map[string]string {
+	return map[string]string{
+		"stats":              string(readFile(t, "testdata/stats.txt")),
+		"list-tubes":         string(readFile(t, "testdata/list-tubes.txt")),
+		"stats-tube default": string(readFile(t, "testdata/stats-tube-default.txt")),
 	}
+}
+
+func testCollector(t *testing.T, selector string) (*Collector, *testSocket) {
+	t.Helper()
+	srv := &testSocket{
+		replies: fixtureReplies(t),
+	}
+	c := New()
+	c.TubeSelector = selector
+	c.newConn = func(Config, *logger.Logger) beanstalkConn {
+		return &beanstalkClient{
+			client: srv,
+		}
+	}
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c, srv
+}
+
+func response(body string) string {
+	body = "---\n" + body + "\n"
+	return fmt.Sprintf("OK %d\r\n%s\r\n", len(body), body)
+}
+
+type testSocket struct {
+	replies     map[string]string
+	commands    []string
+	connections int
+	disconnects int
+	connectErr  error
+	onTube      func()
+}
+
+func (s *testSocket) Connect() error {
+	if s.connectErr != nil {
+		return s.connectErr
+	}
+	s.connections++
 	return nil
 }
 
-func (m *mockBeanstalkDaemon) handleConnections() error {
-	conn, err := m.srv.Accept()
-	if err != nil || conn == nil {
-		return errors.New("could not accept connection")
-	}
-	return m.handleConnection(conn)
+func (s *testSocket) Disconnect() error {
+	s.disconnects++
+	return nil
 }
 
-func (m *mockBeanstalkDaemon) handleConnection(conn net.Conn) error {
-	defer func() { _ = conn.Close() }()
-
-	rw := bufio.NewReadWriter(bufio.NewReader(conn), bufio.NewWriter(conn))
-	var line string
-	var err error
-
-	for {
-		if line, err = rw.ReadString('\n'); err != nil {
-			return fmt.Errorf("error reading from connection: %v", err)
-		}
-
-		line = strings.TrimSpace(line)
-
-		cmd, param, _ := strings.Cut(line, " ")
-
-		switch cmd {
-		case cmdQuit:
-			return nil
-		case cmdStats:
-			_, err = rw.Write(m.dataStats)
-		case cmdListTubes:
-			_, err = rw.Write(m.dataListTubes)
-		case cmdStatsTube:
-			if param == "default" {
-				_, err = rw.Write(m.dataStatsTube)
-			} else {
-				_, err = rw.WriteString("NOT_FOUND\n")
-			}
-		default:
-			return fmt.Errorf("unexpected command: %s", line)
-		}
-		_ = rw.Flush()
-		if err != nil {
+func (s *testSocket) Command(command string, process socket.Processor) error {
+	command = strings.TrimSuffix(command, "\r\n")
+	s.commands = append(s.commands, command)
+	if command == "quit" {
+		return nil
+	}
+	if strings.HasPrefix(command, "stats-tube ") && s.onTube != nil {
+		s.onTube()
+	}
+	reply, ok := s.replies[command]
+	if !ok {
+		return fmt.Errorf("unexpected command %q", command)
+	}
+	sc := bufio.NewScanner(strings.NewReader(reply))
+	for sc.Scan() {
+		if more, err := process(sc.Bytes()); err != nil || !more {
 			return err
 		}
 	}
+	return sc.Err()
 }

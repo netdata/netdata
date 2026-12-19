@@ -41,7 +41,9 @@ modules:
           description: |
             By default, it detects Beanstalk instances running on localhost that are listening on port 11300.
         limits:
-          description: ""
+          description: |
+            Tube names that differ only by a dot and an underscore, such as `app.one` and `app_one`, share a chart ID.
+            The collector monitors the first matching tube. Use `tube_selector` to select the one you want.
         performance_impact:
           description: ""
     setup:
@@ -179,6 +181,7 @@ modules:
                 - name: watch
                 - name: ignore
                 - name: delete
+                - name: release
                 - name: bury
                 - name: kick
                 - name: stats
@@ -200,7 +203,7 @@ modules:
             - name: beanstalk.connections_rate
               description: Connections Rate
               unit: "connections/s"
-              chart_type: area
+              chart_type: line
               dimensions:
                 - name: created
             - name: beanstalk.binlog_records
@@ -211,14 +214,14 @@ modules:
                 - name: written
                 - name: migrated
             - name: beanstalk.cpu_usage
-              description: Cpu Usage
+              description: CPU Usage
               unit: "percent"
               chart_type: stacked
               dimensions:
                 - name: user
                 - name: system
             - name: beanstalk.uptime
-              description: seconds
+              description: Uptime
               unit: "seconds"
               chart_type: line
               dimensions:
@@ -260,7 +263,7 @@ modules:
                 - name: using
                 - name: waiting
                 - name: watching
-            - name: beanstalk.tube_pause_time
+            - name: beanstalk.tube_pause
               description: Tube Pause Time
               unit: "seconds"
               chart_type: line
