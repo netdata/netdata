@@ -38,6 +38,10 @@ OS_SYSTEM_MEMORY os_system_memory(void);
 // it returns OS_SYSTEM_MEMORY_EMPTY. Safe on any thread, including fatal and out-of-memory paths.
 OS_SYSTEM_MEMORY os_system_memory_cached(usec_t max_age_ut);
 
+// Same, and sampled_at_ut (when not NULL) receives the monotonic time the sample was taken, or 0 when none is
+// returned - so a caller can tell a newer sample from one it has already used.
+OS_SYSTEM_MEMORY os_system_memory_cached_at(usec_t max_age_ut, usec_t *sampled_at_ut);
+
 // Start the sampler thread. Call it once, after the process has forked into the background.
 void os_system_memory_sampler_start(void);
 
