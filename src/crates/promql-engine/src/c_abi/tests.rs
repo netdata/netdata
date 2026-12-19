@@ -315,7 +315,7 @@ unsafe extern "C" fn cursor_resources(
     let value = unsafe { &*value.cast::<Cursor>() };
     cursor_memory(value)
 }
-fn cursor_memory(value: &Cursor) -> types::Resources {
+fn cursor_memory(_value: &Cursor) -> types::Resources {
     types::Resources {
         held_bytes: size_of::<Cursor>() as u64,
         shared_cache_bytes: 7,

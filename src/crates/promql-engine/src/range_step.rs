@@ -184,19 +184,18 @@ impl Kernel {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Pass, EvaluationError> {
-        let mut output = Output::default();
-        match self {
+        let output: Output = match self {
             Self::Fold(step) => {
                 let Some(result) = step.finish_pass(control, account).map_err(fold_error)? else {
                     return Ok(Pass::Replay);
                 };
-                output = result.into();
+                result.into()
             }
             Self::Rate(step) => {
                 let Some(result) = step.finish_pass(control, account)? else {
                     return Ok(Pass::Replay);
                 };
-                output = result.into();
+                result.into()
             }
             Self::Numeric(step) => {
                 let result = step
@@ -204,7 +203,7 @@ impl Kernel {
                     .expect("numeric pass")
                     .finish(account)
                     .map_err(|error| crate::evaluator::numeric_range_error(error, account))?;
-                output = result.into();
+                result.into()
             }
             Self::Mad(step) => {
                 let result = match step.finish_pass(control, account)? {
@@ -214,7 +213,7 @@ impl Kernel {
                     }
                     crate::temporal_quantile::Pass::Complete(result) => result,
                 };
-                output = result.into();
+                result.into()
             }
             Self::Quantile(step) => {
                 let result = match step.finish_pass(control, account)? {
@@ -222,9 +221,9 @@ impl Kernel {
                     temporal_quantile::Pass::Backing(backing) => return Ok(Pass::Backing(backing)),
                     temporal_quantile::Pass::Complete(result) => result,
                 };
-                output = result.into();
+                result.into()
             }
-        }
+        };
         Ok(Pass::Complete(output))
     }
 }

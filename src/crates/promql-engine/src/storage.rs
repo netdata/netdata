@@ -755,7 +755,7 @@ impl<C: SampleCursor> PageVector<C> {
     fn page(
         &mut self,
         control: &Control,
-        replay: bool,
+        _replay: bool,
     ) -> Result<Option<PageSamples<'_>>, StorageError> {
         let mut resources = self.cursor.resources();
         let page = self.cursor.next(control, &mut resources)?;

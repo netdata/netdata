@@ -2027,7 +2027,7 @@ where
         }
         if let Some(owner) = ordinal_owner {
             let (control, account) = (self.run.control, self.run.account);
-            let mut vector = self.states[owner].take_output();
+            let vector = self.states[owner].take_output();
             let publish = (|| {
                 for sample in &vector.samples {
                     let mut time = self.run.plan.first;

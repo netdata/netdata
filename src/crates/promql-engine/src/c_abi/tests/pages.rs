@@ -123,7 +123,7 @@ fn returned_c_points_are_counted_before_conversion_cancellation() {
         let mut fixture = Fixture::new(1);
         fixture.cancel_stage = 6;
         fixture.cancellation = token;
-        let mut table = fixture.table();
+        let table = fixture.table();
         let mut result = ptr::null_mut();
         let mut report = ptr::null_mut();
         let status = netdata_promql_collect(

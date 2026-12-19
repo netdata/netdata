@@ -132,7 +132,7 @@ impl SeriesSource for Pages<'_> {
     fn next_point(
         &mut self,
         bounds: TimeBounds,
-        row: &mut Row,
+        _row: &mut Row,
     ) -> Result<CursorNext<'_>, ExecutionError> {
         if self.work.expired.get() {
             return Err(StorageError::Invalid("fixture snapshot expired").into());

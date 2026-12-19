@@ -9862,7 +9862,7 @@ mod tests {
             step_ms: 1000,
         };
         for page in [1, 17, 1024] {
-            for (expression, rows, admitted) in [
+            for (expression, rows, _admitted) in [
                 ("abs(a_total / on(instance,member) b_total)", 4, true),
                 (
                     "abs(sum by(instance)(a_total) / on(instance) sum by(instance)(b_total))",
@@ -9970,7 +9970,7 @@ mod tests {
             end_ms: 3000,
             step_ms: 1000,
         };
-        let acquisitions = |input: &FixtureProvider| {
+        let _acquisitions = |input: &FixtureProvider| {
             input
                 .series
                 .iter()
@@ -10114,7 +10114,7 @@ mod tests {
             }
             input
         };
-        let acquisitions = |input: &FixtureProvider| {
+        let _acquisitions = |input: &FixtureProvider| {
             input
                 .series
                 .iter()
@@ -10274,7 +10274,7 @@ mod tests {
             step_ms: 1000,
         };
         for page in [1, 17, 1024] {
-            for (template, native, direct) in [
+            for (template, native, _direct) in [
                 ("abs({x})", false, true),
                 ("ceil({x})", false, true),
                 ("round({x})", false, true),
@@ -10313,7 +10313,7 @@ mod tests {
                     if template.contains("label_join") && route != "left" {
                         continue;
                     }
-                    let bare_label = template.starts_with("label_join(");
+                    let _bare_label = template.starts_with("label_join(");
                     let left_wrapped = route != "right";
                     let right_wrapped = route != "left";
                     let left = if left_wrapped {

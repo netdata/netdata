@@ -5958,7 +5958,7 @@ fn raw_extrema_and_spread_ignore_histograms_and_warn_on_mixed_inputs() {
                     value: SampleValue::FloatHistogram(Default::default()),
                 };
             }
-            let (answer, observations, output) = collect_with_account(&query, &provider, request);
+            let (answer, _observations, output) = collect_with_account(&query, &provider, request);
             assert!(answer.series.is_empty(), "{expression}");
             assert_eq!(answer.annotations.len(), 1, "{expression}");
             assert_eq!(
@@ -5975,7 +5975,7 @@ fn raw_extrema_and_spread_ignore_histograms_and_warn_on_mixed_inputs() {
                 start_time_ms: 0,
                 value: SampleValue::FloatHistogram(Default::default()),
             };
-            let (answer, observations, output) = collect_with_account(&query, &provider, request);
+            let (answer, _observations, output) = collect_with_account(&query, &provider, request);
             let expected = if fixed {
                 vec![
                     (1000, float_result.to_bits()),
