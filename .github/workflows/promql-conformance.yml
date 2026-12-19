@@ -104,7 +104,9 @@ jobs:
           du -sh "$(go env GOMODCACHE)"
       - name: Rust tests with fixtures
         id: unit
-        run: cargo test --locked --features fixtures
+        # The features of the helper programs that the run below builds: the run reuses this library build, and
+        # the one test behind `qualification` runs in no other job.
+        run: cargo test --locked --features fixtures,qualification
       - name: Complete conformance run
         id: conformance
         if: ${{ !cancelled() && steps.unit.outcome != 'skipped' }}

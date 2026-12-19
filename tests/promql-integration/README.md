@@ -108,6 +108,13 @@ The storage phases of a codec use the data of the phases before them: `write`, `
 order. `journal-order` uses its own data. When a phase fails, the later phases that need it fail with a message that
 names it. A test that selects a later phase alone runs the earlier phases first.
 
+### Continuous integration
+
+The workflow `.github/workflows/promql-agent.yml` builds a Debug Agent with internal checks, as in the next
+section, and runs `python3 -m pytest tests/promql-integration --promql-agent build/netdata --promql-require all`.
+A skipped test fails the job. The same job runs the Go test `TestPromQLGeneratedCorpus` of the
+[query corpus](../query-corpus/README.md#native-promql) against that Agent.
+
 ## Build an Agent for the checks
 
 The Agent tests need an Agent with DBengine, PromQL, `ENABLE_UNITTESTS` and `NETDATA_INTERNAL_CHECKS`. The test entry
