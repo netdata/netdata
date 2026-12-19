@@ -32,15 +32,13 @@ func (a *apiWhoamiTags) UnmarshalJSON(data []byte) error {
 	return fmt.Errorf("unexpected whoami tags format")
 }
 
-type apiDefinitions struct {
-	GlobalParams []struct {
-		Name  string `json:"name"`
-		Value any    `json:"value"`
-	} `json:"global_parameters"`
+type apiGlobalParameter struct {
+	Value string `json:"value"`
 }
 
 // https://www.rabbitmq.com/monitoring.html#cluster-wide-metrics
 type apiOverview struct {
+	ClusterName  string `json:"cluster_name"`
 	ObjectTotals struct {
 		Consumers   int64 `json:"consumers"`
 		Queues      int64 `json:"queues"`

@@ -12,12 +12,12 @@ import (
 )
 
 const (
-	urlPathWhoami      = "/api/whoami"
-	urlPathDefinitions = "/api/definitions"
-	urlPathOverview    = "/api/overview"
-	urlPathNodes       = "/api/nodes"
-	urlPathVhosts      = "/api/vhosts"
-	urlPathQueues      = "/api/queues"
+	urlPathWhoami    = "/api/whoami"
+	urlPathClusterID = "/api/global-parameters/internal_cluster_id"
+	urlPathOverview  = "/api/overview"
+	urlPathNodes     = "/api/nodes"
+	urlPathVhosts    = "/api/vhosts"
+	urlPathQueues    = "/api/queues"
 )
 
 // fetchJSON sends a GET request for urlPath of the management API and decodes the JSON response. On failure it

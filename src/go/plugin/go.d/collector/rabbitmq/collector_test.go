@@ -86,7 +86,7 @@ func TestCollector_Check(t *testing.T) {
 			body:    `{"error":"not_authorised","reason":"Not monitor user"}`,
 			wantErr: "returned HTTP status code: 401 (error 'not_authorised', reason 'Not monitor user')",
 		},
-		"definitions":    {path: "/api/definitions", status: http.StatusNotFound},
+		"cluster ID":     {path: urlPathClusterID, status: http.StatusServiceUnavailable},
 		"overview":       {path: "/api/overview", status: http.StatusNotFound},
 		"nodes":          {path: "/api/nodes", status: http.StatusNotFound},
 		"vhosts":         {path: "/api/vhosts", status: http.StatusNotFound},
@@ -115,29 +115,58 @@ func TestCollector_Check(t *testing.T) {
 
 func TestCollector_ClusterMetadata(t *testing.T) {
 	for name, test := range map[string]struct {
-		tags        string
-		definitions string
-		clusterID   string
-		clusterName string
+		tags          string
+		clusterIDBody string // empty: 404
+		overview      string // empty: the fixture, whose cluster name is "rabbit@pve-deb-work"
+		clusterID     string
+		clusterName   string
 	}{
-		"non-administrator": {tags: `["monitoring"]`},
-		"legacy tag string": {
-			tags:        `"management,administrator"`,
-			definitions: `{"global_parameters":[{"name":"cluster_name","value":"east"},{"name":"internal_cluster_id","value":"rabbitmq-cluster-id-c1"}]}`,
-			clusterID:   "c1", clusterName: "east",
+		"non-administrator": {tags: `["monitoring"]`, clusterName: "rabbit@pve-deb-work"},
+		"administrator": {
+			tags:          `["administrator"]`,
+			clusterIDBody: `{"value":"rabbitmq-cluster-id-c1","name":"internal_cluster_id"}`,
+			overview:      `{"cluster_name":"east"}`,
+			clusterID:     "c1",
+			clusterName:   "east",
 		},
-		"missing parameters": {tags: `["administrator"]`, definitions: `{}`, clusterID: "unknown", clusterName: "unset"},
+		"legacy tag string": {
+			tags:          `"management,administrator"`,
+			clusterIDBody: `{"value":"rabbitmq-cluster-id-c1","name":"internal_cluster_id"}`,
+			clusterID:     "c1",
+			clusterName:   "rabbit@pve-deb-work",
+		},
+		"missing ID parameter": {tags: `["administrator"]`, clusterID: "unknown", clusterName: "rabbit@pve-deb-work"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			var whoami, definitions atomic.Int32
+			var whoami, clusterID, overview atomic.Int32
 			c := testCollector(t, false, func(w http.ResponseWriter, path string) bool {
 				switch path {
 				case "/api/whoami":
 					whoami.Add(1)
 					_, _ = fmt.Fprintf(w, `{"name":"reader","tags":%s}`, test.tags)
-				case "/api/definitions":
-					definitions.Add(1)
-					_, _ = io.WriteString(w, test.definitions)
+				case urlPathClusterID:
+					clusterID.Add(1)
+					if test.clusterIDBody == "" {
+						w.WriteHeader(http.StatusNotFound)
+						_, _ = io.WriteString(w, `{"error":"not_found","reason":"Not Found"}`)
+					} else {
+						_, _ = io.WriteString(w, test.clusterIDBody)
+					}
+				case "/api/overview":
+					// The first overview fails: the user and the cluster ID are still read only once. From the third on,
+					// the name changes: the labels keep the name of the first successful overview.
+					switch n := overview.Add(1); {
+					case n == 1:
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return true
+					case n > 2:
+						_, _ = io.WriteString(w, `{"cluster_name":"west"}`)
+						return true
+					}
+					if test.overview == "" {
+						return false
+					}
+					_, _ = io.WriteString(w, test.overview)
 				case "/api/queues":
 					t.Error("queue request with queue collection disabled")
 				default:
@@ -145,6 +174,7 @@ func TestCollector_ClusterMetadata(t *testing.T) {
 				}
 				return true
 			})
+			require.ErrorContains(t, c.Check(t.Context()), "/api/overview")
 			require.NoError(t, c.Check(t.Context()))
 			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
 			engine := collecttest.NewChartEngine(t, c)
@@ -161,10 +191,10 @@ func TestCollector_ClusterMetadata(t *testing.T) {
 			}
 			collecttest.CollectPlan(t, c, engine)
 			assert.EqualValues(t, 1, whoami.Load())
-			if test.definitions == "" {
-				assert.Zero(t, definitions.Load())
+			if isAdministrator([]string{test.tags}) {
+				assert.EqualValues(t, 1, clusterID.Load())
 			} else {
-				assert.EqualValues(t, 1, definitions.Load())
+				assert.Zero(t, clusterID.Load())
 			}
 		})
 	}
@@ -264,9 +294,13 @@ func readFile(t *testing.T, name string) []byte {
 func testCollector(t *testing.T, queues bool, override func(http.ResponseWriter, string) bool) *Collector {
 	t.Helper()
 	fixtures := make(map[string][]byte)
-	for _, name := range []string{"whoami", "definitions", "overview", "nodes", "vhosts", "queues"} {
+	for _, name := range []string{"whoami", "overview", "nodes", "vhosts", "queues"} {
 		fixtures["/api/"+name] = readFile(t, "testdata/v4.0.3/cluster/"+name+".json")
 	}
+	// The cluster ID of the v4.0.3 fixtures, in the form /api/global-parameters answers it.
+	fixtures[urlPathClusterID] = []byte(
+		`{"value":"rabbitmq-cluster-id-k4mxA-XhKLAErEaNk_o8_Q","name":"internal_cluster_id"}`,
+	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if override != nil && override(w, r.URL.Path) {
 			return

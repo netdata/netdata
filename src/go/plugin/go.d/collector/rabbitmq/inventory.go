@@ -32,6 +32,7 @@ type entityGroup struct {
 
 type entity struct {
 	identity []metrix.Label // the labels that make the chart ID
+	metadata []metrix.Label // the other labels of the entity, such as the queue type
 	labels   metrix.LabelSet
 	seen     bool // reported by the current poll
 }
@@ -60,7 +61,8 @@ func (c *Collector) updateEntities(res *pollResult, mode pollMode) {
 
 // track marks the entity with this identity as seen, admitting it unless the poll is partial. It returns the entity
 // when the poll writes its readings: never in probe mode. An entity whose names give the chart ID of another
-// entity is skipped: the first one keeps the chart.
+// entity is skipped: the first one keeps the chart. Changed metadata replaces the labels of a known entity: a queue
+// deleted and declared again with another type between two polls keeps its identity.
 func (c *Collector) track(
 	group *entityGroup,
 	mode pollMode,
@@ -75,13 +77,15 @@ func (c *Collector) track(
 	case e == nil:
 		e = &entity{
 			identity: identity,
-			labels:   c.metrics.meter.LabelSet(slices.Concat(identity, metadata, c.cluster.labels)...),
 		}
+		c.setEntityLabels(e, metadata)
 		group.members[key] = e
 	case !slices.Equal(e.identity, identity):
 		c.Limit("rabbitmq:duplicate-instance", 1, time.Hour).
 			Warningf("skipping %s: its chart ID is taken by %s", formatIdentity(identity), formatIdentity(e.identity))
 		return nil
+	case !slices.Equal(e.metadata, metadata):
+		c.setEntityLabels(e, metadata)
 	}
 
 	e.seen = true
@@ -89,6 +93,11 @@ func (c *Collector) track(
 		return nil
 	}
 	return e
+}
+
+func (c *Collector) setEntityLabels(e *entity, metadata []metrix.Label) {
+	e.metadata = metadata
+	e.labels = c.metrics.meter.LabelSet(slices.Concat(e.identity, metadata, c.cluster.labels)...)
 }
 
 // chartIDReplacer is the label value sanitizer of the chart engine (chartengine/identity.go). Names that differ only
