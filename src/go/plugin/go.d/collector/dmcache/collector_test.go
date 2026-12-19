@@ -5,16 +5,19 @@
 package dmcache
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -237,14 +240,70 @@ func TestCollector_FailedCache(t *testing.T) {
 		}
 	}
 	assert.Len(t, healthy, len(chartUpdates(failed))-len(failedUpdates))
-	require.Len(t, failedUpdates, 1)
-	for _, value := range failedUpdates[0].Values {
-		wantActive := value.Name == string(stateFail)
-		assert.Equalf(t, wantActive, value.Int64 == 1, "state %s", value.Name)
+	wantValues := make(map[string]int64)
+	for _, state := range cacheStates {
+		wantValues[state] = 0
 	}
+	wantValues[string(stateFail)] = 1
+	gotValues := make(map[string]int64)
+	for _, a := range failedUpdates {
+		for _, value := range a.Values {
+			gotValues[value.Name] = value.Int64
+		}
+	}
+	assert.Equal(t, wantValues, gotValues)
 
 	dmsetup.data = deviceStatus + strings.Replace(deviceStatus, "cache:", "failed:", 1)
 	assert.ElementsMatch(t, chartUpdates(first), chartUpdates(poll()))
+}
+
+func TestCollector_StateChangeLog(t *testing.T) {
+	statusLines := map[cacheState]string{
+		stateReadWrite:  deviceStatus,
+		stateNeedsCheck: strings.Replace(deviceStatus, " rw -", " ro needs_check", 1),
+		stateFail:       strings.Replace(failedStatus, "failed:", "cache:", 1),
+	}
+	other := strings.Replace(deviceStatus, "cache:", "other:", 1)
+
+	tests := map[string]struct {
+		polls    []cacheState // the state of device "cache" at each poll; empty when the poll does not report it
+		wantLogs []string
+	}{
+		"healthy": {
+			polls: []cacheState{stateReadWrite, stateReadWrite},
+		},
+		"failed and back without deactivation": {
+			polls:    []cacheState{stateReadWrite, stateFail, stateFail, stateReadWrite},
+			wantLogs: []string{"warn fail", "info read_write"},
+		},
+		"failed at the first poll": {
+			polls:    []cacheState{stateFail, stateReadWrite},
+			wantLogs: []string{"warn fail", "info read_write"},
+		},
+		"from one failed state to another": {
+			polls:    []cacheState{stateNeedsCheck, stateFail},
+			wantLogs: []string{"warn needs_check", "warn fail"},
+		},
+		"repaired after deactivation": {
+			polls:    []cacheState{stateFail, "", stateReadWrite},
+			wantLogs: []string{"warn fail"},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			dmsetup := &mockDmsetup{}
+			c := newTestCollector(t, dmsetup)
+			var log bytes.Buffer
+			c.Logger = logger.NewWithWriter(&log)
+			poll := newPoller(t, c)
+			for _, state := range test.polls {
+				dmsetup.data = other + statusLines[state]
+				poll()
+			}
+			assert.Equal(t, test.wantLogs, stateChangeLogs(log.String()))
+		})
+	}
 }
 
 func TestCollector_Cancellation(t *testing.T) {
@@ -336,6 +395,17 @@ func TestCollector_ConflictingDeviceNames(t *testing.T) {
 	reordered := poll()
 	assert.ElementsMatch(t, want, chartUpdates(reordered))
 	assert.Same(t, templates, c.ChartTemplateSet())
+}
+
+var stateChangeLogRe = regexp.MustCompile(`level=(\w+) .*cache state is \\"(\w+)\\"`)
+
+// stateChangeLogs returns the level and the state of each logged state change.
+func stateChangeLogs(log string) []string {
+	var logs []string
+	for _, match := range stateChangeLogRe.FindAllStringSubmatch(log, -1) {
+		logs = append(logs, match[1]+" "+match[2])
+	}
+	return logs
 }
 
 func chartUpdates(plan chartengine.Plan) []chartengine.UpdateChartAction {

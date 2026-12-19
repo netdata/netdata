@@ -151,14 +151,14 @@ modules:
             fix: |
               Find the command with `pgrep -a dmsetup`. If it does not exit on its own, run `sudo kill` with its process ID.
           - error: "device \"`device`\": cache state is \"`state`\""
-            when: Netdata logs it as a warning when a cache device leaves the `read_write` state, and the dm-cache alerts raise. It logs the return to `read_write` as information.
+            when: Netdata logs it as a warning when a cache device changes to any state but `read_write`, and the dm-cache alerts raise. A return to `read_write` is logged as information, unless the cache was deactivated in between.
             cause: |
               - `needs_check`: a metadata operation failed, usually on I/O errors of the metadata device. The kernel made the metadata read-only and flagged it for an offline check: the kernel log has `switching cache to read-only mode`. The cache still serves reads and writes, but the kernel does not load it again until its metadata is repaired.
               - `read_only`: the kernel made the metadata read-only without flagging it for a check.
               - `fail`: the kernel switched the cache to fail mode, usually after I/O errors on its metadata, and permits no further I/O. The kernel log has `switching cache to fail mode`.
               - `error`: the kernel could not read the cache metadata.
             fix: |
-              Find the cause in the kernel log with `sudo dmesg | grep device-mapper`. Deactivate the cache, then check and repair its metadata with `cache_check` and `cache_repair` (package `thin-provisioning-tools`), or remove the cache.
+              Find the cause in the kernel log with `sudo dmesg | grep device-mapper`. Deactivate the cache, then check and repair its metadata with `cache_check` and `cache_repair` (package `thin-provisioning-tools` on Debian and Ubuntu, `device-mapper-persistent-data` on RHEL and Fedora), or remove the cache.
     metrics:
       folding:
         title: Metrics

@@ -52,13 +52,14 @@ func (c *Collector) collectDevices(devices map[string]*cacheDevice) error {
 	return nil
 }
 
-// logStateChange logs a device that leaves the read-write state, or returns to it.
+// logStateChange logs a change of a device's state: a warning for any state but read-write, information for a return
+// to it. A device that leaves the poll starts again with no state.
 func (c *Collector) logStateChange(name string, prev, state cacheState) {
 	switch {
 	case state != stateReadWrite:
 		c.Warningf("device %q: cache state is %q", name, state)
 	case prev != "":
-		c.Infof("device %q: cache state is %q again", name, state)
+		c.Infof("device %q: cache state is %q", name, state)
 	}
 }
 
