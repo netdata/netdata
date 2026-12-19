@@ -8,6 +8,10 @@ the compiler or the program printed. When it starts passing, the run fails until
 
 c_embedding.c and abi3-rejection.c are checked through c_embedding.py: the library's exports, the Rust and C
 layouts, one test per installed compiler and the sanitizer build.
+
+c_embedding.c and output_label_capacity.c also have modes: one narrower check each, selected by one argument. Each
+mode is a test against the cc build. It must exit 0, and every line it prints must be a JSON object with a "pass"
+value; their number is pinned in `MODES`, so a mode that checks less fails.
 """
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -84,6 +88,35 @@ PROGRAMS = [
 ]
 
 
+# Every mode, with the number of pass lines it prints.
+MODES = [
+    ("c_embedding", "--absence-only", 1),
+    ("c_embedding", "--aggregate-joins-only", 417),
+    ("c_embedding", "--count-values-borrowed-delayed-only", 12),
+    ("c_embedding", "--count-values-borrowed-only", 12),
+    ("c_embedding", "--count-values-delayed-only", 12),
+    ("c_embedding", "--count-values-only", 12),
+    ("c_embedding", "--count-windows-only", 1),
+    ("c_embedding", "--derived-kind-delayed-only", 3),
+    ("c_embedding", "--derived-kind-only", 3),
+    ("c_embedding", "--empty-groups-only", 105),
+    ("c_embedding", "--grouped-only", 2),
+    ("c_embedding", "--instant-sets-delayed-only", 55),
+    ("c_embedding", "--instant-sets-only", 55),
+    ("c_embedding", "--mapped-rate-only", 41),
+    ("c_embedding", "--owned-labels-only", 216),
+    ("c_embedding", "--range-rates-only", 261),
+    ("c_embedding", "--regex-only", 3),
+    ("c_embedding", "--scheduled-labels-only", 96),
+    ("c_embedding", "--single-group-values-delayed-only", 38),
+    ("c_embedding", "--single-group-values-only", 38),
+    ("c_embedding", "--sort-only", 3),
+    ("c_embedding", "--window-folds-only", 885),
+    ("c_embedding", "--wrapped-aggregate-joins-only", 521),
+    ("output_label_capacity", "--metadata-controls", 1),
+]
+
+
 def marks(program):
     return [pytest.mark.xfail(strict=True, raises=KnownFailure, reason=program.broken)] if program.broken else []
 
@@ -114,7 +147,7 @@ class Programs:
                     return f"compiling {name}.c failed:\n$ {' '.join(command)}\n{done.stdout}{done.stderr}"
                 return binary
 
-            names = ["embedding_rows", *(program.name for program in PROGRAMS)]
+            names = ["c_embedding", "embedding_rows", *(program.name for program in PROGRAMS)]
             with ThreadPoolExecutor(os.cpu_count() or 1) as pool:
                 self.built = dict(zip(names, pool.map(build, names)))
         return self.built[name]
@@ -155,12 +188,45 @@ def run(programs, name, arguments, tmp_path, summary, symptom=""):
     pytest.fail(failure, pytrace=False)
 
 
+def checked_mode(binary, mode, lines, tmp_path):
+    """Run one mode; fail unless it exits 0 and prints exactly `lines` lines, each a JSON object with a "pass" value.
+
+    A failed check aborts the program (assert), which is a nonzero exit.
+    """
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    env = dict(os.environ, NETDATA_PROMQL_FIXTURE_SCRATCH=str(scratch))
+    done = subprocess.run([str(binary), mode], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=600)
+    tail = "\n".join((done.stdout + done.stderr).strip().splitlines()[-10:])
+    if done.returncode:
+        pytest.fail(f"{binary.name} {mode} exited {done.returncode}\n{tail}", pytrace=False)
+    printed = done.stdout.splitlines()
+    for line in printed:
+        try:
+            value = json.loads(line)
+        except ValueError:
+            value = None
+        if not isinstance(value, dict) or "pass" not in value.values():
+            pytest.fail(f"{binary.name} {mode} printed a line that is not a pass line: {line[:200]}", pytrace=False)
+    if len(printed) != lines:
+        pytest.fail(f"{binary.name} {mode}: expected {lines} pass lines, printed {len(printed)}", pytrace=False)
+
+
 def test_every_program_is_listed():
     """A C program nobody builds breaks without anyone noticing."""
     sources = {path.stem for path in HERE.glob("*.c")}
     listed = {*EMBEDDING, "embedding_rows", *(program.name for program in PROGRAMS)}
     assert sources == listed
     assert len(ROWS) == len(set(ROWS)) > 0
+
+
+def test_every_mode_is_listed():
+    """A mode nobody runs breaks without anyone noticing."""
+    found = {(path.stem, mode) for path in HERE.glob("*.c")
+             for mode in re.findall(r'strcmp\(argv\[1\], "(--[\w-]+)"\)', path.read_text())}
+    listed = [(program, mode) for program, mode, _ in MODES]
+    assert found - {("embedding_rows", "--list")} == set(listed)
+    assert len(listed) == len(set(listed))
 
 
 def test_row_roster(toolbox, programs):
@@ -177,6 +243,15 @@ def test_row(toolbox, programs, row, tmp_path):
     toolbox.need("library", "cc")
     summary = run(programs, "embedding_rows", (row,), tmp_path, row)
     assert summary.get("cases", 0) > 0
+
+
+@pytest.mark.parametrize("program, mode, lines", MODES, ids=[mode.removeprefix("--") for _, mode, _ in MODES])
+def test_mode(toolbox, programs, program, mode, lines, tmp_path):
+    toolbox.need("library", "cc")
+    binary = programs(program)
+    if isinstance(binary, str):
+        pytest.fail(binary, pytrace=False)
+    checked_mode(binary, mode, lines, tmp_path)
 
 
 @pytest.mark.parametrize("program", [pytest.param(program, id=program.name, marks=marks(program))
