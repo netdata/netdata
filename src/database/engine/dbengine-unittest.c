@@ -1289,9 +1289,10 @@ static bool dbengine_interrupt_test_callback(void *data) {
     return t->interrupt_at_call && t->calls >= t->interrupt_at_call;
 }
 
+// fixed_calls: the checks made whatever the timing; rrd2rrdr() may add one more per QUERY_INTERRUPT_CHECK_EVERY_UT
 static size_t dbengine_interrupt_test_run(
     RRDSET *st, time_t after, time_t before, size_t interrupt_at_call, const char *name,
-    size_t max_calls, bool expect_cancel) {
+    size_t fixed_calls, size_t expected_queried, bool expect_cancel) {
 
     struct dbengine_interrupt_test t = { .interrupt_at_call = interrupt_at_call };
     QUERY_TARGET_REQUEST qtr = {
@@ -1316,7 +1317,9 @@ static size_t dbengine_interrupt_test_run(
     }
     t.qt = qt;
 
+    usec_t started_ut = now_monotonic_usec();
     RRDR *r = rrd2rrdr(owa, qt);
+    size_t max_calls = fixed_calls + (now_monotonic_usec() - started_ut) / QUERY_INTERRUPT_CHECK_EVERY_UT;
     bool cancelled = r && (r->view.flags & RRDR_RESULT_FLAG_CANCEL);
     size_t queried = dbengine_interrupt_test_queried(qt);
 
@@ -1329,9 +1332,9 @@ static size_t dbengine_interrupt_test_run(
     onewayalloc_destroy(owa);
 
     size_t errors = 0;
-    if(interrupt_at_call == DBENGINE_INTERRUPT_WHEN_ALL_QUERIED && queried != DIMS) {
-        fprintf(stderr, " >>> DBENGINE: interrupt check '%s': %zu of %d metrics queried, expected all\n",
-                name, queried, DIMS);
+    if(queried != expected_queried) {
+        fprintf(stderr, " >>> DBENGINE: interrupt check '%s': %zu of %d metrics queried, expected %zu\n",
+                name, queried, DIMS, expected_queried);
         errors++;
     }
     if(!t.calls || t.calls > max_calls) {
@@ -1358,11 +1361,11 @@ static size_t test_dbengine_query_interrupt_checks(RRDSET *st, time_t after, tim
     // check 1 is made while the query target is built, once per node, and check 2 at the first metric;
     // an interrupt that appears only once every metric has run is caught by the check after the loop
     size_t errors = 0;
-    errors += dbengine_interrupt_test_run(st, after, before, 0, "never interrupted", DIMS / 2, false);
-    errors += dbengine_interrupt_test_run(st, after, before, 1, "interrupted while building the target", 1, true);
-    errors += dbengine_interrupt_test_run(st, after, before, 2, "interrupted at the first metric", 2, true);
+    errors += dbengine_interrupt_test_run(st, after, before, 0, "never interrupted", 3, DIMS, false);
+    errors += dbengine_interrupt_test_run(st, after, before, 1, "interrupted while building the target", 1, 0, true);
+    errors += dbengine_interrupt_test_run(st, after, before, 2, "interrupted at the first metric", 2, 1, true);
     errors += dbengine_interrupt_test_run(st, after, before, DBENGINE_INTERRUPT_WHEN_ALL_QUERIED,
-                                          "interrupted after the last metric", DIMS / 2, true);
+                                          "interrupted after the last metric", 3, DIMS, true);
     return errors;
 }
 

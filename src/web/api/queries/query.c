@@ -2,10 +2,6 @@
 
 #include "query-internal.h"
 
-// the interrupt callback can be a syscall (web clients probe their socket): while executing the metrics of a
-// query, call it at most this often, plus once after the last metric
-#define QUERY_INTERRUPT_CHECK_EVERY_UT (10 * USEC_PER_MS)
-
 static bool rrd2rrdr_interrupted(QUERY_TARGET *qt) {
     if(!qt->request.interrupt_callback(qt->request.interrupt_callback_data))
         return false;
