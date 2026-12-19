@@ -212,4 +212,3 @@ class WorkloadTests(unittest.TestCase):
         all_dashboards = {name: json.loads((HERE / name).read_text()) for name in EXISTING_DASHBOARDS}
         all_dashboards.update(generated)
         self.assertEqual(json.loads((HERE / 'workload-catalogue.json').read_text()), catalogue(all_dashboards))
-

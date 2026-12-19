@@ -22,4 +22,3 @@ class PerformanceEnvelopeTests(unittest.TestCase):
         value["stats"] = value["data"].pop("stats")
         with self.assertRaises(RuntimeError):
             validate(case, response, json.dumps(value).encode())
-
