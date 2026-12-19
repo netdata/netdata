@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Evaluation mechanics derive from pinned Prometheus promql/engine.go; see NOTICE.
-pub(crate) use crate::pointwise::PointwiseFunction;
 use crate::{
     accounting::{AccountedVec, QueryAccounting},
     frontend::{

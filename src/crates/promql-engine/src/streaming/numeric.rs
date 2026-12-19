@@ -579,7 +579,7 @@ pub(super) fn finish_window(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::streaming::{Point, Row, checked_point};
+    use crate::streaming::{Row, checked_point};
     use crate::{
         annotations::AnnotationKind,
         histogram::FloatHistogram,
@@ -588,7 +588,7 @@ mod tests {
         test_storage::GeneratedSeries,
         value::{Sample, SampleValue},
     };
-    use std::{cell::Cell, ops::ControlFlow, sync::atomic::Ordering};
+    use std::{cell::Cell, sync::atomic::Ordering};
 
     const MEDIAN: NumericWindow = NumericWindow {
         kind: NumericRangeFunction::Quantile,

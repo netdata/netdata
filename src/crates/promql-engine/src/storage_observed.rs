@@ -819,7 +819,6 @@ mod tests {
     use crate::{
         accounting::{EngineAccounting, MemoryKind},
         evaluator::EvaluationError,
-        execution::{Engine, EngineOptions, ExecutionError, QueryRequest},
         storage::Provider,
         value::{Sample, SampleValue},
     };

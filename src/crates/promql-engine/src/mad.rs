@@ -4,12 +4,17 @@ use crate::numerical::{quiet_nan, source_sub};
 use crate::{
     accounting::QueryAccounting,
     annotations::AnnotationKind,
-    range_numeric::{NumericRangeInput, NumericRangeOutput, scan},
+    range_numeric::NumericRangeOutput,
     range_quantile_rank::{
         FirstPass, NAN_KEY, Plan, Selector, ZERO_KEY, ordered_key, ordered_value,
     },
-    storage::{Control, Series, StorageError},
+    storage::{Control, StorageError},
     value::{SampleRef, SampleValueRef},
+};
+#[cfg(test)]
+use crate::{
+    range_numeric::{NumericRangeInput, scan},
+    storage::Series,
 };
 
 const SOURCE_NAN: f64 = f64::from_bits(0x7ff8_0000_0000_0001);

@@ -7,7 +7,7 @@ use crate::{
     evaluator::{EvaluationError, EvaluationOptions},
     evaluator_roster::Descriptor,
     frontend::{
-        ast::{Cardinality, NodeId, VectorMatching},
+        ast::{Cardinality, VectorMatching},
         token::TokenKind,
     },
     label_hash,

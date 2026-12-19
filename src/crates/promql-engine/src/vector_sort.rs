@@ -1,23 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Sort semantics derive from pinned PromQL, Go sort and facette/natsort; see NOTICE.
 use crate::{
-    accounting::{AccountedVec, AllocationContext, MemoryKind, QueryAccounting},
+    accounting::{AccountedVec, MemoryKind, QueryAccounting},
     binary_labels,
-    evaluator::{EvaluatedSample, EvaluationError, EvaluationOptions},
-    evaluator_roster::Descriptor,
+    evaluator::EvaluationError,
     frontend::ast::{Expr, NodeId, ParsedExpression},
-    go_sort_program::{Operation, Program, physical_index},
-    position_index::PositionIndex,
     query_preparation::Prepared,
-    result::{LabelSet, OwnedValue, label_position},
-    shared::Strong,
+    result::{LabelSet, label_position},
     storage::{Control, Interrupted},
 };
-use std::{
-    cell::RefCell,
-    cmp::Ordering,
-    sync::atomic::{AtomicUsize, Ordering as AtomicOrdering},
-};
+use std::cmp::Ordering;
 
 #[derive(Clone, Copy)]
 enum Function {

@@ -936,7 +936,6 @@ impl Absence {
 #[cfg(test)]
 mod staged_absence_tests {
     use super::*;
-    use super::*;
 
     #[test]
     fn absence_state_is_independent_of_the_output_grid() {

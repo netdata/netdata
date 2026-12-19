@@ -8,8 +8,8 @@ use crate::{
     query_bounds,
     query_preparation::Prepared,
     storage::{
-        Control, Interrupted, QueryProvider, ResourceOwner, ResourcePolicy, SelectionRequest,
-        Series, SeriesSelection, StorageError, matches_checked, validate_labels_checked,
+        Control, QueryProvider, ResourceOwner, ResourcePolicy, SelectionRequest, Series,
+        SeriesSelection, StorageError, matches_checked, validate_labels_checked,
     },
 };
 use std::cell::{Cell, OnceCell, RefCell};

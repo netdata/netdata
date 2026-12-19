@@ -1,16 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Whole-query descriptors retain labels and ordinals, never raw sample timelines.
 use crate::{
-    accounting::{AccountedBox, AccountedVec, AllocationContext, MemoryKind, QueryAccounting},
-    annotations::AnnotationBuilder,
-    evaluator::EvaluationError,
-    evaluator_order,
-    frontend::ast::{Cardinality, Expr, NodeId, ParsedExpression, VectorMatching},
-    label_hash,
-    position_index::PositionIndex,
-    query_preparation::Prepared,
+    accounting::{AccountedVec, MemoryKind, QueryAccounting},
+    evaluator_order, label_hash,
     result::OwnedLabels,
-    storage::{Control, InitialSample, Interrupted, LabelRef},
+    storage::{Control, Interrupted, LabelRef},
 };
 
 pub(crate) struct GroupDescriptor {

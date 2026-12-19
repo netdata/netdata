@@ -18,16 +18,12 @@ use crate::{
         token as tokens,
     },
     label_functions::{self, LabelOperation},
-    matrix_reader::{MatrixWindow, scan as scan_matrix},
     query_catalog::Catalog,
     query_preparation::Prepared,
     query_time::{Request as TimedRequest, Timing},
     range_reduce::RangeFunction,
     result::{CollectedResult, Collector, OutputChunk, OutputError, OutputHeader, OutputSink},
-    storage::{
-        Control, Interrupted, Provider, QueryProvider, Series, StorageError, TimeBounds,
-        matches_checked,
-    },
+    storage::{Control, Interrupted, Provider, QueryProvider, Series, StorageError, TimeBounds},
     storage_observed::ObservedQuery,
     value::SampleRef,
 };

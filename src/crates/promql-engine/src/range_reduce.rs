@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Ordinary range reducers derive from pinned promql/functions.go; see NOTICE.
+#[cfg(test)]
+use crate::matrix_reader::scan as scan_matrix;
 use crate::{
     accounting::{MemoryKind, QueryAccounting},
     annotations::{AnnotationKind, HistogramOperation},
@@ -7,7 +9,7 @@ use crate::{
     histogram_accumulator::{Finalization, NativeAccumulator},
     histogram_counter::detect_reset_with,
     histogram_work::{HistogramEvaluationError, HistogramWork},
-    matrix_reader::{MatrixWindow, Progress, scan as scan_matrix},
+    matrix_reader::{MatrixWindow, Progress},
     numerical::{compensated_add, source_add, source_div, source_mul, source_sub, sqrt},
     range_float::{Point, RateKind, start_timestamp_reset},
     range_numeric::NumericRangeFunction,

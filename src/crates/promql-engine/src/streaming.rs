@@ -18,15 +18,14 @@ pub(crate) use cursor::{
     read_matrix, visit_extended_once,
 };
 mod memory;
-pub(crate) use memory::{
-    DirectFloatReader, DirectValueReader, TickLanes, direct_floats, direct_values,
-};
+pub(crate) use memory::{DirectValueReader, TickLanes, direct_values};
 #[cfg(test)]
-pub(crate) use memory::{TYPED_SLOT_BYTES, computed_floats};
+pub(crate) use memory::{TYPED_SLOT_BYTES, computed_floats, direct_floats};
 mod scheduled;
 pub(crate) use scheduled::{visit_once_row, visit_retained_histogram_row, visit_selected_row};
 pub(crate) mod selector;
 mod vector;
+#[cfg(test)]
 pub(crate) use crate::point::checked_point;
 pub use crate::point::{Point, Row};
 pub(crate) use vector::Vector;

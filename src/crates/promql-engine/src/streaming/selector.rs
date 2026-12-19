@@ -448,7 +448,6 @@ mod tests {
     };
     use std::{
         cell::{Cell, RefCell},
-        ops::ControlFlow,
         sync::atomic::Ordering,
     };
 

@@ -4,7 +4,7 @@ use crate::{
     accounting::{AccountedVec, AllocationContext, MemoryKind, QueryAccounting},
     annotations::AnnotationBuilder,
     binary_labels,
-    evaluator::{EvaluatedSample, EvaluationError, EvaluationOptions},
+    evaluator::{EvaluationError, EvaluationOptions},
     evaluator_order,
     evaluator_roster::Descriptor,
     frontend::{
@@ -22,7 +22,7 @@ use crate::{
     },
     value::SampleValueRef,
 };
-use std::{cell::RefCell, fmt::Write};
+use std::fmt::Write;
 
 pub(crate) mod range;
 
