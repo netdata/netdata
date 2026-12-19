@@ -243,7 +243,7 @@
       ]
     },
     "url": {
-      "ui:help": "The address of the `webserver()` directive in the DNSdist configuration, often port 8083. Enter it without a path: Netdata adds `/jsonstat?command=stats`. DNSdist serves plain HTTP, so use `https://` only for a reverse proxy that adds TLS."
+      "ui:help": "The address of the `webserver()` directive in the DNSdist configuration (`listen_addresses` in YAML), often port 8083. Netdata adds `/jsonstat?command=stats`, so leave out the path, unless a reverse proxy serves DNSdist under one. DNSdist serves plain HTTP: use `https://` only for a reverse proxy that adds TLS."
     },
     "timeout": {
       "ui:help": "Accepts decimals, for example `1.5`."
@@ -252,7 +252,7 @@
       "ui:help": "DNSdist accepts its API key (`apiKey` in `setWebserverConfig`) in this header. Instead, you can set the web server password in `username` and `password`; one of the two is enough."
     },
     "username": {
-      "ui:help": "DNSdist checks only the password, but rejects an empty user name: enter any name, such as `netdata`."
+      "ui:help": "DNSdist checks only the password, but rejects an empty user name: enter any name, such as `netdata`. A password that contains `:` never matches: use the API key instead."
     },
     "password": {
       "ui:widget": "password"

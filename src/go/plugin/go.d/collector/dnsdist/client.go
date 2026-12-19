@@ -26,11 +26,13 @@ func (c *Collector) fetchStatistics(ctx context.Context) (*statistics, error) {
 	var stats statistics
 	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &stats); err != nil {
 		if web.IsStatusCode(err, http.StatusUnauthorized) {
-			// The message stays in the log of a job that takes its API key or password from a secret reference.
-			return nil, dyncfg.NewPublicError(
+			// Only the public message stays in the log of a job that takes its API key or password from a secret
+			// reference; other jobs also log the request.
+			rejected := dyncfg.NewPublicError(
 				"DNSdist did not accept the API key or password (HTTP 401 Unauthorized)",
 				err,
 			)
+			return nil, fmt.Errorf("%w: %v", rejected, err)
 		}
 		return nil, err
 	}

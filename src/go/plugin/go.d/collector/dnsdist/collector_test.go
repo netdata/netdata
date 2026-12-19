@@ -125,7 +125,7 @@ func TestCollector_Errors(t *testing.T) {
 	tests := map[string]struct {
 		handler    http.HandlerFunc
 		wantErr    string
-		wantPublic bool
+		wantPublic string
 	}{
 		"HTTP error": {
 			handler: http.NotFound,
@@ -135,8 +135,8 @@ func TestCollector_Errors(t *testing.T) {
 			handler: func(w http.ResponseWriter, _ *http.Request) {
 				http.Error(w, "<h1>Unauthorized</h1>", http.StatusUnauthorized)
 			},
-			wantErr:    "DNSdist did not accept the API key or password (HTTP 401 Unauthorized)",
-			wantPublic: true,
+			wantErr:    "DNSdist did not accept the API key or password (HTTP 401 Unauthorized): GET '",
+			wantPublic: "DNSdist did not accept the API key or password (HTTP 401 Unauthorized)",
 		},
 		"invalid JSON": {
 			handler: func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("not JSON")) },
@@ -152,7 +152,7 @@ func TestCollector_Errors(t *testing.T) {
 			c := newTestCollector(t, test.handler)
 			err := c.Check(t.Context())
 			assert.ErrorContains(t, err, test.wantErr)
-			_, public := dyncfg.PublicMessage(err)
+			public, _ := dyncfg.PublicMessage(err)
 			assert.Equal(t, test.wantPublic, public)
 
 			_, err = collecttest.CollectScalarSeries(c)
