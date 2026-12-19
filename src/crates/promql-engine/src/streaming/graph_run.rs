@@ -1693,7 +1693,7 @@ where
         }
     }
 
-    pub(in crate::execution) fn drive<S: OutputSink>(
+    fn drive<S: OutputSink>(
         &mut self,
         ctx: &Context<'r, 'q, Q>,
         initial: &mut Inputs<'r, 'q>,

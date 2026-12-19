@@ -888,7 +888,7 @@ impl<'r, 'q: 'r, Q: QueryProvider + 'q> SelectorState<'r, 'q, Q, FoldSeed> {
     }
 }
 
-trait SelectionValue: Sized {
+pub(super) trait SelectionValue: Sized {
     fn tick(
         seed: &mut ProjectedSeed<Self>,
         ordinal: usize,
@@ -955,7 +955,7 @@ where
     projector: P,
 }
 
-struct ProjectedState<'r, 'q, Q, P>
+pub(super) struct ProjectedState<'r, 'q, Q, P>
 where
     Q: QueryProvider + 'q,
     crate::query_catalog::SelectedSeries<'q, Q>: 'r,
