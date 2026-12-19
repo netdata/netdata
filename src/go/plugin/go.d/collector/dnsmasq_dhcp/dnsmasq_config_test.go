@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -33,6 +34,7 @@ func TestParseDHCPRange(t *testing.T) {
 		"ipv6":                    {value: "1234::2,1234::500", want: "1234::2-1234::500"},
 		"ipv6 slaac":              {value: "1234::2,1234::500, slaac", want: "1234::2-1234::500"},
 		"ipv6 with prefix length": {value: "1234::2,1234::500, 64, 12h", want: "1234::2-1234::500"},
+		"ipv6 constructor":        {value: "::100,::1ff,constructor:eth0,64,12h", want: "::100-::1ff"},
 		"ipv6 ra-only":            {value: "1234::,ra-only"},
 		"ipv6 ra-names":           {value: "1234::,ra-names"},
 		"ipv6 ra-stateless":       {value: "1234::,ra-stateless"},
@@ -73,21 +75,28 @@ func TestParseDHCPHostAddress(t *testing.T) {
 }
 
 func TestConfigDir_files(t *testing.T) {
-	dir := t.TempDir()
+	dir, outside := t.TempDir(), t.TempDir()
 	for _, name := range []string{"a.conf", "b.any", "c.bak", "~lead.conf", "trail.conf~", ".hidden.conf", "#edit.conf#"} {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), nil, 0600))
 	}
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "sub.conf"), 0700))
+	target := filepath.Join(outside, "target.conf")
+	require.NoError(t, os.WriteFile(target, nil, 0600))
+	require.NoError(t, os.Symlink(target, filepath.Join(dir, "link.conf")))
+	require.NoError(t, os.Symlink(outside, filepath.Join(dir, "linkdir.conf")))
+	require.NoError(t, os.Symlink(filepath.Join(outside, "missing.conf"), filepath.Join(dir, "dangling.conf")))
 
-	// Dnsmasq skips names that start with '.', end with '~' or start and end with '#', whatever the extensions.
+	// Dnsmasq reads regular files and links to them, and skips names that start with '.', end with '~' or start and
+	// end with '#', whatever the extensions.
 	for name, tc := range map[string]struct {
 		value string
 		want  []string
 	}{
-		"all files":           {value: dir, want: []string{"a.conf", "b.any", "c.bak", "~lead.conf"}},
-		"excluded suffix":     {value: dir + ",.bak", want: []string{"a.conf", "b.any", "~lead.conf"}},
-		"included suffix":     {value: dir + ",*.conf", want: []string{"a.conf", "~lead.conf"}},
-		"include and exclude": {value: dir + ",*.conf,lead.conf", want: []string{"a.conf"}},
+		"all files":           {value: dir, want: []string{"a.conf", "b.any", "c.bak", "link.conf", "~lead.conf"}},
+		"excluded suffix":     {value: dir + ",.bak", want: []string{"a.conf", "b.any", "link.conf", "~lead.conf"}},
+		"trailing comma":      {value: dir + ",.bak,", want: []string{"a.conf", "b.any", "link.conf", "~lead.conf"}},
+		"included suffix":     {value: dir + ",*.conf", want: []string{"a.conf", "link.conf", "~lead.conf"}},
+		"include and exclude": {value: dir + ",*.conf,lead.conf", want: []string{"a.conf", "link.conf"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			files, err := parseConfDir(tc.value).files()
@@ -99,6 +108,29 @@ func TestConfigDir_files(t *testing.T) {
 			assert.Equal(t, want, files)
 		})
 	}
+}
+
+func TestReadConfigFile(t *testing.T) {
+	// Dnsmasq has no line length limit; the last line may lack a newline.
+	path := filepath.Join(t.TempDir(), "dnsmasq.conf")
+	content := "#" + strings.Repeat("x", 70000) + "\n" +
+		"dhcp-range = 192.0.2.10, 192.0.2.20, 12h\n" +
+		"dhcp-option=option:ntp-server=192.0.2.1\n" +
+		"dhcp-host=" + strings.Repeat("x", 70000) + ",192.0.2.30"
+	require.NoError(t, os.WriteFile(path, []byte(content), 0600))
+
+	cf, err := readConfigFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, []configOption{
+		{
+			key:   "dhcp-range",
+			value: "192.0.2.10,192.0.2.20,12h",
+		},
+		{
+			key:   "dhcp-host",
+			value: strings.Repeat("x", 70000) + ",192.0.2.30",
+		},
+	}, cf.options)
 }
 
 func TestCollector_readDHCPConfig(t *testing.T) {

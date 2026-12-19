@@ -7,7 +7,9 @@ package dnsmasq_dhcp
 import (
 	"bufio"
 	"cmp"
+	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -166,28 +168,36 @@ func readConfigFile(path string) (*configFile, error) {
 	cf := configFile{
 		path: path,
 	}
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if strings.HasPrefix(line, "#") || !strings.Contains(line, "=") {
-			continue
+	// Dnsmasq reads lines of any length, so a line is not limited to a scanner buffer here either.
+	r := bufio.NewReader(f)
+	for {
+		line, err := r.ReadString('\n')
+		if option, ok := parseConfigLine(line); ok {
+			cf.options = append(cf.options, option)
 		}
-
-		line = strings.ReplaceAll(line, " ", "")
-		parts := strings.Split(line, "=")
-		if len(parts) != 2 {
-			continue
+		if errors.Is(err, io.EOF) {
+			return &cf, nil
 		}
+		if err != nil {
+			return nil, err
+		}
+	}
+}
 
-		cf.options = append(cf.options, configOption{
-			key:   parts[0],
-			value: parts[1],
-		})
+func parseConfigLine(line string) (configOption, bool) {
+	line = strings.TrimSpace(line)
+	if strings.HasPrefix(line, "#") || !strings.Contains(line, "=") {
+		return configOption{}, false
 	}
-	if err := sc.Err(); err != nil {
-		return nil, err
+
+	parts := strings.Split(strings.ReplaceAll(line, " ", ""), "=")
+	if len(parts) != 2 {
+		return configOption{}, false
 	}
-	return &cf, nil
+	return configOption{
+		key:   parts[0],
+		value: parts[1],
+	}, true
 }
 
 func openRegularFile(path string) (f *os.File, err error) {
@@ -325,6 +335,9 @@ func parseConfDir(value string) configDir {
 
 	for _, arg := range parts[1:] {
 		arg = strings.TrimSpace(arg)
+		if arg == "" {
+			continue
+		}
 		if strings.HasPrefix(arg, "*") {
 			dir.include = append(dir.include, extension(arg[1:]))
 		} else {
@@ -367,14 +380,16 @@ func (cd configDir) files() ([]string, error) {
 
 	var files []string
 	for _, entry := range entries {
-		info, err := entry.Info()
-		if err != nil {
-			return nil, err
-		}
-		if !info.Mode().IsRegular() || !cd.match(entry.Name()) {
+		if !cd.match(entry.Name()) {
 			continue
 		}
-		files = append(files, filepath.Join(cd.path, entry.Name()))
+		path := filepath.Join(cd.path, entry.Name())
+		// Stat follows symbolic links: Dnsmasq reads a link to a regular file.
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		files = append(files, path)
 	}
 	return files, nil
 }

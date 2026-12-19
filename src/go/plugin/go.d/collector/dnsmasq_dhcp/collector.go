@@ -78,9 +78,6 @@ func (c *Collector) Init(context.Context) error {
 	if err := c.validateConfig(); err != nil {
 		return fmt.Errorf("config validation: %w", err)
 	}
-	if err := c.checkLeasesFile(); err != nil {
-		return fmt.Errorf("lease file check: %w", err)
-	}
 	return nil
 }
 

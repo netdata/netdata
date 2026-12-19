@@ -50,15 +50,41 @@ func TestCollector_Init(t *testing.T) {
 		path    string
 		wantErr bool
 	}{
+		"lease file": {path: testLeasesPath},
+		"empty path": {wantErr: true},
+		// Check reports a missing lease file, so that autodetection_retry can retry it.
+		"missing file": {path: testLeasesPath + "!"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := New()
+			c.LeasesPath = tc.path
+			err := c.Init(t.Context())
+			if tc.wantErr {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
+			}
+			c.Cleanup(t.Context())
+		})
+	}
+}
+
+func TestCollector_Check(t *testing.T) {
+	for name, tc := range map[string]struct {
+		path    string
+		wantErr bool
+	}{
 		"lease file":   {path: testLeasesPath},
-		"empty path":   {wantErr: true},
 		"missing file": {path: testLeasesPath + "!", wantErr: true},
 		"directory":    {path: testConfDir, wantErr: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := New()
 			c.LeasesPath = tc.path
-			err := c.Init(t.Context())
+			c.ConfPath = testConfPath
+			c.ConfDir = testConfDir
+			require.NoError(t, c.Init(t.Context()))
+			err := c.Check(t.Context())
 			if tc.wantErr {
 				assert.Error(t, err)
 			} else {

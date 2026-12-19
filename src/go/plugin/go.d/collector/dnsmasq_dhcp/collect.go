@@ -10,7 +10,6 @@ import (
 	"math"
 	"math/big"
 	"net/netip"
-	"os"
 	"slices"
 	"time"
 
@@ -28,7 +27,8 @@ type dhcpRange struct {
 	gauges      rangeGauges
 }
 
-// check reads the files as collect does, so that the first collection finds the ranges and counts ready.
+// check reads the files as collect does, so that the first collection finds the ranges and counts ready. A missing
+// lease file fails here rather than in Init, so that autodetection_retry retries it.
 func (c *Collector) check(ctx context.Context) error {
 	return c.refresh(ctx)
 }
@@ -50,7 +50,7 @@ func (c *Collector) refresh(ctx context.Context) error {
 		return err
 	}
 
-	f, err := os.Open(c.LeasesPath)
+	f, err := openRegularFile(c.LeasesPath)
 	if err != nil {
 		return fmt.Errorf("read lease file: %w", err)
 	}

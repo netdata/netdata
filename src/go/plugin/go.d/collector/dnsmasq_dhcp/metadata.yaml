@@ -29,7 +29,7 @@ modules:
         method_description: |
           The collector reads files on the Netdata host and does not connect to Dnsmasq, so it monitors a Dnsmasq instance on the same host. On every collection it checks the Dnsmasq lease file, and reads it again when it has changed: each lease line is one allocated address. Once a minute it reads the Dnsmasq configuration again, the main configuration file and a configuration directory together with the files they include with `conf-file` and `conf-dir`, for `dhcp-range` and `dhcp-host` lines.
 
-          An address counts as allocated in the first range of the configuration that contains it, IPv4 ranges before IPv6 ranges. A static host (a `dhcp-host` line with an address) counts in its range even when it has no lease.
+          An address counts as allocated in the first range that contains it, IPv4 ranges before IPv6 ranges. Within a family, ranges keep the order in which the collector reads them: the lines of a file first, then the files it includes. A static host (a `dhcp-host` line with an address) counts in its range even when it has no lease.
       supported_platforms:
         include: [Linux]
         exclude: []
@@ -42,14 +42,15 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            The stock configuration, `go.d/dnsmasq_dhcp.conf`, has a job named `dnsmasq_dhcp` with two alternatives: the lease file of the Debian and Ubuntu packages, `/var/lib/misc/dnsmasq.leases`, and the lease file of Pi-hole, `/etc/pihole/dhcp.leases`. Netdata starts the job with an alternative whose lease file exists. Both read the configuration from `/etc/dnsmasq.conf` and `/etc/dnsmasq.d`, which Pi-hole v6 does not use by default: on Pi-hole v6, add a job as the Pi-hole v6 example shows.
+            The stock configuration, `go.d/dnsmasq_dhcp.conf`, has a job named `dnsmasq_dhcp` with two alternatives: the lease file of the Debian and Ubuntu packages, `/var/lib/misc/dnsmasq.leases`, and the lease file of Pi-hole, `/etc/pihole/dhcp.leases`. Netdata starts the job with an alternative whose lease file exists. Both read the configuration from `/etc/dnsmasq.conf` and `/etc/dnsmasq.d`, which Pi-hole v6 does not use by default: on Pi-hole v6, replace the stock jobs with the Pi-hole v6 example.
 
             No service discovery rule covers this collector. Add a job yourself for a lease file at another path.
         limits:
           description: |
             - The allocated count adds the lease lines and the static hosts of a range. A static host that has a lease, because its client is online, counts twice, so the count and the utilization can be higher than the number of addresses in use.
             - Only ranges with addresses to allocate have charts. A range in `static` mode or in an IPv6 router advertisement mode such as `ra-only` has none, and addresses outside every range are not counted.
-            - Changes to ranges and static hosts in the configuration appear within a minute.
+            - A DHCPv6 range written relative to an interface (`constructor:`) has charts, but its allocations stay at zero: the collector does not resolve the interface prefix.
+            - Changes to ranges and static hosts in the configuration appear within about a minute.
             - When the lease file cannot be read, that collection leaves a gap in all charts of the job.
         performance_impact:
           description: ""
@@ -134,7 +135,7 @@ modules:
                     conf_path: /etc/dnsmasq.conf
                     conf_dir: /etc/dnsmasq.d,.dpkg-dist,.dpkg-old,.dpkg-new
             - name: Pi-hole v6
-              description: Pi-hole v6 writes its Dnsmasq configuration to `/etc/pihole/dnsmasq.conf`. The `netdata` user must be in the `pihole` group, as Prerequisites shows.
+              description: Pi-hole v6 writes its Dnsmasq configuration to `/etc/pihole/dnsmasq.conf`. The `netdata` user must be in the `pihole` group, as Prerequisites shows. Replace the stock jobs with this one, or the stock Pi-hole job also runs and charts no ranges.
               config: |
                 jobs:
                   - name: pihole
@@ -160,19 +161,15 @@ modules:
           - error: "config validation: leases_path is not set"
             cause: The job has an empty `leases_path`.
             fix: Set `leases_path` to the lease file of Dnsmasq, for example `/var/lib/misc/dnsmasq.leases`.
-          - error: "lease file check: open `path`: no such file or directory"
-            cause: There is no file at `leases_path`. Dnsmasq keeps its lease file at another path, set by its `dhcp-leasefile` option, or does not run its DHCP server on this host.
+          - error: "read lease file: open `path`: no such file or directory"
+            cause: There is no file at `leases_path`. Dnsmasq keeps its lease file at another path, set by its `dhcp-leasefile` option, or does not run its DHCP server on this host. While the job runs, the error means that the lease file was removed or renamed; the charts have a gap until it is back.
             fix: Set `leases_path` to the path of the `dhcp-leasefile` option of Dnsmasq. If the lease file is created after Netdata starts, set `autodetection_retry`.
-          - error: "lease file check: open `path`: permission denied"
+          - error: "read lease file: open `path`: permission denied"
             cause: The `netdata` user cannot read the lease file or a directory on its path.
             fix: Allow the `netdata` user to read the lease file. Check with `sudo -u netdata cat` followed by the path.
-          - error: "lease file check: '`path`' is not a regular file"
+          - error: "read lease file: '`path`' is not a regular file"
             cause: "`leases_path` names a directory or a special file."
             fix: Set `leases_path` to the lease file itself.
-          - error: "read lease file: open `path`: no such file or directory"
-            when: The job has started and collected before.
-            cause: The lease file was removed or renamed while the job runs. The charts have a gap until it is back.
-            fix: Check that Dnsmasq runs and still writes the lease file at `leases_path`.
           - error: Number of DHCP Ranges is zero, or a range has no charts
             cause: The collector found no dynamic range in the configuration it reads. The ranges are in a file that `conf_path` and `conf_dir` do not name or include, the `netdata` user cannot read that file, or the range is in a mode without addresses to allocate. Files that cannot be read are skipped without an error.
             fix: |
