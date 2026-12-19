@@ -5,7 +5,7 @@ use crate::{
     frontend::{
         ast::{Expr, Matcher, ParsedExpression},
         parser,
-        regex::Selector as Regex,
+        selector::Selector as Regex,
     },
     storage::{LabelRef, matches_checked, validate_labels_checked},
 };

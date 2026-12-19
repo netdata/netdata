@@ -12,7 +12,7 @@ from verdict import Verdict
 def tables(mod_cache):
     """The generated tables' text, by the committed file each belongs in."""
     root = directory(layout.CRATE)
-    destination = directory(root / "src/frontend") / "regex_unicode.rs"
+    destination = directory(root / "src/frontend/regex") / "unicode.rs"
     # Both generators must use the same Go installation.
     env = os.environ.copy()
     go = tool_path("go", env)
@@ -70,7 +70,8 @@ def tables(mod_cache):
         decomposed = ", ".join(f"0x{v:x}" for v in row["decomposition"])
         lines.append(f'    (0x{row["rune"]:x}, {row["ccc"]}, {row["leading"]}, {row["trailing"]}, &[{decomposed}]),')
     lines.append("];")
-    files = {destination: unicode_text, destination.parent / "regex_normalization_data.rs": "\n".join(lines) + "\n"}
+    normalization_data = directory(root / "src/frontend/selector") / "normalization_data.rs"
+    files = {destination: unicode_text, normalization_data: "\n".join(lines) + "\n"}
     print(json.dumps({"categories": len(data["categories"]), "scripts": len(data["scripts"]),
                       "simple_fold": len(data["simple_fold"]), "lower": len(data["lower"]),
                       "normalization_entries": len(normalization["entries"])}))

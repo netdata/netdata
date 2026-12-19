@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Go-compatible Unicode and character-class operations; see NOTICE.
+use super::env::Interrupted;
 use super::unicode::{self, Table};
 use super::{AllocationContext, Buffer, Work};
-use crate::storage::Interrupted;
 
 pub const MAX_RUNE: u32 = 0x10ffff;
 pub type Class = Buffer<(u32, u32)>;

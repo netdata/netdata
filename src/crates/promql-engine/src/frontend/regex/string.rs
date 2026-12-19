@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Go AST flag spans and canonical serialization, derived from syntax/regexp.go; see NOTICE.
+use super::env::Interrupted;
 use super::{
     Buffer, Work, runes,
     syntax::{FOLD_CASE, Id, NON_GREEDY, Op, Tree, WAS_DOLLAR},
 };
-use crate::storage::Interrupted;
 use std::fmt::Write as _;
 
 const I: u8 = 1;

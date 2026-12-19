@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Owned Go regexp syntax and ordered diagnostics, derived from syntax/parse.go; see NOTICE.
+use super::env::{Interrupted, decode_rune};
 use super::runes::{self, Class};
 use super::{AllocationContext, Buffer, Failure, Work};
-use crate::frontend::quote::decode_rune;
-use crate::storage::Interrupted;
 
 pub type Id = usize;
 pub type Flags = u16;
@@ -84,7 +83,10 @@ impl Node {
             size: 1,
         }
     }
-    pub(super) fn copy(&self, work: Work<'_>) -> std::result::Result<Self, Interrupted> {
+    pub(in crate::frontend) fn copy(
+        &self,
+        work: Work<'_>,
+    ) -> std::result::Result<Self, Interrupted> {
         Ok(Self {
             op: self.op,
             flags: self.flags,
@@ -202,7 +204,7 @@ pub fn parse_standard(input: &[u8], flags: Flags) -> std::result::Result<Tree, E
     super::inert(parse_profile(input, flags, true, Work::default()))
 }
 
-pub(super) fn parse_in(input: &[u8], flags: Flags, work: Work<'_>) -> Result<Tree> {
+pub(in crate::frontend) fn parse_in(input: &[u8], flags: Flags, work: Work<'_>) -> Result<Tree> {
     parse_profile(input, flags, false, work)
 }
 

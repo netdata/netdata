@@ -8,6 +8,7 @@ use super::{
 };
 use crate::accounting::{MemoryKind, MemoryLease};
 use crate::frontend::quote::decode_rune;
+use crate::frontend::regex::buffer;
 use crate::storage::Interrupted;
 
 const SET_THRESHOLD: usize = 256;

@@ -2,7 +2,8 @@
 //! Byte-preserving transport for independently captured regex qualification.
 use std::ops::Range;
 
-use netdata_promql_engine::frontend::regex::{self, GoRegex, Selector};
+use netdata_promql_engine::frontend::regex::{self, GoRegex};
+use netdata_promql_engine::frontend::selector::{self, Selector};
 use serde_json::{Value, json};
 
 use super::{decode, output::bytes};
@@ -60,7 +61,7 @@ pub fn result(id: &str, input: &[u8]) -> Result<Value, Box<dyn std::error::Error
                 .as_str()
                 .ok_or("missing normalization subject")?,
         )?;
-        let (normalized, lower) = regex::inspect_normalization(&subject);
+        let (normalized, lower) = selector::inspect_normalization(&subject);
         expected["normalized"] = json!(bytes(&normalized));
         expected["lower"] = json!(bytes(&lower));
     } else if matches!(mode, "syntax" | "standard-syntax") {

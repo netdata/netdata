@@ -10,7 +10,7 @@ use crate::{
     frontend::{
         ast::{Expr, MatchType, Matcher, NodeId, ParsedExpression},
         number,
-        regex::Selector,
+        selector::Selector,
     },
     instant_select, label_hash,
     query_catalog::{Catalog, InfoSite},

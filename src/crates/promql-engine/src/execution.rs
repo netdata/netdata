@@ -14,7 +14,7 @@ use crate::{
     frontend::{
         ast::{Expr, NodeId, ParseError, ParsedExpression, ParserOptions, ValueType},
         parser,
-        regex::Selector,
+        selector::Selector,
         token as tokens,
     },
     label_functions::{self, LabelOperation},

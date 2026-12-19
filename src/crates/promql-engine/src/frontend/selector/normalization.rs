@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pinned Prometheus map normalization: NFKD followed by Go Unicode ToLower.
 use super::normalization_data::{self, Entry};
-use super::unicode;
 use super::{Buffer, Work};
 use crate::frontend::quote::decode_rune;
+use crate::frontend::regex::unicode;
 use crate::storage::Interrupted;
 
 fn property(rune: u32) -> Option<&'static Entry> {

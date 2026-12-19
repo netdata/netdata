@@ -5,7 +5,7 @@ use std::io::{self, BufRead, Write};
 use netdata_promql_engine::frontend::lexer::Lexer;
 use netdata_promql_engine::frontend::literal::unquote;
 use netdata_promql_engine::frontend::number;
-use netdata_promql_engine::frontend::{ast::ParserOptions, parser, regex::Selector};
+use netdata_promql_engine::frontend::{ast::ParserOptions, parser, selector::Selector};
 use netdata_promql_engine::numerical::{FloatTextStyle, float_text};
 
 #[path = "frontend_fixture_output.rs"]

@@ -1761,7 +1761,7 @@ mod tests {
     use super::*;
     use crate::{
         accounting::EngineAccounting,
-        frontend::{ast::ValueType, regex::Selector},
+        frontend::{ast::ValueType, selector::Selector},
         test_storage::interrupt_during,
     };
 

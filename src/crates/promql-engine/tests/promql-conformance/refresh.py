@@ -220,7 +220,7 @@ REFRESHES = [
     ledger_refresh("classic-ledger", "classic_capture", "classic-original-inputs.json.gz"),
     Refresh("histogram-bounds", generated(histogram_bounds_tables), ("src/histogram_bounds_table.rs",)),
     Refresh("regex-tables", generated(regex_tables),
-            ("src/frontend/regex_unicode.rs", "src/frontend/regex_normalization_data.rs")),
+            ("src/frontend/regex/unicode.rs", "src/frontend/selector/normalization_data.rs")),
     Refresh("api-limits", api_limits, (data_file("api-limit-original.json"),)),
     Refresh("parser-cases", parser_cases, (TESTDATA + "parser-cases.json.gz",)),
     Refresh("literal-cases", literal_cases, (data_file("literal-cases.json"),), reads_stored=True),

@@ -6,7 +6,7 @@ use super::{
     syntax::{FOLD_CASE, Id, NON_GREEDY, Node, Op, Tree},
 };
 
-use crate::storage::Interrupted;
+use super::env::Interrupted;
 
 const BEGIN_LINE: usize = 1;
 const END_LINE: usize = 2;

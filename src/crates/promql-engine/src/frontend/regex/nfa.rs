@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Flat Go program to Thompson NFA; construction and execution use heap work stacks.
-use crate::storage::Interrupted;
+use super::env::Interrupted;
 use regex_automata::{
     MatchKind,
     nfa::thompson::{BuildError, Builder, Transition, pikevm::PikeVM},
@@ -8,12 +8,12 @@ use regex_automata::{
 };
 use regex_syntax::utf8::Utf8Sequences;
 
+use super::env::{MemoryKind, MemoryLease};
 use super::{
     Buffer, Failure, Work,
     program::{Code, Program},
     runes,
 };
-use crate::accounting::{MemoryKind, MemoryLease};
 
 macro_rules! change {
     ($builder:ident, $method:ident($($argument:expr),* $(,)?)) => {

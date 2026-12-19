@@ -395,7 +395,7 @@ mod tests {
     use super::*;
     use crate::{
         accounting::EngineAccounting,
-        frontend::{ast::ParserOptions, parser, regex::Selector},
+        frontend::{ast::ParserOptions, parser, selector::Selector},
     };
 
     #[test]

@@ -31,7 +31,7 @@ pub(crate) mod group_preparation {
         frontend::{
             ast::{ParsedExpression, ParserOptions},
             parser,
-            regex::Selector,
+            selector::Selector,
         },
         label_hash,
         result::OwnedLabels,
