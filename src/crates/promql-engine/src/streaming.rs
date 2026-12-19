@@ -190,6 +190,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         (self.clock_valid & PREVIOUS_VALID != 0).then_some(self.previous)
     }
 
+    #[cfg(any(test, feature = "netdata-provider"))]
     fn set_previous(&mut self, value: Option<i64>) {
         Self::update_clock(
             value,
