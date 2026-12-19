@@ -21,7 +21,7 @@ released ownership at page capacities 1, 17 and 1,024. A separate regression pin
 showing that intermediate same-page seeks disappear. Its unchanged-source run fails the read-cost assertion;
 the value/progress test passes before and after the change.
 
-The [C fixture](matrix_page_reuse.c) generates one counter series through bounded pages. It verifies every
+The [C fixture](c/matrix_page_reuse.c) generates one counter series through bounded pages. It verifies every
 returned label, timestamp and Float bit, annotations, cursor cleanup and engine accounting after each query.
 It supplies no optional completed-value backing, so it measures the replay path rather than cached subquery
 values. Its operations are:

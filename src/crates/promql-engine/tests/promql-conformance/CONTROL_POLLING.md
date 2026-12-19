@@ -33,11 +33,11 @@ already used one clock read. The measured executable grows by 130 bytes of code 
 release-min, with unchanged data/BSS. Other query costs and the remaining live timeouts are separate findings.
 
 To reproduce the component measurement on a supported Unix build, build the static library with the chosen profile,
-then compile [control_poll.c](control_poll.c) against that exact archive and the matching header:
+then compile [control_poll.c](c/control_poll.c) against that exact archive and the matching header:
 
 ```sh
 cargo build --locked --features fixtures --profile release --lib
-cc -O2 -I include tests/promql-conformance/control_poll.c \
+cc -O2 -I include tests/promql-conformance/c/control_poll.c \
   ../target/release/libnetdata_promql_engine.a -ldl -lpthread -lm -o ../target/control-poll
 ../target/control-poll 1 2000000
 ```
