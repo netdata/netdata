@@ -307,8 +307,7 @@ modules:
           - error: "error on dial to `host`: dial tcp: address `host`: missing port in address"
             cause: A network `source` has no port; the collector does not assume one from the scheme.
             fix: Add the port, for example `https://example.com:443` or `smtp://smtp.example.com:587`.
-          - error: "error on dial to `host:port`: dial tcp: lookup `host`: no such host"
-            when: The resolver address can appear after the host name, as in `lookup example.com on 127.0.0.53:53`.
+          - error: "error on dial to '`host:port`': dial tcp: lookup `host` on `resolver`: no such host"
             cause: The host name in `source` does not resolve from the Agent host.
             fix: Check the host name, and the DNS configuration of the Agent host.
           - error: "error on dial to `host:port`: dial tcp `address`: connect: connection refused"
