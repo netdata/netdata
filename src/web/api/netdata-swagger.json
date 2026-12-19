@@ -2585,7 +2585,7 @@
           {
             "name": "transition",
             "in": "query",
-            "description": "Return only the alert that produced the transition with this ID (a UUID, as returned by `alert_transitions`); request it together with `options=instances` or `options=values`. An unknown or malformed ID returns HTTP 404.\n",
+            "description": "Return only the alert that produced the transition with this ID (a UUID, as returned by `alert_transitions`); the Agent then returns its instance with values, without needing `options=instances` or `options=values`. An unknown or malformed ID returns HTTP 404.\n",
             "required": false,
             "schema": {
               "type": "string",
@@ -2693,7 +2693,7 @@
           {
             "name": "nodes",
             "in": "query",
-            "description": "Filter transitions to specific nodes. A simple pattern (comma or pipe separated, first match decides) matched against each node's hostname, machine GUID and node ID.\n\n**Format:** Comma or pipe-separated list of names or patterns\n\n**Examples:**\n- `nodes=web-server-01` - Single specific node\n- `nodes=web-server-01,web-server-02,db-server-01` - Multiple specific nodes\n- `nodes=web-server-01|web-server-02` - Pipe separator also works\n\n**Difference from scope_nodes:**\n- `scope_nodes`: Pattern matching, filters at query time\n- `nodes`: Exact names, more efficient for known node names\n\n**Best Practice:** Use `nodes` when you know exact node names, use `scope_nodes` for pattern-based filtering.\n\nWhen not specified, transitions from all nodes matching scope_nodes (or all nodes if scope_nodes is also not specified) are included.\n",
+            "description": "Filter transitions to specific nodes. A simple pattern (comma or pipe separated, first match decides) matched against each node's hostname, then its machine GUID, then its node ID: the first of these that matches the pattern, positively or negatively, decides. So `!<machine-guid>,*` does not exclude a node whose hostname matches `*`; use `f_node` to exclude by machine GUID.\n\n**Format:** Comma or pipe-separated list of names or patterns\n\n**Examples:**\n- `nodes=web-server-01` - Single specific node\n- `nodes=web-server-01,web-server-02,db-server-01` - Multiple specific nodes\n- `nodes=web-server-01|web-server-02` - Pipe separator also works\n\nWhen not specified, transitions from all nodes matching scope_nodes (or all nodes if scope_nodes is also not specified) are included.\n",
             "required": false,
             "schema": {
               "type": "string"
@@ -2742,7 +2742,7 @@
           {
             "name": "transition",
             "in": "query",
-            "description": "Filter to a specific transition by its unique identifier.\n\nEach transition has a unique ID (UUID). This parameter is rarely used but can retrieve exact transition records.\n\n**Format:** UUID string. The lookup ignores the time window and the context and alert filters. A malformed or unknown ID returns no transitions.\n\n**Use Case:** Retrieve exact transition details when you have the transition ID from another query or notification.\n\nWhen not specified, all transitions matching other filters are included.\n",
+            "description": "Filter to a specific transition by its unique identifier.\n\nEach transition has a unique ID (UUID). This parameter is rarely used but can retrieve exact transition records.\n\n**Format:** UUID string. The lookup ignores the time window, node selection (`scope_nodes`, `nodes`) and the context and alert filters; facet filters (`f_*`) still apply. A malformed or unknown ID returns no transitions.\n\n**Use Case:** Retrieve exact transition details when you have the transition ID from another query or notification.\n\nWhen not specified, all transitions matching other filters are included.\n",
             "required": false,
             "schema": {
               "type": "string"
@@ -2891,7 +2891,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Success. Returns alert transition history records.\n\n**Response Structure:**\n- Array of transition records, ordered by time (newest first by default)\n- Each record includes:\n  - `global_id`: Unique transition ID for pagination\n  - `transition_id`: UUID of this specific transition\n  - `alert_name`: Name of the alert\n  - `chart`, `chart_context`: What metric triggered the alert\n  - `old_status`, `new_status`: Status change (e.g., WARNING → CRITICAL)\n  - `old_value`, `new_value`: Metric values at transition\n  - `when_key`: When the transition occurred (timestamp)\n  - `duration`: How long the alert was in old_status\n  - `non_clear_duration`: Time spent in non-CLEAR states\n  - Alert metadata: type, classification, component, role, recipient\n  - Execution details: exec, exec_code, exec_run_timestamp\n  - Node information: machine_guid, hostname\n\n**Facets:**\nWhen not in MCP mode, the response includes facet information showing all available values for each facet filter (f_status, f_type, etc.) with counts.\n\n**Pagination:**\n- See `anchor_gi`: it selects transitions newer than the anchor; use an earlier `before` bound to read older history\n\n**Response Characteristics:**\n- JSON format\n- Not cacheable (new transitions constantly added)\n\n**Example Usage:**\n```\nGET /api/v3/alert_transitions?last=100&f_status=critical&after=-86400\n```\nReturns last 100 transitions to CRITICAL state in the past 24 hours.\n",
+            "description": "Success. Returns alert transition history records.\n\n**Response Structure:**\n- Array of transition records, ordered by time (newest first by default)\n- Each record includes:\n  - `global_id` (`gi`): wall-clock microseconds of the transition, not guaranteed unique; see `anchor_gi` for polling\n  - `transition_id`: UUID of this specific transition\n  - `alert_name`: Name of the alert\n  - `chart`, `chart_context`: What metric triggered the alert\n  - `old_status`, `new_status`: Status change (e.g., WARNING → CRITICAL)\n  - `old_value`, `new_value`: Metric values at transition\n  - `when_key`: When the transition occurred (timestamp)\n  - `duration`: How long the alert was in old_status\n  - `non_clear_duration`: Time spent in non-CLEAR states\n  - Alert metadata: type, classification, component, role, recipient\n  - Execution details: exec, exec_code, exec_run_timestamp\n  - Node information: machine_guid, hostname\n\n**Facets:**\nWhen not in MCP mode, the response includes facet information showing all available values for each facet filter (f_status, f_type, etc.) with counts.\n\n**Pagination:**\n- See `anchor_gi`: it selects transitions newer than the anchor; use an earlier `before` bound to read older history\n\n**Response Characteristics:**\n- JSON format\n- Not cacheable (new transitions constantly added)\n\n**Example Usage:**\n```\nGET /api/v3/alert_transitions?last=100&f_status=critical&after=-86400\n```\nReturns last 100 transitions to CRITICAL state in the past 24 hours.\n",
             "content": {
               "application/json": {
                 "schema": {
@@ -3150,9 +3150,6 @@
               }
             }
           },
-          "400": {
-            "description": "Bad request. Common causes:\n- Invalid parameter values\n- Malformed filter patterns\n"
-          },
           "500": {
             "description": "Internal server error during instance enumeration."
           },
@@ -3270,9 +3267,6 @@
               }
             }
           },
-          "400": {
-            "description": "Invalid parameters provided (e.g., invalid pattern syntax)."
-          },
           "500": {
             "description": "Internal server error during streaming topology retrieval."
           },
@@ -3377,9 +3371,6 @@
                 }
               }
             }
-          },
-          "400": {
-            "description": "Invalid parameters provided (e.g., invalid pattern syntax)."
           },
           "500": {
             "description": "Internal server error during version information retrieval."
@@ -3863,9 +3854,6 @@
                 }
               }
             }
-          },
-          "400": {
-            "description": "Invalid parameters provided (e.g., invalid pattern syntax)."
           },
           "500": {
             "description": "Internal server error during functions listing."
@@ -5168,7 +5156,7 @@
               "type": "string",
               "format": "uuid"
             },
-            "description": "Filter current alerts by transition ID (UUID). Request `options=instances` or `options=values` to receive the matching alert instance. An unknown or malformed ID returns HTTP 404."
+            "description": "Filter current alerts by transition ID (UUID); the matching alert instance is returned with its values (`options=instances` and `options=values` are implied). An unknown or malformed ID returns HTTP 404."
           },
           {
             "$ref": "#/components/parameters/contextsQueryOptions"
@@ -5189,9 +5177,6 @@
         "responses": {
           "200": {
             "description": "Alert status successfully retrieved"
-          },
-          "400": {
-            "description": "Invalid parameters"
           },
           "404": {
             "description": "The `transition` ID is malformed or unknown."
@@ -5250,7 +5235,7 @@
               "type": "string",
               "format": "uuid"
             },
-            "description": "Return the transition with this ID (UUID); ignores the time window and the context and alert filters"
+            "description": "Return the transition with this ID (UUID); ignores the time window, node selection and the context and alert filters (facet filters still apply)"
           },
           {
             "name": "last",
@@ -5360,9 +5345,6 @@
           "200": {
             "description": "Alert transitions successfully retrieved"
           },
-          "400": {
-            "description": "Invalid parameters"
-          },
           "504": {
             "description": "The `timeout` expired. No partial result is returned."
           }
@@ -5427,8 +5409,8 @@
           "200": {
             "description": "Agent information successfully retrieved"
           },
-          "400": {
-            "description": "Invalid parameters"
+          "504": {
+            "description": "The `timeout` expired. No partial result is returned."
           }
         }
       }
@@ -5472,8 +5454,8 @@
           "200": {
             "description": "Node instances successfully retrieved"
           },
-          "400": {
-            "description": "Invalid parameters"
+          "504": {
+            "description": "The `timeout` expired. No partial result is returned."
           }
         }
       }
@@ -5511,8 +5493,8 @@
           "200": {
             "description": "Version information successfully retrieved"
           },
-          "400": {
-            "description": "Invalid parameters"
+          "504": {
+            "description": "The `timeout` expired. No partial result is returned."
           }
         }
       }
@@ -5584,8 +5566,8 @@
           "200": {
             "description": "Functions list successfully retrieved"
           },
-          "400": {
-            "description": "Invalid parameters"
+          "504": {
+            "description": "The `timeout` expired. No partial result is returned."
           }
         }
       }
@@ -8325,7 +8307,7 @@
                 "type": "integer"
               },
               "cardinality": {
-                "description": "Present only when the query's `cardinality_limit` (or `limit`) folded dimensions into the `remaining` aggregate.\nAggregators merging limited responses from many agents can use `cut` to bound what they did not receive: a dimension this agent did not return contributes at most `cut` in magnitude, positive or negative. A dimension returned by no agent therefore totals at most the sum of all agents' cuts in magnitude, and a returned candidate's total lies within its merged sum plus or minus the cuts of the agents that did not return it. If the smallest possible magnitude of every selected candidate exceeds the largest possible magnitude of every excluded or unseen dimension, top-N membership is guaranteed; otherwise these bounds alone may not establish it, and the missing contributions may need to be fetched.\n",
+                "description": "Present only when the query's `cardinality_limit` (or `limit`) folded dimensions into the `remaining` aggregate.\nAggregators merging limited responses from many agents can use `cut` to bound what they did not receive: a dimension this agent did not return contributes at most `cut` in magnitude, positive or negative. A dimension returned by no agent therefore totals at most the sum of all agents' cuts in magnitude, and a returned candidate's total lies within its merged sum plus or minus the cuts of the agents that did not return it. JSON numbers are rounded (to 7 fractional digits, or to 18 significant digits from about 1.8e18 up), so widen every bound by that rounding error for each serialized value it uses. If the smallest possible magnitude of every selected candidate exceeds the largest possible magnitude of every excluded or unseen dimension, top-N membership is guaranteed; otherwise these bounds alone may not establish it, and the missing contributions may need to be fetched.\n",
                 "type": "object",
                 "required": [
                   "folded",

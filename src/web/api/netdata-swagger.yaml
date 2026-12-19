@@ -2215,7 +2215,7 @@ paths:
         - name: transition
           in: query
           description: |
-            Return only the alert that produced the transition with this ID (a UUID, as returned by `alert_transitions`); request it together with `options=instances` or `options=values`. An unknown or malformed ID returns HTTP 404.
+            Return only the alert that produced the transition with this ID (a UUID, as returned by `alert_transitions`); the Agent then returns its instance with values, without needing `options=instances` or `options=values`. An unknown or malformed ID returns HTTP 404.
           required: false
           schema:
             type: string
@@ -2412,7 +2412,7 @@ paths:
         - name: nodes
           in: query
           description: |
-            Filter transitions to specific nodes. A simple pattern (comma or pipe separated, first match decides) matched against each node's hostname, machine GUID and node ID.
+            Filter transitions to specific nodes. A simple pattern (comma or pipe separated, first match decides) matched against each node's hostname, then its machine GUID, then its node ID: the first of these that matches the pattern, positively or negatively, decides. So `!<machine-guid>,*` does not exclude a node whose hostname matches `*`; use `f_node` to exclude by machine GUID.
 
             **Format:** Comma or pipe-separated list of names or patterns
 
@@ -2420,12 +2420,6 @@ paths:
             - `nodes=web-server-01` - Single specific node
             - `nodes=web-server-01,web-server-02,db-server-01` - Multiple specific nodes
             - `nodes=web-server-01|web-server-02` - Pipe separator also works
-
-            **Difference from scope_nodes:**
-            - `scope_nodes`: Pattern matching, filters at query time
-            - `nodes`: Exact names, more efficient for known node names
-
-            **Best Practice:** Use `nodes` when you know exact node names, use `scope_nodes` for pattern-based filtering.
 
             When not specified, transitions from all nodes matching scope_nodes (or all nodes if scope_nodes is also not specified) are included.
           required: false
@@ -2520,7 +2514,7 @@ paths:
 
             Each transition has a unique ID (UUID). This parameter is rarely used but can retrieve exact transition records.
 
-            **Format:** UUID string. The lookup ignores the time window and the context and alert filters. A malformed or unknown ID returns no transitions.
+            **Format:** UUID string. The lookup ignores the time window, node selection (`scope_nodes`, `nodes`) and the context and alert filters; facet filters (`f_*`) still apply. A malformed or unknown ID returns no transitions.
 
             **Use Case:** Retrieve exact transition details when you have the transition ID from another query or notification.
 
@@ -2855,7 +2849,7 @@ paths:
             **Response Structure:**
             - Array of transition records, ordered by time (newest first by default)
             - Each record includes:
-              - `global_id`: Unique transition ID for pagination
+              - `global_id` (`gi`): wall-clock microseconds of the transition, not guaranteed unique; see `anchor_gi` for polling
               - `transition_id`: UUID of this specific transition
               - `alert_name`: Name of the alert
               - `chart`, `chart_context`: What metric triggered the alert
@@ -3877,11 +3871,6 @@ paths:
               schema:
                 type: object
                 description: Chart instances organized by node
-        "400":
-          description: |
-            Bad request. Common causes:
-            - Invalid parameter values
-            - Malformed filter patterns
         "500":
           description: Internal server error during instance enumeration.
         "504":
@@ -4032,8 +4021,6 @@ paths:
                   omitted:
                     type: integer
                     description: Number of nodes omitted due to cardinality limit
-        "400":
-          description: Invalid parameters provided (e.g., invalid pattern syntax).
         "500":
           description: Internal server error during streaming topology retrieval.
         "504":
@@ -4180,8 +4167,6 @@ paths:
                   omitted:
                     type: integer
                     description: Number of nodes omitted due to cardinality limit
-        "400":
-          description: Invalid parameters provided (e.g., invalid pattern syntax).
         "500":
           description: Internal server error during version information retrieval.
         "504":
@@ -4848,8 +4833,6 @@ paths:
                           - name: "network-connections"
                             plugin: "network.plugin"
                             description: "Show active network connections"
-        "400":
-          description: Invalid parameters provided (e.g., invalid pattern syntax).
         "500":
           description: Internal server error during functions listing.
         "504":
@@ -6737,7 +6720,7 @@ paths:
           schema:
             type: string
             format: uuid
-          description: Filter current alerts by transition ID (UUID). Request `options=instances` or `options=values` to receive the matching alert instance. An unknown or malformed ID returns HTTP 404.
+          description: Filter current alerts by transition ID (UUID); the matching alert instance is returned with its values (`options=instances` and `options=values` are implied). An unknown or malformed ID returns HTTP 404.
         - $ref: '#/components/parameters/contextsQueryOptions'
         - $ref: '#/components/parameters/after'
         - $ref: '#/components/parameters/before'
@@ -6746,8 +6729,6 @@ paths:
       responses:
         "200":
           description: Alert status successfully retrieved
-        "400":
-          description: Invalid parameters
         "404":
           description: The `transition` ID is malformed or unknown.
         "504":
@@ -6799,7 +6780,7 @@ paths:
           schema:
             type: string
             format: uuid
-          description: Return the transition with this ID (UUID); ignores the time window and the context and alert filters
+          description: Return the transition with this ID (UUID); ignores the time window, node selection and the context and alert filters (facet filters still apply)
         - name: last
           in: query
           schema:
@@ -6865,8 +6846,6 @@ paths:
       responses:
         "200":
           description: Alert transitions successfully retrieved
-        "400":
-          description: Invalid parameters
         "504":
           description: The `timeout` expired. No partial result is returned.
   /api/v2/alert_config:
@@ -6936,8 +6915,8 @@ paths:
       responses:
         "200":
           description: Agent information successfully retrieved
-        "400":
-          description: Invalid parameters
+        "504":
+          description: The `timeout` expired. No partial result is returned.
   /api/v2/node_instances:
     get:
       deprecated: true
@@ -6974,8 +6953,8 @@ paths:
       responses:
         "200":
           description: Node instances successfully retrieved
-        "400":
-          description: Invalid parameters
+        "504":
+          description: The `timeout` expired. No partial result is returned.
   /api/v2/versions:
     get:
       deprecated: true
@@ -7009,8 +6988,8 @@ paths:
       responses:
         "200":
           description: Version information successfully retrieved
-        "400":
-          description: Invalid parameters
+        "504":
+          description: The `timeout` expired. No partial result is returned.
   /api/v2/progress:
     get:
       deprecated: true
@@ -7082,8 +7061,8 @@ paths:
       responses:
         "200":
           description: Functions list successfully retrieved
-        "400":
-          description: Invalid parameters
+        "504":
+          description: The `timeout` expired. No partial result is returned.
   /api/v2/claim:
     get:
       deprecated: true
@@ -9650,7 +9629,7 @@ components:
             cardinality:
               description: |
                 Present only when the query's `cardinality_limit` (or `limit`) folded dimensions into the `remaining` aggregate.
-                Aggregators merging limited responses from many agents can use `cut` to bound what they did not receive: a dimension this agent did not return contributes at most `cut` in magnitude, positive or negative. A dimension returned by no agent therefore totals at most the sum of all agents' cuts in magnitude, and a returned candidate's total lies within its merged sum plus or minus the cuts of the agents that did not return it. If the smallest possible magnitude of every selected candidate exceeds the largest possible magnitude of every excluded or unseen dimension, top-N membership is guaranteed; otherwise these bounds alone may not establish it, and the missing contributions may need to be fetched.
+                Aggregators merging limited responses from many agents can use `cut` to bound what they did not receive: a dimension this agent did not return contributes at most `cut` in magnitude, positive or negative. A dimension returned by no agent therefore totals at most the sum of all agents' cuts in magnitude, and a returned candidate's total lies within its merged sum plus or minus the cuts of the agents that did not return it. JSON numbers are rounded (to 7 fractional digits, or to 18 significant digits from about 1.8e18 up), so widen every bound by that rounding error for each serialized value it uses. If the smallest possible magnitude of every selected candidate exceeds the largest possible magnitude of every excluded or unseen dimension, top-N membership is guaranteed; otherwise these bounds alone may not establish it, and the missing contributions may need to be fetched.
               type: object
               required:
                 - folded
