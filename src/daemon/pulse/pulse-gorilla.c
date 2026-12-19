@@ -55,8 +55,8 @@ void pulse_gorilla_do(bool extended __maybe_unused) {
                 , NULL
                 , "dbengine gorilla"
                 , NULL
-                , "Number of gorilla_pages"
-                , "count"
+                , "Gorilla buffers allocated on tier 0"
+                , "buffers/s"
                 , "netdata"
                 , "pulse"
                 , 131004
@@ -64,7 +64,7 @@ void pulse_gorilla_do(bool extended __maybe_unused) {
                 , RRDSET_TYPE_LINE
             );
 
-            rd_num_gorilla_pages = rrddim_add(st_tier0_gorilla_pages, "count", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
+            rd_num_gorilla_pages = rrddim_add(st_tier0_gorilla_pages, "count", "allocated", 1, 1, RRD_ALGORITHM_INCREMENTAL);
         }
 
         rrddim_set_by_pointer(st_tier0_gorilla_pages, rd_num_gorilla_pages, (collected_number)gs.tier0_hot_gorilla_buffers);
