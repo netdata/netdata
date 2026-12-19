@@ -1006,8 +1006,12 @@ impl ComputedWindowState {
                     }
                     scan.advance_tick(&mut typed.input, physical, decoder, row)?;
                     let scanned = typed.input.scanned_to();
+                    // A fixed clock without a fixed plan (an aggregation parameter) evaluates
+                    // the same matrix on every tick, so it keeps every sample until the last.
                     let released = if final_tick {
                         scanned
+                    } else if at.fixed {
+                        None
                     } else {
                         physical
                             .checked_add(plan.schedule.step_ms)

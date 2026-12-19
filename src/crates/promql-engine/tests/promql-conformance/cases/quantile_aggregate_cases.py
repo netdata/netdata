@@ -245,6 +245,10 @@ def cases():
             "quantile(scalar(sum_over_time(p[2s] @0)),m)",
             "quantile(scalar(changes(p[3s] @0))/2,m)",
             "quantile(scalar(rate(p[2s] @1)),m)",
+            # A subquery fixed with @ keeps its matrix on every step.
+            "quantile(scalar(rate(p[2s:500ms] @0))/2,m)",
+            "quantile(scalar(delta(p[2s:1s] @1))/4,m)",
+            "quantile(scalar(sum_over_time(p[2s:500ms] @0))/20,m)",
         ),
         windows=(("instant", 2000, 0, 0, 0), ("range", 0, 0, 2000, 1000), ("range", 0, 1000, 2000, 1000)),
         profiles=("server-default",),

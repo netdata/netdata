@@ -126,7 +126,12 @@ def cases():
                  f"{operator}(scalar(irate(p[2s] @0))+2,m)",
                  f"{operator}(scalar(rate(p[2s] @1))+2,m)",
                  f"{operator}(scalar(quantile(scalar(delta(p[2s] @0))/8,p))/4,m)",
-                 f"{operator}(scalar(histogram_sum(rate(h[2s] @0)))+1,m)"),
+                 f"{operator}(scalar(histogram_sum(rate(h[2s] @0)))+1,m)",
+                 # A subquery fixed with @ keeps its matrix on every step.
+                 f"{operator}(scalar(rate(p[2s:500ms] @0))+2,m)",
+                 f"{operator}(scalar(delta(p[2s:1s] @1))+2,m)",
+                 f"{operator}(scalar(sum_over_time(p[2s:500ms] @0))/2,m)",
+                 f"{operator}(scalar(increase(p[3s:1s] @1 offset 1s))+2,m)"),
                 windows=windows, profiles=("upstream-tests",))
         else:
             add("parameter-window-" + operator, ordinary + clock,
