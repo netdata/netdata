@@ -1230,9 +1230,10 @@ static size_t test_dbengine_corrupt_extent_is_not_cached(RRDHOST *host) {
     return errors;
 }
 
-// A cursor reset at any position of a gorilla page, still collected or loaded from
-// disk, returns what a cursor from the start returns there. Noisy stretches make the
-// page span several buffers, which pgdc_reset() skips without decoding.
+// A cursor reset at any position of a gorilla page, one that keeps its writer
+// (flushed, still in the cache) or one loaded from disk, returns what a cursor from
+// the start returns there. Noisy stretches make the page span several buffers,
+// which pgdc_reset() skips without decoding.
 static size_t test_dbengine_gorilla_cursor_seek(void) {
     const uint32_t slots = 1024;
     size_t errors = 0;
@@ -1265,19 +1266,21 @@ static size_t test_dbengine_gorilla_cursor_seek(void) {
 
         for (uint32_t position = 0; position <= slots + 1; position++) {
             STORAGE_POINT sp = { 0 };
+            bool differs = false;
             pgdc_reset(&cursor, pages[p], position);
             for (uint32_t slot = position; slot < slots; slot++) {
                 if (!pgdc_get_next_point(&cursor, slot, &sp) || sp.sum != all[slot].sum ||
                     sp.flags != all[slot].flags || sp.count != all[slot].count) {
                     fprintf(stderr, " >>> DBENGINE: gorilla cursor seek: %s page, position %u, slot %u differs\n",
-                            p ? "disk" : "hot", position, slot);
+                            p ? "disk" : "writer", position, slot);
                     errors++;
+                    differs = true;
                     break;
                 }
             }
-            if (pgdc_get_next_point(&cursor, MAX(position, slots), &sp)) {
+            if (!differs && pgdc_get_next_point(&cursor, MAX(position, slots), &sp)) {
                 fprintf(stderr, " >>> DBENGINE: gorilla cursor seek: %s page, position %u, read past the end\n",
-                        p ? "disk" : "hot", position);
+                        p ? "disk" : "writer", position);
                 errors++;
             }
         }

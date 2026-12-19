@@ -339,7 +339,8 @@ gorilla_reader_t gorilla_reader_init(const gorilla_buffer_t *gbuf)
 
 #ifdef NETDATA_INTERNAL_CHECKS
 // -W unittest only: runs inside a reader that ran out of entries, between its
-// reload of the buffer's entries and its load of the next buffer
+// reload of the buffer's entries and its load of the next buffer; and inside a
+// seek, between its load of a buffer's next and of its entries
 static void (*gorilla_reader_unittest_hook)(void) = nullptr;
 
 static void gorilla_reader_unittest_pause(void)
@@ -471,6 +472,9 @@ gorilla_reader_t gorilla_reader_seek(const gorilla_buffer_t *head, uint32_t posi
         // next before entries: the writer links the next buffer after the last
         // append to this one
         next = __atomic_load_n(&buf->header.next, __ATOMIC_ACQUIRE);
+#ifdef NETDATA_INTERNAL_CHECKS
+        gorilla_reader_unittest_pause();
+#endif
         uint32_t entries = __atomic_load_n(&buf->header.entries, __ATOMIC_ACQUIRE);
         entries_sum += entries;
 
@@ -662,13 +666,14 @@ static bool gorilla_unittest_seek(void)
 
                 // the same page as stored on disk: contiguous buffers, chain rebuilt
                 size_t bytes = slots * sizeof(uint32_t);
-                std::vector<uint64_t> disk((page.storage.size() * bytes + 7) / 8);
-                auto *disk_bytes = reinterpret_cast<uint8_t *>(disk.data());
+                std::unique_ptr<gorilla_buffer_t, gorilla_unittest_buffer_delete> disk(
+                    static_cast<gorilla_buffer_t *>(::operator new(page.storage.size() * bytes)));
+                auto *disk_bytes = reinterpret_cast<uint8_t *>(disk.get());
                 for (size_t b = 0; b < page.storage.size(); b++)
                     memcpy(disk_bytes + b * bytes, page.storage[b].get(), bytes);
                 if (slots == RRDENG_GORILLA_32BIT_BUFFER_SLOTS) {
                     uint32_t entries = 0;
-                    auto *disk_head = reinterpret_cast<gorilla_buffer_t *>(disk_bytes);
+                    gorilla_buffer_t *disk_head = disk.get();
                     if (!gorilla_buffer_patch(disk_head, page.storage.size(), &entries) || entries != count) {
                         fprintf(stderr, "gorilla: seek: disk copy patch failed: FAILED\n");
                         return false;
@@ -716,6 +721,41 @@ static bool gorilla_unittest_seek(void)
         if (total != page.written.size() + 1 || !gorilla_reader_read(&gr, &value) ||
             value != page.written[first_entries]) {
             fprintf(stderr, "gorilla: seek past a corrupt buffer: FAILED\n");
+            return false;
+        }
+    }
+
+    // the writer fills the buffer and links the next one while the seek walks it:
+    // a buffer whose next was still NULL must not be skipped by a count read later
+    {
+        gorilla_unittest_hot_page page;
+        gorilla_unittest_page = &page;
+        page.gw = gorilla_writer_init(page.new_buffer(), gorilla_unittest_hot_page::slots);
+        page.write_one();
+
+#ifdef NETDATA_INTERNAL_CHECKS
+        __atomic_store_n(&gorilla_reader_unittest_hook, &gorilla_unittest_writer_in_window, __ATOMIC_RELAXED);
+#else
+        page.write_until_new_buffer();
+#endif
+        uint32_t total = 0, value = 0;
+        gorilla_reader_t gr = gorilla_reader_seek(page.storage[0].get(), UINT32_MAX, &total);
+#ifdef NETDATA_INTERNAL_CHECKS
+        __atomic_store_n(&gorilla_reader_unittest_hook, (void (*)(void)) nullptr, __ATOMIC_RELAXED);
+#endif
+        gorilla_unittest_page = nullptr;
+
+#ifdef NETDATA_INTERNAL_CHECKS
+        // the walk saw no next, so it kept the buffer and counted only its entries;
+        // the reader then moves on to the value appended to the next buffer
+        bool walk_ok = total > 0 && total < page.written.size() &&
+                       gorilla_reader_read(&gr, &value) && value == page.written[total];
+#else
+        bool walk_ok = total == page.written.size() && !gorilla_reader_read(&gr, &value);
+#endif
+        if (!walk_ok) {
+            fprintf(stderr, "gorilla: seek while the writer links a buffer: total %u of %zu written: FAILED\n",
+                    total, page.written.size());
             return false;
         }
     }
