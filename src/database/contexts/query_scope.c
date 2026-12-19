@@ -173,16 +173,17 @@ ssize_t query_scope_foreach_host(SIMPLE_PATTERN *scope_hosts_sp, SIMPLE_PATTERN 
     return added;
 }
 
-// Pins every queryable host in scope (see metadata_lifetime_lock in rrdhost.h), so the caller can keep
-// using them after the walk - from other threads too - until query_scope_hosts_unpin(). A host that
-// cannot be pinned is left out: a removal holds it, or is trying to take it at that moment (an attempt
+// Pins the hosts in scope (see metadata_lifetime_lock in rrdhost.h), so the caller can keep using them after the
+// walk - from other threads too - until it releases them with rrdhost_pin_release(). With queryable_only, only the
+// hosts that also match hosts_sp are pinned and returned; otherwise every host in scope is, marked queryable or not.
+// A host that cannot be pinned is left out: a removal holds it, or is trying to take it at that moment (an attempt
 // that fails when the host is already pinned elsewhere). The versions cover every host in scope, as
-// query_scope_foreach_host() computes them.
+// query_scope_foreach_host() computes them. *hosts is allocated: freez() it.
 //
 // It waits for rrd_rdlock(): call it only from a thread that no rrd_wrlock() holder waits on (see
 // rrdhost_apply_by_machine_guid()). The pins MUST be released on the same thread.
-size_t query_scope_hosts_pin(SIMPLE_PATTERN *scope_hosts_sp, SIMPLE_PATTERN *hosts_sp,
-                             RRDHOST ***hosts, struct query_versions *versions) {
+size_t query_scope_hosts_pin_in_scope(SIMPLE_PATTERN *scope_hosts_sp, SIMPLE_PATTERN *hosts_sp, bool queryable_only,
+                                      QUERY_SCOPE_PINNED_HOST **hosts, struct query_versions *versions) {
     char uuid[UUID_STR_LEN];
     struct query_versions v = { 0 };
     size_t count = 0;
@@ -198,7 +199,7 @@ size_t query_scope_hosts_pin(SIMPLE_PATTERN *scope_hosts_sp, SIMPLE_PATTERN *hos
 
     // hosts are added under rrd_wrlock(), so the index cannot grow while we hold the read lock
     entries = dictionary_entries(rrdhost_root_index);
-    RRDHOST **array = mallocz((entries ? entries : 1) * sizeof(*array));
+    QUERY_SCOPE_PINNED_HOST *array = mallocz((entries ? entries : 1) * sizeof(*array));
 
     RRDHOST *host;
     dfe_start_read(rrdhost_root_index, host) {
@@ -208,8 +209,12 @@ size_t query_scope_hosts_pin(SIMPLE_PATTERN *scope_hosts_sp, SIMPLE_PATTERN *hos
 
         query_scope_versions_add(&v, host);
 
-        if(match == QUERY_SCOPE_HOST_QUERYABLE && count < entries && rrdhost_pin_try(host))
-            array[count++] = host;
+        bool queryable = (match == QUERY_SCOPE_HOST_QUERYABLE);
+        if((queryable || !queryable_only) && count < entries && rrdhost_pin_try(host)) {
+            array[count] = (QUERY_SCOPE_PINNED_HOST){ .host = host, .queryable = queryable };
+            memcpy(array[count].node_id, uuid, sizeof(array[count].node_id));
+            count++;
+        }
     }
     dfe_done(host);
 
@@ -220,6 +225,21 @@ size_t query_scope_hosts_pin(SIMPLE_PATTERN *scope_hosts_sp, SIMPLE_PATTERN *hos
 
     if(versions)
         *versions = v;
+
+    *hosts = array;
+    return count;
+}
+
+// query_scope_hosts_pin_in_scope() of the queryable hosts only, as an array of hosts for query_scope_hosts_unpin().
+size_t query_scope_hosts_pin(SIMPLE_PATTERN *scope_hosts_sp, SIMPLE_PATTERN *hosts_sp,
+                             RRDHOST ***hosts, struct query_versions *versions) {
+    QUERY_SCOPE_PINNED_HOST *pinned;
+    size_t count = query_scope_hosts_pin_in_scope(scope_hosts_sp, hosts_sp, true, &pinned, versions);
+
+    RRDHOST **array = mallocz((count ? count : 1) * sizeof(*array));
+    for(size_t i = 0; i < count; i++)
+        array[i] = pinned[i].host;
+    freez(pinned);
 
     *hosts = array;
     return count;

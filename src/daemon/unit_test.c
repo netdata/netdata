@@ -2438,6 +2438,95 @@ static int test_query_target_looks_each_chart_up_once(void) {
     return rc;
 }
 
+// true when a host remover could take the host now (see metadata_lifetime_lock); leaves it as it was
+static bool host_removable(RRDHOST *host) {
+    if(!rw_spinlock_trywrite_lock(&host->metadata_lifetime_lock))
+        return false;
+
+    rw_spinlock_write_unlock(&host->metadata_lifetime_lock);
+    return true;
+}
+
+static bool query_target_unittest_interrupt(void *data __maybe_unused) {
+    return true;
+}
+
+// A query over all hosts pins the hosts it keeps until it is released, so they cannot be removed under it (its
+// chart references read the host when released); hosts it does not keep are not left pinned.
+static int test_query_target_pins_its_hosts(void) {
+    fprintf(stderr, "%s() running...\n", __FUNCTION__);
+
+    RRD_DB_MODE old_default_rrd_memory_mode = default_rrd_memory_mode;
+    default_rrd_memory_mode = RRD_DB_MODE_ALLOC;
+
+    int rc = 0;
+#define QT_PIN_CHECK(cond, msg) do { if(!(cond)) { fprintf(stderr, "%s: %s\n", __FUNCTION__, msg); rc = 1; } } while(0)
+
+    RRDSET *st = rrdset_create_localhost(
+        "netdata", "unittest-qt-host-pin", "unittest-qt-host-pin", "netdata", "unittest.qt_host_pin",
+        "Unit Testing", "x", "unittest", NULL, 1, 1, RRDSET_TYPE_LINE);
+    RRDDIM *rd = rrddim_add(st, "d", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+    if(!st->rrdcontexts.rrdinstance)
+        rrdinstance_from_rrdset(st);
+
+    const time_t base_s = 200000000;
+    for(size_t at = 0; at < 10; at++)
+        unittest_storage_engine_store_metric(
+            rd->tiers[0].sch, (base_s + (time_t)at) * USEC_PER_SEC, 1, 1, 1, 1, 0, SN_DEFAULT_FLAGS);
+
+    QT_PIN_CHECK(host_removable(localhost), "the host is pinned before any query");
+
+    QUERY_TARGET_REQUEST request = {
+        .version = 2,
+        .scope_contexts = NULL,
+        .contexts = "unittest.qt_host_pin",
+        .after = base_s,
+        .before = base_s + 9,
+        .points = 2,
+        .time_group_method = RRDR_GROUPING_AVERAGE,
+        .query_source = QUERY_SOURCE_UNITTEST,
+        .priority = STORAGE_PRIORITY_SYNCHRONOUS,
+    };
+
+    // the query keeps the host: it cannot be removed until the query is released
+    QUERY_TARGET *qt = query_target_create(&request);
+    QT_PIN_CHECK(qt && qt->nodes.used == 1 && qt->instances.used == 1 && query_instance(qt, 0)->rsa,
+                 "the chart was not queried");
+    QT_PIN_CHECK(!qt || qt->nodes.used != 1 || query_node(qt, 0)->rrdhost != localhost || query_node(qt, 0)->pinned,
+                 "the node of the host does not pin it");
+    QT_PIN_CHECK(!host_removable(localhost), "the host can be removed while a query keeps it");
+    query_target_release(qt);
+    QT_PIN_CHECK(host_removable(localhost), "releasing the query did not unpin the host");
+
+    // nothing matches on the host: its node is dropped, and with it the pin
+    QUERY_TARGET_REQUEST request_nothing = request;
+    request_nothing.received_ut = 0;
+    request_nothing.scope_contexts = NULL;  // query_target_create() filled it in from contexts
+    request_nothing.contexts = "unittest.qt_host_pin_nothing_matches_this";
+    qt = query_target_create(&request_nothing);
+    QT_PIN_CHECK(!qt || qt->nodes.used == 0, "a host with nothing to query was kept");
+    QT_PIN_CHECK(host_removable(localhost), "a host the query did not keep is pinned");
+    query_target_release(qt);
+
+    // cancelled before visiting the host: the hosts pinned for the walk are released
+    QUERY_TARGET_REQUEST request_cancelled = request;
+    request_cancelled.received_ut = 0;
+    request_cancelled.scope_contexts = NULL;
+    request_cancelled.interrupt_callback = query_target_unittest_interrupt;
+    qt = query_target_create(&request_cancelled);
+    QT_PIN_CHECK(qt && qt->internal.cancelled && qt->nodes.used == 0, "the query was not cancelled before the host");
+    QT_PIN_CHECK(host_removable(localhost), "a cancelled query left the host pinned");
+    query_target_release(qt);
+
+#undef QT_PIN_CHECK
+    rrdset_free(st);
+    dictionary_garbage_collect(localhost->rrdset_root_index_name);
+    dictionary_garbage_collect(localhost->rrdset_root_index);
+
+    default_rrd_memory_mode = old_default_rrd_memory_mode;
+    return rc;
+}
+
 static int test_rrdset_rejects_invalid_update_every(void) {
     fprintf(stderr, "%s() running...\n", __FUNCTION__);
 
@@ -3781,6 +3870,8 @@ int run_all_mockup_tests(void)
         return 1;
 
     if(test_query_target_looks_each_chart_up_once())
+        return 1;
+    if(test_query_target_pins_its_hosts())
         return 1;
 
     // These cover one invariant between them, so run them all and report every failure rather than

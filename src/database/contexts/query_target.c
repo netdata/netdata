@@ -1216,6 +1216,11 @@ static ssize_t query_context_add(void *data, RRDCONTEXT_ACQUIRED *rca, bool quer
 }
 
 static inline void query_node_release(QUERY_NODE *qn) {
+    // last, after the contexts, instances and metrics of the query (and their chart references) are released
+    if(qn->pinned)
+        rrdhost_pin_release(qn->rrdhost);
+
+    qn->pinned = false;
     qn->rrdhost = NULL;
 }
 
@@ -1546,11 +1551,47 @@ QUERY_TARGET *query_target_create(QUERY_TARGET_REQUEST *qtr) {
         qt->versions.alerts_soft_hash = __atomic_load_n(&host->health_transitions, __ATOMIC_RELAXED);
         query_node_add(&qtl, host, true);
     }
-    else
-        query_scope_foreach_host(qt->nodes.scope_pattern, qt->nodes.pattern,
-                                 query_node_add, &qtl,
-                                 &qt->versions,
-                                 qtl.host_node_id_str);
+    else {
+        // The query keeps the hosts it uses (raw pointers, and references to their contexts, instances and charts)
+        // until it is released, so it pins them: a host being removed is left out, and a host the query keeps
+        // cannot be removed under it. The walk runs with no lock held, over the hosts pinned in scope.
+        QUERY_SCOPE_PINNED_HOST *hosts;
+        size_t count = query_scope_hosts_pin_in_scope(qt->nodes.scope_pattern, qt->nodes.pattern, false,
+                                                      &hosts, &qt->versions);
+
+        // no host to visit: still report a cancellation, as visiting one would
+        if(!count)
+            query_target_build_cancelled(&qtl, true);
+
+        size_t i = 0;
+        while(i < count) {
+            QUERY_SCOPE_PINNED_HOST *ph = &hosts[i++];
+            RRDHOST *h = ph->host;
+
+            // the node id the host was matched with, also for matching its instances
+            memcpy(qtl.host_node_id_str, ph->node_id, sizeof(qtl.host_node_id_str));
+
+            uint32_t node = qt->nodes.used;
+            ssize_t ret = query_node_add(&qtl, h, ph->queryable);
+
+            // a node kept for the host owns the pin until query_target_release()
+            if(qt->nodes.used > node)
+                query_node(qt, node)->pinned = true;
+            else
+                rrdhost_pin_release(h);
+
+            // a negative return stops the walk (cancelled)
+            if(ret < 0)
+                break;
+        }
+
+        // the hosts not visited
+        while(i < count)
+            rrdhost_pin_release(hosts[i++].host);
+
+        freez(hosts);
+        qtl.host_node_id_str[0] = '\0';
+    }
 
     // a cancelled target is incomplete: callers get it back marked, and rrd2rrdr() does not execute it
     if(unlikely(qt->internal.cancelled)) {
