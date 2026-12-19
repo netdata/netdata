@@ -2,10 +2,133 @@
 
 #include "rrdcontext-internal.h"
 #include "database/pattern-array.h"
+#include "web/api/queries/query-memory-budget.h"
 
 #define QUERY_TARGET_MAX_REALLOC_INCREASE 500
+
+// how much of a released QUERY_TARGET's arrays the pool may keep hot (see
+// query_target_release()); anything above this is freed rather than pooled
+#define QUERY_TARGET_POOL_MAX_RETAINED_BYTES (128ULL * 1024)
 #define query_target_realloc_size(size, start) \
             (size) ? ((size) < QUERY_TARGET_MAX_REALLOC_INCREASE ? (size) * 2 : (size) + QUERY_TARGET_MAX_REALLOC_INCREASE) : (start)
+
+// ----------------------------------------------------------------------------
+// bounding the QUERY_TARGET while it is being built
+//
+// The five QUERY_TARGET arrays grow with fatal-on-failure reallocz(), and they are
+// built BEFORE the query's size is known - so query_memory_admit() cannot protect
+// them. A request matching millions of metrics would otherwise exhaust memory before
+// admission was ever reached.
+//
+// Every growth is therefore checked against the size it WILL request, not the size the
+// array currently holds. Checking the current size would let each array cross its
+// limit by a full growth increment before anything noticed.
+//
+// When a growth is refused the walk stops adding items and marks the target.
+// rrd2rrdr() then refuses the whole query, so a truncated target is never used to
+// produce a result - a partial answer would be worse than an error.
+
+// Aggregated in uint64_t, not size_t: each array is bounded by what reallocz() could
+// actually allocate, but on a 32-bit build the SUM of the five can still exceed
+// SIZE_MAX. A wrap here would understate the target and bypass the per-query cap, and
+// would then release the wrong amount back to the budget.
+uint64_t query_target_memory_bytes(QUERY_TARGET *qt) {
+    return (uint64_t)qt->query.size * sizeof(*qt->query.array) +
+           (uint64_t)qt->dimensions.size * sizeof(*qt->dimensions.array) +
+           (uint64_t)qt->instances.size * sizeof(*qt->instances.array) +
+           (uint64_t)qt->contexts.size * sizeof(*qt->contexts.array) +
+           (uint64_t)qt->nodes.size * sizeof(*qt->nodes.array);
+}
+
+// Marks the target as unaffordable and logs why. Always returns false, so callers can
+// write `return query_target_growth_refused(qt, ...)`.
+static bool query_target_growth_refused(QUERY_TARGET *qt, uint64_t needed_bytes,
+                                        uint64_t limit_bytes, const char *why) {
+    nd_log_limit_static_global_var(erl, 10, 0);
+
+    // keep the first reason the build stopped for, and count the query once
+    if(!qt->internal.cancelled) {
+        qt->internal.cancelled = QUERY_TARGET_CANCEL_OUT_OF_MEMORY;
+        query_memory_count_rejection();
+    }
+
+    // note: size_snprintf() renders 0 as "off", which is nonsense in a byte count, so the
+    // limit clause is only emitted when there is a meaningful number to report (the
+    // free-RAM floor reports 0 when no headroom is left at all).
+    char buf_needed[64], buf_limit[64];
+    size_snprintf(buf_needed, sizeof(buf_needed), needed_bytes, "B", false);
+
+    if(limit_bytes) {
+        size_snprintf(buf_limit, sizeof(buf_limit), limit_bytes, "B", false);
+        nd_log_limit(&erl, NDLS_DAEMON, NDLP_WARNING,
+                     "QUERY '%s' REJECTED WHILE BEING PREPARED: listing the metrics to query needs "
+                     "%s, which %s - the limit is %s. Reduce the scope of the request, or raise "
+                     "that setting.",
+                     qt->id, buf_needed, why ? why : "exceeds the query memory budget", buf_limit);
+    }
+    else
+        nd_log_limit(&erl, NDLS_DAEMON, NDLP_WARNING,
+                     "QUERY '%s' REJECTED WHILE BEING PREPARED: listing the metrics to query needs "
+                     "%s, which %s. Reduce the scope of the request, or raise that setting.",
+                     qt->id, buf_needed, why ? why : "exceeds the query memory budget");
+
+    return false;
+}
+
+static bool query_target_may_grow(QUERY_TARGET *qt, uint64_t additional_bytes) {
+    if(unlikely(qt->internal.cancelled))
+        return false;
+
+    const uint64_t current = query_target_memory_bytes(qt);
+    const char *reason = NULL;
+    uint64_t limit = 0;
+
+    if(likely(query_memory_target_reserve(current + additional_bytes, additional_bytes,
+                                          query_memory_is_essential(qt), &reason, &limit)))
+        return true;
+
+    return query_target_growth_refused(qt, current + additional_bytes, limit, reason);
+}
+
+// Ensure there is room for one more element in a QUERY_TARGET array.
+//
+// Returns the array to use - unchanged when no growth was needed, reallocated when it
+// grew - or NULL when the growth was refused. On refusal the caller MUST NOT add the
+// element; qt->internal.cancelled has been set.
+static void *query_target_array_grow(QUERY_TARGET *qt, void *array, uint32_t used, uint32_t *size,
+                                     size_t element_size, uint32_t start) {
+    if(likely(used < *size))
+        return array;
+
+    const size_t old_mem = (size_t)*size * element_size;
+    const uint32_t new_size = query_target_realloc_size(*size, start);
+    const size_t new_mem = (size_t)new_size * element_size;
+
+    // query_target_realloc_size() is uint32_t arithmetic and new_mem is a size_t
+    // multiplication - neither is checked. Reaching a wrap needs the budget disabled
+    // and an absurd element count (or a 32-bit build), but a wrap here would make
+    // new_mem smaller than the array's logical size and turn later writes into
+    // out-of-bounds writes. Refuse instead of trusting the limits to be configured.
+    if(unlikely(new_size <= *size || new_mem / element_size != (size_t)new_size)) {
+        query_target_growth_refused(qt, old_mem, 0, "cannot be represented");
+        return NULL;
+    }
+
+    if(unlikely(!query_target_may_grow(qt, new_mem - old_mem)))
+        return NULL;
+
+    array = reallocz(array, new_mem);
+    *size = new_size;
+
+    // the separate telemetry counter, released again in query_target_free_arrays()
+    __atomic_add_fetch(&netdata_buffers_statistics.query_targets_size, new_mem - old_mem, __ATOMIC_RELAXED);
+
+    return array;
+}
+
+#define query_target_grow(qt, member, start)                                            \
+    query_target_array_grow((qt), (qt)->member.array, (qt)->member.used,                \
+                            &(qt)->member.size, sizeof(*(qt)->member.array), (start))
 
 static void query_metric_release(QUERY_TARGET *qt, QUERY_METRIC *qm);
 static void query_dimension_release(QUERY_DIMENSION *qd);
@@ -39,22 +162,39 @@ static struct {
         },
 };
 
-static void query_target_destroy(QUERY_TARGET *qt) {
-    __atomic_sub_fetch(&netdata_buffers_statistics.query_targets_size, qt->query.size * sizeof(*qt->query.array), __ATOMIC_RELAXED);
+// Release the five arrays and everything they reserved. Safe to call more than once.
+// Callers must have reset the corresponding `used` counters first.
+static void query_target_free_arrays(QUERY_TARGET *qt) {
+    query_memory_target_released(query_target_memory_bytes(qt));
+
+    __atomic_sub_fetch(&netdata_buffers_statistics.query_targets_size, (size_t)qt->query.size * sizeof(*qt->query.array), __ATOMIC_RELAXED);
     freez(qt->query.array);
+    qt->query.array = NULL;
+    qt->query.size = 0;
 
-    __atomic_sub_fetch(&netdata_buffers_statistics.query_targets_size, qt->dimensions.size * sizeof(*qt->dimensions.array), __ATOMIC_RELAXED);
+    __atomic_sub_fetch(&netdata_buffers_statistics.query_targets_size, (size_t)qt->dimensions.size * sizeof(*qt->dimensions.array), __ATOMIC_RELAXED);
     freez(qt->dimensions.array);
+    qt->dimensions.array = NULL;
+    qt->dimensions.size = 0;
 
-    __atomic_sub_fetch(&netdata_buffers_statistics.query_targets_size, qt->instances.size * sizeof(*qt->instances.array), __ATOMIC_RELAXED);
+    __atomic_sub_fetch(&netdata_buffers_statistics.query_targets_size, (size_t)qt->instances.size * sizeof(*qt->instances.array), __ATOMIC_RELAXED);
     freez(qt->instances.array);
+    qt->instances.array = NULL;
+    qt->instances.size = 0;
 
-    __atomic_sub_fetch(&netdata_buffers_statistics.query_targets_size, qt->contexts.size * sizeof(*qt->contexts.array), __ATOMIC_RELAXED);
+    __atomic_sub_fetch(&netdata_buffers_statistics.query_targets_size, (size_t)qt->contexts.size * sizeof(*qt->contexts.array), __ATOMIC_RELAXED);
     freez(qt->contexts.array);
+    qt->contexts.array = NULL;
+    qt->contexts.size = 0;
 
-    __atomic_sub_fetch(&netdata_buffers_statistics.query_targets_size, qt->nodes.size * sizeof(*qt->nodes.array), __ATOMIC_RELAXED);
+    __atomic_sub_fetch(&netdata_buffers_statistics.query_targets_size, (size_t)qt->nodes.size * sizeof(*qt->nodes.array), __ATOMIC_RELAXED);
     freez(qt->nodes.array);
+    qt->nodes.array = NULL;
+    qt->nodes.size = 0;
+}
 
+static void query_target_destroy(QUERY_TARGET *qt) {
+    query_target_free_arrays(qt);
     freez(qt);
 }
 
@@ -157,6 +297,16 @@ void query_target_release(QUERY_TARGET *qt) {
     qt->internal.used = false;
     thread_qt = NULL;
 
+    // The pool keeps a released QUERY_TARGET hot so the next query does not have to
+    // grow its arrays again - but those arrays stay allocated, and stay reserved
+    // against the query memory budget, for as long as the target sits in the pool.
+    // A burst of very wide queries would otherwise leave the budget permanently
+    // consumed by idle pool entries and get every later query rejected. So a target
+    // that grew large gives its arrays back instead of hoarding them; only modest
+    // ones are worth keeping hot.
+    if(query_target_memory_bytes(qt) > QUERY_TARGET_POOL_MAX_RETAINED_BYTES)
+        query_target_free_arrays(qt);
+
     if (qt->internal.queries > 1000) {
         query_target_destroy(qt);
     }
@@ -187,6 +337,7 @@ static QUERY_TARGET *query_target_get(void) {
 
     qt->internal.used = true;
     qt->internal.cancelled = QUERY_TARGET_CANCEL_NONE;
+    qt->internal.admission = NULL;
     qt->internal.queries++;
     thread_qt = qt;
 
@@ -385,14 +536,12 @@ retry_with_current_uuid:
             rrdset_acquired_release(rsa);
         }
 
-        if (qt->query.used == qt->query.size) {
-            size_t old_mem = qt->query.size * sizeof(*qt->query.array);
-            qt->query.size = query_target_realloc_size(qt->query.size, 4);
-            size_t new_mem = qt->query.size * sizeof(*qt->query.array);
-            qt->query.array = reallocz(qt->query.array, new_mem);
+        void *grown = query_target_grow(qt, query, 4);
+        if(unlikely(!grown))
+            // out of budget - fall through to release the tier handles we acquired
+            goto cleanup;
+        qt->query.array = grown;
 
-            __atomic_add_fetch(&netdata_buffers_statistics.query_targets_size, new_mem - old_mem, __ATOMIC_RELAXED);
-        }
         QUERY_METRIC *qm = &qt->query.array[qt->query.used++];
         memset(qm, 0, sizeof(*qm));
 
@@ -427,6 +576,7 @@ retry_with_current_uuid:
         return true;
     }
 
+cleanup:
     // cleanup anything we allocated to the retention we will not use
     for(size_t tier = 0; tier < nd_profile.storage_tiers;tier++) {
         if (tier_retention[tier].smh) {
@@ -453,14 +603,11 @@ static inline void query_dimension_release(QUERY_DIMENSION *qd) {
 }
 
 static QUERY_DIMENSION *query_dimension_allocate(QUERY_TARGET *qt, RRDMETRIC_ACQUIRED *rma, STRING *name, QUERY_STATUS status, size_t priority) {
-    if(qt->dimensions.used == qt->dimensions.size) {
-        size_t old_mem = qt->dimensions.size * sizeof(*qt->dimensions.array);
-        qt->dimensions.size = query_target_realloc_size(qt->dimensions.size, 4);
-        size_t new_mem = qt->dimensions.size * sizeof(*qt->dimensions.array);
-        qt->dimensions.array = reallocz(qt->dimensions.array, new_mem);
+    void *grown = query_target_grow(qt, dimensions, 4);
+    if(unlikely(!grown))
+        return NULL;
+    qt->dimensions.array = grown;
 
-        __atomic_add_fetch(&netdata_buffers_statistics.query_targets_size, new_mem - old_mem, __ATOMIC_RELAXED);
-    }
     QUERY_DIMENSION *qd = &qt->dimensions.array[qt->dimensions.used];
     memset(qd, 0, sizeof(*qd));
 
@@ -492,6 +639,17 @@ static bool query_dimension_add_named(QUERY_TARGET_LOCALS *qtl, QUERY_NODE *qn, 
         if(ret != SP_MATCHED_POSITIVE)
             return false;  // Skip this dimension entirely - not in scope
     }
+
+    // Reserve room for this dimension UP FRONT, before query_metric_add() below can add
+    // a metric that points at it. If we let query_dimension_allocate() fail at the end
+    // instead, a metric would already be sitting in qt->query.array carrying the slot
+    // number of a dimension that was never created. Nothing dereferences that during
+    // cleanup today, but leaving a dangling index behind is not worth the risk when
+    // reserving early costs nothing - after this, query_dimension_allocate() cannot fail.
+    void *grown_dimensions = query_target_grow(qt, dimensions, 4);
+    if(unlikely(!grown_dimensions))
+        return false;
+    qt->dimensions.array = grown_dimensions;
 
     QUERY_STATUS status = QUERY_STATUS_NONE;
 
@@ -582,7 +740,9 @@ static bool query_dimension_add_named(QUERY_TARGET_LOCALS *qtl, QUERY_NODE *qn, 
             }
             else {
                 undo = true;
-                qtl->metrics_skipped_due_to_not_matching_timeframe++;
+                // a refused growth cancels the target: that is not a timeframe mismatch
+                if(!qt->internal.cancelled)
+                    qtl->metrics_skipped_due_to_not_matching_timeframe++;
             }
         }
         else if(rrdmetric_retention_matches_query(qt, rm, qtl->start_s)) {
@@ -598,7 +758,9 @@ static bool query_dimension_add_named(QUERY_TARGET_LOCALS *qtl, QUERY_NODE *qn, 
     if(undo)
         return false;
 
-    query_dimension_allocate(qt, rma, name, status, priority);
+    if(unlikely(!query_dimension_allocate(qt, rma, name, status, priority)))
+        return false;
+
     return true;
 }
 
@@ -830,14 +992,11 @@ static inline void query_instance_release(QUERY_INSTANCE *qi) {
 }
 
 static inline QUERY_INSTANCE *query_instance_allocate(QUERY_TARGET *qt, RRDINSTANCE_ACQUIRED *ria, size_t qn_slot) {
-    if(qt->instances.used == qt->instances.size) {
-        size_t old_mem = qt->instances.size * sizeof(*qt->instances.array);
-        qt->instances.size = query_target_realloc_size(qt->instances.size, 2);
-        size_t new_mem = qt->instances.size * sizeof(*qt->instances.array);
-        qt->instances.array = reallocz(qt->instances.array, new_mem);
+    void *grown = query_target_grow(qt, instances, 2);
+    if(unlikely(!grown))
+        return NULL;
+    qt->instances.array = grown;
 
-        __atomic_add_fetch(&netdata_buffers_statistics.query_targets_size, new_mem - old_mem, __ATOMIC_RELAXED);
-    }
     QUERY_INSTANCE *qi = &qt->instances.array[qt->instances.used];
     memset(qi, 0, sizeof(*qi));
 
@@ -949,7 +1108,10 @@ static bool query_instance_add(QUERY_TARGET_LOCALS *qtl, QUERY_NODE *qn, QUERY_C
         return false;
 
     QUERY_TARGET *qt = qtl->qt;
+
     QUERY_INSTANCE *qi = query_instance_allocate(qt, ria, qn->slot);
+    if(unlikely(!qi))
+        return false;
 
     if(queryable_instance && filter_instances)
         queryable_instance = (SP_MATCHED_POSITIVE == query_instance_matches(
@@ -1019,14 +1181,11 @@ static inline void query_context_release(QUERY_CONTEXT *qc) {
 }
 
 static inline QUERY_CONTEXT *query_context_allocate(QUERY_TARGET *qt, RRDCONTEXT_ACQUIRED *rca) {
-    if(qt->contexts.used == qt->contexts.size) {
-        size_t old_mem = qt->contexts.size * sizeof(*qt->contexts.array);
-        qt->contexts.size = query_target_realloc_size(qt->contexts.size, 2);
-        size_t new_mem = qt->contexts.size * sizeof(*qt->contexts.array);
-        qt->contexts.array = reallocz(qt->contexts.array, new_mem);
+    void *grown = query_target_grow(qt, contexts, 2);
+    if(unlikely(!grown))
+        return NULL;
+    qt->contexts.array = grown;
 
-        __atomic_add_fetch(&netdata_buffers_statistics.query_targets_size, new_mem - old_mem, __ATOMIC_RELAXED);
-    }
     QUERY_CONTEXT *qc = &qt->contexts.array[qt->contexts.used];
     memset(qc, 0, sizeof(*qc));
     qc->slot = qt->contexts.used++;
@@ -1158,7 +1317,10 @@ static ssize_t query_context_add(void *data, RRDCONTEXT_ACQUIRED *rca, bool quer
 
     QUERY_NODE *qn = qtl->qn;
     QUERY_TARGET *qt = qtl->qt;
+
     QUERY_CONTEXT *qc = query_context_allocate(qt, rca);
+    if(unlikely(!qc))
+        return 0;
 
     ssize_t added = query_scope_foreach_instance(qtl, qn, qc, rca, queryable_context);
 
@@ -1179,14 +1341,11 @@ static inline void query_node_release(QUERY_NODE *qn) {
 }
 
 static inline QUERY_NODE *query_node_allocate(QUERY_TARGET *qt, RRDHOST *host) {
-    if(qt->nodes.used == qt->nodes.size) {
-        size_t old_mem = qt->nodes.size * sizeof(*qt->nodes.array);
-        qt->nodes.size = query_target_realloc_size(qt->nodes.size, 2);
-        size_t new_mem = qt->nodes.size * sizeof(*qt->nodes.array);
-        qt->nodes.array = reallocz(qt->nodes.array, new_mem);
+    void *grown = query_target_grow(qt, nodes, 2);
+    if(unlikely(!grown))
+        return NULL;
+    qt->nodes.array = grown;
 
-        __atomic_add_fetch(&netdata_buffers_statistics.query_targets_size, new_mem - old_mem, __ATOMIC_RELAXED);
-    }
     QUERY_NODE *qn = &qt->nodes.array[qt->nodes.used];
     memset(qn, 0, sizeof(*qn));
 
@@ -1205,6 +1364,8 @@ static ssize_t query_node_add(void *data, RRDHOST *host, bool queryable_host) {
         return -1;
 
     QUERY_NODE *qn = query_node_allocate(qt, host);
+    if(unlikely(!qn))
+        return 0;
 
     if(!UUIDiszero(host->node_id)) {
         if(!qtl->host_node_id_str[0])

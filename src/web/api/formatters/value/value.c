@@ -151,6 +151,13 @@ QUERY_VALUE rrdmetric2value_with_owa(ONEWAYALLOC *owa, RRDHOST *host,
         }
     }
 
+    if(r && (r->view.flags & RRDR_RESULT_FLAG_OUT_OF_MEMORY)) {
+        // a query cancelled mid-way can leave a partial row behind: never return it as the value
+        qv.out_of_memory = true;
+        qv.value = NAN;
+        qv.anomaly_rate = NAN;
+    }
+
     rrdr_free(owa, r);
     query_target_release(qt);
 

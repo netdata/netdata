@@ -71,8 +71,17 @@ void rrdr2csv(RRDR *r, BUFFER *wb, uint32_t format, RRDR_OPTIONS options, const 
         step = -1;
     }
 
+    // the most one row writes: its framing, a timestamp, and a separator and number per dimension,
+    // plus the DOUBLE_MAX_LENGTH of free space the in-place number printer asks for before writing
+    const size_t row_bytes = DOUBLE_MAX_LENGTH +
+                             strlen(betweenlines) + strlen(startline) + strlen(endline) + NETDATA_DOUBLE_MAX_PRINTED_LENGTH + 32 +
+                             (size_t)used * (strlen(separator) + NETDATA_DOUBLE_MAX_PRINTED_LENGTH);
+
     // for each line in the array
     for(i = start; i != end ;i += step) {
+        if(unlikely(!rrdr_output_reserve(r, wb, row_bytes)))
+            break;
+
         NETDATA_DOUBLE *cn = &r->v[ i * r->d ];
         RRDR_VALUE_FLAGS *co = &r->o[ i * r->d ];
 

@@ -2,6 +2,7 @@
 
 #include "netdata-conf-db.h"
 #include "daemon/common.h"
+#include "web/api/queries/query-memory-budget.h"
 
 #define DAYS 86400
 int default_rrd_history_entries = RRD_DEFAULT_HISTORY_ENTRIES;
@@ -359,6 +360,64 @@ void netdata_conf_dbengine_init(const char *hostname) {
 #endif
 }
 
+// ----------------------------------------------------------------------------------------------------------------
+// query memory budget
+//
+// Queries are the only workload whose memory demand is driven by untrusted external
+// input (the number of dimensions a request can match is unbounded), and every
+// allocator on the query path calls fatal() when it cannot allocate. So queries get
+// an explicit budget and are refused with HTTP 503 when they do not fit.
+//
+// The reserve is computed the same way as the DBENGINE out-of-memory protection, but
+// independently of it: the query budget must also work when DBENGINE is not compiled
+// in or not in use.
+
+static void netdata_conf_query_memory(void) {
+    uint64_t ram_total = 0;
+    OS_SYSTEM_MEMORY sm = os_system_memory();
+    if(OS_SYSTEM_MEMORY_OK(sm))
+        ram_total = sm.ram_total_bytes;
+
+    // the formulas live in the budget module, so the values recomputed after a memory
+    // limit change cannot drift from the ones we derive here
+    uint64_t reserve, max_total, max_query;
+    query_memory_budget_defaults(ram_total, &reserve, &max_total, &max_query);
+
+    // Whatever the operator set explicitly is theirs and is never resized under them;
+    // only the values we derived follow a change in the memory available to us.
+    const bool reserve_auto   = !inicfg_exists(&netdata_config, CONFIG_SECTION_DB, "queries memory protection");
+    const bool max_total_auto = !inicfg_exists(&netdata_config, CONFIG_SECTION_DB, "max total queries memory");
+    const bool max_query_auto = !inicfg_exists(&netdata_config, CONFIG_SECTION_DB, "max query memory");
+
+    reserve   = inicfg_get_size_bytes(&netdata_config, CONFIG_SECTION_DB, "queries memory protection", reserve);
+    max_total = inicfg_get_size_bytes(&netdata_config, CONFIG_SECTION_DB, "max total queries memory", max_total);
+    max_query = inicfg_get_size_bytes(&netdata_config, CONFIG_SECTION_DB, "max query memory", max_query);
+
+    query_memory_budget_init(ram_total,
+                             reserve, reserve_auto,
+                             max_total, max_total_auto,
+                             max_query, max_query_auto);
+
+    if(query_memory_budget_enabled()) {
+        char limits[512];
+        query_memory_budget_describe(limits, sizeof(limits), max_query, max_total, reserve);
+
+        nd_log(NDLS_DAEMON, NDLP_NOTICE,
+               "QUERIES memory budget enabled. %s%s "
+               "Queries that do not fit are rejected with HTTP 503 instead of risking an out-of-memory kill. "
+               "Health checks are only bounded by the per-query limit, so alerts keep working when memory is short.",
+               limits,
+               (reserve && reserve_auto) ?
+                   " That last figure is half the DBENGINE out-of-memory protection on purpose: "
+                   "when memory gets tight DBENGINE gives its caches back first, and queries are only "
+                   "refused if that was not enough." : "");
+    }
+    else
+        nd_log(NDLS_DAEMON, NDLP_WARNING,
+               "QUERIES memory budget is disabled by configuration. "
+               "A single query may exhaust system memory and kill the agent.");
+}
+
 void netdata_conf_section_db(void) {
     FUNCTION_RUN_ONCE();
 
@@ -460,6 +519,11 @@ void netdata_conf_section_db(void) {
 #ifdef MADV_MERGEABLE
     enable_ksm = inicfg_get_boolean_ondemand(&netdata_config, CONFIG_SECTION_DB, "memory deduplication (ksm)", enable_ksm);
 #endif
+
+    // --------------------------------------------------------------------
+    // query memory budget
+
+    netdata_conf_query_memory();
 
     // --------------------------------------------------------------------
 

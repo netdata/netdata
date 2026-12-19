@@ -4,6 +4,7 @@
 #include "pulse-daemon-memory.h"
 #include "streaming/stream-replication-sender.h"
 #include "health/health.h"
+#include "web/api/queries/query-memory-budget.h"
 
 static size_t rrd_slot_memory = 0;
 
@@ -327,5 +328,78 @@ void pulse_daemon_memory_do(bool extended __maybe_unused) {
         rrdset_done(st_memory_available);
     }
 #endif
+
+    // ----------------------------------------------------------------------------------------------------------------
+    // query memory budget
+    //
+    // without these, a misconfigured budget silently rejects traffic and nobody
+    // can see why
+
+    if(query_memory_budget_enabled()) {
+        {
+            static RRDSET *st_query_memory = NULL;
+            static RRDDIM *rd_used = NULL, *rd_in_flight = NULL, *rd_budget = NULL;
+
+            if (unlikely(!st_query_memory)) {
+                st_query_memory = rrdset_create_localhost(
+                    "netdata",
+                    "queries_memory_budget",
+                    NULL,
+                    "Memory Usage",
+                    NULL,
+                    "Netdata Queries Memory Budget",
+                    "bytes",
+                    "netdata",
+                    "pulse",
+                    130104,
+                    pulse_update_every(),
+                    RRDSET_TYPE_LINE);
+
+                rd_used = rrddim_add(st_query_memory, "used", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+                rd_in_flight = rrddim_add(st_query_memory, "in flight", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+                rd_budget = rrddim_add(st_query_memory, "budget", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+            }
+
+            // the budget is unbounded when every cap is disabled; report 0 rather
+            // than a meaningless UINT64_MAX spike
+            uint64_t budget = query_memory_budget_bytes();
+            if(budget == UINT64_MAX)
+                budget = 0;
+
+            rrddim_set_by_pointer(st_query_memory, rd_used, (collected_number)query_memory_used_bytes());
+            rrddim_set_by_pointer(st_query_memory, rd_in_flight, (collected_number)query_memory_in_flight_bytes());
+            rrddim_set_by_pointer(st_query_memory, rd_budget, (collected_number)budget);
+
+            rrdset_done(st_query_memory);
+        }
+
+        {
+            static RRDSET *st_query_rejections = NULL;
+            static RRDDIM *rd_rejected = NULL;
+
+            if (unlikely(!st_query_rejections)) {
+                st_query_rejections = rrdset_create_localhost(
+                    "netdata",
+                    "queries_rejected",
+                    NULL,
+                    "Memory Usage",
+                    NULL,
+                    "Netdata Queries Rejected For Memory",
+                    "queries/s",
+                    "netdata",
+                    "pulse",
+                    130107,
+                    pulse_update_every(),
+                    RRDSET_TYPE_LINE);
+
+                rd_rejected = rrddim_add(st_query_rejections, "rejected", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
+            }
+
+            rrddim_set_by_pointer(st_query_rejections, rd_rejected, (collected_number)query_memory_rejections());
+
+            rrdset_done(st_query_rejections);
+        }
+    }
+
     // ----------------------------------------------------------------------------------------------------------------
 }

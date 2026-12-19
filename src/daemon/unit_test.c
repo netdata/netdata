@@ -3,6 +3,7 @@
 #include "common.h"
 #include "web/api/formatters/rrd2json.h"
 #include "web/api/queries/query-internal.h"
+#include "web/api/queries/query-memory-budget.h"
 #include "database/contexts/rrdcontext-internal.h"
 #include "database/sqlite/sqlite_db_migration.h"
 #include "unit_test_bridge.h"
@@ -3332,6 +3333,151 @@ static int test_rrdr_relative_window_extreme_values(void) {
     return errors;
 }
 
+static int test_query_memory_estimate(void) {
+    fprintf(stderr, "%s() running...\n", __FUNCTION__);
+
+    int errors = 0;
+
+#define QUERY_MEMORY_CHECK(condition, message) do {                                 \
+        if(!(condition)) {                                                          \
+            fprintf(stderr, "%s: %s\n", __FUNCTION__, (message));                   \
+            errors++;                                                               \
+        }                                                                           \
+    } while(0)
+
+    struct {
+        const char *name;
+        size_t points;
+        uint32_t dimensions;
+        bool expect_zero;
+        bool expect_saturated;
+    } tests[] = {
+        { "no points",          0,      10,         true,  false },
+        { "no dimensions",      100,    0,          true,  false },
+        { "small query",        600,    10,         false, false },
+        { "wide query",         86400,  10000,      false, false },
+        // points x dimensions must saturate, not overflow into a small number and
+        // certainly not reach the fatal overflow guards inside ONEWAYALLOC
+        { "overflow saturates", SIZE_MAX, UINT32_MAX, false, true },
+    };
+
+    uint64_t small = 0, wide = 0;
+
+    for(size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
+        QUERY_TARGET qt = (QUERY_TARGET){ 0 };
+        qt.request.version = 1;
+        qt.window.points = tests[i].points;
+        qt.query.used = tests[i].dimensions;
+
+        uint64_t bytes = query_memory_estimate(&qt);
+
+        if(tests[i].expect_zero)
+            QUERY_MEMORY_CHECK(bytes == 0, tests[i].name);
+        else
+            QUERY_MEMORY_CHECK(bytes > 0, tests[i].name);
+
+        if(tests[i].expect_saturated)
+            QUERY_MEMORY_CHECK(bytes == UINT64_MAX, "an overflowing query must saturate");
+
+        if(strcmp(tests[i].name, "small query") == 0) small = bytes;
+        if(strcmp(tests[i].name, "wide query") == 0) wide = bytes;
+    }
+
+    QUERY_MEMORY_CHECK(wide > small, "a wider query must estimate more memory");
+
+    // a v1 query keeps every metric: its cost must scale with points x dimensions
+    {
+        QUERY_TARGET a = (QUERY_TARGET){ 0 }, b = (QUERY_TARGET){ 0 };
+        a.request.version = b.request.version = 1;
+        a.window.points = 1000; a.query.used = 10;
+        b.window.points = 2000; b.query.used = 10;
+        QUERY_MEMORY_CHECK(query_memory_estimate(&b) > query_memory_estimate(&a),
+                           "doubling points must increase the estimate");
+
+        b.window.points = 1000; b.query.used = 20;
+        QUERY_MEMORY_CHECK(query_memory_estimate(&b) > query_memory_estimate(&a),
+                           "doubling dimensions must increase the estimate");
+    }
+
+    // a v2 query starts with a one-column scratch RRDR: it must not be charged
+    // points x metrics up front (its group-by RRDRs are reserved once their width is known)
+    {
+        QUERY_TARGET v1 = (QUERY_TARGET){ 0 }, v2 = (QUERY_TARGET){ 0 };
+        v1.request.version = 1; v2.request.version = 2;
+        v1.window.points = v2.window.points = 500;
+        v1.query.used = v2.query.used = 20000;
+
+        const uint64_t e1 = query_memory_estimate(&v1), e2 = query_memory_estimate(&v2);
+        QUERY_MEMORY_CHECK(e2 > 0 && e2 * 50 < e1,
+                           "a v2 query must not be estimated as points x all its metrics");
+
+        // but it still pays for its group-by entries table, per metric
+        QUERY_MEMORY_CHECK(e2 >= (uint64_t)v2.query.used * (2 * sizeof(size_t) + 5 * sizeof(void *) + sizeof(uint64_t)),
+                           "a v2 query must count its group-by entries");
+    }
+
+    // a group-by RRDR with one point must cover what it allocates per dimension: one cell
+    // (v/o/ar) plus gbc, arc, vh and hgbc (all present on a final percentage pass), od/di/dn/du,
+    // dview, dqp, dp, dgbc, dgbs, dl, result_units and the two finalization counters
+    {
+        const uint64_t dimensions = 1000000;
+        const uint64_t per_dimension =
+            2 * sizeof(NETDATA_DOUBLE) + sizeof(RRDR_VALUE_FLAGS) + sizeof(uint32_t) +
+            sizeof(uint32_t) + sizeof(NETDATA_DOUBLE) + sizeof(uint32_t) + // arc, vh, hgbc
+            sizeof(RRDR_DIMENSION_FLAGS) + 3 * sizeof(STRING *) +
+            2 * sizeof(STORAGE_POINT) + 3 * sizeof(uint32_t) + sizeof(DICTIONARY *) + sizeof(STRING *) +
+            2 * sizeof(uint32_t); // finalization's expected_gbc and expected_hgbc
+
+        QUERY_MEMORY_CHECK(query_memory_group_by_rrdr_bytes(dimensions, 1) >= dimensions * per_dimension,
+                           "a one-point group-by RRDR must count its per-dimension arrays");
+        QUERY_MEMORY_CHECK(query_memory_group_by_rrdr_bytes(10, 2000) > query_memory_group_by_rrdr_bytes(10, 1000),
+                           "a group-by RRDR must grow with points");
+        QUERY_MEMORY_CHECK(query_memory_group_by_rrdr_bytes(UINT64_MAX, UINT64_MAX) == UINT64_MAX,
+                           "an overflowing group-by RRDR must saturate");
+    }
+
+    // the cardinality fold: a second RRDR as wide as the limit, plus 36 bytes per source dimension
+    {
+        QUERY_MEMORY_CHECK(query_memory_cardinality_fold_bytes(100000, 10, 1) >= 100000ULL * 36,
+                           "the fold must count its per-source-dimension temporaries");
+        QUERY_MEMORY_CHECK(query_memory_cardinality_fold_bytes(100, 10, 1000) >= query_memory_group_by_rrdr_bytes(10, 1000),
+                           "the fold must count the folded RRDR");
+    }
+
+    // the response is sized from the result: a result without rows carries only its metadata,
+    // whatever the request asked for
+    {
+        QUERY_TARGET qt = (QUERY_TARGET){ 0 };
+        qt.request.format = DATASOURCE_JSON2;
+        qt.window.points = 86400;
+        qt.query.used = 10000;
+
+        const uint64_t full = query_memory_output_estimate(&qt, 86400, 10000);
+        const uint64_t empty = query_memory_output_estimate(&qt, 0, 10000);
+        QUERY_MEMORY_CHECK(empty > 0 && empty == query_memory_output_estimate(&qt, 0, 1),
+                           "a response without rows must still count its metadata, and only that");
+        QUERY_MEMORY_CHECK(empty * 1000 < full,
+                           "a response without rows must not be charged the requested rows");
+        QUERY_MEMORY_CHECK(query_memory_output_estimate(&qt, 600, 10000) < full,
+                           "a response must grow with its rows");
+
+        // wrapped json with anomaly rates writes every row twice
+        qt.request.format = DATASOURCE_JSON;
+        const uint64_t metadata = query_memory_output_estimate(&qt, 0, 10000);
+        const uint64_t once = query_memory_output_estimate(&qt, 600, 10000) - metadata;
+        qt.window.options = RRDR_OPTION_JSON_WRAP | RRDR_OPTION_RETURN_JWAR;
+        const uint64_t twice = query_memory_output_estimate(&qt, 600, 10000) - metadata;
+        QUERY_MEMORY_CHECK(twice > once * 3 / 2,
+                           "wrapped json with anomaly rates must count its rows twice");
+    }
+
+    QUERY_MEMORY_CHECK(query_memory_estimate(NULL) == 0, "a NULL query target must estimate zero");
+
+#undef QUERY_MEMORY_CHECK
+
+    return errors;
+}
+
 static void query_window_test_target_init(
     QUERY_TARGET *qt, time_t after, time_t before, size_t points, time_t resampling_time,
     RRDR_TIME_GROUPING grouping, RRDR_OPTIONS options, time_t update_every) {
@@ -3595,6 +3741,9 @@ int run_all_mockup_tests(void)
         return 1;
 
     if(test_query_window_resampling_boundaries())
+        return 1;
+
+    if(test_query_memory_estimate())
         return 1;
 
     if(test_variable_renames())

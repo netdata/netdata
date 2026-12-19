@@ -22,6 +22,7 @@ typedef struct weights_stats {
     size_t db_queries;
     size_t db_points_per_tier[RRD_STORAGE_TIERS];
     size_t binary_searches;
+    size_t out_of_memory;   // metric queries refused by the query memory budget
 } WEIGHTS_STATS;
 
 // ----------------------------------------------------------------------------
@@ -531,6 +532,7 @@ struct query_weights_data {
     usec_t timeout_us;
     bool timed_out;
     bool interrupted;
+    bool out_of_memory;     // a metric query was refused by the query memory budget
 
     struct query_timings timings;
 
@@ -569,7 +571,8 @@ static inline bool query_weights_is_stopped(struct query_weights_data *qwd) {
     struct query_weights_data *status_qwd = query_weights_status_qwd(qwd);
 
     return __atomic_load_n(&status_qwd->timed_out, __ATOMIC_RELAXED) ||
-           __atomic_load_n(&status_qwd->interrupted, __ATOMIC_RELAXED);
+           __atomic_load_n(&status_qwd->interrupted, __ATOMIC_RELAXED) ||
+           __atomic_load_n(&status_qwd->out_of_memory, __ATOMIC_RELAXED);
 }
 
 static inline void query_weights_set_timed_out(struct query_weights_data *qwd) {
@@ -578,6 +581,10 @@ static inline void query_weights_set_timed_out(struct query_weights_data *qwd) {
 
 static inline void query_weights_set_interrupted(struct query_weights_data *qwd) {
     __atomic_store_n(&query_weights_status_qwd(qwd)->interrupted, true, __ATOMIC_RELAXED);
+}
+
+static inline void query_weights_set_out_of_memory(struct query_weights_data *qwd) {
+    __atomic_store_n(&query_weights_status_qwd(qwd)->out_of_memory, true, __ATOMIC_RELAXED);
 }
 
 // Worker thread function for parallel host processing
@@ -621,6 +628,7 @@ void query_weights_worker_thread(void *arg)
         // a normal shutdown waits for the chunks (weights_parallel_shutdown()), an abnormal one does not
         if (__atomic_load_n(&main_qwd->timed_out, __ATOMIC_RELAXED) ||
             __atomic_load_n(&main_qwd->interrupted, __ATOMIC_RELAXED) ||
+            __atomic_load_n(&main_qwd->out_of_memory, __ATOMIC_RELAXED) ||
             exit_initiated_get()) {
             break;
         }
@@ -657,6 +665,7 @@ static void merge_weights_stats(WEIGHTS_STATS *dest, const WEIGHTS_STATS *src) {
     dest->db_points += src->db_points;
     dest->result_points += src->result_points;
     dest->binary_searches += src->binary_searches;
+    dest->out_of_memory += src->out_of_memory;
 
     // Update max ratio if needed
     if (src->max_base_high_ratio > dest->max_base_high_ratio) {
@@ -1720,6 +1729,9 @@ NETDATA_DOUBLE *rrd2rrdr_ks2(
     if(!r)
         goto cleanup;
 
+    if(r->view.flags & RRDR_RESULT_FLAG_OUT_OF_MEMORY)
+        stats->out_of_memory++;
+
     stats->db_queries++;
     stats->result_points += r->stats.result_points_generated;
     stats->db_points += r->stats.db_points_read;
@@ -1837,6 +1849,8 @@ cleanup:
 
 static void merge_query_value_to_stats(QUERY_VALUE *qv, WEIGHTS_STATS *stats, size_t queries) {
     stats->db_queries += queries;
+    if(qv->out_of_memory)
+        stats->out_of_memory++;
     stats->result_points += qv->result_points;
     stats->db_points += qv->points_read;
     for(size_t tier = 0; tier < nd_profile.storage_tiers; tier++)
@@ -1862,6 +1876,10 @@ static void rrdset_metric_correlations_volume(
             QUERY_SOURCE_API_WEIGHTS, STORAGE_PRIORITY_SYNCHRONOUS_FIRST);
     onewayalloc_reset(owa);
     merge_query_value_to_stats(&baseline_average, stats, 1);
+
+    // refused for memory: the whole request fails, do not query this metric any further
+    if(unlikely(baseline_average.out_of_memory))
+        return;
 
     if(!netdata_double_isnumber(baseline_average.value)) {
         // this means no data for the baseline window, but we may have data for the highlighted one - assume zero
@@ -2017,7 +2035,9 @@ static void rrdset_weights_multi_dimensional_value(struct query_weights_data *qw
 
     if(r && (r->view.flags & RRDR_RESULT_FLAG_CANCEL)) {
         // never register a cancelled (possibly partial) result; report why instead
-        if(r->view.flags & RRDR_RESULT_FLAG_TIMEOUT)
+        if(r->view.flags & RRDR_RESULT_FLAG_OUT_OF_MEMORY)
+            query_weights_set_out_of_memory(qwd);
+        else if(r->view.flags & RRDR_RESULT_FLAG_TIMEOUT)
             query_weights_set_timed_out(qwd);
         else
             query_weights_set_interrupted(qwd);
@@ -2430,6 +2450,12 @@ static ssize_t weights_for_rrdmetric(void *data, RRDHOST *host, RRDCONTEXT_ACQUI
             break;
     }
 
+    // a metric the budget refused is missing from the scores: never return a partial ranking
+    if(qwd->stats.out_of_memory) {
+        query_weights_set_out_of_memory(qwd);
+        return -1;
+    }
+
     qwd->timings.executed_ut = now_monotonic_usec();
     if(qwd->timings.executed_ut - qwd->timings.received_ut > qwd->timeout_us) {
         query_weights_set_timed_out(qwd);
@@ -2829,6 +2855,12 @@ int web_api_v12_weights(BUFFER *wb, QUERY_WEIGHTS_REQUEST *qwr) {
     if(__atomic_load_n(&qwd.interrupted, __ATOMIC_RELAXED)) {
         error = "interrupted";
         resp = HTTP_RESP_CLIENT_CLOSED_REQUEST;
+        goto cleanup;
+    }
+
+    if(__atomic_load_n(&qwd.out_of_memory, __ATOMIC_RELAXED)) {
+        error = "insufficient memory available to run this query";
+        resp = HTTP_RESP_SERVICE_UNAVAILABLE;
         goto cleanup;
     }
 
