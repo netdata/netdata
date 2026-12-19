@@ -163,6 +163,11 @@ static MCP_RETURN_CODE execute_weights_request(
             case HTTP_RESP_GATEWAY_TIMEOUT:
                 buffer_sprintf(mcpc->error, "Request timed out - repeat the request with a longer timeout");
                 return MCP_RC_ERROR;
+
+            case HTTP_RESP_SERVICE_UNAVAILABLE:
+                buffer_sprintf(mcpc->error, "Insufficient memory available to run this request - "
+                                            "narrow the time-frame or the scope, or retry later");
+                return MCP_RC_ERROR;
                 
             default:
                 buffer_sprintf(mcpc->error, "Internal error (HTTP %d)", http_code);

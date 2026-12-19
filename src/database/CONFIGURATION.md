@@ -165,3 +165,72 @@ For a detailed breakdown into individual caches, the dedicated dbengine cache ch
   - **Netdata main Target Cache Memory**, **Netdata open Target Cache Memory**, and **Netdata extent Target Cache Memory** show each cache's current memory size alongside its target (wanted) size.
 
 To check whether your configured cache sizes provide enough headroom, compare the **current** value against the **wanted** value in the Target Cache Memory charts. When a cache consistently operates at its target, increasing `dbengine page cache size` or `dbengine extent cache size` may improve caching efficiency.
+
+## Query Memory Budget
+
+A query's memory demand is driven by the request: the result set is
+`points × dimensions`, and while `points` is capped at 86400, the number of dimensions a request
+matches is not. To keep a single wide request from exhausting memory and terminating the Agent,
+queries are given an explicit budget. It covers both the query's own memory and the response it
+produces, since the two exist at the same time. Each part is reserved before it is allocated:
+the result when the query starts, each grouping once its groups are known, and the response once
+the result exists. A query that does not fit is refused with **HTTP 503** at the first part that
+does not fit. A query that is already running when memory becomes
+tight, or whose response turns out larger than expected and cannot grow, is aborted with the same
+503 and its memory released. Response headers and label metadata are covered by a fixed allowance
+rather than an exact bound, and the raw samples that the `median`, `percentile` and `trimmed-mean`
+time groupings keep are not counted, so such queries can still use more than they reserved.
+
+Health checks are exempt from the shared limits (`max total queries memory` and
+`queries memory protection`), so alerts, including the RAM alerts, keep being evaluated when
+memory is short. They are still bounded by `max query memory`.
+
+Three settings in `netdata.conf` control this:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `[db].max query memory` | 10% of system RAM (at least 64 MiB) | The most memory a **single** query may use, including its response. |
+| `[db].max total queries memory` | 25% of system RAM (at least 128 MiB) | The most memory **all concurrent** queries may use together. |
+| `[db].queries memory protection` | 5% of system RAM, capped at 2.5 GiB | Queries are refused when running them would leave less than this much system RAM available. |
+
+### How this interacts with the Database's own memory protection
+
+Under memory pressure the Agent gives back what is cheap before refusing what is useful:
+
+1. When available RAM drops below `[db].dbengine out of memory protection` (10% of RAM, capped at
+   5 GiB), the Database shrinks its caches and returns that memory. Cache is reclaimable, so this
+   costs only cache warmth.
+2. Only if available RAM keeps falling — to or below `[db].queries memory protection`, which defaults
+   to **half** of the Database figure — does the Agent start refusing queries. The per-query and
+   total limits apply regardless of free RAM.
+
+That ordering is why the two defaults differ. If you raise `dbengine out of memory protection`, the
+gap simply widens and the ordering still holds. If you lower it *below* `queries memory protection`,
+you invert the order and queries will be refused before the caches are reclaimed — so lower them
+together.
+
+Setting any of the three to `0` disables that particular check. Setting all three to `0` disables the
+budget entirely — which means a single query can again exhaust memory and kill the Agent, so do this
+only if you have another mechanism keeping memory in check.
+
+:::info
+
+The available-memory check follows the cgroup limits of the Agent's own cgroup and of every cgroup
+above it (a container, a systemd unit or slice), so the budget reflects the memory the Agent may
+actually use, not the memory of the host.
+
+:::
+
+### Monitoring the Query Budget
+
+While the budget is enabled, two charts appear under the **Netdata** section → **Memory Usage**
+family:
+
+- **Netdata Queries Memory Budget** — the memory queries are currently using, the memory reserved by
+  running queries (and kept by query targets held for reuse), and the current budget.
+- **Netdata Queries Rejected For Memory** — the rate of queries refused because they did not fit.
+
+A non-zero rejection rate under normal traffic means the limits are too tight for your workload;
+raise `max query memory` or `max total queries memory`. The log names the limit that refused each
+query: when it is `queries memory protection`, the system itself is short of free RAM. Persistent
+rejections together with a budget that keeps collapsing mean the system is genuinely short of RAM.

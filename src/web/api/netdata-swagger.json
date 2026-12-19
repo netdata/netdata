@@ -1198,6 +1198,9 @@
           "499": {
             "description": "The query was interrupted (for example, the client disconnected)."
           },
+          "503": {
+            "description": "The query was refused or stopped because it, or its response, needs more memory than\nthe query memory budget allows (`[db].max query memory`, `max total queries memory`,\n`queries memory protection`). Narrow the time-frame or the number of dimensions, or retry later.\n"
+          },
           "504": {
             "description": "The `timeout` expired. No partial result is returned."
           }
@@ -1398,6 +1401,9 @@
           "499": {
             "description": "The query was interrupted (for example, the client disconnected)."
           },
+          "503": {
+            "description": "The query was refused or stopped because it, or its response, needs more memory than\nthe query memory budget allows (`[db].max query memory`, `max total queries memory`,\n`queries memory protection`). Narrow the time-frame or the number of dimensions, or retry later.\n"
+          },
           "504": {
             "description": "The `timeout` expired. No partial result is returned."
           }
@@ -1522,6 +1528,9 @@
           },
           "499": {
             "description": "The query was interrupted (for example, the client disconnected)."
+          },
+          "503": {
+            "description": "The query was refused or stopped because it, or its response, needs more memory than\nthe query memory budget allows (`[db].max query memory`, `max total queries memory`,\n`queries memory protection`). Narrow the time-frame or the number of dimensions, or retry later.\n"
           },
           "504": {
             "description": "The `timeout` expired. No partial result is returned."
@@ -5083,7 +5092,7 @@
             "description": "The query was interrupted (for example, the client disconnected)."
           },
           "503": {
-            "description": "The Agent is still starting and cannot answer yet."
+            "description": "The Agent is still starting and cannot answer yet, or the query was refused or stopped because it,\nor its response, needs more memory than the query memory budget allows (`[db].max query memory`,\n`max total queries memory`, `queries memory protection`). Narrow the time-frame or the number of\ndimensions, or retry later.\n"
           },
           "504": {
             "description": "Timeout - the query took too long and has been cancelled."
@@ -5871,7 +5880,7 @@
             "description": "The query was interrupted (for example, the client disconnected)."
           },
           "503": {
-            "description": "The Agent is still starting and cannot answer yet."
+            "description": "The Agent is still starting and cannot answer yet, or the query was refused or stopped because it,\nor its response, needs more memory than the query memory budget allows (`[db].max query memory`,\n`max total queries memory`, `queries memory protection`). Narrow the time-frame or the number of\ndimensions, or retry later.\n"
           },
           "504": {
             "description": "Timeout - the query took too long and has been cancelled."
@@ -5959,7 +5968,7 @@
             "description": "The query was interrupted (for example, the client disconnected)."
           },
           "503": {
-            "description": "The Agent is still starting and cannot answer yet."
+            "description": "The Agent is still starting and cannot answer yet, or the query was refused or stopped because it,\nor its response, needs more memory than the query memory budget allows (`[db].max query memory`,\n`max total queries memory`, `queries memory protection`). Narrow the time-frame or the number of\ndimensions, or retry later.\n"
           },
           "504": {
             "description": "Timeout - the query took too long and has been cancelled."

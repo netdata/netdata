@@ -960,6 +960,11 @@ paths:
             Internal server error. This usually means the server is out of memory.
         "499":
           description: The query was interrupted (for example, the client disconnected).
+        "503":
+          description: |
+            The query was refused or stopped because it, or its response, needs more memory than
+            the query memory budget allows (`[db].max query memory`, `max total queries memory`,
+            `queries memory protection`). Narrow the time-frame or the number of dimensions, or retry later.
         "504":
           description: The `timeout` expired. No partial result is returned.
   /api/v3/data:
@@ -1088,6 +1093,11 @@ paths:
             Internal server error. This usually means the server is out of memory.
         "499":
           description: The query was interrupted (for example, the client disconnected).
+        "503":
+          description: |
+            The query was refused or stopped because it, or its response, needs more memory than
+            the query memory budget allows (`[db].max query memory`, `max total queries memory`,
+            `queries memory protection`). Narrow the time-frame or the number of dimensions, or retry later.
         "504":
           description: The `timeout` expired. No partial result is returned.
   /api/v1/data:
@@ -1161,6 +1171,11 @@ paths:
             memory.
         "499":
           description: The query was interrupted (for example, the client disconnected).
+        "503":
+          description: |
+            The query was refused or stopped because it, or its response, needs more memory than
+            the query memory budget allows (`[db].max query memory`, `max total queries memory`,
+            `queries memory protection`). Narrow the time-frame or the number of dimensions, or retry later.
         "504":
           description: The `timeout` expired. No partial result is returned.
   /api/v1/allmetrics:
@@ -6659,7 +6674,11 @@ paths:
         "499":
           description: The query was interrupted (for example, the client disconnected).
         "503":
-          description: The Agent is still starting and cannot answer yet.
+          description: |
+            The Agent is still starting and cannot answer yet, or the query was refused or stopped because it,
+            or its response, needs more memory than the query memory budget allows (`[db].max query memory`,
+            `max total queries memory`, `queries memory protection`). Narrow the time-frame or the number of
+            dimensions, or retry later.
         "504":
           description: Timeout - the query took too long and has been cancelled.
   /api/v2/alerts:
@@ -7284,7 +7303,11 @@ paths:
         "499":
           description: The query was interrupted (for example, the client disconnected).
         "503":
-          description: The Agent is still starting and cannot answer yet.
+          description: |
+            The Agent is still starting and cannot answer yet, or the query was refused or stopped because it,
+            or its response, needs more memory than the query memory budget allows (`[db].max query memory`,
+            `max total queries memory`, `queries memory protection`). Narrow the time-frame or the number of
+            dimensions, or retry later.
         "504":
           description: Timeout - the query took too long and has been cancelled.
   /api/v1/weights:
@@ -7335,7 +7358,11 @@ paths:
         "499":
           description: The query was interrupted (for example, the client disconnected).
         "503":
-          description: The Agent is still starting and cannot answer yet.
+          description: |
+            The Agent is still starting and cannot answer yet, or the query was refused or stopped because it,
+            or its response, needs more memory than the query memory budget allows (`[db].max query memory`,
+            `max total queries memory`, `queries memory protection`). Narrow the time-frame or the number of
+            dimensions, or retry later.
         "504":
           description: Timeout - the query took too long and has been cancelled.
   /api/v1/metric_correlations:

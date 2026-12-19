@@ -170,15 +170,34 @@ void rrdr2json(RRDR *r, BUFFER *wb, RRDR_OPTIONS options, int datatable) {
         step = -1;
     }
 
-    // pre-allocate a large enough buffer for us
-    // this does not need to be accurate - it is just a hint to avoid multiple realloc().
-    buffer_need_bytes(wb,
-                      ( 20 * rrdr_rows(r)) // timestamp + json overhead
-                    + ( (pre_value_len + post_value_len + 4) * total_number_of_dimensions * rrdr_rows(r) ) // number
-                      );
+    // The most one row writes, reserved before each row so that nothing inside it has to
+    // grow the buffer (rrdr_output_reserve()). With objectsrows every value repeats its
+    // dimension name, JSON-escaped (buffer_json_escaped_length_max()).
+    size_t name_bytes = 0;
+    if(unlikely(options & RRDR_OPTION_OBJECTSROWS)) {
+        for(c = 0; c < used ; c++) {
+            if(!rrdr_dimension_should_be_exposed(r->od[c], options))
+                continue;
+
+            size_t len = buffer_json_escaped_length_max(string2str(r->dn[c]));
+            if(len > name_bytes) name_bytes = len;
+        }
+        name_bytes = name_bytes + 4;
+    }
+
+    // Numbers print at most NETDATA_DOUBLE_MAX_PRINTED_LENGTH; the in-place printers ask for
+    // DOUBLE_MAX_LENGTH of free space before writing, which one slack per row covers.
+    const size_t row_bytes =
+        DOUBLE_MAX_LENGTH +
+        2 + pre_date_len + object_rows_time_len + 4 + RFC3339_MAX_LENGTH + NETDATA_DOUBLE_MAX_PRINTED_LENGTH + post_date_len +
+        MAX(normal_annotation_len, overflow_annotation_len) + post_line_len + 16 +
+        total_number_of_dimensions * (pre_value_len + name_bytes + NETDATA_DOUBLE_MAX_PRINTED_LENGTH + post_value_len);
 
     // for each line in the array
     for(i = start; i != end ;i += step) {
+        if(unlikely(!rrdr_output_reserve(r, wb, row_bytes)))
+            break;
+
         NETDATA_DOUBLE *cn = &r->v[ i * r->d ];
         RRDR_VALUE_FLAGS *co = &r->o[ i * r->d ];
         NETDATA_DOUBLE *ar = &r->ar[ i * r->d ];
@@ -339,8 +358,26 @@ void rrdr2json_v2(RRDR *r, BUFFER *wb) {
             step = -1;
         }
 
+        // The most one row writes, reserved before each row so that nothing inside it has
+        // to grow the buffer (rrdr_output_reserve()): the time, and per exposed dimension a
+        // point of its numbers (value, anomaly rate, annotations, count, hidden) and its
+        // brackets. Unless minified, the point opens on a new indented line; each number is
+        // charged a newline and indentation too, which only BUFFER_JSON_OPTIONS_NEWLINE_ON_ARRAY_ITEMS
+        // would write - the responses do not set it, so that is slack. Numbers print at most
+        // NETDATA_DOUBLE_MAX_PRINTED_LENGTH (integers less); the in-place printers ask for
+        // DOUBLE_MAX_LENGTH of free space before writing, which one slack per row covers.
+        // buffer_print_spaces() writes 4 spaces per level, and the numbers sit 3 levels below this one
+        const size_t indent = (wb->json.options & BUFFER_JSON_OPTIONS_MINIFY) ? 0 : 1 + 4 * ((size_t)wb->json.depth + 3);
+        const size_t numbers = 3 + (send_count ? 1 : 0) + (send_hidden ? 1 : 0);
+        const size_t item_bytes = NETDATA_DOUBLE_MAX_PRINTED_LENGTH + 1 + indent;
+        const size_t point_bytes = (numbers + 1) * item_bytes;
+        const size_t row_bytes = DOUBLE_MAX_LENGTH + RFC3339_MAX_LENGTH + 2 * item_bytes + (size_t)i * point_bytes;
+
         // for each line in the array
         for (i = start; i != end; i += step) {
+            if(unlikely(!rrdr_output_reserve(r, wb, row_bytes)))
+                break;
+
             NETDATA_DOUBLE *cn = &r->v[ i * r->d ];
             NETDATA_DOUBLE *ch = send_hidden ? &r->vh[i * r->d ] : NULL;
             RRDR_VALUE_FLAGS *co = &r->o[ i * r->d ];

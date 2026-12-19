@@ -299,6 +299,7 @@ typedef enum __attribute__((packed)) query_target_cancel {
     QUERY_TARGET_CANCEL_NONE = 0,
     QUERY_TARGET_CANCEL_TIMEOUT,                // the request timeout expired while building the target
     QUERY_TARGET_CANCEL_INTERRUPTED,            // the requester went away (client closed, cloud cancelled)
+    QUERY_TARGET_CANCEL_OUT_OF_MEMORY,          // the query memory budget refused it (target build or admission)
 } QUERY_TARGET_CANCEL;
 
 typedef struct query_target_request {
@@ -475,6 +476,8 @@ typedef struct query_target {
         bool used;                              // when true, this query is currently being used
         bool relative;                          // when true, this query uses relative timestamps
         QUERY_TARGET_CANCEL cancelled;          // set when the build stopped early; the target is incomplete
+        struct query_memory_admission *admission; // while the query runs: the memory reserved for it, grown by
+                                                  // the group-by passes, the cardinality fold and the response
         size_t queries;                         // how many query we have done so far with this QUERY_TARGET - not related to database queries
         struct query_target *prev;
         struct query_target *next;
@@ -668,6 +671,9 @@ RRDINSTANCE_LABELS_REF query_instance_labels_acquire(QUERY_INSTANCE *qi);
 
 void query_target_free(void);
 void query_target_release(QUERY_TARGET *qt);
+
+// what the target's five arrays occupy (they are reserved in the query memory budget as they grow)
+uint64_t query_target_memory_bytes(QUERY_TARGET *qt);
 
 // A target without a host or chart walks the hosts and pins the ones it keeps (see
 // query_scope_foreach_host_pinned()): it waits for rrd_rdlock(), so call it holding no side of the rrd lock and
