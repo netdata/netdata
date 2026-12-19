@@ -148,7 +148,8 @@ static bool journal_first_page(struct rrdengine_journalfile *journal, size_t off
     *position = entries;
     if(!entries) return true;
     uint8_t *start = (uint8_t *)journal->mmap.data + offset;
-    PROTECTED_ACCESS_SETUP(start, (size_t)entries * sizeof(*page), "dbengine journal", "read");
+    const size_t bytes = (size_t)entries * sizeof(*page);
+    PROTECTED_ACCESS_SETUP(start, bytes, "dbengine journal", "read");
     if(!no_signal_received) return false;
     uint32_t lo = 0, hi = entries;
     while(lo < hi) {
