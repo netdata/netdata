@@ -2490,9 +2490,9 @@ static int test_query_target_pins_its_hosts(void) {
 
     // the query keeps the host: it cannot be removed until the query is released
     QUERY_TARGET *qt = query_target_create(&request);
-    QT_PIN_CHECK(qt && qt->nodes.used == 1 && qt->instances.used == 1 && query_instance(qt, 0)->rsa,
-                 "the chart was not queried");
-    QT_PIN_CHECK(!qt || qt->nodes.used != 1 || query_node(qt, 0)->rrdhost != localhost || query_node(qt, 0)->pinned,
+    QT_PIN_CHECK(qt && qt->nodes.used == 1 && qt->instances.used == 1 && qt->query.used == 1 &&
+                 query_instance(qt, 0)->rsa, "the chart was not queried");
+    QT_PIN_CHECK(qt && qt->nodes.used == 1 && query_node(qt, 0)->rrdhost == localhost && query_node(qt, 0)->pinned,
                  "the node of the host does not pin it");
     QT_PIN_CHECK(!host_removable(localhost), "the host can be removed while a query keeps it");
     query_target_release(qt);
@@ -2504,11 +2504,21 @@ static int test_query_target_pins_its_hosts(void) {
     request_nothing.scope_contexts = NULL;  // query_target_create() filled it in from contexts
     request_nothing.contexts = "unittest.qt_host_pin_nothing_matches_this";
     qt = query_target_create(&request_nothing);
-    QT_PIN_CHECK(!qt || qt->nodes.used == 0, "a host with nothing to query was kept");
+    QT_PIN_CHECK(qt && qt->nodes.used == 0, "a host with nothing to query was kept");
     QT_PIN_CHECK(host_removable(localhost), "a host the query did not keep is pinned");
     query_target_release(qt);
 
-    // cancelled before visiting the host: the hosts pinned for the walk are released
+    // out of the scope of the query: not pinned
+    QUERY_TARGET_REQUEST request_other_nodes = request;
+    request_other_nodes.received_ut = 0;
+    request_other_nodes.scope_contexts = NULL;
+    request_other_nodes.scope_nodes = "unittest-no-such-node";
+    qt = query_target_create(&request_other_nodes);
+    QT_PIN_CHECK(qt && qt->nodes.used == 0, "a host out of scope was queried");
+    QT_PIN_CHECK(host_removable(localhost), "a host out of scope is pinned");
+    query_target_release(qt);
+
+    // cancelled while visiting the host, before it made a node: the host is released
     QUERY_TARGET_REQUEST request_cancelled = request;
     request_cancelled.received_ut = 0;
     request_cancelled.scope_contexts = NULL;
@@ -2517,6 +2527,28 @@ static int test_query_target_pins_its_hosts(void) {
     QT_PIN_CHECK(qt && qt->internal.cancelled && qt->nodes.used == 0, "the query was not cancelled before the host");
     QT_PIN_CHECK(host_removable(localhost), "a cancelled query left the host pinned");
     query_target_release(qt);
+
+    // a host being removed (its remover holds the lifetime lock) is left out of the query
+    if(rw_spinlock_trywrite_lock(&localhost->metadata_lifetime_lock)) {
+        QUERY_TARGET_REQUEST request_removing = request;
+        request_removing.received_ut = 0;
+        request_removing.scope_contexts = NULL;
+        qt = query_target_create(&request_removing);
+        QT_PIN_CHECK(qt && qt->nodes.used == 0, "a host being removed was queried");
+        query_target_release(qt);
+
+        // with no host to visit, a cancelled query is still reported as cancelled
+        request_removing = request_cancelled;
+        request_removing.received_ut = 0;
+        request_removing.scope_contexts = NULL;
+        qt = query_target_create(&request_removing);
+        QT_PIN_CHECK(qt && qt->internal.cancelled, "a cancelled query with no host to visit was not reported cancelled");
+        query_target_release(qt);
+
+        rw_spinlock_write_unlock(&localhost->metadata_lifetime_lock);
+    }
+    else
+        QT_PIN_CHECK(false, "the host could not be locked as a remover");
 
 #undef QT_PIN_CHECK
     rrdset_free(st);

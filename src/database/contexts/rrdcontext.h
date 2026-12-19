@@ -308,8 +308,9 @@ typedef struct query_target_request {
     const char *scope_dimensions;
 
     // selecting / filtering metrics to be queried
-    RRDHOST *host;                      // the host to be queried (can be NULL, hosts will be used); the caller keeps
-                                        // it (or the host of st) from being removed until query_target_release()
+    RRDHOST *host;                      // the host to be queried (can be NULL, hosts will be used). The caller MUST
+                                        // keep the effective host (st->rrdhost when st is given) alive from before
+                                        // query_target_create() until query_target_release(): the target keeps it
     RRDCONTEXT_ACQUIRED *rca;           // the context to be queried (can be NULL)
     RRDINSTANCE_ACQUIRED *ria;          // the instance to be queried (can be NULL)
     RRDMETRIC_ACQUIRED *rma;            // the metric to be queried (can be NULL)
@@ -664,6 +665,10 @@ RRDINSTANCE_LABELS_REF query_instance_labels_acquire(QUERY_INSTANCE *qi);
 void query_target_free(void);
 void query_target_release(QUERY_TARGET *qt);
 
+// A target without a host or chart walks the hosts and pins the ones it keeps (see
+// query_scope_foreach_host_pinned()): it waits for rrd_rdlock(), so call it holding no side of the rrd lock and
+// never from a thread an rrd_wrlock() holder can wait on (such as the ACLK sync event loop), and release the target
+// with query_target_release() on the thread that created it.
 QUERY_TARGET *query_target_create(QUERY_TARGET_REQUEST *qtr);
 
 typedef enum __attribute__((packed)) {
@@ -751,13 +756,11 @@ ssize_t query_scope_foreach_host(SIMPLE_PATTERN *scope_hosts_sp, SIMPLE_PATTERN 
                                   struct query_versions *versions,
                                   char *host_node_id_str);
 
-typedef struct query_scope_pinned_host {
-    RRDHOST *host;
-    bool queryable;                     // matches the hosts pattern too, not only the scope
-    char node_id[UUID_STR_LEN];         // the node id the host was matched with (empty when it has none)
-} QUERY_SCOPE_PINNED_HOST;
-size_t query_scope_hosts_pin_in_scope(SIMPLE_PATTERN *scope_hosts_sp, SIMPLE_PATTERN *hosts_sp, bool queryable_only,
-                                      QUERY_SCOPE_PINNED_HOST **hosts, struct query_versions *versions);
+typedef ssize_t (*foreach_host_pinned_cb_t)(void *data, RRDHOST *host, bool queryable, bool *keep_pin);
+ssize_t query_scope_foreach_host_pinned(SIMPLE_PATTERN *scope_hosts_sp, SIMPLE_PATTERN *hosts_sp,
+                                        foreach_host_pinned_cb_t cb, void *data,
+                                        struct query_versions *versions,
+                                        char *host_node_id_str);
 size_t query_scope_hosts_pin(SIMPLE_PATTERN *scope_hosts_sp, SIMPLE_PATTERN *hosts_sp,
                              RRDHOST ***hosts, struct query_versions *versions);
 void query_scope_hosts_unpin(RRDHOST **hosts, size_t count);

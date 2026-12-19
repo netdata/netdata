@@ -1252,14 +1252,8 @@ static ssize_t query_node_add(void *data, RRDHOST *host, bool queryable_host) {
 
     QUERY_NODE *qn = query_node_allocate(qt, host);
 
-    if(!UUIDiszero(host->node_id)) {
-        if(!qtl->host_node_id_str[0])
-            uuid_unparse_lower(host->node_id.uuid, qn->node_id);
-        else
-            memcpy(qn->node_id, qtl->host_node_id_str, sizeof(qn->node_id));
-    }
-    else
-        qn->node_id[0] = '\0';
+    // the node id the host was matched with (empty when it had none), as its instances are matched
+    memcpy(qn->node_id, qtl->host_node_id_str, sizeof(qn->node_id));
 
     // is the chart given valid?
     if(unlikely(qtl->st && (!qtl->st->rrdcontexts.rrdinstance || !qtl->st->rrdcontexts.rrdcontext))) {
@@ -1322,6 +1316,22 @@ static ssize_t query_node_add(void *data, RRDHOST *host, bool queryable_host) {
     }
 
     return 1;
+}
+
+// query_node_add() for query_scope_foreach_host_pinned(): a node kept for the host owns its pin until
+// query_target_release() (also when the walk stops, cancelled, after the node was made)
+static ssize_t query_node_add_pinned(void *data, RRDHOST *host, bool queryable_host, bool *keep_pin) {
+    QUERY_TARGET *qt = ((QUERY_TARGET_LOCALS *)data)->qt;
+
+    uint32_t node = qt->nodes.used;
+    ssize_t ret = query_node_add(data, host, queryable_host);
+
+    if(qt->nodes.used > node) {
+        query_node(qt, node)->pinned = true;
+        *keep_pin = true;
+    }
+
+    return ret;
 }
 
 void query_target_generate_name(QUERY_TARGET *qt) {
@@ -1554,43 +1564,15 @@ QUERY_TARGET *query_target_create(QUERY_TARGET_REQUEST *qtr) {
     else {
         // The query keeps the hosts it uses (raw pointers, and references to their contexts, instances and charts)
         // until it is released, so it pins them: a host being removed is left out, and a host the query keeps
-        // cannot be removed under it. The walk runs with no lock held, over the hosts pinned in scope.
-        QUERY_SCOPE_PINNED_HOST *hosts;
-        size_t count = query_scope_hosts_pin_in_scope(qt->nodes.scope_pattern, qt->nodes.pattern, false,
-                                                      &hosts, &qt->versions);
+        // cannot be removed under it.
+        query_scope_foreach_host_pinned(qt->nodes.scope_pattern, qt->nodes.pattern,
+                                        query_node_add_pinned, &qtl,
+                                        &qt->versions,
+                                        qtl.host_node_id_str);
 
-        // no host to visit: still report a cancellation, as visiting one would
-        if(!count)
+        // no node: maybe no host was visited, so report a cancellation as visiting one would
+        if(!qt->nodes.used)
             query_target_build_cancelled(&qtl, true);
-
-        size_t i = 0;
-        while(i < count) {
-            QUERY_SCOPE_PINNED_HOST *ph = &hosts[i++];
-            RRDHOST *h = ph->host;
-
-            // the node id the host was matched with, also for matching its instances
-            memcpy(qtl.host_node_id_str, ph->node_id, sizeof(qtl.host_node_id_str));
-
-            uint32_t node = qt->nodes.used;
-            ssize_t ret = query_node_add(&qtl, h, ph->queryable);
-
-            // a node kept for the host owns the pin until query_target_release()
-            if(qt->nodes.used > node)
-                query_node(qt, node)->pinned = true;
-            else
-                rrdhost_pin_release(h);
-
-            // a negative return stops the walk (cancelled)
-            if(ret < 0)
-                break;
-        }
-
-        // the hosts not visited
-        while(i < count)
-            rrdhost_pin_release(hosts[i++].host);
-
-        freez(hosts);
-        qtl.host_node_id_str[0] = '\0';
     }
 
     // a cancelled target is incomplete: callers get it back marked, and rrd2rrdr() does not execute it
