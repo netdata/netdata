@@ -11,8 +11,8 @@ conformance suite. Netdata supplies contexts metadata, paged retained samples, t
 consumers. Keep that library boundary intact when changing its physical repository layout.
 
 Before changing frontend/evaluator/C ABI/accounting behavior or claiming compatibility, read
-[the conformance workflow](../../../.agents/skills/tests-promql-conformance/SKILL.md), the affected contracts and
-qualification cohorts. Use the Netdata root's review and approval rules; source moves do not requalify historical binaries.
+[the conformance workflow](../../../.agents/skills/tests-promql-conformance/SKILL.md) and the affected contracts.
+Use the Netdata root's review and approval rules; source moves do not requalify historical binaries.
 
 ## Runtime contracts
 
@@ -51,6 +51,7 @@ Run these from this directory:
 - C programs: the conformance command compiles and runs them against the dev-profile static library
   (`tests/promql-conformance/test_c_programs.py`). To check a library built another way, give it to
   `tests/promql-conformance/c_embedding.py --library <.a> --link-libraries '<native libs>'`; it builds none itself.
-- Differential qualification: follow tests/promql-conformance/README.md and its pinned original-source inputs.
+- Everything else about the conformance harness (inputs, reading a failure, adding a case, the known
+  differences): [the guide](tests/promql-conformance/README.md). It needs pytest 9.0 or later.
 
 Use installed toolchains. Do not install another toolchain implicitly or change production services for validation.
