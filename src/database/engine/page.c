@@ -903,7 +903,10 @@ void pgd_copy_to_extent(PGD *pg, uint8_t *dst, uint32_t dst_size)
     // it counts and changes the page state
     internal_fatal(!(pg->states & PGD_STATE_SCHEDULED_FOR_FLUSHING),
                    "Copying to extent a page that is not scheduled for flushing");
-    internal_fatal(pgd_extent_size(pg) != dst_size, "Wrong disk footprint size requested (need %u, available %u)",
+    // a gorilla chain may have grown since it was sized, when a collector still appends at shutdown:
+    // gorilla_writer_serialize() then ends the copy at the last buffer that fits
+    internal_fatal(pg->type == RRDENG_PAGE_TYPE_GORILLA_32BIT ? pgd_extent_size(pg) < dst_size : pgd_extent_size(pg) != dst_size,
+                   "Wrong disk footprint size requested (need %u, available %u)",
                    pgd_extent_size(pg), dst_size);
 
     switch (pg->type) {
