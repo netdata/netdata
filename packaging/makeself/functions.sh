@@ -59,13 +59,13 @@ cache_path() {
   # (.github/scripts/get-static-cache-key.sh) hashes every job except the netdata build and checks (70, 80, 81), all of
   # build-static.sh (here only TUNING_FLAGS) and the builder image's packages.
   local makeself="${NETDATA_SOURCE_PATH}/packaging/makeself"
-  local id f
+  local id
+  # Per-file digests with relative names, so moving text between files or renaming one changes the identity.
   id="$(
     (
-      printf '%s\n' "${TUNING_FLAGS:-}"
-      for f in "${makeself}"/jobs/[0-6][0-9]-*.sh "${makeself}/bundled-packages.version" "${makeself}/functions.sh"; do
-        cat "${f}" || exit 1
-      done
+      cd "${makeself}" &&
+        printf '%s\n' "${TUNING_FLAGS:-}" &&
+        sha256sum jobs/[0-6][0-9]-*.sh bundled-packages.version functions.sh
     ) | sha256sum | cut -c 1-12
   )" || return 1
   echo "${NETDATA_SOURCE_PATH}/artifacts/cache/${BUILDARCH}/${id}/${key}"
