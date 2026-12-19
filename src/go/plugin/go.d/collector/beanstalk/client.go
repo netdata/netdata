@@ -8,6 +8,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/socket"
@@ -115,6 +116,11 @@ func (c *beanstalkClient) connect() error {
 }
 
 func (c *beanstalkClient) disconnect() error {
+	// Command sets separate write and read deadlines. Bound the final quit
+	// to one second in total even if the server never closes its side.
+	if sock, ok := c.client.(*socket.Socket); ok {
+		sock.Timeout = 500 * time.Millisecond
+	}
 	_, _, _ = c.query(cmdQuit)
 	return c.client.Disconnect()
 }

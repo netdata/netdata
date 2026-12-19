@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/logger"
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/socket"
@@ -67,7 +68,7 @@ func TestCollector_Init(t *testing.T) {
 func TestCollector_Collect(t *testing.T) {
 	// Exercise the real socket, command framing, YAML decoders and connection reuse.
 	c := New()
-	c.Address = serveFixtures(t)
+	c.Address = serveFixtures(t, false)
 	t.Cleanup(func() { c.Cleanup(context.Background()) })
 	require.NoError(t, c.Init(t.Context()))
 	require.NoError(t, c.Check(t.Context()))
@@ -179,6 +180,19 @@ func TestCollector_AbortAndRecover(t *testing.T) {
 	assert.Equal(t, 2, srv.disconnects)
 }
 
+func TestCollector_CleanupStalledQuit(t *testing.T) {
+	c := New()
+	c.Address = serveFixtures(t, true)
+	c.Timeout = confopt.Duration(time.Minute)
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	require.NoError(t, c.Check(t.Context()))
+
+	// The peer waits for the client to close. Its read deadline expires first
+	// if quit uses the configured request timeout.
+	c.Cleanup(t.Context())
+}
+
 func TestCollector_CanceledTubeQuery(t *testing.T) {
 	c, srv := testCollector(t, "*")
 	ctx, cancel := context.WithCancel(t.Context())
@@ -237,7 +251,7 @@ func samples(c *Collector) map[string]map[string]float64 {
 	return out
 }
 
-func serveFixtures(t *testing.T) string {
+func serveFixtures(t *testing.T, stallQuit bool) string {
 	t.Helper()
 	replies := fixtureReplies(t)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -253,7 +267,17 @@ func serveFixtures(t *testing.T) string {
 		sc := bufio.NewScanner(conn)
 		for sc.Scan() {
 			if sc.Text() == "quit" {
-				done <- nil
+				if stallQuit {
+					if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+						done <- err
+						return
+					}
+					if sc.Scan() {
+						done <- errors.New("unexpected command after quit")
+						return
+					}
+				}
+				done <- sc.Err()
 				return
 			}
 			reply, ok := replies[sc.Text()]
