@@ -309,8 +309,8 @@ typedef struct query_target_request {
 
     // selecting / filtering metrics to be queried
     RRDHOST *host;                      // the host to be queried (can be NULL, hosts will be used). The caller MUST
-                                        // keep the effective host (st->rrdhost when st is given) alive from before
-                                        // query_target_create() until query_target_release(): the target keeps it
+                                        // keep this host and st->rrdhost (when st is given, it is the one queried)
+                                        // alive from before query_target_create() until query_target_release()
     RRDCONTEXT_ACQUIRED *rca;           // the context to be queried (can be NULL)
     RRDINSTANCE_ACQUIRED *ria;          // the instance to be queried (can be NULL)
     RRDMETRIC_ACQUIRED *rma;            // the metric to be queried (can be NULL)
