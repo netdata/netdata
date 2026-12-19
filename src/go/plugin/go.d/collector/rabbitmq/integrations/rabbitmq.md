@@ -27,7 +27,7 @@ Monitor a RabbitMQ cluster through its management API: the messages, connections
 One job covers the whole cluster, because the management API of any node reports all nodes, virtual hosts, and queues. Monitor each cluster with one job, not each of its nodes.
 
 
-Every time Netdata collects data, it sends three requests to the RabbitMQ management API, on port 15672 by default: `GET /api/overview` for the cluster totals, `GET /api/nodes` for the nodes and their cluster links, and `GET /api/vhosts` for the virtual hosts. With `collect_queues_metrics` enabled, it also sends `GET /api/queues`. When a job starts, it sends `GET /api/whoami` to check the user and, if the user has the `administrator` tag, `GET /api/definitions` for the cluster ID and name. Netdata only reads and changes nothing in RabbitMQ.
+Every time Netdata collects data, it sends three requests to the RabbitMQ management API, on port 15672 by default: `GET /api/overview` for the cluster totals, `GET /api/nodes` for the nodes and their cluster links, and `GET /api/vhosts` for the virtual hosts. With `collect_queues_metrics` enabled, it also sends `GET /api/queues`. When a job starts, it sends `GET /api/whoami` to check the user and, if the user has the `administrator` tag, `GET /api/global-parameters/internal_cluster_id` for the cluster ID. The cluster name comes from the first `/api/overview` response of the job. Netdata only reads and changes nothing in RabbitMQ.
 
 It logs in with HTTP basic authentication, by default as the `guest` user with the password `guest`, or with a bearer token that the RabbitMQ OAuth 2.0 plugin accepts.
 
@@ -40,7 +40,7 @@ This collector supports collecting metrics from multiple instances of this integ
 |---|---|
 | RabbitMQ user with the `monitoring` tag | Always. See Prerequisites. |
 | A permission entry of the user in each virtual host, even with empty patterns | For queue charts. RabbitMQ lists only the queues of the virtual hosts in which the user has permissions. |
-| The `administrator` tag instead of `monitoring` | For the values of the `cluster_id` and `cluster_name` labels. |
+| The `administrator` tag instead of `monitoring` | For the value of the `cluster_id` label. |
 | Read access of the `netdata` user to the files in `bearer_token_file`, `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
 
 
@@ -73,8 +73,6 @@ Both rules can also match other ports of RabbitMQ, such as the AMQP port 5672 or
 Netdata sends three requests every second by default, four with queue metrics. RabbitMQ updates most of these statistics every 5 seconds (`collect_statistics_interval`), so with `update_every: 5` the charts lose little detail and RabbitMQ answers a fifth of the requests.
 
 The response of `/api/queues` grows by roughly 1 KB with every queue, and every queue adds three charts. With thousands of queues, building the response costs RabbitMQ noticeable CPU, and it can take longer than `timeout`. Enable `collect_queues_metrics` only when you need queue charts.
-
-For a user with the `administrator` tag, the job also downloads the definitions of the whole broker once when it starts. They grow with the number of users, queues, exchanges, and bindings, and must arrive within `timeout`, or the job fails to start. On a large broker, increase `timeout`, or use a user with the `monitoring` tag.
 
 
 ## Setup
@@ -132,7 +130,7 @@ In a cluster, the other nodes need at least the `rabbitmq_management_agent` plug
 
 4. Set `username` and `password` in the job.
 
-For the values of the `cluster_id` and `cluster_name` labels, the user needs the `administrator` tag instead of `monitoring`. That tag gives full control of RabbitMQ, including its users and permissions.
+For the value of the `cluster_id` label, the user needs the `administrator` tag instead of `monitoring`. That tag gives full control of RabbitMQ, including its users and permissions.
 
 
 
@@ -178,7 +176,7 @@ Netdata adds the API paths, such as `/api/overview`, to this URL. A URL with a p
 <a id="option-target-timeout"></a>
 ##### timeout
 
-With many queues and `collect_queues_metrics` enabled, `/api/queues` can take longer than the default. So can `/api/definitions`, which a job whose user has the `administrator` tag reads when it starts.
+With many queues and `collect_queues_metrics` enabled, `/api/queues` can take longer than the default.
 
 
 <a id="option-auth-bearer-token-file"></a>
@@ -389,8 +387,8 @@ Labels:
 
 | Label      | Description     |
 |:-----------|:----------------|
-| cluster_id | ID that RabbitMQ assigns to the cluster. `[none]` when the user has no `administrator` tag, and `unknown` when the definitions of RabbitMQ do not include it, as on RabbitMQ 4.4. |
-| cluster_name | Name of the cluster, set with `rabbitmqctl set_cluster_name`. `[none]` when the user has no `administrator` tag, and `unset` when the name was never set. |
+| cluster_id | ID that RabbitMQ assigns to the cluster. `[none]` when the user has no `administrator` tag, and `unknown` on RabbitMQ before 3.8.3, which has no cluster ID. |
+| cluster_name | Name of the cluster, set with `rabbitmqctl set_cluster_name`. Without it, each node reports a default built from its own node name and host name, such as `rabbit@host1.example.com`, so jobs pointed at different nodes report different names. |
 
 Metrics:
 
@@ -412,8 +410,8 @@ Labels:
 
 | Label      | Description     |
 |:-----------|:----------------|
-| cluster_id | ID that RabbitMQ assigns to the cluster. `[none]` when the user has no `administrator` tag, and `unknown` when the definitions of RabbitMQ do not include it, as on RabbitMQ 4.4. |
-| cluster_name | Name of the cluster, set with `rabbitmqctl set_cluster_name`. `[none]` when the user has no `administrator` tag, and `unset` when the name was never set. |
+| cluster_id | ID that RabbitMQ assigns to the cluster. `[none]` when the user has no `administrator` tag, and `unknown` on RabbitMQ before 3.8.3, which has no cluster ID. |
+| cluster_name | Name of the cluster, set with `rabbitmqctl set_cluster_name`. Without it, each node reports a default built from its own node name and host name, such as `rabbit@host1.example.com`, so jobs pointed at different nodes report different names. |
 | node | Name of the RabbitMQ node, such as `rabbit@host1`. |
 
 Metrics:
@@ -441,8 +439,8 @@ Labels:
 
 | Label      | Description     |
 |:-----------|:----------------|
-| cluster_id | ID that RabbitMQ assigns to the cluster. `[none]` when the user has no `administrator` tag, and `unknown` when the definitions of RabbitMQ do not include it, as on RabbitMQ 4.4. |
-| cluster_name | Name of the cluster, set with `rabbitmqctl set_cluster_name`. `[none]` when the user has no `administrator` tag, and `unset` when the name was never set. |
+| cluster_id | ID that RabbitMQ assigns to the cluster. `[none]` when the user has no `administrator` tag, and `unknown` on RabbitMQ before 3.8.3, which has no cluster ID. |
+| cluster_name | Name of the cluster, set with `rabbitmqctl set_cluster_name`. Without it, each node reports a default built from its own node name and host name, such as `rabbit@host1.example.com`, so jobs pointed at different nodes report different names. |
 | node | Name of the RabbitMQ node, such as `rabbit@host1`. |
 | peer | Name of the other node of the link. |
 
@@ -461,8 +459,8 @@ Labels:
 
 | Label      | Description     |
 |:-----------|:----------------|
-| cluster_id | ID that RabbitMQ assigns to the cluster. `[none]` when the user has no `administrator` tag, and `unknown` when the definitions of RabbitMQ do not include it, as on RabbitMQ 4.4. |
-| cluster_name | Name of the cluster, set with `rabbitmqctl set_cluster_name`. `[none]` when the user has no `administrator` tag, and `unset` when the name was never set. |
+| cluster_id | ID that RabbitMQ assigns to the cluster. `[none]` when the user has no `administrator` tag, and `unknown` on RabbitMQ before 3.8.3, which has no cluster ID. |
+| cluster_name | Name of the cluster, set with `rabbitmqctl set_cluster_name`. Without it, each node reports a default built from its own node name and host name, such as `rabbit@host1.example.com`, so jobs pointed at different nodes report different names. |
 | vhost | Name of the virtual host. |
 
 Metrics:
@@ -482,8 +480,8 @@ Labels:
 
 | Label      | Description     |
 |:-----------|:----------------|
-| cluster_id | ID that RabbitMQ assigns to the cluster. `[none]` when the user has no `administrator` tag, and `unknown` when the definitions of RabbitMQ do not include it, as on RabbitMQ 4.4. |
-| cluster_name | Name of the cluster, set with `rabbitmqctl set_cluster_name`. `[none]` when the user has no `administrator` tag, and `unset` when the name was never set. |
+| cluster_id | ID that RabbitMQ assigns to the cluster. `[none]` when the user has no `administrator` tag, and `unknown` on RabbitMQ before 3.8.3, which has no cluster ID. |
+| cluster_name | Name of the cluster, set with `rabbitmqctl set_cluster_name`. Without it, each node reports a default built from its own node name and host name, such as `rabbit@host1.example.com`, so jobs pointed at different nodes report different names. |
 | node | Node that hosts the queue, for a replicated queue its leader. The queue gets new charts when it moves to another node. |
 | vhost | Name of the virtual host. |
 | queue | Name of the queue. |
@@ -775,11 +773,11 @@ The server at `url` answers with JSON, but without the user that RabbitMQ report
 Set `url` to the address and port of the RabbitMQ management API.
 
 
-#### user '`username`' has no 'administrator' tag: the cluster_id and cluster_name labels stay empty
+#### user '`username`' has no 'administrator' tag: the cluster_id label stays empty
 
 **Cause**
 
-The user cannot read the definitions that hold the cluster ID and name. Netdata collects all metrics, and the two labels show `[none]`.
+Only a user with the `administrator` tag can read the cluster ID. Netdata collects all metrics, and the `cluster_id` label shows `[none]`.
 
 
 **Fix**
