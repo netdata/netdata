@@ -674,6 +674,12 @@ if (usec) {
 
 ### Layout Control
 
+The dashboard uses column keys as headings by default. To display the column `name` instead, set
+`show_ids` to `false` at the response root. Keep the keys stable for consumers such as
+`default_sort_column`. Read each cell using the column's `index`, even when the column is hidden.
+Use `visible` for the initial view. Saved column settings can override it, and row details can
+show hidden diagnostics.
+
 ```json
 {
   "unique_key": true,         // Row identifier (exactly one required)
@@ -755,9 +761,37 @@ styling. This example places it at index 2:
 The cell renderer supports `critical`; `error` is not a styling severity. Source health strings and table
 styling are separate contracts.
 
+### Historical Charts for a Row
+
+Set `row_charts` at the root of a table data response to offer **View charts** in row details.
+The dashboard opens historical charts on the node that supplied the row. Each displayed series
+is filtered by one exact chart label. The existing time window and drawer controls apply.
+
+```json
+"row_charts": {
+  "label": "jvm_id",
+  "column": "ID",
+  "contexts_column": "ChartContexts",
+  "title_column": "Workload"
+}
+```
+
+- `label` names a chart label exactly as published. `column` identifies the cell containing its
+  string value. Choose a stable label that uniquely identifies the history on this node.
+- `contexts_column` names an array column. Supply the published contexts in display order,
+  for example `["jvm.heap_used", "jvm.platform_threads"]`. A dummy column keeps these IDs out
+  of the table and details. Use null when the row has no history.
+- `title_column` optionally supplies the display name. The drawer uses the label value as a
+  fallback. Use only values suitable for dashboard URLs in both title and filter fields.
+- The label key, value and context IDs must each contain 1–128 ASCII letters, digits, dots,
+  underscores or hyphens. The dashboard accepts 1–16 distinct contexts. If the node, filter or
+  context list is missing or invalid, the action is unavailable. Never widen a missing filter.
+- Use response column keys, as for `row_links`. Keep the declaration on full data responses.
+  Data-only updates reuse it. Older dashboards ignore the declaration.
+
 ### Row Links and Comparisons
 
-A table data response, Log Explorer format included, may declare two row-level actions. Both are optional; consumers
+A table data response, Log Explorer format included, may declare two other row-level actions. Both are optional; consumers
 without support ignore them.
 
 - **Row links**: the response root's `row_links` array offers, on every row, an action that opens another Function of

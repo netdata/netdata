@@ -859,3 +859,424 @@ modules:
                 - name: min
                 - name: avg
                 - name: max
+  - meta:
+      plugin_name: apps.plugin
+      module_name: jvm
+      monitored_instance:
+        name: Java Virtual Machine
+        link: "https://openjdk.org/"
+        categories:
+          - data-collection.applications
+        icon_filename: java.svg
+      related_resources:
+        integrations:
+          list: []
+      info_provided_to_referring_integrations:
+        description: ""
+      keywords:
+        - java
+        - jvm
+        - hotspot
+        - perfdata
+        - garbage collection
+    overview:
+      data_collection:
+        metrics_description: |
+          Monitor Java heap use, garbage collections, platform threads and class loading on Linux.
+
+          Compare estimated heap use with resident memory before and after collections. A JVM can release objects
+          while its resident memory stays flat. Continued heap growth warrants investigation but cannot prove a leak.
+          Collection frequency alone cannot tell you how long requests waited.
+        method_description: |
+          `apps.plugin` finds running processes named `java` and reads the HotSpot performance data file mapped
+          by each eligible JVM. An isolated reader decodes the measurements. The collector does not attach to the
+          JVM, load a Java agent or require a management port.
+
+          For standalone JVMs, the collector can display the JAR filename without its extension,
+          the short main class name or the module name. For example, `orders-api.jar` appears as
+          `orders-api`. These application names can contain business or customer identifiers.
+          They are visible to chart readers and may be retained and streamed with chart labels.
+          The collector selects the apparent launch target from the visible command line and strips
+          the path from JAR names. Options supplied through the environment can change which target
+          Java actually runs. Treat the name as a hint.
+      supported_platforms:
+        include: [Linux]
+        exclude: []
+      multi_instance: true
+      additional_permissions:
+        description: |
+          Use the packaged permissions for `apps.plugin`. Keep `apps-jvm-reader` in the same root-owned
+          plugin directory without setuid or file capabilities. Never grant the reader extra privileges.
+      default_behavior:
+        auto_detection:
+          description: |
+            On supported Linux x86-64 hosts, `apps.plugin` automatically discovers non-root JVMs.
+            This also applies after an upgrade if you have no explicit JVM setting. To opt out, set
+            `jvm = no` in `[plugin:apps]` before upgrading or restart the Agent after changing the setting.
+            The JVM charts and the JVM entry in Live stay hidden until the first eligible process appears.
+            If the collector cannot read its performance data, use the coverage charts and Live to see why.
+
+            After the last eligible JVM exits, the host charts and Live entry remain available for at least
+            30 seconds to cover short restarts. A complete scan must confirm that no eligible JVM remains.
+            Monitoring resumes automatically when another JVM starts.
+
+            A verified system service or Docker primary can report on the first scan. Other JVMs,
+            including processes behind shell wrappers and competing primary candidates, need three
+            consecutive sightings. An incomplete scan cannot assign a new stable service or container history.
+        limits:
+          description: |
+            Use a Linux host Agent running as a non-root service account with local procfs. Host prefixes
+            and root-owned JVMs are excluded. Renamed launchers can be missed. The reader needs
+            `close_range`, `execveat` and seccomp filter support. Automatic collection has been tested
+            on Linux x86-64. On Linux AArch64, collection is experimental and requires `jvm = yes`.
+            Other architectures are unsupported.
+
+            Tested JVMs include HotSpot on Temurin 8, 11, 17, 21 and 25. Heap and collection measurements
+            require recognized Serial, Parallel or G1 layouts. Other collectors can still provide thread and class counts.
+
+            Up to 64 candidates can be read per scan, with 64 active chart histories and up to 128 distinct
+            histories admitted per rolling hour per plugin run. A partial scan or exhausted capacity can delay a chart.
+            Check `jvm.coverage`, `jvm.discovery`, `jvm.reader` and `jvm.omissions` before interpreting gaps.
+            If the reader is online again, look for increases in `jvm.reader_failures` around the gap.
+            Each failed worker pair counts once, even if the other pair stayed online. The counts reset
+            when `apps.plugin` restarts. A JVM restart alone does not reset them.
+
+            Timeouts include the one-second startup and 350 ms read deadlines. Startup counts other
+            launch or handshake failures. Exits include unexpected worker disconnects. Invalid replies
+            are malformed or mismatched messages. Transport counts other local communication errors.
+        performance_impact:
+          description: |
+            The plugin reuses its process scan. When JVMs are present it uses up to two worker pairs.
+            Under output pressure it can drop JVM updates. A rising output count indicates lost updates.
+    setup:
+      prerequisites:
+        list:
+          - title: Check the host Agent installation
+            description: |
+              Install matching versions of the Agent, `apps.plugin` and `apps-jvm-reader`. Check that
+              `apps.plugin` is enabled and that the Processes view works. Changing the JVM setting does
+              not enable a disabled plugin. You do not need to restart your Java applications.
+      configuration:
+        file:
+          name: netdata.conf
+          section_name: "[plugin:apps]"
+          description: "Restart the Netdata Agent after changing this host setting."
+        options:
+          description: ""
+          folding:
+            title: ""
+            enabled: false
+          list:
+            - name: jvm
+              description: Monitor eligible JVMs on this host. Set to `no` to stop JVM collection while keeping process charts.
+              default_value: "yes on Linux x86-64 hosts without a host prefix, no elsewhere"
+              required: false
+        examples:
+          folding:
+            enabled: false
+            title: ""
+          list:
+            - name: Disable JVM monitoring
+              description: Use this setting to opt out while keeping ordinary process monitoring enabled.
+              config: |
+                [plugin:apps]
+                    jvm = no
+    troubleshooting:
+      errors:
+        list:
+          - error: No JVM charts appear
+            cause: Collection is disabled, the host is unsupported or discovery has found no eligible processes.
+            fix: |
+              Check the effective `[plugin:apps]` setting, architecture, host prefix and kernel support.
+              Restart the Agent after changing the setting or correcting a platform restriction.
+              An older Agent that does not supply the JVM setting leaves collection off.
+              In Processes, look for a non-root process named `java`. Without one, the Agent can hide both
+              the JVM charts and the JVM entry in Live. If the coverage charts appear, check discovery and
+              open the JVM table in Live to inspect the last read for each candidate.
+          - error: Access denied when opening the JVM table
+            cause: The request lacks a signed identity for this Space or permission to view sensitive data.
+            fix: |
+              Sign in to the Space that contains the node with an account that can view sensitive data.
+              This permission controls the table. The chart data is collected independently.
+          - error: No file
+            cause: The collector could not find a usable performance data file.
+            fix: |
+              Check that the JVM exposes shared HotSpot performance data. For a service with a private temporary
+              directory, check its own view of the directory. An absent file alone cannot identify the cause.
+          - error: Denied
+            cause: The installed plugin cannot access the process or its data.
+            fix: Check the packaged apps.plugin permissions and host procfs restrictions. Leave the reader unprivileged.
+          - error: Timed out
+            cause: The reader did not finish a measurement within 350 ms.
+            fix: |
+              Check whether the next update succeeds. If timeouts recur, compare the affected periods
+              with host load and VM pauses. An isolated timeout can clear automatically.
+          - error: Reader exited
+            cause: A JVM monitoring worker exited or its connection closed during a read.
+            fix: |
+              Check that collection resumes. If exits recur, check the Agent and system logs for
+              worker failures. The Java process may still be running.
+          - error: Invalid response
+            cause: The collector rejected a reply or an inconsistent sample.
+            fix: |
+              Check that the plugin and reader came from the same package and look for clock changes
+              around the gap. A malformed performance data file is reported separately.
+          - error: Channel error
+            cause: The collector could not exchange a request or result with a monitoring worker.
+            fix: Check whether collection recovers and inspect the Agent logs for resource limits if errors continue.
+          - error: The reader is restarting or incompatible
+            cause: The reader is missing, could not start or uses a different protocol version.
+            fix: |
+              Reinstall the matching apps package and verify the owner and permissions of the plugin directory and reader.
+              The plugin retries after a repair without restarting the Agent. A restricted runtime can block startup.
+          - error: A JVM has thread data but no heap chart
+            cause: The heap layout is incomplete or unsupported.
+            fix: Open the JVM row and check Heap status. Use available thread and class charts independently.
+    metrics:
+      folding:
+        title: Metrics
+        enabled: false
+      description: |
+        To compare JVMs, group each runtime chart by the `jvm_id` label. Averages across JVMs can hide
+        a growing heap and make start times misleading. Filter by one ID and match it to the ID in the
+        JVM row details to find the PID and calendar start time.
+
+        Different processes can have the same name. Some launch options require a known JVM version.
+        Generic names such as `app.jar` and `Main`, launch targets hidden in argument files and
+        unsupported command lines can leave `jvm_name` unset. Use `jvm_id` to distinguish replicas.
+
+        A JVM admitted under a verified systemd service key can keep its history across restarts.
+        If discovery is incomplete, a JVM can receive a process key instead. Restarting `apps.plugin`
+        can then assign a service key to the same running JVM. Check the process start time before
+        treating a change of ID as a JVM restart. A new Docker ID starts a separate history even when
+        the container name stays the same.
+
+        An unavailable reading leaves a gap. Netdata can interpolate across gaps. Standard incremental rates can
+        show zero or a misleading increase across a JVM replacement. Compare the process start time before
+        interpreting collection rates around a restart. Older streaming receivers can place samples at receipt time.
+      availability: []
+      scopes:
+        - name: JVM
+          description: |
+            Each monitored JVM has a separate history identified by `jvm_id`.
+          labels:
+            - name: jvm_id
+              description: Opaque workload key shared with the JVM table.
+            - name: service_name
+              description: System service name when available.
+            - name: container_name
+              description: Docker container name when available.
+            - name: image
+              description: Docker image when available.
+            - name: jvm_name
+              description: Optional application name derived from a standalone JVM's launch target.
+          metrics:
+            - name: jvm.heap_used
+              description: Estimated heap used across verified spaces.
+              unit: bytes
+              chart_type: line
+              dimensions:
+                - name: estimated
+            - name: jvm.collections
+              description: Young and full garbage collections per second.
+              unit: collections/s
+              chart_type: line
+              dimensions:
+                - name: young
+                - name: full
+            - name: jvm.g1_concurrent_phases
+              description: G1 concurrent phases per second, separate from young and full collections.
+              unit: phases/s
+              chart_type: line
+              dimensions:
+                - name: phases
+            - name: jvm.platform_threads
+              description: Live platform threads. Excludes virtual threads.
+              unit: threads
+              chart_type: line
+              dimensions:
+                - name: live
+            - name: jvm.classes_loaded
+              description: Classes loaded since the process started, including shared classes.
+              unit: classes
+              chart_type: line
+              dimensions:
+                - name: loaded
+            - name: jvm.process_start_time
+              description: Seconds after host boot when this JVM started. A change marks a replacement. See Started in the JVM table for the date and time.
+              unit: seconds
+              chart_type: line
+              dimensions:
+                - name: started
+        - name: host
+          description: Coverage and availability of JVM monitoring across this host.
+          labels: []
+          metrics:
+            - name: jvm.coverage
+              description: Detected JVMs by monitoring status.
+              unit: JVMs
+              chart_type: line
+              dimensions:
+                - name: complete
+                - name: partial
+                - name: unavailable
+                - name: waiting
+                - name: excluded
+                - name: expired
+            - name: jvm.discovery
+              description: Completeness of the process inventory and whether it reached the capacity limit.
+              unit: state
+              chart_type: line
+              dimensions:
+                - name: complete
+                - name: partial
+                - name: failed
+                - name: clipped
+            - name: jvm.reader
+              description: Current state of the supervised reader.
+              unit: state
+              chart_type: line
+              dimensions:
+                - name: offline
+                - name: online
+                - name: lost
+                - name: incompatible
+                - name: stopped
+            - name: jvm.reader_failures
+              description: JVM reader failures since plugin start
+              unit: failures
+              chart_type: line
+              dimensions:
+                - name: timeouts
+                - name: exits
+                - name: invalid_replies
+                - name: startup
+                - name: transport
+            - name: jvm.omissions
+              description: Current inventory and admission omissions and cumulative dropped output since plugin start.
+              unit: omissions
+              chart_type: line
+              dimensions:
+                - name: capacity
+                - name: admission
+                - name: output
+    functions:
+      description: Compare JVM memory use and investigate missing measurements on this host.
+      list:
+        - id: jvm
+          function_name: jvm
+          name: JVMs
+          description: |
+            Start with the largest estimated heap and compare it with process RSS. Each bar compares a
+            reading with the largest value in its column. It does not show a percentage of a memory limit.
+            A dash means the measurement is unavailable. Open a row to check individual signals, sample age
+            and chart ownership. A JVM with partial data can still report useful measurements.
+            On dashboards that support row charts, choose **View charts** in the row details to see
+            this JVM's published charts on its node. A service history can span JVM restarts.
+            Check the process start time chart to spot a restart within the selected period.
+          parameters: []
+          returns:
+            description: One row per cached candidate. Unconfirmed rows may have left since the last complete scan.
+            columns:
+              - name: Workload
+                type: string
+                unit: ""
+                description: Service, container, image or standalone application name. Falls back to `java (PID)`.
+              - name: PID
+                type: integer
+                unit: ""
+                description: Host process ID.
+              - name: Status
+                type: string
+                unit: ""
+                description: Collection state or the reason readings or chart publication are unavailable.
+              - name: Heap
+                type: bar-with-integer
+                unit: "bytes"
+                description: Estimated JVM heap in use.
+              - name: RSS
+                type: bar-with-integer
+                unit: "bytes"
+                description: Estimated resident memory of the entire process. The Processes view reads a different Linux RSS counter and can show a different value.
+              - name: Threads
+                type: bar-with-integer
+                unit: ""
+                description: Live platform threads. Excludes virtual threads.
+              - name: Started
+                type: timestamp
+                unit: "ms"
+                description: Process start time estimated from the host boot time and process birth ticks.
+              - name: ID
+                type: string
+                unit: ""
+                visibility: hidden
+                description: Candidate chart key. Match it to the `jvm_id` label and check Admission for history availability.
+              - name: Admission
+                type: string
+                unit: ""
+                visibility: hidden
+                description: Whether the JVM has a chart history or why it is waiting.
+              - name: Read
+                type: string
+                unit: ""
+                visibility: hidden
+                description: Latest read outcome or reason data is unavailable.
+              - name: Sample age
+                type: integer
+                unit: "ms"
+                visibility: hidden
+                description: Elapsed time since the last successful acquisition began.
+              - name: Last read
+                type: timestamp
+                unit: "ms"
+                visibility: hidden
+                description: Time of the last successful observation, if any.
+              - name: Progress
+                type: string
+                unit: ""
+                visibility: hidden
+                description: Whether the optional JVM timer advanced. Unknown means the collector cannot verify progress.
+              - name: Heap status
+                type: string
+                unit: ""
+                visibility: hidden
+                description: Availability of the estimated heap measurement.
+              - name: Young GC status
+                type: string
+                unit: ""
+                visibility: hidden
+                description: Availability of young collection counts.
+              - name: Full GC status
+                type: string
+                unit: ""
+                visibility: hidden
+                description: Availability of full collection counts.
+              - name: G1 phases status
+                type: string
+                unit: ""
+                visibility: hidden
+                description: Availability of G1 concurrent phase counts.
+              - name: Thread status
+                type: string
+                unit: ""
+                visibility: hidden
+                description: Availability of the live platform thread count.
+              - name: Class status
+                type: string
+                unit: ""
+                visibility: hidden
+                description: Availability of the total loaded class count.
+              - name: Rates
+                type: string
+                unit: ""
+                visibility: hidden
+                description: Whether collection counters are establishing a baseline.
+              - name: Chart contexts
+                type: array
+                unit: ""
+                visibility: hidden
+                description: Published chart contexts for this row. Empty when no history is available.
+          performance: Reads a bounded cache without contacting the JVM or opening files.
+          security: Requires signed-in access to the same Space and permission to view sensitive data, as for Processes.
+          availability: Linux host Agents with the preview enabled.
+          require_cloud: true
