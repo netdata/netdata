@@ -304,11 +304,10 @@ void buffer_free(BUFFER *b) {
     freez(b);
 }
 
-void buffer_increase(BUFFER *b, size_t free_size_required) {
-    buffer_overflow_check(b);
-
+// How much a growth to free_size_required free bytes adds to the buffer; 0 when it fits.
+static size_t buffer_growth(BUFFER *b, size_t free_size_required) {
     size_t remaining = b->size - b->len;
-    if(remaining >= free_size_required) return;
+    if(remaining >= free_size_required) return 0;
 
     size_t increase = free_size_required - remaining;
     size_t minimum = 1024;
@@ -317,8 +316,38 @@ void buffer_increase(BUFFER *b, size_t free_size_required) {
     size_t optimal = (b->size > 5 * 1024 * 1024) ? b->size / 2 : b->size;
     if(optimal > increase) increase = optimal;
 
+    return increase;
+}
 
-    b->buffer = reallocz(b->buffer, b->size + increase + sizeof(BUFFER_OVERFLOW_EOF) + 2);
+size_t buffer_capacity_for(BUFFER *b, size_t free_size_required) {
+    size_t increase = buffer_growth(b, free_size_required);
+    return (increase > SIZE_MAX - b->size) ? SIZE_MAX : b->size + increase;
+}
+
+// Grow b so that it has at least free_size_required free bytes.
+// When may_fail is set, a failed allocation leaves b untouched and returns false;
+// otherwise the failure is fatal, as with every z allocator.
+static bool buffer_grow(BUFFER *b, size_t free_size_required, bool may_fail) {
+    buffer_overflow_check(b);
+
+    size_t increase = buffer_growth(b, free_size_required);
+    if(!increase) return true;
+
+    const size_t overhead = sizeof(BUFFER_OVERFLOW_EOF) + 2;
+    if(may_fail) {
+        if(unlikely(increase > SIZE_MAX - overhead - b->size))
+            return false;
+
+        workers_memory_call(WORKERS_MEMORY_CALL_LIBC_REALLOC);
+        char *p = realloc(b->buffer, b->size + increase + overhead);
+        if(unlikely(!p))
+            return false;
+
+        b->buffer = p;
+    }
+    else
+        b->buffer = reallocz(b->buffer, b->size + increase + overhead);
+
     b->size += increase;
 
     if(b->statistics)
@@ -326,6 +355,15 @@ void buffer_increase(BUFFER *b, size_t free_size_required) {
 
     buffer_overflow_init(b);
     buffer_overflow_check(b);
+    return true;
+}
+
+void buffer_increase(BUFFER *b, size_t free_size_required) {
+    buffer_grow(b, free_size_required, false);
+}
+
+bool buffer_try_increase(BUFFER *b, size_t free_size_required) {
+    return buffer_grow(b, free_size_required, true);
 }
 
 // ----------------------------------------------------------------------------
@@ -636,6 +674,57 @@ int buffer_unittest(void) {
     buffer_json_member_add_string(wb, "hello", "world");
     buffer_json_finalize(wb);
     errors += buffer_expect(wb, "{\n    \"hello\":\"world\",\n    \"alpha\":\"this: \\\" is a double quote\",\n    \"object1\":{\n        \"hello\":\"world\"\n    }\n}\n");
+
+    // fallible growth: an impossible size is refused and leaves the buffer intact
+    {
+        const size_t len = wb->len, size = wb->size;
+        const char *data = wb->buffer;
+        if(buffer_try_need_bytes(wb, SIZE_MAX - 16) || wb->len != len || wb->size != size || wb->buffer != data) {
+            fprintf(stderr, "buffer_try_need_bytes() accepted an impossible size or changed the buffer\n");
+            errors++;
+        }
+
+        if(!buffer_try_need_bytes(wb, 1024 * 1024) || wb->size - wb->len < 1024 * 1024 || wb->len != len) {
+            fprintf(stderr, "buffer_try_need_bytes() did not make room for 1 MiB\n");
+            errors++;
+        }
+    }
+
+    // the output reservations rely on buffer_json_escaped_length_max() being an upper bound
+    {
+        const char *strings[] = { "", "plain", "q\"uote\\back", "ctl\x01\x02\n\t\x1f", "utf8 \xce\xb1\xe2\x82\xac\xf0\x9f\x98\x80", };
+        for(size_t i = 0; i < sizeof(strings) / sizeof(strings[0]); i++) {
+            BUFFER *t = buffer_create(0, NULL);
+            buffer_json_strcat(t, strings[i]);
+            if(buffer_strlen(t) > buffer_json_escaped_length_max(strings[i])) {
+                fprintf(stderr, "buffer_json_escaped_length_max() is %zu for a string buffer_json_strcat() writes in %zu bytes\n",
+                        buffer_json_escaped_length_max(strings[i]), buffer_strlen(t));
+                errors++;
+            }
+            buffer_free(t);
+        }
+    }
+
+    // the per-number output reservations rely on this bound (NETDATA_DOUBLE_MAX_PRINTED_LENGTH
+    // is 32; the longest output is 28 - check that, so a regression shows before it matters)
+    {
+        const NETDATA_DOUBLE values[] = {
+            // plain notation: the largest integral part below UINT64_MAX / 10, and long fractions
+            -1844674407370954752.0, -1844674407370955.1234567, -123456789012.1234567, -0.1234567,
+            -0.00000005, 1.0e-300,
+            // exponential notation, at and above UINT64_MAX / 10
+            -1844674407370955161.0, -9.999999999999999999e300, -1.0e308, (NETDATA_DOUBLE)-DBL_MAX,
+        };
+        for(size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+            char buf[DOUBLE_MAX_LENGTH];
+            const int len = print_netdata_double(buf, values[i]);
+            if(len < 0 || len > 28 || len > NETDATA_DOUBLE_MAX_PRINTED_LENGTH) {
+                fprintf(stderr, "print_netdata_double() wrote %d bytes ('%s'), more than "
+                                "the 28 that NETDATA_DOUBLE_MAX_PRINTED_LENGTH relies on\n", len, buf);
+                errors++;
+            }
+        }
+    }
 
     buffer_free(wb);
     return errors;

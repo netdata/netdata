@@ -119,6 +119,14 @@ BUFFER *buffer_create(size_t size, size_t *statistics);
 void buffer_free(BUFFER *b);
 void buffer_increase(BUFFER *b, size_t free_size_required);
 
+// Like buffer_increase(), but a failed allocation returns false and leaves the buffer as it was.
+// For output sized by a request, where running out of memory must not exit the agent.
+bool buffer_try_increase(BUFFER *b, size_t free_size_required);
+
+// The capacity the buffer will have after making room for free_size_required more bytes
+// (its current size when they already fit). Saturates at SIZE_MAX.
+size_t buffer_capacity_for(BUFFER *b, size_t free_size_required);
+
 static inline void buffer_freep(BUFFER **bp) {
     if(bp) buffer_free(*bp);
 }
@@ -138,6 +146,18 @@ ALWAYS_INLINE
 static void buffer_need_bytes(BUFFER *buffer, size_t needed_free_size) {
     if(unlikely(buffer->len + needed_free_size >= buffer->size))
         buffer_increase(buffer, needed_free_size + 1);
+}
+
+// Make room for needed_free_size more bytes without risking a fatal allocation.
+// Returns false, with the buffer unchanged, when the memory cannot be had.
+static inline bool buffer_try_need_bytes(BUFFER *buffer, size_t needed_free_size) {
+    // compared against the free space, so a huge request cannot wrap the sum
+    if(unlikely(needed_free_size >= buffer->size - buffer->len)) {
+        if(unlikely(needed_free_size == SIZE_MAX))
+            return false;
+        return buffer_try_increase(buffer, needed_free_size + 1);
+    }
+    return true;
 }
 
 void buffer_json_initialize(BUFFER *wb, const char *key_quote, const char *value_quote, int depth,
@@ -299,6 +319,21 @@ static void buffer_memcat(BUFFER *wb, const void *mem, size_t bytes) {
     wb->buffer[wb->len] = '\0';
 
     buffer_overflow_check(wb);
+}
+
+
+// The most buffer_json_strcat() writes for txt (without the quotes): control characters
+// become \uXXXX (6), quotes and backslashes are escaped (2), and with BUFFER_JSON_ESCAPE_UTF
+// a 2-4 byte UTF-8 character becomes \uXXXX (at most 3 per byte). For reservations.
+static inline size_t buffer_json_escaped_length_max(const char *txt) {
+    size_t len = 0;
+    for(const unsigned char *t = (const unsigned char *)txt; t && *t; t++) {
+        if(*t < ' ')                        len += 6;
+        else if(*t == '"' || *t == '\\')    len += 2;
+        else if(*t >= 0x80)                 len += 3;
+        else                                len += 1;
+    }
+    return len;
 }
 
 inline
@@ -645,6 +680,13 @@ static void buffer_print_int64_base64(BUFFER *wb, int64_t value) {
 }
 
 #define DOUBLE_MAX_LENGTH (512) // 318 should be enough, including null
+
+// The most print_netdata_double() writes: a sign, up to 19 integral digits, a dot and 7
+// fractional digits (28); or, above UINT64_MAX / 10, 2 digits, a dot, 18 digits and
+// "e+" with a 4-digit exponent (also 28). Rounded up. Callers that reserve output per
+// number use this; buffer_print_netdata_double() still asks for DOUBLE_MAX_LENGTH free
+// before it writes, so a reservation needs that much slack once, not per number.
+#define NETDATA_DOUBLE_MAX_PRINTED_LENGTH (32)
 
 ALWAYS_INLINE
 static void buffer_print_netdata_double(BUFFER *wb, NETDATA_DOUBLE value) {
