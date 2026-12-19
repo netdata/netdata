@@ -14,7 +14,7 @@ def tables(capture):
     lines = ["// SPDX-License-Identifier: GPL-3.0-or-later",
              "// Generated from Prometheus model/histogram/generic.go; see NOTICE.",
              f"// Source commit: {COMMIT}",
-             "// Reproduce with tests/promql-conformance/histogram_bounds.py --capture <verified-capture>.",
+             "// Reproduce with tests/promql-conformance/refresh.py histogram-bounds.",
              "#[rustfmt::skip]",
              "pub(super) const EXPONENTIAL_BOUNDS: [&[u64]; 9] = ["]
     for schema, values in enumerate(table):

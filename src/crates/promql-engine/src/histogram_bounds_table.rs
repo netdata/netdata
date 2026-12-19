@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Generated from Prometheus model/histogram/generic.go; see NOTICE.
 // Source commit: 5241a27fe3c6983549fccc32f6e65917408c63cd
-// Reproduce with tests/promql-conformance/histogram_bounds.py --capture <verified-capture>.
+// Reproduce with tests/promql-conformance/refresh.py histogram-bounds.
 #[rustfmt::skip]
 pub(super) const EXPONENTIAL_BOUNDS: [&[u64]; 9] = [
     // Schema 0.
