@@ -56,8 +56,8 @@ cache_path() {
   # identity. Every dependency recipe counts, not only the key's own: a cached build can embed an earlier dependency
   # (the curl executable links OpenSSL), and this file's helpers shape the links. The recipes are the jobs that run
   # before the netdata job (70); the packaging jobs after it cannot change a dependency. The CI cache key
-  # (.github/scripts/get-static-cache-key.sh) hashes every job except netdata's, all of build-static.sh (here only
-  # TUNING_FLAGS) and the builder image's packages.
+  # (.github/scripts/get-static-cache-key.sh) hashes every job except the netdata build and checks (70, 80, 81), all of
+  # build-static.sh (here only TUNING_FLAGS) and the builder image's packages.
   local makeself="${NETDATA_SOURCE_PATH}/packaging/makeself"
   local id f
   id="$(
