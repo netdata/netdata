@@ -1046,6 +1046,16 @@ impl Plan {
                     || !prepared.preprocessing.visited[selector.0]);
             let root_invariant = prepared.flags().invariants[root_ast.0];
             let dynamic_range = parameter_nodes.iter().any(Option::is_some);
+            // Go evaluates a step-invariant aggregation, parameter included, once at the first
+            // tick of its clock (class N1). Here the window would move its range on later ticks.
+            if per_tick
+                && function != RangeFunction::Numeric(NumericRangeFunction::PredictLinear)
+                && !dynamic_range
+                && grid.steps().is_ok_and(|steps| steps > 1)
+                && step_invariant_parameter(query, prepared, selector, control, account)?
+            {
+                return Err(unsupported().into());
+            }
             let request_maps = if fixed && dynamic_range {
                 0
             } else if fixed && !root_invariant && !per_tick {
@@ -1460,6 +1470,41 @@ fn has_graph_input(
             _ => return Ok(false),
         }
     }
+}
+
+/// Whether `target` sits in a parameter of a step-invariant aggregation. Go never preprocesses
+/// a parameter, so the parameter belongs to the first aggregation above it that is preprocessed.
+fn step_invariant_parameter(
+    query: &CompiledQuery,
+    prepared: &Prepared<'_>,
+    target: NodeId,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<bool, ExecutionError> {
+    let arena = &query.expression.arena;
+    let mut tasks = AccountedVec::new(account, MemoryKind::Workspace);
+    tasks.push((query.expression.root, None));
+    while let Some((node, owner)) = tasks.pop() {
+        control.check()?;
+        account.work(1);
+        if node == target {
+            return Ok(owner.is_some_and(|owner: NodeId| prepared.flags().invariants[owner.0]));
+        }
+        let value = &arena[node].expression;
+        let parameter = match value {
+            Expr::Aggregate { parameter, .. } if owner.is_none() => *parameter,
+            _ => None,
+        };
+        for child in value.children() {
+            let owner = if Some(child) == parameter {
+                Some(node)
+            } else {
+                owner
+            };
+            tasks.push((child, owner));
+        }
+    }
+    Ok(false)
 }
 
 fn plain_time(m: &crate::frontend::ast::SelectorModifiers, offset_ns: i64) -> bool {

@@ -344,8 +344,8 @@ The classes, in short. The description in the file is the full text.
 | `R` | Prometheus's own answer changes from run to run. These cases are not part of the verdict. |
 
 The `E` and `N` classes are engine differences of one kind: the letter and the number only identify a class, and
-there is no `E5` and no `N6`. They wait for a fix in the engine. Class `F` is a limit of the harness: its faults are keyed to
-the storage calls of Prometheus. Class `R` comes from Prometheus.
+there is no `E5` and no `N6`. They wait for a fix in the engine. Class `F` is a limit of the harness: its faults are
+keyed to the storage calls of Prometheus. Class `R` comes from Prometheus.
 
 When a case starts or stops failing, the replay asks the oracle again for that case, up to 24 times
 (`RECHECKS` in `case_lists.py`). A case that passes against one answer of Prometheus and fails against another is
