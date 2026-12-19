@@ -416,6 +416,17 @@ class FamilyTests(unittest.TestCase):
 
 
 class TableTests(unittest.TestCase):
+    def test_a_group_name_survives_the_parallel_plugin(self):
+        # pytest-xdist drops a group whose name holds "]" (its id parsing): bracketed rows then ran in every worker.
+        self.assertEqual(conftest.together("matrix_reader[float]").args, ("matrix_reader(float)",))
+        for test in (test_conformance.test_case_list, test_conformance.test_group,
+                     test_conformance.test_group_by_page_size):
+            for mark in test.pytestmark:
+                for parameter in (mark.args[1] if mark.name == "parametrize" else ()):
+                    for group in parameter.marks:
+                        with self.subTest(test=test.__name__, id=parameter.id):
+                            self.assertNotRegex(group.args[0], r"[\]@]")
+
     def test_a_group_uses_captures_of_one_family(self):
         # F9: a family is what a parallel run keeps in one worker.
         def nothing(run):

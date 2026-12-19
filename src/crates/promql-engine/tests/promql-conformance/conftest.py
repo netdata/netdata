@@ -112,8 +112,12 @@ def go_platform():
 
 
 def together(name):
-    """Mark tests that share a capture or a build, so a parallel run gives them to one worker."""
-    return pytest.mark.xdist_group(name)
+    """Mark tests that share a capture or a build, so a parallel run gives them to one worker.
+
+    pytest-xdist reads the group from the end of the test id, after the last "@", and ignores it when a "]" follows
+    that "@": a name with brackets would leave its tests ungrouped, each worker making the capture again.
+    """
+    return pytest.mark.xdist_group(name.translate(str.maketrans("[]@", "()-")))
 
 
 def pytest_configure(config):
