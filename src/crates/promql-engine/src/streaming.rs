@@ -288,23 +288,6 @@ impl<S: SeriesSource> SeriesReader<S> {
     }
 
     #[cfg(test)]
-    pub(crate) fn advance_window(
-        &mut self,
-        end_ms: i64,
-        control: &Control,
-        account: &QueryAccounting,
-        visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
-    ) -> Result<(), ExecutionError> {
-        let through = end_ms.max(self.bounds.start_ms).min(self.bounds.end_ms);
-        if end_ms > self.bounds.end_ms {
-            self.advance_to(through, control, account, visit)
-        } else {
-            self.advance_to_endpoint(through, control, account, visit)
-                .map(|_| ())
-        }
-    }
-
-    #[cfg(test)]
     fn check_forward(
         &mut self,
         end_ms: i64,

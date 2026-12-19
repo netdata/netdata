@@ -429,20 +429,6 @@ thread_local! {
     static LABEL_TRANSFORM: std::cell::Cell<Option<LabelTransform>> = const { std::cell::Cell::new(None) };
 }
 #[cfg(test)]
-pub(crate) fn transform_fixture_labels<R>(
-    transform: LabelTransform,
-    operation: impl FnOnce() -> R,
-) -> R {
-    struct Restore(Option<LabelTransform>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            LABEL_TRANSFORM.set(self.0);
-        }
-    }
-    let _restore = Restore(LABEL_TRANSFORM.replace(Some(transform)));
-    operation()
-}
-#[cfg(test)]
 pub(crate) fn observe_label_reads<R>(
     control: &Control,
     cancel_at: Option<usize>,
@@ -1173,20 +1159,6 @@ pub(crate) struct FixtureProvider {
 }
 pub(crate) struct FixtureQuery<'a> {
     provider: &'a FixtureProvider,
-}
-pub(crate) struct NoTemporary;
-impl crate::storage::QueryProvider for NoTemporary {
-    type Selection<'a> = FixtureSelection<'a>;
-    fn resources(&self) -> ProviderResources {
-        ProviderResources::default()
-    }
-    fn select(
-        &self,
-        _: crate::storage::SelectionRequest<'_>,
-        _: &Control,
-    ) -> Result<Self::Selection<'_>, StorageError> {
-        Err(StorageError::Invalid("test query has no selectors"))
-    }
 }
 pub(crate) struct FixtureSelection<'a> {
     provider: &'a FixtureProvider,

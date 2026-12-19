@@ -409,35 +409,6 @@ fn mapped_aggregate_source_failure_prevents_publication() {
     }
 }
 
-pub(super) fn same_float_results(actual: &CollectedResult, expected: &CollectedResult) {
-    assert_eq!(
-        format!("{:?}", actual.header),
-        format!("{:?}", expected.header)
-    );
-    assert_eq!(actual.series.len(), expected.series.len());
-    for (actual, expected) in actual.series.iter().zip(expected.series.iter()) {
-        assert_eq!(actual.labels.0.len(), expected.labels.0.len());
-        for (actual, expected) in actual.labels.0.iter().zip(expected.labels.0.iter()) {
-            assert_eq!(&*actual.name, &*expected.name);
-            assert_eq!(&*actual.value, &*expected.value);
-        }
-        assert_eq!(actual.points.len(), expected.points.len());
-        for (actual, expected) in actual.points.iter().zip(expected.points.iter()) {
-            assert_eq!(actual.time_ms, expected.time_ms);
-            let (OwnedValue::Float(actual), OwnedValue::Float(expected)) =
-                (&actual.value, &expected.value)
-            else {
-                panic!("float result")
-            };
-            assert_eq!(actual.to_bits(), expected.to_bits());
-        }
-    }
-    assert_eq!(
-        format!("{:?}", actual.annotations.iter().collect::<Vec<_>>()),
-        format!("{:?}", expected.annotations.iter().collect::<Vec<_>>())
-    );
-}
-
 #[test]
 fn computed_selector_points_preserve_mixed_values_source_clocks_and_logical_statistics() {
     fn sample(index: usize) -> crate::value::Sample {
