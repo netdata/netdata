@@ -5,18 +5,17 @@ import tempfile
 from copy import deepcopy
 from pathlib import Path
 
+import layout
 from protocol_primitives import digest
 from query import result_base64
 from verdict import Verdict
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent.parent
-REFERENCE = HERE / "precision-original.json"
+REFERENCE = layout.DATA / "precision-original.json"
 
 
 def source_identity():
-    return {path.relative_to(ROOT).as_posix(): digest(path)
-            for path in sorted((ROOT / "src").rglob("*.rs"))}
+    return {path.relative_to(layout.CRATE).as_posix(): digest(path)
+            for path in sorted((layout.CRATE / "src").rglob("*.rs"))}
 
 
 def check(binary, *, output):

@@ -17,8 +17,8 @@ import time
 from pathlib import Path
 
 from build import directory, scratch_root, tool_path
+import layout
 
-HERE = Path(__file__).resolve().parent
 PREVIOUS_HEADER_COMMIT = "f14c541028a9047da34bed7eb41b705abe9bd741"
 PREVIOUS_HEADER_SHA256 = "5e8227777044dfc75b3fa5a7da1a7e1edf57ba512ffd6a8ab0324b0f2b00bb00"
 CROSS_TARGETS = {
@@ -44,15 +44,15 @@ def source_hashes(root, crate):
         crate / "Cargo.toml",
         crate.parent / "Cargo.toml",
         crate.parent / "Cargo.lock",
-        HERE / "build.py",
-        HERE / "c_embedding.c",
-        HERE / "abi3-header.h",
-        HERE / "abi3-rejection.c",
+        layout.ROOT / "build.py",
+        layout.C_SOURCES / "c_embedding.c",
+        layout.C_SOURCES / "abi3-header.h",
+        layout.C_SOURCES / "abi3-rejection.c",
         Path(__file__).resolve(),
     ]
     files += list((crate / "src").rglob("*.rs"))
     files += list((crate / "include").glob("*.h"))
-    if digest(HERE / "abi3-header.h") != PREVIOUS_HEADER_SHA256:
+    if digest(layout.C_SOURCES / "abi3-header.h") != PREVIOUS_HEADER_SHA256:
         raise ValueError("previous interface header differs from its pinned source")
     return {os.path.relpath(path, root): digest(path) for path in sorted(files)}
 
@@ -506,7 +506,7 @@ class Qualification:
     def __init__(self, library, task, runner=(), tools=None, rust_target=(), nm="nm"):
         self.library = library
         self.task = directory(task)
-        self.root = directory(HERE.parent.parent)
+        self.root = directory(layout.CRATE)
         self.env = dict(os.environ, NETDATA_PROMQL_FIXTURE_SCRATCH=str(self.task))
         self.runner = list(runner)
         self.tools = dict(tools or {})
@@ -607,15 +607,16 @@ class Qualification:
         witnesses = {}
         binary = self.task / name
         link_command(self.task, name + "-build",
-                     [*flags, HERE / "c_embedding.c", "-x", "none", archive, *libs, "-o", binary],
+                     [*flags, layout.C_SOURCES / "c_embedding.c", "-x", "none", archive, *libs, "-o", binary],
                      self.root, self.env, [archive], self.archive_inputs)
         witnesses[name] = native_records(name, self.execute(name, binary).stdout)
         previous_name = name + "-abi3"
         previous_binary = self.task / previous_name
-        previous_inputs = [archive, HERE / "abi3-header.h", HERE / "abi3-rejection.c"]
+        previous_inputs = [archive, layout.C_SOURCES / "abi3-header.h", layout.C_SOURCES / "abi3-rejection.c"]
         previous_hashes = {str(path.resolve(strict=True)): digest(path) for path in previous_inputs}
         link_command(self.task, previous_name + "-build",
-                     [*flags, HERE / "abi3-rejection.c", "-x", "none", archive, *libs, "-o", previous_binary],
+                     [*flags, layout.C_SOURCES / "abi3-rejection.c", "-x", "none", archive, *libs, "-o",
+                      previous_binary],
                      self.root, self.env, previous_inputs, previous_hashes)
         previous = records(self.execute(previous_name, previous_binary).stdout)
         if previous != [{
@@ -647,7 +648,7 @@ class Qualification:
                 "-fno-omit-frame-pointer",
                 "-I",
                 self.root / "include",
-                HERE / "c_embedding.c",
+                layout.C_SOURCES / "c_embedding.c",
                 self.library.archive,
                 *self.library.link,
                 "-o",
@@ -671,7 +672,7 @@ def qualify(library, sanitizers, abort_check, cross_target=None):
         raise ValueError(
             "cross qualification uses an installed GNU target without caller instrumentation"
         )
-    root = directory(HERE.parent.parent)
+    root = directory(layout.CRATE)
     crate = root
     scratch = scratch_root()
     task = directory(tempfile.mkdtemp(prefix="c-embedding-", dir=scratch))

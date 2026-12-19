@@ -1,29 +1,27 @@
 """Check exact Go 1.27.1 Unicode 17 regex tables using the existing toolchain (refresh.py regenerates them)."""
 import json
 import os
-from pathlib import Path
 import shlex
 import subprocess
 
 from build import directory, generated_rust, scratch_root, tool_path
+import layout
 from verdict import Verdict
-
-HERE = Path(__file__).resolve().parent
 
 
 def tables(mod_cache):
     """The generated tables' text, by the committed file each belongs in."""
-    root = directory(HERE.parent.parent)
+    root = directory(layout.CRATE)
     destination = directory(root / "src/frontend") / "regex_unicode.rs"
     # Both generators must use the same Go installation.
     env = os.environ.copy()
     go = tool_path("go", env)
-    command = [go, "run", str(HERE / "capture/regex_unicode.go")]
+    command = [go, "run", str(layout.GO_CAPTURE / "regex_unicode.go")]
     env.update(GOTOOLCHAIN="local", GOPROXY="off", GOSUMDB="off", GOWORK="off",
                GOMODCACHE=str(directory(mod_cache)), GOCACHE=str(scratch_root() / "go-build"),
                GOFLAGS="-mod=readonly")
-    print(f"{HERE} > {shlex.join(command)}", flush=True)
-    result = subprocess.run(command, cwd=HERE, env=env, capture_output=True, timeout=600)
+    print(f"{layout.ROOT} > {shlex.join(command)}", flush=True)
+    result = subprocess.run(command, cwd=layout.ROOT, env=env, capture_output=True, timeout=600)
     if result.returncode:
         raise RuntimeError(f"command failed ({result.returncode}): {result.stderr.decode(errors='replace')}")
     data = json.loads(result.stdout)
@@ -54,9 +52,9 @@ def tables(mod_cache):
         lines.append(f"    ({json.dumps(name)}, {json.dumps(category)}),")
     lines.append("];")
     unicode_text = "\n".join(lines) + "\n"
-    command = [go, "run", str(HERE / "capture/regex_normalization.go")]
-    print(f"{HERE / 'oracle'} > {shlex.join(command)}", flush=True)
-    result = subprocess.run(command, cwd=directory(HERE / "oracle"), env=env, capture_output=True, timeout=600)
+    command = [go, "run", str(layout.GO_CAPTURE / "regex_normalization.go")]
+    print(f"{layout.ORACLE} > {shlex.join(command)}", flush=True)
+    result = subprocess.run(command, cwd=directory(layout.ORACLE), env=env, capture_output=True, timeout=600)
     if result.returncode:
         raise RuntimeError(f"command failed ({result.returncode}): {result.stderr.decode(errors='replace')}")
     normalization = json.loads(result.stdout)

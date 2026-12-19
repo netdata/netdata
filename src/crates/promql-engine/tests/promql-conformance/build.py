@@ -10,7 +10,8 @@ import shutil
 import subprocess
 import tempfile
 
-HERE = Path(__file__).resolve().parent
+import layout
+
 # The Go build every stored reference was captured with; the oracle is built the same way.
 GO_PROFILE = {"GOVERSION": "go1.27.1", "GOOS": "linux", "GOARCH": "amd64", "GOAMD64": "v1", "GOEXPERIMENT": ""}
 
@@ -28,7 +29,7 @@ def scratch_root(*parts):
     It sits with cargo's build output, outside the source tree. NETDATA_PROMQL_SCRATCH names another place; the
     pytest driver sets that variable from --promql-scratch, and the helper programs read it too.
     """
-    root = Path(os.environ.get("NETDATA_PROMQL_SCRATCH") or HERE.parents[2] / "target/promql-conformance", *parts)
+    root = Path(os.environ.get("NETDATA_PROMQL_SCRATCH") or layout.WORKSPACE / "target/promql-conformance", *parts)
     root.mkdir(parents=True, exist_ok=True)
     return directory(root)
 
@@ -64,7 +65,7 @@ def formatted_rust(name, text, output):
     """
     import tomllib
 
-    crate = directory(HERE.parent.parent)
+    crate = directory(layout.CRATE)
     with (crate.parent / "Cargo.toml").open("rb") as stream:
         edition = tomllib.load(stream)["workspace"]["package"]["edition"]
     with tempfile.TemporaryDirectory(prefix="generated-rust-", dir=output) as scratch:
@@ -84,7 +85,7 @@ def generated_rust(files, output):
     files maps each target path to its generated text, which is formatted below `output` first. refresh.py rewrites
     the files.
     """
-    crate = directory(HERE.parent.parent)
+    crate = directory(layout.CRATE)
     formatted = {target: formatted_rust(target.name, text, output) for target, text in files.items()}
     current = {}
     for target, text in formatted.items():
@@ -118,7 +119,7 @@ def oracle_environment(mod_cache):
     # was captured that way.
     env.update(GOMODCACHE=str(directory(mod_cache)), GOCACHE=str(scratch_root("go-build")), GOAMD64="v1",
                GOPROXY="off", GOSUMDB="off", GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="-mod=readonly")
-    oracle = HERE / "oracle"
+    oracle = layout.ORACLE
     found = json.loads(subprocess.check_output(
         [tool_path("go", env), "env", "-json", "GOVERSION", "GOOS", "GOARCH", "GOAMD64", "GOEXPERIMENT"],
         cwd=oracle, env=env, text=True, timeout=1800))
@@ -129,10 +130,10 @@ def oracle_environment(mod_cache):
 
 
 def build(mod_cache, test=True):
-    directory(HERE)
+    directory(layout.ROOT)
     output = scratch_root()
     env = oracle_environment(mod_cache)
-    oracle = HERE / "oracle"
+    oracle = layout.ORACLE
     run(["go", "build", *ORACLE_BUILD, "-o", output / "oracle", "."], oracle, env)
     if test:
         run(["go", "test", "-p", "4", "-count=1", "./..."], oracle, env)

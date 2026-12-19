@@ -8,7 +8,8 @@ import re
 from build import directory
 from compare import bits
 from histogram_reference import compare_value, fields, histogram, input_ledger as histogram_ledger, integer, number
-from histogram_functions_capture import COMMIT, HERE, HOOKS, MODULE, TEST, TEMPLATES, digest, generate_hook
+from histogram_functions_capture import COMMIT, HOOKS, MODULE, TEST, TEMPLATES, digest, generate_hook
+import layout
 from numerical_reference import PROFILE
 
 SOURCE = "promql/promqltest/testdata/native_histograms.test"
@@ -487,9 +488,9 @@ def load(path):
         or metadata["definitions_sha256"] != digest(source_definitions)
         or metadata["source_commands_sha256"] != digest(source_commands)
         or metadata["templates"]
-        != {name: hashlib.sha256((HERE / "capture" / name).read_bytes()).hexdigest() for name in TEMPLATES}
+        != {name: hashlib.sha256((layout.GO_CAPTURE / name).read_bytes()).hexdigest() for name in TEMPLATES}
         or metadata["generator_sha256"]
-        != hashlib.sha256((HERE / "capture/histogram_functions_sources.go").read_bytes()).hexdigest()
+        != hashlib.sha256((layout.GO_CAPTURE / "histogram_functions_sources.go").read_bytes()).hexdigest()
         or metadata["hooks"] != {key: hashlib.sha256(value).hexdigest() for key, value in hooks.items()}
     ):
         raise ValueError("native helper source or capture attribution changed")

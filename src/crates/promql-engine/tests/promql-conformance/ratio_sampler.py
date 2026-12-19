@@ -15,9 +15,9 @@ from capture import verify_facade
 from count_values_cases import FIRST, SECOND
 from histogram_reference import COMMIT, input_ledger
 from info_cases import bits, series
+import layout
 from verdict import Verdict
 
-HERE = Path(__file__).resolve().parent
 COMMAND = ["go", "build", "-p", "4", "-o", "../sampler-oracle", "."]
 HEX64 = re.compile(r"[0-9a-f]{16}\Z")
 FIXED_RATIOS = (
@@ -75,17 +75,17 @@ def cases():
 def helper_files():
     # The sampler builds inside a copy of the oracle module, for its wire types and its pinned dependencies.
     files = {
-        f"helper/{path.relative_to(HERE / 'oracle').as_posix()}": path.read_bytes()
-        for path in sorted((HERE / "oracle").rglob("*.go"))
+        f"helper/{path.relative_to(layout.ORACLE).as_posix()}": path.read_bytes()
+        for path in sorted(layout.ORACLE.rglob("*.go"))
         if not path.name.endswith("_test.go")
     }
     for name in ("go.mod", "go.sum"):
-        files[f"helper/{name}"] = (HERE / "oracle" / name).read_bytes()
+        files[f"helper/{name}"] = (layout.ORACLE / name).read_bytes()
     main = files["helper/main.go"]
     if main.count(b"func main() {") != 1:
         raise ValueError("canonical oracle entry point changed")
     files["helper/main.go"] = main.replace(b"func main() {", b"func oracleMain() {")
-    files["helper/ratio_sampler.go"] = (HERE / "capture/ratio_sampler.go").read_bytes()
+    files["helper/ratio_sampler.go"] = (layout.GO_CAPTURE / "ratio_sampler.go").read_bytes()
     return files
 
 

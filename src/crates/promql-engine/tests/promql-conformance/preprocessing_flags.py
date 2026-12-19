@@ -11,10 +11,9 @@ from build import directory, scratch_root, tool_path
 from capture import verify_facade
 from histogram_capture import COMMIT
 from histogram_reference import input_ledger
+import layout
 from query import dataset_hex, request_hex
 from verdict import Verdict
-
-HERE = Path(__file__).resolve().parent
 
 
 def requests():
@@ -84,9 +83,9 @@ def capture(upstream, *, output):
     if digest != input_ledger()["source_manifest_sha256"]:
         raise ValueError("original preprocessing source changed")
     task = directory(tempfile.mkdtemp(prefix="preprocessing-capture-", dir=output))
-    shutil.copy2(HERE / "capture/preprocessing.go", task / "preprocessing.go")
+    shutil.copy2(layout.GO_CAPTURE / "preprocessing.go", task / "preprocessing.go")
     for name in ("go.mod", "go.sum"):
-        shutil.copy2(HERE / "oracle" / name, task / name)
+        shutil.copy2(layout.ORACLE / name, task / name)
     private = task / "tmp"
     private.mkdir(mode=0o700)
     env = os.environ.copy() | {
@@ -109,7 +108,7 @@ def capture(upstream, *, output):
     command = ["go", "build", "-p", "4", "-o", str(task / "preprocessing"), str(task / "preprocessing.go")]
     (task / "build-command.json").write_text(json.dumps(command) + "\n")
     result = subprocess.run(
-        command, executable=go, cwd=HERE / "oracle", env=env, capture_output=True, timeout=600, check=False
+        command, executable=go, cwd=layout.ORACLE, env=env, capture_output=True, timeout=600, check=False
     )
     (task / "build.stdout").write_bytes(result.stdout)
     (task / "build.stderr").write_bytes(result.stderr)
@@ -158,10 +157,10 @@ def check(reference, binary, *, output):
         raise ValueError("original preprocessing owner roster changed")
     manifest = json.loads((reference / "source.json").read_text())
     digest = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    if (sha(reference / "preprocessing.go") != sha(HERE / "capture/preprocessing.go")
+    if (sha(reference / "preprocessing.go") != sha(layout.GO_CAPTURE / "preprocessing.go")
             or digest != binding["source_manifest_sha256"]
             or (reference / "toolchain.txt").read_text() != "go version go1.27.1 linux/amd64\n"
-            or any(sha(reference / name) != sha(HERE / "oracle" / name) for name in ("go.mod", "go.sum"))
+            or any(sha(reference / name) != sha(layout.ORACLE / name) for name in ("go.mod", "go.sum"))
             or json.loads((reference / "requests.json").read_text()) != requests()
             or binding["cases"] != len(requests())):
         raise ValueError("original preprocessing inputs changed")

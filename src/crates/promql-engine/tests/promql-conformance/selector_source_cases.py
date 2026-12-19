@@ -2,12 +2,12 @@
 from copy import deepcopy
 import json
 import os
-from pathlib import Path
 import subprocess
 from typing import NamedTuple
 
 from build import scratch_root, tool_path
 from info_cases import series
+import layout
 from utf8_work_cases import _quote
 
 
@@ -48,7 +48,6 @@ class Panel:
         return {"schema_version": 1, "series": records}, requests, {"schema_version": 1, "results": results}
 
 
-HERE = Path(__file__).resolve().parent
 # What capture/selector_prefix_sources.go reads for each panel: the original test tables (no name: the prefix table).
 EXTRACTIONS = {"selector_prefix_cases": (), "selector_suffix_cases": ("TestStringMatcherFromRegexp_LiteralSuffix",
                                                                      "TestStringMatcherFromRegexp_Quest")}
@@ -65,9 +64,9 @@ def check_sources(upstream):
                GOCACHE=str(scratch_root("go-build")))
     failing = []
     for module, tables in EXTRACTIONS.items():
-        extractor = HERE / "capture/selector_prefix_sources.go"
+        extractor = layout.GO_CAPTURE / "selector_prefix_sources.go"
         command = [tool_path("go", env), "run", str(extractor), str(upstream), *tables]
-        done = subprocess.run(command, cwd=HERE, env=env, capture_output=True, timeout=1800, check=False)
+        done = subprocess.run(command, cwd=layout.ROOT, env=env, capture_output=True, timeout=1800, check=False)
         if done.returncode:
             raise RuntimeError(f"the selector extractor failed ({done.returncode}): "
                                f"{done.stderr.decode(errors='replace')}")

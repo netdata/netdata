@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import layout
 import regex_reference as reference
 from regex_capture import verify_extras
 from build import scratch_root
@@ -143,7 +144,7 @@ class RegexReferenceTests(unittest.TestCase):
         metadata = {"source_file_counts": {name: 1 for name in manifests},
                     "source_digests": {name: row["digest"] for name, row in baseline.items()}, "hook_digests": hooks}
         with (
-            patch.object(reference, "HERE", task),
+            patch.object(layout, "GO_CAPTURE", task / "capture"),
             patch.object(reference_json, "fixture_path", side_effect=lambda name: task / name),
         ):
             reference.validate_sources(task, metadata)

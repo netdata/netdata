@@ -1,4 +1,5 @@
 """Generate typed aggregate/function/operator compositions on fixed single- and multi-series inputs."""
+import layout
 import reference_json
 
 from itertools import product
@@ -8,7 +9,6 @@ import re
 
 from verdict import Verdict
 
-HERE = Path(__file__).resolve().parent
 AGGREGATES = "sum avg min max count group stddev stdvar topk bottomk quantile count_values limitk limit_ratio".split()
 BINARY = "+ - * / % ^ atan2 == != < > <= >= >/ </ and or unless".split()
 SHAPES = {"local": 'fixture_http{netdata_dimension_id="gauge"}', "fleet": "fixture_http"}
@@ -16,7 +16,7 @@ SEED = 67371
 
 
 def functions():
-    source = (Path(__file__).resolve().parents[2] / "src/frontend/functions.rs").read_text()
+    source = (layout.CRATE / "src/frontend/functions.rs").read_text()
     signatures = re.findall(r'name: "(\w+)",\s+arguments: &\[([^\]]*)\],\s+variadic: -?\d+,'
                             r'\s+return_type: ValueType::(\w+)', source)
     if len(signatures) != source.count('name: "'):
@@ -243,7 +243,7 @@ def insertion_oracle(mod_cache, output):
     env = oracle_environment(cache)
     upstream = directory(cache / "github.com/prometheus/prometheus@v0.315.0")
     oracle, source = output / "oracle", output / "prometheus"
-    shutil.copytree(HERE / "oracle", oracle, copy_function=shutil.copyfile)
+    shutil.copytree(layout.ORACLE, oracle, copy_function=shutil.copyfile)
     shutil.copytree(upstream, source, copy_function=shutil.copyfile)
     with (oracle / "go.mod").open("a") as module:
         module.write("\nreplace github.com/prometheus/prometheus => ../prometheus\n")

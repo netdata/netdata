@@ -4,10 +4,10 @@ import json
 from pathlib import Path
 import re
 
+import layout
 from verdict import Verdict
 
 REFERENCE = "5241a27fe3c6983549fccc32f6e65917408c63cd"
-HERE = Path(__file__).resolve().parent
 
 
 def inventory(root):
@@ -56,7 +56,7 @@ def inventory(root):
         },
         "qualification": "Inventory only. This does not execute or qualify the Rust engine.",
     }
-    expected = json.loads((HERE / "upstream-sources.json").read_text())
+    expected = json.loads((layout.DATA / "upstream-sources.json").read_text())
     if result != expected:
         raise ValueError("upstream source digests differ from the pinned manifest")
     return result

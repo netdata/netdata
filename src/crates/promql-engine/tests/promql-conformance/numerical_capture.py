@@ -3,7 +3,6 @@ import reference_json
 import hashlib
 import json
 import os
-from pathlib import Path
 import shlex
 import shutil
 import subprocess
@@ -11,8 +10,8 @@ import tempfile
 
 from build import directory, run, scratch_root, tool_path
 from histogram_reference import input_ledger as histogram_ledger, load as load_histograms
+import layout
 
-HERE = Path(__file__).resolve().parent
 HOOK = "src/math/netdata_numerical_capture_test.go"
 
 
@@ -47,7 +46,7 @@ def capture(histogram_capture, *, output, ledger_to=None):
     profile = json.loads(
         subprocess.check_output(
             [go, "env", "-json", "GOROOT", "GOVERSION", "GOOS", "GOARCH", "GOAMD64", "GOEXPERIMENT"],
-            cwd=HERE / "oracle",
+            cwd=layout.ORACLE,
             env=env,
             timeout=1800,
         )
@@ -59,9 +58,9 @@ def capture(histogram_capture, *, output, ledger_to=None):
     old_path = reference_json.fixture_path("numerical-original-inputs.json.gz", for_capture=ledger_to is not None)
     if old_path.exists() and reference_json.load(old_path)["source_manifest_sha256"] != digest(manifest):
         raise ValueError("Go numerical source pin changed")
-    command = [go, "run", HERE / "capture/numerical_sources.go", root]
-    print(f"{HERE / 'oracle'} > {shlex.join(map(str, command))}", flush=True)
-    source_data = subprocess.check_output(command, cwd=HERE / "oracle", env=env, timeout=1800)
+    command = [go, "run", layout.GO_CAPTURE / "numerical_sources.go", root]
+    print(f"{layout.ORACLE} > {shlex.join(map(str, command))}", flush=True)
+    source_data = subprocess.check_output(command, cwd=layout.ORACLE, env=env, timeout=1800)
     definitions = json.loads(source_data)
     histograms, _ = load_histograms(histogram_capture)
     bounds = next(case["actual"] for case in histograms["cases"] if case["mode"] == "exponential-bound-table")
@@ -69,7 +68,7 @@ def capture(histogram_capture, *, output, ledger_to=None):
     if len(bounds) != 511:
         raise ValueError("changed histogram bound inventory")
     (task / "bounds.json").write_text(json.dumps(bounds) + "\n")
-    hook = (HERE / "capture/numerical_test.go.in").read_bytes()
+    hook = (layout.GO_CAPTURE / "numerical_test.go.in").read_bytes()
     (task / "hook_test.go").write_bytes(hook)
     overlay = {"Replace": {str(root / HOOK): str(task / "hook_test.go")}}
     (task / "overlay.json").write_text(json.dumps(overlay) + "\n")
@@ -77,7 +76,7 @@ def capture(histogram_capture, *, output, ledger_to=None):
         NETDATA_NUMERICAL_CAPTURE=str(task / "numerical.json"), NETDATA_NUMERICAL_BOUNDS=str(task / "bounds.json")
     )
     run([go, "test", "-p", "4", "-count=1", "-timeout", "10m", "-overlay", task / "overlay.json",
-         "-run", "^TestNetdataCaptureNumerical$", "math"], HERE / "oracle", env)
+         "-run", "^TestNetdataCaptureNumerical$", "math"], layout.ORACLE, env)
     if source_manifest(root) != manifest or (task / "hook_test.go").read_bytes() != hook:
         raise ValueError("Go numerical source or hook changed during capture")
     reference = task / "reference"
@@ -125,6 +124,7 @@ def capture(histogram_capture, *, output, ledger_to=None):
                 "source_manifest_sha256": digest(manifest), "definitions_sha256": digest(definitions),
                 "bounds_sha256": digest(bounds), "output_sha256": hashlib.sha256(captured).hexdigest(),
                 "hook_sha256": hashlib.sha256(hook).hexdigest(),
-                "generator_sha256": hashlib.sha256((HERE / "capture/numerical_sources.go").read_bytes()).hexdigest()}
+                "generator_sha256": hashlib.sha256(
+                    (layout.GO_CAPTURE / "numerical_sources.go").read_bytes()).hexdigest()}
     (task / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
     return task

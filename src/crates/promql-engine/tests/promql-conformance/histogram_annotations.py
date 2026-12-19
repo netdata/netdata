@@ -11,10 +11,10 @@ from capture import verify_facade
 from float_literals import COMMIT, decode, digest, invoke
 from float_text import GO_SOURCES, PROMETHEUS_COMMIT, PROMETHEUS_SOURCES
 from histogram_annotations_cases import generate
+import layout
 from numerical_reference import PROFILE
 from verdict import Verdict
 
-HERE = Path(__file__).resolve().parent
 TIME_SOURCES = {
     'src/time/format.go': 'f2b75d1440a46231523d3be86925b52c59c5f23657658e24514f2daa588e575d',
     'src/time/format_rfc3339.go': '14b2a58fa295cca1a4f99467f5a5059418ed266a2298316124af97ffa014f271',
@@ -40,7 +40,7 @@ def capture(mod_cache, *, output):
                GOPROXY="off", GOSUMDB="off", GOCACHE=str(scratch_root("go-build")), GOMODCACHE=str(cache),
                TMPDIR=str(directory(private)), GOTMPDIR=str(private))
     for name in ("go.mod", "go.sum"):
-        shutil.copyfile(HERE / "oracle" / name, task / name)
+        shutil.copyfile(layout.ORACLE / name, task / name)
     profile = decode(invoke([go, "env", "-json", "GOROOT", *PROFILE], task, env, "profile"))
     runtime = directory(profile.pop("GOROOT"))
     if profile != PROFILE:
@@ -53,9 +53,9 @@ def capture(mod_cache, *, output):
             destination = task / label / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(base / relative, destination)
-    shutil.copyfile(HERE / "capture/histogram_annotations.go", task / "histogram_annotations.go")
-    for name in ("histogram_annotations_cases.py", "histogram_annotations.py"):
-        shutil.copyfile(HERE / name, task / name)
+    shutil.copyfile(layout.GO_CAPTURE / "histogram_annotations.go", task / "histogram_annotations.go")
+    for path in (layout.CASES / "histogram_annotations_cases.py", layout.ROOT / "histogram_annotations.py"):
+        shutil.copyfile(path, task / path.name)
     invoke([go, "test", "-count=1", "-p", "4", "-v", "-run", "^TestAnnotations_AsStrings$",
             "github.com/prometheus/prometheus/util/annotations"], task, env, "original-tests")
     invoke([go, "test", "-count=1", "-p", "4", "-v", "-run", "^TestRFC3339Conversion$", "time"],

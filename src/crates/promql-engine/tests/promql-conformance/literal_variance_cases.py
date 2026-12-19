@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Literal variance preparation with independent numerical and C-fixture discriminators."""
 from copy import deepcopy
-from pathlib import Path
 import json
 import re
 from info_cases import series
+import layout
 from literal_rate_cases import literal_rate_cases, literal_rate_performance_cases
 from literal_count_extrema_cases import transform, literal_count_extrema_performance_cases
 from single_reset_cases import _records, _request
@@ -81,7 +81,7 @@ def literal_variance_cases():
                     controls.append({'shape': 'edge', 'dataset': data,
                                      'request': _request(f'variance-edge-{pattern}-{function}-{profile}-{suffix}',
                                                          f'{function}(m_total[4s]) {suffix}', 4, 'instant', profile)})
-    inputs = json.loads(Path(__file__).with_name('literal_variance_inputs.json').read_text())
+    inputs = json.loads((layout.DATA / 'literal_variance_inputs.json').read_text())
     for item in inputs:
         for function in FUNCTIONS:
             for profile in ('server-default', 'upstream-tests'):

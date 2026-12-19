@@ -2,13 +2,13 @@
 
 import json
 from copy import deepcopy
-from pathlib import Path
 
 from info_cases import series
+import layout
 
 
 def cases():
-    catalog = json.loads(Path(__file__).with_name("language-catalog.json").read_bytes())
+    catalog = json.loads((layout.DATA / "language-catalog.json").read_bytes())
     functions = [row for row in catalog["functions"] if "matrix" in row["arguments"]]
     rows = []
     for function in functions:

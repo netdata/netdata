@@ -28,10 +28,10 @@ from typing import Callable
 import cursor_calls
 from build import directory
 from compare import checked_results
+import layout
 from query import checked_candidate_ids, dataset_hex, qualify_outputs, request_hex
 
-HERE = Path(__file__).resolve().parent
-KNOWN = HERE / "known_differences.json"
+KNOWN = layout.ROOT / "known_differences.json"
 # How often, at most, a differing id is asked again before it counts as a real change (see recheck).
 RECHECKS = 24
 

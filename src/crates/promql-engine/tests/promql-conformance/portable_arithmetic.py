@@ -15,6 +15,7 @@ from compare import checked_results, compare
 from float_literals import SOURCES as FLOAT_SOURCES
 from histogram_capture import COMMIT
 from histogram_reference import compare_value, histogram, input_ledger
+import layout
 from numerical_capture import source_manifest as math_sources
 from numerical_reference import PROFILE, input_ledger as math_ledger
 from portable_arithmetic_cases import PANELS
@@ -22,10 +23,9 @@ from portable_arithmetic_native import qualify_native
 from query import dataset_hex, result_base64
 from verdict import Verdict
 
-HERE = Path(__file__).resolve().parent
-PROBES = {"native": HERE / "capture/portable_native.go",
-          "histogram": HERE / "capture/portable_histogram.go",
-          "queries": HERE / "capture/portable_queries.go"}
+PROBES = {"native": layout.GO_CAPTURE / "portable_native.go",
+          "histogram": layout.GO_CAPTURE / "portable_histogram.go",
+          "queries": layout.GO_CAPTURE / "portable_queries.go"}
 COUNTS = {"v1": 3630, "v2": 2664, "histogram": 8710, "engine": 3146, "range": 3684, "extra": 407,
           "raddeg": 22, "pointwise": 396, "literal": 25, "coupled": 9, "decimal": 54, "route": 1}
 QUERY_PANELS = ("engine", "range", "extra", "raddeg", "pointwise", "literal", "coupled", "route")
@@ -43,11 +43,11 @@ def digest(value):
 def owners():
     paths = [
         Path(__file__),
-        HERE / "portable_arithmetic_cases.py",
-        HERE / "portable_arithmetic_native.py",
+        layout.CASES / "portable_arithmetic_cases.py",
+        layout.CASES / "portable_arithmetic_native.py",
         *PROBES.values(),
     ]
-    return {path.relative_to(HERE).as_posix(): sha(path) for path in paths}
+    return {path.relative_to(layout.ROOT).as_posix(): sha(path) for path in paths}
 
 
 def runtime_sources(root):
@@ -64,9 +64,9 @@ def task_directory(prefix, output):
 
 
 def run(command, task, name, env=None):
-    print(f"{HERE / 'oracle'} > {shlex.join(map(str, command))}", flush=True)
+    print(f"{layout.ORACLE} > {shlex.join(map(str, command))}", flush=True)
     with (task / (name + ".stdout")).open("xb") as out, (task / (name + ".stderr")).open("xb") as err:
-        result = subprocess.run(list(map(str, command)), cwd=HERE / "oracle", env=env,
+        result = subprocess.run(list(map(str, command)), cwd=layout.ORACLE, env=env,
                                 stdout=out, stderr=err, timeout=600, check=False)
     if result.returncode:
         raise ValueError(f"portable command failed ({result.returncode}); evidence: {task}")
@@ -98,7 +98,7 @@ def capture(upstream, *, output):
         "GOTMPDIR": str(private),
     }
     profile = json.loads(
-        subprocess.check_output(["go", "env", "-json", "GOROOT", *PROFILE], cwd=HERE / "oracle", env=env,
+        subprocess.check_output(["go", "env", "-json", "GOROOT", *PROFILE], cwd=layout.ORACLE, env=env,
                                 timeout=1800)
     )
     runtime = directory(profile.pop("GOROOT"))

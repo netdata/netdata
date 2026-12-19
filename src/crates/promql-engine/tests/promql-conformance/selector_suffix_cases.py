@@ -1,12 +1,11 @@
 """Original suffix and optional-character tables through complete selectors."""
 import json
-from pathlib import Path
 import re
 
+import layout
 from regex_reference import PROMETHEUS_COMMIT, byte_string, integer, keys
 from selector_source_cases import Pair, Panel
 
-HERE = Path(__file__).resolve().parent
 DATASET = "selector-suffix"
 FUNCTIONS = (("TestStringMatcherFromRegexp_LiteralSuffix", "expectedLiteralSuffixMatchers", 4),
              ("TestStringMatcherFromRegexp_Quest", "expectedZeroOrOneMatchers", 6))
@@ -92,7 +91,7 @@ def validate_inputs(data):
 
 
 def load_inputs():
-    return validate_inputs(json.loads((HERE / "selector-suffix-inputs.json").read_bytes()))
+    return validate_inputs(json.loads((layout.DATA / "selector-suffix-inputs.json").read_bytes()))
 
 
 def validate_extraction(data):

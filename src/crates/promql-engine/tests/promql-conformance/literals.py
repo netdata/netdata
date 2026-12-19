@@ -4,13 +4,12 @@ import json
 from pathlib import Path
 import subprocess
 
+import layout
 from verdict import Verdict
-
-HERE = Path(__file__).resolve().parent
 
 
 def check(binary):
-    reference = json.loads((HERE / "literal-cases.json").read_text())
+    reference = json.loads((layout.DATA / "literal-cases.json").read_text())
     if reference["commit"] != "5241a27fe3c6983549fccc32f6e65917408c63cd":
         raise ValueError("literal reference pin changed")
     if reference["architecture"] != "amd64" or reference["go_version"] != "go1.27.1":

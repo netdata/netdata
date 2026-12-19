@@ -10,9 +10,9 @@ from build import directory, scratch_root
 from float_literals import COMMIT, decode, digest, invoke
 from verdict import Verdict
 from go_sort_cases import generate
+import layout
 from numerical_reference import PROFILE
 
-HERE = Path(__file__).resolve().parent
 SOURCES = {
     "src/slices/sort.go": "e6cd273b637e7dd2f547596c22e6236b92ae9b376f31ceb7b3c3269dd60a38df",
     "src/slices/zsortanyfunc.go": "50398783e085ac9cc1d7c6249ebe75a5cc4425dcdc6a4cc448ea6e7179126492",
@@ -44,7 +44,7 @@ def capture(*, output):
         destination = task / "go-source" / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(runtime / relative, destination)
-    shutil.copyfile(HERE / "capture/go_sort.go", task / "go_sort.go")
+    shutil.copyfile(layout.GO_CAPTURE / "go_sort.go", task / "go_sort.go")
     invoke(["go", "test", "-count=1", "-p", "4", "-timeout=10m", "slices"], task, env, "original-tests")
     invoke(["go", "build", "-p", "4", "-o", task / "sort-go", task / "go_sort.go"], task, env, "build")
     requests, counts = generate()
@@ -55,7 +55,7 @@ def capture(*, output):
         raise ValueError("original sort owners changed during capture")
     manifest = {"schema_version": 1, "runtime_commit": COMMIT, "profile": profile,
                 "sources": SOURCES, "counts": counts, "required": len(requests),
-                "generator_sha256": digest(HERE / "go_sort_cases.py"),
+                "generator_sha256": digest(layout.CASES / "go_sort_cases.py"),
                 "files": {name: digest(task / name) for name in sorted(FILES)}}
     (task / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
     load(task)
@@ -93,12 +93,12 @@ def load(task):
     manifest = decode((task / "manifest.json").read_bytes())
     if (manifest["schema_version"] != 1 or manifest["runtime_commit"] != COMMIT
             or manifest["profile"] != PROFILE or manifest["sources"] != SOURCES
-            or manifest["generator_sha256"] != digest(HERE / "go_sort_cases.py")
+            or manifest["generator_sha256"] != digest(layout.CASES / "go_sort_cases.py")
             or set(manifest["files"]) != FILES):
         raise ValueError("sort source contract changed")
     if (any(digest(task / name) != expected for name, expected in manifest["files"].items())
             or any(digest(task / "go-source" / name) != expected for name, expected in SOURCES.items())
-            or digest(task / "go_sort.go") != digest(HERE / "capture/go_sort.go")):
+            or digest(task / "go_sort.go") != digest(layout.GO_CAPTURE / "go_sort.go")):
         raise ValueError("sort source capture changed")
     requests, counts = generate()
     if (decode((task / "requests.json").read_bytes()) != requests or manifest["counts"] != counts

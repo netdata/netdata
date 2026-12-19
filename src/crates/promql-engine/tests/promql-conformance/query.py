@@ -11,8 +11,9 @@ from functools import lru_cache
 from pathlib import Path
 
 from build import directory
-from capture import HERE, oracle_packages, source_commands, validate_evaluation, verify_facade
+from capture import oracle_packages, source_commands, validate_evaluation, verify_facade
 from compare import checked_results, compare
+import layout
 from upstream_inventory import REFERENCE, inventory
 from verdict import Verdict
 
@@ -37,10 +38,10 @@ def load(capture, upstream):
     if hashes != manifest["source_sha256"]:
         raise ValueError("expression capture source binding changed")
     added = {"promql/promqltest/netdata_capture_test.go":
-             (HERE / "capture/evaluation_test.go").read_bytes()}
+             (layout.GO_CAPTURE / "evaluation_test.go").read_bytes()}
     if "promql/parser/netdata_capture_test.go" in manifest["added_sha256"]:
         name = "promql/parser/netdata_capture_test.go"
-        raw = (HERE / "capture/parser_test.go").read_bytes()
+        raw = (layout.GO_CAPTURE / "parser_test.go").read_bytes()
         if manifest["added_sha256"][name] == INITIAL_PARSER_HOOK_SHA256:
             raw = (capture / "reference" / name).read_bytes()
             if hashlib.sha256(raw).hexdigest() != INITIAL_PARSER_HOOK_SHA256:

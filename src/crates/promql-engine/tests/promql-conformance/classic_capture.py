@@ -2,7 +2,6 @@
 import reference_json
 import hashlib
 import json
-from pathlib import Path
 import shlex
 import shutil
 import subprocess
@@ -13,10 +12,10 @@ from capture import make_facade, verify_facade
 from histogram_capture import COMMIT, MODULE
 from histogram_functions_capture import digest
 from histogram_reference import input_ledger as histogram_ledger
+import layout
 from numerical_reference import PROFILE
 from upstream_inventory import inventory
 
-HERE = Path(__file__).resolve().parent
 HOOK = "promql/netdata_classic_capture_test.go"
 TEMPLATES = ("classic_common.go.in", "classic_supplemental.go.in")
 GO_FILES = ("src/slices/sort.go", "src/slices/zsortanyfunc.go", "src/sort/search.go", "src/math/bits/bits.go")
@@ -62,9 +61,9 @@ def generate_hook(definitions):
             netdataClassicEqual(fmt.Sprintf("original-almost:%02d", index), tt.a, tt.b, tt.epsilon, tt.want,
                 map[string]any{"file": "util/almost/almost_test.go", "line": 45, "row": index})
 \t\t})""")
-    hook = (HERE / "capture" / TEMPLATES[0]).read_text()
+    hook = (layout.GO_CAPTURE / TEMPLATES[0]).read_text()
     for name, body in (("ORIGINAL_QUANTILE", quantile), ("ORIGINAL_ALMOST", almost),
-                       ("SUPPLEMENTAL", (HERE / "capture" / TEMPLATES[1]).read_text())):
+                       ("SUPPLEMENTAL", (layout.GO_CAPTURE / TEMPLATES[1]).read_text())):
         hook = replace_once(hook, "/* " + name + " */", body)
     if "/* " in hook:
         raise ValueError("unfilled classic capture marker")
@@ -86,7 +85,7 @@ def capture(mod_cache, *, output, ledger_to=None):
     env = oracle_environment(cache)
     go = tool_path("go", env)
     env.update(TMPDIR=str(directory(private_tmp)), GOTMPDIR=str(private_tmp))
-    goroot = directory(subprocess.check_output([go, "env", "GOROOT"], cwd=HERE / "oracle", env=env, text=True,
+    goroot = directory(subprocess.check_output([go, "env", "GOROOT"], cwd=layout.ORACLE, env=env, text=True,
                                                timeout=1800).strip())
     facade = task / "reference"
     manifest = make_facade(source, facade)
@@ -99,10 +98,10 @@ def capture(mod_cache, *, output, ledger_to=None):
         destination = go_facade / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(goroot / name, destination)
-    generator = HERE / "capture/classic_sources.go"
+    generator = layout.GO_CAPTURE / "classic_sources.go"
     command = [go, "run", generator, facade, goroot]
-    print(f"{HERE / 'oracle'} > {shlex.join(map(str, command))}", flush=True)
-    definitions = json.loads(subprocess.check_output(command, cwd=HERE / "oracle", env=env, timeout=1800))
+    print(f"{layout.ORACLE} > {shlex.join(map(str, command))}", flush=True)
+    definitions = json.loads(subprocess.check_output(command, cwd=layout.ORACLE, env=env, timeout=1800))
     hook = generate_hook(definitions)
     destination = facade / HOOK
     if destination.exists():
@@ -159,7 +158,7 @@ def capture(mod_cache, *, output, ledger_to=None):
         "counts": counts,
         "generator_sha256": hashlib.sha256(generator.read_bytes()).hexdigest(),
         "definitions_sha256": digest(definitions),
-        "templates": {name: hashlib.sha256((HERE / "capture" / name).read_bytes()).hexdigest() for name in TEMPLATES},
+        "templates": {name: hashlib.sha256((layout.GO_CAPTURE / name).read_bytes()).hexdigest() for name in TEMPLATES},
         "source_files": len(manifest),
         "go_manifest_sha256": digest(go_manifest),
         "hook_sha256": hashlib.sha256(hook).hexdigest(),

@@ -24,16 +24,17 @@ import subprocess
 import pytest
 
 import c_embedding
-from conftest import CRATE, HERE, KnownFailure, together
+from conftest import KnownFailure, together
 
 # One worker of a parallel run builds the library and compiles the programs, once.
 pytestmark = together("C programs")
 from build import scratch_root
+import layout
 
 EMBEDDING = ("c_embedding", "abi3-rejection")
 # The rows of the table program, one test each. The program's --list must name the same rows.
-ROWS = re.findall(r'^    \{"(\w+)", (?:RATE_MEMBERS|JOIN|GROUP_VALUES),', (HERE / "embedding_rows.c").read_text(),
-                  re.MULTILINE)
+ROWS = re.findall(r'^    \{"(\w+)", (?:RATE_MEMBERS|JOIN|GROUP_VALUES),',
+                  (layout.C_SOURCES / "embedding_rows.c").read_text(), re.MULTILINE)
 
 STALE_ACCOUNTING = "it pins a read counter that the engine's accounting no longer produces; its results still match"
 
@@ -137,8 +138,8 @@ class Programs:
 
             def build(name):
                 binary = output / name
-                command = [*cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-I", str(CRATE / "include"),
-                           str(HERE / f"{name}.c"), str(library.archive), *library.link, "-o", str(binary)]
+                command = [*cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-I", str(layout.CRATE / "include"),
+                           str(layout.C_SOURCES / f"{name}.c"), str(library.archive), *library.link, "-o", str(binary)]
                 try:
                     done = subprocess.run(command, capture_output=True, text=True, timeout=600)
                 except OSError as failure:
@@ -214,7 +215,7 @@ def checked_mode(binary, mode, lines, tmp_path):
 
 def test_every_program_is_listed():
     """A C program nobody builds breaks without anyone noticing."""
-    sources = {path.stem for path in HERE.glob("*.c")}
+    sources = {path.stem for path in layout.C_SOURCES.glob("*.c")}
     listed = {*EMBEDDING, "embedding_rows", *(program.name for program in PROGRAMS)}
     assert sources == listed
     assert len(ROWS) == len(set(ROWS)) > 0
@@ -222,7 +223,7 @@ def test_every_program_is_listed():
 
 def test_every_mode_is_listed():
     """A mode nobody runs breaks without anyone noticing."""
-    found = {(path.stem, mode) for path in HERE.glob("*.c")
+    found = {(path.stem, mode) for path in layout.C_SOURCES.glob("*.c")
              for mode in re.findall(r'strcmp\(argv\[1\], "(--[\w-]+)"\)', path.read_text())}
     listed = [(program, mode) for program, mode, _ in MODES]
     assert found - {("embedding_rows", "--list")} == set(listed)
@@ -315,4 +316,4 @@ def test_panic_abort_does_not_compile(toolbox):
     """The engine contains panics at its C boundary, which needs panic=unwind; another setting must not build."""
     if shutil.which("cargo") is None:
         pytest.skip("cargo is not installed")
-    c_embedding.check_abort_rejected(toolbox.scratch("panic-abort"), scratch_root(), CRATE, dict(os.environ))
+    c_embedding.check_abort_rejected(toolbox.scratch("panic-abort"), scratch_root(), layout.CRATE, dict(os.environ))

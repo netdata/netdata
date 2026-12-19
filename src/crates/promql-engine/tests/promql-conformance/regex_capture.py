@@ -2,15 +2,14 @@
 import reference_json
 import hashlib
 import json
-from pathlib import Path
 import tempfile
 
 from build import directory, oracle_environment, run
 from capture import make_facade, verify_facade
+import layout
 from upstream_inventory import inventory
 from regex_reference import (GRAFANA_COMMIT, PROMETHEUS_COMMIT, HOOKS, bindings, validate_cases)
 
-HERE = Path(__file__).resolve().parent
 GRAFANA_MODULE = "github.com/grafana/regexp@v0.0.0-20250905093917-f7b3be9d1853"
 PROMETHEUS_MODULE = "github.com/prometheus/prometheus@v0.315.0"
 
@@ -50,7 +49,7 @@ def capture(mod_cache, *, output):
         destination = task / name / relative
         if destination.exists():
             raise ValueError("regex hook would overwrite reference source")
-        raw = (HERE / "capture" / hook_name).read_bytes()
+        raw = (layout.GO_CAPTURE / hook_name).read_bytes()
         destination.write_bytes(raw)
         hooks[destination] = raw
     env = oracle_environment(cache)

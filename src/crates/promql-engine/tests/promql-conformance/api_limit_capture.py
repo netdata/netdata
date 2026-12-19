@@ -11,10 +11,10 @@ import subprocess
 import tempfile
 
 from build import directory, tool_path
+import layout
 
-HERE = Path(__file__).resolve().parent
 # The stored capture the protocol_api_limits group replays.
-STORED = HERE / "api-limit-original.json"
+STORED = layout.DATA / "api-limit-original.json"
 COMMIT = "5241a27fe3c6983549fccc32f6e65917408c63cd"
 SOURCE_SHA256 = "5bd89a463770edd6f12bc3691e01e36a06f9362be67afa45ec2b1af3e9602756"
 

@@ -16,13 +16,13 @@ import pytest
 import build
 import compare
 from conftest import Broken, KnownFailure, Toolbox
+import layout
 import query
 from reference_json import MissingTestdata
 import test_conformance
 from test_conformance import BY_NAME, GROUPS, Group, Run, check_table, family, kernel, run_group
 from verdict import Verdict
 
-HERE = Path(__file__).resolve().parent
 # Functions of the human tools that no test reaches, by file; only their subprocess calls may run without a time limit.
 UNREACHED = {"sre_inventory.py": {"read"}}
 
@@ -201,13 +201,13 @@ class TimeLimitTests(unittest.TestCase):
         # F1: build.run is the Go build and test of every capture.
         started = time.monotonic()
         with self.assertRaisesRegex(RuntimeError, r"did not finish in 0.5 seconds: \S*sleep 30"):
-            build.run(["sleep", "30"], HERE, dict(os.environ), timeout=0.5)
+            build.run(["sleep", "30"], layout.ROOT, dict(os.environ), timeout=0.5)
         self.assertLess(time.monotonic() - started, 10)
 
     def test_every_subprocess_call_a_test_can_reach_has_a_timeout(self):
         # F1 and L1: code run in the test process, a human tool's functions included, has no other time limit.
         missing, exempt = [], set()
-        for path in sorted(HERE.glob("*.py")):
+        for path in layout.python_files():
             tree = ast.parse(path.read_text())
             skipped = set()
             for function in ast.walk(tree):
@@ -262,12 +262,12 @@ class EnvironmentTests(unittest.TestCase):
         # F5: the export runs before every test; an exception there must not stop the tests that need no Go.
         toolbox = Toolbox(Config())
         with (patch.dict(os.environ), patch.object(Toolbox, "_find_go", raising(OSError("no lock here"))),
-              patch.object(Toolbox, "_find_testdata", lambda self: {"directory": HERE})):
+              patch.object(Toolbox, "_find_testdata", lambda self: {"directory": layout.ROOT})):
             toolbox.export_environment()
         found = toolbox.find("go")
         self.assertIsInstance(found, Broken)
         self.assertIn("OSError: no lock here", found.reason)
-        self.assertEqual(toolbox.find("testdata"), {"directory": HERE})
+        self.assertEqual(toolbox.find("testdata"), {"directory": layout.ROOT})
 
 
 class RunTests(unittest.TestCase):

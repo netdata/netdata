@@ -2,21 +2,20 @@
 
 import hashlib
 import json
-from pathlib import Path
 import subprocess
 import tempfile
 
 from build import directory
 import cursor_calls
+import layout
 import query
 from verdict import Verdict
 
-HERE = Path(__file__).resolve().parent
 FIXTURE_SHA256 = "c1a870615bd5fe2daccebf5df87e267abc548dd0beec36865971691143a94108"
 
 
 def cases():
-    path = HERE / "public-hour-originals.json"
+    path = layout.DATA / "public-hour-originals.json"
     raw = path.read_bytes()
     if path.is_symlink() or hashlib.sha256(raw).hexdigest() != FIXTURE_SHA256:
         raise ValueError("independently declared public hour originals changed")

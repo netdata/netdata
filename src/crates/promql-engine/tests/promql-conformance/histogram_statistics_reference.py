@@ -9,7 +9,8 @@ from build import directory
 from compare import bits, same_number
 from histogram_reference import compare_value, fields, histogram, input_ledger as histogram_ledger, integer, number
 from histogram_functions_reference import hex_bytes, labels, position
-from histogram_statistics_capture import COMMIT, HERE, HOOK, MODULE, PROFILE, TEMPLATES, digest, generate_hook
+from histogram_statistics_capture import COMMIT, HOOK, MODULE, PROFILE, TEMPLATES, digest, generate_hook
+import layout
 
 FUNCTIONS = {"histogram_" + name: "histogram-" + name for name in ("count", "sum", "avg", "stddev", "stdvar")}
 OWNERS = {name: "promql/functions.go" for name in ("simpleHistogramFunc", "funcHistogramCount", "funcHistogramSum",
@@ -366,9 +367,9 @@ def load(path):
         or metadata["hook_sha256"] != hashlib.sha256(hook).hexdigest()
         or metadata["output_sha256"] != hashlib.sha256(raw).hexdigest()
         or metadata["generator_sha256"]
-        != hashlib.sha256((HERE / "capture/histogram_statistics_sources.go").read_bytes()).hexdigest()
+        != hashlib.sha256((layout.GO_CAPTURE / "histogram_statistics_sources.go").read_bytes()).hexdigest()
         or metadata["templates"]
-        != {name: hashlib.sha256((HERE / "capture" / name).read_bytes()).hexdigest() for name in TEMPLATES}
+        != {name: hashlib.sha256((layout.GO_CAPTURE / name).read_bytes()).hexdigest() for name in TEMPLATES}
     ):
         raise ValueError("statistic reference source/artifact attribution changed")
     facade = directory(path / "reference")

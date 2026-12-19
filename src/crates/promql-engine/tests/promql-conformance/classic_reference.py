@@ -6,9 +6,10 @@ import math
 import struct
 
 from build import directory
-from classic_capture import COMMIT, GO_FILES, HERE, HOOK, MODULE, PROFILE, TEMPLATES, digest, generate_hook
+from classic_capture import COMMIT, GO_FILES, HOOK, MODULE, PROFILE, TEMPLATES, digest, generate_hook
 from compare import bits, same_number
 from histogram_reference import fields, input_ledger as histogram_ledger, integer, number
+import layout
 
 OWNERS = {
     name: source
@@ -342,9 +343,9 @@ def load(path):
         or metadata["hook_sha256"] != hashlib.sha256(hook).hexdigest()
         or metadata["output_sha256"] != hashlib.sha256(raw).hexdigest()
         or metadata["generator_sha256"]
-        != hashlib.sha256((HERE / "capture/classic_sources.go").read_bytes()).hexdigest()
+        != hashlib.sha256((layout.GO_CAPTURE / "classic_sources.go").read_bytes()).hexdigest()
         or metadata["templates"]
-        != {name: hashlib.sha256((HERE / "capture" / name).read_bytes()).hexdigest() for name in TEMPLATES}
+        != {name: hashlib.sha256((layout.GO_CAPTURE / name).read_bytes()).hexdigest() for name in TEMPLATES}
     ):
         raise ValueError("classic reference source/artifact attribution changed")
     facade, go_facade = directory(path / "reference"), directory(path / "go-reference")

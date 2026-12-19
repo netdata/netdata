@@ -1,12 +1,11 @@
 """Source-defined prefix combinations through complete PromQL selectors."""
 import json
-from pathlib import Path
 import re
 
+import layout
 from regex_reference import PROMETHEUS_COMMIT, byte_string, integer, keys
 from selector_source_cases import Pair, Panel
 
-HERE = Path(__file__).resolve().parent
 DATASET = "selector-prefix"
 FUNCTION = "TestStringMatcherFromRegexp_LiteralPrefix"
 
@@ -50,7 +49,7 @@ def validate_inputs(data):
 
 
 def load_inputs():
-    return validate_inputs(json.loads((HERE / "selector-prefix-inputs.json").read_bytes()))
+    return validate_inputs(json.loads((layout.DATA / "selector-prefix-inputs.json").read_bytes()))
 
 
 def validate_extraction(data):

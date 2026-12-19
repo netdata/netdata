@@ -2,7 +2,6 @@
 import reference_json
 import hashlib
 import json
-from pathlib import Path
 import shlex
 import subprocess
 import tempfile
@@ -11,9 +10,9 @@ from build import GO_PROFILE, directory, oracle_environment, run, tool_path
 from capture import make_facade, verify_facade
 from histogram_capture import COMMIT, MODULE
 from histogram_reference import input_ledger as histogram_ledger
+import layout
 from upstream_inventory import inventory
 
-HERE = Path(__file__).resolve().parent
 HOOKS = {"promql": "promql/netdata_histogram_functions_capture_test.go",
          "promqltest": "promql/promqltest/netdata_histogram_functions_capture_test.go"}
 TEMPLATES = ("histogram_functions_common.go.in", "histogram_functions_dsl.go.in",
@@ -95,11 +94,11 @@ def instrument(definition):
 
 
 def generate_hook(package, definitions):
-    template = (HERE / "capture" / TEMPLATES[0]).read_text()
+    template = (layout.GO_CAPTURE / TEMPLATES[0]).read_text()
     if package == "promql":
         imports = ""
         aliases = "var netdataHelperFraction = HistogramFraction\nvar netdataHelperQuantile = HistogramQuantile"
-        functions = instrument(definitions[TEST]) + "\n\n" + (HERE / "capture" / TEMPLATES[2]).read_text()
+        functions = instrument(definitions[TEST]) + "\n\n" + (layout.GO_CAPTURE / TEMPLATES[2]).read_text()
         body = f'''t.Run("{TEST}", {TEST})
             if t.Failed() {{ t.Fatal("original fraction assertions failed") }}
             cases := []map[string]any{{}}
@@ -116,7 +115,7 @@ def generate_hook(package, definitions):
         aliases = (
             "var netdataHelperFraction = promql.HistogramFraction\nvar netdataHelperQuantile = promql.HistogramQuantile"
         )
-        functions = (HERE / "capture" / TEMPLATES[1]).read_text()
+        functions = (layout.GO_CAPTURE / TEMPLATES[1]).read_text()
         body = '''raw, err := fs.ReadFile(testsFs, "testdata/native_histograms.test")
             require.NoError(t, err)
             engine := NewTestEngine(t, false, 5*time.Minute, DefaultMaxSamplesPerQuery)
@@ -157,10 +156,10 @@ def capture(mod_cache, *, output, ledger_to=None):
     manifest = make_facade(source, facade)
     if digest(manifest) != histogram_ledger()["source_manifest_sha256"]:
         raise ValueError("native helper reference pin changed")
-    generator = HERE / "capture/histogram_functions_sources.go"
+    generator = layout.GO_CAPTURE / "histogram_functions_sources.go"
     command = [go, "run", generator, facade]
-    print(f"{HERE / 'oracle'} > {shlex.join(map(str, command))}", flush=True)
-    sources = json.loads(subprocess.check_output(command, cwd=HERE / "oracle", env=env, timeout=1800))
+    print(f"{layout.ORACLE} > {shlex.join(map(str, command))}", flush=True)
+    sources = json.loads(subprocess.check_output(command, cwd=layout.ORACLE, env=env, timeout=1800))
     definitions, source_commands = sources["definitions"], sources["commands"]
     hooks = {key: generate_hook(key, definitions) for key in HOOKS}
     for package, relative in HOOKS.items():
@@ -219,7 +218,7 @@ def capture(mod_cache, *, output, ledger_to=None):
         "profile": GO_PROFILE,
         "counts": counts,
         "generator_sha256": hashlib.sha256(generator.read_bytes()).hexdigest(),
-        "templates": {name: hashlib.sha256((HERE / "capture" / name).read_bytes()).hexdigest() for name in TEMPLATES},
+        "templates": {name: hashlib.sha256((layout.GO_CAPTURE / name).read_bytes()).hexdigest() for name in TEMPLATES},
         "definitions_sha256": digest(definitions),
         "source_commands_sha256": digest(source_commands),
         "source_files": len(manifest),

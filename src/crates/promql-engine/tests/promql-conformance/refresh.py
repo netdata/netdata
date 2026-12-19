@@ -21,13 +21,12 @@ import os
 from pathlib import Path
 import stat
 import subprocess
-import sys
 import tempfile
 from typing import Callable
 
-HERE = Path(__file__).resolve().parent
-CRATE = HERE.parents[1]
-DIGESTS = HERE / "testdata.sha256"
+import layout
+
+DIGESTS = layout.ROOT / "testdata.sha256"
 TESTDATA = "testdata:"  # prefix of a stored file's name in the test data directory
 
 
@@ -130,17 +129,17 @@ def go_run(program, cwd, mod_cache, stdin=None):
 
 
 def literal_cases(found, work):
-    stored = HERE / "literal-cases.json"
+    stored = layout.DATA / "literal-cases.json"
     # The requests are the stored cases' own inputs; the capture answers them again.
     requests = [{"id": case["id"], "input": case["input"]} for case in json.loads(stored.read_bytes())["cases"]]
-    raw = go_run(HERE / "capture/literal_cases.go", HERE / "oracle", found["go"]["modcache"],
+    raw = go_run(layout.GO_CAPTURE / "literal_cases.go", layout.ORACLE, found["go"]["modcache"],
                  json.dumps(requests).encode())
     return {stored: (json.dumps(json.loads(raw), indent=2) + "\n").encode()}
 
 
 def unicode_print_ranges(found, work):
-    stored = CRATE / "src/frontend/unicode.rs"
-    data = json.loads(go_run(HERE / "capture/go_tables.go", HERE / "capture", found["go"]["modcache"]))
+    stored = layout.CRATE / "src/frontend/unicode.rs"
+    data = json.loads(go_run(layout.GO_CAPTURE / "go_tables.go", layout.GO_CAPTURE, found["go"]["modcache"]))
     if (data["go_version"], data["unicode_version"]) != ("go1.27.1", "17.0.0"):
         raise ValueError("unexpected Go or Unicode version")
     # The function above the table is written by hand; only the table is generated.
@@ -198,6 +197,11 @@ class Refresh:
         return any(name.startswith(TESTDATA) for name in self.files)
 
 
+def data_file(name):
+    """A stored reference of the harness, named as Refresh.files names it: its path below the crate."""
+    return (layout.DATA / name).relative_to(layout.CRATE).as_posix()
+
+
 def ledger_refresh(name, module, file, histogram_first=False, **rule):
     return Refresh(name, ledger(module, file, histogram_first), (TESTDATA + file,), **rule)
 
@@ -217,9 +221,9 @@ REFRESHES = [
     Refresh("histogram-bounds", generated(histogram_bounds_tables), ("src/histogram_bounds_table.rs",)),
     Refresh("regex-tables", generated(regex_tables),
             ("src/frontend/regex_unicode.rs", "src/frontend/regex_normalization_data.rs")),
-    Refresh("api-limits", api_limits, ("tests/promql-conformance/api-limit-original.json",)),
+    Refresh("api-limits", api_limits, (data_file("api-limit-original.json"),)),
     Refresh("parser-cases", parser_cases, (TESTDATA + "parser-cases.json.gz",)),
-    Refresh("literal-cases", literal_cases, ("tests/promql-conformance/literal-cases.json",), reads_stored=True),
+    Refresh("literal-cases", literal_cases, (data_file("literal-cases.json"),), reads_stored=True),
     Refresh("unicode-print-ranges", unicode_print_ranges, ("src/frontend/unicode.rs",), reads_stored=True),
     Refresh("nesting", nesting, (TESTDATA + "netdata-nesting-capture.json.gz",),
             rule="same deciding answers: the exact flag and insertion-order answer of every case",
@@ -229,7 +233,8 @@ BY_NAME = {refresh.name: refresh for refresh in REFRESHES}
 
 
 def stored_paths(refresh):
-    return [testdata(name[len(TESTDATA):]) if name.startswith(TESTDATA) else CRATE / name for name in refresh.files]
+    return [testdata(name[len(TESTDATA):]) if name.startswith(TESTDATA) else layout.CRATE / name
+            for name in refresh.files]
 
 
 def inside(path, folder):
@@ -238,7 +243,7 @@ def inside(path, folder):
 
 def forbidden(data):
     """Where no output directory may be: the harness sources, the crate's sources and the test data directory."""
-    return (HERE, CRATE / "src", Path(data))
+    return (layout.ROOT, layout.CRATE / "src", Path(data))
 
 
 def output_targets(directory, names, stored, forbidden):
@@ -343,7 +348,7 @@ def main():
         parser.error("give NAME and either DIRECTORY or --write")
     if "PYTEST_CURRENT_TEST" in os.environ:
         parser.error("refresh.py does not run from a test")
-    sys.path.insert(0, str(HERE))
+    layout.importable()
     found = inputs()
     data = Path(found["testdata"]["directory"])
     refresh = BY_NAME[args.name]

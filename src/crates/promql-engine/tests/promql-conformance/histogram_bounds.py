@@ -1,8 +1,8 @@
 """Check immutable histogram bounds against a strictly verified pinned Go capture (refresh.py regenerates them)."""
-from pathlib import Path
 
 from build import directory, generated_rust
 from histogram_reference import COMMIT, load
+import layout
 from verdict import Verdict
 
 
@@ -23,7 +23,7 @@ def tables(capture):
             lines.append("        " + ", ".join("0x" + value for value in values[offset:offset + 4]) + ",")
         lines.append("    ],")
     lines.append("];\n")
-    root = directory(Path(__file__).resolve().parent.parent.parent)
+    root = directory(layout.CRATE)
     return {directory(root / "src") / "histogram_bounds_table.rs": "\n".join(lines)}
 
 

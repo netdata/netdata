@@ -6,7 +6,8 @@ import re
 
 from build import directory
 from compare import bits, same_number
-from histogram_capture import COMMIT, MODULE, HOOK, HERE, generate_hook
+from histogram_capture import COMMIT, MODULE, HOOK, generate_hook
+import layout
 
 TABLES = [
     ("TestFloatHistogramMul", "float-mul", 9),
@@ -592,8 +593,8 @@ def load(path):
     digest = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     if digest != input_ledger()["source_manifest_sha256"]:
         raise ValueError("histogram reference manifest differs from pinned source")
-    generator = (HERE / "capture/histogram_tables.go").read_bytes()
-    template = (HERE / "capture/histogram_test.go.in").read_bytes()
+    generator = (layout.GO_CAPTURE / "histogram_tables.go").read_bytes()
+    template = (layout.GO_CAPTURE / "histogram_test.go.in").read_bytes()
     if (type(metadata["schema_version"]) is not int or metadata["schema_version"] != 1
             or metadata["commit"] != COMMIT
             or metadata["source_files"] != len(manifest)

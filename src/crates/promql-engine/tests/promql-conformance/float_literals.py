@@ -12,10 +12,10 @@ from pathlib import Path
 
 from build import directory, scratch_root
 from float_literal_cases import generate
+import layout
 from numerical_reference import PROFILE
 from verdict import Verdict
 
-HERE = Path(__file__).resolve().parent
 COMMIT = "862c888e612ac346c7c4d99c9392bdfd265f33b0"
 SOURCES = {
     "src/internal/strconv/atof.go": "b3322257fd15836b2ed9355599a767915382c040665391e01a6af35548b9b643",
@@ -81,7 +81,7 @@ def capture(*, output):
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, destination)
     probe = task / "float_literals.go"
-    shutil.copyfile(HERE / "capture/float_literals.go", probe)
+    shutil.copyfile(layout.GO_CAPTURE / "float_literals.go", probe)
     binary = task / "parse-float-go"
     invoke(["go", "build", "-p", "4", "-o", binary, probe], task, env, "build")
     invoke(["go", "test", "-count=1", "-p", "4", "internal/strconv", "-v", "-run",
@@ -100,7 +100,7 @@ def capture(*, output):
              "original-tests.stdout", "original-tests.stderr"]
     manifest = {"schema_version": 1, "runtime_commit": COMMIT, "profile": profile,
                 "counts": counts, "required": len(requests), "sources": SOURCES,
-                "generator_sha256": digest(HERE / "float_literal_cases.py"),
+                "generator_sha256": digest(layout.CASES / "float_literal_cases.py"),
                 "files": {name: digest(task / name) for name in files}}
     (task / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     load(task)
@@ -112,7 +112,7 @@ def load(task):
     manifest = decode((task / "manifest.json").read_bytes())
     if (manifest["schema_version"] != 1 or manifest["runtime_commit"] != COMMIT
             or manifest["profile"] != PROFILE or manifest["sources"] != SOURCES
-            or manifest["generator_sha256"] != digest(HERE / "float_literal_cases.py")):
+            or manifest["generator_sha256"] != digest(layout.CASES / "float_literal_cases.py")):
         raise ValueError("float reference source/input contract changed")
     expected_files = {"original-inputs.json", "requests.json", "reference.json", "float_literals.go", "parse-float-go",
                       "original-tests.stdout", "original-tests.stderr"}
@@ -122,7 +122,7 @@ def load(task):
         raise ValueError("float reference file changed")
     if any(digest(task / "go-source" / relative) != expected for relative, expected in SOURCES.items()):
         raise ValueError("captured Go owner changed")
-    if digest(task / "float_literals.go") != digest(HERE / "capture/float_literals.go"):
+    if digest(task / "float_literals.go") != digest(layout.GO_CAPTURE / "float_literals.go"):
         raise ValueError("float source probe changed")
     requests, counts = generate(decode((task / "original-inputs.json").read_bytes()))
     if (requests != decode((task / "requests.json").read_bytes()) or counts != manifest["counts"]

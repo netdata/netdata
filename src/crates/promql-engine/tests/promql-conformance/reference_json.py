@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 from unittest import SkipTest
 
+import layout
 from verdict import Verdict
 
 
@@ -21,7 +22,7 @@ class MissingTestdata(SystemExit, SkipTest):
 def fixture_path(name, *, for_capture=False):
     """Locate a large reference in the PromQL directory of netdata/testdata."""
     override = os.environ.get("NETDATA_PROMQL_TESTDATA_DIR")
-    checkout = Path(__file__).resolve().parents[5] / "src/go/testdata"
+    checkout = layout.REPOSITORY / "src/go/testdata"
     directory = Path(override) if override else checkout / "promql"
     if not directory.is_dir():
         message = (
@@ -53,7 +54,7 @@ def store(path, document):
 
 def verify_digests():
     """Check every test data file pinned in testdata.sha256 against its digest; a changed file fails by name."""
-    pins = [pin.split() for pin in Path(__file__).with_name("testdata.sha256").read_text().splitlines()]
+    pins = [pin.split() for pin in (layout.ROOT / "testdata.sha256").read_text().splitlines()]
     changed = [name for expected, name in pins
                if hashlib.sha256(fixture_path(name).read_bytes()).hexdigest() != expected]
     return Verdict(cases=len(pins), failing=tuple(changed))

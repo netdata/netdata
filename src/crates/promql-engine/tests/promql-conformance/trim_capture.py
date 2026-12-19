@@ -2,7 +2,6 @@
 import reference_json
 import hashlib
 import json
-from pathlib import Path
 import shlex
 import subprocess
 import tempfile
@@ -11,9 +10,9 @@ from build import directory, oracle_environment, run, tool_path
 from capture import make_facade, verify_facade
 from histogram_capture import COMMIT, MODULE
 from histogram_reference import input_ledger as histogram_ledger
+import layout
 from upstream_inventory import inventory
 
-HERE = Path(__file__).resolve().parent
 HOOKS = {"histogram": "model/histogram/netdata_trim_capture_test.go", "promql": "promql/netdata_trim_capture_test.go"}
 TESTS = {"histogram": ("TestBucketFractionBelow", "TestFloatHistogramTrimBucketsInPlace"),
          "promql": ("TestTrimBuckets_HistogramFractionCrossCheck",)}
@@ -167,7 +166,7 @@ def instrument(name, definition):
 
 
 def generate_hook(package, definitions):
-    template = (HERE / "capture/trim_test.go.in").read_text()
+    template = (layout.GO_CAPTURE / "trim_test.go.in").read_text()
     imports = (
         '"github.com/prometheus/prometheus/model/histogram"\n"github.com/prometheus/prometheus/promql/parser/posrange"'
         if package == "promql"
@@ -179,7 +178,7 @@ def generate_hook(package, definitions):
                     "CAPTURE_FUNCTIONS": "\n\n".join(instrument(name, definitions[name]) for name in TESTS[package]),
                     "CAPTURE_CALLS": "\n".join(f"netdata{name}(t, &cases)" for name in TESTS[package])}
     if package == "histogram":
-        replacements["CAPTURE_FUNCTIONS"] += "\n\n" + (HERE / "capture/trim_supplemental.go.in").read_text()
+        replacements["CAPTURE_FUNCTIONS"] += "\n\n" + (layout.GO_CAPTURE / "trim_supplemental.go.in").read_text()
         replacements["CAPTURE_CALLS"] += "\nnetdataTrimSupplemental(&cases)"
     for marker, replacement in replacements.items():
         marker = "/* " + marker + " */"
@@ -210,9 +209,9 @@ def capture(mod_cache, *, output, ledger_to=None):
     manifest = make_facade(source, facade)
     if digest(manifest) != histogram_ledger()["source_manifest_sha256"]:
         raise ValueError("trim reference source pin changed")
-    command = [go, "run", HERE / "capture/trim_sources.go", facade]
-    print(f"{HERE / 'oracle'} > {shlex.join(map(str, command))}", flush=True)
-    definitions = json.loads(subprocess.check_output(command, cwd=HERE / "oracle", env=env, timeout=1800))
+    command = [go, "run", layout.GO_CAPTURE / "trim_sources.go", facade]
+    print(f"{layout.ORACLE} > {shlex.join(map(str, command))}", flush=True)
+    definitions = json.loads(subprocess.check_output(command, cwd=layout.ORACLE, env=env, timeout=1800))
     hooks = {package: generate_hook(package, definitions) for package in TESTS}
     for package, relative in HOOKS.items():
         destination = facade / relative
@@ -249,9 +248,9 @@ def capture(mod_cache, *, output, ledger_to=None):
         "schema_version": 1,
         "commit": COMMIT,
         "counts": counts,
-        "generator_sha256": hashlib.sha256((HERE / "capture/trim_sources.go").read_bytes()).hexdigest(),
-        "template_sha256": hashlib.sha256((HERE / "capture/trim_test.go.in").read_bytes()).hexdigest(),
-        "supplemental_sha256": hashlib.sha256((HERE / "capture/trim_supplemental.go.in").read_bytes()).hexdigest(),
+        "generator_sha256": hashlib.sha256((layout.GO_CAPTURE / "trim_sources.go").read_bytes()).hexdigest(),
+        "template_sha256": hashlib.sha256((layout.GO_CAPTURE / "trim_test.go.in").read_bytes()).hexdigest(),
+        "supplemental_sha256": hashlib.sha256((layout.GO_CAPTURE / "trim_supplemental.go.in").read_bytes()).hexdigest(),
         "definitions_sha256": digest(definitions),
         "source_files": len(manifest),
         "hooks": {key: hashlib.sha256(value).hexdigest() for key, value in hooks.items()},

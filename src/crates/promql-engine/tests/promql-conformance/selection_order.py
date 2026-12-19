@@ -10,10 +10,10 @@ from build import directory, scratch_root
 from float_literals import COMMIT, decode, digest, invoke
 from verdict import Verdict
 from histogram_reference import COMMIT as PROMETHEUS_COMMIT
+import layout
 from numerical_reference import PROFILE
 from selection_order_cases import generate
 
-HERE = Path(__file__).resolve().parent
 SOURCES = {
     "src/sort/sort.go": "100e49103d23dd6b8335a50b17ae6e9db2b056cb1217d964dcf58852c3c6f8a1",
     "src/sort/zsortinterface.go": "8978a49cc4174b0c35a84a2ddf73175d41254eb340ebeda29f21d3e546088a3b",
@@ -62,7 +62,7 @@ def capture(upstream, *, output):
         directory(destination.parent)
         shutil.copyfile(runtime / name, destination)
     shutil.copyfile(owner, task / "prometheus-functions.go")
-    shutil.copyfile(HERE / "capture/selection_order.go", task / "selection_order.go")
+    shutil.copyfile(layout.GO_CAPTURE / "selection_order.go", task / "selection_order.go")
     helpers = original_helpers((runtime / "src/sort/sort.go").read_text(),
                                (runtime / "src/sort/zsortinterface.go").read_text(), owner.read_text())
     (task / "original_helpers.go").write_bytes(helpers)
@@ -81,7 +81,7 @@ def capture(upstream, *, output):
         raise ValueError("original ordering source changed during capture")
     manifest = {"schema_version": 1, "runtime_commit": COMMIT, "prometheus_commit": PROMETHEUS_COMMIT,
                 "profile": profile, "sources": SOURCES, "prometheus_source": PROMETHEUS_SOURCE,
-                "required": len(requests), "generator_sha256": digest(HERE / "selection_order_cases.py"),
+                "required": len(requests), "generator_sha256": digest(layout.CASES / "selection_order_cases.py"),
                 "files": {name: digest(task / name) for name in sorted(FILES)}}
     (task / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
     load(task)
@@ -151,13 +151,13 @@ def load(task):
             or manifest["prometheus_commit"] != PROMETHEUS_COMMIT
             or manifest["profile"] != PROFILE or manifest["sources"] != SOURCES
             or manifest["prometheus_source"] != PROMETHEUS_SOURCE
-            or manifest["generator_sha256"] != digest(HERE / "selection_order_cases.py")
+            or manifest["generator_sha256"] != digest(layout.CASES / "selection_order_cases.py")
             or set(manifest["files"]) != FILES):
         raise ValueError("selection ordering capture contract changed")
     if (any(digest(task / name) != expected for name, expected in manifest["files"].items())
             or any(digest(task / "go-source" / name) != expected for name, expected in SOURCES.items())
             or digest(task / "prometheus-functions.go") != PROMETHEUS_SOURCE
-            or digest(task / "selection_order.go") != digest(HERE / "capture/selection_order.go")
+            or digest(task / "selection_order.go") != digest(layout.GO_CAPTURE / "selection_order.go")
             or (task / "original_helpers.go").read_bytes() != original_helpers(
                 (task / "go-source/src/sort/sort.go").read_text(),
                 (task / "go-source/src/sort/zsortinterface.go").read_text(),

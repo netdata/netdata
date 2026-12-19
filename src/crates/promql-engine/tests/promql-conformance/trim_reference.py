@@ -7,7 +7,8 @@ import math
 from build import directory
 from compare import bits
 from histogram_reference import bucket, fields, histogram, input_ledger as histogram_ledger, integer, number
-from trim_capture import COMMIT, HERE, HOOKS, MODULE, TESTS, digest, generate_hook
+import layout
+from trim_capture import COMMIT, HOOKS, MODULE, TESTS, digest, generate_hook
 
 SOURCE_DEFINITIONS = {
     "TestBucketFractionBelow": ("model/histogram/generic_test.go", 115, [176]),
@@ -239,10 +240,12 @@ def load(path):
         or digest(manifest) != ledger["source_manifest_sha256"]
         or source_definitions != ledger["definitions"]
         or digest(source_definitions) != metadata["definitions_sha256"]
-        or metadata["generator_sha256"] != hashlib.sha256((HERE / "capture/trim_sources.go").read_bytes()).hexdigest()
-        or metadata["template_sha256"] != hashlib.sha256((HERE / "capture/trim_test.go.in").read_bytes()).hexdigest()
+        or metadata["generator_sha256"]
+        != hashlib.sha256((layout.GO_CAPTURE / "trim_sources.go").read_bytes()).hexdigest()
+        or metadata["template_sha256"]
+        != hashlib.sha256((layout.GO_CAPTURE / "trim_test.go.in").read_bytes()).hexdigest()
         or metadata["supplemental_sha256"]
-        != hashlib.sha256((HERE / "capture/trim_supplemental.go.in").read_bytes()).hexdigest()
+        != hashlib.sha256((layout.GO_CAPTURE / "trim_supplemental.go.in").read_bytes()).hexdigest()
     ):
         raise ValueError("fraction/trim source attribution or generator changed")
     facade = directory(path / "reference")

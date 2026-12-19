@@ -1,4 +1,5 @@
 """Replay frozen original API primitive outcomes through the actual typed C facade."""
+import layout
 import reference_json
 import base64
 import hashlib
@@ -9,9 +10,8 @@ from pathlib import Path
 
 from verdict import Verdict
 
-HERE = Path(__file__).resolve().parent
 # The frozen API limit outcomes; the protocol_api_limits group replays them.
-API_LIMITS = HERE / "api-limit-original.json"
+API_LIMITS = layout.DATA / "api-limit-original.json"
 
 
 def digest(path):
@@ -105,8 +105,8 @@ def compare(binary, reference, output):
     task = Path(tempfile.mkdtemp(prefix="protocol-primitives-", dir=output))
     raw = b"".join(json.dumps(value).encode() + b"\n" for value in inputs)
     (task / "candidate-input.jsonl").write_bytes(raw)
-    sources = {path.relative_to(HERE.parent.parent).as_posix(): digest(path)
-               for path in sorted((HERE.parent.parent / "src").rglob("*.rs"))}
+    sources = {path.relative_to(layout.CRATE).as_posix(): digest(path)
+               for path in sorted((layout.CRATE / "src").rglob("*.rs"))}
     identity = digest(binary)
     process = subprocess.run([str(binary)], input=raw, capture_output=True, timeout=600, check=False)
     (task / "candidate-output.jsonl").write_bytes(process.stdout)
@@ -124,8 +124,8 @@ def compare(binary, reference, output):
         if left != right:
             failures.append({"id": want["id"], "original": left, "candidate": right})
     if digest(binary) != identity or sources != {
-        path.relative_to(HERE.parent.parent).as_posix(): digest(path)
-        for path in sorted((HERE.parent.parent / "src").rglob("*.rs"))
+        path.relative_to(layout.CRATE).as_posix(): digest(path)
+        for path in sorted((layout.CRATE / "src").rglob("*.rs"))
     }:
         raise ValueError("candidate source or binary changed during replay")
     result = {

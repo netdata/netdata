@@ -8,7 +8,8 @@ import re
 from build import directory
 from compare import bits
 from histogram_reference import fields, integer, number
-from numerical_capture import HERE, digest
+import layout
+from numerical_capture import digest
 
 PROFILE = {"GOVERSION": "go1.27.1", "GOOS": "linux", "GOARCH": "amd64", "GOAMD64": "v1", "GOEXPERIMENT": ""}
 DEFINITIONS = {
@@ -234,7 +235,7 @@ def load(path):
     bounds = json.loads((path / "bounds.json").read_bytes())
     ledger = input_ledger()
     output = (path / "numerical.json").read_bytes()
-    hook = (HERE / "capture/numerical_test.go.in").read_bytes()
+    hook = (layout.GO_CAPTURE / "numerical_test.go.in").read_bytes()
     if (
         type(metadata["schema_version"]) is not int
         or metadata["schema_version"] != 1
@@ -250,7 +251,7 @@ def load(path):
         or metadata["hook_sha256"] != hashlib.sha256(hook).hexdigest()
         or (path / "hook_test.go").read_bytes() != hook
         or metadata["generator_sha256"]
-        != hashlib.sha256((HERE / "capture/numerical_sources.go").read_bytes()).hexdigest()
+        != hashlib.sha256((layout.GO_CAPTURE / "numerical_sources.go").read_bytes()).hexdigest()
     ):
         raise ValueError("numerical source, input or output attribution changed")
     reference = directory(path / "reference")

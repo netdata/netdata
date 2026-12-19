@@ -2,16 +2,15 @@
 import base64
 import hashlib
 import json
-from pathlib import Path
 import re
 import shutil
 import tempfile
 
 from build import directory, oracle_environment, run
 from compare import checked_results
+import layout
 from upstream_inventory import inventory
 
-HERE = Path(__file__).resolve().parent
 BUILTIN_OPTIONS = {
     "max_samples": 10000,
     "timeout_ns": 100_000_000_000,
@@ -64,7 +63,7 @@ def oracle_packages():
     """The oracle's wire and codec packages as a capture adds them to a Prometheus copy: {path: bytes}."""
     added = {}
     for package, target in [("wire", "netdatawire"), ("codec", "netdatacodec")]:
-        for path in sorted((HERE / "oracle" / package).glob("*.go")):
+        for path in sorted((layout.ORACLE / package).glob("*.go")):
             added[f"internal/{target}/{path.name}"] = path.read_bytes().replace(
                 b'"netdata-promql-conformance-oracle/wire"',
                 b'"github.com/prometheus/prometheus/internal/netdatawire"',
@@ -243,9 +242,9 @@ def capture(upstream, mod_cache, *, output):
         directory(target.parent)
         target.write_bytes(raw)
         added[relative] = raw
-    add("promql/parser/netdata_capture_test.go", (HERE / "capture/parser_test.go").read_bytes())
+    add("promql/parser/netdata_capture_test.go", (layout.GO_CAPTURE / "parser_test.go").read_bytes())
     env["NETDATA_PROMQL_CAPTURE_FRONTEND"] = str(task / "frontend.json")
-    add("promql/promqltest/netdata_capture_test.go", (HERE / "capture/evaluation_test.go").read_bytes())
+    add("promql/promqltest/netdata_capture_test.go", (layout.GO_CAPTURE / "evaluation_test.go").read_bytes())
     for relative, raw in oracle_packages().items():
         add(relative, raw)
     env["NETDATA_PROMQL_CAPTURE_EVALUATION"] = str(task)

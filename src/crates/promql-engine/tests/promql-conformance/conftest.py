@@ -25,10 +25,11 @@ import unittest
 import pytest
 import build
 from build import directory, scratch_root
+import layout
 
-HERE = Path(__file__).resolve().parent
-CRATE = HERE.parents[1]
-CONTRACT = json.loads((HERE / "contract.json").read_text())
+# Every directory of harness modules goes on sys.path before pytest imports a test module.
+layout.importable()
+CONTRACT = json.loads((layout.ROOT / "contract.json").read_text())
 GO_VERSION = CONTRACT["rust_frontend"]["reference_go"]
 PROMETHEUS_MODULE = CONTRACT["reference"]["module"]
 HELPERS = ("query", "kernel", "frontend", "protocol")
@@ -235,7 +236,7 @@ class Toolbox:
             build = subprocess.run(
                 ["cargo", "build", "--locked", "--features", "fixtures,qualification", "--bins",
                  "--message-format=json-render-diagnostics"],
-                cwd=CRATE, capture_output=True, text=True, timeout=1800)
+                cwd=layout.CRATE, capture_output=True, text=True, timeout=1800)
             if build.returncode:
                 return Broken("building the helper programs failed:\n" + build.stderr[-4000:])
             programs = {}
@@ -347,9 +348,9 @@ class Toolbox:
         # Build and test the oracle when its sources or the reference changed, not at every start: a rebuild
         # would replace the program while another worker of a parallel run is using it.
         state = hashlib.sha256()
-        for part in (GO_VERSION, str(source), (HERE / "build.py").read_text(),
-                     *sorted(str(path.relative_to(HERE)) + "\0" + path.read_text()
-                             for path in (HERE / "oracle").rglob("*") if path.is_file())):
+        for part in (GO_VERSION, str(source), (layout.ROOT / "build.py").read_text(),
+                     *sorted(str(path.relative_to(layout.ROOT)) + "\0" + path.read_text()
+                             for path in layout.ORACLE.rglob("*") if path.is_file())):
             state.update(part.encode() + b"\0")
         if not oracle.is_file() or not stamp.is_file() or stamp.read_text() != state.hexdigest():
             # Built in this process, with the Go the export put in os.environ; its commands print to this test.
@@ -362,7 +363,7 @@ class Toolbox:
 
     def _find_testdata(self):
         override = os.environ.get("NETDATA_PROMQL_TESTDATA_DIR")
-        directory = Path(override) if override else CRATE.parents[2] / "src/go/testdata/promql"
+        directory = Path(override) if override else layout.REPOSITORY / "src/go/testdata/promql"
         if not directory.is_dir():
             return Missing(f"no PromQL test data at {directory} "
                            "(set NETDATA_PROMQL_TESTDATA_DIR to the promql directory of netdata/testdata)")
@@ -391,7 +392,7 @@ class Toolbox:
         build = subprocess.run(
             ["cargo", "rustc", "--locked", "--lib", "--message-format=json-render-diagnostics",
              "--", "--print", "native-static-libs"],
-            cwd=CRATE, capture_output=True, text=True, timeout=1800)
+            cwd=layout.CRATE, capture_output=True, text=True, timeout=1800)
         if build.returncode:
             return Broken("building the engine library failed:\n" + build.stderr[-4000:])
         files, dependencies = [], set()

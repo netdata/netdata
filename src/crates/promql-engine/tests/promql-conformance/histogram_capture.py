@@ -8,9 +8,9 @@ import tempfile
 
 from build import directory, oracle_environment, run, tool_path
 from capture import make_facade, verify_facade
+import layout
 from upstream_inventory import inventory
 
-HERE = Path(__file__).resolve().parent
 COMMIT = "5241a27fe3c6983549fccc32f6e65917408c63cd"
 MODULE = "github.com/prometheus/prometheus@v0.315.0"
 HOOK = "model/histogram/netdata_capture_test.go"
@@ -225,7 +225,7 @@ def helper(table, index):
 
 
 def generate_hook(tables):
-    template = (HERE / "capture/histogram_test.go.in").read_text()
+    template = (layout.GO_CAPTURE / "histogram_test.go.in").read_text()
     original = "\n".join(f'{{"{row["test"]}", {row["test"]}}},' for row in tables)
     calls = "\n".join(f'netdataTable{i}(t, &cases)' for i in range(len(tables)))
     helpers = "\n\n".join(helper(row, i) for i, row in enumerate(tables))
@@ -255,9 +255,9 @@ def capture(mod_cache, *, output, ledger_to=None):
     go = tool_path("go", env)
     env.update(TMPDIR=str(directory(private_tmp)), GOTMPDIR=str(private_tmp))
     manifest = make_facade(source, facade)
-    command = [go, "run", HERE / "capture/histogram_tables.go", facade / "model/histogram"]
-    print(f"{HERE / 'oracle'} > {shlex.join(map(str, command))}", flush=True)
-    result = subprocess.run(list(map(str, command)), cwd=HERE / "oracle", env=env,
+    command = [go, "run", layout.GO_CAPTURE / "histogram_tables.go", facade / "model/histogram"]
+    print(f"{layout.ORACLE} > {shlex.join(map(str, command))}", flush=True)
+    result = subprocess.run(list(map(str, command)), cwd=layout.ORACLE, env=env,
                             capture_output=True, text=True, timeout=1800, check=False)
     if result.returncode:
         raise RuntimeError(f"histogram table extraction failed ({result.returncode}): {result.stderr}")
@@ -306,8 +306,10 @@ def capture(mod_cache, *, output, ledger_to=None):
     (task / "source-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     metadata = {"schema_version": 1, "commit": COMMIT, "source_files": len(manifest),
                 "hook_sha256": hashlib.sha256(hook).hexdigest(),
-                "generator_sha256": hashlib.sha256((HERE / "capture/histogram_tables.go").read_bytes()).hexdigest(),
-                "template_sha256": hashlib.sha256((HERE / "capture/histogram_test.go.in").read_bytes()).hexdigest(),
+                "generator_sha256": hashlib.sha256(
+                    (layout.GO_CAPTURE / "histogram_tables.go").read_bytes()).hexdigest(),
+                "template_sha256": hashlib.sha256(
+                    (layout.GO_CAPTURE / "histogram_test.go.in").read_bytes()).hexdigest(),
                 "tables_sha256": hashlib.sha256((task / "tables.json").read_bytes()).hexdigest(),
                 "output_sha256": hashlib.sha256(captured).hexdigest(), "counts": counts}
     (task / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")

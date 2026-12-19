@@ -9,10 +9,10 @@ from pathlib import Path
 from build import directory, scratch_root, tool_path
 from float_literals import COMMIT, SOURCES, decode, digest, invoke
 from float_text_cases import generate
+import layout
 from numerical_reference import PROFILE
 from verdict import Verdict
 
-HERE = Path(__file__).resolve().parent
 PROMETHEUS_COMMIT = "5241a27fe3c6983549fccc32f6e65917408c63cd"
 GO_SOURCES = SOURCES | {
     "src/internal/strconv/ftoa.go": "93b2dbb223f9c8928ab3c3b6f44a74de0378cf64f56e978c3431c9554de5d9be",
@@ -70,7 +70,7 @@ def capture(mod_cache, *, output):
                GOPROXY="off", GOSUMDB="off", GOCACHE=str(scratch_root("go-build")), GOMODCACHE=str(cache),
                TMPDIR=str(directory(private)), GOTMPDIR=str(private))
     for name in ("go.mod", "go.sum"):
-        shutil.copyfile(HERE / "oracle" / name, task / name)
+        shutil.copyfile(layout.ORACLE / name, task / name)
     profile = decode(invoke([go, "env", "-json", "GOROOT", *PROFILE], task, env, "profile"))
     runtime = directory(profile.pop("GOROOT"))
     if profile != PROFILE:
@@ -86,7 +86,7 @@ def capture(mod_cache, *, output):
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(base / relative, destination)
     for name in ("float_text.go", "float_text_extract.go"):
-        shutil.copyfile(HERE / "capture" / name, task / name)
+        shutil.copyfile(layout.GO_CAPTURE / name, task / name)
     invoke([go, "test", "-count=1", "-p", "4", "internal/strconv", "-v", "-run", "^TestFtoa$"],
            task, env, "original-tests")
     invoke(
@@ -112,7 +112,7 @@ def capture(mod_cache, *, output):
     manifest = {"schema_version": 1, "runtime_commit": COMMIT, "prometheus_commit": PROMETHEUS_COMMIT,
                 "profile": profile, "counts": counts, "required": len(requests),
                 "go_sources": GO_SOURCES, "prometheus_sources": PROMETHEUS_SOURCES,
-                "generator_sha256": digest(HERE / "float_text_cases.py"),
+                "generator_sha256": digest(layout.CASES / "float_text_cases.py"),
                 "files": {name: digest(task / name) for name in REQUIRED_FILES}}
     (task / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     load(task)
@@ -125,7 +125,7 @@ def load(task):
     if (manifest["schema_version"] != 1 or manifest["runtime_commit"] != COMMIT
             or manifest["prometheus_commit"] != PROMETHEUS_COMMIT or manifest["profile"] != PROFILE
             or manifest["go_sources"] != GO_SOURCES or manifest["prometheus_sources"] != PROMETHEUS_SOURCES
-            or manifest["generator_sha256"] != digest(HERE / "float_text_cases.py")
+            or manifest["generator_sha256"] != digest(layout.CASES / "float_text_cases.py")
             or set(manifest["files"]) != REQUIRED_FILES):
         raise ValueError("float formatting reference contract changed")
     if any(digest(task / name) != expected for name, expected in manifest["files"].items()):
@@ -134,10 +134,10 @@ def load(task):
         if any(digest(task / label / name) != expected for name, expected in sources.items()):
             raise ValueError("captured float formatting owner changed")
     for name in ("float_text.go", "float_text_extract.go"):
-        if digest(task / name) != digest(HERE / "capture" / name):
+        if digest(task / name) != digest(layout.GO_CAPTURE / name):
             raise ValueError("float formatting source probe changed")
     for name in ("go.mod", "go.sum"):
-        if digest(task / name) != digest(HERE / "oracle" / name):
+        if digest(task / name) != digest(layout.ORACLE / name):
             raise ValueError("float formatting module lock changed")
     original = decode((task / "original-inputs.json").read_bytes())
     requests, counts = generate(original_requests(original))

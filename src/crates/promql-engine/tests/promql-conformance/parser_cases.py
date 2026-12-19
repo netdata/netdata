@@ -9,12 +9,12 @@ import tempfile
 
 from build import directory, oracle_environment, run
 from capture import make_facade, verify_facade
+import layout
 from parser import difference
 from upstream_inventory import inventory
 from verdict import Verdict
 
-HERE = Path(__file__).resolve().parent
-REQUESTS = HERE / "parser-requests.json"
+REQUESTS = layout.DATA / "parser-requests.json"
 
 
 def capture(cache, *, output):
@@ -28,7 +28,7 @@ def capture(cache, *, output):
     hook = facade / "promql/parser/netdata_capture_test.go"
     if hook.exists():
         raise ValueError("additional hook would replace a reference source")
-    raw = (HERE / "capture/parser_test.go").read_bytes()
+    raw = (layout.GO_CAPTURE / "parser_test.go").read_bytes()
     hook.write_bytes(raw)
     env = oracle_environment(cache)
     destination = task / "parser-cases.json"

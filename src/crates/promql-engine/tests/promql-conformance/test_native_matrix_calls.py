@@ -4,11 +4,11 @@ import base64
 import json
 import unittest
 from copy import deepcopy
-from pathlib import Path
 
 from compare import checked_results
 from cursor_calls import PROFILE, checked_original, wire_request
 from histogram_reference import COMMIT, input_ledger
+import layout
 from native_matrix_calls import exact_trim_results, qualify_outcomes, result_validator
 from native_matrix_cases import PANELS, cases
 
@@ -30,7 +30,7 @@ class NativeSourceContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         source = json.loads(
-            Path(__file__).with_name("native-trim-source-results.json").read_bytes()
+            (layout.DATA / "native-trim-source-results.json").read_bytes()
         )
         if (
             source["commit"] != COMMIT

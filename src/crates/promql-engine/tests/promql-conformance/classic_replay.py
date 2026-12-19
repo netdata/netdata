@@ -16,9 +16,8 @@ from histogram import kernel_verdict
 from histogram_capture import COMMIT, MODULE
 from histogram_functions_capture import digest
 from histogram_reference import compare_value, fields, input_ledger
+import layout
 from numerical_reference import PROFILE
-
-HERE = Path(__file__).resolve().parent
 
 
 def capture(mod_cache, *, output):
@@ -32,11 +31,11 @@ def capture(mod_cache, *, output):
     env = os.environ.copy()
     env.update(GOMODCACHE=str(cache), GOCACHE=str(scratch_root("go-build")), GOPROXY="off", GOSUMDB="off",
                GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="-mod=readonly", GOAMD64="v1")
-    profile = json.loads(subprocess.check_output(["go", "env", "-json", *PROFILE], cwd=HERE / "oracle", env=env,
+    profile = json.loads(subprocess.check_output(["go", "env", "-json", *PROFILE], cwd=layout.ORACLE, env=env,
                                                  timeout=1800))
     if profile != PROFILE:
         raise ValueError("original replay runtime changed")
-    shutil.copy2(HERE / "capture/classic_replay.go", task / "capture.go")
+    shutil.copy2(layout.GO_CAPTURE / "classic_replay.go", task / "capture.go")
     inputs = requests()
     (task / "original-requests.jsonl").write_text(
         "".join(json.dumps(row, separators=(",", ":")) + "\n" for row in inputs)
@@ -44,7 +43,7 @@ def capture(mod_cache, *, output):
     commands = (("verify", ["go", "mod", "verify"]),
                 ("build", ["go", "build", "-p", "4", "-o", str(task / "original-probe"), str(task / "capture.go")]))
     for label, command in commands:
-        result = subprocess.run(command, cwd=HERE / "oracle", env=env, capture_output=True, timeout=600, check=False)
+        result = subprocess.run(command, cwd=layout.ORACLE, env=env, capture_output=True, timeout=600, check=False)
         (task / (label + ".stdout")).write_bytes(result.stdout)
         (task / (label + ".stderr")).write_bytes(result.stderr)
         if result.returncode:
@@ -77,7 +76,7 @@ def load_supplement(task):
         or digest(manifest) != metadata["source_manifest_sha256"]
         or len(manifest) != metadata["source_files_verified"]
         or metadata["files"]["capture.go"]
-        != hashlib.sha256((HERE / "capture/classic_replay.go").read_bytes()).hexdigest()
+        != hashlib.sha256((layout.GO_CAPTURE / "classic_replay.go").read_bytes()).hexdigest()
     ):
         raise ValueError("original replay supplement source pin changed")
     for name, expected in metadata["files"].items():

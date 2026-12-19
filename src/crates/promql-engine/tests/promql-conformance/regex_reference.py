@@ -6,9 +6,9 @@ import json
 from pathlib import Path
 
 from build import directory
+import layout
 from parser import difference
 
-HERE = Path(__file__).resolve().parent
 GRAFANA_COMMIT = "f7b3be9d18538c56fb03caa6088db55404e784e8"
 PROMETHEUS_COMMIT = "5241a27fe3c6983549fccc32f6e65917408c63cd"
 HOOKS = {
@@ -321,7 +321,7 @@ def validate_sources(reference, metadata):
             if hashlib.sha256((facade / relative).read_bytes()).hexdigest() != digest:
                 raise ValueError("regex facade source bytes changed")
         for relative, hook in HOOKS[source].items():
-            raw = (HERE / "capture" / hook).read_bytes()
+            raw = (layout.GO_CAPTURE / hook).read_bytes()
             if (facade / relative).read_bytes() != raw:
                 raise ValueError("regex hook bytes changed")
             key = Path(relative).name + ":" + (facade / relative).parent.name
