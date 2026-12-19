@@ -26,14 +26,15 @@ modules:
           This approach eliminates the need to use `sudo`, improving security and potentially simplifying permission management.
         method_description: ""
       supported_platforms:
-        include: []
+        include: [Linux]
         exclude: []
       multi_instance: false
       additional_permissions:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock `dmcache` job runs `dmsetup status --target cache --noflush` through `ndsudo` at startup. If the command reports no cache devices, the job does not start. While running, the job checks for new and removed devices on every poll.
         limits:
           description: |
             If two device names produce the same chart ID, such as `vg.cache` and `vg_cache`, Netdata reports only one device and logs a warning. The `device` label identifies which device the charts show. To monitor both, use names that differ by more than dots and underscores.
