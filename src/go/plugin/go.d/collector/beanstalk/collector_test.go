@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -226,6 +227,60 @@ func TestCollector_NonFiniteDurations(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCollector_LateTubeReply(t *testing.T) {
+	// The first stats-tube reply arrives after the timeout. Reusing that connection would read it as the
+	// reply to the next stats command.
+	replies := fixtureReplies(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { listener.Close() })
+	lateReplySent := make(chan struct{})
+	var delayed atomic.Bool
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				sc := bufio.NewScanner(conn)
+				for sc.Scan() {
+					command := sc.Text()
+					if command == "quit" {
+						return
+					}
+					late := command == "stats-tube default" && delayed.CompareAndSwap(false, true)
+					if late {
+						time.Sleep(300 * time.Millisecond)
+					}
+					if _, err := conn.Write([]byte(replies[command])); err != nil {
+						return
+					}
+					if late {
+						close(lateReplySent)
+					}
+				}
+			}()
+		}
+	}()
+
+	c := New()
+	c.Address = listener.Addr().String()
+	c.Timeout = confopt.Duration(100 * time.Millisecond)
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+
+	require.NoError(t, collectCycle(t.Context(), c))
+	assert.NotContains(t, samples(c), "default")
+	<-lateReplySent
+
+	require.NoError(t, collectCycle(t.Context(), c))
+	values := samples(c)
+	assert.Equal(t, float64(105881), values[""]["uptime"])
+	assert.Equal(t, float64(2), values["default"]["tube_current_using"])
 }
 
 func collectCycle(ctx context.Context, c *Collector) error {

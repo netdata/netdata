@@ -15,7 +15,8 @@ import (
 	"gopkg.in/yaml.v2"
 )
 
-// beanstalkConn is one connection to beanstalkd. A failed query leaves the connection open.
+// beanstalkConn is one connection to beanstalkd. A failed query can leave its reply unread, so the connection
+// must not be used for another query after one.
 type beanstalkConn interface {
 	connect() error
 	disconnect() error

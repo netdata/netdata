@@ -3,6 +3,7 @@
 package beanstalk
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -30,12 +31,13 @@ func (c *Collector) check(ctx context.Context) error {
 	return nil
 }
 
-// collect fails only when it cannot read the server statistics. A failed tube query ends the collection: the tubes
-// read before it are written, and the others get gaps.
+// collect fails when it cannot read the server statistics or the context ends. A failed tube query ends the
+// collection: the tubes read before it are written, and the others get gaps.
 func (c *Collector) collect(ctx context.Context) error {
 	server, err := c.readServerStats(ctx)
 	if err != nil {
-		return err
+		// When the job stops during the collection, report the cancellation, not the failure it caused.
+		return cmp.Or(ctx.Err(), err)
 	}
 
 	tubes, tubesErr := c.readTubeStats(ctx)
@@ -51,8 +53,7 @@ func (c *Collector) collect(ctx context.Context) error {
 	return nil
 }
 
-// readServerStats connects when needed and reads the server statistics. A failure drops the connection, so the next
-// collection connects again.
+// readServerStats connects when needed and reads the server statistics.
 func (c *Collector) readServerStats(ctx context.Context) (*serverStats, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -88,6 +89,7 @@ func (c *Collector) readTubeStats(ctx context.Context) ([]*tubeStats, error) {
 
 		stats, err := c.conn.queryStatsTube(name)
 		if err != nil {
+			c.disconnect()
 			return tubes, err
 		}
 		if stats == nil || stats.Name == "" {
@@ -114,6 +116,7 @@ func (c *Collector) discoverTubes(ctx context.Context) error {
 
 	names, err := c.conn.queryListTubes()
 	if err != nil {
+		c.disconnect()
 		return err
 	}
 
@@ -124,6 +127,8 @@ func (c *Collector) discoverTubes(ctx context.Context) error {
 	return nil
 }
 
+// connect opens the connection when there is none. Each query that fails calls disconnect: a reply that arrives
+// after the timeout would otherwise be read as the reply to the next command.
 func (c *Collector) connect() error {
 	if c.conn != nil {
 		return nil

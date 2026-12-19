@@ -31,14 +31,15 @@ func TestCollector_TubeLifecycle(t *testing.T) {
 	}
 
 	// The second tube disappears from the replies after detection. Do not lose its charts
-	// or replay its readings, even if the outage outlasts store retention.
+	// or replay its readings, even if the outage outlasts store retention. Each failed query
+	// closes the connection.
 	srv.replies["stats-tube main_worker"] = "INTERNAL_ERROR\r\n"
 	srv.replies["stats"] = response("current-jobs-buried: 7")
 	initial := poll()
 	ids := tubeCharts(initial)
 	require.NotEmpty(t, ids["main"])
 	require.NotEmpty(t, ids["main_worker"])
-	assert.Equal(t, []string{"stats", "stats-tube main", "stats-tube main_worker"}, srv.commands)
+	assert.Equal(t, []string{"stats", "stats-tube main", "stats-tube main_worker", "quit"}, srv.commands)
 	assert.Equal(t, float64(7), samples(c)[""]["current_jobs_buried"])
 	assert.Equal(t, float64(6), samples(c)["main"]["tube_current_jobs_ready"])
 	assertGaps(t, initial, ids["main_worker"])
@@ -52,7 +53,7 @@ func TestCollector_TubeLifecycle(t *testing.T) {
 	now = now.Add(time.Minute + time.Second)
 	srv.replies["list-tubes"] = "INTERNAL_ERROR\r\n"
 	failed := poll()
-	assert.Equal(t, []string{"stats", "list-tubes"}, srv.commands)
+	assert.Equal(t, []string{"stats", "list-tubes", "quit"}, srv.commands)
 	assertGaps(t, failed, ids["main"])
 	assertGaps(t, failed, ids["main_worker"])
 
