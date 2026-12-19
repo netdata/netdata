@@ -10,7 +10,8 @@ choices are in [DESIGN.md](DESIGN.md#completed-intermediate-values-and-reader-pr
 
 ## Ownership and completion
 
-- `computed_groups::Store` owns bounded pages and exact-key four-word cells. An absent result is distinct from
+- `computed_groups::Store` (a module since removed with the legacy evaluators) owned bounded pages and exact-key
+  four-word cells. An absent result is distinct from
   an unfinished cell. Final generation tags prevent preparation values from satisfying fresh final reads.
 - Selector preparation and final traversal have different layouts. Changing generation does not transpose data.
   Dirty resident pages must survive gap initialization, cache replacement and direct nonresident record access.
@@ -35,8 +36,9 @@ cargo test --locked --features fixtures --release
 cargo test --locked --features fixtures --profile release-min
 ```
 
-The relevant tests live in `computed_groups`, `instant_select`, `storage_observed`, `c_abi::tests::temporary` and
-`execution::computed_group_tests`. The earlier `derived_progress` and `derived_matrix` tests no longer exist.
+The relevant tests live in `instant_select`, `storage_observed`, `c_abi::tests::temporary` and
+`execution::computed_group_tests`. The earlier `computed_groups`, `derived_progress` and `derived_matrix` modules
+no longer exist.
 
 Check exact Float bits, labels, source clocks, stale barriers, native/mixed fallback, sparse series and windows,
 both name-removal modes, complete diagnostics and logical sample totals. Exercise physical pages of 1, 17 and 1,024

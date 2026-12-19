@@ -17,7 +17,8 @@ A passing run tells you this:
   [known differences](#known-differences).
 - A pass is evidence for those cases only. It is not proof for all queries and all data.
 - The run uses the dev Cargo profile. A pass does not cover the release profiles.
-- An answer that the engine marks "unsupported" never passes.
+- An answer that the engine marks "unsupported" makes its case fail. Some of these failures are recorded as known
+  differences (class `E5`), so a run that passes can still have unsupported cases.
 
 ## Words used here
 
@@ -25,20 +26,28 @@ A passing run tells you this:
 |---|---|
 | reference | The answers of the pinned Prometheus that a test compares with. |
 | oracle | A Go program, built from the pinned Prometheus sources, that answers queries as Prometheus does. Its sources are in `oracle/`. |
-| capture | A step that runs Prometheus (the oracle, or a Prometheus test with hooks) and stores its answers in the scratch directory. |
+| capture | A step that runs Prometheus code and stores its answers in the scratch directory. Most captures run the oracle; some run a Go program of `capture/` against the pinned Prometheus module. |
 | stored reference | A reference that is kept in a file: in `data/`, or in the [test data](#getting-the-reference). |
 | replay | A step that gives the inputs of a capture or a stored reference to the engine through a helper program, and compares the answers. |
 | helper program | One of the four engine programs that the harness talks to: `promql-query-fixture`, `promql-kernel-fixture`, `promql-frontend-fixture` and `promql-protocol-fixture`. Cargo builds them from this crate. |
 | test group | One entry in the table `GROUPS` of `test_conformance.py`: a check, and often a capture. |
-| case list | One row of the table `ROWS` of `case_lists.py`: query cases from a module in `cases/`, captured with the oracle and replayed with the query helper. |
+| case list | One row of the table `ROWS` of `case_lists.py`: query cases made by a Python module (most are in `cases/`), captured with the oracle and replayed with the query helper. |
+| producer | A function of that module that returns cases. The row names its producers. |
 | page size | The number of samples that the test storage gives the engine in one page. The default page sizes are 1, 17 and 1024. |
 | profile | The Prometheus language options of a query: `server-default` (the options of a Prometheus server) or `upstream-tests` (the options of the Prometheus test files). Every case names its profile. |
 | known difference | A case where the engine and Prometheus give different answers, recorded in `known_differences.json`. |
+| tolerance | The largest difference between two numbers that the comparison accepts: the relative epsilon `1e-6` of Prometheus's own tests (see [How answers are compared](#how-answers-are-compared)). |
 | strict bits | A test group or case list with `strict_bits=True` fails on a difference in the bits of a binary64 value, also when the two numbers are equal within the tolerance. |
 
-Cargo profiles (dev, release) are called "Cargo profiles" in this guide.
+Cargo profiles (dev, release) are called "Cargo profiles" in this guide. The word "mode" is used only for the
+modes of two C programs ([C programs](#c-programs)); `request.mode` is the name of a case field.
 
 ## Run it
+
+The reference is made on linux/amd64 only. On another machine the tests that need Go are skipped (or fail with
+`--promql-require`); the tests that need only the helper programs and the test data run.
+
+The run needs pytest 9.0 or later. `pytest.ini` sets `minversion`, so an older pytest stops with a message.
 
 Run all the tests:
 
@@ -52,7 +61,8 @@ The run builds what it needs:
 - the engine's static library for the C programs, with `cargo rustc --locked --lib`;
 - the oracle, with `build.py`, when its sources changed since the last build.
 
-All of these use the dev Cargo profile.
+All of these use the dev Cargo profile. A complete run takes several times longer without
+[parallel workers](#run-tests-in-parallel).
 
 The run needs a set of inputs. When an input is missing, the tests that need it are skipped, and pytest shows the
 reason. Use `--promql-require all` to make a missing input fail the run:
@@ -66,7 +76,7 @@ When an input is present but cannot be prepared (for example, a build fails), it
 | Input | What it is | Where the run finds it |
 |---|---|---|
 | `helpers` | the four helper programs | built by Cargo, or `--promql-helpers` |
-| `go` | the pinned Go release | `go` on `PATH`, or the Go toolchain in the module cache |
+| `go` | the pinned Go release | a `go` command on `PATH` (any release): it is the pinned release, or it names the module cache that holds the pinned release |
 | `prometheus` | the pinned Prometheus module, and the oracle built from it | the Go module cache |
 | `testdata` | the PromQL test data | `NETDATA_PROMQL_TESTDATA_DIR`, else `src/go/testdata/promql` |
 | `rustfmt` | the Rust formatter, for the generated Rust files | `rustfmt` on `PATH` |
@@ -84,11 +94,14 @@ python3 -m pytest tests/promql-conformance -n 6
 ```
 
 The tests that share a capture or a build stay together on one worker. The driver sets `--dist loadgroup` for
-this. Do not give another `--dist` mode.
+this. Do not give another `--dist` value.
 
 ### Select tests
 
-Use `-k` to select tests by name. The test names are in [What runs](#what-runs). Examples:
+Use `-k` to select tests by name. The test names are in [What runs](#what-runs). Five test groups run once for
+each page size, as `test_group_by_page_size[pageN-NAME]`: `upstream_evaluation`, `portable_arithmetic`,
+`public_hour`, `netdata_composition` and `netdata_nesting`. `-k 'test_group[public_hour]'` selects nothing; use
+`-k public_hour`. Examples:
 
 ```sh
 python3 -m pytest tests/promql-conformance -k 'test_group[literals]'
@@ -123,6 +136,8 @@ python3 -m pytest tests/promql-conformance --collect-only -q
   work: `conftest.py` puts the module directories on the import path (`layout.importable()`).
 - `test_sre_inventory.py` imports `sre_inventory.py`, which needs PyYAML.
 - A test that runs longer than 30 minutes stops its process (`pytest.ini`).
+- A run that is stopped (for example with Ctrl-C) can leave its `run-*` directory. See
+  [Scratch and evidence](#scratch-and-evidence).
 
 ### Continuous integration
 
@@ -137,8 +152,14 @@ The harness works offline. It never downloads Go, Prometheus or the test data. G
 ### Go
 
 The reference needs the Go release in `contract.json` (`rust_frontend.reference_go`). Another Go release can
-change the arithmetic and the Unicode tables of the reference. If `go` on your `PATH` is another release, the run
-looks for the pinned release in the Go module cache. To put it there:
+change the arithmetic and the Unicode tables of the reference.
+
+The run needs a `go` command on `PATH`. It runs `go env` to find the Go module cache. When that `go` is the pinned
+release, the run uses it. When it is another release, the run uses the pinned release from the module cache
+(`golang.org/toolchain@v0.0.1-go1.27.1.linux-amd64`). With no `go` on `PATH`, the tests that need Go are skipped
+with the reason "go is not installed", also when the module cache holds the pinned release.
+
+To put the pinned release in the module cache, with a `go` of release 1.21 or later on `PATH`:
 
 ```sh
 GOTOOLCHAIN=go1.27.1 go version
@@ -153,11 +174,14 @@ module cache:
 (cd tests/promql-conformance/oracle && GOTOOLCHAIN=go1.27.1 go mod download)
 ```
 
-The run builds the oracle with `build.py`. The build is offline (`GOPROXY=off`) and checks the module cache with
-`go mod verify`. It also runs the oracle's Go tests. You can build the oracle yourself:
+The run builds the oracle with `build.py` when its sources changed since the last build. The build is offline
+(`GOPROXY=off`) and checks the module cache with `go mod verify`. It also runs the oracle's Go tests. You do not
+need to run `build.py` yourself. To do it, put the pinned Go first on `PATH`, because `build.py` uses the `go` on
+`PATH` and refuses another release:
 
 ```sh
-python3 tests/promql-conformance/build.py --mod-cache "$(GOTOOLCHAIN=go1.27.1 go env GOMODCACHE)"
+PATH="$(GOTOOLCHAIN=go1.27.1 go env GOROOT)/bin:$PATH" \
+  python3 tests/promql-conformance/build.py --mod-cache "$(go env GOMODCACHE)"
 ```
 
 ### Test data
@@ -171,14 +195,15 @@ git -C ../../go/testdata sparse-checkout set promql
 git -C ../../go/testdata checkout "$(sed -n 's/^ *ref: \([0-9a-f]*\).*/\1/p' ../../../.github/workflows/promql-conformance.yml)"
 ```
 
-To use a test data directory in another place, set `NETDATA_PROMQL_TESTDATA_DIR` to its `promql` directory.
+Git ignores `src/go/testdata`, so the clone does not show as a change. To use a test data directory in another
+place, set `NETDATA_PROMQL_TESTDATA_DIR` to its `promql` directory.
 
 The file `testdata.sha256` holds the SHA-256 of each test data file. The test group `testdata_digests` compares
 them.
 
 ## What runs
 
-The run has four kinds of test.
+The run has five kinds of test.
 
 | Test name | Defined in | What it does |
 |---|---|---|
@@ -195,11 +220,11 @@ number, the test fails. The groups, by kind:
 
 | Kind | Test groups | Helper program |
 |---|---|---|
-| Prometheus's own test files | `upstream_inventory`, `selector_extraction`, `upstream_evaluation`, `upstream_lexer`, `upstream_parser` | query, frontend |
+| Prometheus's own test files | `upstream_inventory`, `selector_extraction`, `upstream_evaluation`, `upstream_lexer`, `upstream_parser` | query (`upstream_evaluation`), frontend (`upstream_lexer`, `upstream_parser`), none (the other two) |
 | Parser and text tables | `literals`, `parser_cases`, `float_literals`, `float_text`, `regex_cases`, `histogram_annotations` | frontend |
-| Value kernels, one function at a time | `histogram`, `trim`, `histogram_functions`, `histogram_statistics`, `numerical`, `numerical_bits`, `classic`, `classic_mutation`, `classic_replay`, `go_sort`, `selection_order`, `ratio_sampler`, `portable_arithmetic` | kernel |
+| Value kernels, one function at a time | `histogram`, `trim`, `histogram_functions`, `histogram_statistics`, `numerical`, `numerical_bits`, `classic`, `classic_mutation`, `classic_replay`, `go_sort`, `selection_order`, `ratio_sampler`, `portable_arithmetic` | kernel (`portable_arithmetic` also query and frontend) |
 | Requests and protocol text | `precision`, `public_hour`, `protocol_primitives`, `protocol_api_limits` | query, protocol |
-| Netdata-shaped queries | `testdata_digests`, `netdata_composition`, `netdata_nesting`, `preprocessing_flags` | query |
+| Netdata-shaped queries | `testdata_digests`, `netdata_composition`, `netdata_nesting`, `preprocessing_flags` | query (`testdata_digests`: none) |
 | Generated Rust files | `generated_regex_tables`, `generated_histogram_bounds` | none |
 
 Notes on some groups:
@@ -218,13 +243,17 @@ Notes on some groups:
 
 ### Case lists
 
-A case list is a set of query cases with their data. Its module in `cases/` makes the cases. The oracle answers
-them in its `--cases` mode, and the query helper answers them at each page size. Each row of `ROWS` states:
+A case list is a set of query cases with their data. Its module makes the cases: most modules are in `cases/`;
+`case_capture` and `netdata_scalar_arguments` are in the harness directory. The oracle answers the cases
+(`oracle --cases`), and the query helper answers them at each page size. Each row of `ROWS` states:
 
-- `module` and `producers`: the module and its functions that make the cases;
-- `cases`: the number of cases. A different number fails the test;
+- `module` and `producers`: the module and its producers;
+- `cases`: the number of cases. A different number fails the test. Some rows are made in a loop over a dict, for
+  example `{"zero": 220, ...}.items()`; there the number is the value of the dict entry;
 - `ordered`, `exact_numeric` and `strict_bits`: how the answers are compared;
-- `inputs`: other captures that the producers read.
+- `inputs`: other captures that the producers read;
+- `construction_errors`: with `False`, a case that Prometheus cannot parse or prepare stops the capture with an
+  error, so that a list of valid queries does not gain an invalid one without notice.
 
 Some cases inject storage faults, to test how the engine handles a failing storage callback. The oracle injects
 the same faults into Prometheus.
@@ -232,7 +261,7 @@ the same faults into Prometheus.
 ### C programs
 
 `test_c_programs.py` compiles each program in `c/` with `cc` (C11, warnings are errors) against the engine's static
-library, and runs it.
+library, and runs it. `abi3-rejection.c` is the exception: only `c_embedding.py` compiles it (see below).
 
 - A program must exit 0 and print its summary line. Some programs are measurements: the test checks only their
   assertions, not the numbers they print.
@@ -250,13 +279,13 @@ fails, so that you remove its `broken` mark.
 
 ## How answers are compared
 
-Each test group has a check module, which states what it compares. The query comparisons (case lists,
-`upstream_evaluation` and the other query groups) use `compare.py`. `contract.json` (`numerical_contract`) owns
-these rules.
+Each test group has a check, which states what it compares. The query comparisons (case lists,
+`upstream_evaluation` and the other query groups) use `compare.py`. `compare.py` applies these rules;
+`contract.json` (`numerical_contract`) states them.
 
 - **Exact fields.** Labels (as bytes), timestamps, sample types, series membership, strings, the warning and info
   sets and errors must be equal.
-- **Numbers.** Numbers use the tolerance of Prometheus's own tests (`util/almost.Equal`, epsilon `1e-6`).
+- **Numbers.** Numbers use the tolerance of Prometheus's own tests (`util/almost.Equal`, relative epsilon `1e-6`).
 - **Exact numbers.** A case with `exact_numeric` compares numbers exactly. Set it for boolean, count and other
   discrete results. With `exact_numeric="analyze"` (the default of a case list), the oracle decides for each
   query (`oracle --analyze`).
@@ -267,7 +296,8 @@ these rules.
   those places the engine uses first-insertion order (`DESIGN.md`, section 9).
 - **Repeated rows.** Prometheus can return two rows with the same labels. The comparison keeps each occurrence and
   compares how many there are.
-- **Unsupported.** When the engine answers "unsupported", the case fails.
+- **Unsupported.** When the engine answers "unsupported", the case fails. The case list still passes when the id is
+  recorded under class `E5`.
 
 ## Known differences
 
@@ -301,8 +331,9 @@ The classes, in short. The description in the file is the full text.
 | `F` | Storage faults: they fire at different points, because the two engines read the storage at different points. |
 | `R` | Prometheus's own answer changes from run to run. These cases are not part of the verdict. |
 
-The `E` and `N` classes are engine differences. They wait for a fix in the engine. Class `F` is a limit of the
-harness: its faults are keyed to the storage calls of Prometheus. Class `R` comes from Prometheus.
+The `E` and `N` classes are engine differences of one kind: the letter and the number only identify a class, and
+there is no `N6`. They wait for a fix in the engine. Class `F` is a limit of the harness: its faults are keyed to
+the storage calls of Prometheus. Class `R` comes from Prometheus.
 
 When a case starts or stops failing, the replay asks the oracle again for that case, up to 24 times
 (`RECHECKS` in `case_lists.py`). A case that passes against one answer of Prometheus and fails against another is
@@ -321,12 +352,12 @@ To record a difference:
 
 To add cases to an existing case list:
 
-1. Add the cases to a producer function of the module in `cases/`, or add a producer function and put its name in
-   the row's `producers` in `case_lists.py`.
+1. Add the cases to a producer of the row's module, or add a producer and put its name in the row's `producers` in
+   `case_lists.py`.
 2. Give each case a unique `id`. Each case has a `request` (`id`, `query`, `profile`, `mode` and the times) and a
    `dataset`.
 3. Run the case list. The test fails with "expected N cases, compared M".
-4. Set `cases` in the row to the new number.
+4. Set `cases` in the row (or its dict entry) to the new number.
 5. Run the case list again. Look at each failing case, as [Known differences](#known-differences) tells you.
 
 ```sh
@@ -377,19 +408,19 @@ result with the stored file. No test runs it. To list what it can make, the file
 python3 tests/promql-conformance/refresh.py --list
 ```
 
-| Mode | Command | What it does |
+| Use | Command | What it does |
 |---|---|---|
 | compare | `refresh.py NAME DIR` | Writes the result into `DIR` and compares it. Exit 0 means equal. |
 | write | `refresh.py NAME --write` | Replaces the stored files of `NAME`: all of them or none. |
 
-Use the compare mode first. `DIR` must be outside the harness, `src/` and the test data, and must not hold the
-files that the mode makes. Example:
+Compare first. `DIR` must be outside the harness, `src/` and the test data, and must not hold the files that
+`NAME` makes. Example:
 
 ```sh
 python3 tests/promql-conformance/refresh.py literal-cases "$(mktemp -d)"
 ```
 
-Use the write mode only when the pinned sources change, or when a stored reference must hold more cases. A file
+Write only when the pinned sources change, or when a stored reference must hold more cases. A file
 in the test data needs `--testdata` too. Then `refresh.py` prints the new line for `testdata.sha256`. Put that line
 in the file, and put the new file in the `netdata/testdata` repository.
 
@@ -402,17 +433,43 @@ The harness writes all scratch data below `src/crates/target/promql-conformance`
 `cargo clean` deletes it.
 
 - Each run writes its captures, builds and evidence into a directory `run-*` there. The run deletes that
-  directory at its end. Use `--promql-keep` to keep it.
+  directory at its end. Use `--promql-keep` to keep it. A run that was stopped can leave its `run-*` directory;
+  delete it when no run is active.
 - These stay between runs: the oracle and its build stamp, the Go build cache (`go-build`), the copy of the Go
   root (`goroot-*`), the lock file of the inputs and the target directory of the `panic=abort` check.
 
-A failing test prints what failed, the counts and a command to run it again with `--promql-keep`. With
-`--promql-keep`, the message also names the evidence directory. A case list keeps its `report.json` for each page
-size there. Example of such a command:
+A failing test prints what failed, the counts and a command to run it again with `--promql-keep`. The command
+repeats the options of the run that change what runs (`--promql-helpers`, `--promql-library`,
+`--promql-link-libraries`, `--promql-scratch` and the page size). With `--promql-keep`, the message also names the
+evidence directory.
 
-```sh
-python3 -m pytest tests/promql-conformance/test_conformance.py -k 'test_group[literals]' --promql-keep
-```
+Example: a case list fails at page size 17.
+
+1. The message names the failing ids and gives the command:
+
+   ```text
+   frame at page size 17: 1 cases fail that known_differences.json does not list: ['frame-map-ticks16']; 0 listed
+   cases now pass: {}. Run it again keeping the evidence: python3 -m pytest tests/promql-conformance/test_conformance.py
+   -k 'test_case_list[page17-frame]' --promql-pages 17 --promql-keep
+   ```
+
+2. Run that command. The message now also names the evidence directory, for example
+   `.../run-ttvgbquz/list-frame-replay-w49diadx/case-list-replay-_fa11ccb/page17`. It holds the requests sent to
+   the query helper (`requests.jsonl`), its answers (`candidate.jsonl`), its error output (`candidate.stderr`) and
+   `report.json`.
+3. In `report.json`, read these fields:
+   - `new_failures`: the failing ids that `known_differences.json` does not list; `now_passing`: the listed ids that
+     pass now;
+   - `semantic_failures`: for each failing id, where the answers differ, for example
+     `{"frame-map-ticks16": ["row[0].point[2].float"]}` (row 0, point 2, the float value);
+   - `bitwise_differences`: the bits of each differing binary64 value, for example
+     `{"id": "frame-map-ticks16", "path": "row[0].point[2].float", "reference": "4008000000000000",
+     "candidate": "4010000000000000"}` (Prometheus gives 3, the engine gives 4);
+   - `open`: the ids that the engine answered "unsupported", each with its reason (base64);
+     `unsupported_reasons`: those reasons as text, counted; `varying`: the ids found
+     [varying](#known-differences).
+
+A failing test group gives the same command. Its evidence directory holds the files of its check.
 
 Each test of a test group or case list writes the counts `cases`, `failing` and `bit_differences` to its JUnit
 properties. Add `--junitxml FILE` to keep them.
@@ -431,9 +488,9 @@ The harness directory, by role:
 | `test_c_programs.py` | The table of C programs and their tests. |
 | `refresh.py`, `build.py`, `c_embedding.py`, `sre_inventory.py` | The four tools with a command line (see below). |
 | `compare.py`, `query.py`, `verdict.py`, `reference_json.py`, `case_capture.py`, `upstream_capture.py` | Libraries: comparison, query replay, verdicts, stored references, the captures of case lists and of Prometheus's tests. |
-| `<group>.py`, `<group>_capture.py`, `<group>_reference.py` | The check, the capture and the reference reader of a test group. |
+| other modules in the harness directory | The checks, captures and reference readers of the test groups. The entry of a group in `GROUPS` names its modules (`module("...")`); most have the name of their group. |
 | other `test_*.py` | Unit tests of the harness. |
-| `cases/` | Case generators: the modules of the case lists, and their helpers. |
+| `cases/` | Case generators: most modules of the case lists, and their helpers. |
 | `c/` | The C programs, and the frozen ABI 3 header that `abi3-rejection.c` uses. |
 | `data/` | Small stored references and input lists, read by path. |
 | `oracle/` | The Go module of the oracle. `oracle/wire/types.go` defines the case format (see [Case format](#case-format)). |

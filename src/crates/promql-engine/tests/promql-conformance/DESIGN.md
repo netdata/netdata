@@ -3990,6 +3990,8 @@ integration, and Alertmanager remains excluded.
   six actual C controls. The new callback is additive; existing ABI4 table layouts remain unchanged.
 - **Contract:** the sorter keeps the pinned Go controller's sequence of comparisons and swaps, so equal keys keep
   their provenance. A comparator must not access the index array, which Rust borrows exclusively during the sort.
+- **Checks:** a change to the callback sort covers empty and invalid shapes (an empty array calls no comparator) and
+  the prompt release of the borrowed view after the sort.
 
 ## Retained library qualification
 
@@ -4441,22 +4443,6 @@ is documented under [single-reset correction ownership](#single-reset-correction
 - **Phases and memory:** retain complete cold discovery, preparation clearing, fresh requested and unverified
   values, original completion/truncation, duplicate controls and one accounted current-key snapshot. No values,
   history, cache field or persistent Step field is added. New instant metadata costs are measured explicitly.
-
-## Instant set discovery
-
-- **Choice:** ordinary instant and equal-bound range scopes use the same certified membership/prefix owner as
-  eligible multi-tick sets. Instant execution keeps effective interval 1.
-- **Direct body:** initialization and advancement recognize a certified set singleton with no ordered roster. A
-  direct body needs a certified set and absent ordered metadata. Plain publication and projection moves keep its
-  emitted set ordinal. With canonical remapping, entry keeps OrderedRows and its original source translation.
-- **Unchanged:** Matrix/bypass and Matrix preparation-owner routes, Pair activation and unfiltered Vector
-  truncation. Complete cold discovery, first-final preparation clearing, fresh requested and unverified reads and
-  duplicate handling still apply. No raw values, history or persistent cache/Step field is added.
-- **Qualification:** cover the direct singleton body as well as ordered Matrix consumers, in both name-removal
-  modes. Instant scalar collectors store scalar results in `scalar`; range requests of scalar expressions produce
-  matrix rows.
-- **Evidence:** the `instant_set` case list and the C modes `--instant-sets-only` and `--instant-sets-delayed-only`;
-  the earlier measurements (old guide, section "Instant set discovery").
 
 ## Copied grouping-label construction
 
@@ -5539,6 +5525,9 @@ The private ranking heap bounds tracked index growth with its already-resolved `
 only the final capacity is shortened. Zero `k` allocates no index buffer. There is no eager allocation,
 new cache/field/history array or query limit. Shared accounting, replacement-overlap leases, insertion
 order, fresh-value requests, snapshots and all provider/error phases remain unchanged.
+Equal results and equal resource counters do not show that a shared allocation hint adds no runtime cost. A change
+to `push_with_capacity_hint` or its callers includes ordinary-provider timing and an inspection of the optimized
+default-path code.
 
 TOPK/BOTTOMK and optional LIMITK/LIMIT_RATIO share this insertion. LIMIT_RATIO's `k` is the prepared
 input count, rather than its fractional parameter. The capacity qualification separately proves smaller
