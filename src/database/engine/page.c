@@ -1045,7 +1045,10 @@ static void pgdc_seek(PGDC *pgdc, uint32_t position)
         case RRDENG_PAGE_TYPE_GORILLA_32BIT: {
             if (pg->states & PGD_STATE_CREATED_FROM_DISK) {
                 pgdc->slots = pgdc->pgd->slots;
-                pgdc->gr = gorilla_reader_init((void *) pg->raw.data);
+                if (position > pgdc->slots)
+                    position = pgdc->slots;
+
+                pgdc->gr = gorilla_reader_seek((const gorilla_buffer_t *) pg->raw.data, position, NULL);
             } else {
                 if (!(pg->states & PGD_STATE_CREATED_FROM_COLLECTOR) &&
                     !(pg->states & PGD_STATE_SCHEDULED_FOR_FLUSHING) &&
@@ -1055,21 +1058,8 @@ static void pgdc_seek(PGDC *pgdc, uint32_t position)
                 if (!pg->gorilla.writer)
                     pgd_fatal(pg, "Seeking from a page without an active gorilla writer is not supported (yet).");
 
-                pgdc->slots = gorilla_writer_entries(pg->gorilla.writer);
-                pgdc->gr = gorilla_writer_get_reader(pg->gorilla.writer);
-            }
-
-            if (position > pgdc->slots)
-                position = pgdc->slots;
-
-            for (uint32_t i = 0; i != position; i++) {
-                uint32_t value;
-
-                bool ok = gorilla_reader_read(&pgdc->gr, &value);
-                if (!ok) {
-                    // this is fine, the reader will return empty points
-                    break;
-                }
+                const gorilla_buffer_t *head = __atomic_load_n(&pg->gorilla.writer->head_buffer, __ATOMIC_ACQUIRE);
+                pgdc->gr = gorilla_reader_seek(head, position, &pgdc->slots);
             }
 
             break;

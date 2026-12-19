@@ -140,21 +140,6 @@ void gorilla_writer_add_buffer(gorilla_writer_t *gw, gorilla_buffer_t *gbuf, siz
     __atomic_store_n(&gw->last_buffer, gbuf, __ATOMIC_RELEASE);
 }
 
-uint32_t gorilla_writer_entries(const gorilla_writer_t *gw) {
-    uint32_t entries = 0;
-
-    const gorilla_buffer_t *curr_gbuf = __atomic_load_n(&gw->head_buffer, __ATOMIC_ACQUIRE);
-    do {
-        const gorilla_buffer_t *next_gbuf = __atomic_load_n(&curr_gbuf->header.next, __ATOMIC_ACQUIRE);
-
-        entries += __atomic_load_n(&curr_gbuf->header.entries, __ATOMIC_ACQUIRE);
-
-        curr_gbuf = next_gbuf;
-    } while (curr_gbuf);
-
-    return entries;
-}
-
 extern "C" {
     ALWAYS_INLINE_ONLY bool gorilla_writer_write(gorilla_writer_t *gw, uint32_t number)
     {
@@ -335,7 +320,7 @@ gorilla_reader_t gorilla_writer_get_reader(const gorilla_writer_t *gw)
     };
 }
 
-gorilla_reader_t gorilla_reader_init(gorilla_buffer_t *gbuf)
+gorilla_reader_t gorilla_reader_init(const gorilla_buffer_t *gbuf)
 {
     uint32_t entries = __atomic_load_n(&gbuf->header.entries, __ATOMIC_ACQUIRE);
     uint32_t capacity = __atomic_load_n(&gbuf->header.nbits, __ATOMIC_ACQUIRE);
@@ -462,6 +447,59 @@ extern "C" {
     }
 }
 
+/*
+ * Position a reader before value `position` (0-based) of the chain at `head`.
+ *
+ * Every buffer is encoded on its own: the writer resets its state when it adds a
+ * buffer and the reader starts afresh on each one, so whole buffers are skipped by
+ * their entries and only the values before `position` in the target buffer are
+ * decoded. A buffer is skipped only when it has a next one, which makes its
+ * entries final on a page that is still being written.
+ *
+ * With `total`, the whole chain is walked, the sum of its entries is stored there
+ * and `position` is clamped to it. Without it, the walk stops at the target
+ * buffer and the caller must have clamped `position` to the page's entries.
+ */
+gorilla_reader_t gorilla_reader_seek(const gorilla_buffer_t *head, uint32_t position, uint32_t *total)
+{
+    const gorilla_buffer_t *target = head;
+    const gorilla_buffer_t *next;
+    uint32_t skipped = 0;
+    uint32_t entries_sum = 0;
+
+    for (const gorilla_buffer_t *buf = head; buf; buf = next) {
+        // next before entries: the writer links the next buffer after the last
+        // append to this one
+        next = __atomic_load_n(&buf->header.next, __ATOMIC_ACQUIRE);
+        uint32_t entries = __atomic_load_n(&buf->header.entries, __ATOMIC_ACQUIRE);
+        entries_sum += entries;
+
+        if (buf == target) {
+            if (next && entries <= position - skipped) {
+                skipped += entries;
+                target = next;
+            }
+            else if (!total)
+                break;
+        }
+    }
+
+    if (total) {
+        *total = entries_sum;
+        if (position > entries_sum)
+            position = entries_sum;
+    }
+
+    gorilla_reader_t gr = gorilla_reader_init(target);
+    for (uint32_t i = skipped; i < position; i++) {
+        uint32_t value;
+        if (!gorilla_reader_read(&gr, &value))
+            break; // the cursor returns empty points from here
+    }
+
+    return gr;
+}
+
 extern "C" {
 struct aral;
 void aral_unmark_allocation(struct aral *ar, void *ptr);
@@ -484,6 +522,7 @@ void gorilla_writer_aral_unmark(const gorilla_writer_t *gw, struct aral *ar)
  * appends to a buffer right before it links the next one.
  */
 
+#include <algorithm>
 #include <memory>
 #include <new>
 #include <utility>
@@ -504,8 +543,8 @@ struct gorilla_unittest_hot_page {
     gorilla_writer_t gw{};
     uint32_t next_value = 1000;
 
-    gorilla_buffer_t *new_buffer() {
-        size_t bytes = slots * sizeof(uint32_t);
+    gorilla_buffer_t *new_buffer(size_t buffer_slots = slots) {
+        size_t bytes = buffer_slots * sizeof(uint32_t);
         std::unique_ptr<gorilla_buffer_t, gorilla_unittest_buffer_delete> buf(
             static_cast<gorilla_buffer_t *>(::operator new(bytes)));
         std::memset(buf.get(), 0, bytes);
@@ -541,10 +580,157 @@ void gorilla_unittest_writer_in_window(void) {
 }
 #endif
 
+// values with long runs and noisy stretches, as real metrics have
+static uint32_t gorilla_unittest_value(uint32_t i, uint32_t pattern)
+{
+    switch (pattern) {
+        case 0: return 42;                                       // constant
+        case 1: return (i * 2654435761u) ^ (i >> 3);             // noisy
+        case 2: return (i / 37) % 2 ? (i * 2654435761u) : 7;     // runs and noise
+        default: return 1000 + (i % 5);                          // small changes
+    }
+}
+
+static std::vector<uint32_t> gorilla_unittest_read_all(const gorilla_buffer_t *head)
+{
+    std::vector<uint32_t> values;
+    gorilla_reader_t gr = gorilla_reader_init(head);
+    uint32_t value;
+    while (gorilla_reader_read(&gr, &value))
+        values.push_back(value);
+    return values;
+}
+
+// seeking to every position must give the same values as reading from the start
+static bool gorilla_unittest_seek_matches(const char *what, const gorilla_buffer_t *head,
+                                          const std::vector<uint32_t> &all, bool with_total)
+{
+    uint32_t n = all.size();
+    for (uint32_t position = 0; position <= n + 2; position++) {
+        uint32_t total = 0;
+        gorilla_reader_t gr = gorilla_reader_seek(head, with_total ? position : std::min(position, n),
+                                                  with_total ? &total : nullptr);
+        if (with_total && total != n) {
+            fprintf(stderr, "gorilla: seek %s: position %u total %u, expected %u: FAILED\n", what, position, total, n);
+            return false;
+        }
+
+        uint32_t value;
+        for (uint32_t i = std::min(position, n); i < n; i++) {
+            if (!gorilla_reader_read(&gr, &value) || value != all[i]) {
+                fprintf(stderr, "gorilla: seek %s: position %u, value %u wrong: FAILED\n", what, position, i);
+                return false;
+            }
+        }
+        if (gorilla_reader_read(&gr, &value)) {
+            fprintf(stderr, "gorilla: seek %s: position %u read past the end: FAILED\n", what, position);
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool gorilla_unittest_seek(void)
+{
+    bool ok = true;
+    size_t pages = 0, buffers = 0;
+
+    for (size_t slots : {size_t(8), size_t(RRDENG_GORILLA_32BIT_BUFFER_SLOTS)}) {
+        for (uint32_t pattern = 0; pattern < 4; pattern++) {
+            for (uint32_t count : {0u, 1u, 2u, 100u, 1024u}) {
+                gorilla_unittest_hot_page page;
+                page.gw = gorilla_writer_init(page.new_buffer(slots), slots);
+                for (uint32_t i = 0; i < count; i++) {
+                    uint32_t v = gorilla_unittest_value(i, pattern);
+                    if (!gorilla_writer_write(&page.gw, v)) {
+                        gorilla_writer_add_buffer(&page.gw, page.new_buffer(slots), slots);
+                        gorilla_writer_write(&page.gw, v);
+                    }
+                }
+
+                const gorilla_buffer_t *head = page.gw.head_buffer;
+                std::vector<uint32_t> all = gorilla_unittest_read_all(head);
+                if (all.size() != count) {
+                    fprintf(stderr, "gorilla: seek: wrote %u values, read %zu: FAILED\n", count, all.size());
+                    return false;
+                }
+                pages++;
+                buffers += page.storage.size();
+
+                // a page still being written, as pgdc_seek() reads it
+                ok = ok && gorilla_unittest_seek_matches("hot page", head, all, true);
+
+                // the same page as stored on disk: contiguous buffers, chain rebuilt
+                size_t bytes = slots * sizeof(uint32_t);
+                std::vector<uint64_t> disk((page.storage.size() * bytes + 7) / 8);
+                auto *disk_bytes = reinterpret_cast<uint8_t *>(disk.data());
+                for (size_t b = 0; b < page.storage.size(); b++)
+                    memcpy(disk_bytes + b * bytes, page.storage[b].get(), bytes);
+                if (slots == RRDENG_GORILLA_32BIT_BUFFER_SLOTS) {
+                    uint32_t entries = 0;
+                    auto *disk_head = reinterpret_cast<gorilla_buffer_t *>(disk_bytes);
+                    if (!gorilla_buffer_patch(disk_head, page.storage.size(), &entries) || entries != count) {
+                        fprintf(stderr, "gorilla: seek: disk copy patch failed: FAILED\n");
+                        return false;
+                    }
+                    ok = ok && gorilla_unittest_seek_matches("disk page", disk_head, all, false);
+                }
+
+                // a buffer linked by the writer but not written to yet
+                gorilla_writer_add_buffer(&page.gw, page.new_buffer(slots), slots);
+                ok = ok && gorilla_unittest_seek_matches("empty tail", head, all, true);
+
+                // values appended after the seek are still read, as before
+                if (count) {
+                    uint32_t total = 0;
+                    gorilla_reader_t gr = gorilla_reader_seek(head, count, &total);
+                    gorilla_writer_write(&page.gw, 12345);
+                    uint32_t value = 0;
+                    if (total != count || !gorilla_reader_read(&gr, &value) || value != 12345) {
+                        fprintf(stderr, "gorilla: seek: append after seek not read: FAILED\n");
+                        ok = false;
+                    }
+                }
+
+                if (!ok)
+                    return false;
+            }
+        }
+    }
+
+    // a skipped buffer that claims more entries than it encodes: the values of the
+    // next buffer are decoded from that buffer (the cursor is off by the extra count)
+    {
+        gorilla_unittest_hot_page page;
+        page.gw = gorilla_writer_init(page.new_buffer(), 8);
+        page.write_until_new_buffer();
+        page.write_one();
+        page.write_one();
+
+        gorilla_buffer_t *first = page.storage[0].get();
+        uint32_t first_entries = first->header.entries;
+        first->header.entries++;
+
+        uint32_t total = 0, value = 0;
+        gorilla_reader_t gr = gorilla_reader_seek(first, first_entries + 1, &total);
+        if (total != page.written.size() + 1 || !gorilla_reader_read(&gr, &value) ||
+            value != page.written[first_entries]) {
+            fprintf(stderr, "gorilla: seek past a corrupt buffer: FAILED\n");
+            return false;
+        }
+    }
+
+    fprintf(stderr, "gorilla: seek to every position of %zu pages (%zu buffers), hot and disk: OK\n", pages, buffers);
+    return ok;
+}
+
 } // namespace
 
 extern "C" int gorilla_unittest(void)
 {
+    if (!gorilla_unittest_seek())
+        return 1;
+
     gorilla_unittest_hot_page page;
     gorilla_unittest_page = &page;
     page.gw = gorilla_writer_init(page.new_buffer(), gorilla_unittest_hot_page::slots);
@@ -659,6 +845,15 @@ static void fuzz_disk_buffer_patch(const uint8_t *data, size_t size) {
             if (!gorilla_reader_read(&gr, &number))
                 break;
         }
+
+        // seeking must stay bounded and in the chain, whatever the headers claim
+        uint32_t position = (data[0] * 257u) % (entries + 1);
+        gorilla_reader_t gs = gorilla_reader_seek(disk_buffer, position, nullptr);
+        for (uint32_t i = position; i != entries; i++) {
+            uint32_t number = 0;
+            if (!gorilla_reader_read(&gs, &number))
+                break;
+        }
     }
 
     S.free_buffers();
@@ -707,6 +902,20 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size) {
 
         assert((number == RandomData[i])
                 && "Read wrong number from gorilla buffer");
+    }
+
+    /*
+     * seek and read the rest
+    */
+    uint32_t position = RandomData[0] % (RandomData.size() + 1);
+    uint32_t total = 0;
+    gr = gorilla_reader_seek(gw.head_buffer, position, &total);
+    assert(total == RandomData.size() && "Seek counted wrong entries");
+
+    for (size_t i = position; i != RandomData.size(); i++) {
+        uint32_t number = 0;
+        bool ok = gorilla_reader_read(&gr, &number);
+        assert(ok && number == RandomData[i] && "Read wrong number after seek");
     }
 
     S.free_buffers();

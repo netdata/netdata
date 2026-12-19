@@ -1230,6 +1230,70 @@ static size_t test_dbengine_corrupt_extent_is_not_cached(RRDHOST *host) {
     return errors;
 }
 
+// A cursor reset at any position of a gorilla page, still collected or loaded from
+// disk, returns what a cursor from the start returns there. Noisy stretches make the
+// page span several buffers, which pgdc_reset() skips without decoding.
+static size_t test_dbengine_gorilla_cursor_seek(void) {
+    const uint32_t slots = 1024;
+    size_t errors = 0;
+
+    PGD *pg_hot = pgd_create(RRDENG_PAGE_TYPE_GORILLA_32BIT, slots);
+    uint64_t rnd = 1234;
+    for (uint32_t i = 0; i < slots; i++) {
+        rnd = rnd * 6364136223846793005ULL + 1442695040888963407ULL;
+        NETDATA_DOUBLE v = (i / 100) % 2 ? (NETDATA_DOUBLE)(rnd >> 40) : 7;
+        pgd_append_point(pg_hot, i, v, 0, 0, 1, 0, SN_DEFAULT_FLAGS, i);
+    }
+
+    uint32_t bytes = pgd_disk_footprint(pg_hot);
+    uint64_t *disk = callocz((bytes + 7) / 8, sizeof(uint64_t));
+    pgd_copy_to_extent(pg_hot, (uint8_t *)disk, bytes);
+    PGD *pg_disk = pgd_create_from_disk_data(RRDENG_PAGE_TYPE_GORILLA_32BIT, disk, bytes);
+    if (bytes < 4 * RRDENG_GORILLA_32BIT_BUFFER_SIZE || pg_disk == PGD_EMPTY) {
+        fprintf(stderr, " >>> DBENGINE: gorilla cursor seek: page of %u bytes, expected several buffers\n", bytes);
+        errors++;
+    }
+
+    STORAGE_POINT *all = callocz(slots, sizeof(STORAGE_POINT));
+    PGD *pages[] = { pg_hot, pg_disk };
+    for (size_t p = 0; p < _countof(pages) && !errors; p++) {
+        PGDC cursor;
+        pgdc_reset(&cursor, pages[p], 0);
+        for (uint32_t slot = 0; slot < slots; slot++)
+            if (!pgdc_get_next_point(&cursor, slot, &all[slot]))
+                errors++;
+
+        for (uint32_t position = 0; position <= slots + 1; position++) {
+            STORAGE_POINT sp = { 0 };
+            pgdc_reset(&cursor, pages[p], position);
+            for (uint32_t slot = position; slot < slots; slot++) {
+                if (!pgdc_get_next_point(&cursor, slot, &sp) || sp.sum != all[slot].sum ||
+                    sp.flags != all[slot].flags || sp.count != all[slot].count) {
+                    fprintf(stderr, " >>> DBENGINE: gorilla cursor seek: %s page, position %u, slot %u differs\n",
+                            p ? "disk" : "hot", position, slot);
+                    errors++;
+                    break;
+                }
+            }
+            if (pgdc_get_next_point(&cursor, MAX(position, slots), &sp)) {
+                fprintf(stderr, " >>> DBENGINE: gorilla cursor seek: %s page, position %u, read past the end\n",
+                        p ? "disk" : "hot", position);
+                errors++;
+            }
+        }
+    }
+
+    fprintf(stderr, "DBENGINE: gorilla cursor seek to every position of a %u byte page: %s\n",
+            bytes, errors ? "FAILED" : "OK");
+
+    freez(all);
+    if (pg_disk != PGD_EMPTY)
+        pgd_free(pg_disk);
+    freez(disk);
+    pgd_free(pg_hot);
+    return errors;
+}
+
 static size_t test_dbengine_datafile_names(void) {
     static const struct {
         const char *name;
@@ -1283,6 +1347,7 @@ int test_dbengine(void) {
     errors += test_dbengine_burst_retention(host);
     errors += test_dbengine_page_close_time(host);
     errors += test_dbengine_page_phase_seed(host);
+    errors += test_dbengine_gorilla_cursor_seek();
 
     RRDSET *st[CHARTS] = { 0 };
     RRDDIM *rd[CHARTS][DIMS] = { 0 };
