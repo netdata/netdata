@@ -1,15 +1,15 @@
-#!/usr/bin/env python3
-"""Generate and check the six public, exact hour-expression examples."""
+"""Check the six public, exact hour-expression examples through the query helper."""
 
-import argparse
-import gzip
 import hashlib
 import json
-import sys
 from pathlib import Path
+import subprocess
+import tempfile
 
+from build import directory
 import cursor_calls
 import query
+from verdict import Verdict
 
 HERE = Path(__file__).resolve().parent
 FIXTURE_SHA256 = "c1a870615bd5fe2daccebf5df87e267abc548dd0beec36865971691143a94108"
@@ -53,38 +53,21 @@ def packets(page_size):
     return cursor_calls.candidate_packets(inputs, page_size)
 
 
-def qualify(responses):
-    groups, _ = packets(17)
+def check(binary, *, page_size, output):
+    """Replay the examples through the query helper `binary`; a bit difference fails too."""
+    groups, payload = packets(page_size)
+    task = directory(tempfile.mkdtemp(prefix="public-hour-compare-", dir=output))
+    (task / "requests.jsonl").write_text("".join(json.dumps(packet, separators=(",", ":")) + "\n" for packet in payload))
+    with ((task / "requests.jsonl").open("rb") as inputs, (task / "candidate.jsonl").open("wb") as answers,
+          (task / "candidate.stderr").open("wb") as errors):
+        process = subprocess.run([str(binary)], stdin=inputs, stdout=answers, stderr=errors, timeout=600, check=False)
+    if process.returncode:
+        raise RuntimeError(f"public hour candidate failed ({process.returncode}); evidence: {task}")
+    responses = [json.loads(line) for line in (task / "candidate.jsonl").read_bytes().splitlines()]
     query.checked_candidate_packets(responses, groups, "public hour")
     outputs = query.checked_candidate_ids(responses, groups, "public hour")
     _, entries = cases()
     report, _ = query.qualify_outputs(entries, outputs)
-    passed = report["semantic_pass"] and report["bitwise_pass"]
-    return {"status": "pass" if passed else "fail", **report}
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    action = parser.add_mutually_exclusive_group(required=True)
-    action.add_argument("--packets", action="store_true", help="write fixture input JSONL")
-    action.add_argument("--results", type=Path, help="check complete fixture output JSONL or gzip")
-    parser.add_argument("--page-size", type=int, default=17)
-    args = parser.parse_args()
-    try:
-        if args.packets:
-            _, payload = packets(args.page_size)
-            for packet in payload:
-                print(json.dumps(packet, separators=(",", ":")))
-            return 0
-        opener = gzip.open if args.results.suffix == ".gz" else open
-        with opener(args.results, "rb") as stream:
-            responses = [json.loads(line) for line in stream]
-        report = qualify(responses)
-        print(json.dumps(report, indent=2))
-        return 0 if report["status"] == "pass" else 1
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        parser.exit(2, f"public hour check failed: {error}\n")
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+    return Verdict.from_report(report, [*report["semantic_failures"], *report["open"]],
+                               [difference["id"] for difference in report["bitwise_differences"]],
+                               cases=report["required"], evidence=task)

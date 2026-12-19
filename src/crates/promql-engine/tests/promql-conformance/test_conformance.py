@@ -135,6 +135,10 @@ GROUPS = [
     # Requests and protocol text with stored references.
     Group("precision", cases=27, check=lambda run: module("precision").check(run.helper("query"), output=run.output),
           needs=HELPERS),
+    Group("public_hour", cases=6,
+          check=lambda run: module("public_hour_calls").check(run.helper("query"), page_size=run.page,
+                                                              output=run.output),
+          paged=True, strict_bits=True, needs=HELPERS),
     Group("protocol_primitives", cases=230,
           check=lambda run: module("protocol_primitives").check(run.helper("protocol"), output=run.output),
           needs=TESTDATA),
