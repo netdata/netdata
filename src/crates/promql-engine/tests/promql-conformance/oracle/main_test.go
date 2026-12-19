@@ -9,8 +9,18 @@ import (
 
 	"github.com/prometheus/prometheus/model/histogram"
 	"github.com/prometheus/prometheus/model/labels"
+	"netdata-promql-conformance-oracle/wire"
 )
 
+type labelset = wire.Labelset
+type integerHistogram = wire.IntegerHistogram
+type point = wire.Point
+
+func encodeLabels(ls labels.Labels) labelset { return wire.EncodeLabels(ls) }
+func encodeIntegerHistogram(h *histogram.Histogram) *integerHistogram {
+	return wire.EncodeIntegerHistogram(h)
+}
+func floatPoint(t int64, f float64) point { return wire.FloatPoint(t, f) }
 func fixture(name string, points ...point) dataset {
 	return dataset{schemaVersion, []series{{encodeLabels(labels.FromStrings("__name__", name, "instance", "test")), points}}}
 }
