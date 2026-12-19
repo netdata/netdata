@@ -22,11 +22,8 @@ var chartTemplateYAML string
 func init() {
 	collectorapi.Register("dnsdist", collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Defaults: collectorapi.Defaults{
-			UpdateEvery: 1,
-		},
-		CreateV2: func() collectorapi.CollectorV2 { return New() },
-		Config:   func() any { return &Config{} },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
+		Config:          func() any { return &Config{} },
 	})
 }
 
@@ -51,30 +48,27 @@ type Collector struct {
 
 func (c *Collector) Configuration() any { return c.Config }
 
-func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
-
-func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
-
 func (c *Collector) Init(ctx context.Context) error {
 	if err := c.validateConfig(ctx); err != nil {
 		return fmt.Errorf("config validation: %w", err)
 	}
 
-	client, err := web.NewHTTPClient(ctx, c.ClientConfig)
+	httpClient, err := web.NewHTTPClient(ctx, c.ClientConfig)
 	if err != nil {
 		return fmt.Errorf("init HTTP client: %w", err)
 	}
-	c.httpClient = client
+	c.httpClient = httpClient
+
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.scrapeStatistics(ctx)
+	_, err := c.fetchStatistics(ctx)
 	return err
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	stats, err := c.scrapeStatistics(ctx)
+	stats, err := c.fetchStatistics(ctx)
 	if err != nil {
 		return err
 	}
@@ -87,3 +81,7 @@ func (c *Collector) Cleanup(context.Context) {
 		c.httpClient.CloseIdleConnections()
 	}
 }
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }

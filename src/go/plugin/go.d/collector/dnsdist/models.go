@@ -2,9 +2,8 @@
 
 package dnsdist
 
-// statistics holds the /jsonstat counters and gauges. As in earlier releases,
-// a successful response with missing fields reports zero for those fields.
-// https://dnsdist.org/statistics.html
+// statistics has the fields of the /jsonstat?command=stats response that the charts use
+// (https://dnsdist.org/statistics.html). A field missing from a successful response stays zero.
 type statistics struct {
 	Queries             float64 `json:"queries"`
 	RDQueries           float64 `json:"rdqueries"`
@@ -34,6 +33,7 @@ type statistics struct {
 	CPUUserMsec     float64 `json:"cpu-user-msec"`
 	RealMemoryUsage float64 `json:"real-memory-usage"`
 
+	// The latency fields count only the queries that DNSdist received over UDP.
 	Latency0To1      float64 `json:"latency0-1"`
 	Latency1To10     float64 `json:"latency1-10"`
 	Latency10To50    float64 `json:"latency10-50"`

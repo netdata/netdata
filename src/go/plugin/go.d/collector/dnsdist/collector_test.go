@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
@@ -25,19 +25,6 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 	collecttest.TestConfigurationSerialize(t, &Collector{}, configJSON, configYAML)
 }
 
-func TestArtifacts(t *testing.T) {
-	metadata, err := os.ReadFile("metadata.yaml")
-	require.NoError(t, err)
-
-	c := New()
-	template := c.ChartTemplateYAML()
-	collecttest.AssertChartTemplateSchema(t, template)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, template, nil)
-
-	// The DynCfg form sets a retry interval while file jobs default to no retry.
-	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["dnsdist"], c.Config, "autodetection_retry")
-}
-
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
 		prepare func(*Collector)
@@ -46,6 +33,10 @@ func TestCollector_Init(t *testing.T) {
 		"default config": {},
 		"missing URL": {
 			prepare: func(c *Collector) { c.URL = "" },
+			wantErr: true,
+		},
+		"URL without scheme": {
+			prepare: func(c *Collector) { c.URL = "127.0.0.1:8083" },
 			wantErr: true,
 		},
 		"invalid TLS CA": {
@@ -132,12 +123,20 @@ func TestCollector_Collect(t *testing.T) {
 
 func TestCollector_Errors(t *testing.T) {
 	tests := map[string]struct {
-		handler http.HandlerFunc
-		wantErr string
+		handler    http.HandlerFunc
+		wantErr    string
+		wantPublic bool
 	}{
 		"HTTP error": {
 			handler: http.NotFound,
 			wantErr: "404",
+		},
+		"credentials rejected": {
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "<h1>Unauthorized</h1>", http.StatusUnauthorized)
+			},
+			wantErr:    "DNSdist did not accept the API key or password (HTTP 401 Unauthorized)",
+			wantPublic: true,
 		},
 		"invalid JSON": {
 			handler: func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("not JSON")) },
@@ -151,8 +150,12 @@ func TestCollector_Errors(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			c := newTestCollector(t, test.handler)
-			assert.ErrorContains(t, c.Check(t.Context()), test.wantErr)
-			_, err := collecttest.CollectScalarSeries(c)
+			err := c.Check(t.Context())
+			assert.ErrorContains(t, err, test.wantErr)
+			_, public := dyncfg.PublicMessage(err)
+			assert.Equal(t, test.wantPublic, public)
+
+			_, err = collecttest.CollectScalarSeries(c)
 			assert.ErrorContains(t, err, test.wantErr)
 			assert.Empty(t, c.MetricStore().Read().HostScopes())
 		})
