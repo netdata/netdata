@@ -6,135 +6,113 @@ package dnsmasq_dhcp
 
 import (
 	"bufio"
+	"context"
+	"fmt"
 	"io"
 	"math"
 	"math/big"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/iprange"
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
-	now := time.Now()
-	var updated bool
+const parseConfigEvery = time.Minute
 
-	if now.Sub(c.parseConfigTime) > c.parseConfigEvery {
-		c.parseConfigTime = now
-
-		dhcpRanges, dhcpHosts := c.parseDnsmasqDHCPConfiguration()
-		c.dhcpRanges, c.dhcpHosts = dhcpRanges, dhcpHosts
-		updated = c.updateCharts()
-
-		c.collectV4V6Stats()
+// Check primes the same snapshot used by Collect, without writing outside a store cycle.
+func (c *Collector) refresh(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	f, err := os.Open(c.LeasesPath)
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("open leases: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 
-	if !updated {
-		fi, err := f.Stat()
-		if err != nil {
-			return nil, err
-		}
-
-		if c.leasesModTime.Equal(fi.ModTime()) {
-			c.Debug("lease database file modification time has not changed, old data is returned")
-			return c.mx, nil
-		}
-
-		c.Debug("leases db file modification time has changed, reading it")
-		c.leasesModTime = fi.ModTime()
+	fi, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("stat leases: %w", err)
 	}
 
-	leases := findLeases(f)
-	c.collectRangesStats(leases)
+	now := time.Now()
+	if now.Sub(c.parseConfigTime) > parseConfigEvery {
+		ranges, hosts := c.parseDnsmasqDHCPConfiguration()
+		c.updateConfig(ranges, hosts)
+		c.parseConfigTime = now
+	}
 
-	return c.mx, nil
+	if c.leasesModTime.Equal(fi.ModTime()) {
+		return ctx.Err()
+	}
+
+	leases, err := findLeases(ctx, f)
+	if err != nil {
+		return fmt.Errorf("read leases: %w", err)
+	}
+	c.countAllocations(leases)
+	c.leasesModTime = fi.ModTime()
+	return ctx.Err()
 }
 
-func (c *Collector) collectV4V6Stats() {
-	c.mx["ipv4_dhcp_ranges"], c.mx["ipv6_dhcp_ranges"] = 0, 0
-	for _, r := range c.dhcpRanges {
-		if r.Family() == iprange.V6Family {
-			c.mx["ipv6_dhcp_ranges"]++
-		} else {
-			c.mx["ipv4_dhcp_ranges"]++
-		}
+func (c *Collector) updateConfig(ranges []iprange.Range, hosts []netip.Addr) {
+	sameRanges := slices.EqualFunc(c.ranges, ranges, func(prev rangeStats, next iprange.Range) bool {
+		return prev.network.Start() == next.Start() && prev.network.End() == next.End()
+	})
+	if sameRanges && slices.Equal(c.hosts, hosts) {
+		return
 	}
 
-	c.mx["ipv4_dhcp_hosts"], c.mx["ipv6_dhcp_hosts"] = 0, 0
-	for _, ip := range c.dhcpHosts {
-		if ip.Is6() {
-			c.mx["ipv6_dhcp_hosts"]++
-		} else {
-			c.mx["ipv4_dhcp_hosts"]++
-		}
-	}
-}
-
-func (c *Collector) collectRangesStats(leases []netip.Addr) {
-	for _, r := range c.dhcpRanges {
-		c.mx["dhcp_range_"+r.String()+"_allocated_leases"] = 0
-		c.mx["dhcp_range_"+r.String()+"_utilization"] = 0
-	}
-
-	for _, addr := range leases {
-		for _, r := range c.dhcpRanges {
-			if r.Contains(addr) {
-				c.mx["dhcp_range_"+r.String()+"_allocated_leases"]++
-				break
+	// Either the first matching range or a static allocation may have changed.
+	c.leasesModTime = time.Time{}
+	if !sameRanges {
+		meter := c.store.Write().SnapshotMeter("")
+		c.ranges = make([]rangeStats, len(ranges))
+		c.ipv6Ranges = 0
+		for i, r := range ranges {
+			c.ranges[i] = newRangeStats(meter, r)
+			if r.Family() == iprange.V6Family {
+				c.ipv6Ranges++
 			}
 		}
 	}
 
-	for _, addr := range c.dhcpHosts {
-		for _, r := range c.dhcpRanges {
-			if r.Contains(addr) {
-				c.mx["dhcp_range_"+r.String()+"_allocated_leases"]++
-				break
+	c.hosts = hosts
+	c.ipv6Hosts = 0
+	for _, addr := range hosts {
+		if addr.Is6() {
+			c.ipv6Hosts++
+		}
+	}
+}
+
+func (c *Collector) countAllocations(leases []netip.Addr) {
+	for i := range c.ranges {
+		c.ranges[i].allocated = 0
+	}
+
+	for _, addrs := range [][]netip.Addr{leases, c.hosts} {
+		for _, addr := range addrs {
+			for i := range c.ranges {
+				if c.ranges[i].network.Contains(addr) {
+					c.ranges[i].allocated++
+					break
+				}
 			}
 		}
 	}
 
-	for _, r := range c.dhcpRanges {
-		name := "dhcp_range_" + r.String() + "_allocated_leases"
-		numOfIps, ok := c.mx[name]
-		if !ok {
-			c.mx[name] = 0
-		}
-		c.mx["dhcp_range_"+r.String()+"_utilization"] = int64(math.Round(calcPercent(numOfIps, r.Size())))
+	for i := range c.ranges {
+		r := &c.ranges[i]
+		r.utilization = math.Round(calcPercent(r.allocated, r.network.Size()))
 	}
 }
 
-func (c *Collector) updateCharts() bool {
-	var updated bool
-	seen := make(map[string]bool)
-	for _, r := range c.dhcpRanges {
-		seen[r.String()] = true
-		if !c.cacheDHCPRanges[r.String()] {
-			c.cacheDHCPRanges[r.String()] = true
-			c.addDHCPRangeCharts(r.String())
-			updated = true
-		}
-	}
-
-	for v := range c.cacheDHCPRanges {
-		if !seen[v] {
-			delete(c.cacheDHCPRanges, v)
-			c.removeDHCPRangeCharts(v)
-			updated = true
-		}
-	}
-	return updated
-}
-
-func findLeases(r io.Reader) []netip.Addr {
+func findLeases(ctx context.Context, r io.Reader) ([]netip.Addr, error) {
 	/*
 		1560300536 08:00:27:61:3c:ee 2.2.2.3 debian8 *
 		duid 00:01:00:01:24:90:cf:5b:08:00:27:61:2e:2c
@@ -144,6 +122,9 @@ func findLeases(r io.Reader) []netip.Addr {
 	s := bufio.NewScanner(r)
 
 	for s.Scan() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		parts := strings.Fields(s.Text())
 		if len(parts) != 5 {
 			continue
@@ -156,7 +137,7 @@ func findLeases(r io.Reader) []netip.Addr {
 		addrs = append(addrs, addr)
 	}
 
-	return addrs
+	return addrs, s.Err()
 }
 
 func calcPercent(ips int64, hosts *big.Int) float64 {

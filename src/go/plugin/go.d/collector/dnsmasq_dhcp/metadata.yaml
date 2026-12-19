@@ -38,9 +38,14 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            All configured dhcp-ranges are detected automatically
+            The stock jobs check for a lease file at `/var/lib/misc/dnsmasq.leases` or `/etc/pihole/dhcp.leases`.
+            The collector checks the Dnsmasq configuration for changes to DHCP ranges and static hosts once a minute.
         limits:
-          description: ""
+          description: |
+            If the collector cannot read the entire lease file, that poll leaves a gap in the charts.
+
+            When a range disappears from the configuration, its charts stop receiving samples. The collector
+            retires them after five successful polls without the range.
         performance_impact:
           description: ""
     setup:
@@ -124,7 +129,7 @@ modules:
               dimensions:
                 - name: ipv4
                 - name: ipv6
-            - name: dnsmasq_dhcp.dhcp_hosts
+            - name: dnsmasq_dhcp.dhcp_host
               description: Number of DHCP Hosts
               unit: hosts
               chart_type: stacked
@@ -135,12 +140,12 @@ modules:
           description: These metrics refer to the DHCP range.
           labels:
             - name: dhcp_range
-              description: DHCP range in `START_IP:END_IP` format
+              description: DHCP range in `START_IP-END_IP` format
           metrics:
             - name: dnsmasq_dhcp.dhcp_range_utilization
               description: DHCP Range utilization
               unit: percentage
-              chart_type: line
+              chart_type: area
               dimensions:
                 - name: used
             - name: dnsmasq_dhcp.dhcp_range_allocated_leases
@@ -148,4 +153,4 @@ modules:
               unit: leases
               chart_type: line
               dimensions:
-                - name: allocated
+                - name: leases
