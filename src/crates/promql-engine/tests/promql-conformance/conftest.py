@@ -99,6 +99,9 @@ def rerun_options(config):
     for name in RERUN_OPTIONS:
         value = config.getoption(name, None)
         if value:
+            if name != "--promql-link-libraries":
+                # The hint is run from the crate directory; a relative path of this run may not start there.
+                value = Path(value).resolve()
             words.append(f"{name}={shlex.quote(str(value))}")
     return words
 
@@ -234,9 +237,12 @@ class Toolbox:
         The C program tests use more compilers and tools than the one the input `cc` finds. A missing one skips its
         test, or fails it when `owner` was required, as a missing input does.
         """
-        if shutil.which(tool) is not None:
-            return
-        reason = f"{owner}: {tool} is not installed"
+        if shutil.which(tool) is None:
+            self.lack(owner, f"{tool} is not installed")
+
+    def lack(self, owner, what):
+        """Skip the calling test, or fail it when the input `owner` was required."""
+        reason = f"{owner}: {what}"
         if owner in self.config.promql_required:
             pytest.fail(reason, pytrace=False)
         pytest.skip(reason)

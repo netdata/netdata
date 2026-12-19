@@ -370,10 +370,12 @@ class RunGroupTests(unittest.TestCase):
 
     def test_a_rerun_hint_repeats_the_options_that_change_the_run(self):
         # Following the hint must reproduce the failure: without --promql-helpers it would test other programs.
+        # A relative path becomes absolute: the hint is run from the crate directory, this run maybe not.
         config = Config(promql_helpers="/my helpers", promql_library="lib.a", promql_link_libraries="-lm -ldl",
                         promql_scratch="/s", promql_pages="17")
+        library = f"--promql-library={Path('lib.a').resolve()}"
         self.assertEqual(conftest.rerun_options(config),
-                         ["--promql-helpers='/my helpers'", "--promql-library=lib.a",
+                         ["--promql-helpers='/my helpers'", library,
                           "--promql-link-libraries='-lm -ldl'", "--promql-scratch=/s"])
         self.assertEqual(conftest.rerun_options(Config()), [])
         toolbox = toolbox_in_scratch(self)
@@ -383,7 +385,7 @@ class RunGroupTests(unittest.TestCase):
             with self.subTest(page_size=page_size), self.assertRaises(pytest.fail.Exception) as raised:
                 run_group(toolbox, Group("x", check=lambda run: Verdict(cases=1, failing=("a",)), needs=(),
                                          cases=1), None, [], page_size)
-            self.assertIn(f"{test} --promql-helpers='/my helpers' --promql-library=lib.a "
+            self.assertIn(f"{test} --promql-helpers='/my helpers' {library} "
                           "--promql-link-libraries='-lm -ldl' --promql-scratch=/s --promql-keep",
                           raised.exception.msg)
 

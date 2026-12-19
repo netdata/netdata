@@ -293,7 +293,7 @@ def test_exports(embedding):
 def test_layout(embedding):
     check = embedding("rustc")
     if check.library.rlib is None:
-        pytest.skip(f"no rlib beside {check.library.archive} for the Rust side of the layout")
+        embedding.toolbox.lack("library", f"no rlib beside {check.library.archive} for the Rust side of the layout")
     check.rust_layout()
 
 

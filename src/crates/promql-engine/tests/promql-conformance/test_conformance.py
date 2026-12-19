@@ -151,7 +151,6 @@ GROUPS = [
           check=lambda run: module("protocol_primitives").check(run.helper("protocol"), output=run.output,
                                                                 reference=module("protocol_primitives").API_LIMITS),
           needs=HELPERS),
-    # These three are the CI workflow's selection (.github/workflows/promql-conformance.yml).
     Group("testdata_digests", cases=16, check=lambda run: module("reference_json").verify_digests(), needs=TESTDATA),
     Group("netdata_composition", cases=2880,
           check=lambda run: module("netdata_composition").check(run.helper("query"), page_size=run.page),
