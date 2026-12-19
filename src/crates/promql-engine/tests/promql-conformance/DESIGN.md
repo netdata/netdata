@@ -4095,28 +4095,6 @@ integration, and Alertmanager remains excluded.
   quantile/absent/history controls and the actual C caller's error armed after first output. The public instant
   step0 is distinct from effective evaluator step1.
 
-## Completed direct rate join scans
-
-- **Choice:** the original direct-rate cohort admitted `rate(raw_selector[range])` to the float join certificate.
-  The current [operand proof](#completed-mapped-rate-join-discovery) also covers pure wrappers and the complete
-  existing rate-function family and [per-series window folds](#completed-per-series-fold-join-discovery).
-  Producer, source and scope grids must match the effective evaluator grid.
-  Fixed, invariant, anchored, smoothed and unproven computed shapes retain ordinary replay.
-- **Clocks:** certification checks the nanosecond range-plus-offset sum and both physical/extrapolation window
-  endpoints before reuse. Physical selection and extrapolation truncate different expressions; fractional inputs
-  retain their full existing arithmetic. A failed eligibility check uses ordinary evaluation without a new error.
-- **Ownership:** range outputs preserve physical selector ordinals. Existing side positions bind those ordinals
-  to frozen join identities; the existing accounted one-step membership bitmap and selected-pair evaluator suffice.
-  No additional label roster, value array, raw history, cache or provider requirement is introduced.
-- **Compatibility:** complete first-pass discovery, matching, diagnostics and successful completion still precede
-  publication. Nonfloat values discard the candidate. Later selected-pair reads retain their existing errors,
-  statistics and exact-key authority; omitted operations follow the established provider policy.
-- **Evidence:** `src/execution.rs`, complete reversed-order/membership/comparison/mixed-operand fixtures and actual
-  C first-pass provider-error, first-output cancellation/error and release controls. Matched work falls while raw
-  reads and tracked workspace peaks remain unchanged in the recorded generated workload.
-- **Phase proof:** the C error case uses the normal run's cursor observed before first output and checks a
-  later physical series. Native traces establish final evaluation; output begin alone precedes preparation.
-
 ## Borrowed binary scheduling proof
 
 - **Choice:** resolve the existing raw/rate selector nodes and call the shared pure schedule predicate directly.
@@ -4620,58 +4598,6 @@ only in an active certified frontier; this section retains its original qualific
 - **Evidence:** the procedure (old guide, section "Borrowed matching signatures") and
   [finite qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/matching-signature-qualification.json) retain original/before/literal outcomes, native C
   statistics, portable controls, layouts and every timing/resource/linked cost. Existing caps remain disabled.
-
-## Completed vector-sort publication
-
-- **Choice:** after the original numeric or label sorting callback completes, duplicate validation retains the
-  direct pairwise path through 32 eligible inputs. Larger permutations use the existing accounted position
-  index, storing physical input positions and comparing the descriptors' cached full hashes.
-- **Identity:** duplicate equality remains hash-only, including unequal labels with the same hash. Numeric
-  sorting admits float inputs; label sorting also admits native histograms. Lookup never changes the permutation.
-- **Phases:** child scans, string validation and comparator acquisitions finish before duplicate validation.
-  Delayed name removal bypasses this validation only when start and end are equal. Range warnings retain their
-  original phase. A decisive duplicate still precedes cancellation caused by that comparison's work charge.
-- **Ownership:** the temporary lookup retires before the terminal control check and snapshot publication. The
-  publication checkpoint retains the existing permutation and exact time/start/end/step/position key. Same-key
-  hits and invalidation keep their behavior. That change adds no raw values, history or Plan field; the subsequent
-  completed-emission certificate below adds scalar delivery state.
-- **Tradeoff:** the lookup reduces repeated hash comparisons but adds temporary allocations. Whole-query peaks,
-  allocation traffic and elapsed time require separate measurements. Hash probing has no universal linear bound,
-  and the cutoff is a measured private policy rather than a proven optimum.
-- **Evidence:** the vector-sort qualification (old guide, section "Completed vector-sort publication") binds the
-  actual owner regression, source phases, collision/gate/cache/error/interruption controls, complete outcomes and
-  containing-Agent qualification.
-
-## Completed vector-sort emission
-
-- **Choice:** one snapshot-owned progress word distinguishes no credit, a successfully delivered contiguous
-  permutation prefix, and successful full `Done`. Root consumers require full Done after the terminal control check.
-  Nested singleton consumers may reuse a prefix after the Machine completes its filter check, before a parent can
-  truncate that body. Sorting order or an uncompleted handoff grants no credit.
-- **Eligibility:** only positive forward ranges with unequal bounds and an unchanged direct unique-float selector.
-  Raw uniqueness, single-source/head/kind metadata, canonical correspondence and effective source/scope/producer
-  grids must agree with the prepared evaluator header. Both bare and nested eligible sorting calls use the proof;
-  computed sort inputs, shifted/modifier, instant, native/mixed and uncertified shapes keep ordinary evaluation.
-- **Preparation:** install the certificate after each sort node completes its own output, projection and statistics,
-  before parent consumption. After all preparation Machines drop, clear progress through the existing roster loop.
-  Retain the permutation/key/certificate, including unequal bounds with one effective tick; final delivery starts cold.
-- **Reuse:** root bodies keep the first complete operand traversal, including the suffix after provisional output.
-  Nested bodies skip only previously delivered nonselected permutation positions; selected values are freshly acquired,
-  and unvisited suffixes keep normal reads and failures when reached. Physical input positions, catalog ordinals and
-  canonical output ordinals remain distinct. Sparse/absent targets create no extra selected read.
-- **Ownership:** one Plan eligibility bool and one snapshot `AtomicUsize` replace the former snapshot bool without
-  changing measured layouts. Positive values are contiguous prefix lengths; `usize::MAX` alone means successful Done.
-  There is no new Step field. Snapshot/Strong thread traits remain intact; the Plan is serial. An old live owner
-  credits its exact snapshot and cannot grant progress to a replacement or reduce later progress.
-- **Memory:** no raw values, history, membership array or cache is added. The borrowed schedule proof still creates
-  no temporary evaluator. The nested-prefix panel preserves all measured whole-query workspace peaks and reduces
-  allocation traffic on eligible cases. These counters do not establish process RSS or a universal work bound.
-- **Evidence:** [root emission qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/sort-emission-qualification.json) retains its original complete-query,
-  terminal, failure and containing-Agent identities.
-  [Nested-prefix qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/nested-sort-prefixes-qualification.json) separately binds preparation reset,
-  sparse/nonmonotone owners, all prefix interruption boundaries, actual suffix and selected failures, complete
-  native/ARM results, layouts, C/C++ callers and finite timings, including slower controls.
-
 
 ## Scheduled derived quantile rank traversals
 
@@ -6717,66 +6643,6 @@ candidate execution. This evidence changes no historical gate and selects no new
 Longer cohorts were more stable in this finite run; shared-host variation and sequential phases prevent
 attributing that solely to repetition count. Process setup/capture costs remain distinct from query time
 and accounted memory. No production implementation changed.
-
-## Complete mapped-label reuse prerequisite
-
-The availability census (old guide, section "Complete mapped-label availability census") finds existing complete
-mapped descriptors during its range queries, but not instant queries. Catalog ordinals preserve handle
-identity; the generic provider contract does not establish unchanged label bytes. Reuse therefore needs
-checked equivalence with current complete mapped labels, with mismatch fallback. Preserve all existing
-metadata, duplicate, hash/head and cancellation checks. The census measures eligibility only and changes
-no runtime behavior or provider contract; raw payload counts are not allocated-byte savings.
-
-## Borrowed complete mapped labels
-
-A completed ordinary Float selector below a numeric Float map, scalar arithmetic or scalar comparison
-may borrow its full ordered descriptor only
-when node/frame/source identity and checked current mapped label bytes agree. The descriptor's owner
-already spans evaluation; no new cache or provider immutability promise is introduced. Early metadata
-removal is reflected in comparison without normalizing raw empty values. Map duplicate and OrderedRows
-hash/head/equality checks still execute. Native, scheduled, absent-owner, multi-source and mismatching
-paths retain their existing ownership. Comparison polls in bounded chunks and after the final charge.
-
-Measured qualification (old guide, section "Borrowed complete mapped labels") distinguishes reduced allocation
-traffic from unchanged live peaks, and records extra comparison work for changed-label fallback.
-
-Numeric Float maps share the same label-independent application and metadata-removal rule. Scalar
-parameters complete before the Map state is installed; borrowing does not move parameter diagnostics,
-errors or filtering. This proof excludes timestamp and native-histogram maps and keeps the existing
-exact frame shape. Numeric-map qualification (old guide, section "Borrowed numeric-map labels") includes actual
-borrow hits, changing provider labels, sparse/native inputs and valid/empty/valid clamp bounds.
-
-Scalar arithmetic uses the existing `binary_value::changes_metadata` predicate for this same complete-label
-proof, on either scalar side. The selected Float/Float operation still executes normally after borrowing;
-parameter evaluation precedes Map installation. The arithmetic extension excludes comparisons; the
-separately qualified comparison path below handles their different metadata rule. Unary and other frame
-shapes retain their existing paths.
-Scalar-arithmetic qualification (old guide, section "Borrowed scalar-arithmetic labels") covers actual owner hits,
-parameter Info/Warning/error outcomes and current-label mismatches without assuming provider immutability.
-
-Scalar comparisons reuse that exact owner only after checking the operation's actual metadata projection:
-ordinary comparisons retain all labels; Boolean comparisons remove reserved metadata early or at final
-output according to the existing option. The comparator receives whether metadata is retained, preserving
-raw empty labels. Actual filtering, Boolean zero values and scalar-left vector values are computed by the
-unchanged Map code. Comparison qualification (old guide, section "Borrowed scalar-comparison labels") includes
-independently expected membership/labels, real borrow hits, NaN/stale inputs and parameter failures.
-
-
-Mapped Float rate-family calls (`rate`, `increase`, `delta`, `irate`, `idelta`) reuse the complete-label proof
-only with exact active call node,
-raw selector, kind and nanosecond range. Early metadata projection accounts for both child and map.
-For these new admissions, the ordered/map/selection triple must be the whole stack or immediately
-below a collecting ordinary aggregate. A nested map may need a newly owned outer descriptor, so
-borrowing there can add comparison before rematerialization; that broad trial failed its work gate.
-All existing Instant behavior is retained. Native, absent, extended and other-operation paths retain
-their existing owners. Qualification (old guide, section "Borrowed mapped rate labels") records the retained failure,
-the consumer-qualified successor, current-label fallbacks and separate runtime/compiled costs.
-
-The remaining rate-family qualification (old guide, section "Borrowed mapped rate-family labels") separates
-ownership eligibility from counter-name diagnostics. Only completed Float values borrow: `delta`
-suppresses mixed whole windows, while `irate`/`idelta` may return Float after older native history
-when their selected final pair is Float. Irregular spacing and final-pair resets retain their distinct
-arithmetic. The existing consumer restriction applies to every Rate-function admission.
 
 ## Consumer-qualified mapped Sum and Avg labels
 
