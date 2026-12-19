@@ -298,6 +298,9 @@ class RunGroupTests(unittest.TestCase):
             self.run_group(Group("x", check=lambda run: Verdict(cases=3), needs=(), cases=4))
         self.assertTrue(raised.exception.msg.startswith("x: expected 4 cases, compared 3\n"), raised.exception.msg)
         self.assertIn("-k 'test_group[x]' --promql-keep", raised.exception.msg)
+        with self.assertRaises(pytest.fail.Exception) as raised:
+            self.run_group(Group("x", check=lambda run: Verdict(cases=1), needs=(), cases=2, unit="files"))
+        self.assertTrue(raised.exception.msg.startswith("x: expected 2 files, compared 1\n"), raised.exception.msg)
         self.run_group(Group("x", check=lambda run: Verdict(cases=3), needs=(), cases=None))
 
     def test_a_strict_group_needs_a_check_that_compared_bits(self):

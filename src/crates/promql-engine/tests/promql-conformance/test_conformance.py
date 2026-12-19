@@ -48,6 +48,7 @@ class Group:
     needs: tuple = PROMETHEUS
     # The cases check compares, at every page size; a changed count fails. None only where the count varies.
     cases: int = field(kw_only=True)
+    unit: str = field(default="cases", kw_only=True)  # what `cases` counts, where it is not query cases
 
 
 def module(name):
@@ -64,10 +65,10 @@ def kernel(name, producer, helper="kernel", source=lambda run: run.modcache, **r
 
 GROUPS = [
     # Prometheus's own test files: 2,243 eval commands, 21,442 requests.
-    Group("upstream_inventory", cases=21, check=lambda run: module("upstream_inventory").check(run.upstream),
-          needs=("go", "prometheus")),
+    Group("upstream_inventory", cases=21, unit="test files",
+          check=lambda run: module("upstream_inventory").check(run.upstream), needs=("go", "prometheus")),
     # The selector lists' input ledgers equal the tables of Prometheus's own tests (prefix, suffix).
-    Group("selector_extraction", cases=2,
+    Group("selector_extraction", cases=2, unit="input ledgers",
           check=lambda run: module("selector_source_cases").check_sources(run.upstream), needs=("go", "prometheus")),
     Group("upstream_evaluation", cases=21442,
           check=lambda run: module("query").check(run.captured(), run.upstream, run.oracle, run.helper("query"),
@@ -164,10 +165,10 @@ GROUPS = [
           capture=lambda run: module("preprocessing_flags").capture(run.upstream, output=run.output), needs=REFERENCES),
 
     # The generated Rust tables under src/ match what the generators produce (refresh.py rewrites them).
-    Group("generated_regex_tables", cases=2,
+    Group("generated_regex_tables", cases=2, unit="files",
           check=lambda run: module("regex_unicode").check(run.modcache, output=run.output),
           needs=("go", "prometheus", "rustfmt")),
-    Group("generated_histogram_bounds", cases=1,
+    Group("generated_histogram_bounds", cases=1, unit="files",
           check=lambda run: module("histogram_bounds").check(run.captured("histogram"), output=run.output),
           uses=("histogram",), needs=REFERENCES + ("rustfmt",)),
 ]
@@ -333,8 +334,8 @@ def run_group(toolbox, group, tmp_path, properties, page_size=None):
                        ("bit_differences", len(verdict.bits))))
     if group.cases is not None and verdict.cases != group.cases:
         where = group.name if page_size is None else f"{group.name} at page size {page_size}"
-        pytest.fail(f"{where}: expected {group.cases} cases, compared {verdict.cases}\n{rerun_hint(group, page_size)}",
-                    pytrace=False)
+        pytest.fail(f"{where}: expected {group.cases} {group.unit}, compared {verdict.cases}\n"
+                    f"{rerun_hint(group, page_size)}", pytrace=False)
     failing = verdict.failing + (verdict.bits if group.strict_bits else ())
     if failing:
         message = failure(group, verdict, failing, page_size, toolbox.config.getoption("--promql-keep"))
