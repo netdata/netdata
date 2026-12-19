@@ -1504,12 +1504,14 @@ pub(crate) enum WalkStart<'a> {
     Probe(&'a mut Option<StorageError>),
 }
 
+#[cfg(test)]
 pub(crate) enum InitialSample {
     Ready,
     Empty,
     Error(AccountedVec<u8>),
 }
 
+#[cfg(test)]
 pub(crate) fn initialize<S: Series>(
     series: &S,
     bounds: TimeBounds,

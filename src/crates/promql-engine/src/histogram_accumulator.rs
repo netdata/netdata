@@ -44,6 +44,7 @@ impl NativeAccumulator {
             reconciled: false,
         }
     }
+    #[cfg(test)]
     pub(crate) fn add(
         &mut self,
         value: FloatHistogramRef<'_>,

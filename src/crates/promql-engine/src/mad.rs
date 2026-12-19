@@ -83,6 +83,7 @@ impl Step {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn receive(
         &mut self,
         sample: SampleRef<'_>,

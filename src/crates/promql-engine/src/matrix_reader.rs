@@ -92,6 +92,7 @@ pub(crate) struct Progress<G = Geometry> {
     start: Option<Start>,
     pub(crate) sample_units: u64,
 }
+#[cfg(test)]
 impl<G> Progress<G> {
     pub(crate) fn with_geometry<H>(self, geometry: H) -> Progress<H> {
         Progress {
@@ -106,6 +107,7 @@ impl<G> Progress<G> {
     }
 }
 impl Progress {
+    #[cfg(test)]
     pub(crate) fn without_geometry(self, geometry: Geometry) -> Progress<()> {
         assert!(
             self.geometry == geometry,

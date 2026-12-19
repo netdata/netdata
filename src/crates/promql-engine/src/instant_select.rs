@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Prefix replay derives from pinned MemoizedSeriesIterator and vectorSelectorSingle; see NOTICE.
+#[cfg(test)]
+use crate::storage::PageSamples;
 use crate::{
     accounting::QueryAccounting,
     storage::{
-        Control, CursorAction, Interrupted, PageSamples, SelectorSpan, Series, StopPageObserver,
-        StorageError, TimeBounds, WalkStart, walk_scheduled_pages,
+        Control, CursorAction, Interrupted, SelectorSpan, Series, StopPageObserver, StorageError,
+        TimeBounds, WalkStart, walk_scheduled_pages,
     },
     value::{SampleRef, SampleValueRef},
 };
@@ -79,6 +81,7 @@ impl InstantWindow {
         })
     }
 
+    #[cfg(test)]
     fn next_lookup(self, current: i64) -> Result<i64, StorageError> {
         current
             .checked_add(self.step_ms)
@@ -87,6 +90,7 @@ impl InstantWindow {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy)]
 pub(crate) struct FloatSeed {
     pub(crate) lookup_ms: i64,
@@ -312,6 +316,7 @@ struct Point<T> {
     admitted: std::cell::Cell<bool>,
 }
 impl<T> Point<T> {
+    #[cfg(test)]
     fn admit(&self, account: &QueryAccounting) {
         self.admit_with(crate::histogram_work::HistogramWork::accounting(account));
     }
@@ -335,6 +340,7 @@ impl<T> Point<T> {
         (self.time_ms, self.start_time_ms, self.value)
     }
 }
+#[cfg(test)]
 fn access<P: Projector>(
     projector: &mut P,
     sample: SampleRef<'_>,
@@ -396,7 +402,9 @@ trait ScheduleRow {
     ) -> Result<Point<P::Value>, P::Error>;
 }
 
+#[cfg(test)]
 struct CheckedScheduleRow;
+#[cfg(test)]
 impl ScheduleRow for CheckedScheduleRow {
     fn check(&self, control: &Control, cancellation_only: bool) -> Result<(), Interrupted> {
         if cancellation_only {
@@ -472,6 +480,7 @@ impl ScheduleRow for crate::streaming::Row<'_> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn select<S: Series, T, E: From<StorageError> + From<Interrupted>>(
     series: &S,
     window: InstantWindow,
@@ -482,6 +491,7 @@ pub(crate) fn select<S: Series, T, E: From<StorageError> + From<Interrupted>>(
     select_with(series, window, control, account, Plain(project))
 }
 
+#[cfg(test)]
 pub(crate) fn select_with<S: Series, P: Projector>(
     series: &S,
     window: InstantWindow,
@@ -540,6 +550,7 @@ pub(crate) fn select_mapped_after<S: Series, T, E: From<StorageError> + From<Int
     )
 }
 
+#[cfg(test)]
 pub(crate) fn select_scheduled<S: Series, P: Projector>(
     series: &S,
     window: InstantWindow,
@@ -560,6 +571,7 @@ pub(crate) fn select_scheduled<S: Series, P: Projector>(
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn select_mapped_observed<S: Series, T, E: From<StorageError> + From<Interrupted>>(
     series: &S,
@@ -583,6 +595,7 @@ pub(crate) fn select_mapped_observed<S: Series, T, E: From<StorageError> + From<
     )
 }
 
+#[cfg(test)]
 pub(crate) fn visit_future_floats(
     page: PageSamples<'_>,
     grid: crate::query_scopes::Grid,
@@ -660,6 +673,7 @@ pub(crate) fn visit_future_floats(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn visit_scheduled<P: Projector>(
     series: impl ScheduledInput<P::Error>,
     window: InstantWindow,
@@ -681,6 +695,7 @@ pub(crate) fn visit_scheduled<P: Projector>(
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn scheduled_values<P: Projector>(
     series: impl ScheduledInput<P::Error>,

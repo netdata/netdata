@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Temporary values may borrow frozen labels until mutation or retained ownership.
+#[cfg(test)]
+use crate::evaluator::{EvaluationError, check_reserved_name, drop_reserved, metadata};
 use crate::{
     accounting::{MemoryKind, QueryAccounting},
-    evaluator::{EvaluationError, check_reserved_name, drop_reserved, metadata},
     frontend::ast::NodeId,
     result::OwnedLabels,
     storage::{Control, Interrupted},
@@ -28,6 +29,7 @@ impl<'a> SampleLabels<'a> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn take_group(&mut self) -> Option<(NodeId, usize)> {
         let Self::Group {
             labels,
@@ -79,6 +81,7 @@ impl<'a> SampleLabels<'a> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn make_owned(
         &mut self,
         account: &QueryAccounting,
@@ -95,6 +98,7 @@ impl<'a> SampleLabels<'a> {
         Ok(labels)
     }
 
+    #[cfg(test)]
     pub(crate) fn drop_reserved(
         &mut self,
         name_only: bool,

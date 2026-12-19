@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! One bounded point and the output-row context shared by every storage contract.
+#[cfg(test)]
+use crate::storage::StorageError;
 use crate::{
-    accounting::QueryAccounting,
-    c_abi::checked::Callback,
-    execution::ExecutionError,
-    storage::{Control, StorageError},
-    value::SampleRef,
+    accounting::QueryAccounting, c_abi::checked::Callback, execution::ExecutionError,
+    storage::Control, value::SampleRef,
 };
 use std::cell::Cell;
 
@@ -121,6 +120,7 @@ impl Drop for Row<'_> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn checked_point(
     sample: SampleRef<'_>,
     interval_ms: i64,

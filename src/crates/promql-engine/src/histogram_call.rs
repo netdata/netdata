@@ -414,9 +414,11 @@ impl Plan {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn finish(&mut self, cache: Cache) {
         self.bindings = cache.bindings;
     }
+    #[cfg(test)]
     pub(crate) fn certify_ordered_streaming(
         &mut self,
         rows: &[Descriptor],
@@ -449,9 +451,11 @@ impl Plan {
     pub(crate) fn streams_ordered(&self) -> bool {
         self.ordered_streaming
     }
+    #[cfg(test)]
     pub(crate) fn routes_classic_inputs(&self) -> bool {
         self.classic_inputs && self.ordered_streaming
     }
+    #[cfg(test)]
     pub(crate) fn classic_group(&self, binding: usize) -> Option<usize> {
         if !self.routes_classic_inputs() {
             return None;
@@ -461,6 +465,7 @@ impl Plan {
             BindingKey::Native(_) => None,
         }
     }
+    #[cfg(test)]
     pub(crate) fn visit_classic_ordinals(
         &self,
         group: usize,
@@ -477,6 +482,7 @@ impl Plan {
         }
         control.check()
     }
+    #[cfg(test)]
     pub(crate) fn accepts_classic_ordinal(
         &self,
         group: usize,
@@ -492,6 +498,7 @@ impl Plan {
             .is_some_and(|row| row.ordinal == ordinal)
             && self.metadata[position].group == Some(group))
     }
+    #[cfg(test)]
     pub(crate) fn next_classic_ordinal(
         &self,
         group: usize,
@@ -584,6 +591,7 @@ pub(crate) struct Cache {
     pub(crate) callbacks: crate::annotations::CallbackAnnotations,
 }
 impl Cache {
+    #[cfg(test)]
     pub(crate) fn new(account: &QueryAccounting) -> Self {
         Self::with_callbacks(
             crate::annotations::CallbackAnnotations::new(account),

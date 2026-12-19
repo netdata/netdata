@@ -6,15 +6,20 @@ use crate::{
     histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram, FloatHistogramRef, GAUGE, HistogramError},
     histogram_counter::detect_reset_with,
     histogram_work::{HistogramEvaluationError, HistogramWork},
-    matrix_reader::{MatrixWindow, Progress, scan as scan_matrix},
+    matrix_reader::Progress,
     range_float::{
         Extrapolation, FloatStep, RateInput, RateKind, RateResult, RateValue, RateWindow,
         extrapolation_factor, start_time_overlap, start_timestamp_reset, uses_first_start,
     },
     result::{OwnedHistogram, OwnedValue},
     shared::Strong,
-    storage::{Control, Series, StorageError, TimeBounds},
+    storage::{Control, StorageError},
     value::{SampleRef, SampleValueRef},
+};
+#[cfg(test)]
+use crate::{
+    matrix_reader::{MatrixWindow, scan as scan_matrix},
+    storage::{Series, TimeBounds},
 };
 
 pub(crate) fn possible_non_counter_name(name: &[u8]) -> bool {
@@ -160,6 +165,7 @@ impl Step {
             }
         }
     }
+    #[cfg(test)]
     pub(crate) fn receive(
         &mut self,
         sample: SampleRef<'_>,
@@ -353,6 +359,7 @@ impl NativeStep {
             .as_ref()
             .unwrap_or(&self.first.as_ref().expect("native first").value)
     }
+    #[cfg(test)]
     fn receive(
         &mut self,
         sample: SampleRef<'_>,
@@ -949,6 +956,7 @@ impl InstantStep {
         }
     }
 
+    #[cfg(test)]
     fn scan<S: Series>(
         &mut self,
         series: &S,
@@ -1001,6 +1009,7 @@ impl InstantStep {
         Ok(Some(progress))
     }
 
+    #[cfg(test)]
     fn receive(
         &mut self,
         sample: SampleRef<'_>,

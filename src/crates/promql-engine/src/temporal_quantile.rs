@@ -115,10 +115,12 @@ impl Step {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn is_ranking(&self) -> bool {
         matches!(self.phase, Phase::Rank(_))
     }
 
+    #[cfg(test)]
     pub(crate) fn receive_rank(&mut self, sample: SampleRef<'_>, account: &QueryAccounting) {
         let Phase::Rank(selector) = &mut self.phase else {
             unreachable!("active quantile rank pass")
@@ -132,6 +134,7 @@ impl Step {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn receive(
         &mut self,
         sample: SampleRef<'_>,

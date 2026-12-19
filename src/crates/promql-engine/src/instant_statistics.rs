@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Statistics decoding and access epochs derive from pinned PromQL/storage; see NOTICE.
 #[cfg(test)]
-use crate::storage::Series;
 use crate::{
-    accounting::{MemoryKind, QueryAccounting},
-    histogram_stats::{Projection, StatisticsDecoder},
-    instant_select::{self, InstantWindow, Projector},
+    accounting::MemoryKind,
+    instant_select::{self, InstantWindow},
     result::OwnedValue,
+    storage::Series,
+};
+use crate::{
+    accounting::QueryAccounting,
+    histogram_stats::{Projection, StatisticsDecoder},
+    instant_select::Projector,
     storage::{Control, Interrupted, StorageError},
     value::SampleValueRef,
 };
@@ -103,6 +107,7 @@ impl<E: From<StorageError> + From<Interrupted>> Projector for ScheduledProjectio
     }
 }
 
+#[cfg(test)]
 pub(crate) fn visit_scheduled<E: From<StorageError> + From<Interrupted>>(
     series: impl instant_select::ScheduledInput<E>,
     window: InstantWindow,
@@ -147,6 +152,7 @@ pub(crate) fn select<S: Series>(
     )
 }
 
+#[cfg(test)]
 fn owned(
     selected: Option<(i64, i64, OwnedProjection)>,
     control: &Control,

@@ -117,6 +117,7 @@ impl Selector {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn receive(&mut self, value: f64, account: &QueryAccounting) {
         self.receive_inner(value, || account.work(3));
     }

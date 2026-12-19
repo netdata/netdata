@@ -265,6 +265,7 @@ impl Plan {
         self.inputs.get(ordinal).map(|row| &row.labels)
     }
 
+    #[cfg(test)]
     pub(crate) fn prepare_rows(
         &mut self,
         rows: AccountedVec<Descriptor>,
@@ -392,6 +393,7 @@ impl Plan {
         self.append_rows(rows, expression, node, control, account)
     }
 
+    #[cfg(test)]
     pub(crate) fn project(
         &mut self,
         descriptors: &[Descriptor],
@@ -419,11 +421,13 @@ impl Plan {
         self.projected_rows = Some(descriptors.len());
         Ok(())
     }
+    #[cfg(test)]
     pub(crate) fn clear_emission(&self) {
         if let Some(snapshot) = &*self.cache.borrow() {
             snapshot.emitted.store(false, Ordering::Relaxed);
         }
     }
+    #[cfg(test)]
     pub(crate) fn certify_emit(
         &mut self,
         descriptors: &[Descriptor],

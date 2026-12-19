@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Fixed-capacity completed float outputs with rotational lower-bound release.
 use super::*;
+#[cfg(test)]
+use crate::range_float::Point;
 use crate::streaming::Point as VectorPoint;
 use crate::{
     accounting::{AccountedVec, AllocationContext},
-    range_float::Point,
     statistics::{OwnedSamples, ValueParts},
     value::SampleValueRef,
 };
 
+#[cfg(test)]
 pub type EmitFloat<'a> = dyn FnMut(i64, i64, f64) -> Result<(), ExecutionError> + 'a;
 
+#[cfg(test)]
 pub(crate) trait ProduceFloat {
     fn produce(
         &mut self,
@@ -20,6 +23,7 @@ pub(crate) trait ProduceFloat {
     ) -> Result<(), ExecutionError>;
 }
 
+#[cfg(test)]
 impl<F> ProduceFloat for F
 where
     F: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionError>,
@@ -34,6 +38,7 @@ where
     }
 }
 
+#[cfg(test)]
 impl ProduceFloat for () {
     fn produce(
         &mut self,
@@ -45,6 +50,7 @@ impl ProduceFloat for () {
     }
 }
 
+#[cfg(test)]
 pub(crate) struct MemoryVector<P> {
     produce: P,
     values: AccountedVec<Point>,
@@ -57,9 +63,11 @@ pub(crate) struct MemoryVector<P> {
     terminal_at: usize,
 }
 
+#[cfg(test)]
 pub(crate) type DirectFloatReader = SeriesReader<MemoryVector<()>>;
 
 /// The ring is allocated once from the consumer's prepared window capacity.
+#[cfg(test)]
 fn memory_vector<P: ProduceFloat>(
     bounds: TimeBounds,
     capacity: usize,
@@ -104,6 +112,7 @@ where
 }
 
 /// A concrete reader type permits first-appearance rings to live in consumer-owned rows.
+#[cfg(test)]
 pub(crate) fn direct_floats(
     bounds: TimeBounds,
     capacity: usize,
@@ -112,6 +121,7 @@ pub(crate) fn direct_floats(
     memory_vector(bounds, capacity, account, ())
 }
 
+#[cfg(test)]
 fn sample(point: Point) -> SampleRef<'static> {
     SampleRef {
         time_ms: point.time,
@@ -120,6 +130,7 @@ fn sample(point: Point) -> SampleRef<'static> {
     }
 }
 
+#[cfg(test)]
 impl<P: ProduceFloat> MemoryVector<P> {
     fn point(&self, index: usize) -> Point {
         self.values[(self.head + index) % self.values.len()]
@@ -143,6 +154,7 @@ impl<P: ProduceFloat> MemoryVector<P> {
     }
 }
 
+#[cfg(test)]
 impl SeriesReader<MemoryVector<()>> {
     /// Feed one current computed tick without invoking a producer closure or growing the ring.
     pub(crate) fn produce(
@@ -187,6 +199,7 @@ impl SeriesReader<MemoryVector<()>> {
     }
 }
 
+#[cfg(test)]
 impl<P: ProduceFloat> SeriesSource for MemoryVector<P> {
     type Owner = crate::storage::SelfAccounting;
 

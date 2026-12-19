@@ -5,19 +5,26 @@ use crate::{
     accounting::{AccountedVec, MemoryKind, QueryAccounting},
     annotations::AnnotationKind,
     histogram_work::HistogramWork,
-    matrix_reader::{MatrixWindow, Progress, scan as scan_matrix},
+    matrix_reader::Progress,
     numerical::{compensated_add, source_mul},
-    storage::{Control, CursorAction, Series, StorageError, TimeBounds, WalkStart, walk},
+    storage::StorageError,
     value::{SampleRef, SampleValueRef},
+};
+#[cfg(test)]
+use crate::{
+    matrix_reader::{MatrixWindow, scan as scan_matrix},
+    storage::{Control, CursorAction, Series, TimeBounds, WalkStart, walk},
 };
 use std::fmt::Write;
 
+#[cfg(test)]
 #[derive(Clone, Copy)]
 pub(crate) struct NumericRangeInput {
     pub(crate) bounds: Option<TimeBounds>,
     pub(crate) seek_ms: i64,
     pub(crate) matrix: Option<MatrixWindow>,
 }
+#[cfg(test)]
 impl From<TimeBounds> for NumericRangeInput {
     fn from(bounds: TimeBounds) -> Self {
         Self {
@@ -28,6 +35,7 @@ impl From<TimeBounds> for NumericRangeInput {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn scan<S: Series>(
     series: &S,
     input: NumericRangeInput,
@@ -276,6 +284,7 @@ impl NumericStep {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn receive(
         &mut self,
         sample: SampleRef<'_>,

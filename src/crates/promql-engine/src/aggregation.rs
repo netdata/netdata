@@ -74,6 +74,7 @@ impl<'a> Group<'a> {
             native: None,
         }
     }
+    #[cfg(test)]
     pub(crate) fn add(
         &mut self,
         operator: TokenKind,

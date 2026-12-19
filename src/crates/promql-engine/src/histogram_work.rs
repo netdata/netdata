@@ -19,6 +19,7 @@ impl<'a> HistogramWork<'a> {
             row: None,
         }
     }
+    #[cfg(test)]
     pub(crate) fn accounting(account: &'a QueryAccounting) -> Self {
         Self {
             control: None,

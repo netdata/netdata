@@ -601,6 +601,7 @@ impl OwnedHistogram {
         self.copy_with(HistogramWork::default())
             .expect("inert histogram work")
     }
+    #[cfg(test)]
     pub(crate) fn copy_checked(
         &self,
         control: &Control,
@@ -708,6 +709,7 @@ impl OwnedHistogram {
         )?;
         Ok(())
     }
+    #[cfg(test)]
     pub(crate) fn has_overflow_checked(
         &self,
         control: &Control,
@@ -725,6 +727,7 @@ impl OwnedHistogram {
         self.kahan_add_with(other, correction, HistogramWork::default())
             .map_err(crate::histogram_work::HistogramEvaluationError::arithmetic)
     }
+    #[cfg(test)]
     pub(crate) fn kahan_add_checked(
         &mut self,
         other: crate::histogram::FloatHistogramRef<'_>,

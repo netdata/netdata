@@ -323,6 +323,7 @@ struct CallbackCount {
     unshared_sum: i64,
 }
 impl CallbackAnnotations {
+    #[cfg(test)]
     pub(crate) fn new(account: &QueryAccounting) -> Self {
         Self {
             values: AnnotationBuilder::new(account),
@@ -412,6 +413,7 @@ impl CallbackAnnotations {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn merge(
         &mut self,
         local: AnnotationBuilder,
@@ -474,6 +476,7 @@ impl CallbackAnnotations {
     }
 }
 
+#[cfg(test)]
 fn copy_annotation(
     source: &Annotation,
     control: &Control,

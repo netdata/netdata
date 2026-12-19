@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Value-dependent grouping follows pinned promql/engine.go; see NOTICE.
+#[cfg(test)]
+use crate::evaluator_roster::Descriptor;
 use crate::{
     accounting::{AccountedBox, AccountedVec, AllocationContext, MemoryKind, QueryAccounting},
     binary_labels,
     evaluator::{EvaluatedSample, EvaluationError, EvaluationOptions},
     evaluator_order,
-    evaluator_roster::Descriptor,
     frontend::{
         ast::{Expr, NodeId, ParsedExpression},
         token::TokenKind,
@@ -98,9 +99,11 @@ impl Plan {
             bindings: Cache::new(account),
         })
     }
+    #[cfg(test)]
     pub(crate) fn finish(&mut self, cache: Cache) {
         self.bindings = cache;
     }
+    #[cfg(test)]
     pub(crate) fn project(
         &mut self,
         descriptors: &[Descriptor],
@@ -417,6 +420,7 @@ impl<'a> Step<'a> {
         control.check()?;
         Ok(labels)
     }
+    #[cfg(test)]
     pub(crate) fn finish(
         &mut self,
         options: EvaluationOptions,

@@ -45,8 +45,10 @@ impl Descriptor {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct PointCounts([u8; 2]);
+#[cfg(test)]
 impl PointCounts {
     pub(crate) fn push(&mut self, kind: u8) {
         let index = usize::from(kind == 2);
@@ -114,10 +116,12 @@ impl HeadSummary {
     fn time(self, index: usize) -> Option<i64> {
         (self.present & (1 << index) != 0).then_some(self.times[index])
     }
+    #[cfg(test)]
     fn record(&mut self, index: usize, time_ms: i64) {
         self.times[index] = self.time(index).map_or(time_ms, |prior| prior.min(time_ms));
         self.present |= 1 << index;
     }
+    #[cfg(test)]
     pub(crate) fn note(&mut self, counts: PointCounts, time_ms: i64) {
         if counts.0[0] == 2 {
             self.record(0, time_ms);
@@ -143,6 +147,7 @@ impl HeadSummary {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn group_key(
     labels: &mut OwnedLabels,
     grouping: Option<&[AccountedVec<u8>]>,
@@ -320,6 +325,7 @@ fn group_hash_with<'a>(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn group_position<T>(
     groups: &[T],
     hash: u64,

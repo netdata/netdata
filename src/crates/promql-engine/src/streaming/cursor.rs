@@ -414,6 +414,7 @@ impl<S: SeriesSource> MatrixStream<S> {
         self.close(row)
     }
 
+    #[cfg(test)]
     fn consume(
         mut self,
         row: &Row,
