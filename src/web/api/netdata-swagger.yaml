@@ -2412,7 +2412,7 @@ paths:
         - name: nodes
           in: query
           description: |
-            Filter transitions to specific nodes. A simple pattern (comma or pipe separated, first match decides) matched against each node's hostname, then its machine GUID, then its node ID: the first of these that matches the pattern, positively or negatively, decides. So `!<machine-guid>,*` does not exclude a node whose hostname matches `*`; use `f_node` to exclude by machine GUID.
+            Filter transitions to specific nodes. A simple pattern (comma or pipe separated, first match decides) matched against each node's hostname, then its machine GUID, then its node ID: the first of these that matches the pattern, positively or negatively, decides. So `!<machine-guid>,*` does not exclude a node whose hostname matches `*`; to exclude by machine GUID use `f_node=!<machine-guid>,*` (the trailing `*` is needed: a facet pattern made only of exclusions matches nothing).
 
             **Format:** Comma or pipe-separated list of names or patterns
 
