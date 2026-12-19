@@ -2232,6 +2232,212 @@ static int test_health_acquire_keeps_obsolete_chart_unaccessed(void) {
     return rc;
 }
 
+// A query keeps the chart of every instance it looks up (rrdinstance_rrdset_cached()) and reuses it, without a
+// lookup, only while the chart is still indexed and still linked to that instance: the answer a fresh
+// rrdinstance_rrdset_acquire() would give. Neither the reuse nor the labels touch last_accessed.
+// lookups are counted only in builds with dictionary statistics (NETDATA_INTERNAL_CHECKS)
+#ifdef DICT_WITH_STATS
+#define CHART_LOOKUPS_COUNTED 1
+static size_t chart_lookups(void) {
+    return __atomic_load_n(&dictionary_stats_category_rrdset.ops.searches, __ATOMIC_RELAXED);
+}
+#else
+#define CHART_LOOKUPS_COUNTED 0
+static size_t chart_lookups(void) {
+    return 0;
+}
+#endif
+
+static int test_rrdinstance_rrdset_cached_follows_the_instance(void) {
+    fprintf(stderr, "%s() running...\n", __FUNCTION__);
+
+    RRD_DB_MODE old_default_rrd_memory_mode = default_rrd_memory_mode;
+    default_rrd_memory_mode = RRD_DB_MODE_ALLOC;
+
+    int rc = 0;
+#define CHART_CACHE_CHECK(cond, msg) do { if(!(cond)) { fprintf(stderr, "%s: %s\n", __FUNCTION__, msg); rc = 1; } } while(0)
+
+    RRDSET *st = rrdset_create_localhost(
+        "netdata", "unittest-chart-cache", NULL, "netdata", "unittest.chart_cache_a",
+        "Unit Testing", "x", "unittest", NULL, 1, nd_profile.update_every, RRDSET_TYPE_LINE);
+    rrddim_add(st, "d", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+    rrdset_set_last_accessed_time_s(st, 1);
+
+    RRDINSTANCE_ACQUIRED *ria = rrdinstance_acquired_dup(st->rrdcontexts.rrdinstance);
+    RRDSET_ACQUIRED *cache = NULL;
+
+    size_t lookups = chart_lookups();
+    CHART_CACHE_CHECK(rrdinstance_rrdset_cached(ria, &cache) == st && cache, "the linked chart was not found");
+    CHART_CACHE_CHECK(!CHART_LOOKUPS_COUNTED || chart_lookups() - lookups == 1, "the first use did not look the chart up once");
+    size_t refs = cache ? dictionary_acquired_item_references((DICTIONARY_ITEM *)cache) : 0;
+
+    RRDSET_ACQUIRED *held = cache;
+    CHART_CACHE_CHECK(rrdinstance_rrdset_cached(ria, &cache) == st && cache == held, "the held chart was not reused");
+    CHART_CACHE_CHECK(!CHART_LOOKUPS_COUNTED || chart_lookups() - lookups == 1, "reusing the held chart looked it up again");
+
+    RRDINSTANCE_LABELS_REF lref = rrdinstance_labels_acquire_held(ria, cache, NULL);
+    CHART_CACHE_CHECK(lref.labels == st->rrdlabels && lref.rsa == held, "the labels are not the held chart's");
+    CHART_CACHE_CHECK(dictionary_acquired_item_references((DICTIONARY_ITEM *)held) == refs + 1,
+                      "the labels do not hold a reference of their own");
+    rrdinstance_labels_release(&lref);
+    CHART_CACHE_CHECK(dictionary_acquired_item_references((DICTIONARY_ITEM *)held) == refs,
+                      "releasing the labels did not release their reference");
+    CHART_CACHE_CHECK(!CHART_LOOKUPS_COUNTED || chart_lookups() - lookups == 1, "the labels looked the chart up again");
+    CHART_CACHE_CHECK(rrdset_last_accessed_time_s(st) == 1, "the cache touched last_accessed");
+
+    // the chart side of the link: while a chart changes context it points to its new instance before the old
+    // instance lets go of it (rrdinstance_from_rrdset()), and must not be reused for the old one then
+    RRDINSTANCE_ACQUIRED *linked = st->rrdcontexts.rrdinstance;
+    st->rrdcontexts.rrdinstance = NULL;
+    CHART_CACHE_CHECK(rrdinstance_rrdset_cached(ria, &cache) == NULL && cache == NULL,
+                      "the chart was reused while it points to another instance");
+    st->rrdcontexts.rrdinstance = linked;
+    CHART_CACHE_CHECK(rrdinstance_rrdset_cached(ria, &cache) == st && cache == held, "the chart was not found again");
+
+    // the chart moves to another context: it is no longer this instance's chart
+    RRDSET *st2 = rrdset_create_localhost(
+        "netdata", "unittest-chart-cache", NULL, "netdata", "unittest.chart_cache_b",
+        "Unit Testing", "x", "unittest", NULL, 1, nd_profile.update_every, RRDSET_TYPE_LINE);
+    CHART_CACHE_CHECK(st2 == st, "changing the context created a new chart");
+    CHART_CACHE_CHECK(rrdinstance_rrdset_cached(ria, &cache) == NULL && cache == NULL,
+                      "the chart was reused after it moved to another instance");
+    CHART_CACHE_CHECK(dictionary_acquired_item_references((DICTIONARY_ITEM *)held) == refs - 1,
+                      "the chart of the old instance was not released");
+
+    lref = rrdinstance_labels_acquire_held(ria, cache, NULL);
+    CHART_CACHE_CHECK(lref.rsa == NULL && cache == NULL, "the labels of the old instance hold the moved chart");
+    rrdinstance_labels_release(&lref);
+    rrdinstance_release(ria);
+
+    // the chart is freed while held: once it is deleted it is not reused, even though its instance (whose unlink
+    // waits for the last reference) still points to it
+    ria = rrdinstance_acquired_dup(st->rrdcontexts.rrdinstance);
+    CHART_CACHE_CHECK(rrdinstance_rrdset_cached(ria, &cache) == st && cache, "the moved chart was not found");
+    rrdset_free(st);
+    lref = rrdinstance_labels_acquire_held(ria, cache, NULL);
+    CHART_CACHE_CHECK(lref.labels == st->rrdlabels && lref.rsa == cache,
+                      "the labels of a deleted chart we hold, still linked to the instance, were not given");
+    CHART_CACHE_CHECK(rrdinstance_rrdset_cached(ria, &cache) == NULL && cache == NULL,
+                      "a deleted chart was reused");
+
+    // the cache let it go, but the labels still hold the chart: its labels can be given again from that reference
+    RRDINSTANCE_LABELS_REF lref2 = rrdinstance_labels_acquire_held(ria, cache, lref.rsa);
+    CHART_CACHE_CHECK(lref2.labels == st->rrdlabels, "the labels of a deleted chart held by labels were not given");
+    rrdinstance_labels_release(&lref2);
+
+    // re-created with the same id (the deleted one still held by the labels): the new chart takes the instance
+    // over and is found for it
+    RRDSET *st3 = rrdset_create_localhost(
+        "netdata", "unittest-chart-cache", NULL, "netdata", "unittest.chart_cache_b",
+        "Unit Testing", "x", "unittest", NULL, 1, nd_profile.update_every, RRDSET_TYPE_LINE);
+    CHART_CACHE_CHECK(rrdinstance_rrdset_cached(ria, &cache) == st3 && cache, "the re-created chart was not found");
+
+    // the old chart, no longer the instance's, does not hide the one that is
+    lookups = chart_lookups();
+    lref2 = rrdinstance_labels_acquire_held(ria, lref.rsa, cache);
+    CHART_CACHE_CHECK(lref2.labels == st3->rrdlabels && lref2.rsa == cache,
+                      "a held chart that is no longer the instance's hid the one that is");
+    CHART_CACHE_CHECK(!CHART_LOOKUPS_COUNTED || chart_lookups() == lookups, "the labels of a held chart were looked up");
+    rrdinstance_labels_release(&lref2);
+    rrdinstance_labels_release(&lref);
+    rrdset_acquired_release(cache);
+    cache = NULL;
+    rrdinstance_release(ria);
+    rrdset_free(st3);
+
+    dictionary_garbage_collect(localhost->rrdset_root_index_name);
+    dictionary_garbage_collect(localhost->rrdset_root_index);
+
+#undef CHART_CACHE_CHECK
+    default_rrd_memory_mode = old_default_rrd_memory_mode;
+    return rc;
+}
+
+// A v2+ query looks the chart of each instance up once and keeps it until the query is released; v1 queries keep
+// no chart. The metrics of a queried chart set its last_accessed in both.
+static int test_query_target_looks_each_chart_up_once(void) {
+    fprintf(stderr, "%s() running...\n", __FUNCTION__);
+
+    RRD_DB_MODE old_default_rrd_memory_mode = default_rrd_memory_mode;
+    default_rrd_memory_mode = RRD_DB_MODE_ALLOC;
+
+    int rc = 0;
+#define QT_CHART_CHECK(cond, msg) do { if(!(cond)) { fprintf(stderr, "%s: v%u: %s\n", __FUNCTION__, version, msg); rc = 1; } } while(0)
+
+    RRDSET *st = rrdset_create_localhost(
+        "netdata", "unittest-qt-chart-cache", "unittest-qt-chart-cache", "netdata", NULL,
+        "Unit Testing", "x", "unittest", NULL, 1, 1, RRDSET_TYPE_LINE);
+    RRDDIM *rd = rrddim_add(st, "d", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+
+    const time_t base_s = 200000000;
+    for(size_t at = 0; at < 10; at++)
+        unittest_storage_engine_store_metric(
+            rd->tiers[0].sch, (base_s + (time_t)at) * USEC_PER_SEC, 1, 1, 1, 1, 0, SN_DEFAULT_FLAGS);
+
+    RRDSET_ACQUIRED *probe = rrdset_acquire(localhost, rrdset_id(st));
+    const size_t refs = dictionary_acquired_item_references((DICTIONARY_ITEM *)probe) - 1;
+    rrdset_acquired_release(probe);
+
+    for(uint32_t version = 2; version >= 1; version--) {
+        rrdset_set_last_accessed_time_s(st, 1);
+
+        QUERY_TARGET_REQUEST request = {
+            .version = version,
+            .st = st,
+            .after = base_s,
+            .before = base_s + 9,
+            .points = 2,
+            .time_group_method = RRDR_GROUPING_AVERAGE,
+            .query_source = QUERY_SOURCE_UNITTEST,
+            .priority = STORAGE_PRIORITY_SYNCHRONOUS,
+        };
+
+        size_t lookups = chart_lookups();
+        QUERY_TARGET *qt = query_target_create(&request);
+        QT_CHART_CHECK(qt && qt->instances.used == 1 && qt->query.used == 1, "the chart was not queried");
+        if(!qt || qt->instances.used != 1) {
+            query_target_release(qt);
+            continue;
+        }
+
+        QUERY_INSTANCE *qi = query_instance(qt, 0);
+        QT_CHART_CHECK(!CHART_LOOKUPS_COUNTED || chart_lookups() - lookups == 1, "building the query did not look the chart up once");
+        QT_CHART_CHECK(rrdset_last_accessed_time_s(st) != 1, "the queried chart was not marked accessed");
+
+        QT_CHART_CHECK(version >= 2 ? qi->rsa != NULL : qi->rsa == NULL,
+                       version >= 2 ? "the query did not keep the chart" : "a v1 query kept the chart");
+
+        lookups = chart_lookups();
+        QT_CHART_CHECK(query_instance_labels(qi) == st->rrdlabels, "the labels are not the chart's");
+        QT_CHART_CHECK(version >= 2 || qi->rsa == NULL, "reading the labels made a v1 query keep the chart");
+        QT_CHART_CHECK(query_instance_rrdset(qi) == st, "the instance chart is not the chart");
+        // v1 holds no chart, so the labels and the chart are looked up once each
+        QT_CHART_CHECK(!CHART_LOOKUPS_COUNTED || chart_lookups() - lookups == (version >= 2 ? 0 : 2),
+                       "the labels and the chart were not served from the query's reference");
+
+        // the instance keeps the chart now in every version (the test asked for it), its labels hold one more
+        probe = rrdset_acquire(localhost, rrdset_id(st));
+        size_t now_refs = dictionary_acquired_item_references((DICTIONARY_ITEM *)probe) - 1;
+        rrdset_acquired_release(probe);
+        QT_CHART_CHECK(now_refs == refs + 2, "the query does not hold exactly two references on the chart");
+
+        query_target_release(qt);
+
+        probe = rrdset_acquire(localhost, rrdset_id(st));
+        now_refs = dictionary_acquired_item_references((DICTIONARY_ITEM *)probe) - 1;
+        rrdset_acquired_release(probe);
+        QT_CHART_CHECK(now_refs == refs, "releasing the query did not release its chart references");
+    }
+
+#undef QT_CHART_CHECK
+    rrdset_free(st);
+    dictionary_garbage_collect(localhost->rrdset_root_index_name);
+    dictionary_garbage_collect(localhost->rrdset_root_index);
+
+    default_rrd_memory_mode = old_default_rrd_memory_mode;
+    return rc;
+}
+
 static int test_rrdset_rejects_invalid_update_every(void) {
     fprintf(stderr, "%s() running...\n", __FUNCTION__);
 
@@ -3569,6 +3775,12 @@ int run_all_mockup_tests(void)
         return 1;
 
     if(test_health_acquire_keeps_obsolete_chart_unaccessed())
+        return 1;
+
+    if(test_rrdinstance_rrdset_cached_follows_the_instance())
+        return 1;
+
+    if(test_query_target_looks_each_chart_up_once())
         return 1;
 
     // These cover one invariant between them, so run them all and report every failure rather than

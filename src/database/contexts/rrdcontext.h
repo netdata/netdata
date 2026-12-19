@@ -53,10 +53,12 @@ typedef struct rrdinstance_labels_ref {
 } RRDINSTANCE_LABELS_REF;
 
 RRDINSTANCE_LABELS_REF rrdinstance_acquired_labels_acquire(RRDINSTANCE_ACQUIRED *ria);
+RRDINSTANCE_LABELS_REF rrdinstance_labels_acquire_held(RRDINSTANCE_ACQUIRED *ria, RRDSET_ACQUIRED *held1, RRDSET_ACQUIRED *held2);
 void rrdinstance_labels_release(RRDINSTANCE_LABELS_REF *ref);
 
 RRDHOST *rrdinstance_acquired_rrdhost(RRDINSTANCE_ACQUIRED *ria);
 RRDSET_ACQUIRED *rrdinstance_acquired_rrdset_acquire(RRDINSTANCE_ACQUIRED *ria);
+RRDSET *rrdinstance_rrdset_cached(RRDINSTANCE_ACQUIRED *ria, RRDSET_ACQUIRED **cache);
 
 bool rrdinstance_acquired_belongs_to_context(RRDINSTANCE_ACQUIRED *ria, RRDCONTEXT_ACQUIRED *rca);
 time_t rrdinstance_acquired_update_every(RRDINSTANCE_ACQUIRED *ria);
@@ -225,6 +227,7 @@ typedef struct _query_instance {
     STRING *id_fqdn;        // never access this directly - it is created on demand via query_instance_id_fqdn()
     STRING *name_fqdn;      // never access this directly - it is created on demand via query_instance_name_fqdn()
     RRDINSTANCE_LABELS_REF labels; // never access this directly - it is acquired on demand via query_instance_labels()
+    RRDSET_ACQUIRED *rsa;   // never access this directly - the chart is acquired on demand via query_instance_rrdset()
     bool labels_acquired;
 
     STORAGE_POINT query_points;
@@ -653,6 +656,8 @@ STRING *query_instance_name_fqdn(QUERY_INSTANCE *qi, size_t version, const STRIN
 
 // the instance's labels, acquired on first use and held until the query target releases the instance
 RRDLABELS *query_instance_labels(QUERY_INSTANCE *qi);
+RRDSET *query_instance_rrdset(QUERY_INSTANCE *qi);
+RRDINSTANCE_LABELS_REF query_instance_labels_acquire(QUERY_INSTANCE *qi);
 
 void query_target_free(void);
 void query_target_release(QUERY_TARGET *qt);

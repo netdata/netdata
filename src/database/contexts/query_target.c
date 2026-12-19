@@ -379,10 +379,18 @@ retry_with_current_uuid:
             ? true : false;
 
     if(timeframe_matches) {
-        RRDSET_ACQUIRED *rsa = rrdinstance_rrdset_acquire(qi->ria);
-        if(rsa) {
-            rrdset_set_last_accessed_time_s(rrdset_acquired_to_rrdset(rsa), qtl->start_s);
-            rrdset_acquired_release(rsa);
+        if(qt->request.version >= 2) {
+            RRDSET *st = query_instance_rrdset(qi);
+            if(st)
+                rrdset_set_last_accessed_time_s(st, qtl->start_s);
+        }
+        else {
+            // v1 queries do not keep the chart for their whole life
+            RRDSET_ACQUIRED *rsa = rrdinstance_rrdset_acquire(qi->ria);
+            if(rsa) {
+                rrdset_set_last_accessed_time_s(rrdset_acquired_to_rrdset(rsa), qtl->start_s);
+                rrdset_acquired_release(rsa);
+            }
         }
 
         if (qt->query.used == qt->query.size) {
@@ -697,9 +705,9 @@ void rrdmetric_acquired_unref(RRDMETRIC_ACQUIRED *rma) { rrdmetric_release(rma);
 
 static void query_target_eval_instance_rrdcalc(QUERY_TARGET_LOCALS *qtl __maybe_unused,
                                                QUERY_NODE *qn, QUERY_CONTEXT *qc, QUERY_INSTANCE *qi) {
-    RRDSET_ACQUIRED *rsa = rrdinstance_acquired_rrdset_acquire(qi->ria);
-    RRDSET *st = rrdset_acquired_to_rrdset(rsa);
+    RRDSET *st = query_instance_rrdset(qi);
     if (st) {
+        rrdset_touch_last_accessed_time_s(st);
         rw_spinlock_read_lock(&st->alerts.spinlock);
         for (RRDCALC *rc = st->alerts.base; rc; rc = rc->next) {
             RRDCALC_RUNTIME_SNAPSHOT snapshot;
@@ -735,20 +743,9 @@ static void query_target_eval_instance_rrdcalc(QUERY_TARGET_LOCALS *qtl __maybe_
         }
         rw_spinlock_read_unlock(&st->alerts.spinlock);
     }
-    rrdset_acquired_release(rsa);
 }
 
-static bool query_target_match_alert_pattern(RRDINSTANCE_ACQUIRED *ria, SIMPLE_PATTERN *pattern) {
-    if(!pattern)
-        return true;
-
-    RRDSET_ACQUIRED *rsa = rrdinstance_acquired_rrdset_acquire(ria);
-    RRDSET *st = rrdset_acquired_to_rrdset(rsa);
-    if (!st) {
-        rrdset_acquired_release(rsa);
-        return false;
-    }
-
+static bool query_target_rrdset_matches_alert_pattern(RRDSET *st, SIMPLE_PATTERN *pattern) {
     BUFFER *wb = NULL;
     bool matched = false;
     rw_spinlock_read_lock(&st->alerts.spinlock);
@@ -786,9 +783,35 @@ static bool query_target_match_alert_pattern(RRDINSTANCE_ACQUIRED *ria, SIMPLE_P
     }
     rw_spinlock_read_unlock(&st->alerts.spinlock);
 
-    rrdset_acquired_release(rsa);
     buffer_free(wb);
     return matched;
+}
+
+static bool query_target_match_alert_pattern(RRDINSTANCE_ACQUIRED *ria, SIMPLE_PATTERN *pattern) {
+    if(!pattern)
+        return true;
+
+    RRDSET_ACQUIRED *rsa = rrdinstance_acquired_rrdset_acquire(ria);
+    RRDSET *st = rrdset_acquired_to_rrdset(rsa);
+    bool matched = st && query_target_rrdset_matches_alert_pattern(st, pattern);
+    rrdset_acquired_release(rsa);
+    return matched;
+}
+
+// v2+ queries keep the chart of the instance until the instance is released; v1 queries do not
+static bool query_instance_match_alert_pattern(QUERY_TARGET *qt, QUERY_INSTANCE *qi, SIMPLE_PATTERN *pattern) {
+    if(!pattern)
+        return true;
+
+    if(qt->request.version < 2)
+        return query_target_match_alert_pattern(qi->ria, pattern);
+
+    RRDSET *st = query_instance_rrdset(qi);
+    if(!st)
+        return false;
+
+    rrdset_touch_last_accessed_time_s(st);
+    return query_target_rrdset_matches_alert_pattern(st, pattern);
 }
 
 static inline void query_instance_strings_free(QUERY_INSTANCE *qi) {
@@ -807,11 +830,26 @@ static inline void query_instance_strings_free(QUERY_INSTANCE *qi) {
 
 RRDLABELS *query_instance_labels(QUERY_INSTANCE *qi) {
     if(!qi->labels_acquired) {
-        qi->labels = rrdinstance_acquired_labels_acquire(qi->ria);
+        qi->labels = rrdinstance_labels_acquire_held(qi->ria, qi->rsa, NULL);
         qi->labels_acquired = true;
     }
 
     return qi->labels.labels;
+}
+
+// The labels of the instance as they are now (not the ones query_instance_labels() keeps for the query), for one use:
+// release them with rrdinstance_labels_release(). Reuses the chart the query holds for the instance, or the one its
+// kept labels hold: once a chart is deleted the instance cache lets it go, but the kept labels still defer the
+// handover of its labels to the instance.
+RRDINSTANCE_LABELS_REF query_instance_labels_acquire(QUERY_INSTANCE *qi) {
+    return rrdinstance_labels_acquire_held(qi->ria, qi->rsa, qi->labels.rsa);
+}
+
+// The chart of the instance, looked up once and kept until the instance is released (re-validated on every call).
+// Borrowed: do not release it; valid until the next call for the same instance. No side effects: callers that
+// should keep a queried chart from being freed touch it themselves.
+RRDSET *query_instance_rrdset(QUERY_INSTANCE *qi) {
+    return rrdinstance_rrdset_cached(qi->ria, &qi->rsa);
 }
 
 static inline void query_instance_release(QUERY_INSTANCE *qi) {
@@ -820,6 +858,9 @@ static inline void query_instance_release(QUERY_INSTANCE *qi) {
         rrdinstance_labels_release(&qi->labels);
         qi->labels_acquired = false;
     }
+
+    rrdset_acquired_release(qi->rsa);
+    qi->rsa = NULL;
 
     if(qi->ria) {
         rrdinstance_release(qi->ria);
@@ -961,7 +1002,7 @@ static bool query_instance_add(QUERY_TARGET_LOCALS *qtl, QUERY_NODE *qn, QUERY_C
         queryable_instance = query_instance_matches_labels(ria, NULL, qt->instances.labels_pa);
 
     if(queryable_instance) {
-        if(qt->instances.alerts_pattern && !query_target_match_alert_pattern(ria, qt->instances.alerts_pattern))
+        if(qt->instances.alerts_pattern && !query_instance_match_alert_pattern(qt, qi, qt->instances.alerts_pattern))
             queryable_instance = false;
     }
 

@@ -280,6 +280,12 @@ void *dictionary_acquired_item_value(DICT_ITEM_CONST DICTIONARY_ITEM *item);
 
 size_t dictionary_acquired_item_references(DICT_ITEM_CONST DICTIONARY_ITEM *item);
 
+// Whether an item the caller holds a reference to has been deleted (removed from the index, or the dictionary
+// flushed or destroyed). The flag is published just after the index removal, so a check racing a deletion can
+// still see false: callers use it to stop reusing an item they hold, exactly as a lookup racing the deletion
+// could still have returned it. Master dictionaries only.
+bool dictionary_acquired_item_is_deleted(DICT_ITEM_CONST DICTIONARY_ITEM *item);
+
 // ----------------------------------------------------------------------------
 // Traverse (walk through) the items of the dictionary.
 // The order of traversal is currently the order of insertion.
