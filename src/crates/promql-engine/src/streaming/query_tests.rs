@@ -14223,3 +14223,145 @@ fn step_invariant_aggregates_refuse_parameter_windows_on_several_ticks() {
     }
     engine.accounting.snapshot().assert_memory_released();
 }
+
+// Expected bits: the pinned Prometheus oracle (`oracle --cases`) on the same series.
+#[test]
+fn aggregate_parameter_windows_ignore_an_unresolved_start_or_end() {
+    fn p_sample(index: usize) -> Sample {
+        let value = [1.0, 3.0, 4.0, 8.0][index];
+        Sample {
+            value: SampleValue::Float(value),
+            ..crate::test_storage::counter(index)
+        }
+    }
+    let control = Control::default();
+    let engine = Engine::default();
+    // Go resolves start() and end() while it preprocesses, which never visits a parameter:
+    // there the window moves with the request as if it had no @.
+    let body = r#"(counter_total{instance="0"} * 0 or counter_total{instance="1"} * 0 + 10)"#;
+    for (parameter, expected, info, statistics) in [
+        (
+            "scalar(rate(p[2s] @ end())) / 10",
+            [
+                0x3ff8_0000_0000_0000,
+                0x3ff0_0000_0000_0000,
+                0x4010_0000_0000_0000,
+            ],
+            true,
+            (12, 12),
+        ),
+        (
+            "scalar(sum(increase(p[2s] @ start()))) / 100",
+            [
+                0x3fd3_3333_3333_3333,
+                0x3fc9_9999_9999_999a,
+                0x3fe9_9999_9999_999a,
+            ],
+            true,
+            (12, 12),
+        ),
+        (
+            "scalar(sum_over_time(p[2s] @ start())) / 100",
+            [
+                0x3fd9_9999_9999_999a,
+                0x3fe6_6666_6666_6667,
+                0x3ff3_3333_3333_3333,
+            ],
+            false,
+            (12, 12),
+        ),
+    ] {
+        let source = format!("quantile({parameter}, {body})");
+        let query = engine
+            .compile(source.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        for page in [1, 17, 1024] {
+            let mut provider = FixtureProvider::new(4, page, 3);
+            provider.series[2].labels[0].1 = b"p".to_vec();
+            provider.series[2].source.sample = p_sample;
+            provider.series[2].source.counters = Default::default();
+            let (answer, work, account) =
+                collect_with_account(&query, &provider, range(2000, 4000, 1000));
+            // The moving window of the same query without @: one read of p.
+            assert_eq!(
+                provider.series[2]
+                    .source
+                    .counters
+                    .opened
+                    .load(Ordering::Relaxed),
+                1,
+                "{source}"
+            );
+            assert_eq!(answer.series.len(), 1, "{source}");
+            assert_eq!(
+                floats(&answer.series[0]),
+                [2000, 3000, 4000]
+                    .into_iter()
+                    .zip(expected)
+                    .collect::<Vec<_>>(),
+                "{source}"
+            );
+            let notes: Vec<_> = answer.annotations.iter().map(|note| note.kind).collect();
+            let expected_notes = if info {
+                vec![AnnotationKind::PossibleNonCounter]
+            } else {
+                vec![]
+            };
+            assert_eq!(notes, expected_notes, "{source}");
+            let samples = work.statistics.samples;
+            assert_eq!(
+                (samples.total_queryable_samples, samples.samples_read),
+                statistics,
+                "{source}"
+            );
+            drop(answer);
+            account.snapshot().assert_memory_released();
+        }
+    }
+    // A step-invariant aggregation evaluates its parameter once (class N1): on several ticks,
+    // or through a subquery, the moving window stays refused; Go answers 1 and 4 at each tick.
+    for (source, request, expected) in [
+        (
+            "topk(scalar(rate(p[2s] @ end())) + 1, vector(1))",
+            range(2000, 4000, 1000),
+            None,
+        ),
+        (
+            "quantile(scalar(max_over_time(rate(p[2s] @ start())[2s:1s])) / 10, counter_total @ 4)",
+            range(2000, 4000, 1000),
+            None,
+        ),
+        (
+            "topk(scalar(rate(p[2s] @ end())) + 1, vector(1))",
+            QueryRequest::Instant { time_ms: 4000 },
+            Some(0x3ff0_0000_0000_0000),
+        ),
+    ] {
+        let query = engine
+            .compile(source.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(4, 1, 3);
+        provider.series[2].labels[0].1 = b"p".to_vec();
+        provider.series[2].source.sample = p_sample;
+        let Some(expected) = expected else {
+            let report = query.collect_reported(&provider, request, &control);
+            assert!(
+                matches!(
+                    report.result,
+                    Err(ExecutionError::Evaluation(EvaluationError::Unsupported(
+                        "streaming evaluator does not cover this expression"
+                    )))
+                ),
+                "{source}"
+            );
+            provider.assert_closed();
+            continue;
+        };
+        let (answer, _) = collect(&query, &provider, request);
+        let series: Vec<_> = answer.series.iter().map(floats).collect();
+        assert_eq!(series, [[(4000, expected)]], "{source}");
+        let notes: Vec<_> = answer.annotations.iter().map(|note| note.kind).collect();
+        assert_eq!(notes, [AnnotationKind::PossibleNonCounter], "{source}");
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}

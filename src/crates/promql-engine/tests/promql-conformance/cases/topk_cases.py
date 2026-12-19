@@ -131,7 +131,12 @@ def cases():
                  f"{operator}(scalar(rate(p[2s:500ms] @0))+2,m)",
                  f"{operator}(scalar(delta(p[2s:1s] @1))+2,m)",
                  f"{operator}(scalar(sum_over_time(p[2s:500ms] @0))/2,m)",
-                 f"{operator}(scalar(increase(p[3s:1s] @1 offset 1s))+2,m)"),
+                 f"{operator}(scalar(increase(p[3s:1s] @1 offset 1s))+2,m)",
+                 # Go never resolves start() and end() in a parameter: the window moves as without @.
+                 f"{operator}(scalar(rate(p[2s] @start()))+2,m)",
+                 f"{operator}(scalar(increase(p[2s] @end()))+2,m)",
+                 f"{operator}(scalar(sum(rate(p[2s] @end())))+2,m)",
+                 f"{operator}(scalar(deriv(p[3s] @end() offset 1s))+2,m)"),
                 windows=windows, profiles=("upstream-tests",))
         else:
             add("parameter-window-" + operator, ordinary + clock,
