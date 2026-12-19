@@ -1,8 +1,9 @@
-#!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Exercise real HTTP queries over collected DBengine data in an isolated internal-check Agent."""
+"""Exercise real HTTP queries over collected DBengine data in an isolated internal-check Agent.
 
-import argparse
+The tests in test_agent.py call check() once per codec; performance.py and calibrate.py reuse qualify().
+"""
+
 from concurrent.futures import ThreadPoolExecutor
 import gzip
 import http.client
@@ -11,16 +12,17 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
-import tempfile
 import time
 from urllib.parse import urlencode
 
 from qualification import request_records
-from storage import REPO, make_fixture, safe_parent, sha256, source_binding
+from storage import REPO, make_fixture, private_directory, safe_parent, sha256, source_binding
 
 HOST_CASES = {"context-prepare", "context-step", "chart-prepare", "chart-step", "dimension-prepare",
               "dimension-step", "context-owner", "query-references", "unloaded-cancel", "loading-cancel",
               "loading-complete", "unloaded-reset"}
+# The portable limit of a local socket path (sockaddr_un.sun_path), terminating NUL included.
+PIPE_BYTES = 104
 
 
 def configuration(root, codec):
@@ -107,8 +109,10 @@ def qualify(binary, codec, run, observe=None):
     if runtime.parent != root or runtime.stat().st_uid != os.getuid() or runtime.stat().st_mode & 0o077:
         raise RuntimeError("fixture runtime directory is not private")
     pipe = runtime / "netdata.pipe"
-    if len(os.fsencode(pipe)) >= 104:
-        raise RuntimeError("fixture command-pipe path exceeds the portable local-socket length")
+    if len(os.fsencode(pipe)) >= PIPE_BYTES:
+        raise RuntimeError(f"the Agent's command pipe {pipe} is {len(os.fsencode(pipe))} bytes long; a local socket "
+                           f"path must stay under {PIPE_BYTES} bytes. Use a scratch directory with a shorter path "
+                           "(--promql-scratch DIR)")
     environment = {key: value for key, value in os.environ.items() if not key.startswith("NETDATA_")}
     environment.update(PROMQL_FIXTURE_ROOT=str(root), DO_NOT_TRACK="1",
                        NETDATA_RUN_DIR=str(runtime), NETDATA_PIPENAME=str(pipe))
@@ -541,30 +545,19 @@ def qualify(binary, codec, run, observe=None):
     return item
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, required=True)
-    parser.add_argument("--codecs", nargs="+", choices=["array", "gorilla"], default=["array", "gorilla"])
-    args = parser.parse_args()
-    binary = args.binary.resolve(strict=True)
-    parent = safe_parent(REPO / ".tmp")
-    run = Path(tempfile.mkdtemp(prefix="live-api-", dir=parent)).resolve(strict=True)
-    if run.parent != parent or run.stat().st_mode & 0o077:
-        raise RuntimeError("invalid private fixture directory")
+def check(binary, codec, directory):
+    """Run the HTTP checks of one codec in `directory`, and keep a receipt there; raise RuntimeError on a failure."""
+    directory = private_directory(directory)
+    this = Path(__file__).resolve()
     receipt = {"binary_sha256": sha256(binary), "sources": source_binding(), "runs": [], "passed": False}
-    receipt["sources"][str(Path(__file__).resolve().relative_to(REPO))] = sha256(Path(__file__).resolve())
+    receipt["sources"][str(this.relative_to(REPO))] = sha256(this)
     try:
-        for codec in args.codecs:
-            receipt["runs"].append(qualify(binary, codec, run))
+        receipt["runs"].append(qualify(binary, codec, directory))
         current = source_binding()
-        current[str(Path(__file__).resolve().relative_to(REPO))] = sha256(Path(__file__).resolve())
+        current[str(this.relative_to(REPO))] = sha256(this)
         if current != receipt["sources"] or sha256(binary) != receipt["binary_sha256"]:
-            raise RuntimeError("source or binary changed during qualification")
+            raise RuntimeError("source or binary changed during the run")
         receipt["passed"] = True
     finally:
-        (run / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
-        print(f"receipt: {run / 'receipt.json'}", flush=True)
-
-
-if __name__ == "__main__":
-    main()
+        (directory / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    return receipt

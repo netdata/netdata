@@ -1,19 +1,22 @@
-#!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Exercise the actual backing I/O, including sparse offsets above 2 GiB."""
+"""Exercise the actual backing I/O, including sparse offsets above 2 GiB.
 
-import argparse
+Also the helpers the other C probes share: each compiles production sources with shims in a private directory.
+"""
+
 import hashlib
 import json
 import os
 from pathlib import Path
-import shlex
 import shutil
 import subprocess
-import tempfile
 import time
 
-REPO = Path(__file__).resolve().parents[2]
+import places
+
+REPO = places.REPOSITORY
+# The longest a compiler or a probe may run.
+COMMAND_SECONDS = 600
 
 # Keep the I/O owner unchanged while isolating it from daemon accounting and control.
 MEMORY_SHIM = r"""
@@ -102,6 +105,14 @@ def safe_directory(path):
     return value
 
 
+def private_directory(path):
+    """`path`, resolved, when it is a directory that only this user can enter; else RuntimeError."""
+    value = safe_directory(path)
+    if value.stat().st_uid != os.getuid() or value.stat().st_mode & 0o077:
+        raise RuntimeError(f"fixture ownership or permissions differ from the required private directory: {path}")
+    return value
+
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -112,20 +123,51 @@ def execute(run, name, command):
         (run / f"{name}.process.json").write_text(json.dumps({
             "pid": process.pid, "argv": command, "started": time.time(),
         }, indent=2) + "\n")
-        status = process.wait()
+        try:
+            status = process.wait(timeout=COMMAND_SECONDS)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=60)
+            raise RuntimeError(f"{name} did not finish in {COMMAND_SECONDS} seconds and was stopped: "
+                               f"{' '.join(command)}") from None
     (run / f"{name}.exit.json").write_text(json.dumps({"exit": status}) + "\n")
     return status
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default=os.environ.get("CC", "cc"), help="Compiler command")
-    parser.add_argument("--runner", default="", help="Optional emulator command and arguments")
-    args = parser.parse_args()
-    parent = safe_directory(REPO / ".tmp")
-    run = safe_directory(Path(tempfile.mkdtemp(prefix="backing-offset-", dir=parent)))
-    if run.parent != parent or run.stat().st_uid != os.getuid() or run.stat().st_mode & 0o077:
-        raise RuntimeError("fixture ownership or permissions differ from the required private directory")
+def json_lines(path):
+    """The JSON object lines of a probe's output; a line that is not one is skipped (a crash leaves a partial one)."""
+    rows = []
+    for line in path.read_text().splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
+
+
+def compiled(run, status):
+    """Raise RuntimeError with the compiler's messages when the compile step failed."""
+    if status:
+        raise RuntimeError(f"compiling the probe failed (exit {status}):\n"
+                           + (run / "compile.stderr").read_text()[-4000:])
+
+
+def finished(run, name, status, passed):
+    """Raise RuntimeError with the probe's output when it failed."""
+    if status or not passed:
+        raise RuntimeError(f"the {name} step failed (exit {status}); its output:\n"
+                           + (run / f"{name}.stdout").read_text()[-4000:]
+                           + (run / f"{name}.stderr").read_text()[-2000:])
+
+
+def check(run, compiler, emulator=()):
+    """Compile and run the probe in the private directory `run`; return the receipt or raise RuntimeError.
+
+    `compiler` and `emulator` are command words: the C compiler, and what runs the probe (none, or an emulator).
+    """
+    run = private_directory(run)
     sources = {str(Path(__file__).resolve().relative_to(REPO)): digest(Path(__file__).resolve())}
     for name in ("backing.c", "backing.h"):
         source = REPO / "src/web/api/promql" / name
@@ -135,20 +177,17 @@ def main():
     (run / "probe.c").write_text(PROBE)
     receipt = {"sources": sources, "passed": False,
                "scope": "actual backing I/O with isolated allocation/control shim; no daemon accounting assertion"}
-    compiler = shlex.split(args.cc)
-    status = execute(run, "compile", compiler + ["-D_GNU_SOURCE", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
-                                                 "backing.c", "probe.c", "-o", "probe"])
-    if not status:
+    try:
+        status = execute(run, "compile", [*compiler, "-D_GNU_SOURCE", "-std=c11", "-O2", "-Wall", "-Wextra",
+                                          "-Werror", "backing.c", "probe.c", "-o", "probe"])
+        compiled(run, status)
         receipt["binary_sha256"] = digest(run / "probe")
-        status = execute(run, "probe", shlex.split(args.runner) + [str(run / "probe"), str(run)])
-        receipt["result"] = json.loads((run / "probe.stdout").read_text())
-        if not status:
-            receipt["passed"] = receipt["result"].get("passed") is True
-    receipt["exit"] = status
-    (run / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
-    print(json.dumps({"receipt": str(run / "receipt.json"), "passed": receipt["passed"], "exit": status}))
-    return 0 if receipt["passed"] else 1
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+        status = execute(run, "probe", [*emulator, str(run / "probe"), str(run)])
+        receipt["result"] = json_lines(run / "probe.stdout")
+        receipt["passed"] = (not status and len(receipt["result"]) == 1
+                             and receipt["result"][0].get("passed") is True)
+        receipt["exit"] = status
+        finished(run, "probe", status, receipt["passed"])
+    finally:
+        (run / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    return receipt

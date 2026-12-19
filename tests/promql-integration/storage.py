@@ -1,19 +1,26 @@
-#!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Qualify real isolated counter storage; retain every process log and storage file."""
+"""The Agent's storage fixture (-W promql-dbengine-storage), one codec's phases at a time.
 
-import argparse
+Each phase is a process of the Agent in a private directory, whose logs and storage files stay there. The tests in
+test_agent.py run the phases; performance.py and calibrate.py use the helpers of this module.
+"""
+
 from collections import Counter
 import hashlib
 import json
 import os
-from pathlib import Path
 import shlex
 import subprocess
-import tempfile
 import time
 
-REPO = Path(__file__).resolve().parents[2]
+import places
+
+REPO = places.REPOSITORY
+PHASES = ("write", "read", "census", "append", "journal-order")
+# The phases that share one fixture directory, in the order they must run.
+CHAINED = PHASES[:4]
+# The longest a phase may run; the read phase of a Debug build takes about a second.
+PHASE_SECONDS = 600
 FAULT_CASES = {
     "warm-success",
     "refuse-first-replay",
@@ -229,7 +236,8 @@ def source_binding():
     sources += sorted((REPO / "src/database/contexts").glob("*"))
     library = REPO / "src/crates/promql-engine"
     sources += sorted((library / "src").rglob("*.rs"))
-    sources += [library / "Cargo.toml", library.parent / "Cargo.toml", library.parent / "Cargo.lock", library / "include/netdata-promql.h"]
+    sources += [library / "Cargo.toml", library.parent / "Cargo.toml", library.parent / "Cargo.lock",
+                library / "include/netdata-promql.h"]
     sources += [
         REPO / name
         for name in [
@@ -293,6 +301,14 @@ def safe_parent(path):
     value = path.resolve(strict=True)
     if not value.is_dir() or len(value.parts) < 4 or len(str(value)) < 10:
         raise RuntimeError(f"unsafe fixture parent: {path}")
+    return value
+
+
+def private_directory(path):
+    """`path`, resolved, when it is a directory that only this user can enter; else RuntimeError."""
+    value = safe_parent(path)
+    if value.stat().st_uid != os.getuid() or value.stat().st_mode & 0o077:
+        raise RuntimeError(f"not a private directory of this user: {path}")
     return value
 
 
@@ -369,230 +385,262 @@ def check_census(rows, codec):
             raise RuntimeError(f"unexpected stored format or coverage for census request {i}: {kinds}, {formats}")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, required=True, help="Existing DBengine-enabled Agent build")
-    parser.add_argument("--codecs", nargs="+", choices=["array", "gorilla"], default=["array", "gorilla"])
-    args = parser.parse_args()
-    binary = args.binary.resolve(strict=True)
-    if not binary.is_file() or not os.access(binary, os.X_OK):
-        raise RuntimeError("Agent binary is not executable")
-    parent = safe_parent(REPO / ".tmp")
-    run = Path(tempfile.mkdtemp(prefix="dbengine-storage-", dir=parent)).resolve(strict=True)
-    if run.parent != parent or run.stat().st_mode & 0o077:
-        raise RuntimeError("unsafe run directory")
-    initial_sources, binary_hash = source_binding(), sha256(binary)
-    revision = subprocess.check_output(["git", "-C", str(REPO), "rev-parse", "HEAD"], text=True).strip()
-    receipt = {
-        "sources": initial_sources,
-        "binary_sha256": binary_hash,
-        "source_commit": revision,
-        "phases": [],
-        "passed": False,
-        "scope": "real five-tier storage, contexts bridge, native handlers/dispatcher and bounded delivery components; "
-        + "no external HTTP or live Cloud connection",
-    }
-    receipt_path = run / "receipt.json"
-    try:
-        for codec in args.codecs:
-            root = make_fixture(run, codec)
-            for phase in ["write", "read", "census", "append", "journal-order"]:
-                if phase == "journal-order":
-                    root = make_fixture(run, codec + "-journal-order")
-                environment = os.environ.copy()
-                environment.update(PROMQL_FIXTURE_ROOT=str(root),
-                                   PROMQL_STORAGE_FIXTURE_PHASE=phase, PROMQL_STORAGE_FIXTURE_CODEC=codec)
-                command = [str(binary), "-c", "config/netdata.conf", "-W", "promql-dbengine-storage"]
-                print(f"{root.name}/{phase}: {shlex.join(command)}", flush=True)
-                start = time.monotonic()
-                census_input = None
-                if phase == "census":
-                    census_input = "".join(
-                        f"{uuid} {tier} {first} {last}\n" for uuid, tier, first, last in CENSUS_REQUESTS
-                    ).encode()
-                    (root / "census.stdin").write_bytes(census_input)
-                with (root / f"{phase}.stdout").open("wb") as stdout, (root / f"{phase}.stderr").open("wb") as stderr:
-                    process = subprocess.Popen(command, cwd=root, env=environment, stdout=stdout, stderr=stderr,
-                                               stdin=subprocess.PIPE if census_input else None)
-                    (root / f"{phase}.process.json").write_text(
-                        json.dumps({"pid": process.pid, "command": command, "binary_sha256": binary_hash}, indent=2)
-                        + "\n"
-                    )
-                    process.communicate(input=census_input)
-                    result = process.returncode
-                rows = [json.loads(line) for line in (root / f"{phase}.stdout").read_text().splitlines()
-                        if line.startswith("{")]
-                item = {"codec": codec, "phase": phase, "exit": result, "seconds": time.monotonic() - start,
-                        "records": rows, "stdout_sha256": sha256(root / f"{phase}.stdout"),
-                        "stderr_sha256": sha256(root / f"{phase}.stderr")}
-                receipt["phases"].append(item)
-                receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
-                if phase == "census":
-                    if result:
-                        raise RuntimeError(f"{codec}/{phase} failed; retained logs in {root}")
-                    check_census(rows, codec)
-                    continue
-                if phase == "journal-order":
-                    cases = [row for row in rows if "journal_order_case" in row]
-                    page_cases = [row for row in rows if "journal_page_case" in row]
-                    if (result or len(rows) != 5 or len(cases) != 3 or len(page_cases) != 1
-                            or page_cases[0]["journal_page_case"] != "selection-expiry" or page_cases[0]["checks"] != 12
-                            or {row["journal_order_case"] for row in cases} != {"unchecked", "checked", "demand"}
-                            or any(row["errors"] for row in rows)
-                            or any(row.get("found", 1) != 1 for row in cases)):
-                        raise RuntimeError(f"{codec}/{phase} failed; retained logs in {root}")
-                    continue
-                grouped = [row for row in rows if "group_metrics" in row]
-                if len(grouped) != int(phase == "read") or any(
-                    row["group_metrics"] != 20 or row["pages"] + row["successors"] != 40 or row["largest_batch"] <= 2
-                    or not row["successors"] or row["extents"] != row["decompressions"]
-                    or row["extents"] >= row["pages"] or row["errors"] for row in grouped
-                ):
-                    raise RuntimeError(f"{codec}/{phase}: multi-metric extent read was not exercised")
-                geometry = [row for row in rows if "storage_geometry" in row]
-                prefix_rows = [row for row in rows if "prefix_cost" in row]
-                expected_prefix = {(name, repeat) for name in ("cost_native", "cost_legacy", "cost_gauge")
-                                   for repeat in range(6)} if phase == "read" else set()
-                if ({(row["prefix_cost"], row["repeat"]) for row in prefix_rows} != expected_prefix
-                        or len(prefix_rows) != len(expected_prefix)):
-                    raise RuntimeError("moving counter window fixture roster differs")
-                expected_geometry = {"singleton-intervals"} if phase == "read" else set()
-                singletons = [row for row in rows if "storage_singleton" in row]
-                expected_singletons = {(kind + "-" + cache, tier) for kind in ["known", "default"]
-                                       for cache in ["cold", "warm"] for tier in range(5)} if phase == "read" else set()
-                if phase == "read":
-                    expected_singletons |= {(kind + "-" + cache, 0) for kind in ["known", "default"]
-                                            for cache in ["journal", "journal-warm"]}
-                windows = [row for row in rows if "retained_window" in row]
-                expected_windows = [{"retained_window": True, "exit_cases": 5, "errors": 0}] if phase == "read" else []
-                anchor_windows = [row for row in rows if "anchor_window" in row or "anchor_hot_window" in row]
-                expected_anchors = (
-                    [{"anchor_window": True, "errors": 0}, {"anchor_hot_window": True, "errors": 0}]
-                    if phase == "read"
-                    else []
-                )
-                overlaps = [row for row in rows if "window_overlap" in row]
-                expected_overlap = [{"window_overlap": True, "errors": 0}] if phase == "read" else []
-                if windows != expected_windows or overlaps != expected_overlap or anchor_windows != expected_anchors:
-                    raise RuntimeError("retained PGC window coverage differs")
-                faults = [row for row in rows if "storage_fault" in row]
-                collections = [row for row in rows if "collection_case" in row]
-                providers = [row for row in rows if "provider_case" in row]
-                checkpoint_memory = [row for row in rows if "checkpoint_memory" in row]
-                checkpoint_callbacks = [row for row in rows if "checkpoint_callback" in row]
-                discoveries = [row for row in rows if "discovery_case" in row]
-                outputs = [row for row in rows if "output_case" in row]
-                natives = [row for row in rows if "native_case" in row]
-                metadata_refs = [row for row in rows if "metadata_ref_case" in row]
-                descriptions = [row for row in rows if "metadata_description_case" in row]
-                description_sorts = [row for row in rows if "metadata_sort_case" in row]
-                description_costs = [row for row in rows if "metadata_cost_case" in row]
-                description_keys = [row for row in rows if "metadata_key_case" in row]
-                requests = [row for row in rows if "request_case" in row]
-                api_handlers = [row for row in rows if "api_handler_case" in row]
-                mqtt_sources = [row for row in rows if "mqtt_source_case" in row]
-                aclk_sources = [row for row in rows if "aclk_source_case" in row]
-                operations = [row for row in rows if "operation_case" in row]
-                api_routes = [row for row in rows if "api_route_case" in row]
-                expected_faults = FAULT_CASES if phase == "read" else set()
-                expected_collections = COLLECTION_CASES if phase == "read" else set()
-                expected_providers = PROVIDER_CASES if phase == "read" else set()
-                expected_checkpoints = {"native", "legacy"} if phase == "read" else set()
-                expected_checkpoint_callbacks = CHECKPOINT_CALLBACK_CASES if phase == "read" else set()
-                expected_discoveries = DISCOVERY_CASES if phase == "read" else set()
-                expected_outputs = OUTPUT_CASES if phase == "read" else set()
-                expected_natives = NATIVE_CASES if phase == "read" else Counter()
-                expected_readers = {"shared", "private"} if phase == "read" else set()
-                retained_workspace = [row for row in rows if "retained_page_workspace" in row]
-                shared_readers = [row for row in rows if "same_page_readers" in row]
-                expected_refs = METADATA_REF_CASES if phase == "read" else set()
-                expected_descriptions = DESCRIPTION_CASES if phase == "read" else set()
-                expected_description_sorts = DESCRIPTION_SORT_CASES if phase == "read" else set()
-                expected_description_costs = DESCRIPTION_COST_CASES if phase == "read" else set()
-                expected_description_keys = DESCRIPTION_KEY_CASES if phase == "read" else set()
-                expected_requests = REQUEST_CASES if phase == "read" else set()
-                expected_api = API_HANDLER_CASES if phase == "read" else set()
-                expected_mqtt = MQTT_SOURCE_CASES if phase == "read" else set()
-                expected_aclk = ACLK_SOURCE_CASES if phase == "read" else set()
-                expected_operations = OPERATION_CASES if phase == "read" else set()
-                expected_routes = API_ROUTE_CASES if phase == "read" else set()
-                if (
-                    result
-                    or len(rows)
-                    != 36
-                    + len(grouped)
-                    + len(expected_windows)
-                    + len(expected_anchors)
-                    + len(expected_overlap)
-                    + len(expected_prefix)
-                    + len(expected_geometry)
-                    + len(expected_singletons)
-                    + len(expected_faults)
-                    + len(expected_collections)
-                    + len(expected_providers)
-                    + len(expected_checkpoints)
-                    + len(expected_checkpoint_callbacks)
-                    + len(expected_discoveries)
-                    + len(expected_outputs)
-                    + sum(expected_natives.values())
-                    + len(expected_readers)
-                    + int(phase == "read")
-                    + len(expected_refs)
-                    + len(expected_descriptions)
-                    + len(expected_description_sorts)
-                    + len(expected_description_costs)
-                    + len(expected_description_keys)
-                    + len(expected_requests)
-                    + len(expected_api)
-                    + len(expected_mqtt)
-                    + len(expected_aclk)
-                    + len(expected_operations)
-                    + len(expected_routes)
-                    or {row["storage_geometry"] for row in geometry} != expected_geometry
-                    or any(row["errors"] for row in rows)
-                    or {(row["storage_singleton"], row["tier"]) for row in singletons} != expected_singletons
-                    or {row["storage_fault"] for row in faults} != expected_faults
-                    or {(row["collection_case"], row["tier"]) for row in collections} != expected_collections
-                    or {row["provider_case"] for row in providers} != expected_providers
-                    or {row["checkpoint_memory"] for row in checkpoint_memory} != expected_checkpoints
-                    or {row["checkpoint_callback"] for row in checkpoint_callbacks} != expected_checkpoint_callbacks
-                    or {row["discovery_case"] for row in discoveries} != expected_discoveries
-                    or {row["output_case"] for row in outputs} != expected_outputs
-                    or Counter(row["native_case"] for row in natives) != expected_natives
-                    or len(retained_workspace) != int(phase == "read")
-                    or any(row["retained_page_workspace"] is not True for row in retained_workspace)
-                    or {row["same_page_readers"] for row in shared_readers} != expected_readers
-                    or any(row["after_close"] for row in shared_readers)
-                    or any(not row["short_write"] or row["bytes"] != row["received"] for row in natives)
-                    or {row["metadata_ref_case"] for row in metadata_refs} != expected_refs
-                    or {row["metadata_description_case"] for row in descriptions} != expected_descriptions
-                    or {row["metadata_sort_case"] for row in description_sorts} != expected_description_sorts
-                    or {row["metadata_cost_case"] for row in description_costs} != expected_description_costs
-                    or {row["metadata_key_case"] for row in description_keys} != expected_description_keys
-                    or any(row["rows"] and not row["pointer_checks"] for row in descriptions)
-                    or {row["request_case"] for row in requests} != expected_requests
-                    or {row["api_handler_case"] for row in api_handlers} != expected_api
-                    or {row["mqtt_source_case"] for row in mqtt_sources} != expected_mqtt
-                    or {row["aclk_source_case"] for row in aclk_sources} != expected_aclk
-                    or {row["operation_case"] for row in operations} != expected_operations
-                    or {row["api_route_case"] for row in api_routes} != expected_routes
-                    or any(row["releases"] != 1 for row in mqtt_sources)
-                    or any(
-                        (row["rows"] and not row["pointer_checks"])
-                        or row["remaining_provider"]
-                        or row["remaining_views"]
-                        for row in metadata_refs
-                    )
-                    or any(row["remaining_handles"] for row in faults)
-                ):
-                    raise RuntimeError(f"{codec}/{phase} failed; retained logs in {root}")
-        if source_binding() != initial_sources or sha256(binary) != binary_hash:
-            raise RuntimeError("source or binary changed during qualification")
-        receipt["passed"] = True
-    finally:
-        receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
-        print(f"receipt: {receipt_path}", flush=True)
 
 
-if __name__ == "__main__":
-    main()
+def check_journal_order(rows, result, codec, root):
+    cases = [row for row in rows if "journal_order_case" in row]
+    page_cases = [row for row in rows if "journal_page_case" in row]
+    if (result or len(rows) != 5 or len(cases) != 3 or len(page_cases) != 1
+            or page_cases[0]["journal_page_case"] != "selection-expiry" or page_cases[0]["checks"] != 12
+            or {row["journal_order_case"] for row in cases} != {"unchecked", "checked", "demand"}
+            or any(row["errors"] for row in rows)
+            or any(row.get("found", 1) != 1 for row in cases)):
+        raise RuntimeError(f"{codec}/journal-order failed; retained logs in {root}")
+
+
+def check_rows(rows, result, codec, phase, root):
+    """The closed set of cases of the write, read and append phases."""
+    grouped = [row for row in rows if "group_metrics" in row]
+    if len(grouped) != int(phase == "read") or any(
+        row["group_metrics"] != 20 or row["pages"] + row["successors"] != 40 or row["largest_batch"] <= 2
+        or not row["successors"] or row["extents"] != row["decompressions"]
+        or row["extents"] >= row["pages"] or row["errors"] for row in grouped
+    ):
+        raise RuntimeError(f"{codec}/{phase}: multi-metric extent read was not exercised")
+    geometry = [row for row in rows if "storage_geometry" in row]
+    prefix_rows = [row for row in rows if "prefix_cost" in row]
+    expected_prefix = {(name, repeat) for name in ("cost_native", "cost_legacy", "cost_gauge")
+                       for repeat in range(6)} if phase == "read" else set()
+    if ({(row["prefix_cost"], row["repeat"]) for row in prefix_rows} != expected_prefix
+            or len(prefix_rows) != len(expected_prefix)):
+        raise RuntimeError("moving counter window fixture roster differs")
+    expected_geometry = {"singleton-intervals"} if phase == "read" else set()
+    singletons = [row for row in rows if "storage_singleton" in row]
+    expected_singletons = {(kind + "-" + cache, tier) for kind in ["known", "default"]
+                           for cache in ["cold", "warm"] for tier in range(5)} if phase == "read" else set()
+    if phase == "read":
+        expected_singletons |= {(kind + "-" + cache, 0) for kind in ["known", "default"]
+                                for cache in ["journal", "journal-warm"]}
+    windows = [row for row in rows if "retained_window" in row]
+    expected_windows = [{"retained_window": True, "exit_cases": 5, "errors": 0}] if phase == "read" else []
+    anchor_windows = [row for row in rows if "anchor_window" in row or "anchor_hot_window" in row]
+    expected_anchors = (
+        [{"anchor_window": True, "errors": 0}, {"anchor_hot_window": True, "errors": 0}]
+        if phase == "read"
+        else []
+    )
+    overlaps = [row for row in rows if "window_overlap" in row]
+    expected_overlap = [{"window_overlap": True, "errors": 0}] if phase == "read" else []
+    if windows != expected_windows or overlaps != expected_overlap or anchor_windows != expected_anchors:
+        raise RuntimeError("retained PGC window coverage differs")
+    faults = [row for row in rows if "storage_fault" in row]
+    collections = [row for row in rows if "collection_case" in row]
+    providers = [row for row in rows if "provider_case" in row]
+    checkpoint_memory = [row for row in rows if "checkpoint_memory" in row]
+    checkpoint_callbacks = [row for row in rows if "checkpoint_callback" in row]
+    discoveries = [row for row in rows if "discovery_case" in row]
+    outputs = [row for row in rows if "output_case" in row]
+    natives = [row for row in rows if "native_case" in row]
+    metadata_refs = [row for row in rows if "metadata_ref_case" in row]
+    descriptions = [row for row in rows if "metadata_description_case" in row]
+    description_sorts = [row for row in rows if "metadata_sort_case" in row]
+    description_costs = [row for row in rows if "metadata_cost_case" in row]
+    description_keys = [row for row in rows if "metadata_key_case" in row]
+    requests = [row for row in rows if "request_case" in row]
+    api_handlers = [row for row in rows if "api_handler_case" in row]
+    mqtt_sources = [row for row in rows if "mqtt_source_case" in row]
+    aclk_sources = [row for row in rows if "aclk_source_case" in row]
+    operations = [row for row in rows if "operation_case" in row]
+    api_routes = [row for row in rows if "api_route_case" in row]
+    expected_faults = FAULT_CASES if phase == "read" else set()
+    expected_collections = COLLECTION_CASES if phase == "read" else set()
+    expected_providers = PROVIDER_CASES if phase == "read" else set()
+    expected_checkpoints = {"native", "legacy"} if phase == "read" else set()
+    expected_checkpoint_callbacks = CHECKPOINT_CALLBACK_CASES if phase == "read" else set()
+    expected_discoveries = DISCOVERY_CASES if phase == "read" else set()
+    expected_outputs = OUTPUT_CASES if phase == "read" else set()
+    expected_natives = NATIVE_CASES if phase == "read" else Counter()
+    expected_readers = {"shared", "private"} if phase == "read" else set()
+    retained_workspace = [row for row in rows if "retained_page_workspace" in row]
+    shared_readers = [row for row in rows if "same_page_readers" in row]
+    expected_refs = METADATA_REF_CASES if phase == "read" else set()
+    expected_descriptions = DESCRIPTION_CASES if phase == "read" else set()
+    expected_description_sorts = DESCRIPTION_SORT_CASES if phase == "read" else set()
+    expected_description_costs = DESCRIPTION_COST_CASES if phase == "read" else set()
+    expected_description_keys = DESCRIPTION_KEY_CASES if phase == "read" else set()
+    expected_requests = REQUEST_CASES if phase == "read" else set()
+    expected_api = API_HANDLER_CASES if phase == "read" else set()
+    expected_mqtt = MQTT_SOURCE_CASES if phase == "read" else set()
+    expected_aclk = ACLK_SOURCE_CASES if phase == "read" else set()
+    expected_operations = OPERATION_CASES if phase == "read" else set()
+    expected_routes = API_ROUTE_CASES if phase == "read" else set()
+    if (
+        result
+        or len(rows)
+        != 36
+        + len(grouped)
+        + len(expected_windows)
+        + len(expected_anchors)
+        + len(expected_overlap)
+        + len(expected_prefix)
+        + len(expected_geometry)
+        + len(expected_singletons)
+        + len(expected_faults)
+        + len(expected_collections)
+        + len(expected_providers)
+        + len(expected_checkpoints)
+        + len(expected_checkpoint_callbacks)
+        + len(expected_discoveries)
+        + len(expected_outputs)
+        + sum(expected_natives.values())
+        + len(expected_readers)
+        + int(phase == "read")
+        + len(expected_refs)
+        + len(expected_descriptions)
+        + len(expected_description_sorts)
+        + len(expected_description_costs)
+        + len(expected_description_keys)
+        + len(expected_requests)
+        + len(expected_api)
+        + len(expected_mqtt)
+        + len(expected_aclk)
+        + len(expected_operations)
+        + len(expected_routes)
+        or {row["storage_geometry"] for row in geometry} != expected_geometry
+        or any(row["errors"] for row in rows)
+        or {(row["storage_singleton"], row["tier"]) for row in singletons} != expected_singletons
+        or {row["storage_fault"] for row in faults} != expected_faults
+        or {(row["collection_case"], row["tier"]) for row in collections} != expected_collections
+        or {row["provider_case"] for row in providers} != expected_providers
+        or {row["checkpoint_memory"] for row in checkpoint_memory} != expected_checkpoints
+        or {row["checkpoint_callback"] for row in checkpoint_callbacks} != expected_checkpoint_callbacks
+        or {row["discovery_case"] for row in discoveries} != expected_discoveries
+        or {row["output_case"] for row in outputs} != expected_outputs
+        or Counter(row["native_case"] for row in natives) != expected_natives
+        or len(retained_workspace) != int(phase == "read")
+        or any(row["retained_page_workspace"] is not True for row in retained_workspace)
+        or {row["same_page_readers"] for row in shared_readers} != expected_readers
+        or any(row["after_close"] for row in shared_readers)
+        or any(not row["short_write"] or row["bytes"] != row["received"] for row in natives)
+        or {row["metadata_ref_case"] for row in metadata_refs} != expected_refs
+        or {row["metadata_description_case"] for row in descriptions} != expected_descriptions
+        or {row["metadata_sort_case"] for row in description_sorts} != expected_description_sorts
+        or {row["metadata_cost_case"] for row in description_costs} != expected_description_costs
+        or {row["metadata_key_case"] for row in description_keys} != expected_description_keys
+        or any(row["rows"] and not row["pointer_checks"] for row in descriptions)
+        or {row["request_case"] for row in requests} != expected_requests
+        or {row["api_handler_case"] for row in api_handlers} != expected_api
+        or {row["mqtt_source_case"] for row in mqtt_sources} != expected_mqtt
+        or {row["aclk_source_case"] for row in aclk_sources} != expected_aclk
+        or {row["operation_case"] for row in operations} != expected_operations
+        or {row["api_route_case"] for row in api_routes} != expected_routes
+        or any(row["releases"] != 1 for row in mqtt_sources)
+        or any(
+            (row["rows"] and not row["pointer_checks"])
+            or row["remaining_provider"]
+            or row["remaining_views"]
+            for row in metadata_refs
+        )
+        or any(row["remaining_handles"] for row in faults)
+    ):
+        raise RuntimeError(f"{codec}/{phase} failed; retained logs in {root}")
+
+
+class Storage:
+    """The storage phases of one codec, in a private directory of their own. Each phase runs once.
+
+    The phases of CHAINED share one fixture directory and run in that order: each one opens what the phases before
+    it stored. Asked for a later phase, run() first runs the earlier ones that have not run; when one of them failed,
+    the later phase does not run and fails with a message that names the failed one. journal-order makes its own
+    fresh storage and depends on no other phase.
+    """
+
+    def __init__(self, binary, directory, codec):
+        self.binary, self.directory, self.codec = binary, private_directory(directory), codec
+        self.sources, self.binary_sha256 = source_binding(), sha256(binary)
+        self.receipt = {
+            "sources": self.sources,
+            "binary_sha256": self.binary_sha256,
+            "source_commit": subprocess.check_output(["git", "-C", str(REPO), "rev-parse", "HEAD"], text=True,
+                                                     timeout=60).strip(),
+            "phases": [],
+            "scope": "real five-tier storage, contexts bridge, native handlers/dispatcher and bounded delivery "
+                     "components; no external HTTP or live Cloud connection",
+        }
+        self.passed = {}  # phase: whether it passed; a phase is here once it started
+        self.root = None
+
+    def run(self, phase):
+        """Run `phase` after the earlier phases it needs; raise RuntimeError when it or one of them fails."""
+        earlier = CHAINED[:CHAINED.index(phase)] if phase in CHAINED else ()
+        for before in earlier:
+            if before not in self.passed:
+                try:
+                    self._phase(before)
+                except Exception as error:
+                    raise RuntimeError(f"{self.codec}/{phase} did not run: the {before} phase it needs ran first "
+                                       f"and failed") from error
+            if not self.passed[before]:
+                raise RuntimeError(f"{self.codec}/{phase} did not run: the {before} phase it needs failed "
+                                   f"(test_storage[{self.codec}-{before}])")
+        if phase in self.passed:
+            raise RuntimeError(f"{self.codec}/{phase} already ran in this session")
+        self._phase(phase)
+
+    def _phase(self, phase):
+        self.passed[phase] = False
+        if phase == "journal-order":
+            root = make_fixture(self.directory, self.codec + "-journal-order")
+        else:
+            if self.root is None:
+                self.root = make_fixture(self.directory, self.codec)
+            root = self.root
+        result, rows = self._execute(root, phase)
+        if source_binding() != self.sources or sha256(self.binary) != self.binary_sha256:
+            raise RuntimeError("source or binary changed during the run")
+        if phase == "census":
+            if result:
+                raise RuntimeError(f"{self.codec}/{phase} failed; retained logs in {root}")
+            check_census(rows, self.codec)
+        elif phase == "journal-order":
+            check_journal_order(rows, result, self.codec, root)
+        else:
+            check_rows(rows, result, self.codec, phase, root)
+        self.passed[phase] = True
+
+    def _execute(self, root, phase):
+        environment = os.environ.copy()
+        environment.update(PROMQL_FIXTURE_ROOT=str(root),
+                           PROMQL_STORAGE_FIXTURE_PHASE=phase, PROMQL_STORAGE_FIXTURE_CODEC=self.codec)
+        command = [str(self.binary), "-c", "config/netdata.conf", "-W", "promql-dbengine-storage"]
+        print(f"{root.name}/{phase}: {shlex.join(command)}", flush=True)
+        start = time.monotonic()
+        census_input = None
+        if phase == "census":
+            census_input = "".join(
+                f"{uuid} {tier} {first} {last}\n" for uuid, tier, first, last in CENSUS_REQUESTS
+            ).encode()
+            (root / "census.stdin").write_bytes(census_input)
+        with (root / f"{phase}.stdout").open("wb") as stdout, (root / f"{phase}.stderr").open("wb") as stderr:
+            process = subprocess.Popen(command, cwd=root, env=environment, stdout=stdout, stderr=stderr,
+                                       stdin=subprocess.PIPE if census_input else None)
+            (root / f"{phase}.process.json").write_text(
+                json.dumps({"pid": process.pid, "command": command, "binary_sha256": self.binary_sha256}, indent=2)
+                + "\n"
+            )
+            try:
+                process.communicate(input=census_input, timeout=PHASE_SECONDS)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate(timeout=60)
+                raise RuntimeError(f"{self.codec}/{phase} did not finish in {PHASE_SECONDS} seconds and was "
+                                   f"stopped; retained logs in {root}") from None
+            result = process.returncode
+        rows = [json.loads(line) for line in (root / f"{phase}.stdout").read_text().splitlines()
+                if line.startswith("{")]
+        self.receipt["phases"].append({
+            "codec": self.codec, "phase": phase, "exit": result, "seconds": time.monotonic() - start,
+            "records": rows, "stdout_sha256": sha256(root / f"{phase}.stdout"),
+            "stderr_sha256": sha256(root / f"{phase}.stderr")})
+        (self.directory / "receipt.json").write_text(json.dumps(self.receipt, indent=2) + "\n")
+        return result, rows

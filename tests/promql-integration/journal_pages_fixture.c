@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// gcc's -Wclobbered flags locals of journal_first_page() that change after the guard's sigsetjmp; after a jump back
+// the function only returns false and reads none of them. Clang has no such warning and rejects the option.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic ignored "-Wclobbered"
+#endif
 #include "pages.inc"
 
 typedef struct {
@@ -77,11 +82,10 @@ typedef struct {
     const char *name;
     unsigned count, minimum, maximum;
     int selected, invalid_index;
-    unsigned probes, indices[4];
     bool cancel;
 } CASE;
 
-static int check_case(const CASE *c, bool overlap, bool reuse) {
+static int check_case(const CASE *c, bool overlap) {
     FIXTURE f;
     initialize(&f, c->count, c->invalid_index);
     f.reader.last = 1000 + c->maximum;
@@ -107,11 +111,10 @@ static int check_case(const CASE *c, bool overlap, bool reuse) {
         if(c->cancel) errors += control.polls != 2;
         candidate_release(&f.reader, &candidate);
     }
-    unsigned expected[5], count = 0;
-    // A singleton overlap's actual CRC check also copies its sole twenty-byte record.
+    // The search reads its probes under one mapping guard, without the copy function, so the only traced record copy
+    // is the one a singleton overlap's CRC check makes of its sole twenty-byte record.
+    unsigned expected[1], count = 0;
     if(overlap && c->count == 1) expected[count++] = 0;
-    unsigned probes = c->cancel ? 1 : c->probes - (reuse && c->selected >= 0 ? 1 : 0);
-    for(unsigned i = 0; i < probes; i++) expected[count++] = c->indices[i];
     errors += trace_count != count;
     for(unsigned i = 0; i < trace_count && i < count; i++) errors += trace_indices[i] != expected[i];
     errors += f.file.references != 1 || f.journal.data_spinlock || protected_access_state.depth;
@@ -157,26 +160,25 @@ static int check_alternating_journals(void) {
     return errors;
 }
 
-int main(int argc, char **argv) {
-    bool reuse = argc == 2 && !strcmp(argv[1], "reuse");
+int main(void) {
     const CASE cases[] = {
-        {.name="before", .count=4, .minimum=5, .maximum=100, .selected=0, .invalid_index=-1, .probes=4, .indices={2,1,0,0}},
-        {.name="middle", .count=4, .minimum=15, .maximum=100, .selected=1, .invalid_index=-1, .probes=4, .indices={2,1,0,1}},
-        {.name="gap", .count=4, .minimum=25, .maximum=100, .selected=2, .invalid_index=-1, .probes=3, .indices={2,1,2}},
-        {.name="last", .count=4, .minimum=35, .maximum=100, .selected=3, .invalid_index=-1, .probes=3, .indices={2,3,3}},
-        {.name="past", .count=4, .minimum=45, .maximum=100, .selected=-1, .invalid_index=-1, .probes=2, .indices={2,3}},
-        {.name="upper-gap", .count=4, .minimum=25, .maximum=29, .selected=2, .invalid_index=-1, .probes=3, .indices={2,1,2}},
-        {.name="upper-exact", .count=4, .minimum=25, .maximum=30, .selected=2, .invalid_index=-1, .probes=3, .indices={2,1,2}},
-        {.name="invalid-selected", .count=4, .minimum=25, .maximum=100, .selected=2, .invalid_index=2, .probes=3, .indices={2,1,2}},
-        {.name="invalid-discarded", .count=4, .minimum=25, .maximum=100, .selected=2, .invalid_index=1, .probes=3, .indices={2,1,2}},
+        {.name="before", .count=4, .minimum=5, .maximum=100, .selected=0, .invalid_index=-1},
+        {.name="middle", .count=4, .minimum=15, .maximum=100, .selected=1, .invalid_index=-1},
+        {.name="gap", .count=4, .minimum=25, .maximum=100, .selected=2, .invalid_index=-1},
+        {.name="last", .count=4, .minimum=35, .maximum=100, .selected=3, .invalid_index=-1},
+        {.name="past", .count=4, .minimum=45, .maximum=100, .selected=-1, .invalid_index=-1},
+        {.name="upper-gap", .count=4, .minimum=25, .maximum=29, .selected=2, .invalid_index=-1},
+        {.name="upper-exact", .count=4, .minimum=25, .maximum=30, .selected=2, .invalid_index=-1},
+        {.name="invalid-selected", .count=4, .minimum=25, .maximum=100, .selected=2, .invalid_index=2},
+        {.name="invalid-discarded", .count=4, .minimum=25, .maximum=100, .selected=2, .invalid_index=1},
         {.name="empty", .minimum=5, .maximum=100, .selected=-1, .invalid_index=-1},
-        {.name="singleton", .count=1, .minimum=5, .maximum=100, .selected=0, .invalid_index=-1, .probes=2, .indices={0,0}},
-        {.name="cancel-second", .count=4, .minimum=25, .maximum=100, .selected=2, .invalid_index=-1, .probes=3, .indices={2,1,2}, .cancel=true},
+        {.name="singleton", .count=1, .minimum=5, .maximum=100, .selected=0, .invalid_index=-1},
+        {.name="cancel-second", .count=4, .minimum=25, .maximum=100, .selected=2, .invalid_index=-1, .cancel=true},
     };
     int errors = check_alternating_journals();
     for(unsigned i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
-        errors += check_case(&cases[i], false, reuse);
-        if(!cases[i].cancel) errors += check_case(&cases[i], true, reuse);
+        errors += check_case(&cases[i], false);
+        if(!cases[i].cancel) errors += check_case(&cases[i], true);
     }
     return errors ? 1 : 0;
 }

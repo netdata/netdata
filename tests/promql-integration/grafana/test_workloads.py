@@ -1,22 +1,44 @@
-#!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Check catalogue binding and interpolation before making live requests."""
 
 import json
 import copy
-import os
 import struct
 import subprocess
 import sys
 import unittest
-from pathlib import Path
+
+import pytest
 
 from baseline import manifest
 from measure import interpolate, result_fingerprints, semantic_digest, workloads
+import places
 from workloads import EXISTING_DASHBOARDS, HERE, build, catalogue
+
+# The two numerical tests send queries to the engine's query helper and build them with the conformance harness's
+# modules, which its layout module puts on sys.path. No module of this directory shares a name with one of them.
+if str(places.HARNESS) not in sys.path:
+    sys.path.insert(0, str(places.HARNESS))
+import layout  # noqa: E402  the harness's layout module, found through the line above
+
+layout.importable()
+from info_cases import series  # noqa: E402
+from query import dataset_hex, request_hex, result_base64  # noqa: E402
+
+# The longest one run of a tool or of the query helper may take.
+SECONDS = 300
 
 
 class WorkloadTests(unittest.TestCase):
+    @pytest.fixture(autouse=True)
+    def _toolbox(self, toolbox):
+        self.toolbox = toolbox
+
+    def query_helper(self):
+        """The engine's query helper program; skips the test, or fails it when required, when it is missing."""
+        self.toolbox.need('helpers')
+        return self.toolbox.find('helpers')['query']
+
     def test_frozen_replay_and_clock(self):
         workload = manifest()
         frozen = workload['cohorts']
@@ -67,11 +89,11 @@ class WorkloadTests(unittest.TestCase):
     def test_extended_reference_keeps_the_frozen_workload(self):
         command = [sys.executable, str(HERE / 'measure.py'), '--baseline-cohort', 'focus-7d',
                    '--plan', '--url', 'http://127.0.0.1', '--output', 'unused.jsonl.gz']
-        timed = json.loads(subprocess.check_output(command))
-        reference = json.loads(subprocess.check_output(command + ['--reference-deadline', '90']))
+        timed = json.loads(subprocess.check_output(command, timeout=SECONDS))
+        reference = json.loads(subprocess.check_output(command + ['--reference-deadline', '90'], timeout=SECONDS))
         self.assertEqual(timed['deadline'], 25)
         self.assertEqual(reference, timed | {'deadline': 90, 'reference_only': True, 'frozen_deadline': 25})
-        invalid = subprocess.run(command + ['--reference-deadline', '25'], capture_output=True)
+        invalid = subprocess.run(command + ['--reference-deadline', '25'], capture_output=True, timeout=SECONDS)
         self.assertNotEqual(invalid.returncode, 0)
 
     def test_semantic_digest_covers_diagnostics(self):
@@ -134,12 +156,8 @@ class WorkloadTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             interpolate('m{x="${missing}"}', [], 30, 900)
 
-    @unittest.skipUnless(os.environ.get('PROMQL_QUERY_FIXTURE'), 'set PROMQL_QUERY_FIXTURE for numerical integration')
     def test_packet_ratio_does_not_count_multicast_twice(self):
-        helpers = HERE.parents[2] / 'src/crates/promql-engine/tests/promql-conformance'
-        sys.path.insert(0, str(helpers))
-        from info_cases import series
-        from query import dataset_hex, request_hex, result_base64
+        binary = self.query_helper()
         _, target = next(row for row in workloads([]) if row[0]['title'] == 'Network drops per observed packet')
         rows = []
         for name, dimension, value in [('net_packets', 'received', 100), ('net_packets', 'sent', 50),
@@ -151,20 +169,15 @@ class WorkloadTests(unittest.TestCase):
                  'step_ms': 30000, 'lookback_ms': 300000, 'subquery_step_ms': 60000}
         messages = [{'op': 'dataset', 'dataset_id': 'm', 'dataset': dataset_hex({'schema_version': 1, 'series': rows}),
                      'page_size': 17}, request_hex(query, 'm')]
-        binary = Path(os.environ['PROMQL_QUERY_FIXTURE']).resolve(strict=True)
         result = subprocess.run([str(binary)], input=('\n'.join(map(json.dumps, messages)) + '\n').encode(),
-                                capture_output=True, check=True)
+                                capture_output=True, check=True, timeout=SECONDS)
         packets = [json.loads(line) for line in result.stdout.splitlines()]
         value = result_base64(next(packet['result'] for packet in packets if packet.get('id') == 'packet-ratio'))
         actual = struct.unpack('>d', bytes.fromhex(value['rows'][0]['points'][0]['float']))[0]
         self.assertAlmostEqual(actual, 0.1, places=14)
 
-    @unittest.skipUnless(os.environ.get('PROMQL_QUERY_FIXTURE'), 'set PROMQL_QUERY_FIXTURE for numerical integration')
     def test_historical_comparison_preserves_host_matcher(self):
-        helpers = HERE.parents[2] / 'src/crates/promql-engine/tests/promql-conformance'
-        sys.path.insert(0, str(helpers))
-        from info_cases import series
-        from query import dataset_hex, request_hex, result_base64
+        binary = self.query_helper()
         rows = [series({'__name__': 'system_cpu', 'netdata_host_name': 'fixture', 'netdata_host_id': 'fixture-id',
                         'netdata_dimension_id': 'idle'}, [(0, 80, 'float'), (3600000, 50, 'float')])]
         cases = [row for row in workloads([]) if row[0]['title'] in
@@ -176,15 +189,21 @@ class WorkloadTests(unittest.TestCase):
                      'profile': 'server-default', 'mode': 'instant', 'time_ms': 3600000, 'start_ms': 3600000,
                      'end_ms': 3600000, 'step_ms': 30000, 'lookback_ms': 300000, 'subquery_step_ms': 60000}
             messages.append(request_hex(query, 'm'))
-        binary = Path(os.environ['PROMQL_QUERY_FIXTURE']).resolve(strict=True)
         result = subprocess.run([str(binary)], input=('\n'.join(map(json.dumps, messages)) + '\n').encode(),
-                                capture_output=True, check=True)
+                                capture_output=True, check=True, timeout=SECONDS)
         packets = [json.loads(line) for line in result.stdout.splitlines()]
         actual = [result_base64(packet['result']) for packet in packets if 'id' in packet]
         self.assertEqual(len(actual), 2)
         for value in actual:
             self.assertEqual(len(value['rows']), 1, value)
             self.assertEqual(struct.unpack('>d', bytes.fromhex(value['rows'][0]['points'][0]['float']))[0], 30)
+
+    def test_generator_check_passes(self):
+        # The generator's own byte comparison of every generated file, as `workloads.py --check` runs it.
+        done = subprocess.run([sys.executable, str(HERE / 'workloads.py'), '--check'], capture_output=True, text=True,
+                              timeout=SECONDS)
+        self.assertEqual((done.returncode, done.stderr), (0, ''))
+        self.assertEqual(json.loads(done.stdout), {'dashboards': 12, 'workloads': 136})
 
     def test_generated_files_and_catalogue_match(self):
         generated = build()
@@ -194,6 +213,3 @@ class WorkloadTests(unittest.TestCase):
         all_dashboards.update(generated)
         self.assertEqual(json.loads((HERE / 'workload-catalogue.json').read_text()), catalogue(all_dashboards))
 
-
-if __name__ == '__main__':
-    unittest.main()

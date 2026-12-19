@@ -1,21 +1,24 @@
-#!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Check that HTTP retirement requires a verified fixture identity."""
 
 import json
 from pathlib import Path
-import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+import pytest
+
 import live
-from storage import REPO, safe_parent
 
 
 class LiveIdentityTests(unittest.TestCase):
+    @pytest.fixture(autouse=True)
+    def _scratch(self, toolbox):
+        # A private directory in this run's scratch, removed with it.
+        self.toolbox = toolbox
+
     def test_wrong_http_identity_never_receives_exit(self):
-        parent = safe_parent(REPO / ".tmp")
-        run = Path(tempfile.mkdtemp(prefix="live-identity-", dir=parent)).resolve(strict=True)
+        run = self.toolbox.scratch("live-identity")
         process = Mock(pid=12345)
         process.poll.return_value = None
         process.wait.return_value = 0
@@ -38,6 +41,3 @@ class LiveIdentityTests(unittest.TestCase):
         request.assert_called_once_with(1, "/api/v1/info")
         process.wait.assert_called_once_with(timeout=60)
 
-
-if __name__ == "__main__":
-    unittest.main()

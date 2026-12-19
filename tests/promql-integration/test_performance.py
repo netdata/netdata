@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Check the measurement caller against the actual PromQL HTTP envelope."""
 
@@ -24,6 +23,3 @@ class PerformanceEnvelopeTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             validate(case, response, json.dumps(value).encode())
 
-
-if __name__ == "__main__":
-    unittest.main()

@@ -1,18 +1,11 @@
-#!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Qualify the actual checkpoint/backing owners with isolated allocation and I/O controls."""
 
-import argparse
 import json
-import os
 from pathlib import Path
-import shlex
 import shutil
-import tempfile
 
-from backing import digest, execute, safe_directory
-
-REPO = Path(__file__).resolve().parents[2]
+from backing import REPO, compiled, digest, execute, finished, json_lines, private_directory
 
 MEMORY_SHIM = r"""
 #ifndef NETDATA_PROMQL_PROVIDER_MEMORY_H
@@ -316,15 +309,12 @@ CASES = {
 }
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default=os.environ.get("CC", "cc"))
-    parser.add_argument("--runner", default="")
-    args = parser.parse_args()
-    parent = safe_directory(REPO / ".tmp")
-    run = safe_directory(Path(tempfile.mkdtemp(prefix="checkpoint-owner-", dir=parent)))
-    if run.parent != parent or run.stat().st_uid != os.getuid() or run.stat().st_mode & 0o077:
-        raise RuntimeError("checkpoint fixture ownership or permissions differ")
+def check(run, compiler, emulator=()):
+    """Compile and run the probe in the private directory `run`; return the receipt or raise RuntimeError.
+
+    `compiler` and `emulator` are command words: the C compiler, and what runs the probe (none, or an emulator).
+    """
+    run = private_directory(run)
     source = REPO / "src/web/api/promql"
     paths = [source / name for name in ("checkpoint.c", "checkpoint.h", "backing.c", "backing.h", "memory.h")]
     paths += [Path(__file__).resolve(), Path(__file__).resolve().with_name("backing.py")]
@@ -337,26 +327,24 @@ def main():
                "scope": "actual checkpoint/backing code with isolated allocation/control and I/O wrappers; "
                         "not daemon allocation-handle accounting or complete Agent execution"}
     wrap = [f"-Wl,--wrap={name}" for name in ("open64", "mkstemp64", "close", "ftruncate64", "pread64", "pwrite64")]
-    status = execute(run, "compile", shlex.split(args.cc) + ["-D_GNU_SOURCE", "-D_FILE_OFFSET_BITS=64", "-std=c11",
-                     "-O2", "-Wall", "-Wextra", "-Werror", "backing.c", "probe.c", *wrap, "-o", "probe"])
-    if not status:
+    try:
+        status = execute(run, "compile", [*compiler, "-D_GNU_SOURCE", "-D_FILE_OFFSET_BITS=64", "-std=c11", "-O2",
+                                          "-Wall", "-Wextra", "-Werror", "backing.c", "probe.c", *wrap, "-o", "probe"])
+        compiled(run, status)
         receipt["binary_sha256"] = digest(run / "probe")
-        status = execute(run, "probe", shlex.split(args.runner) + [str(run / "probe"), str(run)])
-        rows = [json.loads(line) for line in (run / "probe.stdout").read_text().splitlines() if line.startswith("{")]
+        status = execute(run, "probe", [*emulator, str(run / "probe"), str(run)])
+        rows = json_lines(run / "probe.stdout")
         cases = [row for row in rows if "checkpoint_case" in row]
         layouts = [row for row in rows if "checkpoint_layout" in row]
         receipt["records"] = rows
+        receipt["exit"] = status
         receipt["passed"] = (not status and len(cases) == len(CASES) and len(layouts) == 1
                              and {row["checkpoint_case"] for row in cases} == CASES
                              and all(row["errors"] == 0 for row in cases))
-    if sources != {str(path.relative_to(REPO)): digest(path) for path in paths}:
-        raise RuntimeError("checkpoint source changed during qualification")
-    receipt["exit"] = status
-    receipt["artifacts"] = {path.name: digest(path) for path in sorted(run.iterdir()) if path.is_file()}
-    (run / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
-    print(json.dumps({"receipt": str(run / "receipt.json"), "passed": receipt["passed"], "exit": status}))
-    return 0 if receipt["passed"] else 1
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+        finished(run, "probe", status, receipt["passed"])
+        if sources != {str(path.relative_to(REPO)): digest(path) for path in paths}:
+            raise RuntimeError("checkpoint source changed during the run")
+    finally:
+        receipt["artifacts"] = {path.name: digest(path) for path in sorted(run.iterdir()) if path.is_file()}
+        (run / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    return receipt

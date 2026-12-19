@@ -1,17 +1,16 @@
-#!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Exercise actual journal page searches with bounded mappings and reference controls."""
 
-import argparse
 import json
-import os
-from pathlib import Path
 import re
-import shlex
-import tempfile
 
-from backing import digest, execute, safe_directory
-from journal_lookup import REPO, SHIM, declaration
+from backing import REPO, compiled, digest, execute, finished, json_lines, private_directory
+from journal_lookup import SHIM, declaration, unextracted_calls
+
+# The static functions of demand.c that the fixture compiles, in an order that defines each before its first use.
+FUNCTIONS = ["journal_metric", "journal_crc", "journal_pages_verified", "journal_directory_verified",
+             "better_candidate", "candidate_release", "journal_first_page", "journal_metric_overlaps",
+             "remember_page_list", "journal_candidate"]
 
 TYPES = r"""
 #include "protected-access.h"
@@ -85,19 +84,12 @@ def function(source, name):
     raise RuntimeError("missing function: " + name)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default=os.environ.get("CC", "cc"))
-    expectation = parser.add_mutually_exclusive_group()
-    expectation.add_argument("--expect-reuse", dest="expect_reuse", action="store_true", default=True,
-                             help="expect the current reused-descriptor behavior (default)")
-    expectation.add_argument("--expect-baseline", dest="expect_reuse", action="store_false",
-                             help="expect the original duplicate read in a baseline checkout")
-    args = parser.parse_args()
-    parent = safe_directory(REPO / ".tmp")
-    run = safe_directory(Path(tempfile.mkdtemp(prefix="journal-pages-", dir=parent)))
-    if run.parent != parent or run.stat().st_uid != os.getuid() or run.stat().st_mode & 0o077:
-        raise RuntimeError("fixture directory ownership differs")
+def check(run, compiler, emulator=()):
+    """Compile and run the fixture in the private directory `run`; return the receipt or raise RuntimeError.
+
+    `compiler` and `emulator` are command words: the C compiler, and what runs the fixture (none, or an emulator).
+    """
+    run = private_directory(run)
     paths = [REPO / name for name in (
         "src/database/engine/demand.c", "src/database/engine/journalfile.h",
         "src/daemon/protected-access.h", "src/daemon/protected-access.c",
@@ -116,36 +108,34 @@ def main():
     code += "\n" + candidate.group(0) + "\n" + cadence.group(0) + "\n"
     code += function(demand, "check_page_cadence") + "\n"
     code += function(demand, "journal_copy").replace("journal_copy(", "page_test_copy(", 1) + COPY
-    for name in ["journal_metric", "journal_crc", "journal_pages_verified", "journal_directory_verified",
-                 "better_candidate", "candidate_release", "journal_metric_overlaps", "remember_page_list",
-                 "journal_candidate"]:
+    for name in FUNCTIONS:
         code += "\n" + function(demand, name) + "\n"
+    unextracted_calls(code, demand, "src/database/engine/demand.c", SHIM + handler + fixture)
     (run / "libnetdata").mkdir()
     (run / "libnetdata/libnetdata.h").write_text(SHIM)
     (run / "protected-access.h").write_text(header)
     (run / "protected-access.c").write_text(handler)
     (run / "pages.inc").write_text(code)
     (run / "fixture.c").write_text(fixture)
-    receipt = {"sources": sources, "passed": False, "expect_reuse": args.expect_reuse,
+    receipt = {"sources": sources, "passed": False,
                "scope": "actual page/metric searches, CRC checks and mapped access; isolated locks, references, "
                         "control and types; extent geometry accepts fixture size4096, not full disk decoding"}
-    status = execute(run, "compile", shlex.split(args.cc) + ["-D_GNU_SOURCE", "-DTRACE_COPIES", "-std=gnu11", "-O2",
-                     "-Wall", "-Wextra", "-Werror", "-I.", "fixture.c", "protected-access.c", "-lz", "-o", "fixture"])
-    if not status:
+    try:
+        status = execute(run, "compile", [*compiler, "-D_GNU_SOURCE", "-DTRACE_COPIES", "-std=gnu11", "-O2", "-Wall",
+                                          "-Wextra", "-Werror", "-I.", "fixture.c", "protected-access.c", "-lz",
+                                          "-o", "fixture"])
+        compiled(run, status)
         receipt["binary_sha256"] = digest(run / "fixture")
-        status = execute(run, "check", [str(run / "fixture"), "reuse" if args.expect_reuse else "baseline"])
-        receipt["records"] = [json.loads(line) for line in (run / "check.stdout").read_text().splitlines()]
+        status = execute(run, "check", [*emulator, str(run / "fixture")])
+        receipt["records"] = json_lines(run / "check.stdout")
+        receipt["exit"] = status
         receipt["passed"] = (
             not status and len(receipt["records"]) >= 10 and all(not r["errors"] for r in receipt["records"])
         )
-    if sources != {str(p.relative_to(REPO)): digest(p) for p in paths}:
-        raise RuntimeError("sources changed during qualification")
-    receipt["exit"] = status
-    receipt["artifacts"] = {str(p.relative_to(run)): digest(p) for p in sorted(run.rglob("*")) if p.is_file()}
-    (run / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
-    print(json.dumps({"receipt": str(run / "receipt.json"), "passed": receipt["passed"]}))
-    return 0 if receipt["passed"] else 1
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+        finished(run, "check", status, receipt["passed"])
+        if sources != {str(p.relative_to(REPO)): digest(p) for p in paths}:
+            raise RuntimeError("sources changed during the run")
+    finally:
+        receipt["artifacts"] = {str(p.relative_to(run)): digest(p) for p in sorted(run.rglob("*")) if p.is_file()}
+        (run / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    return receipt

@@ -1,15 +1,14 @@
-#!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Check the actual HTTP launch environment without starting an Agent."""
 
 import os
 from pathlib import Path
-import tempfile
 import unittest
 from unittest.mock import patch
 
+import pytest
+
 import live
-from storage import REPO, safe_parent
 
 
 class LaunchRecorded(Exception):
@@ -17,9 +16,13 @@ class LaunchRecorded(Exception):
 
 
 class LiveLaunchTests(unittest.TestCase):
+    @pytest.fixture(autouse=True)
+    def _scratch(self, toolbox):
+        # A private directory in this run's scratch, removed with it.
+        self.toolbox = toolbox
+
     def test_launch_uses_private_runtime_after_filtering_inherited_settings(self):
-        parent = safe_parent(REPO / ".tmp")
-        run = Path(tempfile.mkdtemp(prefix="live-launch-", dir=parent)).resolve(strict=True)
+        run = self.toolbox.scratch("live-launch")
         captured = {}
 
         def record_launch(command, **options):
@@ -46,6 +49,3 @@ class LiveLaunchTests(unittest.TestCase):
         self.assertEqual(environment["DO_NOT_TRACK"], "1")
         self.assertLess(len(os.fsencode(pipe)), 104)
 
-
-if __name__ == "__main__":
-    unittest.main()
