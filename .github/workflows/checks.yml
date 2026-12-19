@@ -114,7 +114,7 @@ jobs:
           python-version: "3.13"
       - name: Check netdata-swagger.json matches netdata-swagger.yaml
         run: |
-          python3 -m pip install --quiet 'PyYAML==6.0.3'
+          python3 -m pip install --quiet --only-binary :all: 'PyYAML==6.0.3'
           python3 src/web/api/swagger-yaml-to-json.py --check
 
   clang-checks:

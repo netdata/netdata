@@ -9650,7 +9650,7 @@ components:
             cardinality:
               description: |
                 Present only when the query's `cardinality_limit` (or `limit`) folded dimensions into the `remaining` aggregate.
-                Aggregators merging limited responses from many agents can use `cut` to bound what they did not receive: a dimension this agent did not return contributes at most `cut`. A dimension returned by no agent therefore totals at most the sum of all agents' cuts, and a returned candidate totals at most its merged sum plus the cuts of the agents that did not return it. If the N-th candidate's merged sum exceeds the upper bound of every lower-ranked or unseen dimension, top-N membership is guaranteed; otherwise these bounds alone may not establish it, and the missing contributions may need to be fetched.
+                Aggregators merging limited responses from many agents can use `cut` to bound what they did not receive: a dimension this agent did not return contributes at most `cut` in magnitude, positive or negative. A dimension returned by no agent therefore totals at most the sum of all agents' cuts in magnitude, and a returned candidate's total lies within its merged sum plus or minus the cuts of the agents that did not return it. If the smallest possible magnitude of every selected candidate exceeds the largest possible magnitude of every excluded or unseen dimension, top-N membership is guaranteed; otherwise these bounds alone may not establish it, and the missing contributions may need to be fetched.
               type: object
               required:
                 - folded
