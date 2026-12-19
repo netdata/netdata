@@ -51,7 +51,7 @@ type Collector struct {
 
 	store        metrix.CollectorStore
 	deviceCharts *charttpl.Spec            // charts.yaml: the charts of one device
-	devices      map[string]*deviceMetrics // charted devices, by name
+	metrics      map[string]*deviceMetrics // instruments of the charted devices, by name
 	templates    *chartengine.TemplateSet
 }
 

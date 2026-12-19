@@ -42,18 +42,18 @@ func (c *Collector) collectDevices(devices map[string]*cacheDevice) error {
 		}
 	}
 	for name, dev := range devices {
-		c.devices[name].write(dev)
+		c.metrics[name].write(dev)
 	}
 	return nil
 }
 
 // hasDevices reports whether the charted devices are exactly the devices of this poll.
 func (c *Collector) hasDevices(devices map[string]*cacheDevice) bool {
-	if len(devices) != len(c.devices) {
+	if len(devices) != len(c.metrics) {
 		return false
 	}
 	for name := range devices {
-		if _, ok := c.devices[name]; !ok {
+		if _, ok := c.metrics[name]; !ok {
 			return false
 		}
 	}
@@ -64,17 +64,17 @@ func (c *Collector) hasDevices(devices map[string]*cacheDevice) bool {
 // remain.
 func (c *Collector) setDevices(names []string) error {
 	entries := make([]chartengine.TemplateEntry, 0, len(names))
-	devices := make(map[string]*deviceMetrics, len(names))
+	metrics := make(map[string]*deviceMetrics, len(names))
 	for _, name := range names {
 		// The planner routes series by metric name. Hex-encoding the device name keeps metric names valid and
 		// distinct for every device name (vg.cache and vg_cache).
 		metricPrefix := fmt.Sprintf("device_%x", name)
 		entries = append(entries, deviceTemplate(c.deviceCharts, name, metricPrefix))
-		metrics, ok := c.devices[name]
+		m, ok := c.metrics[name]
 		if !ok {
-			metrics = newDeviceMetrics(c.store, metricPrefix, name)
+			m = newDeviceMetrics(c.store, metricPrefix, name)
 		}
-		devices[name] = metrics
+		metrics[name] = m
 	}
 
 	templates, err := chartengine.NewTemplateSet(chartengine.TemplateSetSpec{
@@ -83,6 +83,6 @@ func (c *Collector) setDevices(names []string) error {
 	if err != nil {
 		return fmt.Errorf("compile device charts: %w", err)
 	}
-	c.devices, c.templates = devices, templates
+	c.metrics, c.templates = metrics, templates
 	return nil
 }
