@@ -5,7 +5,6 @@
 package redisurl
 
 import (
-	"net/url"
 	"strings"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
@@ -21,7 +20,7 @@ var defaultPorts = map[string]int{"redis": 6379, "rediss": 6379}
 // which the client reads as localhost, is local to each Agent.
 func Target(address string) (ownershipunit.TargetIdentity, error) {
 	address = strings.TrimSpace(address)
-	if u, err := url.Parse(address); err == nil && u.Opaque == "" && u.Hostname() == "" {
+	if u, ok := ownershipunit.ParseURL(address); ok && u.Opaque == "" && u.Hostname() == "" {
 		if _, ok := defaultPorts[u.Scheme]; ok {
 			return ownershipunit.TargetIdentity{}, ownershipunit.ErrLocalTarget
 		}
