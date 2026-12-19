@@ -273,10 +273,13 @@ func TestCollector_LeaseReadFailure(t *testing.T) {
 	assert.Zero(t, value)
 }
 
-func TestCollector_CheckUnavailableLeases(t *testing.T) {
+func TestCollector_LeasesDisappearAfterCheck(t *testing.T) {
 	c := newFileCollector(t, testRange, testLease)
 	require.NoError(t, c.Check(t.Context()))
 	require.NoError(t, os.Rename(c.LeasesPath, c.LeasesPath+".old"))
+	_, err := collecttest.CollectScalarSeries(c)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
 	assert.ErrorIs(t, c.Check(t.Context()), os.ErrNotExist)
 }
 
