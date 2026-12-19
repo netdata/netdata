@@ -1,0 +1,26 @@
+phy#1
+	Interface mesh0
+		ifindex 5
+		wdev 0x100000001
+		addr 02:00:00:00:01:00
+		type mesh point
+		txpower 20.00 dBm
+	Interface wlan1
+		ifindex 4
+		wdev 0x100000002
+		addr 02:00:00:00:01:01
+		ssid office
+		type AP
+		channel 6 (2437 MHz), width: 20 MHz, center1: 2437 MHz
+		txpower 20.00 dBm
+	Unnamed/non-netdev interface
+		wdev 0x100000003
+		addr 02:00:00:00:01:02
+		type P2P-device
+phy#0
+	Interface wlan0
+		ifindex 3
+		wdev 0x1
+		addr 02:00:00:00:00:00
+		type AP
+		txpower 20.00 dBm
