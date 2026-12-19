@@ -25,14 +25,14 @@ Module: oracledb
 Monitor Oracle Database sessions, workload, I/O, cache efficiency, wait classes, and tablespace space usage.
 Charts cover the session count and limit, average active sessions, logons, parses, executions, commits and
 rollbacks, physical reads and writes, sorts and table scans, buffer, cursor, library and row cache hit
-ratios, SQL response time, time spent in each wait class, and the used and available space of every
-permanent tablespace.
+ratios, SQL response time, the average number of sessions waiting in each wait class, and the used and
+available space of every permanent and undo tablespace.
 
 A job monitors the database it connects to. Connected to a non-container database, it charts the whole
 database. Connected to the root of a container database (CDB), it charts the activity, sessions, and wait
 classes of the whole instance, but only the root's own tablespaces. Connected to a pluggable database (PDB),
-it charts that PDB's own activity and tablespaces (see Limits for the charts that stay empty there). To see
-the tablespaces of every PDB, add a job per PDB.
+it charts that PDB's own activity, wait classes, and tablespaces (see Limits for the charts that stay empty
+there). To see the tablespaces of every PDB, add a job per PDB.
 
 Two Functions add on-demand troubleshooting from the dashboard: `top-queries` lists the SQL statements with
 the highest totals in the shared pool, and `running-queries` lists the statements user sessions are running
@@ -46,10 +46,13 @@ Every `update_every` seconds it runs four read-only queries, each bounded by `ti
 
 | Area | Views |
 |:-----|:------|
-| Sessions, ratios, response time, global cache | `V$SYSMETRIC` |
-| Logons, activity, I/O, sorts, table scans, enqueue timeouts | `V$SYSSTAT` |
-| Wait classes | `V$WAITCLASSMETRIC`, `V$SYSTEM_WAIT_CLASS` |
-| Tablespaces | `DBA_TABLESPACES`, `DBA_DATA_FILES`, `DBA_TEMP_FILES`, `DBA_FREE_SPACE`, `DBA_SEGMENTS`, `V$TEMP_SPACE_HEADER` |
+| Sessions, ratios, response time | `V$SYSMETRIC`, or `V$CON_SYSMETRIC` in a PDB on Oracle Database 12.2 or later |
+| Logons, activity, I/O, sorts, table scans, enqueue timeouts, global cache | `V$SYSSTAT` |
+| Wait classes | `V$SYSTEM_WAIT_CLASS` |
+| Tablespaces | `DBA_TABLESPACES`, `DBA_DATA_FILES`, `DBA_TEMP_FILES`, `DBA_FREE_SPACE`, `DBA_UNDO_EXTENTS`, `V$TEMP_SPACE_HEADER` |
+
+Once per job, before the first of them, it reads the release from `V$INSTANCE` and the container it is
+connected to.
 
 The job keeps one database session open, and a second one when a Function runs during a collection. It
 replaces each session after 10 minutes, so audit logs show a logon of the monitoring user at that interval.
@@ -89,14 +92,15 @@ discovered one.
 
 #### Limits
 
-- Oracle refreshes the session, ratio, response time, global cache, and wait class metrics once a minute,
-  as averages over that minute, so their charts change once a minute whatever `update_every` is.
-- Inside a pluggable database, Oracle Database 23ai returns no rows from `V$SYSMETRIC` and
-  `V$WAITCLASSMETRIC`. A job connected to a PDB then has empty session, average active session, session
-  limit, cache hit ratio, global cache, database wait time ratio, and SQL response time charts, and no wait
-  class charts. Add a job for the CDB root to get them for the instance.
-- Temporary tablespaces are not charted. Undo tablespaces are charted with zero used space: undo segments
-  are not counted.
+- Oracle refreshes the session, average active session, ratio, and response time metrics once a minute, so
+  their charts change once a minute whatever `update_every` is.
+- Oracle keeps fewer of these metrics per PDB. A job connected to a PDB has empty session limit and
+  library and row cache hit ratio charts, and on Oracle Database 21c empty buffer and cursor cache hit
+  ratios too. A job for the CDB root charts them for the whole instance.
+- Oracle adds wait time in steps: a session waiting for a row lock adds 3 seconds every 3 seconds. Such a
+  session shows as 3 waiting sessions every third second rather than 1 all the time. Averages over longer
+  periods are exact.
+- Temporary tablespaces are not charted.
 - Tablespaces whose names produce the same chart ID share a single set of charts. Netdata replaces spaces,
   periods and backslashes with underscores and removes apostrophes from chart IDs. For example, `A.B` and
   `A_B` share charts. Netdata adds their byte counts and their utilization percentages, so reported
@@ -112,8 +116,8 @@ discovered one.
 
 Negligible on the Agent host. On the database, each collection runs four read-only queries. Three read
 in-memory statistics views; the tablespace query reads the data dictionary, and its cost grows with the
-number of data files, free space extents, and segments. With the default `update_every` of 1 second these
-queries run every second; raise `update_every` to lower the rate.
+number of data files, free space extents, and undo extents. With the default `update_every` of 1 second
+these queries run every second; raise `update_every` to lower the rate.
 
 Functions run only when someone opens them. `top-queries` sorts every statement in the shared pool and
 `running-queries` reads the sessions of the database; both are bounded by their `timeout`. Set
@@ -386,7 +390,13 @@ Charts describe the database or container the job connects to. A value Oracle di
 not a zero.
 
 Tablespace usage counts used space against the size the tablespace's data files can reach: their autoextend
-maximum, or their current size when autoextend is off. Available space is that size minus the used space.
+maximum, or their current size when autoextend is off. Available space is that size minus the used space. In
+an undo tablespace, only undo that new transactions cannot reuse counts as used: undo of active transactions,
+and unexpired undo when the tablespace has `RETENTION GUARANTEE`. Oracle reuses expired undo, and unexpired
+undo without the guarantee, so it counts as available.
+
+A wait class chart shows the average number of sessions waiting in that class: one session waiting all the
+time counts as 1.
 
 
 
@@ -438,7 +448,7 @@ Metrics:
 
 ### Per wait class
 
-A non-idle [wait class](https://docs.oracle.com/en/database/oracle/oracle-database/23/refrn/classes-of-wait-events.html) of the instance.
+A non-idle [wait class](https://docs.oracle.com/en/database/oracle/oracle-database/23/refrn/classes-of-wait-events.html) of the database or container the job connects to. In the CDB root it covers the whole instance.
 
 Labels:
 
@@ -450,7 +460,7 @@ Metrics:
 
 | Metric | Description | Dimensions | Unit |
 |:------|:------------|:----------|:----|
-| oracledb.wait_class_wait_time | Wait Class Wait Time | wait_time | milliseconds |
+| oracledb.wait_class_wait_time | Average Waiting Sessions | wait_time | sessions |
 
 
 
@@ -728,7 +738,7 @@ Then restart the job or Netdata: a job that failed to start does not try again b
 `autodetection_retry` is set.
 
 
-#### `check failed: collect system metrics: ORA-00942: table or view "SYS"."V_$SYSMETRIC" does not exist`
+#### `check failed: collect system metrics: read version: ORA-00942: table or view "SYS"."V_$INSTANCE" does not exist`
 
 **When**
 
@@ -781,7 +791,7 @@ Point `WALLET` at the directory that holds `cwallet.sso`, and let the `netdata` 
 and the file.
 
 
-#### Session and cache hit ratio charts stay empty and wait class charts are missing
+#### Session limit and cache hit ratio charts stay empty
 
 **When**
 
@@ -790,14 +800,14 @@ The job connects to a pluggable database.
 
 **Cause**
 
-Inside a PDB, Oracle Database 23ai returns no rows from `V$SYSMETRIC` and `V$WAITCLASSMETRIC`, the views
-these charts come from.
+Oracle does not keep these metrics per PDB in `V$CON_SYSMETRIC`: never the session limit and the library
+and row cache hit ratios, and on Oracle Database 21c not the buffer and cursor cache hit ratios either.
 
 
 **Fix**
 
-Add a job that connects to the CDB root with a common user, as in the "Whole container database" example.
-Keep the PDB job for the PDB's own activity and tablespaces.
+Add a job that connects to the CDB root with a common user, as in the "Whole container database" example,
+for the values of the whole instance. Keep the PDB job for the PDB's own metrics.
 
 
 #### Top Queries and Running Queries show only the root's statements
