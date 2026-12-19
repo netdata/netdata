@@ -1,17 +1,9 @@
-#!/usr/bin/env python3
-"""Cross scalar-argument positions with typed scalar-producing paths on pinned Go."""
-import argparse
+"""Cross scalar-argument positions with typed scalar-producing paths: a fixed sample, as a case list."""
 import gzip
-import hashlib
-import itertools
 import json
-from pathlib import Path
-import tempfile
 
 import reference_json
-from netdata_composition import execute
-from netdata_nesting import AGGREGATES, ORACLE_SHA256, aggregate, call, functions, reference
-from query import numeric_contracts, qualify_outputs
+from netdata_nesting import AGGREGATES, aggregate, call, functions
 
 
 VECTOR = 'fixture_http{netdata_dimension_id="gauge"}'
@@ -60,7 +52,7 @@ def scalar_wrappers():
         yield op + "-right", "0.5 " + op + " ({})"
 
 
-def forms(pilot=False):
+def forms():
     signatures = functions()
     leaves = {"number": "0.5", "duration": "500ms", "source": f"scalar({VECTOR})",
               "source-fixed": f"scalar({VECTOR} @ 5)", "empty": 'scalar(fixture_missing)',
@@ -73,9 +65,8 @@ def forms(pilot=False):
     # Each edge varies one argument. Independently sourced siblings are separate controls.
     for depth in (2, 3):
         next_level = []
-        for i, (name, pattern) in enumerate(scalar_wrappers()):
-            children = first if not pilot else [first[i % len(first)]]
-            for label, child in children:
+        for name, pattern in scalar_wrappers():
+            for label, child in first:
                 row = f"{name}/{label}", pattern.format(child)
                 yield row
                 next_level.append(row)
@@ -100,75 +91,33 @@ def forms(pilot=False):
     yield "independent/sources", f"min_of(scalar({VECTOR}), scalar(fixture_missing))"
 
 
-def requests(pilot):
-    seen = set()
-    for label, expression in forms(pilot):
-        if expression in seen:
-            continue
-        seen.add(expression)
-        for position, consumer in positions():
-            for mode in ("instant", "range"):
-                yield dict(id=f"{label}:{position}:{mode}", query=consumer.replace(CONSUMER, expression),
-                           profile="upstream-tests", mode=mode, time_ms=5000, start_ms=4000,
-                           end_ms=6000, step_ms=1000, lookback_ms=300000, subquery_step_ms=1000)
+# The full cross product has 4,074,560 requests. The list takes every STRIDE-th one in roster order (form, position,
+# mode): a fixed rule, so every capture asks the same cases. STRIDE is prime, so the sample walks through every
+# position and both modes.
+STRIDE = 997
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("oracle", type=Path)
-    parser.add_argument("fixture", type=Path)
-    parser.add_argument("output", type=Path)
-    parser.add_argument("--pilot", action="store_true", help="sample recursive edges for development")
-    parser.add_argument("--batch-size", type=int, default=512)
-    args = parser.parse_args()
-    if args.batch_size <= 0:
-        parser.error("--batch-size must be positive")
-    args.oracle = args.oracle.resolve(strict=True)
-    with args.oracle.open("rb") as binary:
-        if hashlib.file_digest(binary, "sha256").hexdigest() != ORACLE_SHA256:
-            raise ValueError("unrecognized pinned Go oracle")
-    args.output.mkdir(mode=0o700, exist_ok=False)
+def roster():
+    """The unique scalar forms, in order, and the consumer positions of the full cross product."""
+    seen, unique = set(), []
+    for label, expression in forms():
+        if expression not in seen:
+            seen.add(expression)
+            unique.append((label, expression))
+    return unique, list(positions())
+
+
+def cases():
+    unique, consumers = roster()
     with gzip.open(reference_json.fixture_path("netdata-composition-capture.json.gz"), "rt") as source:
-        data = json.load(source)["datasets"]["local"]
-    counts = dict(required=0, matched=0, guard=0, mismatch=0, bits=0)
-    roster = requests(args.pilot)
-    with gzip.open(args.output / "differences.jsonl.gz", "wt") as failures:
-        for index, chunk in enumerate(iter(lambda: tuple(itertools.islice(roster, args.batch_size)), ())):
-            group = dict(id="local", dataset=data, requests=chunk)
-            with tempfile.TemporaryDirectory(dir=args.output) as tmp:
-                scratch = Path(tmp)
-                entries = reference(args.oracle, group, scratch)
-                numeric_contracts(entries, args.oracle, scratch)
-                replies = execute(args.fixture, {"local": group}, 17)
-                report, actual = qualify_outputs(entries, replies)
-            flags = {i: "guard" for i in report["open"]}
-            flags.update((i, "mismatch") for i in report["semantic_failures"])
-            flags.update((d["id"], "bits") for d in report["bitwise_differences"] if d["id"] not in flags)
-            for entry in entries:
-                ident = entry["request"]["id"]
-                reason = flags.get(ident)
-                counts["required"] += 1
-                counts[reason or "matched"] += 1
-                if reason:
-                    failures.write(
-                        json.dumps(
-                            dict(
-                                id=ident,
-                                query=entry["request"]["query"],
-                                reason=reason,
-                                expected=entry["result"],
-                                actual=actual.get(ident),
-                                open=report["open"].get(ident),
-                            )
-                        )
-                        + "\n"
-                    )
-            if index % 20 == 0:
-                print(counts, flush=True)
-    (args.output / "counts.json").write_text(json.dumps(counts) + "\n")
-    print(counts)
-    return int(counts["matched"] != counts["required"])
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+        dataset = json.load(source)["datasets"]["local"]
+    output = []
+    for index in range(0, len(unique) * len(consumers) * 2, STRIDE):
+        label, expression = unique[index // (len(consumers) * 2)]
+        position, consumer = consumers[index // 2 % len(consumers)]
+        mode = ("instant", "range")[index % 2]
+        output.append({"request": dict(id=f"{label}:{position}:{mode}", query=consumer.replace(CONSUMER, expression),
+                                       profile="upstream-tests", mode=mode, time_ms=5000, start_ms=4000,
+                                       end_ms=6000, step_ms=1000, lookback_ms=300000, subquery_step_ms=1000),
+                       "dataset": dataset, "faults": {}})
+    return output

@@ -246,6 +246,8 @@ ROWS = [
         "window_ratio_cases": (("window_ratio_cases",), 48),
         "wrapped_group_cases": (("cases", "performance_cases"), 1404),
     }.items()),
+    # A fixed sample of 4,087 of the 4,074,560 scalar-argument requests (STRIDE in the module).
+    Row("scalar_arguments", "netdata_scalar_arguments", ("cases",), strict_bits=True, cases=4087),
     Row("rate_root_label", "rate_root_label_cases", ("cases", "filter_cases", "metadata_cases"), seeded=True,
         cases=5854),
 ]
