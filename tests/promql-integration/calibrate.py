@@ -69,6 +69,7 @@ def main():
             "--observer-cost controls the observer on one executable; omit --compare-binary and the environment "
             "override"
         )
+    (REPO / ".tmp").mkdir(exist_ok=True)
     run = safe_parent(Path(tempfile.mkdtemp(prefix="aa-", dir=safe_parent(REPO / ".tmp"))))
     sources = harness_identity()
     receipt = {"mode": "observer-off/on" if args.observer_cost else "A/A" if hashes["a"] == hashes["b"] else "A/B",

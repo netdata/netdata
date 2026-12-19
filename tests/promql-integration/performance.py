@@ -256,6 +256,7 @@ def main():
     binary = args.binary.resolve(strict=True)
     if not binary.is_file() or not os.access(binary, os.X_OK):
         raise RuntimeError("Agent binary is not executable")
+    (REPO / ".tmp").mkdir(exist_ok=True)
     parent = safe_parent(REPO / ".tmp")
     run = Path(tempfile.mkdtemp(prefix="live-speed-", dir=parent)).resolve(strict=True)
     if run.parent != parent or run.stat().st_uid != os.getuid() or run.stat().st_mode & 0o077:
