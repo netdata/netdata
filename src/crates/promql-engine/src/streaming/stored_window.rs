@@ -602,7 +602,11 @@ impl FoldRun<'_> {
                     window.function,
                     RangeFunction::Rate(RateFunction::Extrapolated(_))
                 ) {
-                let (request, offset) = self.rate_clock(self.plan, physical.end_ms);
+                let (mut request, offset) = self.rate_clock(self.plan, physical.end_ms);
+                if window.changing() {
+                    // Go keeps the first tick's matrix but measures the range from each tick.
+                    request = window.value_time_ms;
+                }
                 crate::range_float::RateInput::for_offset(physical, request, offset)
             } else {
                 physical.into()

@@ -990,8 +990,9 @@ impl Plan {
                 function,
                 RangeFunction::Fold(FoldKind::Changes | FoldKind::Resets)
             );
+        // An aggregate consumes moving windows even on a single instant tick.
         let moving_extension =
-            extended && !instant && !fixed && aggregate.is_none() && range_ns > 0;
+            extended && (!instant || aggregate.is_some()) && !fixed && range_ns > 0;
         let moving_anchor =
             moving_extension && anchored_transition && !s.smoothed && !s.skip_histogram_buckets;
         let moving_rate = extended_rate.filter(|_| moving_extension);
@@ -1038,13 +1039,16 @@ impl Plan {
             None
         };
         let operator = if (instant || fixed) && aggregate.is_none() {
-            let fixed_prediction =
-                fixed && function == RangeFunction::Numeric(NumericRangeFunction::PredictLinear);
+            // Go evaluates predict_linear, and every node of an aggregate parameter (it never
+            // preprocesses one), on each request tick over the matrix read at the first tick.
+            let per_tick = fixed
+                && (function == RangeFunction::Numeric(NumericRangeFunction::PredictLinear)
+                    || !prepared.preprocessing.visited[selector.0]);
             let root_invariant = prepared.flags().invariants[root_ast.0];
             let dynamic_range = parameter_nodes.iter().any(Option::is_some);
             let request_maps = if fixed && dynamic_range {
                 0
-            } else if fixed && !root_invariant && !fixed_prediction {
+            } else if fixed && !root_invariant && !per_tick {
                 maps::request_map_depth(&maps, invariant_depth, series_root)
                     .ok_or_else(unsupported)?
             } else {
@@ -1060,7 +1064,7 @@ impl Plan {
             }
             let header = prepared.evaluator_header();
             inner_grid = Grid::from(prepared.scope_header(selector, header));
-            if fixed_prediction || dynamic_range {
+            if per_tick || dynamic_range {
                 // All request ticks evaluate the same physical matrix.
                 inner_grid.end_ms = inner_grid.start_ms;
             }

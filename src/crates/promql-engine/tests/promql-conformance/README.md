@@ -17,8 +17,7 @@ A passing run tells you this:
   [known differences](#known-differences).
 - A pass is evidence for those cases only. It is not proof for all queries and all data.
 - The run uses the dev Cargo profile. A pass does not cover the release profiles.
-- An answer that the engine marks "unsupported" makes its case fail. Some of these failures are recorded as known
-  differences (class `E5`), so a run that passes can still have unsupported cases.
+- An answer that the engine marks "unsupported" makes its case fail, as a different answer does.
 
 ## Words used here
 
@@ -311,8 +310,7 @@ Each test group has a check, which states what it compares. The query comparison
   those places the engine uses first-insertion order (`DESIGN.md`, section 9).
 - **Repeated rows.** Prometheus can return two rows with the same labels. The comparison keeps each occurrence and
   compares how many there are.
-- **Unsupported.** When the engine answers "unsupported", the case fails. The case list still passes when the id is
-  recorded under class `E5`.
+- **Unsupported.** When the engine answers "unsupported", the case fails.
 
 ## Known differences
 
@@ -333,7 +331,6 @@ The classes, in short. The description in the file is the full text.
 | `E2` | A `__name__` label written by `label_join` or `label_replace`, followed by arithmetic. |
 | `E3` | Label sets built to share one 64-bit hash. |
 | `E4` | An error after annotations: Prometheus also returns the annotations. |
-| `E5` | The engine answers "unsupported". |
 | `N1` | An aggregation whose vector argument is fixed in time with `@`. |
 | `N2` | A function that makes series with equal labels, followed by a filter. |
 | `N3` | `topk` or `bottomk` among equal values. |
@@ -347,7 +344,7 @@ The classes, in short. The description in the file is the full text.
 | `R` | Prometheus's own answer changes from run to run. These cases are not part of the verdict. |
 
 The `E` and `N` classes are engine differences of one kind: the letter and the number only identify a class, and
-there is no `N6`. They wait for a fix in the engine. Class `F` is a limit of the harness: its faults are keyed to
+there is no `E5` and no `N6`. They wait for a fix in the engine. Class `F` is a limit of the harness: its faults are keyed to
 the storage calls of Prometheus. Class `R` comes from Prometheus.
 
 When a case starts or stops failing, the replay asks the oracle again for that case, up to 24 times

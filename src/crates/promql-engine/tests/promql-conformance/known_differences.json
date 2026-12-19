@@ -16,10 +16,6 @@
    "description": "Both fail with the same error, but Prometheus also returns the annotations (warnings and infos) it collected before the error. The engine returns the error without them. Seen with histogram_quantiles and an empty destination label name, and with limit_ratio above 1 whose output series then collide.",
    "example": "-limit_ratio(1.1, {tag=\"x\"}) as a range query, where two series differ only in __name__"
   },
-  "E5": {
-   "description": "Prometheus answers; the engine answers 'unsupported' with 'streaming evaluator does not cover this expression'. Seen where an aggregation parameter is a range function of a selector fixed in time (supported before the legacy evaluators were removed), and for rate with the anchored or smoothed modifier under abs and sum.",
-   "example": "topk(scalar(rate(p[2s] @ 0)) + 1, m) as an instant query"
-  },
   "F": {
    "description": "The case injects storage faults keyed to Prometheus's Seek and Next calls. The two engines seek and read at different points, so the fault does not fire at the same point in both, and often fires in only one; without the faults both answers are equal.",
    "example": null
@@ -106,14 +102,6 @@
     "clock-skip-next-only-upstream-tests",
     "skip-next-only-server-default",
     "skip-next-only-upstream-tests"
-   ]
-  },
-  "direct_rate_family_label": {
-   "E5": [
-    "mapped-rate-control-anchored-range-d0",
-    "mapped-rate-control-anchored-range-d1",
-    "mapped-rate-control-smoothed-range-d0",
-    "mapped-rate-control-smoothed-range-d1"
    ]
   },
   "fixed_ranking": {
@@ -478,28 +466,6 @@
     "limits:native-cleanup-limit_ratio-histogram:3:3",
     "limits:native-cleanup-limit_ratio-histogram:4:3"
    ],
-   "E5": [
-    "limits:limit_ratio:topk:parameter-clock-topk:upstream-tests:2:0",
-    "limits:limit_ratio:topk:parameter-clock-topk:upstream-tests:2:1",
-    "limits:limit_ratio:topk:parameter-clock-topk:upstream-tests:2:2",
-    "limits:limit_ratio:topk:parameter-clock-topk:upstream-tests:2:3",
-    "limits:limit_ratio:topk:parameter-clock-topk:upstream-tests:2:4",
-    "limits:limit_ratio:topk:parameter-clock-topk:upstream-tests:3:0",
-    "limits:limit_ratio:topk:parameter-clock-topk:upstream-tests:3:1",
-    "limits:limit_ratio:topk:parameter-clock-topk:upstream-tests:3:2",
-    "limits:limit_ratio:topk:parameter-clock-topk:upstream-tests:3:3",
-    "limits:limit_ratio:topk:parameter-clock-topk:upstream-tests:3:4",
-    "limits:limitk:topk:parameter-clock-topk:upstream-tests:2:0",
-    "limits:limitk:topk:parameter-clock-topk:upstream-tests:2:1",
-    "limits:limitk:topk:parameter-clock-topk:upstream-tests:2:2",
-    "limits:limitk:topk:parameter-clock-topk:upstream-tests:2:3",
-    "limits:limitk:topk:parameter-clock-topk:upstream-tests:2:4",
-    "limits:limitk:topk:parameter-clock-topk:upstream-tests:3:0",
-    "limits:limitk:topk:parameter-clock-topk:upstream-tests:3:1",
-    "limits:limitk:topk:parameter-clock-topk:upstream-tests:3:2",
-    "limits:limitk:topk:parameter-clock-topk:upstream-tests:3:3",
-    "limits:limitk:topk:parameter-clock-topk:upstream-tests:3:4"
-   ],
    "F": [
     "limits:limit_ratio:topk:iterator-fault-topk-0:upstream-tests:0:3",
     "limits:limit_ratio:topk:iterator-fault-topk-Inf:upstream-tests:0:3",
@@ -570,12 +536,6 @@
    ]
   },
   "mapped_fold_label": {
-   "E5": [
-    "mapped-rate-control-anchored-range-d0",
-    "mapped-rate-control-anchored-range-d1",
-    "mapped-rate-control-smoothed-range-d0",
-    "mapped-rate-control-smoothed-range-d1"
-   ],
    "R": [
     "mapped-fold-rate-metadata:raw-empty:avg_over_time: by(job):0:range-div-right-aggregate",
     "mapped-fold-rate-metadata:raw-empty:avg_over_time: by(job):0:range-gt-right-aggregate",
@@ -593,21 +553,7 @@
     "mapped-rate-collision-server-default-2"
    ]
   },
-  "mapped_rate_label_borrow": {
-   "E5": [
-    "mapped-rate-control-anchored-range-d0",
-    "mapped-rate-control-anchored-range-d1",
-    "mapped-rate-control-smoothed-range-d0",
-    "mapped-rate-control-smoothed-range-d1"
-   ]
-  },
   "mapped_reducer_label": {
-   "E5": [
-    "mapped-rate-control-anchored-range-d0",
-    "mapped-rate-control-anchored-range-d1",
-    "mapped-rate-control-smoothed-range-d0",
-    "mapped-rate-control-smoothed-range-d1"
-   ],
    "R": [
     "mapped-fold-rate-metadata:raw-empty:avg_over_time: by(job):0:range-div-right-aggregate",
     "mapped-fold-rate-metadata:raw-empty:avg_over_time: by(job):0:range-gt-right-aggregate",
@@ -1584,28 +1530,6 @@
     "aggregate-quantile:mixed-heads-4-limitk:upstream-tests:5:3",
     "aggregate-quantile:mixed-heads-4-limitk:upstream-tests:6:3"
    ],
-   "E5": [
-    "aggregate-quantile:clocks:server-default:7:0",
-    "aggregate-quantile:clocks:server-default:7:1",
-    "aggregate-quantile:clocks:server-default:7:2",
-    "aggregate-quantile:clocks:server-default:7:3",
-    "aggregate-quantile:clocks:server-default:7:4",
-    "aggregate-quantile:clocks:server-default:8:0",
-    "aggregate-quantile:clocks:server-default:8:1",
-    "aggregate-quantile:clocks:server-default:8:2",
-    "aggregate-quantile:clocks:server-default:8:3",
-    "aggregate-quantile:clocks:server-default:8:4",
-    "aggregate-quantile:clocks:upstream-tests:7:0",
-    "aggregate-quantile:clocks:upstream-tests:7:1",
-    "aggregate-quantile:clocks:upstream-tests:7:2",
-    "aggregate-quantile:clocks:upstream-tests:7:3",
-    "aggregate-quantile:clocks:upstream-tests:7:4",
-    "aggregate-quantile:clocks:upstream-tests:8:0",
-    "aggregate-quantile:clocks:upstream-tests:8:1",
-    "aggregate-quantile:clocks:upstream-tests:8:2",
-    "aggregate-quantile:clocks:upstream-tests:8:3",
-    "aggregate-quantile:clocks:upstream-tests:8:4"
-   ],
    "F": [
     "aggregate-quantile:iterator-fault-0.5-m:server-default:0:3",
     "aggregate-quantile:iterator-fault-0.5-m:upstream-tests:0:3",
@@ -1684,21 +1608,7 @@
     "range-rate-mapped-rate-collision-server-default-2"
    ]
   },
-  "rate_family_label_borrow": {
-   "E5": [
-    "mapped-rate-control-anchored-range-d0",
-    "mapped-rate-control-anchored-range-d1",
-    "mapped-rate-control-smoothed-range-d0",
-    "mapped-rate-control-smoothed-range-d1"
-   ]
-  },
   "rate_root_label": {
-   "E5": [
-    "mapped-rate-control-anchored-range-d0",
-    "mapped-rate-control-anchored-range-d1",
-    "mapped-rate-control-smoothed-range-d0",
-    "mapped-rate-control-smoothed-range-d1"
-   ],
    "R": [
     "mapped-fold-rate-metadata:raw-empty:avg_over_time: by(job):0:range-div-right-aggregate",
     "mapped-fold-rate-metadata:raw-empty:avg_over_time: by(job):0:range-gt-right-aggregate",
@@ -2097,48 +2007,6 @@
     "topk:full-hash-alias-topk-True:upstream-tests:7:3",
     "topk:full-hash-alias-topk-True:upstream-tests:8:3",
     "topk:full-hash-alias-topk-True:upstream-tests:9:3"
-   ],
-   "E5": [
-    "topk:parameter-clock-bottomk:server-default:2:0",
-    "topk:parameter-clock-bottomk:server-default:2:1",
-    "topk:parameter-clock-bottomk:server-default:2:2",
-    "topk:parameter-clock-bottomk:server-default:2:3",
-    "topk:parameter-clock-bottomk:server-default:2:4",
-    "topk:parameter-clock-bottomk:server-default:3:0",
-    "topk:parameter-clock-bottomk:server-default:3:1",
-    "topk:parameter-clock-bottomk:server-default:3:2",
-    "topk:parameter-clock-bottomk:server-default:3:3",
-    "topk:parameter-clock-bottomk:server-default:3:4",
-    "topk:parameter-clock-bottomk:upstream-tests:2:0",
-    "topk:parameter-clock-bottomk:upstream-tests:2:1",
-    "topk:parameter-clock-bottomk:upstream-tests:2:2",
-    "topk:parameter-clock-bottomk:upstream-tests:2:3",
-    "topk:parameter-clock-bottomk:upstream-tests:2:4",
-    "topk:parameter-clock-bottomk:upstream-tests:3:0",
-    "topk:parameter-clock-bottomk:upstream-tests:3:1",
-    "topk:parameter-clock-bottomk:upstream-tests:3:2",
-    "topk:parameter-clock-bottomk:upstream-tests:3:3",
-    "topk:parameter-clock-bottomk:upstream-tests:3:4",
-    "topk:parameter-clock-topk:server-default:2:0",
-    "topk:parameter-clock-topk:server-default:2:1",
-    "topk:parameter-clock-topk:server-default:2:2",
-    "topk:parameter-clock-topk:server-default:2:3",
-    "topk:parameter-clock-topk:server-default:2:4",
-    "topk:parameter-clock-topk:server-default:3:0",
-    "topk:parameter-clock-topk:server-default:3:1",
-    "topk:parameter-clock-topk:server-default:3:2",
-    "topk:parameter-clock-topk:server-default:3:3",
-    "topk:parameter-clock-topk:server-default:3:4",
-    "topk:parameter-clock-topk:upstream-tests:2:0",
-    "topk:parameter-clock-topk:upstream-tests:2:1",
-    "topk:parameter-clock-topk:upstream-tests:2:2",
-    "topk:parameter-clock-topk:upstream-tests:2:3",
-    "topk:parameter-clock-topk:upstream-tests:2:4",
-    "topk:parameter-clock-topk:upstream-tests:3:0",
-    "topk:parameter-clock-topk:upstream-tests:3:1",
-    "topk:parameter-clock-topk:upstream-tests:3:2",
-    "topk:parameter-clock-topk:upstream-tests:3:3",
-    "topk:parameter-clock-topk:upstream-tests:3:4"
    ],
    "F": [
     "topk:iterator-fault-bottomk-0:server-default:0:3",

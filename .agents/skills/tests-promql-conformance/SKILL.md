@@ -64,8 +64,7 @@ Enforced by the harness (a run fails):
 - A changed case count of a test group or case list (`cases` in the tables).
 - A failing id of a case list that `src/crates/promql-engine/tests/promql-conformance/known_differences.json` does not
   record, or a recorded id that passes.
-- An "unsupported" answer fails its case. The ids recorded under class E5 are such cases; their case lists pass
-  because the failure is recorded.
+- An "unsupported" answer fails its case, as a different answer does.
 - A bit difference in a test group or case list with strict bits.
 
 Rules with no code owner:

@@ -13549,3 +13549,262 @@ mod selection_tests {
         }
     }
 }
+
+// Expected bits: the pinned Prometheus oracle (`oracle --cases`) on the same series.
+#[test]
+fn aggregate_parameter_windows_keep_their_first_matrix_and_move_their_range() {
+    fn p_sample(index: usize) -> Sample {
+        let value = [1.0, 3.0, 4.0, 8.0][index];
+        Sample {
+            value: SampleValue::Float(value),
+            ..crate::test_storage::counter(index)
+        }
+    }
+    let control = Control::default();
+    let engine = Engine::default();
+    // Go never preprocesses a parameter: the matrix is read at the first tick, and the
+    // extrapolated range ends at each tick minus the offset that @ fixed at the first tick.
+    let body = r#"(counter_total{instance="0"} * 0 or counter_total{instance="1"} * 0 + 10)"#;
+    for (parameter, request, expected, info, statistics) in [
+        (
+            "rate(p[2s] @ 3)",
+            range(3000, 5000, 1000),
+            &[
+                (3000, 0x3ff0_0000_0000_0000),
+                (4000, 0x3ff0_0000_0000_0000),
+                (5000, 0x3fd0_0000_0000_0000),
+            ][..],
+            true,
+            (12, 10),
+        ),
+        (
+            "rate(p[2s] @ 3)",
+            QueryRequest::Instant { time_ms: 4000 },
+            &[(4000, 0x3ff0_0000_0000_0000)][..],
+            true,
+            (4, 10),
+        ),
+        (
+            "delta(p[2s] @ 2)",
+            range(3000, 5000, 1000),
+            &[
+                (3000, 0x4010_0000_0000_0000),
+                (4000, 0x4010_0000_0000_0000),
+                (5000, 0x3ff0_0000_0000_0000),
+            ][..],
+            false,
+            (12, 10),
+        ),
+        (
+            "sum_over_time(p[2s] @ 3)",
+            range(3000, 5000, 1000),
+            &[
+                (3000, 0x401c_0000_0000_0000),
+                (4000, 0x401c_0000_0000_0000),
+                (5000, 0x401c_0000_0000_0000),
+            ][..],
+            false,
+            (12, 10),
+        ),
+    ] {
+        let source = format!("quantile(scalar({parameter}) / 10, {body})");
+        let query = engine
+            .compile(source.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(4, 1, 3);
+        provider.series[2].labels[0].1 = b"p".to_vec();
+        provider.series[2].source.sample = p_sample;
+        let (answer, work, account) = collect_with_account(&query, &provider, request);
+        assert_eq!(answer.series.len(), 1, "{source}");
+        assert_eq!(floats(&answer.series[0]), expected, "{source}");
+        let notes: Vec<_> = answer.annotations.iter().map(|note| note.kind).collect();
+        let expected_notes = if info {
+            vec![AnnotationKind::PossibleNonCounter]
+        } else {
+            vec![]
+        };
+        assert_eq!(notes, expected_notes, "{source}");
+        // Each tick counts the two window samples and one sample per body selector. Each read
+        // counts once: the two window samples and the four samples of each body series.
+        let samples = work.statistics.samples;
+        assert_eq!(
+            (samples.total_queryable_samples, samples.samples_read),
+            statistics,
+            "{source}"
+        );
+        // The series share their counters: one cursor per body series, and one window reader
+        // that later ticks replay.
+        assert_eq!(
+            provider.series[2]
+                .source
+                .counters
+                .opened
+                .load(Ordering::Relaxed),
+            3,
+            "{source}"
+        );
+        // The info note is result memory until the answer is dropped.
+        drop(answer);
+        account.snapshot().assert_memory_released();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+// Expected bits: the pinned Prometheus oracle (`oracle --cases`) on the same series.
+#[test]
+fn aggregated_anchored_and_smoothed_rates_use_their_extended_windows() {
+    fn uneven(index: usize) -> Sample {
+        let (time_ms, value) = [(500, 1.0), (1500, 2.0), (2500, 4.0), (3500, 5.0)][index];
+        Sample {
+            time_ms,
+            value: SampleValue::Float(value),
+            ..crate::test_storage::counter(index)
+        }
+    }
+    let control = Control::default();
+    let engine = Engine::default();
+    let mut options = EngineOptions::default();
+    options.parser.extended_range_selectors = true;
+    for (source, request, expected, statistics) in [
+        (
+            "sum(rate(counter_total[2s] anchored))",
+            range(3000, 5000, 1000),
+            &[
+                (3000, 0x4008_0000_0000_0000),
+                (4000, 0x4008_0000_0000_0000),
+                (5000, 0x3ff0_0000_0000_0000),
+            ][..],
+            (22, 8),
+        ),
+        // The plain extrapolated rate sums to 2 here.
+        (
+            "sum(rate(counter_total[2s] anchored))",
+            QueryRequest::Instant { time_ms: 4000 },
+            &[(4000, 0x4008_0000_0000_0000)][..],
+            (8, 8),
+        ),
+        (
+            "sum(increase(counter_total[2s] smoothed))",
+            range(3000, 5000, 1000),
+            &[
+                (3000, 0x4018_0000_0000_0000),
+                (4000, 0x4010_0000_0000_0000),
+                (5000, 0x3ff0_0000_0000_0000),
+            ][..],
+            (24, 8),
+        ),
+        (
+            "sum(increase(counter_total[2s] smoothed))",
+            QueryRequest::Instant { time_ms: 4000 },
+            &[(4000, 0x4010_0000_0000_0000)][..],
+            (8, 8),
+        ),
+    ] {
+        let query = engine
+            .compile(source.as_bytes(), options, &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(4, 1, 2);
+        for series in &mut provider.series {
+            series.source.sample = uneven;
+        }
+        let (answer, work) = collect(&query, &provider, request);
+        assert!(answer.annotations.is_empty(), "{source}");
+        assert_eq!(answer.series.len(), 1, "{source}");
+        assert_eq!(floats(&answer.series[0]), expected, "{source}");
+        // The same figures as the rate without the aggregation: each sample is read once.
+        let samples = work.statistics.samples;
+        assert_eq!(
+            (samples.total_queryable_samples, samples.samples_read),
+            statistics,
+            "{source}"
+        );
+        // One cursor for each of the two series, which share their counters.
+        assert_eq!(
+            provider.series[0]
+                .source
+                .counters
+                .opened
+                .load(Ordering::Relaxed),
+            2,
+            "{source}"
+        );
+        drop(answer);
+        work.assert_memory_released();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn aggregate_parameter_and_extended_windows_stop_on_later_ticks_when_cancelled() {
+    fn p_sample(index: usize) -> Sample {
+        Sample {
+            value: SampleValue::Float((index * index) as f64),
+            ..crate::test_storage::counter(index)
+        }
+    }
+    let body = r#"(counter_total{instance="0"} * 0 or counter_total{instance="1"} * 0 + 10)"#;
+    let mut options = EngineOptions::default();
+    options.parser.extended_range_selectors = true;
+    let request = range(3000, 202_000, 1000);
+    for source in [
+        format!("quantile(scalar(rate(p[2s] @ 3)) / 10, {body})"),
+        format!("topk(scalar(sum_over_time(p[2s] @ 3)), {body})"),
+        "sum by (instance) (rate(counter_total[2s] anchored))".to_string(),
+        "sum(increase(counter_total[2s] smoothed))".to_string(),
+        "sum(changes(counter_total[2s] anchored))".to_string(),
+    ] {
+        for page in [1, 17, 1024] {
+            let engine = Engine::default();
+            let query = engine
+                .compile(source.as_bytes(), options, &Control::default())
+                .unwrap();
+            let mut provider = FixtureProvider::new(400, page, 3);
+            provider.series[2].labels[0].1 = b"p".to_vec();
+            provider.series[2].source.sample = p_sample;
+            let complete = query.collect_reported(&provider, request, &Control::default());
+            assert!(complete.result.is_ok(), "{source}");
+            let work = complete.observations.work;
+            let samples = complete
+                .observations
+                .statistics
+                .samples
+                .total_queryable_samples;
+            drop(complete);
+            // Most of the work is the 200 ticks after the first, so the cancellation lands there.
+            for remaining in [work / 2, work * 3 / 4] {
+                let control = Control::default();
+                let account = engine.accounting.query();
+                let report = crate::test_storage::interrupt_after_work(
+                    &account,
+                    &control,
+                    remaining,
+                    || query.collect_reported_in(&provider, request, &control, &account),
+                );
+                assert!(
+                    matches!(
+                        &report.result,
+                        Err(ExecutionError::Evaluation(
+                            EvaluationError::Interrupted(crate::storage::Interrupted::Cancelled)
+                                | EvaluationError::Storage(StorageError::Interrupted(
+                                    crate::storage::Interrupted::Cancelled
+                                ))
+                        ))
+                    ),
+                    "{source}, page {page}"
+                );
+                // Some ticks completed, and the rest did not run.
+                let reached = report
+                    .observations
+                    .statistics
+                    .samples
+                    .total_queryable_samples;
+                assert!(0 < reached && reached < samples, "{source}, page {page}");
+                provider.assert_closed();
+                drop(report);
+                account.snapshot().assert_memory_released();
+            }
+            drop(query);
+            engine.accounting.snapshot().assert_memory_released();
+        }
+    }
+}
