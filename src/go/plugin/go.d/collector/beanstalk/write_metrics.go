@@ -4,13 +4,35 @@ package beanstalk
 
 import (
 	"math"
-	"strings"
-	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-func (m *metrics) writeServer(s *beanstalkdStats) {
+// writeMetrics writes the server and the tubes read. allTubesRead means that no tube query failed: the tracked tubes
+// that were not read are gone, and stop being tracked, so their charts are removed. Otherwise they get gaps.
+func (c *Collector) writeMetrics(server *serverStats, tubes []*tubeStats, allTubesRead bool) {
+	c.serverMetrics.write(server)
+
+	for _, stats := range tubes {
+		if tube := c.trackTube(stats.Name); tube != nil {
+			tube.read = true
+			c.tubeMetrics.write(stats, tube.labels)
+		}
+	}
+
+	for key, tube := range c.trackedTubes {
+		switch {
+		case tube.read:
+			tube.read = false
+		case allTubesRead:
+			delete(c.trackedTubes, key)
+		default:
+			c.tubeMetrics.writeGap(tube.labels)
+		}
+	}
+}
+
+func (m *serverMetrics) write(s *serverStats) {
 	m.jobs.ObserveFields(map[string]metrix.SampleValue{
 		"ready":    float64(s.CurrentJobsReady),
 		"buried":   float64(s.CurrentJobsBuried),
@@ -63,56 +85,8 @@ func (m *metrics) writeServer(s *beanstalkdStats) {
 	m.uptime.Observe(float64(s.Uptime))
 }
 
-type tube struct {
-	name   string
-	labels metrix.LabelSet
-	seen   bool
-}
-
-// trackTube keeps the first owner of a chart ID. Otherwise the planner would sum
-// different tubes such as app.one and app_one into the same chart.
-func (c *Collector) trackTube(name string) *tube {
-	key := strings.ReplaceAll(name, ".", "_")
-	t := c.tubes[key]
-	if t == nil {
-		t = &tube{
-			name: name,
-			labels: c.metrics.meter.LabelSet(metrix.Label{
-				Key:   "tube_name",
-				Value: name,
-			}),
-		}
-		c.tubes[key] = t
-	} else if t.name != name {
-		c.Limit("beanstalk:duplicate-tube", 1, time.Hour).
-			Warningf("skipping tube %q: its chart ID is taken by %q", name, t.name)
-		return nil
-	}
-	return t
-}
-
-func (c *Collector) writeTubes(readings []*tubeStats, complete bool) {
-	for _, s := range readings {
-		if t := c.trackTube(s.Name); t != nil {
-			t.seen = true
-			c.metrics.writeTube(s, t.labels)
-		}
-	}
-
-	for key, t := range c.tubes {
-		switch {
-		case t.seen:
-			t.seen = false
-		case complete:
-			delete(c.tubes, key)
-		default:
-			c.metrics.tube.ObservePoint(c.metrics.tubeGap, t.labels)
-		}
-	}
-}
-
-func (m *metrics) writeTube(s *tubeStats, labels metrix.LabelSet) {
-	m.tube.ObserveFields(map[string]metrix.SampleValue{
+func (m *tubeMetrics) write(s *tubeStats, labels metrix.LabelSet) {
+	m.readings.ObserveFields(map[string]metrix.SampleValue{
 		"current_jobs_ready":    float64(s.CurrentJobsReady),
 		"current_jobs_buried":   float64(s.CurrentJobsBuried),
 		"current_jobs_urgent":   float64(s.CurrentJobsUrgent),
@@ -127,4 +101,8 @@ func (m *metrics) writeTube(s *tubeStats, labels metrix.LabelSet) {
 		"pause":                 math.Trunc(s.Pause),
 		"pause_time_left":       math.Trunc(s.PauseTimeLeft),
 	}, labels)
+}
+
+func (m *tubeMetrics) writeGap(labels metrix.LabelSet) {
+	m.readings.ObservePoint(m.gap, labels)
 }

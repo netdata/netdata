@@ -322,7 +322,7 @@ func testCollector(t *testing.T, selector string) (*Collector, *testSocket) {
 	c.TubeSelector = selector
 	c.newConn = func(Config, *logger.Logger) beanstalkConn {
 		return &beanstalkClient{
-			client: srv,
+			sock: srv,
 		}
 	}
 	require.NoError(t, c.Init(t.Context()))

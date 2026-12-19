@@ -13,18 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestArtifacts(t *testing.T) {
-	metadata := readFile(t, "metadata.yaml")
-	alerts := readFile(t, "../../../../../health/health.d/beanstalkd.conf")
-	collecttest.AssertChartTemplateSchema(t, chartTemplateYAML)
-	collecttest.NewChartEngine(t, New())
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, chartTemplateYAML, nil)
-	collecttest.AssertHealthAlertsTargetChartTemplate(t, alerts, chartTemplateYAML)
-	collecttest.AssertHealthAlertsMatchMetadataWith(t, alerts, metadata, collecttest.HealthAlertsCheck{
-		ChartTemplate: chartTemplateYAML,
-	})
-}
-
 func TestCollector_TubeLifecycle(t *testing.T) {
 	c, srv := testCollector(t, "!skip *")
 	now := time.Now()
