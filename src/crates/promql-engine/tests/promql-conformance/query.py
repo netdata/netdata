@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from build import directory
-from capture import HERE, source_commands, validate_evaluation, verify_facade
+from capture import HERE, oracle_packages, source_commands, validate_evaluation, verify_facade
 from compare import checked_results, compare
 from upstream_inventory import REFERENCE, inventory
 from verdict import Verdict
@@ -46,12 +46,7 @@ def load(capture, upstream):
             if hashlib.sha256(raw).hexdigest() != INITIAL_PARSER_HOOK_SHA256:
                 raise ValueError("initial parser capture hook changed")
         added[name] = raw
-    for package, target in [("wire", "netdatawire"), ("codec", "netdatacodec")]:
-        for path in sorted((HERE / "oracle" / package).glob("*.go")):
-            raw = path.read_bytes().replace(
-                b'"netdata-promql-conformance-oracle/wire"', b'"github.com/prometheus/prometheus/internal/netdatawire"'
-            )
-            added[f"internal/{target}/{path.name}"] = raw
+    added |= oracle_packages()
     if {name: hashlib.sha256(raw).hexdigest() for name, raw in added.items()} != manifest["added_sha256"]:
         raise ValueError("expression capture hook binding changed")
     if any((capture / "reference" / name).read_bytes() != raw for name, raw in added.items()):

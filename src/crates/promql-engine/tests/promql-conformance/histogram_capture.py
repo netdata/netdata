@@ -1,15 +1,13 @@
 """Capture source-derived histogram kernels in an unchanged pinned Go facade."""
 import hashlib
 import json
-import os
 from pathlib import Path
 import shlex
-import shutil
 import subprocess
 import tempfile
 
-from build import directory, run, scratch_root, tool_path
-from capture import verify_facade
+from build import directory, oracle_environment, run, tool_path
+from capture import make_facade, verify_facade
 from upstream_inventory import inventory
 
 HERE = Path(__file__).resolve().parent
@@ -253,18 +251,10 @@ def capture(mod_cache, *, output, ledger_to=None):
     facade = task / "reference"
     private_tmp = task / "tmp"
     private_tmp.mkdir(mode=0o700)
-    env = os.environ.copy()
+    env = oracle_environment(cache)
     go = tool_path("go", env)
-    env.update(GOMODCACHE=str(cache), GOCACHE=str(scratch_root("go-build")), GOPROXY="off", GOSUMDB="off",
-               GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="-mod=readonly",
-               TMPDIR=str(directory(private_tmp)), GOTMPDIR=str(private_tmp))
-    run([go, "mod", "verify"], HERE / "oracle", env)
-    shutil.copytree(source, facade)
-    directory(facade)
-    for path in [facade, *facade.rglob("*")]:
-        if path.is_dir():
-            path.chmod(path.stat().st_mode | 0o200)
-    manifest = verify_facade(source, facade)
+    env.update(TMPDIR=str(directory(private_tmp)), GOTMPDIR=str(private_tmp))
+    manifest = make_facade(source, facade)
     command = [go, "run", HERE / "capture/histogram_tables.go", facade / "model/histogram"]
     print(f"{HERE / 'oracle'} > {shlex.join(map(str, command))}", flush=True)
     result = subprocess.run(list(map(str, command)), cwd=HERE / "oracle", env=env,

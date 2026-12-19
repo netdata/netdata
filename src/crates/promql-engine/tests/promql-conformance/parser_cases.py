@@ -3,14 +3,12 @@ import reference_json
 import base64
 import hashlib
 import json
-import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 
-from build import directory, run, scratch_root
-from capture import verify_facade
+from build import directory, oracle_environment, run
+from capture import make_facade, verify_facade
 from parser import difference
 from upstream_inventory import inventory
 from verdict import Verdict
@@ -26,23 +24,15 @@ def capture(cache, *, output):
     inventory(source)
     task = directory(tempfile.mkdtemp(prefix="parser-cases-", dir=output))
     facade = task / "reference"
-    shutil.copytree(source, facade)
-    directory(facade)
-    facade.chmod(facade.stat().st_mode | 0o200)
-    for path in facade.rglob("*"):
-        path.chmod(path.stat().st_mode | 0o200)
-    hashes = verify_facade(source, facade)
+    hashes = make_facade(source, facade)
     hook = facade / "promql/parser/netdata_capture_test.go"
     if hook.exists():
         raise ValueError("additional hook would replace a reference source")
     raw = (HERE / "capture/parser_test.go").read_bytes()
     hook.write_bytes(raw)
-    env = os.environ.copy()
+    env = oracle_environment(cache)
     destination = task / "parser-cases.json"
-    env.update(GOMODCACHE=str(cache), GOCACHE=str(scratch_root("go-build")), GOPROXY="off", GOSUMDB="off",
-               GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="-mod=readonly",
-               NETDATA_PROMQL_CAPTURE_PARSER_CASES=str(destination), NETDATA_PROMQL_PARSER_REQUESTS=str(REQUESTS))
-    run(["go", "mod", "verify"], HERE / "oracle", env)
+    env.update(NETDATA_PROMQL_CAPTURE_PARSER_CASES=str(destination), NETDATA_PROMQL_PARSER_REQUESTS=str(REQUESTS))
     run(["go", "test", "-p", "4", "-count=1", "-timeout", "10m", "-run",
          "^TestNetdataCaptureParserCases$", "./promql/parser"], facade, env)
     if verify_facade(source, facade) != hashes or hook.read_bytes() != raw:

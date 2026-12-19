@@ -2,15 +2,13 @@
 import reference_json
 import hashlib
 import json
-import os
 from pathlib import Path
 import shlex
-import shutil
 import subprocess
 import tempfile
 
-from build import directory, run, scratch_root, tool_path
-from capture import verify_facade
+from build import GO_PROFILE, directory, oracle_environment, run, tool_path
+from capture import make_facade, verify_facade
 from histogram_capture import COMMIT, MODULE
 from histogram_reference import input_ledger as histogram_ledger
 from upstream_inventory import inventory
@@ -152,29 +150,11 @@ def capture(mod_cache, *, output, ledger_to=None):
     task = directory(tempfile.mkdtemp(prefix="histogram-functions-capture-", dir=output))
     private_tmp = task / "tmp"
     private_tmp.mkdir(mode=0o700)
-    env = os.environ.copy()
+    env = oracle_environment(cache)
     go = tool_path("go", env)
-    env.update(GOMODCACHE=str(cache), GOCACHE=str(scratch_root("go-build")), GOPROXY="off", GOSUMDB="off",
-               GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="-mod=readonly", GOAMD64="v1",
-               TMPDIR=str(directory(private_tmp)), GOTMPDIR=str(private_tmp))
-    profile = json.loads(
-        subprocess.check_output(
-            [go, "env", "-json", "GOVERSION", "GOOS", "GOARCH", "GOAMD64", "GOEXPERIMENT"],
-            cwd=HERE / "oracle",
-            env=env,
-            timeout=1800,
-        )
-    )
-    if profile != {"GOVERSION": "go1.27.1", "GOOS": "linux", "GOARCH": "amd64", "GOAMD64": "v1", "GOEXPERIMENT": ""}:
-        raise ValueError("unexpected native helper compiler profile")
-    run([go, "mod", "verify"], HERE / "oracle", env)
+    env.update(TMPDIR=str(directory(private_tmp)), GOTMPDIR=str(private_tmp))
     facade = task / "reference"
-    shutil.copytree(source, facade)
-    directory(facade)
-    for path in [facade, *facade.rglob("*")]:
-        if path.is_dir():
-            path.chmod(path.stat().st_mode | 0o200)
-    manifest = verify_facade(source, facade)
+    manifest = make_facade(source, facade)
     if digest(manifest) != histogram_ledger()["source_manifest_sha256"]:
         raise ValueError("native helper reference pin changed")
     generator = HERE / "capture/histogram_functions_sources.go"
@@ -236,7 +216,7 @@ def capture(mod_cache, *, output, ledger_to=None):
     metadata = {
         "schema_version": 1,
         "commit": COMMIT,
-        "profile": profile,
+        "profile": GO_PROFILE,
         "counts": counts,
         "generator_sha256": hashlib.sha256(generator.read_bytes()).hexdigest(),
         "templates": {name: hashlib.sha256((HERE / "capture" / name).read_bytes()).hexdigest() for name in TEMPLATES},

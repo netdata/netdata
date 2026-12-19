@@ -2,13 +2,11 @@
 import reference_json
 import hashlib
 import json
-import os
 from pathlib import Path
-import shutil
 import tempfile
 
-from build import directory, run, scratch_root
-from capture import verify_facade
+from build import directory, oracle_environment, run
+from capture import make_facade, verify_facade
 from upstream_inventory import inventory
 from regex_reference import (GRAFANA_COMMIT, PROMETHEUS_COMMIT, HOOKS, bindings, validate_cases)
 
@@ -43,13 +41,7 @@ def capture(mod_cache, *, output):
     hooks = {}
     for name, source in sources.items():
         facade = task / name
-        shutil.copytree(source, facade)
-        directory(facade)
-        facade.chmod(facade.stat().st_mode | 0o200)
-        for path in facade.rglob("*"):
-            if path.is_dir():
-                path.chmod(path.stat().st_mode | 0o200)
-        manifests[name] = verify_facade(source, facade)
+        manifests[name] = make_facade(source, facade)
         verify_extras(facade, manifests[name], ())
     for name, relative, hook_name in (
             ("grafana", "syntax/netdata_capture_test.go", "regex_syntax_test.go"),
@@ -61,14 +53,11 @@ def capture(mod_cache, *, output):
         raw = (HERE / "capture" / hook_name).read_bytes()
         destination.write_bytes(raw)
         hooks[destination] = raw
-    env = os.environ.copy()
-    env.update(GOMODCACHE=str(cache), GOCACHE=str(scratch_root("go-build")), GOPROXY="off", GOSUMDB="off",
-               GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="-mod=readonly",
-               NETDATA_REGEX_SYNTAX_CAPTURE=str(task / "syntax.json"),
+    env = oracle_environment(cache)
+    env.update(NETDATA_REGEX_SYNTAX_CAPTURE=str(task / "syntax.json"),
                NETDATA_REGEX_CAPTURE=str(task / "regexp.json"),
                NETDATA_REGEX_SELECTOR_CAPTURE=str(task / "selectors.json"))
     env["NETDATA_REGEX_REQUESTS"] = str(reference_json.fixture_path("regex-requests.json"))
-    run(["go", "mod", "verify"], HERE / "oracle", env)
     run(["go", "test", "-p", "4", "-parallel", "4", "-count=1", "-timeout", "10m", "-run",
          "^TestNetdataCaptureRegex(Syntax)?$", "./..."], task / "grafana", env)
     run(["go", "test", "-p", "4", "-parallel", "4", "-count=1", "-timeout", "10m", "-run",

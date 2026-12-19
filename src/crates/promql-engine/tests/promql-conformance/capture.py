@@ -2,13 +2,12 @@
 import base64
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import shutil
 import tempfile
 
-from build import directory, run, scratch_root
+from build import directory, oracle_environment, run
 from compare import checked_results
 from upstream_inventory import inventory
 
@@ -46,6 +45,31 @@ def verify_facade(source, facade):
             raise ValueError(f"source facade differs: {relative}")
         digests[relative.as_posix()] = hashlib.sha256(raw).hexdigest()
     return digests
+
+
+def make_facade(source, facade):
+    """Copy a module of the read-only Go module cache to `facade` and return verify_facade's digests.
+
+    Directories become writable so a capture can add its hooks; files keep their read-only mode.
+    """
+    shutil.copytree(source, facade)
+    directory(facade)
+    for path in [facade, *facade.rglob("*")]:
+        if path.is_dir():
+            path.chmod(path.stat().st_mode | 0o200)
+    return verify_facade(source, facade)
+
+
+def oracle_packages():
+    """The oracle's wire and codec packages as a capture adds them to a Prometheus copy: {path: bytes}."""
+    added = {}
+    for package, target in [("wire", "netdatawire"), ("codec", "netdatacodec")]:
+        for path in sorted((HERE / "oracle" / package).glob("*.go")):
+            added[f"internal/{target}/{path.name}"] = path.read_bytes().replace(
+                b'"netdata-promql-conformance-oracle/wire"',
+                b'"github.com/prometheus/prometheus/internal/netdatawire"',
+            )
+    return added
 
 
 def check_bytes(value):
@@ -205,18 +229,9 @@ def capture(upstream, mod_cache, *, output):
     inventory(source)
     task = directory(tempfile.mkdtemp(prefix="capture-", dir=output))
     facade = task / "reference"
-    env = os.environ.copy()
-    env.update(GOMODCACHE=str(cache), GOCACHE=str(scratch_root("go-build")), GOPROXY="off",
-               GOSUMDB="off", GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="-mod=readonly")
-    run(["go", "mod", "verify"], HERE / "oracle", env)
+    env = oracle_environment(cache)
     print(f"Copying reference source into private facade: {facade}", flush=True)
-    shutil.copytree(source, facade)
-    directory(facade)
-    # The Go module cache is deliberately read-only to the capture workflow.
-    facade.chmod(facade.stat().st_mode | 0o200)
-    for path in facade.rglob("*"):
-        path.chmod(path.stat().st_mode | 0o200)
-    hashes = verify_facade(source, facade)
+    hashes = make_facade(source, facade)
     added = {}
 
     def add(relative, raw):
@@ -231,13 +246,8 @@ def capture(upstream, mod_cache, *, output):
     add("promql/parser/netdata_capture_test.go", (HERE / "capture/parser_test.go").read_bytes())
     env["NETDATA_PROMQL_CAPTURE_FRONTEND"] = str(task / "frontend.json")
     add("promql/promqltest/netdata_capture_test.go", (HERE / "capture/evaluation_test.go").read_bytes())
-    for package, target in [("wire", "netdatawire"), ("codec", "netdatacodec")]:
-        for path in sorted((HERE / "oracle" / package).glob("*.go")):
-            raw = path.read_bytes().replace(
-                b'"netdata-promql-conformance-oracle/wire"',
-                b'"github.com/prometheus/prometheus/internal/netdatawire"',
-            )
-            add(f"internal/{target}/{path.name}", raw)
+    for relative, raw in oracle_packages().items():
+        add(relative, raw)
     env["NETDATA_PROMQL_CAPTURE_EVALUATION"] = str(task)
     private_tmp = task / "tmp"
     private_tmp.mkdir(mode=0o700)
