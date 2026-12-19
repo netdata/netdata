@@ -20,9 +20,7 @@ modules:
         - dmsetup
       related_resources:
         integrations:
-          list:
-            - plugin_name: go.d.plugin
-              module_name: lvm
+          list: []
       info_provided_to_referring_integrations:
         description: ""
     overview:
@@ -53,10 +51,12 @@ modules:
           description: |
             The stock configuration runs one `dmcache` job that monitors all dm-cache devices. It starts if at least one exists when Netdata starts. Devices created or removed later get or lose their charts at the next collection.
 
-            If there is no cache device when Netdata starts, the job does not start and does not try again. After you create the first one, restart Netdata.
+            If the job finds no cache device or cannot read their status when Netdata starts, it does not start and does not try again. After you fix the cause, for example create the first cache device, restart Netdata. Set `autodetection_retry` to have Netdata try again on its own.
+
+            The stock job does not log why it did not start. To see the reason, run the collector in debug mode (see Diagnostics).
         limits:
           description: |
-            - If the kernel reports a cache device as failed, the job collects no data for any device until that device is repaired or removed: all charts have gaps, and Netdata logs the error (see Troubleshooting).
+            - If the kernel reports a cache device as failed, the job collects no data for any device until that device is repaired or removed: all charts have gaps, and Netdata logs the error (see Troubleshooting). If the device had already failed when Netdata started, the job does not start (see Auto-Detection).
         performance_impact:
           description: ""
     setup:
@@ -114,7 +114,7 @@ modules:
       errors:
         list:
           - error: no dm-cache devices found
-            when: Netdata logs it as `check failed` when the job starts.
+            when: Netdata logs it as `check failed` when a job you configured starts. The stock job does not log it (see Auto-Detection).
             cause: The host has no dm-cache device, so the job does not start. This is expected on hosts without LVM cache volumes or other dm-cache devices.
             fix: |
               If the host has a cache device, check that the kernel reports it:
@@ -150,11 +150,11 @@ modules:
             cause: |
               The kernel switched the cache device to fail mode, usually after I/O errors on its metadata. The kernel log has `switching cache to fail mode`. While a device is in this state, the job collects no data for any device.
             fix: |
-              Find the cause in the kernel log with `sudo dmesg | grep device-mapper`, then repair or remove the failed device. The other devices are charted again at the next collection after that.
+              Find the cause in the kernel log with `sudo dmesg | grep device-mapper`, then repair or remove the failed device. A running job charts the other devices again at the next collection. If the device had already failed when Netdata started, restart Netdata.
           - error: "parse dmsetup cache status: device \"`device`\": the kernel reports the cache status as \"Error\""
             cause: The kernel could not read the metadata of the cache device, usually because of I/O errors on its metadata. While this lasts, the job collects no data for any device.
             fix: |
-              Find the cause in the kernel log with `sudo dmesg | grep device-mapper`, then repair or remove the failed device. The other devices are charted again at the next collection after that.
+              Find the cause in the kernel log with `sudo dmesg | grep device-mapper`, then repair or remove the failed device. A running job charts the other devices again at the next collection. If the device had already failed when Netdata started, restart Netdata.
     metrics:
       folding:
         title: Metrics
