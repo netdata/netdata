@@ -36,7 +36,6 @@
       "files": 21,
       "eval_commands": 2243,
       "profile": "upstream-tests",
-      "current_status": "All 2243 source DSL commands captured with original assertions. Fresh native candidate replay passes all 21442 generated requests in both builds at pages 1/17/1024 with no unsupported outcome, mismatch or paired bit difference in that panel. Compiled foreign expression panels and the final control/accounting follow-up are separately source-bound in core-qualification.json (retired; git show 62d24e4e1c:src/crates/promql-engine/tests/promql-conformance/core-qualification.json); finite evidence is not arbitrary-input proof.",
       "evaluation_variants": 21442,
       "datasets": 296,
       "capture_tool": "upstream_capture.py",
@@ -48,7 +47,6 @@
         "promql/parser/parse_test.go",
         "promql/parser/lex_test.go"
       ],
-      "current_status": "Complete unchanged lexer/string, literal, parser/profile and regex panels pass on compiled AMD64/ARM64/ARM32 in release/release-min: 135936 records. Their actual source checkpoint and the independently assessed final control/accounting follow-up are recorded separately in core-qualification.json (retired; git show 62d24e4e1c:src/crates/promql-engine/tests/promql-conformance/core-qualification.json); finite evidence is not arbitrary-input proof.",
       "lexer_cases": 157,
       "expression_cases": 356,
       "lexer_declared_failures": 52,
@@ -65,8 +63,7 @@
         "testing": 140
       },
       "slo_recordings": 608,
-      "slo_alerts": 72,
-      "current_status": "Fresh native replay passes all 1110 controlled source expressions across 231540 evaluations, both builds and pages 1/17/1024. Recording chains consume candidate-owned parent results; no Go parent payloads are consumed. Expression evidence includes issue 6028 scenarios. Netdata's live retained-data integration is qualified separately; rule scheduling remains a later stage."
+      "slo_alerts": 72
     }
   },
   "approved_core_runtime": {
@@ -155,10 +152,6 @@
     "supplemental_cases": 5843,
     "owned_and_borrowed_comparisons": 6440,
     "semantic_pass": true,
-    "reported_numeric_bit_differences_by_profile": {
-      "release": 10,
-      "release-min": 1
-    },
     "bit_difference_kind": "NaN sign in compensated subtraction; strict-bits diagnostic fails.",
     "declared_vs_go_signed_zero_differences": 3,
     "reference_go": "go1.27.1",
@@ -205,10 +198,6 @@
     "retention": "Constant auxiliary traversal state; disjoint borrowed spans/bounds and one mutable slot; reusable compaction buffers; no payload copy or history cache.",
     "source_assertions": "Bucket fractions use absolute 1e-12; Count cross-checks use exact zero or relative 1e-9; known divergence Counts are exact 18 and 8. Lifecycle assertions specify identity, preservation and changed contents.",
     "read_only_comparison": "Exact copied-source snapshots and immutable receiver metadata, including NaN payloads and signed zeros.",
-    "reported_numeric_bit_differences_by_profile": {
-      "release": 0,
-      "release-min": 0
-    },
     "nan_destination_behavior": "Local guards preserve actual pinned Go destinations for Count/Sum accumulation and zero-bucket midpoint/product calculations. A source-independent literal peer previously reproduced a release equality failure; composed owned/borrowed equality now passes.",
     "declared_vs_go_numeric_bit_differences": 11,
     "declared_vs_go_numeric_bit_differences_by_kind": {
@@ -235,10 +224,6 @@
     "retention": "Constant auxiliary memory; no history, cache, or query-level arrays.",
     "source_capture": "Additive Go test overlay; installed sources remain unchanged. Exact original AST definitions and complete math/compiler owner hashes bind input/declaration provenance.",
     "source_algorithms": "Frexp normalizes subnormals; amd64 Log intentionally extracts them directly and includes equality at HSqrt2. Log2 preserves exact powers and compiled inverse Ln2. Public Sqrt uses the compiler primitive. Exp2 retains generic cutoff/reduction/polynomial order; Ldexp retains signed special values, subnormal rounding and machine-int wrapping.",
-    "reported_numeric_bit_differences_by_profile": {
-      "release": 0,
-      "release-min": 0
-    },
     "declared_vs_public_go_bit_differences": 3,
     "declared_vs_public_go_bit_differences_by_kind": {
       "sqrt_nan_payload": 2,
