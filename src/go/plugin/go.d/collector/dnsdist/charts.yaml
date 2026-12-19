@@ -12,6 +12,7 @@ groups:
       - dyn_blocked_total
       - no_policy_total
       - noncompliant_queries_total
+      - responses_total
     charts:
       - id: queries
         context: queries
@@ -38,6 +39,16 @@ groups:
             name: no policy
           - selector: noncompliant_queries_total
             name: non queries
+      # Since DNSdist 1.8.0, `responses` counts responses sent to clients; before, responses received from backends.
+      # The ID and context keep their earlier name.
+      - id: backend_responses
+        context: backend_responses
+        title: Responses sent to clients
+        units: responses/s
+        priority: 70004
+        dimensions:
+          - selector: responses_total
+            name: responses
 
   - family: packets
     metrics:
@@ -82,20 +93,11 @@ groups:
 
   - family: backends
     metrics:
-      - responses_total
       - downstream_send_errors_total
       - downstream_timeouts_total
       - servfail_responses_total
       - noncompliant_responses_total
     charts:
-      - id: backend_responses
-        context: backend_responses
-        title: Backend responses
-        units: responses/s
-        priority: 70004
-        dimensions:
-          - selector: responses_total
-            name: responses
       - id: backend_commerrors
         context: backend_commerrors
         title: Backend communication errors

@@ -400,7 +400,7 @@ modules:
                 - name: refused
                 - name: trunc failures
             - name: dnsdist.backend_responses
-              description: Backend responses
+              description: Responses sent to clients
               unit: responses/s
               chart_type: line
               dimensions:
