@@ -517,10 +517,10 @@ mod tests {
         )
     }
 
-    fn scan_computed<'a, S: SeriesSource>(
+    fn scan_computed<S: SeriesSource>(
         schedule: SelectorSchedule,
         control: &Control,
-        account: &'a QueryAccounting,
+        account: &QueryAccounting,
         open: impl FnOnce() -> Result<SeriesReader<S>, StorageError>,
         mut emit: impl FnMut(i64, SampleRef<'_>, u64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {

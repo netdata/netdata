@@ -4635,13 +4635,13 @@ impl<'q> Graph<'q> {
                 unreachable!("histogram runtime")
             };
             let rows = Self::current_descriptors(
-                &nodes, inputs, roster, selection, input, 0, false, control, account,
+                nodes, inputs, roster, selection, input, 0, false, control, account,
             )?;
             state.rebind(rows, control, account)?;
         } else {
             let (inputs, current) = states.split_at_mut(index);
             Self::rebind_map(
-                &nodes,
+                nodes,
                 inputs,
                 &mut current[0],
                 roster,

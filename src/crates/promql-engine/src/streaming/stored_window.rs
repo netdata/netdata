@@ -135,7 +135,7 @@ where
                     Ok(Some(reader)) => reader,
                     Ok(None) => continue,
                     Err(error) => {
-                        run.range_error(ordinal, i64::MIN, error.into())?;
+                        run.range_error(ordinal, i64::MIN, error)?;
                         break;
                     }
                 };

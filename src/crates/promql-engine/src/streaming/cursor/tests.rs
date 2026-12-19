@@ -218,18 +218,18 @@ fn matrix_arithmetic_replays_stop_at_an_exact_stale_endpoint() {
     )
     .unwrap()
     .unwrap();
-    let mut row = Row::new(&control, &account);
+    let row = Row::new(&control, &account);
     for read in [Read::Forward, Read::Replay, Read::Replay] {
         let mut observed = Vec::new();
         reader
-            .visit(read, &mut row, |sample| {
+            .visit(read, &row, |sample| {
                 observed.push((sample.time_ms, sample.value.is_stale()));
                 Ok(())
             })
             .unwrap();
         assert_eq!(observed, [(2, false), (3, true)]);
     }
-    reader.release(&mut row).unwrap();
+    reader.release(&row).unwrap();
     account.snapshot().assert_memory_released();
 }
 
@@ -613,8 +613,8 @@ fn matrix_reset_errors_precede_replay_start_errors_and_release_the_cursor() {
         .and_then(|stream| {
             if let Some(stream) = stream {
                 let control = Control::default();
-                let mut row = Row::new(&control, &account);
-                stream.consume(&mut row, |sample| {
+                let row = Row::new(&control, &account);
+                stream.consume(&row, |sample| {
                     assert!(failed_callback);
                     assert_eq!(sample.time_ms, 1);
                     Err(ExecutionError::Sink(b"sink fault".to_vec().into()))

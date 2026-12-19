@@ -423,7 +423,7 @@ fn abi_vector_next_uses_the_held_page_without_a_suffix_copy() {
         assert_eq!(input.counters.samples_returned.load(Ordering::Relaxed), 8);
         assert_eq!(
             input.counters.next_calls.load(Ordering::Relaxed),
-            (8 + page_size - 1) / page_size
+            8_usize.div_ceil(page_size)
         );
         let mut window = Vec::new();
         reader

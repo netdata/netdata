@@ -544,7 +544,6 @@ impl Previous {
             slot.as_mut(),
         )?;
         let changed = if let Some(previous) = slot.as_ref() {
-            let work = work;
             match (current.value.as_ref(), previous.value.as_ref()) {
                 (SampleValueRef::Float(value), SampleValueRef::Float(old)) => kind
                     .float_transition(

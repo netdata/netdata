@@ -335,9 +335,7 @@ where
                     }
                     TickAction::AfterOpen { index, previous } => {
                         if let Some((slot, id)) = previous {
-                            if let Err(error) = opened.take().expect("after-input operand") {
-                                return Err(error);
-                            }
+                            opened.take().expect("after-input operand")?;
                             debug_assert!(runs[id].is_some());
                             runs[chain]
                                 .as_mut()

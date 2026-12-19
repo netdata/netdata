@@ -4553,7 +4553,7 @@ mod tests {
                 .iter()
                 .find(|(member, _, _)| *member == identity)
                 .expect("winner for this tick");
-            if self.output.chunks % 2 == 0 {
+            if self.output.chunks.is_multiple_of(2) {
                 self.first_in_tick = Some(identity);
             } else {
                 assert_ne!(self.first_in_tick.take(), Some(identity));
@@ -21360,7 +21360,7 @@ mod tests {
     fn subquery_first_productive_tick_limits_remaining_ring_slots() {
         fn last(_: usize) -> crate::value::Sample {
             let mut sample = crate::test_storage::counter(0);
-            sample.time_ms = 1024_000;
+            sample.time_ms = 1_024_000;
             sample
         }
         let engine = Engine::default();
@@ -21379,7 +21379,7 @@ mod tests {
             let (answer, observed) = query
                 .collect(
                     &provider,
-                    QueryRequest::Instant { time_ms: 1024_000 },
+                    QueryRequest::Instant { time_ms: 1_024_000 },
                     &control,
                 )
                 .unwrap();

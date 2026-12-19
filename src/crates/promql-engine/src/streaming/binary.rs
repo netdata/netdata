@@ -82,7 +82,7 @@ impl BinaryState {
         Ok(Self {
             left: *left,
             right: *right,
-            matching: std::mem::replace(matching, VectorMatching::default()),
+            matching: std::mem::take(matching),
             operator: *operator,
             return_bool: *return_bool,
             plan,

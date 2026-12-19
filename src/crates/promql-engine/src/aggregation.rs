@@ -395,14 +395,11 @@ mod tests {
             let input = crate::histogram::IntegerHistogram {
                 count: 160,
                 sum: 160.0,
-                positive_spans: Some(
-                    vec![Span {
-                        offset: 0,
-                        length: 160,
-                    }]
-                    .into(),
-                ),
-                positive_buckets: Some(vec![1; 160].into()),
+                positive_spans: Some(vec![Span {
+                    offset: 0,
+                    length: 160,
+                }]),
+                positive_buckets: Some(vec![1; 160]),
                 ..Default::default()
             };
             let work = HistogramWork::new(&control, &account);

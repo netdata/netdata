@@ -521,7 +521,7 @@ where
                             "selector must remain a leaf"
                         );
                         let (selected, membership) =
-                            plan.prepare_selector_members::<Q>(&roster, &mut run)?;
+                            plan.prepare_selector_members::<Q>(roster, &mut run)?;
                         members = Some(selected);
                         nodes[index].metadata = Some(0);
                         descriptor_nodes.push(None);
@@ -532,7 +532,7 @@ where
                     {
                         let operator = spec.member_operator();
                         let (selected, membership) =
-                            plan.prepare_window_members::<Q>(&roster, &mut run, operator)?;
+                            plan.prepare_window_members::<Q>(roster, &mut run, operator)?;
                         window_members = Some(selected);
                         nodes[index].metadata = Some(0);
                         descriptor_nodes.push(None);
@@ -556,14 +556,14 @@ where
                         let membership = match &nodes[input].operation {
                             Operation::Selector(_) => {
                                 let (selected, membership) =
-                                    plan.prepare_selector_members::<Q>(&roster, &mut run)?;
+                                    plan.prepare_selector_members::<Q>(roster, &mut run)?;
                                 members = Some(selected);
                                 membership
                             }
                             Operation::Window(leaf) => {
                                 let operator = leaf.member_operator();
                                 let (selected, membership) =
-                                    plan.prepare_window_members::<Q>(&roster, &mut run, operator)?;
+                                    plan.prepare_window_members::<Q>(roster, &mut run, operator)?;
                                 window_members = Some(selected);
                                 membership
                             }
@@ -598,7 +598,7 @@ where
                                         group::FoldSeed,
                                     >, Q>(
                                         nodes[index].ast,
-                                        &roster,
+                                        roster,
                                         &mut run,
                                         (),
                                     )?;
@@ -609,7 +609,7 @@ where
                                     let (descriptors, selected, membership) = plan
                                         .prepare_group_members::<group::RawSelector, Q>(
                                         nodes[index].ast,
-                                        &roster,
+                                        roster,
                                         &mut run,
                                         (),
                                     )?;
@@ -621,7 +621,7 @@ where
                                     let (descriptors, selected, membership) = plan
                                         .prepare_group_members::<group::WindowInput, Q>(
                                         nodes[index].ast,
-                                        &roster,
+                                        roster,
                                         &mut run,
                                         operator,
                                     )?;
@@ -665,14 +665,8 @@ where
                 for node in nodes.iter_mut() {
                     rule_specs.push(node.rule.take());
                 }
-                let mut binary = match binary {
-                    Some(spec) => Some(&mut **spec),
-                    None => None,
-                };
-                let mut subquery = match subquery {
-                    Some(spec) => Some(&mut **spec),
-                    None => None,
-                };
+                let mut binary = binary.as_mut().map(|spec| &mut **spec);
+                let mut subquery = subquery.as_mut().map(|spec| &mut **spec);
                 for (index, node) in nodes.iter().enumerate() {
                     let state = match &node.operation {
                         Operation::Selector(spec) => {
@@ -695,7 +689,7 @@ where
                                 Some(direct) => match direct.kind {
                                     super::graph::DirectKind::Values => {
                                         RuntimeState::Direct(group::DirectState::new(
-                                            &roster, direct, &spec.plan, &mut run,
+                                            roster, direct, &spec.plan, &mut run,
                                         )?)
                                     }
                                     super::graph::DirectKind::Clock => {
@@ -706,7 +700,7 @@ where
                                                     && matches!(labels.root, SeriesRoot::Values)
                                             });
                                         RuntimeState::Clock(group::ClockState::new(
-                                            &roster,
+                                            roster,
                                             direct,
                                             &spec.plan,
                                             publish_partial,
@@ -716,14 +710,14 @@ where
                                 },
                                 None if fold_members.is_some() => {
                                     RuntimeState::AggregateSelector(group::SelectorState::new(
-                                        &roster,
+                                        roster,
                                         &mut run,
                                         fold_members.take().expect("direct selector aggregate"),
                                         true,
                                     )?)
                                 }
                                 None => RuntimeState::Selector(group::SelectorState::new(
-                                    &roster,
+                                    roster,
                                     &mut run,
                                     members.take().expect("one selector runtime"),
                                     !(histogram_input || deferred_map_input),
@@ -737,7 +731,7 @@ where
                                 ))
                             } else if let Some(smooth) = &spec.smooth {
                                 RuntimeState::Smooth(group::SmoothState::new(
-                                    &roster, smooth, &spec.plan, &mut run,
+                                    roster, smooth, &spec.plan, &mut run,
                                 )?)
                             } else {
                                 // The direct parent can consume each leading float in roster order.
@@ -761,9 +755,9 @@ where
                                     && nodes.iter().filter(|n| n.children.contains(&index)).count()
                                         == 1;
                                 RuntimeState::Window(group::WindowState::new(
-                                    &roster,
+                                    roster,
                                     window_members.take().expect("one window runtime"),
-                                    &spec,
+                                    spec,
                                     fold,
                                     &mut run,
                                 )?)
@@ -771,7 +765,7 @@ where
                         }
                         Operation::Stored(spec) => {
                             RuntimeState::Stored(stored_window::StoredState::new(
-                                &roster,
+                                roster,
                                 spec,
                                 !nested && index == *root && compiled.options.delayed_name_removal,
                                 &mut run,
@@ -799,9 +793,9 @@ where
                         }
                         Operation::Rule => {
                             let rows = Graph::current_descriptors(
-                                &nodes,
+                                nodes,
                                 &mut states,
-                                &roster,
+                                roster,
                                 selection_labels.as_ref(),
                                 node.children[0],
                                 0,
@@ -873,7 +867,7 @@ where
                             index,
                             nodes,
                             &mut states,
-                            &roster,
+                            roster,
                             selection_labels.as_ref(),
                             compiled,
                             control,
@@ -891,7 +885,7 @@ where
                                 control,
                                 account,
                             );
-                            let members = Graph::cardinality(&nodes, &states, node.children[0]);
+                            let members = Graph::cardinality(nodes, &states, node.children[0]);
                             let ordered_window = selection_labels.as_ref().is_some_and(|labels| {
                                 labels.selector_clock.is_none() && labels.depth(node.ast).is_some()
                             });
@@ -947,7 +941,7 @@ where
                         _ => nodes[index]
                             .children
                             .first()
-                            .map_or(0, |input| Graph::cardinality(&nodes, &states, *input)),
+                            .map_or(0, |input| Graph::cardinality(nodes, &states, *input)),
                     };
                     bound.push(initial);
                 }
@@ -966,7 +960,7 @@ where
                                 match state {
                                     RuntimeState::Selector(state) => state.open_readers(
                                         physical,
-                                        &roster,
+                                        roster,
                                         scope.data_bounds,
                                         account,
                                         membership,
@@ -974,7 +968,7 @@ where
                                     )?,
                                     RuntimeState::AggregateSelector(state) => state.open_readers(
                                         physical,
-                                        &roster,
+                                        roster,
                                         scope.data_bounds,
                                         account,
                                         membership,
@@ -984,10 +978,10 @@ where
                                 }
                             }
                             RuntimeState::Direct(state) => {
-                                state.open_readers(&roster, catalog, &mut run)?
+                                state.open_readers(roster, catalog, &mut run)?
                             }
                             RuntimeState::Clock(state) => {
-                                state.open_readers(&roster, catalog, &mut run)?
+                                state.open_readers(roster, catalog, &mut run)?
                             }
                             RuntimeState::Smooth(state) => state.open_readers(&mut run)?,
                             RuntimeState::Window(state) => {
@@ -1010,7 +1004,7 @@ where
                                     .as_ref()
                                     .expect("window membership table");
                                 state.open_readers(
-                                    spec, &roster, bounds, account, membership, &mut run,
+                                    spec, roster, bounds, account, membership, &mut run,
                                 )?;
                             }
                             _ => {}

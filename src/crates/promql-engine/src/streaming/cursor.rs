@@ -640,22 +640,22 @@ pub(crate) fn read_matrix<S: Series>(
 }
 
 #[cfg(test)]
-fn prime_matrix<'a, C: VectorCursor>(
+fn prime_matrix<C: VectorCursor>(
     cursor: OwnedCursor<C>,
     physical: TimeBounds,
     interval: MatrixInterval,
     control: &Control,
-    account: &'a QueryAccounting,
+    account: &QueryAccounting,
 ) -> Result<Option<MatrixStream<CursorSource<C>>>, ExecutionError> {
     prime_matrix_observed(cursor, physical, interval, control, account, |_, _| Ok(()))
 }
 
-fn prime_matrix_observed<'a, C: VectorCursor>(
+fn prime_matrix_observed<C: VectorCursor>(
     mut cursor: OwnedCursor<C>,
     physical: TimeBounds,
     interval: MatrixInterval,
     control: &Control,
-    account: &'a QueryAccounting,
+    account: &QueryAccounting,
     mut initial: impl FnMut(SampleRef<'_>, &Row) -> Result<(), ExecutionError>,
 ) -> Result<Option<MatrixStream<CursorSource<C>>>, ExecutionError> {
     let MatrixInterval {
