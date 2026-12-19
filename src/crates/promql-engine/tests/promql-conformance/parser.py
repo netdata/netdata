@@ -10,7 +10,6 @@ from capture import validate_frontend
 from verdict import Verdict
 
 
-
 def difference(expected, actual):
     pending = [("$", expected, actual)]
     while pending:

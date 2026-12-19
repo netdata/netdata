@@ -11,7 +11,6 @@ from regex_reference import load
 from verdict import Verdict
 
 
-
 def check(capture, binary, *, output):
     """Replay a regex capture through the frontend helper; differences go to output/regex-differences.json."""
     reference = directory(capture)

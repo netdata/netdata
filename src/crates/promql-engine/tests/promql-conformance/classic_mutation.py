@@ -12,7 +12,6 @@ from classic_reference import load
 from histogram import kernel_verdict
 
 
-
 def quantile_runs(original):
     cases = []
     for row in original:
