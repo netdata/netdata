@@ -62,7 +62,7 @@ func TestHistoryFunctionPagesAcrossMachineIDChanges(t *testing.T) {
 	child.Env = append(os.Environ(), fmt.Sprintf("%s=%d", crashObservedEnv, observed))
 	output, err := child.CombinedOutput()
 	require.NoError(t, err, "%s", output)
-	firstActive := filepath.Join(NewHistory().Dir(), firstMachine.String(), dnshistory.Source+".journal")
+	firstActive := filepath.Join(dnshistory.New().Dir(), firstMachine.String(), dnshistory.Source+".journal")
 	require.FileExists(t, firstActive)
 	for i, machine := range []sdkjournal.UUID{secondMachine, firstMachine} {
 		require.NoError(t, os.WriteFile(machineIDPath, []byte(machine.String()+"\n"), 0600))
@@ -122,7 +122,7 @@ func TestHistoryFunctionDeclinesAmbiguousLegacyPaging(t *testing.T) {
 	historyTestEnvironment(t)
 	observed := uint64(time.Now().UnixMicro())
 	for _, machine := range []sdkjournal.UUID{{1}, {2}} {
-		log, err := sdkjournal.NewLog(NewHistory().Dir(), sdkjournal.LogConfig{
+		log, err := sdkjournal.NewLog(dnshistory.New().Dir(), sdkjournal.LogConfig{
 			Source: dnshistory.Source, StrictSystemdNaming: true, RootRetention: true,
 			Options: sdkjournal.Options{MachineID: machine, BootID: sdkjournal.UUID{3}, Compact: true},
 		})
@@ -141,7 +141,7 @@ func TestHistoryFunctionDeclinesAmbiguousLegacyPaging(t *testing.T) {
 	req := funcapi.RawMethodRequest{Method: historyMethod, Permissions: "0x0013", Payload: []byte(fmt.Sprintf(`{"after":%d,"before":%d,"last":2}`, observed, observed))}
 
 	t.Run("owner unavailable before first inventory", func(t *testing.T) {
-		lease := filelock.New(NewHistory().Dir())
+		lease := filelock.New(dnshistory.New().Dir())
 		locked, err := lease.Lock("dns-history")
 		require.NoError(t, err)
 		require.True(t, locked)

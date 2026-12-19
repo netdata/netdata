@@ -50,6 +50,10 @@ func (s *Store) proofLocked() Proof {
 	return s.proof
 }
 
+func (q coverageQuery) includesDeadline(at int64) bool {
+	return at > 0 && q.after <= at && at < q.before
+}
+
 func (w *worker) coverage(q coverageQuery) Coverage {
 	w.refresh()
 	s := w.store
@@ -94,6 +98,10 @@ func (w *worker) coverage(q coverageQuery) Coverage {
 		if reason := active.gap.why(); reason != "" {
 			r.Reason = reason
 		}
+		return r
+	}
+	if w.gapReason == ReasonClockOverlap && (q.includesDeadline(w.earliestRejected) || q.includesDeadline(w.lastRejected)) {
+		r.State, r.Reason = StatePartial, ReasonKnownLoss
 		return r
 	}
 	if q.before <= w.gapAfter || q.after >= w.safeAfter {

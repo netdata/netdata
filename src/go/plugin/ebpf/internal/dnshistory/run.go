@@ -21,15 +21,16 @@ type Run struct {
 
 	// These fields are protected by Store.gate. Checkpoints copy their
 	// outstanding guard into the queue before clearing it for the next sample.
-	revision           uint64
-	last               checkpoint
-	lastReply          int64
-	wallHigh           int64
-	missedStartThrough int64
-	gap                captureGap
+	revision  uint64
+	last      checkpoint
+	lastReply int64
+	wallHigh  int64
+	queryHigh int64
+	gap       captureGap
 }
 
 type message struct {
+	admitted   uint64
 	run        *Run
 	event      dns.Event
 	checkpoint *checkpoint
@@ -48,10 +49,10 @@ type captureCounters struct {
 }
 
 type captureGap struct {
-	clockThrough          int64
-	firstRejectedDeadline int64
-	recoverAt             int64
-	reason                string
+	clockFrom, clockThrough int64
+	firstRejectedDeadline   int64
+	recoverAt               int64
+	reason                  string
 }
 
 func (g *captureGap) note(reason string, recoverAt int64) {
@@ -155,8 +156,12 @@ func (r *Run) offer(m message, socketStatsThrough int64) {
 	// All producers hold gate. The worker can only make more space.
 	room := len(s.queue) < cap(s.queue)
 	if p := m.checkpoint; p != nil {
-		if p.at < r.wallHigh || p.verifiedThrough < r.last.verifiedThrough {
-			r.noteClockOverlap()
+		if p.at < r.wallHigh {
+			r.noteClockOverlap(p.at)
+		} else if p.verifiedThrough < r.last.verifiedThrough {
+			r.noteClockOverlap(p.verifiedThrough)
+		} else if p.at <= r.queryHigh {
+			r.confirmQueryRollback(p.at)
 		}
 		if r.last.stats != p.stats {
 			through := p.at
@@ -164,12 +169,14 @@ func (r *Run) offer(m message, socketStatsThrough int64) {
 				through = max(through, socketStatsThrough)
 			}
 			recoverAt := afterQueryDeadline(through)
-			r.missedStartThrough = max(r.missedStartThrough, recoverAt)
+			// A replacement may need this horizon while the same run is active.
+			s.captureRecoverAt = max(s.captureRecoverAt, recoverAt)
 			r.noteGap(ReasonCaptureLossTail, recoverAt)
 		}
 		r.last = *p
 		r.wallHigh = max(r.wallHigh, p.at)
 		if !room {
+			s.counts.missed++
 			// A rejected sample may have been the only evidence of a clock
 			// repeat or capture loss. Carry the guard to the next admitted one.
 			r.noteGap(ReasonKnownLoss, p.at)
@@ -178,18 +185,22 @@ func (r *Run) offer(m message, socketStatsThrough int64) {
 		p.revision, p.gap = r.revision, r.gap
 		r.gap = captureGap{}
 	} else {
+		s.counts.offered++
 		e := m.event
 		at := e.TimestampUsec
 		if at <= 0 {
 			r.noteGap(ReasonKnownLoss, r.wallHigh)
 		} else if at < r.last.verifiedThrough || (!e.TimedOut && at < max(r.last.at, r.lastReply)) {
-			r.noteClockOverlap()
+			r.noteClockOverlap(at)
+		} else if !e.TimedOut && at <= r.queryHigh {
+			r.confirmQueryRollback(at)
 		}
 		if !e.TimedOut {
 			r.lastReply = at
 		}
 		r.wallHigh = max(r.wallHigh, at)
 		if !room {
+			s.counts.full++
 			if e.TimedOut && at > 0 && (r.gap.firstRejectedDeadline == 0 || at < r.gap.firstRejectedDeadline) {
 				r.gap.firstRejectedDeadline = at
 			}
@@ -197,12 +208,31 @@ func (r *Run) offer(m message, socketStatsThrough int64) {
 			return
 		}
 	}
+	s.admitted++
+	m.admitted = s.admitted
 	s.queue <- m
 }
 
-func (r *Run) noteClockOverlap() {
+func (r *Run) highWater() int64 {
+	return max(r.wallHigh, r.queryHigh)
+}
+
+// Replies and checkpoints sample the clock before taking the gate. A query
+// can overtake either callback even within the same microsecond. Confirm
+// the repeat under the gate before revoking proof.
+// Timeout timestamps are deadlines, not observations of the current clock.
+func (r *Run) confirmQueryRollback(at int64) {
+	if now := r.store.now().UnixMicro(); now < r.queryHigh {
+		r.noteClockOverlap(min(at, now))
+	}
+}
+
+func (r *Run) noteClockOverlap(at int64) {
 	r.revision++
-	r.gap.clockThrough = max(r.gap.clockThrough, r.wallHigh)
+	if r.gap.clockThrough == 0 || at < r.gap.clockFrom {
+		r.gap.clockFrom = at
+	}
+	r.gap.clockThrough = max(r.gap.clockThrough, r.highWater())
 }
 
 func (r *Run) noteGap(reason string, recoverAt int64) {
@@ -211,8 +241,7 @@ func (r *Run) noteGap(reason string, recoverAt int64) {
 }
 
 func (s *Store) retire(r *Run, end int64) {
-	s.wallHigh = max(s.wallHigh, r.wallHigh, end)
-	s.captureRecoverAt = max(s.captureRecoverAt, r.missedStartThrough)
+	s.wallHigh = max(s.wallHigh, r.highWater(), end)
 	s.offSince = end
 	if end < s.wallHigh {
 		s.offSince = afterUsec(s.wallHigh)

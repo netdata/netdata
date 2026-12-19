@@ -17,6 +17,7 @@ on:
       - 'packaging/runtime-check.sh'
       - 'system/systemd/tmpfiles.conf.in'
       - 'src/go/cmd/ebpfplugin/**'
+      - 'src/go/plugin/ebpf/cmd/nd-eventjournal/**'
       - 'src/go/plugin/ebpf/config/**'
       - 'src/go/plugin/go.d/collector/snmp_topology/testdata/*.zst'
       - 'packaging/utils/coverity-scan.sh'
@@ -40,6 +41,7 @@ on:
       - 'packaging/runtime-check.sh'
       - 'system/systemd/tmpfiles.conf.in'
       - 'src/go/cmd/ebpfplugin/**'
+      - 'src/go/plugin/ebpf/cmd/nd-eventjournal/**'
       - 'src/go/plugin/ebpf/config/**'
       - 'src/go/plugin/go.d/collector/snmp_topology/testdata/*.zst'
       - 'packaging/utils/coverity-scan.sh'
@@ -95,6 +97,7 @@ jobs:
             packaging/runtime-check.sh
             netdata-installer.sh
             src/go/cmd/ebpfplugin/**
+            src/go/plugin/ebpf/cmd/nd-eventjournal/**
             src/go/plugin/ebpf/config/**
             src/go/plugin/go.d/collector/snmp_topology/testdata/*.zst
             packaging/utils/coverity-scan.sh
@@ -544,6 +547,8 @@ jobs:
         run: python3 packaging/installer/tests/test_topology_stock_delivery.py -v
       - name: Check eBPF developer install selection
         run: python3 packaging/installer/tests/test_ebpf_dev_delivery.py -v
+      - name: Check DNS companion permissions on root reinstall
+        run: sudo python3 packaging/installer/tests/test_ebpf_dev_delivery.py -v EbpfDevPermissionsTest.test_root_reinstall_clears_stale_helper_capabilities
 
   wmi-delivery:
     needs: changes

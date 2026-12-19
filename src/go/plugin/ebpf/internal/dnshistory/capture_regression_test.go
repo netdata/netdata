@@ -208,6 +208,37 @@ func TestStoreFullQueueIncludesRejectedPendingDeadlineInLossWindow(t *testing.T)
 	require.Equal(t, StateVerified, store.Coverage(t.Context(), recovery, end).State)
 }
 
+func TestRejectedDeadlineBeforeClockOverlap(t *testing.T) {
+	c := newClock()
+	s := storeWithJournal(testDir(t), c, 1)
+	pause := pauseFirstCaptureWrite(s)
+	defer pause.resume()
+	startStore(t, s)
+	run := s.Begin(defaultPolicy())
+	start := c.afterWarmup()
+	deadline := c.step(time.Second)
+	high := c.step(3 * time.Second)
+	run.Checkpoint(dns.HistoryCheckpoint{AtUsec: high, VerifiedThroughUsec: deadline})
+	require.Equal(t, StateVerified, s.Coverage(t.Context(), start, deadline).State)
+
+	run.Record(transaction(high, "writing.example"))
+	pause.wait(t)
+	run.Record(transaction(high, "queued.example"))
+	timeout := transaction(deadline, "rejected.example")
+	timeout.StartUsec, timeout.TimedOut = deadline-dns.QueryTimeoutUsec, true
+	run.Record(timeout)
+	pause.resume()
+	require.NotNil(t, s.Coverage(t.Context(), start, deadline).Retained)
+
+	repeated := c.step(-time.Second)
+	run.checkpointAt(repeated, dns.Stats{})
+	loss := s.Coverage(t.Context(), deadline, deadline+1)
+	require.Equal(t, StatePartial, loss.State)
+	require.Equal(t, ReasonKnownLoss, loss.Reason)
+	require.Equal(t, ReasonClockOverlap, s.Coverage(t.Context(), repeated, high).Reason)
+	require.Equal(t, ReasonNoCheckpoint, s.Coverage(t.Context(), start, deadline).Reason)
+}
+
 func TestStoreFullQueueRevokesEarlierProof(t *testing.T) {
 	for _, test := range []struct {
 		name    string

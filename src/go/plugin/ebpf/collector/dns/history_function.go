@@ -4,20 +4,20 @@ package dns
 
 import (
 	"context"
-	"strconv"
+	"net"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dnshistory"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
 
-const historyMethod = "query-history"
+const historyMethod = dnshistory.QueryMethod
 const historyFunction = "dns:" + historyMethod
 const reasonIncompleteQuery = string(eventjournal.ScanIncomplete)
 const historyHelp = "Search retained DNS replies and unanswered queries by observed time, client, resolver and name. DNS query history is recorded only when enabled in the DNS job."
 
 // NewHistory creates the process-owned store shared by the DNS job and its Logs Function.
-func NewHistory() *dnshistory.Store { return dnshistory.New() }
+func NewHistory() *dnshistory.Store { return dnshistory.NewIsolated() }
 
 func HistoryProvider(store *dnshistory.Store) funcapi.ProcessFunctionProvider {
 	return funcapi.ProcessFunctionProvider{
@@ -28,8 +28,31 @@ func HistoryProvider(store *dnshistory.Store) funcapi.ProcessFunctionProvider {
 				UpdateEvery: 10, RequireCloud: true, Tags: "logs", ResponseType: "logs", RawRequest: true,
 			}}
 		},
-		NewHandler: func() funcapi.MethodHandler { return newHistoryHandler(store) },
+		NewHandler: func() funcapi.MethodHandler { return historyProxy{store} },
 	}
+}
+
+// The plugin has no SDK handler. Only the companion opens the journal.
+type historyProxy struct{ store *dnshistory.Store }
+
+func (h historyProxy) MethodParams(context.Context, string) ([]funcapi.ParamConfig, error) {
+	return nil, nil
+}
+
+func (h historyProxy) Handle(_ context.Context, method string, _ funcapi.ResolvedParams) *funcapi.FunctionResponse {
+	return funcapi.NotFoundResponse(method)
+}
+
+func (h historyProxy) Cleanup(context.Context) {}
+
+func (h historyProxy) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
+	return historyResponse(h.store.Query(ctx, req))
+}
+
+func ServeHistoryQueries(ctx context.Context, conn net.Conn, session uint64, store *dnshistory.Store) error {
+	h := newHistoryHandler(store)
+	defer h.Cleanup(ctx)
+	return store.ServeQueries(ctx, conn, session, h.scan)
 }
 
 type historyLogsHandler interface {
@@ -62,29 +85,30 @@ func newHistoryHandler(store *dnshistory.Store) *historyHandler {
 	return &historyHandler{historyLogsHandler: logs, store: store}
 }
 
-func (h *historyHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
-	if req.Method != historyMethod {
-		return funcapi.NotFoundResponse(req.Method)
+func historyResponse(result dnshistory.QueryResult) *funcapi.FunctionResponse {
+	if result.Window {
+		raw := result.Response.RawResponse
+		coverage := raw["dns_coverage"].(dnshistory.Coverage)
+		describeHistoryCoverage(raw, coverage, result.Empty)
 	}
-	// Match the Agent's signed identity, same-Space and sensitive-data ACL,
-	// including when the raw handler is called directly through plugins.d.
-	const sensitiveAccess = 0x0013
-	mask, err := strconv.ParseUint(req.Permissions, 0, 64)
-	if err != nil || mask&sensitiveAccess != sensitiveAccess {
-		return funcapi.ErrorResponse(403, "Sensitive DNS history access is required.")
-	}
+	return result.Response
+}
 
+func (h *historyHandler) scan(ctx context.Context, req funcapi.RawMethodRequest) dnshistory.QueryResult {
 	view := h.store.QueryView()
 	if view == nil {
 		// The initial writer open can sweep overlapping legacy files. Wait
 		// for its inventory before accepting any page from the SDK.
-		h.store.Coverage(ctx, 0, 0)
+		initial := h.store.Coverage(ctx, 0, 0)
 		view = h.store.QueryView()
+		if view == nil {
+			return dnshistory.QueryResult{Response: unavailableHistory(initial)}
+		}
 	}
 	proof := h.store.Proof()
 	scan := eventjournal.ReadWithLiveMetadata(ctx, req, h.HandleRawWithFiles)
 	if scan.Response.Status == 503 {
-		return unavailableHistory(h.store.Coverage(ctx, 0, 0))
+		return dnshistory.QueryResult{Response: unavailableHistory(h.store.Coverage(ctx, 0, 0))}
 	}
 	after, end, ok := scan.Window()
 	if !ok {
@@ -92,7 +116,7 @@ func (h *historyHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodReq
 		if raw := scan.Response.RawResponse; raw["status"] == 503 {
 			raw["dns_coverage"] = dnshistory.Coverage{State: dnshistory.StateUnknown, Reason: reasonIncompleteQuery}
 		}
-		return scan.Response
+		return dnshistory.QueryResult{Response: scan.Response}
 	}
 	coverage := h.store.CoverageAt(ctx, after, end, proof)
 	refreshed := h.store.QueryView()
@@ -109,19 +133,26 @@ func (h *historyHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodReq
 		} else if issue == eventjournal.ScanUnverifiedFiles {
 			coverage.Reason = dnshistory.ReasonStorage
 		}
-		return funcapi.RawResponse(map[string]any{
+		return dnshistory.QueryResult{Response: funcapi.RawResponse(map[string]any{
 			"status":       503,
 			"errorMessage": issue.Message(),
 			"dns_coverage": coverage,
-		})
+		})}
 	case eventjournal.ScanIncomplete:
 		scan.Response.RawResponse["partial"] = true
 		if coverage.State == dnshistory.StateVerified {
 			coverage.State, coverage.Reason = dnshistory.StatePartial, reasonIncompleteQuery
 		}
 	}
-	describeHistoryCoverage(scan.Response.RawResponse, coverage, scan.EmptySearch())
-	return scan.Response
+	scan.Response.RawResponse["dns_coverage"] = coverage
+	return dnshistory.QueryResult{
+		Response: scan.Response,
+		Window:   true,
+		Empty:    issue == "" && scan.EmptySearch(),
+		After:    after,
+		Before:   end,
+		Proof:    proof,
+	}
 }
 
 func unavailableHistory(coverage dnshistory.Coverage) *funcapi.FunctionResponse {

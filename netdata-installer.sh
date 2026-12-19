@@ -2,7 +2,7 @@
 
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Next unused error code: I0019
+# Next unused error code: I0020
 
 export PATH="${PATH}:/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin"
 uniquepath() {
@@ -1129,6 +1129,12 @@ if [ "$(id -u)" -eq 0 ]; then
   fi
 
   if [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
+    nd_eventjournal="${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/nd-eventjournal"
+    if ! run chown "root:${NETDATA_GROUP}" "${nd_eventjournal}" ||
+       ! run chmod 0750 "${nd_eventjournal}"; then
+      fatal "Cannot install nd-eventjournal as root:${NETDATA_GROUP} mode 0750." I0019
+    fi
+
     # Debian's default perf policy requires CAP_SYS_ADMIN for kprobes. DNS opens a packet socket.
     ebpf_dev_plugin="${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ebpf-dev.plugin"
     if ! run chown "root:${NETDATA_GROUP}" "${ebpf_dev_plugin}" ||
