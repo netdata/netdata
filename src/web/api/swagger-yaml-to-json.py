@@ -27,14 +27,12 @@ TIMESTAMP_TAG = "tag:yaml.org,2002:timestamp"
 
 
 class StrictLoader(yaml.SafeLoader):
-    """
-    SafeLoader with plain JSON-like scalars, rejecting duplicate and non-string keys.
+    """SafeLoader with plain JSON-like scalars, rejecting duplicate and non-string keys."""
 
-    PyYAML follows YAML 1.1, where plain `yes`, `no`, `on`, `off`, `012`, `1:20` and
-    `2026-01-01` become booleans, numbers and dates. Here only `true`/`false`,
-    `null`/`~`, decimal integers and plain floats are typed; everything else
-    (including `0x10` and `0o12`) stays a string.
-    """
+    # PyYAML follows YAML 1.1, where plain `yes`, `no`, `on`, `off`, `012`, `1:20` and
+    # `2026-01-01` become booleans, numbers and dates. Here only `true`/`false`,
+    # `null`/`~`, decimal integers and plain floats are typed; everything else
+    # (including `0x10` and `0o12`) stays a string.
 
 
 StrictLoader.yaml_implicit_resolvers = {
