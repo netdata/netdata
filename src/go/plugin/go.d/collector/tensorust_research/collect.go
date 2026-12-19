@@ -60,7 +60,7 @@ func (c *Collector) scrape(ctx context.Context) (*sample, error) {
 	var result sample
 	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &result); err != nil {
 		if web.IsStatusCode(err, http.StatusTooManyRequests) || web.IsStatusCode(err, http.StatusServiceUnavailable) {
-			return nil, errors.New("public research feed temporarily unavailable; retry at the next collection")
+			return nil, errors.New("public research feed temporarily unavailable (rate limited or upstream unavailable)")
 		}
 		return nil, errors.New("public research request failed")
 	}

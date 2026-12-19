@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 type Config struct {
@@ -18,7 +19,8 @@ type Config struct {
 }
 
 func publicField(value string, max int) bool {
-	return strings.TrimSpace(value) != "" && len(value) <= max && !strings.ContainsFunc(value, unicode.IsControl)
+	return strings.TrimSpace(value) != "" && utf8.ValidString(value) &&
+		utf8.RuneCountInString(value) <= max && !strings.ContainsFunc(value, unicode.IsControl)
 }
 
 func (c *Collector) validateConfig() error {

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -105,6 +106,20 @@ func TestCollector_RequiresExplicitSource(t *testing.T) {
 	require.Error(t, c.Init(t.Context()))
 	c.Source = "instagram-posts"
 	require.Error(t, c.Init(t.Context()))
+}
+
+func TestCollector_PublicFieldsUseCharacterLimit(t *testing.T) {
+	c := New()
+	c.Source = "linkedin-jobs"
+	c.Location = "United States"
+	c.Keywords = strings.Repeat("工", 100)
+	require.NoError(t, c.validateConfig())
+	c.Keywords += "工"
+	require.Error(t, c.validateConfig())
+	c.Keywords = strings.Repeat("a", 101)
+	require.Error(t, c.validateConfig())
+	c.Keywords = "engineer\nanalyst"
+	require.Error(t, c.validateConfig())
 }
 
 func TestCollector_Artifacts(t *testing.T) {
