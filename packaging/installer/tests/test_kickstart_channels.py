@@ -10,11 +10,12 @@ import unittest
 SCRIPT = Path(__file__).resolve().parents[1] / 'kickstart.sh'
 SOURCE = SCRIPT.read_text()
 FUNCTION_NAMES = (
-    'release_channel_for_version', 'main', 'parse_args', 'try_package_install',
+    'release_channel_for_version', 'adjust_release_channel_for_version', 'main', 'parse_args', 'try_package_install',
     'configure_native_package_manager', 'common_rpm_opts', 'common_dnf_opts',
     'cleanup_apt_state', 'cleanup_dnf_state', 'cleanup_zypper_state', 'netdata_avail_check',
     'set_static_archive_urls', 'set_source_archive_urls',
-    'save_release_channel', 'install_on_linux',
+    'save_release_channel', 'install_on_linux', 'validate_version_pin_conflicts',
+    'set_default_auto_update', 'resolve_major_version',
 )
 FUNCTIONS = '\n'.join(re.search(r'^' + name + r'\(\) \{\n.*?^}', SOURCE, re.M | re.S).group()
                       for name in FUNCTION_NAMES)
@@ -90,6 +91,31 @@ prepare_offline_install_source() { [ "$SELECTED_RELEASE_CHANNEL" = preview ] || 
 deferred_warnings() { :; }
 main
 ''')
+
+    def test_resolved_major_version_channel_is_used_for_urls_and_offline_channel(self):
+        self.shell('''
+INSTALL_VERSION=
+INSTALL_MAJOR_VERSION=2
+INSTALL_MAJOR_VERSION_RESOLVED=0
+SELECTED_RELEASE_CHANNEL=nightly
+ACTION=prepare-offline
+NETDATA_AUTO_UPDATES=default
+NETDATA_OFFLINE_INSTALL_SOURCE=
+handle_major_version() { INSTALL_VERSION=2.12.3; }
+check_for_remote_file() { return 0; }
+prepare_offline_install_source() {
+  echo "$SELECTED_RELEASE_CHANNEL" > channel
+  set_static_archive_urls "$SELECTED_RELEASE_CHANNEL"
+  echo "$NETDATA_STATIC_ARCHIVE_URL_PREFIX" > artifact-prefix
+}
+deferred_warnings() { :; }
+main
+''')
+        self.assertEqual((self.root / 'channel').read_text().strip(), 'stable')
+        self.assertEqual((self.root / 'artifact-prefix').read_text().strip(),
+                         'https://artifacts.netdata.cloud/stable/v2.12.3')
+        (self.root / 'channel').unlink()
+        (self.root / 'artifact-prefix').unlink()
 
     def native_install(self, distro, version_id, codename, channel, install_version):
         """Run try_package_install; returns its summary lines, the package manager calls and the checked URLs."""
