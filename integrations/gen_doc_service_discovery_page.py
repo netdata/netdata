@@ -218,7 +218,7 @@ services:
             },
             {
                 "name": "Multiple jobs",
-                "description": "This local-listener rule emits Unix-socket and TCP MySQL jobs in order:\n\n  ```yaml\n  - id: mysql\n    match: '{{ or (eq .Port \"3306\") (eq .Comm \"mysqld\") }}'\n    config_template: |\n      {{ job \"name\" \"local\" \"dsn\" \"netdata@unix(/var/run/mysqld/mysqld.sock)/\" }}\n      {{ job \"name\" \"local\" \"dsn\" (printf \"netdata@tcp(%s)/\" .Address) }}\n  ```",
+                "description": "This local-listener rule emits Unix-socket and TCP MySQL jobs in order:\n\n  ```yaml\n  - id: mysql\n    match: '{{ or (eq .Port \"3306\") (and (eq .Comm \"mysqld\" \"mariadbd\") (not (eq .Port \"33060\" \"33061\" \"33062\"))) }}'\n    config_template: |\n      {{ job \"name\" \"local\" \"dsn\" \"netdata@unix(/var/run/mysqld/mysqld.sock)/\" }}\n      {{ job \"name\" \"local\" \"dsn\" (printf \"netdata@tcp(%s)/\" .Address) }}\n  ```",
             },
             {
                 "name": "Legacy YAML templates",

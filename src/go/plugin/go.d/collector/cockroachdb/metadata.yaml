@@ -68,7 +68,7 @@ modules:
             The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates jobs automatically:
 
             - The `net_listeners` discoverer matches a process named `cockroach` that listens on TCP port 8080, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
-            - The `docker` discoverer matches containers with a `cockroachdb/cockroach` image, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
+            - The `docker` discoverer matches containers with a `cockroachdb/cockroach` image that expose port 8080, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
 
             These jobs work with insecure clusters. A secure cluster redirects them to HTTPS, and they fail unless the Netdata host trusts the certificate authority (CA) of the cluster. The Functions also need a connection that only you can set. In both cases, add a job of your own.
         limits:
