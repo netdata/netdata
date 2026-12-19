@@ -127,8 +127,7 @@ void query_target_detailed_objects_tree(BUFFER *wb, RRDR *r, RRDR_OPTIONS option
                         buffer_json_member_add_object(wb, rrdinstance_acquired_id(ria));
                         buffer_json_member_add_string(wb, JSKEY(name), query_instance_name(qi));
                         buffer_json_member_add_time_t(wb, JSKEY(update_every), rrdinstance_acquired_update_every(ria));
-                        // fresh, not query_instance_labels(): the labels of the instance as they are now
-                        RRDINSTANCE_LABELS_REF lref = rrdinstance_labels_acquire_cached(ria, &qi->rsa);
+                        RRDINSTANCE_LABELS_REF lref = query_instance_labels_acquire(qi);
                         if(lref.labels) {
                             buffer_json_member_add_object(wb, "labels");
                             rrdlabels_to_buffer_json_members(lref.labels, wb);

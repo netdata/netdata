@@ -830,11 +830,19 @@ static inline void query_instance_strings_free(QUERY_INSTANCE *qi) {
 
 RRDLABELS *query_instance_labels(QUERY_INSTANCE *qi) {
     if(!qi->labels_acquired) {
-        qi->labels = rrdinstance_labels_acquire_cached(qi->ria, &qi->rsa);
+        qi->labels = rrdinstance_labels_acquire_held(qi->ria, qi->rsa, NULL);
         qi->labels_acquired = true;
     }
 
     return qi->labels.labels;
+}
+
+// The labels of the instance as they are now (not the ones query_instance_labels() keeps for the query), for one use:
+// release them with rrdinstance_labels_release(). Reuses the chart the query holds for the instance, or the one its
+// kept labels hold: once a chart is deleted the instance cache lets it go, but the kept labels still defer the
+// handover of its labels to the instance.
+RRDINSTANCE_LABELS_REF query_instance_labels_acquire(QUERY_INSTANCE *qi) {
+    return rrdinstance_labels_acquire_held(qi->ria, qi->rsa, qi->labels.rsa);
 }
 
 // The chart of the instance, looked up once and kept until the instance is released (re-validated on every call).

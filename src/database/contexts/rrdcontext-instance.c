@@ -31,6 +31,11 @@ STRING *rrdinstance_acquired_units_dup(RRDINSTANCE_ACQUIRED *ria) {
     return units;
 }
 
+// the chart and the instance are linked to each other (see rrdinstance_rrdset_acquire() for why both sides)
+static inline bool rrdinstance_rrdset_linked(RRDINSTANCE_ACQUIRED *ria, RRDINSTANCE *ri, RRDSET *st) {
+    return rrdinstance_rrdset_atomic_load(ri) == st && st->rrdcontexts.rrdinstance == ria;
+}
+
 // An instance's labels are its chart's while it is linked to one, and its own once archived.
 // The chart's labels are destroyed with the chart, so they are handed out with a reference on it.
 // The instance's own set lives as long as the instance, which the caller holds: it is created with the
@@ -69,13 +74,21 @@ RRDINSTANCE_LABELS_REF rrdinstance_acquired_labels_acquire(RRDINSTANCE_ACQUIRED 
     }
 }
 
-// rrdinstance_acquired_labels_acquire(), for a caller that holds the instance's chart in *cache
-// (see rrdinstance_rrdset_cached()): a linked chart's labels come with a reference of their own on it, so they
-// outlive any later change of *cache
-RRDINSTANCE_LABELS_REF rrdinstance_labels_acquire_cached(RRDINSTANCE_ACQUIRED *ria, RRDSET_ACQUIRED **cache) {
-    RRDSET *st = rrdinstance_rrdset_cached(ria, cache);
-    if(st)
-        return (RRDINSTANCE_LABELS_REF){ .rsa = rrdset_acquired_dup(*cache), .labels = st->rrdlabels };
+// rrdinstance_acquired_labels_acquire(), reusing a chart the caller already holds (in a cache, see
+// rrdinstance_rrdset_cached(), or in labels it keeps) instead of looking it up: the first of the held charts still
+// linked to the instance gives the labels, with a reference of its own on it. Either may be NULL; neither is changed.
+// A held chart gives its labels while it is linked even if it has been deleted meanwhile (its host archived, or the
+// chart freed): a holder's reference is what defers the delete callback that would hand these labels over to the
+// instance, so the instance has none of its own to give yet.
+RRDINSTANCE_LABELS_REF rrdinstance_labels_acquire_held(RRDINSTANCE_ACQUIRED *ria, RRDSET_ACQUIRED *held1, RRDSET_ACQUIRED *held2) {
+    RRDINSTANCE *ri = rrdinstance_acquired_value(ria);
+    RRDSET_ACQUIRED *held[] = { held1, held2 };
+
+    for(size_t i = 0; i < _countof(held); i++) {
+        RRDSET *st = rrdset_acquired_to_rrdset(held[i]);
+        if(st && rrdinstance_rrdset_linked(ria, ri, st))
+            return (RRDINSTANCE_LABELS_REF){ .rsa = rrdset_acquired_dup(held[i]), .labels = st->rrdlabels };
+    }
 
     return rrdinstance_acquired_labels_acquire(ria);
 }
@@ -95,10 +108,6 @@ void rrdinstance_labels_release(RRDINSTANCE_LABELS_REF *ref) {
 // context, rrdinstance_from_rrdset() links the new instance to the chart before the chart to it, and points
 // the chart to the new instance before it unlinks the old one, so either side alone briefly accepts an
 // instance the chart is not (or no longer) linked with. The chart side is only compared, never dereferenced.
-static inline bool rrdinstance_rrdset_linked(RRDINSTANCE_ACQUIRED *ria, RRDINSTANCE *ri, RRDSET *st) {
-    return rrdinstance_rrdset_atomic_load(ri) == st && st->rrdcontexts.rrdinstance == ria;
-}
-
 RRDSET_ACQUIRED *rrdinstance_rrdset_acquire(RRDINSTANCE_ACQUIRED *ria) {
     RRDINSTANCE *ri = rrdinstance_acquired_value(ria);
 

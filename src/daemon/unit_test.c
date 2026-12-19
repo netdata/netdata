@@ -2275,7 +2275,7 @@ static int test_rrdinstance_rrdset_cached_follows_the_instance(void) {
     CHART_CACHE_CHECK(rrdinstance_rrdset_cached(ria, &cache) == st && cache == held, "the held chart was not reused");
     CHART_CACHE_CHECK(!CHART_LOOKUPS_COUNTED || chart_lookups() - lookups == 1, "reusing the held chart looked it up again");
 
-    RRDINSTANCE_LABELS_REF lref = rrdinstance_labels_acquire_cached(ria, &cache);
+    RRDINSTANCE_LABELS_REF lref = rrdinstance_labels_acquire_held(ria, cache, NULL);
     CHART_CACHE_CHECK(lref.labels == st->rrdlabels && lref.rsa == held, "the labels are not the held chart's");
     CHART_CACHE_CHECK(dictionary_acquired_item_references((DICTIONARY_ITEM *)held) == refs + 1,
                       "the labels do not hold a reference of their own");
@@ -2284,6 +2284,15 @@ static int test_rrdinstance_rrdset_cached_follows_the_instance(void) {
                       "releasing the labels did not release their reference");
     CHART_CACHE_CHECK(!CHART_LOOKUPS_COUNTED || chart_lookups() - lookups == 1, "the labels looked the chart up again");
     CHART_CACHE_CHECK(rrdset_last_accessed_time_s(st) == 1, "the cache touched last_accessed");
+
+    // the chart side of the link: while a chart changes context it points to its new instance before the old
+    // instance lets go of it (rrdinstance_from_rrdset()), and must not be reused for the old one then
+    RRDINSTANCE_ACQUIRED *linked = st->rrdcontexts.rrdinstance;
+    st->rrdcontexts.rrdinstance = NULL;
+    CHART_CACHE_CHECK(rrdinstance_rrdset_cached(ria, &cache) == NULL && cache == NULL,
+                      "the chart was reused while it points to another instance");
+    st->rrdcontexts.rrdinstance = linked;
+    CHART_CACHE_CHECK(rrdinstance_rrdset_cached(ria, &cache) == st && cache == held, "the chart was not found again");
 
     // the chart moves to another context: it is no longer this instance's chart
     RRDSET *st2 = rrdset_create_localhost(
@@ -2295,7 +2304,7 @@ static int test_rrdinstance_rrdset_cached_follows_the_instance(void) {
     CHART_CACHE_CHECK(dictionary_acquired_item_references((DICTIONARY_ITEM *)held) == refs - 1,
                       "the chart of the old instance was not released");
 
-    lref = rrdinstance_labels_acquire_cached(ria, &cache);
+    lref = rrdinstance_labels_acquire_held(ria, cache, NULL);
     CHART_CACHE_CHECK(lref.rsa == NULL && cache == NULL, "the labels of the old instance hold the moved chart");
     rrdinstance_labels_release(&lref);
     rrdinstance_release(ria);
@@ -2305,9 +2314,36 @@ static int test_rrdinstance_rrdset_cached_follows_the_instance(void) {
     ria = rrdinstance_acquired_dup(st->rrdcontexts.rrdinstance);
     CHART_CACHE_CHECK(rrdinstance_rrdset_cached(ria, &cache) == st && cache, "the moved chart was not found");
     rrdset_free(st);
+    lref = rrdinstance_labels_acquire_held(ria, cache, NULL);
+    CHART_CACHE_CHECK(lref.labels == st->rrdlabels && lref.rsa == cache,
+                      "the labels of a deleted chart we hold, still linked to the instance, were not given");
     CHART_CACHE_CHECK(rrdinstance_rrdset_cached(ria, &cache) == NULL && cache == NULL,
                       "a deleted chart was reused");
+
+    // the cache let it go, but the labels still hold the chart: its labels can be given again from that reference
+    RRDINSTANCE_LABELS_REF lref2 = rrdinstance_labels_acquire_held(ria, cache, lref.rsa);
+    CHART_CACHE_CHECK(lref2.labels == st->rrdlabels, "the labels of a deleted chart held by labels were not given");
+    rrdinstance_labels_release(&lref2);
+
+    // re-created with the same id (the deleted one still held by the labels): the new chart takes the instance
+    // over and is found for it
+    RRDSET *st3 = rrdset_create_localhost(
+        "netdata", "unittest-chart-cache", NULL, "netdata", "unittest.chart_cache_b",
+        "Unit Testing", "x", "unittest", NULL, 1, nd_profile.update_every, RRDSET_TYPE_LINE);
+    CHART_CACHE_CHECK(rrdinstance_rrdset_cached(ria, &cache) == st3 && cache, "the re-created chart was not found");
+
+    // the old chart, no longer the instance's, does not hide the one that is
+    lookups = chart_lookups();
+    lref2 = rrdinstance_labels_acquire_held(ria, lref.rsa, cache);
+    CHART_CACHE_CHECK(lref2.labels == st3->rrdlabels && lref2.rsa == cache,
+                      "a held chart that is no longer the instance's hid the one that is");
+    CHART_CACHE_CHECK(!CHART_LOOKUPS_COUNTED || chart_lookups() == lookups, "the labels of a held chart were looked up");
+    rrdinstance_labels_release(&lref2);
+    rrdinstance_labels_release(&lref);
+    rrdset_acquired_release(cache);
+    cache = NULL;
     rrdinstance_release(ria);
+    rrdset_free(st3);
 
     dictionary_garbage_collect(localhost->rrdset_root_index_name);
     dictionary_garbage_collect(localhost->rrdset_root_index);
@@ -2359,8 +2395,10 @@ static int test_query_target_looks_each_chart_up_once(void) {
         size_t lookups = chart_lookups();
         QUERY_TARGET *qt = query_target_create(&request);
         QT_CHART_CHECK(qt && qt->instances.used == 1 && qt->query.used == 1, "the chart was not queried");
-        if(!qt || qt->instances.used != 1)
+        if(!qt || qt->instances.used != 1) {
+            query_target_release(qt);
             continue;
+        }
 
         QUERY_INSTANCE *qi = query_instance(qt, 0);
         QT_CHART_CHECK(!CHART_LOOKUPS_COUNTED || chart_lookups() - lookups == 1, "building the query did not look the chart up once");
@@ -2371,11 +2409,13 @@ static int test_query_target_looks_each_chart_up_once(void) {
 
         lookups = chart_lookups();
         QT_CHART_CHECK(query_instance_labels(qi) == st->rrdlabels, "the labels are not the chart's");
+        QT_CHART_CHECK(version >= 2 || qi->rsa == NULL, "reading the labels made a v1 query keep the chart");
         QT_CHART_CHECK(query_instance_rrdset(qi) == st, "the instance chart is not the chart");
-        QT_CHART_CHECK(!CHART_LOOKUPS_COUNTED || chart_lookups() - lookups == (version >= 2 ? 0 : 1),
+        // v1 holds no chart, so the labels and the chart are looked up once each
+        QT_CHART_CHECK(!CHART_LOOKUPS_COUNTED || chart_lookups() - lookups == (version >= 2 ? 0 : 2),
                        "the labels and the chart were not served from the query's reference");
 
-        // now the instance keeps the chart in every version, and its labels hold one more reference
+        // the instance keeps the chart now in every version (the test asked for it), its labels hold one more
         probe = rrdset_acquire(localhost, rrdset_id(st));
         size_t now_refs = dictionary_acquired_item_references((DICTIONARY_ITEM *)probe) - 1;
         rrdset_acquired_release(probe);
