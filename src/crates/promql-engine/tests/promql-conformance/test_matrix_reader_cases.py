@@ -10,7 +10,7 @@ from matrix_reader_cases import cases
 class MatrixReaderCasesTests(unittest.TestCase):
     def test_profiles_and_distinct_complete_rosters(self):
         ids = set()
-        for roster, count in (("ordinary", 1826), ("clipped", 370), ("timestamp", 376)):
+        for roster, count in (("ordinary", 1832), ("clipped", 370), ("timestamp", 376)):
             rows = cases(roster)
             self.assertEqual(len(rows), count)
             self.assertEqual(len({row["request"]["id"] for row in rows}), count)

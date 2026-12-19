@@ -14105,6 +14105,259 @@ fn aggregate_parameter_and_extended_windows_stop_on_later_ticks_when_cancelled()
 
 // Expected bits: the pinned Prometheus oracle (`oracle --cases`) on the same series.
 #[test]
+fn aggregations_of_windows_fixed_with_at_but_not_wrapped_call_their_function_on_every_tick() {
+    fn p_sample(index: usize) -> Sample {
+        let value = [1.0, 3.0, 4.0, 8.0][index];
+        Sample {
+            value: SampleValue::Float(value),
+            ..crate::test_storage::counter(index)
+        }
+    }
+    let control = Control::default();
+    let engine = Engine::default();
+    let mut options = EngineOptions::default();
+    options.parser.extended_range_selectors = true;
+    // Go wraps neither an aggregation parameter nor an @-unsafe call such as predict_linear: it
+    // reads the matrix at the first tick and calls the function on every tick, so a rate
+    // measures its range, and predict_linear predicts, from each tick.
+    let body = r#"(counter_total{instance="0"} * 0 or counter_total{instance="1"} * 0 + 10)"#;
+    let rate = format!("quantile(scalar(sum(rate(p[2s] @ 3))) / 10, {body})");
+    let predict = "sum(predict_linear(p[2s] @ 3, 1))".to_string();
+    let info = &[AnnotationKind::PossibleNonCounter][..];
+    for (source, request, expected, notes, statistics) in [
+        (
+            rate.clone(),
+            range(3000, 5000, 1000),
+            &[
+                (3000, 0x3ff0_0000_0000_0000),
+                (4000, 0x3ff0_0000_0000_0000),
+                (5000, 0x3fd0_0000_0000_0000),
+            ][..],
+            info,
+            (12, 10),
+        ),
+        // Ticks before the @ time call the function too.
+        (
+            rate.clone(),
+            range(1000, 3000, 1000),
+            &[
+                (1000, 0x3ff0_0000_0000_0000),
+                (2000, 0x3ff0_0000_0000_0000),
+                (3000, 0x3fd0_0000_0000_0000),
+            ][..],
+            info,
+            (12, 8),
+        ),
+        (
+            rate.clone(),
+            QueryRequest::Instant { time_ms: 4000 },
+            &[(4000, 0x3ff0_0000_0000_0000)][..],
+            info,
+            (4, 10),
+        ),
+        (
+            format!("quantile(scalar(max(sum_over_time(p[2s] @ 3))) / 100, {body})"),
+            range(3000, 5000, 1000),
+            &[
+                (3000, 0x3fe6_6666_6666_6667),
+                (4000, 0x3fe6_6666_6666_6667),
+                (5000, 0x3fe6_6666_6666_6667),
+            ][..],
+            &[][..],
+            (12, 10),
+        ),
+        // The anchored range leaves the matrix at the last tick: no sample, a NaN quantile.
+        (
+            format!("quantile(scalar(sum(rate(p[2s] anchored @ 3))) / 10, {body})"),
+            range(3000, 5000, 1000),
+            &[
+                (3000, 0x3ff8_0000_0000_0000),
+                (4000, 0x3fe0_0000_0000_0000),
+                (5000, 0x7ff8_0000_0000_0001),
+            ][..],
+            &[
+                AnnotationKind::PossibleNonCounter,
+                AnnotationKind::InvalidQuantile,
+            ][..],
+            (15, 11),
+        ),
+        (
+            predict.clone(),
+            range(3000, 5000, 1000),
+            &[
+                (3000, 0x4014_0000_0000_0000),
+                (4000, 0x4018_0000_0000_0000),
+                (5000, 0x401c_0000_0000_0000),
+            ][..],
+            &[][..],
+            (6, 2),
+        ),
+        (
+            predict.clone(),
+            range(1000, 3000, 1000),
+            &[
+                (1000, 0x4008_0000_0000_0000),
+                (2000, 0x4010_0000_0000_0000),
+                (3000, 0x4014_0000_0000_0000),
+            ][..],
+            &[][..],
+            (6, 2),
+        ),
+    ] {
+        let query = engine
+            .compile(source.as_bytes(), options, &control)
+            .unwrap();
+        for page in [1, 17, 1024] {
+            let mut provider = FixtureProvider::new(4, page, 3);
+            provider.series[2].labels[0].1 = b"p".to_vec();
+            provider.series[2].source.sample = p_sample;
+            let (answer, work, account) = collect_with_account(&query, &provider, request);
+            assert_eq!(answer.series.len(), 1, "{source}");
+            assert_eq!(floats(&answer.series[0]), expected, "{source}");
+            let kinds: Vec<_> = answer.annotations.iter().map(|note| note.kind).collect();
+            assert_eq!(kinds.len(), notes.len(), "{source}");
+            assert!(notes.iter().all(|kind| kinds.contains(kind)), "{source}");
+            let samples = work.statistics.samples;
+            assert_eq!(
+                (samples.total_queryable_samples, samples.samples_read),
+                statistics,
+                "{source}"
+            );
+            // The series share their counters: one cursor per body series, and one window
+            // reader, read once and replayed from memory on later ticks.
+            let counters = &provider.series[2].source.counters;
+            assert_eq!(
+                counters.opened.load(Ordering::Relaxed),
+                if source.starts_with("sum") { 1 } else { 3 },
+                "{source}"
+            );
+            drop(answer);
+            account.snapshot().assert_memory_released();
+        }
+    }
+    // A provider failure on the second member's read, after the first member's first tick. The
+    // first member is drained through the last tick before the error wins: its 2 samples on
+    // each of the 3 ticks are the failure's units. They already count every tick, so they are
+    // not multiplied by the tick count as the one value of a step-invariant window is.
+    let query = engine
+        .compile(
+            b"quantile(scalar(sum(rate(counter_total[2s] @ 3))) / 10, p)",
+            options,
+            &control,
+        )
+        .unwrap();
+    for page in [1, 17] {
+        let mut provider = FixtureProvider::new(4, page, 3);
+        provider.series[2].labels[0].1 = b"p".to_vec();
+        provider.series[2].source.sample = p_sample;
+        // The page that holds the window's sample at 3 s.
+        provider.series[1].source.fail_position = Some(2 / page);
+        let account = engine.accounting.query();
+        let report =
+            query.collect_reported_in(&provider, range(3000, 5000, 1000), &control, &account);
+        assert!(
+            matches!(&report.result, Err(ExecutionError::Evaluation(
+                EvaluationError::Storage(StorageError::Provider(message))
+            )) if message.as_ref() == b"injected page failure"),
+            "page {page}"
+        );
+        assert_eq!(
+            report
+                .observations
+                .statistics
+                .samples
+                .total_queryable_samples,
+            6,
+            "page {page}"
+        );
+        provider.assert_closed();
+        drop(report);
+        account.snapshot().assert_memory_released();
+    }
+    drop(query);
+    // The calls on later ticks stop when cancelled, and the kept windows do not grow with the
+    // number of ticks.
+    fn p_long(index: usize) -> Sample {
+        Sample {
+            value: SampleValue::Float((index * index) as f64),
+            ..crate::test_storage::counter(index)
+        }
+    }
+    let request = range(3000, 202_000, 1000);
+    for source in [
+        format!("quantile(scalar(sum(rate(p[50s] @ 100))) / 10, {body})"),
+        format!("quantile(scalar(sum(rate(p[50s] anchored @ 100))) / 10, {body})"),
+        "sum(predict_linear(p[50s] @ 100, 1))".to_string(),
+    ] {
+        for page in [1, 17, 1024] {
+            let engine = Engine::default();
+            let query = engine
+                .compile(source.as_bytes(), options, &Control::default())
+                .unwrap();
+            let mut provider = FixtureProvider::new(400, page, 3);
+            provider.series[2].labels[0].1 = b"p".to_vec();
+            provider.series[2].source.sample = p_long;
+            let peak = |request| {
+                let (answer, work) = collect(&query, &provider, request);
+                assert!(!answer.series.is_empty(), "{source}");
+                [MemoryKind::Workspace, MemoryKind::ProviderHeld]
+                    .map(|kind| work.memory[kind as usize].peak)
+            };
+            assert_eq!(
+                peak(range(3000, 5000, 1000)),
+                peak(request),
+                "{source}, page {page}"
+            );
+            let complete = query.collect_reported(&provider, request, &Control::default());
+            assert!(complete.result.is_ok(), "{source}");
+            let work = complete.observations.work;
+            let samples = complete
+                .observations
+                .statistics
+                .samples
+                .total_queryable_samples;
+            drop(complete);
+            for remaining in [work / 2, work * 3 / 4] {
+                let control = Control::default();
+                let account = engine.accounting.query();
+                let report = crate::test_storage::interrupt_after_work(
+                    &account,
+                    &control,
+                    remaining,
+                    || query.collect_reported_in(&provider, request, &control, &account),
+                );
+                assert!(
+                    matches!(
+                        &report.result,
+                        Err(ExecutionError::Evaluation(
+                            EvaluationError::Interrupted(crate::storage::Interrupted::Cancelled)
+                                | EvaluationError::Storage(StorageError::Interrupted(
+                                    crate::storage::Interrupted::Cancelled
+                                ))
+                        ))
+                    ),
+                    "{source}, page {page}"
+                );
+                // Some ticks completed, and the rest did not run.
+                let reached = report
+                    .observations
+                    .statistics
+                    .samples
+                    .total_queryable_samples;
+                assert!(0 < reached && reached < samples, "{source}, page {page}");
+                provider.assert_closed();
+                drop(report);
+                account.snapshot().assert_memory_released();
+            }
+            drop(query);
+            engine.accounting.snapshot().assert_memory_released();
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+// Expected bits: the pinned Prometheus oracle (`oracle --cases`) on the same series.
+#[test]
 fn step_invariant_aggregates_refuse_parameter_windows_on_several_ticks() {
     fn p_sample(index: usize) -> Sample {
         let value = [1.0, 3.0, 4.0, 8.0][index];
@@ -14150,11 +14403,43 @@ fn step_invariant_aggregates_refuse_parameter_windows_on_several_ticks() {
             range(3000, 5000, 1000),
             refused,
         ),
+        // An aggregation over the window below a subquery would call its function on every
+        // tick of the subquery's own clock, where Go calls it once: refused, also on one request
+        // tick and for predict_linear.
+        (
+            "topk(scalar(max_over_time(sum(rate(p[2s] @ 3))[2s:1s])) + 1, vector(1))".to_owned(),
+            range(3000, 5000, 1000),
+            refused,
+        ),
+        (
+            "topk(scalar(max_over_time(sum(rate(p[2s] @ 3))[2s:1s])) + 1, vector(1))".to_owned(),
+            QueryRequest::Instant { time_ms: 4000 },
+            refused,
+        ),
+        (
+            "topk(scalar(max_over_time(sum(predict_linear(p[2s] @ 3, 1))[2s:1s])), counter_total @ 4)"
+                .to_owned(),
+            range(3000, 5000, 1000),
+            refused,
+        ),
         // One tick evaluates the parameter once, as Go does.
         (
             format!("topk({k}, vector(1))"),
             QueryRequest::Instant { time_ms: 4000 },
             Some(&[&[(4000, 0x3ff0_0000_0000_0000)][..]][..]),
+        ),
+        // Without a subquery the aggregation over the window shares its owner's single tick:
+        // it is evaluated once and repeated, as Go does.
+        (
+            "topk(scalar(sum(rate(p[2s] @ 3))) + 1, vector(1))".to_owned(),
+            range(3000, 5000, 1000),
+            Some(
+                &[&[
+                    (3000, 0x3ff0_0000_0000_0000),
+                    (4000, 0x3ff0_0000_0000_0000),
+                    (5000, 0x3ff0_0000_0000_0000),
+                ][..]][..],
+            ),
         ),
         // The same subquery in a parameter of an aggregation that is not step-invariant.
         (

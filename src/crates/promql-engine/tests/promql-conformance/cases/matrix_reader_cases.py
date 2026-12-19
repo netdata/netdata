@@ -334,6 +334,27 @@ def ordinary_cases():
             ),
             mode="range",
         )
+    # predict_linear is @-unsafe, so Go does not wrap the aggregation: it reads the matrix once
+    # and predicts from every step.
+    for ident, expression in (
+        ("fixed-at-sum", "sum(predict_linear(m[500ms] @1,2))"),
+        ("fixed-at-sum-by", "sum by(z)(predict_linear(m[500ms] @1,2))"),
+    ):
+        add(
+            "predict_linear:" + ident,
+            expression,
+            points([600, 1000, 2000]),
+            fault(
+                "unexpected-fixed-refetch", seek_targets=[1000, 1500], next_times=[2000]
+            ),
+            mode="range",
+        )
+    add(
+        "predict_linear:fixed-later-sum",
+        "max(predict_linear(m[500ms] @1.5,2))",
+        points([600, 1000, 1200, 1500, 2000]),
+        mode="range",
+    )
     assert len({r["request"]["id"] for r in inputs}) == len(inputs)
     return inputs
 

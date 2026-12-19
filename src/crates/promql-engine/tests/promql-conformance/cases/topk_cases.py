@@ -136,7 +136,16 @@ def cases():
                  f"{operator}(scalar(rate(p[2s] @start()))+2,m)",
                  f"{operator}(scalar(increase(p[2s] @end()))+2,m)",
                  f"{operator}(scalar(sum(rate(p[2s] @end())))+2,m)",
-                 f"{operator}(scalar(deriv(p[3s] @end() offset 1s))+2,m)"),
+                 f"{operator}(scalar(deriv(p[3s] @end() offset 1s))+2,m)",
+                 # An aggregation over an @ matrix calls its function on every step over that matrix.
+                 f"{operator}(scalar(sum(rate(p[2s] @0)))+2,m)",
+                 f"{operator}(scalar(max(sum_over_time(p[2s] @1)))/2,m)",
+                 f"{operator}(scalar(count(rate(p[2s] @0)))+1,m)",
+                 f"{operator}(scalar(sum(rate(p[2s] anchored @0)))+2,m)",
+                 f"{operator}(scalar(sum(predict_linear(p[2s] @0,1)))/4,m)",
+                 f"{operator}(scalar(avg(delta(p[2s] @2)))+2,m)",
+                 f"{operator}(scalar(sum(histogram_sum(rate(h[2s] @0))))+1,m)",
+                 f"{operator}(scalar(max(increase(p[3s] @1 offset 1s)))+2,m)"),
                 windows=windows, profiles=("upstream-tests",))
         else:
             add("parameter-window-" + operator, ordinary + clock,

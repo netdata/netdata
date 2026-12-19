@@ -2784,6 +2784,7 @@ impl<'q> Graph<'q> {
                     fixed: copies.map(|copies| FixedRaw {
                         lookup_ms: schedule.start_ms,
                         copies,
+                        per_tick: false,
                     }),
                     map_grid: grid,
                     schedule: WindowSchedule {
@@ -3072,7 +3073,7 @@ impl<'q> Graph<'q> {
         }
         let fixed = binary_leaf.as_ref().map_or(
             // A subquery plan marks the whole range call fixed only after checking its arguments.
-            plan.fixed.is_some()
+            plan.fixed.is_some_and(|fixed| !fixed.per_tick)
                 && (subquery_leaf.is_some() || plan.parameter_nodes.iter().all(Option::is_none)),
             |_| binary_fixed,
         );
@@ -3517,6 +3518,7 @@ impl<'q> Graph<'q> {
                 || FixedRaw {
                     lookup_ms: average.clock.end(grid.start_ms),
                     copies: grid.steps().expect("validated parent grid"),
+                    per_tick: false,
                 },
             ),
             map_grid: grid,

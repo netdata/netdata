@@ -114,14 +114,14 @@ ROWS = [
     Row("mad", "mad_cases", ("cases",), **SCRIPTED | {"ordered": mad_order}, cases=2248),
     Row("count_values", "count_values_cases", ("cases",), **SCRIPTED | {"ordered": False},
         construction_errors=False, cases=796),
-    Row("topk", "topk_cases", ("cases",), **SCRIPTED, construction_errors=False, cases=3610),
+    Row("topk", "topk_cases", ("cases",), **SCRIPTED, construction_errors=False, cases=3634),
     Row("quantile_aggregate", "quantile_aggregate_cases", ("cases",), **SCRIPTED, construction_errors=False,
-        cases=3585),
+        cases=3597),
     Row("limit", "limit_cases", ("cases",), arguments=sampler, inputs=("ratio_sampler",),
-        **SCRIPTED, construction_errors=False, cases=2330),
+        **SCRIPTED, construction_errors=False, cases=2378),
     *(Row(f"matrix_reader[{roster}]", "matrix_reader_cases", ("cases",), arguments=lambda _, r=roster: (r,),
           **SCRIPTED, cases=cases)
-      for roster, cases in {"zero": 220, "ordinary": 1826, "clipped": 370, "timestamp": 376}.items()),
+      for roster, cases in {"zero": 220, "ordinary": 1832, "clipped": 370, "timestamp": 376}.items()),
     *(Row(f"native_matrix[{panel}]", "native_matrix_cases", ("cases",), arguments=lambda _, p=panel: (p,),
           **SCRIPTED, **matrix_panel(panel), cases=cases)
       for panel, cases in {"unvisited-primary": 1512, "unvisited-supplement": 1044, "unvisited-phases": 336,

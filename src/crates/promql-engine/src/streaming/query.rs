@@ -253,6 +253,8 @@ impl Operator {
 pub(super) struct FixedRaw {
     lookup_ms: i64,
     copies: i64,
+    // The window is read once at the lookup and its function is called again on every tick.
+    per_tick: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -739,6 +741,7 @@ impl Plan {
             let fixed = fixed_lookup.map(|lookup_ms| FixedRaw {
                 lookup_ms,
                 copies: graph_grid.steps().expect("checked raw selector grid"),
+                per_tick: false,
             });
             let last = graph_grid.last_or_end();
             let plan = Self {
@@ -1029,33 +1032,47 @@ impl Plan {
         let fixed_window = if aggregate.is_some() && fixed {
             let header = prepared.evaluator_header();
             let mut source = Grid::from(prepared.scope_header(selector, header));
+            // Go reads a matrix fixed with @ only at the first tick. Where it does not wrap the
+            // window as step-invariant (an aggregation parameter, or an @-unsafe call such as
+            // predict_linear), it calls the function on every tick over that matrix. Operand
+            // parameters already take that route through their operands.
+            let dynamic_range = parameter_nodes.iter().any(Option::is_some);
+            let per_tick = !dynamic_range && source.start_ms != source.end_ms;
+            // Go evaluates a step-invariant aggregation, parameter included, once at the first
+            // tick of its clock (class N1). Here the function would be called on later ticks.
+            // Below a subquery, `grid` is that subquery's and not the aggregation's clock.
+            if per_tick
+                && step_invariant_parameter(query, prepared, selector, control, account)?
+                    .is_some_and(|crossed| crossed || grid.steps().is_ok_and(|steps| steps > 1))
+            {
+                return Err(unsupported().into());
+            }
             // The matrix selector with @ reuses the first window at every request tick.
-            if parameter_nodes.iter().any(Option::is_some) {
+            if per_tick || dynamic_range {
                 source.end_ms = source.start_ms;
             }
-            if source.start_ms != source.end_ms
-                || !crate::evaluator::supports_selector_clock(
-                    selector,
-                    &s.modifiers,
-                    prepared,
-                    false,
-                    range_ns / 1_000_000,
-                    source,
-                )
-            {
+            if !crate::evaluator::supports_selector_clock(
+                selector,
+                &s.modifiers,
+                prepared,
+                false,
+                range_ns / 1_000_000,
+                source,
+            ) {
                 return Err(unsupported().into());
             }
             let offset_ns = prepared.adjusted_offset(selector, &s.modifiers, source.start_ms);
             let nominal_end = source.start_ms - offset_ns / 1_000_000;
-            match moving_rate {
+            let lookup_ms = match moving_rate {
                 // A smoothed window reads its physical matrix past the nominal end.
-                Some((_, smoothed)) => Some(
+                Some((_, smoothed)) => {
                     stored_window::matrix_interval(nominal_end, range_ns, lookback_ns, smoothed)
                         .ok_or_else(unsupported)?
-                        .end_ms,
-                ),
-                None => Some(nominal_end),
-            }
+                        .end_ms
+                }
+                None => nominal_end,
+            };
+            Some((lookup_ms, per_tick))
         } else {
             None
         };
@@ -1189,9 +1206,10 @@ impl Plan {
             maps,
             parameter_nodes,
             aggregate,
-            fixed: fixed_window.map(|lookup_ms| FixedRaw {
+            fixed: fixed_window.map(|(lookup_ms, per_tick)| FixedRaw {
                 lookup_ms,
                 copies: inner_grid.steps().expect("checked grouped window grid"),
+                per_tick,
             }),
             map_grid,
             schedule,
@@ -1237,6 +1255,7 @@ impl Plan {
             plan.fixed = (fixed && !stored.changing()).then(|| FixedRaw {
                 lookup_ms: stored.source_end_ms,
                 copies: output.steps().expect("validated stored output grid"),
+                per_tick: false,
             });
             let mut graph = graph::Graph::raw(
                 plan,

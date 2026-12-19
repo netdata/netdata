@@ -252,6 +252,11 @@ def cases():
             # Go never resolves start() and end() in a parameter: the window moves as without @.
             "quantile(scalar(rate(p[2s] @start())),m)",
             "quantile(scalar(increase(p[2s] @end()))/2,m)",
+            # An aggregation over an @ matrix calls its function on every step over that matrix.
+            "quantile(scalar(sum(rate(p[2s] @0))),m)",
+            "quantile(scalar(max(sum_over_time(p[2s] @1)))/20,m)",
+            "quantile(scalar(sum(predict_linear(p[2s] @0,1)))/20,m)",
+            "quantile(scalar(avg(delta(p[2s] @2)))/4,m)",
         ),
         windows=(("instant", 2000, 0, 0, 0), ("range", 0, 0, 2000, 1000), ("range", 0, 1000, 2000, 1000)),
         profiles=("server-default",),

@@ -1992,7 +1992,7 @@ where
             )?),
             _ => None,
         };
-        let repeat = plan.fixed.is_some() && self.operands.is_empty();
+        let repeat = plan.fixed.is_some_and(|fixed| !fixed.per_tick) && self.operands.is_empty();
         let last_read = repeat || time == plan.last;
         let output = self.output.as_mut().expect("window output");
         output.samples.clear();
@@ -2656,6 +2656,7 @@ impl Plan {
         let mut output = None;
         let scan = self.series_scan();
         let fixed = self.fixed.map(|fixed| fixed.lookup_ms);
+        let per_tick = self.fixed.is_some_and(|fixed| fixed.per_tick);
         while member.through.is_none_or(|t| t < time) {
             let tick = if let Some(fixed) = fixed {
                 fixed
@@ -2677,7 +2678,11 @@ impl Plan {
                 | WindowOperator::Transitions { anchored: true, .. } => Some(tick),
                 _ => None,
             };
-            let range_clock = nominal_end.map(|end| run.rate_clock(self, end));
+            let range_clock = nominal_end.map(|end| {
+                let (request, offset) = run.rate_clock(self, end);
+                // A window read once measures its range from each request tick, as Go's enh.Ts.
+                (if per_tick { publish_time } else { request }, offset)
+            });
             let forward = match &mut member.input.state {
                 WindowInputState::Endpoint(endpoint) => {
                     Some(endpoint.advance(&scan, reader, tick, row, &mut run.work)?)
@@ -2773,6 +2778,9 @@ impl Plan {
             let released = reader.scanned_to().and_then(|scanned| {
                 if final_tick {
                     Some(scanned)
+                } else if per_tick {
+                    // Later ticks read the same matrix again; the last tick closes the reader.
+                    None
                 } else {
                     tick.checked_add(self.schedule.step_ms)
                         .map(|next| (next - self.schedule.width).min(scanned))
@@ -2841,7 +2849,12 @@ impl Plan {
             }
             member.examined(
                 ordinal,
-                fixed.map_or(tick, |_| time.max(tick)),
+                match fixed {
+                    // The next request tick calls the function again, also before the @ time.
+                    Some(_) if per_tick => time,
+                    Some(_) => time.max(tick),
+                    None => tick,
+                },
                 discard_pending,
                 run,
             )?;
@@ -2904,7 +2917,8 @@ impl Plan {
             for member in &members[..=winner] {
                 crate::statistics::add_units(&mut logical, member.logical, run.account);
             }
-            if let Some(fixed) = self.fixed {
+            // A per-tick member already credited every tick it evaluated.
+            if let Some(fixed) = self.fixed.filter(|fixed| !fixed.per_tick) {
                 logical = crate::statistics::repeated_units(logical, fixed.copies, run.account);
             }
             run.progress.fail(logical);
