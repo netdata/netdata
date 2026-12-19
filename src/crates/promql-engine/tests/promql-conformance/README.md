@@ -142,12 +142,12 @@ python3 -m pytest tests/promql-conformance --collect-only -q
 ### Continuous integration
 
 The workflow `.github/workflows/promql-conformance.yml` does the complete run with `--promql-require all` and four
-workers (`-n 4`). It uses the dev Cargo profile. It runs on each pull request that changes this crate, the
-workspace's `Cargo.toml` or `Cargo.lock`, or the workflow, and on each push to `master`.
+workers (`-n 4`). It uses the dev Cargo profile. It runs on each pull request, and on each push to `master`, that
+changes this crate, the workspace's `Cargo.toml` or `Cargo.lock`, or the workflow.
 
-Before the run, the job gets every input: the pinned Go release, the Go modules (see
-[Prometheus](#prometheus)), the test data at the pinned commit, rustfmt, gcc, g++, clang and clang++. It also runs
-`cargo test --locked --features fixtures`.
+Before the run, the job installs the pinned Go release, downloads the Go modules (see [Prometheus](#prometheus))
+and fetches the test data at the pinned commit. It checks that the runner has cargo, rustc, rustfmt, cc, gcc, g++,
+clang, clang++, `nm` and a sanitizer runtime. It also runs `cargo test --locked --features fixtures`.
 
 A skipped test fails the job: the job counts the skipped tests in the JUnit report of the run.
 

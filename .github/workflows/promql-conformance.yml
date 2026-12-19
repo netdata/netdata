@@ -135,4 +135,5 @@ jobs:
           name: promql-conformance-junit
           path: ${{ runner.temp }}/promql-conformance.xml
           if-no-files-found: error
+          overwrite: true # a re-run of the job uploads under the same name
           retention-days: 7
