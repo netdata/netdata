@@ -27,6 +27,7 @@ typedef enum {
     BUFFERED_READER_READ_POLL_UNKNOWN = -6,
     BUFFERED_READER_READ_POLL_TIMEOUT = -7,
     BUFFERED_READER_READ_POLL_CANCELLED = -8,
+    BUFFERED_READER_READ_EOF = -9,
 } buffered_reader_ret_t;
 
 
@@ -47,7 +48,10 @@ static inline buffered_reader_ret_t buffered_reader_read(struct buffered_reader 
         bytes_read = read(fd, read_at, remaining);
     } while(unlikely(bytes_read < 0 && errno == EINTR));
 
-    if(unlikely(bytes_read <= 0))
+    if(unlikely(bytes_read == 0))
+        return BUFFERED_READER_READ_EOF;
+
+    if(unlikely(bytes_read < 0))
         return BUFFERED_READER_READ_FAILED;
 
     reader->read_len += bytes_read;
