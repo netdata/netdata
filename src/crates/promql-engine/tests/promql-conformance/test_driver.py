@@ -291,6 +291,18 @@ class PlatformTests(unittest.TestCase):
                         toolbox.need("go")
                     self.assertIn("made on linux/amd64 only", str(raised.exception.msg))
 
+    def test_a_missing_tool_skips_or_fails_as_its_input_does(self):
+        # The C program tests use compilers beyond the one `cc` finds; --promql-require must cover them too.
+        for required, outcome in ((set(), pytest.skip.Exception), ({"cc"}, pytest.fail.Exception)):
+            toolbox = Toolbox(Config())
+            toolbox.config.promql_required = required
+            with (self.subTest(required=required), patch.object(conftest.shutil, "which", lambda name: None),
+                  self.assertRaises(outcome) as raised):
+                toolbox.need_tool("clang++", "cc")
+            self.assertEqual(str(raised.exception.msg), "cc: clang++ is not installed")
+        with patch.object(conftest.shutil, "which", lambda name: "/usr/bin/" + name):
+            self.assertIsNone(Toolbox(Config()).need_tool("clang++", "cc"))
+
     def test_linux_amd64_goes_on_to_look_for_go(self):
         with (patch.object(conftest.sys, "platform", "linux"),
               patch.object(conftest.platform, "machine", lambda: "x86_64"),

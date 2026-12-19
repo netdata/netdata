@@ -228,6 +228,19 @@ class Toolbox:
         if missing:
             pytest.skip("; ".join(missing))
 
+    def need_tool(self, tool, owner):
+        """Let the calling test run only when the program `tool` is installed; `owner` is the input it belongs to.
+
+        The C program tests use more compilers and tools than the one the input `cc` finds. A missing one skips its
+        test, or fails it when `owner` was required, as a missing input does.
+        """
+        if shutil.which(tool) is not None:
+            return
+        reason = f"{owner}: {tool} is not installed"
+        if owner in self.config.promql_required:
+            pytest.fail(reason, pytrace=False)
+        pytest.skip(reason)
+
     def find(self, name):
         if name not in self._found:
             with self._alone():
@@ -411,9 +424,9 @@ class Toolbox:
         if shutil.which("cargo") is None:
             return Missing("cargo is not installed and --promql-library was not given")
         # One command builds the library and reports its native libraries. Cargo replays the report when the
-        # build is fresh.
+        # build is fresh. No color: CARGO_TERM_COLOR=always would put escape codes into the reported libraries.
         build = subprocess.run(
-            ["cargo", "rustc", "--locked", "--lib", "--message-format=json-render-diagnostics",
+            ["cargo", "rustc", "--color=never", "--locked", "--lib", "--message-format=json-render-diagnostics",
              "--", "--print", "native-static-libs"],
             cwd=layout.CRATE, capture_output=True, text=True, timeout=1800)
         if build.returncode:

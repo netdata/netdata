@@ -18,7 +18,6 @@ from dataclasses import dataclass
 import json
 import os
 import re
-import shutil
 import subprocess
 
 import pytest
@@ -276,8 +275,7 @@ class Embedding:
         """The qualification, once the library and the given tools are present."""
         self.toolbox.need("library")
         for tool in tools:
-            if shutil.which(tool) is None:
-                pytest.skip(f"{tool} is not installed")
+            self.toolbox.need_tool(tool, "library" if tool == "rustc" else "cc")
         if self.check is None:
             self.check = c_embedding.Qualification(self.toolbox.find("library"), self.toolbox.scratch("c-embedding"))
         return self.check
@@ -314,6 +312,5 @@ def test_sanitizers(embedding):
 
 def test_panic_abort_does_not_compile(toolbox):
     """The engine contains panics at its C boundary, which needs panic=unwind; another setting must not build."""
-    if shutil.which("cargo") is None:
-        pytest.skip("cargo is not installed")
+    toolbox.need_tool("cargo", "library")
     c_embedding.check_abort_rejected(toolbox.scratch("panic-abort"), scratch_root(), layout.CRATE, dict(os.environ))
