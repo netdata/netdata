@@ -1,11 +1,12 @@
-# Install and try the PromQL branch
+# Install and try the PromQL API
 
-This guide builds the `feature/promql-rust-core` branch, installs a private Linux Agent, and runs PromQL against
-data collected on that machine. It uses a separate directory and a loopback HTTP port. Run it as an ordinary user.
+This guide builds the `master` branch of the Netdata repository, installs a private Linux Agent, and runs PromQL
+against data collected on that machine. It uses a separate directory and a loopback HTTP port. Run it as an
+ordinary user.
 
 ## What has been implemented
 
-- An independent Rust PromQL parser, validator and evaluator, included in this branch with a versioned C API.
+- An independent Rust PromQL parser, validator and evaluator, included in the Netdata source with a versioned C API.
   Operators, functions, vector matching, range selectors and subqueries are checked against the pinned Go engine.
   The expression core also supports native histograms; the Netdata storage adapter currently supplies floats.
 - Live Agent and Parent queries using the existing contexts metadata and DBengine pages. Original metadata strings
@@ -30,7 +31,7 @@ The commands below use system Protobuf and `protoc`; both must also be available
 a populated cache for the locked dependencies. This is a focused API build; optional Go collectors and the dashboard
 are disabled. Linux proc collection supplies the CPU, load and context-switch examples.
 
-Use a fresh trial directory and fresh DBengine data. Commit `099529c685a7` on this branch introduced
+Use a fresh trial directory and fresh DBengine data. This version of the Agent adds
 counter page types 3–5. Incremental collection writes them even with the PromQL API disabled.
 An older Agent can open the store but skip counter history. If a compressed extent exceeds the older
 reader's size limits, gauges in that extent can also disappear from queries. An index rebuilt by the
@@ -40,15 +41,15 @@ For a downgrade, restore a consistent pre-upgrade backup into a separate data di
 ## Check out the source
 
 ```bash
-git clone --single-branch --branch feature/promql-rust-core \
-  https://github.com/ktsaou/netdata.git netdata-promql
+git clone --single-branch --branch master \
+  https://github.com/netdata/netdata.git netdata-promql
 cd netdata-promql
 
 git submodule update --init --depth 1 src/aclk/aclk-schemas
 test -f src/crates/promql-engine/Cargo.toml
 ```
 
-This branch contains the complete Rust engine, C header and conformance suite as ordinary files.
+The source contains the complete Rust engine, C header and conformance suite as ordinary files.
 The library is a member of the Cargo workspace in `src/crates`; a separate PromQL repository or repository access is not required.
 The existing ACLK schemas still need the submodule command above. Downloading only the Netdata GitHub ZIP omits
 those schemas.
