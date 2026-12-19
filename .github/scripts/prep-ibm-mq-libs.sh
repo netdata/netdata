@@ -2,11 +2,16 @@
 
 set -euo pipefail
 
+# restore-ibm-mq-libs.sh reads this file and its status values.
+tmp_dir="tmp"
+fetch_status_path="${tmp_dir}/ibm-mq-fetch-status"
+mkdir -p "${tmp_dir}"
+echo started > "${fetch_status_path}"
+
 url="$(cat packaging/vendor/ibm_mq.url)"
 sha256="$(cat packaging/vendor/ibm_mq.sha256)"
 file="${url##*/}"
 cache_dir="artifacts/cache"
-tmp_dir="tmp"
 hash_path="${tmp_dir}/hash"
 dl_path="${tmp_dir}/${file}"
 dl_log="${tmp_dir}/dl.log"
@@ -17,7 +22,7 @@ max_tries=5
 need_to_fetch=1
 
 rm -rf "${extract_path}"
-mkdir -p "${tmp_dir}" "${cache_dir}" "${extract_path}"
+mkdir -p "${cache_dir}" "${extract_path}"
 
 fetch_url() {
     local success=0
@@ -73,6 +78,7 @@ fetch_url() {
 
     if [ "${success}" -ne 1 ]; then
         echo "Exhausted all retry attempts."
+        echo download-failed > "${fetch_status_path}"
         exit 1
     fi
 }
@@ -103,3 +109,4 @@ if [ "${need_to_fetch}" -eq 1 ]; then
 fi
 
 tar -xvzf "${cache_path}" -C "${extract_path}"
+echo ok > "${fetch_status_path}"
