@@ -2954,7 +2954,7 @@ static int mrg_jv2_same_uuid_grouped_once_unittest(void) {
     return errors;
 }
 
-int mrg_read_promises_unittest(void) {
+static int mrg_read_promises_unittest(void) {
     int errors = 0;
 #define READ_CHECK(condition, label) do { if(!(condition)) { \
     fprintf(stderr, "read promise failure: %s\n", label); errors++; } } while(0)

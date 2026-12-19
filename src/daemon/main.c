@@ -285,7 +285,6 @@ int promql_dbengine_storage_fixture(void);
 int promql_http_fixture_seed(void);
 int promql_http_fixture_ready(void);
 #endif
-int mrg_read_promises_unittest(void);
 #endif
 int rrdr2csv_unittest(void);
 int exporting_json_connector_unittest(void);
@@ -940,10 +939,6 @@ int netdata_main(int argc, char **argv) {
                         else if(strcmp(optarg, "mcpfunctionaccesstest") == 0)
                             return unittest_run_with_rrd(mcp_execute_function_access_unittest);
 #ifdef ENABLE_DBENGINE
-                        else if(strcmp(optarg, "promql-read-promises") == 0) {
-                            unittest_running = true;
-                            return mrg_read_promises_unittest();
-                        }
                         else if(strcmp(optarg, "promql-dbengine-storage") == 0) {
                             if(promql_fixture_validate_paths())
                                 return 1;
