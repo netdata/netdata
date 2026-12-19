@@ -177,8 +177,8 @@ Run a cohort through `measure.py --baseline-cohort NAME --url URL --output NEW.j
 
 `leaves-*` includes the designated plain selector, rate, constructed average and timeout-panel extracts. Subquery extracts use the parent evaluator's aligned child grid and strict lower boundary. One seven-day extract has 20,170 evaluations. It exercises Netdata's public range endpoint beyond the pinned Prometheus HTTP limit of 11,000 steps (11,001 inclusive grid positions). `tier-count` is the pre-registered exact-count candidate. `controls` includes an input-free constant, the selective PostgreSQL metric selector and a broad matcher with a deliberately absent dimension. `controls-host` reads a single host's used-RAM selector. For storage controls, `control_exercised` requires a nonempty answer and fetched samples. For the broad metadata reference it requires an empty answer and positive metrics visited. These cases are additional to the 360. The control cohort writes the IDs of unmet controls and exits unsuccessfully if a case skips its intended work. A changed prefilter can legitimately avoid traversal on the candidate. Use the matched reference and result to document that change.
 
-The manifest's `memory_controls` names three requests that completed in the reference capture, with their
-recorded peak bytes in one memory category each. Record a timeout case's peak as partial. Whole-request peaks for a
+The manifest's `memory_controls` names three memory controls from two requests that completed in the reference
+capture, each with its recorded peak bytes in one memory category. Record a timeout case's peak as partial. Whole-request peaks for a
 timeout case require completed reference runs on both sides under the same extended deadline. Keep the original
 deadline for the 360-request latency gate. For new runs `semantic_sha256` covers the entire response envelope,
 including ordering and diagnostic text, with timing and resource statistics removed. A transport failure has no

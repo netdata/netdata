@@ -34,7 +34,7 @@ go test -count=1 -run '^TestPromQLGeneratedCorpus$/^streaming-median$' -promql.r
 
 It checks exact gauge medians across gaps and overlapping windows, including windows larger than a delivery batch, on
 one host and on the fleet. For each scope it also checks the `stats=all` selection counters: one reader and one
-cursor per series, at most one open window and replayed pinned points. Halving the step over the same input must
+cursor per series, exactly one open window and replayed pinned points. Halving the step over the same input must
 acquire the same number of pages.
 
 The benchmarks send HTTP requests against persisted data. Set `QUERY_CORPUS_NETDATA` to the test executable and `QUERY_CORPUS_SRC` to its source directory as for the rest of this module.

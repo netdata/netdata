@@ -26,15 +26,17 @@ the [conformance harness](../../src/crates/promql-engine/tests/promql-conformanc
 
 Run the Python files from any directory: each one finds the repository from its own path. Every run writes into
 a new private directory under the repository's ignored `.tmp/` and keeps its files, logs and a `receipt.json`
-there. The runners install nothing and change no existing service. Remove old run directories by hand.
+there. Create that directory once, with `mkdir -p .tmp` at the repository root: the runners and the self-tests
+stop with `FileNotFoundError` without it. The runners install nothing and change no existing service. Remove old
+run directories by hand.
 
 The runners that start an Agent use a private runtime directory and command pipe. The pipe path must stay under
 104 bytes, so a deep repository path makes them fail (`live.py` checks it before it starts the Agent).
 
 ## Build an Agent for the runners
 
-The runners that take `--binary` need an Agent with DBengine, PromQL and `NETDATA_INTERNAL_CHECKS`. The test entries
-`-W promql-dbengine-storage` and `-W promql-http-fixture` exist only in such a build. Use a Debug build; it also
+The runners that take `--binary` need an Agent with DBengine, PromQL and `NETDATA_INTERNAL_CHECKS`. The test entry
+`-W promql-http-fixture`, and the cases that `storage.py` expects, exist only in such a build. Use a Debug build; it also
 builds the Rust engine with the dev Cargo profile. From the repository root:
 
 ```bash
@@ -122,7 +124,8 @@ Set `PROMQL_FIXTURE_ROOT` to the directory's absolute path, `PROMQL_STORAGE_FIXT
 
 - Each JSON output row identifies its request by the one-based line number.
 - Page rows give clipped coverage, full physical bounds, cadence and the stored page type from `rrddiskprotocol.h`.
-  A bucket ending at E with cadence C covers the integer seconds E−C+1 through E.
+  A bucket ending at E with cadence C covers the integer seconds E−C+1 through E. Adjacent coarse pages can cover
+  the seconds before the next page's first endpoint; that is not a gap.
 - Longer uncovered intervals, tails without a known endpoint, unknown retention and read failures have separate
   records. The summary gives retained bounds and the tier's I/O counter changes during the walk, including
   concurrent background activity.
@@ -199,6 +202,18 @@ check the records and derive census intervals for those physical metrics. The co
 counter-basis hashes. `--benchmark-log` joins the transactions of a Go corpus benchmark log instead
 (see [the query corpus](../query-corpus/README.md#native-promql)). Equal plan hashes alone do not prove equal stored
 values.
+
+### Reading the numbers
+
+- Use the wire duration for the complete request that the client sees. The six server timing fields are taken
+  before the final output commit, so they leave out the JSON assembly and compression of the response.
+- Use runs with the observer off for latency. The observer adds overhead; `calibrate.py --observer-cost` measures
+  it.
+- The provider fixture's `cursor_points` and `provider_folds` count cursor reads and provider reconstruction only.
+  They leave out the decoding of native page prefixes, so they do not measure the total physical work.
+- Natural DBengine page boundaries depend on chart alignment, so fetched-sample totals can differ between
+  processes with identical inputs. Compare read counts on the fixture's forced four-sample pages; treat counts on
+  natural pages as observations.
 
 ## Results of past runs
 

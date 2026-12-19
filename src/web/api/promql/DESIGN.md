@@ -2,7 +2,7 @@
 
 The approved expression-engine decisions are in
 [the contained library design document](../../../crates/promql-engine/tests/promql-conformance/DESIGN.md).
-The complete Rust library and generic conformance suite are included in this branch. Historical qualification
+The complete Rust library and generic conformance suite are included in the source. Historical qualification
 identities and extraction provenance are preserved.
 
 Netdata owns contexts metadata, dbengine page formats and retained-data projection, temporary backing,
