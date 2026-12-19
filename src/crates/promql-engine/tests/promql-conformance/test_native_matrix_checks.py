@@ -9,8 +9,8 @@ from case_capture import PROFILE, checked_original, wire_request
 from compare import checked_results
 from histogram_reference import COMMIT, input_ledger
 import layout
-from native_matrix_calls import exact_trim_results, qualify_outcomes, result_validator
 from native_matrix_cases import PANELS, cases
+from native_matrix_checks import exact_trim_results, qualify_outcomes, result_validator
 
 
 def hex_result(result):

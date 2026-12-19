@@ -60,18 +60,18 @@ class Row:
 
 
 def matrix_panel(panel):
-    import native_matrix_calls
+    import native_matrix_checks
 
     validators = {}
 
     def validator(document):
         # Building a panel's validator produces its cases; every case_lists.py process would pay for all nine.
         if panel not in validators:
-            validators[panel] = native_matrix_calls.result_validator(panel)
+            validators[panel] = native_matrix_checks.result_validator(panel)
         return validators[panel](document)
 
     return dict(validator=validator,
-                comparator=lambda cases, expected, outcomes: native_matrix_calls.qualify_outcomes(
+                comparator=lambda cases, expected, outcomes: native_matrix_checks.qualify_outcomes(
                     cases, expected, outcomes, panel))
 
 
