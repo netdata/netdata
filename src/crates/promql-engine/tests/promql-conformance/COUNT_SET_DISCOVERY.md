@@ -71,8 +71,8 @@ valid: their actual build logs bind the fresh Rust binaries or explicitly build 
 
 From the crate directory, run `python3 -m pytest tests/promql-conformance -k count_set`. The case-table rows
 `count_set[8]` and `count_set[32]` generate the workload with `count_set_cases.requests` (8 and 32 groups) and replay
-it through the query helper. The module's `expected()` and `normalized()` functions provide the separate analytic
-result check.
+it through the query helper, comparing its answers with Prometheus's. The analytic check of 2026-10-27
+(`expected()` and `normalized()`; no tracked code ever called them) was removed in a836e08de2.
 The published generator was checked against the original private generator and all 60 retained analytic results.
 
 Run the three `grouped_count_set_discovery` unit tests and the full library suite in both profiles.
