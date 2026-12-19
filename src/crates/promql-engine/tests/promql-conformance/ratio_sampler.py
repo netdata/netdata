@@ -11,7 +11,7 @@ from pathlib import Path
 
 import cursor_calls
 from build import directory, scratch_root, tool_path
-from capture import verify_facade
+from upstream_capture import verify_facade
 from count_values_cases import FIRST, SECOND
 from histogram_reference import COMMIT, input_ledger
 from info_cases import bits, series

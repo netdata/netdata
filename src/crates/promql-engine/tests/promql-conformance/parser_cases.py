@@ -8,9 +8,9 @@ import subprocess
 import tempfile
 
 from build import directory, oracle_environment, run
-from capture import make_facade, verify_facade
 import layout
 from parser import difference
+from upstream_capture import make_facade, verify_facade
 from upstream_inventory import inventory
 from verdict import Verdict
 

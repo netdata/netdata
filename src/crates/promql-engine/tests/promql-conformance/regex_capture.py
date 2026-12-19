@@ -5,7 +5,7 @@ import json
 import tempfile
 
 from build import directory, oracle_environment, run
-from capture import make_facade, verify_facade
+from upstream_capture import make_facade, verify_facade
 import layout
 from upstream_inventory import inventory
 from regex_reference import (GRAFANA_COMMIT, PROMETHEUS_COMMIT, HOOKS, bindings, validate_cases)

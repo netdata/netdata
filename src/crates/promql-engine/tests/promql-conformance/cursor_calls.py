@@ -9,10 +9,10 @@ from copy import deepcopy
 from pathlib import Path
 
 from build import directory
-from capture import verify_facade
 from compare import checked_results
 from histogram_reference import COMMIT, MODULE, input_ledger
 from query import dataset_hex, request_hex
+from upstream_capture import verify_facade
 
 INPUT_SHA256 = "8e571234c7f841b4c89059dc2934981869968bb87bb1017cc0d1f53444b9186d"
 PROFILE = {

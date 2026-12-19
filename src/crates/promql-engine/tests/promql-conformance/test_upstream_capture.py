@@ -2,7 +2,7 @@
 from copy import deepcopy
 import unittest
 
-from capture import validate_frontend
+from upstream_capture import validate_frontend
 
 
 def capture_fixture():

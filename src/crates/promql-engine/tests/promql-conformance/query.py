@@ -11,9 +11,9 @@ from functools import lru_cache
 from pathlib import Path
 
 from build import directory
-from capture import oracle_packages, source_commands, validate_evaluation, verify_facade
 from compare import checked_results, compare
 import layout
+from upstream_capture import oracle_packages, source_commands, validate_evaluation, verify_facade
 from upstream_inventory import REFERENCE, inventory
 from verdict import Verdict
 

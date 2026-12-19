@@ -7,10 +7,10 @@ import subprocess
 import tempfile
 
 from build import GO_PROFILE, directory, oracle_environment, run, tool_path
-from capture import make_facade, verify_facade
 from histogram_capture import COMMIT, MODULE
 from histogram_reference import input_ledger as histogram_ledger
 import layout
+from upstream_capture import make_facade, verify_facade
 from upstream_inventory import inventory
 
 HOOKS = {"promql": "promql/netdata_histogram_functions_capture_test.go",

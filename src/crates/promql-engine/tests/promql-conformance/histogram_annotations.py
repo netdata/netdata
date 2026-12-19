@@ -7,12 +7,12 @@ import tempfile
 from pathlib import Path
 
 from build import directory, scratch_root, tool_path
-from capture import verify_facade
 from float_literals import COMMIT, decode, digest, invoke
 from float_text import GO_SOURCES, PROMETHEUS_COMMIT, PROMETHEUS_SOURCES
 from histogram_annotations_cases import generate
 import layout
 from numerical_reference import PROFILE
+from upstream_capture import verify_facade
 from verdict import Verdict
 
 TIME_SOURCES = {

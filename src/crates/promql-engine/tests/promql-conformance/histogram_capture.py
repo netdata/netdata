@@ -7,8 +7,8 @@ import subprocess
 import tempfile
 
 from build import directory, oracle_environment, run, tool_path
-from capture import make_facade, verify_facade
 import layout
+from upstream_capture import make_facade, verify_facade
 from upstream_inventory import inventory
 
 COMMIT = "5241a27fe3c6983549fccc32f6e65917408c63cd"

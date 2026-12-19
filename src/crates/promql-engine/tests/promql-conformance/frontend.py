@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 
 from build import directory
-from capture import validate_frontend
+from upstream_capture import validate_frontend
 from verdict import Verdict
 
 

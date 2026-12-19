@@ -8,11 +8,11 @@ import tempfile
 from pathlib import Path
 
 from build import directory, scratch_root, tool_path
-from capture import verify_facade
 from histogram_capture import COMMIT
 from histogram_reference import input_ledger
 import layout
 from query import dataset_hex, request_hex
+from upstream_capture import verify_facade
 from verdict import Verdict
 
 

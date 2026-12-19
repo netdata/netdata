@@ -8,7 +8,7 @@ import shutil
 import tempfile
 import unittest
 
-from capture import BUILTIN_OPTIONS, source_commands, validate_evaluation
+from upstream_capture import BUILTIN_OPTIONS, source_commands, validate_evaluation
 from build import scratch_root
 
 

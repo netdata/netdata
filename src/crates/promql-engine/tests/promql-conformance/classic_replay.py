@@ -8,7 +8,6 @@ import tempfile
 from pathlib import Path
 
 from build import directory, scratch_root
-from capture import verify_facade
 from classic_reference import load as load_classic
 from classic_reference import validate_outcome
 from classic_replay_cases import requests
@@ -18,6 +17,7 @@ from histogram_functions_capture import digest
 from histogram_reference import compare_value, fields, input_ledger
 import layout
 from numerical_reference import PROFILE
+from upstream_capture import verify_facade
 
 
 def capture(mod_cache, *, output):

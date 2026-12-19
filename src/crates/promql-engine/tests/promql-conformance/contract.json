@@ -39,7 +39,7 @@
       "current_status": "All 2243 source DSL commands captured with original assertions. Fresh native candidate replay passes all 21442 generated requests in both builds at pages 1/17/1024 with no unsupported outcome, mismatch or paired bit difference in that panel. Compiled foreign expression panels and the final control/accounting follow-up are separately source-bound in https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/core-qualification.json; finite evidence is not arbitrary-input proof.",
       "evaluation_variants": 21442,
       "datasets": 296,
-      "capture_tool": "capture.py",
+      "capture_tool": "upstream_capture.py",
       "ordinary_eval_commands": 2240,
       "negative_eval_commands": 3
     },
@@ -54,7 +54,7 @@
       "lexer_declared_failures": 52,
       "expression_failures": 148,
       "series_description_lexer_cases": 9,
-      "capture_tool": "capture.py"
+      "capture_tool": "upstream_capture.py"
     },
     "sre": {
       "source_slots": 790,

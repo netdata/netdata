@@ -10,7 +10,6 @@ import subprocess
 import tempfile
 
 from build import directory, scratch_root
-from capture import verify_facade
 from compare import checked_results, compare
 from float_literals import SOURCES as FLOAT_SOURCES
 from histogram_capture import COMMIT
@@ -21,6 +20,7 @@ from numerical_reference import PROFILE, input_ledger as math_ledger
 from portable_arithmetic_cases import PANELS
 from portable_arithmetic_native import qualify_native
 from query import dataset_hex, result_base64
+from upstream_capture import verify_facade
 from verdict import Verdict
 
 PROBES = {"native": layout.GO_CAPTURE / "portable_native.go",
