@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Callable
 
 import cursor_calls
-from build import directory, scratch_root
+from build import directory
 from compare import checked_results
 from query import checked_candidate_ids, dataset_hex, qualify_outputs, request_hex
 
@@ -379,8 +379,8 @@ def cases(row, inputs):
 
 # -- capture and replay ---------------------------------------------------------------------------------------------
 
-def capture(row, upstream, oracle, inputs, output=None):
-    """Capture one row; `inputs` maps each name in `row.inputs` to the directory of that capture."""
+def capture(row, upstream, oracle, inputs, output):
+    """Capture one row below `output`; `inputs` maps each name in `row.inputs` to the directory of that capture."""
     started = time.monotonic()
     if set(inputs) != set(row.inputs):
         raise ValueError(f"{row.name} needs the inputs {sorted(row.inputs)}, got {sorted(inputs)}")
@@ -593,15 +593,15 @@ def rerun_hint(name, page_size):
             f"-k 'test_case_list[page{page_size}-{name}]' --promql-pages {page_size} --promql-keep")
 
 
-def replay(row, reference, binary, oracle, page_sizes, output=None, keep=False):
-    """Replay one capture at each page size, from one loaded reference; one summary per page size."""
+def replay(row, reference, binary, oracle, page_sizes, output, keep=False):
+    """Replay one capture at each page size below `output`, from one loaded reference; one summary per page size."""
     started = time.monotonic()
     if not page_sizes or any(type(size) is not int or size < 1 for size in page_sizes) or (
             len(set(page_sizes)) != len(page_sizes)):
         raise ValueError(f"page sizes must be distinct positive integers, got {page_sizes}")
     reference = directory(reference)
     binary = Path(binary).resolve(strict=True)
-    task = directory(tempfile.mkdtemp(prefix="case-list-replay-", dir=directory(output or scratch_root())))
+    task = directory(tempfile.mkdtemp(prefix="case-list-replay-", dir=directory(output)))
     # The capture binds the cases to Prometheus's answers; regenerating the list here would only repeat that work.
     rows = json.loads((reference / "inputs.json").read_bytes())
     rows, expected = cursor_calls.load_reference(reference, rows, construction_errors=row.construction_errors,

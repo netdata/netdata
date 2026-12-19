@@ -8,7 +8,7 @@ import tempfile
 from copy import deepcopy
 from pathlib import Path
 
-from build import directory, scratch_root
+from build import directory
 from capture import verify_facade
 from compare import checked_results
 from histogram_reference import COMMIT, MODULE, input_ledger
@@ -172,9 +172,9 @@ def capture(
     construction_errors=False,
     result_validator=None,
     process_runner=None,
-    parent=None,
+    parent,
 ):
-    """Ask the oracle's --cases mode for every case's answer and bind the answers to the pinned sources."""
+    """Ask the oracle's --cases mode for every case's answer, below `parent`, and bind them to the pinned sources."""
     upstream = directory(upstream)
     oracle = Path(oracle).resolve(strict=True)
     source = verify_facade(upstream, upstream)
@@ -183,7 +183,7 @@ def capture(
     inputs = cases() if inputs is None else inputs
     run = subprocess.run if process_runner is None else process_runner
     task = directory(
-        tempfile.mkdtemp(prefix=subject + "-capture-", dir=directory(parent or scratch_root()))
+        tempfile.mkdtemp(prefix=subject + "-capture-", dir=directory(parent))
     )
     for name, value in (("inputs.json", inputs), ("source.json", source)):
         (task / name).write_text(json.dumps(value, separators=(",", ":")) + "\n")
