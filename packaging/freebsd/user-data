@@ -1,0 +1,56 @@
+#!/bin/sh
+# FreeBSD nuageinit runs this at first boot with two attached data disks.
+exec >/dev/console 2>&1
+set -eu
+
+input_dir=/root/netdata-freebsd-input
+
+finish() {
+    status=$?
+    trap - EXIT
+    sync_status=0
+    sync || sync_status=$?
+    if [ "$sync_status" -ne 0 ]; then
+        printf 'sync failed in %s with exit status %s\n' "$PWD" "$sync_status" >&2
+        if [ "$status" -eq 0 ]; then status=$sync_status; fi
+    fi
+    printf 'NETDATA_FREEBSD_EXIT=%s\n' "$status"
+    printf '%s\n' '+ /sbin/shutdown -p now'
+    shutdown_status=0
+    /sbin/shutdown -p now || shutdown_status=$?
+    if [ "$shutdown_status" -ne 0 ]; then
+        printf 'shutdown failed in %s with exit status %s\n' "$PWD" "$shutdown_status" >&2
+        if [ "$status" -eq 0 ]; then status=$shutdown_status; fi
+    fi
+    exit "$status"
+}
+
+trap finish EXIT
+if [ "${1:-}" = resume ]; then
+    mv /etc/rc.local "$input_dir/rc.local.used"
+else
+    printf '%s\n' NETDATA_FREEBSD_START
+    mkdir "$input_dir"
+    printf "%s\n" "+ tar -xf /dev/vtbd1 -C '$input_dir'"
+    tar -xf /dev/vtbd1 -C "$input_dir"
+    # First-boot pkgbase updates can put kernel modules ahead of the running
+    # kernel. Reboot once before running Poudriere if the versions differ.
+    if [ "$(freebsd-version -k)" != "$(freebsd-version -r)" ]; then
+        freebsd-version -kru
+        test ! -s /etc/rc.local
+        printf '/bin/sh %s/packaging/freebsd/user-data resume\n' "$input_dir" > /etc/rc.local
+        printf '%s\n' NETDATA_FREEBSD_REBOOT
+        sync
+        printf '%s\n' '+ /sbin/shutdown -r now'
+        /sbin/shutdown -r now
+        trap - EXIT
+        exit 0
+    fi
+fi
+if [ "$(freebsd-version -k)" != "$(freebsd-version -r)" ]; then
+    freebsd-version -kru
+    printf '%s\n' 'Running kernel still differs from the installed kernel.' >&2
+    exit 1
+fi
+cd "$input_dir"
+sh packaging/freebsd/guest.sh

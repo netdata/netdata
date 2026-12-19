@@ -1,0 +1,5 @@
+# pkg also invokes this script on replacement. The upgrade trigger owns that case.
+if [ "${PKG_NAME:-}" = netdata ] && [ "${PKG_ROOTDIR:-}" = / ] &&
+    [ -z "${PKG_UPGRADE:-}" ] && [ -z "${PKG_CHROOTED:-}" ] && [ -z "${PKG_METALOG:-}" ]; then
+    "${PKG_PREFIX}/libexec/netdata/pkg-upgrade" remove || exit 1
+fi

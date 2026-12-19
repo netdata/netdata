@@ -1,0 +1,12 @@
+[
+{ type: install
+  message: <<EOM
+The Netdata Agent listens on loopback by default. To enable and start it, run
+
+    sysrc netdata_enable="YES"
+    service netdata start
+
+Open http://localhost:19999/ on the same host to view the dashboard.
+EOM
+}
+]
