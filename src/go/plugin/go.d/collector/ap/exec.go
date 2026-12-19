@@ -12,40 +12,37 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 )
 
-type iwBinary interface {
-	devices(ctx context.Context) ([]byte, error)
-	stationStatistics(ctx context.Context, ifaceName string) ([]byte, error)
+// iwCLI returns the output of the iw commands the collector runs.
+type iwCLI interface {
+	// listInterfaces runs `iw dev`.
+	listInterfaces(ctx context.Context) ([]byte, error)
+	// stationDump runs `iw <iface> station dump`.
+	stationDump(ctx context.Context, iface string) ([]byte, error)
 }
 
-func newIwExec(binPath string, timeout time.Duration) *iwCliExec {
-	return &iwCliExec{
-		binPath: binPath,
-		timeout: timeout,
-	}
-}
-
-type iwCliExec struct {
+// unprivilegedIW runs iw as the netdata user, without extra privileges.
+type unprivilegedIW struct {
 	*logger.Logger
 
 	binPath string
 	timeout time.Duration
 }
 
-func (e *iwCliExec) devices(ctx context.Context) ([]byte, error) {
-	return e.run(ctx, "dev")
+func (iw *unprivilegedIW) listInterfaces(ctx context.Context) ([]byte, error) {
+	return iw.run(ctx, "dev")
 }
 
-func (e *iwCliExec) stationStatistics(ctx context.Context, ifaceName string) ([]byte, error) {
-	return e.run(ctx, ifaceName, "station", "dump")
+func (iw *unprivilegedIW) stationDump(ctx context.Context, iface string) ([]byte, error) {
+	return iw.run(ctx, iface, "station", "dump")
 }
 
-func (e *iwCliExec) run(ctx context.Context, args ...string) ([]byte, error) {
+func (iw *unprivilegedIW) run(ctx context.Context, args ...string) ([]byte, error) {
 	out, _, _, err := ndexec.RunUnprivilegedWithOptionsUsageContext(
 		ctx,
-		e.Logger,
-		e.timeout,
+		iw.Logger,
+		iw.timeout,
 		ndexec.RunOptions{},
-		e.binPath,
+		iw.binPath,
 		args...)
 	return out, err
 }

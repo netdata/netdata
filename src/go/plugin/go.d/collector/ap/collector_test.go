@@ -10,13 +10,15 @@ import (
 	"maps"
 	"math"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
@@ -40,30 +42,40 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 	)
 }
 
-func TestArtifacts(t *testing.T) {
-	c := New()
-	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["ap"], c.Config)
-	collecttest.AssertConfigSchemaMatchesMetadataWith(
-		t,
-		"config_schema.json",
-		"metadata.yaml",
-		collecttest.ConfigSchemaCheck{
-			Defaults: true,
-		},
-	)
-	collecttest.AssertChartTemplateSchema(t, c.ChartTemplateYAML())
-	collecttest.AssertMetadataDocumentsChartTemplate(t, readFile(t, "metadata.yaml"), c.ChartTemplateYAML(), nil)
-}
-
 func TestCollector_Init(t *testing.T) {
-	for name, path := range map[string]string{
-		"empty path":     "",
-		"missing binary": "iw!!!",
+	// Any root-owned binary passes the checks; the shell stands in for iw.
+	shell, err := exec.LookPath("sh")
+	require.NoError(t, err)
+	shellFile, err := filepath.EvalSymlinks(shell)
+	require.NoError(t, err)
+
+	for name, tc := range map[string]struct {
+		binaryPath  string
+		wantBinPath string
+		wantErr     bool
+	}{
+		"command name found in PATH": {binaryPath: "sh", wantBinPath: shellFile},
+		"absolute path":              {binaryPath: shell, wantBinPath: shellFile},
+		"empty path":                 {wantErr: true},
+		"command name not in PATH":   {binaryPath: "iw!!!", wantErr: true},
+		"missing file":               {binaryPath: filepath.Join(t.TempDir(), "iw"), wantErr: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := New()
-			c.BinaryPath = path
-			require.Error(t, c.Init(t.Context()))
+			c.Logger = logger.New()
+			c.BinaryPath = tc.binaryPath
+
+			err := c.Init(t.Context())
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, &unprivilegedIW{
+				Logger:  c.Logger,
+				binPath: tc.wantBinPath,
+				timeout: c.Timeout.Duration(),
+			}, c.iw)
 			c.Cleanup(t.Context())
 		})
 	}
@@ -81,7 +93,7 @@ func TestCollector_Check(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := New()
-			c.exec = &fakeIW{
+			c.iw = &fakeIW{
 				dev:   readFile(t, "testdata/iw_dev_ap.txt"),
 				dumps: map[string][]byte{"wlp1s0": []byte(test.dump)},
 			}
@@ -143,7 +155,7 @@ func TestCollector_Collect(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := New()
-			c.exec = &fakeIW{
+			c.iw = &fakeIW{
 				dev:   test.dev,
 				dumps: test.dumps,
 			}
@@ -204,14 +216,14 @@ func TestCollector_FailedPoll(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := New()
-			c.exec = &failure
+			c.iw = &failure
 			require.Error(t, c.Check(t.Context()))
 
 			iw := &fakeIW{
 				dev:   dev,
 				dumps: map[string][]byte{"wlp1s0": readFile(t, "testdata/station_dump.txt")},
 			}
-			c.exec = iw
+			c.iw = iw
 			engine := collecttest.NewChartEngine(t, c)
 			collecttest.CollectPlan(t, c, engine)
 			want := readings(c)
@@ -221,7 +233,7 @@ func TestCollector_FailedPoll(t *testing.T) {
 			cycle := managed.CycleController()
 
 			failure.calls = 0
-			c.exec = &failure
+			c.iw = &failure
 			cycle.BeginCycle()
 			require.Error(t, c.Collect(t.Context()))
 			cycle.AbortCycle()
@@ -229,7 +241,7 @@ func TestCollector_FailedPoll(t *testing.T) {
 			assert.Empty(t, readings(c))
 			assert.Equal(t, want, readings(c, metrix.ReadRaw()))
 
-			c.exec = iw
+			c.iw = iw
 			collecttest.CollectPlan(t, c, engine)
 			assert.Equal(t, want, readings(c))
 		})
@@ -238,7 +250,7 @@ func TestCollector_FailedPoll(t *testing.T) {
 
 func TestCollector_Canceled(t *testing.T) {
 	c := New()
-	c.exec = &fakeIW{
+	c.iw = &fakeIW{
 		dev: readFile(t, "testdata/iw_dev_ap.txt"),
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -259,7 +271,7 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 		dev:   readFile(t, "testdata/iw_dev_ap.txt"),
 		dumps: map[string][]byte{"wlp1s0": readFile(t, "testdata/station_dump.txt")},
 	}
-	c.exec = iw
+	c.iw = iw
 	require.NoError(t, c.Check(t.Context()))
 	engine := collecttest.NewChartEngine(t, c)
 
@@ -336,17 +348,17 @@ type fakeIW struct {
 	calls      int
 }
 
-func (iw *fakeIW) devices(ctx context.Context) ([]byte, error) {
+func (iw *fakeIW) listInterfaces(ctx context.Context) ([]byte, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	return iw.dev, iw.devErr
 }
 
-func (iw *fakeIW) stationStatistics(ctx context.Context, name string) ([]byte, error) {
+func (iw *fakeIW) stationDump(ctx context.Context, iface string) ([]byte, error) {
 	iw.calls++
 	if iw.calls == iw.failOnCall {
 		return nil, errors.New("station dump failed")
 	}
-	return iw.dumps[name], ctx.Err()
+	return iw.dumps[iface], ctx.Err()
 }

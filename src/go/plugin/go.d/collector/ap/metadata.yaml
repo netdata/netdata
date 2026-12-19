@@ -9,25 +9,34 @@ modules:
         categories:
           - data-collection.networking
         icon_filename: "network-wired.svg"
-        description: 'Monitor connected clients, bandwidth, packets, transmit issues, signal strength, and bitrate for each wireless access point and associated SSID.'
+        description: Monitor connected clients, traffic, transmit issues, signal strength and bitrate of the Wi-Fi access points of a Linux host.
       related_resources:
         integrations:
           list: []
       info_provided_to_referring_integrations:
         description: ""
       keywords:
+        - access point
         - ap
-        - access
-        - point
+        - wifi
+        - wi-fi
         - wireless
-        - network
+        - hostapd
+        - iw
+        - ssid
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors various wireless access point metrics like connected clients, bandwidth, packets, transmit issues, signal strength, and bitrate for each device and its associated SSID.
+          Monitor the Wi-Fi access points of a Linux host and the clients connected to them.
+
+          For each access point you get the number of connected clients, the traffic and packets exchanged with them, how often transmissions to them are retried or fail, and their average signal strength and bitrate. Each access point interface and its SSID get their own charts, so a host with several radios or SSIDs shows each one separately.
         method_description: |
-          Each poll runs `iw dev` to find local wireless interfaces of type `AP`. For each one, the collector runs
-          `iw INTERFACE station dump` and aggregates the readings from connected stations.
+          At every collection the collector runs [`iw`](https://wireless.docs.kernel.org/en/latest/en/users/documentation/iw.html), the Linux tool for wireless devices:
+
+          - `iw dev` lists the wireless interfaces. The collector monitors those of type `AP`, which an access point daemon such as `hostapd` runs.
+          - `iw <interface> station dump` lists the clients (stations) connected to an access point, with their counters. It runs once for every access point, and the collector adds up the counters of its clients.
+
+          The commands run as the `netdata` user and only read. Reading wireless interfaces and their clients needs no privileges.
       supported_platforms:
         include: [Linux]
         exclude: []
@@ -37,77 +46,143 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            The default job uses `/usr/sbin/iw`. It starts when it finds a local access point and at least one
-            station metric across all access points.
+            The stock configuration runs one job, `local`, that monitors every access point of the host with `/usr/sbin/iw`. It starts if `iw` lists at least one interface of type `AP` and at least one client is connected to one of them.
+
+            If the access point starts after Netdata, or no client is connected yet, the job does not start. Set `autodetection_retry` to have Netdata try again on its own, or restart Netdata once a client is connected.
         limits:
           description: |
-            After startup, an access point with no station readings keeps its charts with gaps.
-            Polling continues at the configured interval.
-
-            Choose interface names that stay distinct when converted to chart IDs. Netdata replaces dots, spaces
-            and backslashes with underscores and removes apostrophes. If two interface and SSID pairs produce
-            the same chart ID, Netdata combines their readings. For example, `wlan.1` and `wlan_1` on the same
-            SSID share charts.
+            - A new access point appears at the next collection, and the charts of one that is gone are removed at the next collection. A new SSID on an interface starts new charts and removes the old ones.
+            - When no access point is left, every collection fails, and the charts keep showing gaps until one is back.
+            - While no client is connected to an access point, all its charts have gaps, including the number of connected clients.
+            - When a client disconnects, its counters leave the totals. For that collection, the traffic, packet and transmit issue charts show too low a value, often zero.
+            - If one `iw` command fails, all access points have a gap for that collection.
+            - Interface and SSID pairs that differ only in dots, spaces and underscores, such as `wlan.1` and `wlan_1` with the same SSID, share their charts. The charts add up the values of both.
         performance_impact:
           description: ""
     setup:
       prerequisites:
         list:
-          - title: "`iw` utility."
-            description: "Make sure the `iw` utility is installed."
+          - title: Install iw
+            description: |
+              The collector runs `iw`, which most distributions ship in the `iw` package. For example, on Debian or Ubuntu:
+
+              ```bash
+              sudo apt install iw
+              ```
+
+              Then check that `iw dev` lists your access point interface with `type AP`.
       configuration:
         file:
           name: go.d/ap.conf
         options:
           description: |
-            The following options can be defined globally: update_every.
+            The following options can be defined globally: update_every, autodetection_retry.
           folding:
             title: Config options
             enabled: true
           list:
             - name: update_every
-              description: Data collection interval, measured in seconds.
+              description: Data collection interval, in seconds.
               default_value: 10
               required: false
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
             - name: binary_path
-              description: Path to the `iw` binary.
+              description: Path to the `iw` binary, or its name to look it up in `PATH`.
               detailed_description: |
-                If you specify a command name, the collector searches the directories in its `PATH`.
-                Use an absolute path to select a specific installation.
+                Netdata runs the binary only if it and every directory above it are owned by root and not writable by group or others. A name without a path, such as `iw`, is looked up in the directories of the `PATH` of the Netdata service.
               default_value: /usr/sbin/iw
               required: true
             - name: timeout
-              description: Timeout for executing the binary, specified in seconds.
+              description: Command execution timeout, in seconds.
               default_value: 2
               required: false
         examples:
           folding:
-            title: ""
-            enabled: false
+            title: Config
+            enabled: true
           list:
-            - name: Custom binary path
-              description: The executable is not in the directories specified in the PATH environment variable.
+            - name: Basic
+              description: The stock configuration. One job monitors every access point of the host.
               config: |
                 jobs:
-                  - name: custom_iw
+                  - name: local
+                    binary_path: /usr/sbin/iw
+            - name: Access point that starts after Netdata
+              description: Retries every 60 seconds until an access point runs and a client is connected.
+              config: |
+                jobs:
+                  - name: local
+                    binary_path: /usr/sbin/iw
+                    autodetection_retry: 60
+            - name: iw in another directory
+              description: The `iw` binary is not at `/usr/sbin/iw`, for example in a custom build.
+              config: |
+                jobs:
+                  - name: local
                     binary_path: /usr/local/sbin/iw
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: No access point charts appear, although the access point is running
+            cause: Netdata tried to start the job before the access point was running or before a client was connected. By default, it does not try again and does not log the reason.
+            fix: |
+              Restart Netdata once a client is connected. To avoid this in the future, set `autodetection_retry`, for example to `60`. If there are still no charts, run the collector in debug mode (see Diagnostics) and find the message it prints on this page.
+          - error: "iw exec initialization: stat /usr/sbin/iw: no such file or directory"
+            cause: "`iw` is not installed, or is in another directory than `binary_path`."
+            fix: |
+              Install `iw` as described in Prerequisites, or set `binary_path` to the output of `command -v iw`. Then restart Netdata: a job whose binary is missing does not try again. On a host without an access point nothing is wrong: the job does not start. To turn it off, set `ap: no` in `go.d.conf`.
+          - error: "iw exec initialization: exec: \"iw\": executable file not found in $PATH"
+            when: "`binary_path` is a name without a path."
+            cause: "`iw` is not in the directories of the `PATH` of the Netdata service."
+            fix: Set `binary_path` to the full path of `iw`, which `command -v iw` prints. Then restart Netdata.
+          - error: "iw exec initialization: binary at `path` must be owned by root (current uid: `uid`)"
+            cause: The binary that `binary_path` points to, or the file a link there resolves to, is not owned by root. Netdata runs only binaries that a non-root user cannot replace.
+            fix: Use the `iw` from the distribution package, or run `sudo chown root:root` on the binary. Then restart Netdata.
+          - error: "iw exec initialization: binary at `path` must not be writable by group/others (current permissions: `mode`)"
+            cause: The binary that `binary_path` points to can be changed by users other than root. Netdata runs only binaries that a non-root user cannot replace.
+            fix: Run `sudo chmod go-w` on the binary. Then restart Netdata.
+          - error: "iw exec initialization: directory `path` must be owned by root (current uid: `uid`)"
+            cause: A directory above the binary that `binary_path` points to is not owned by root. Netdata runs only binaries in directories that a non-root user cannot change.
+            fix: Run `sudo chown root:root` on the directory, or install `iw` in a directory that only root can change, such as `/usr/sbin`, and set `binary_path` to it. Then restart Netdata.
+          - error: "iw exec initialization: directory `path` must not be writable by group/others (current permissions: `mode`)"
+            cause: A directory above the binary that `binary_path` points to can be changed by users other than root. Netdata runs only binaries in directories that a non-root user cannot change.
+            fix: Run `sudo chmod go-w` on the directory, or install `iw` in a directory that only root can change, such as `/usr/sbin`, and set `binary_path` to it. Then restart Netdata.
+          - error: "list wireless interfaces: RunUnprivileged: `nd-run-path` /usr/sbin/iw dev: exit status 1 (stderr: nl80211 not found.)"
+            cause: No wireless driver is loaded, so the host has no wireless interfaces. This is the usual message on a host without wireless hardware.
+            fix: |
+              On a host without an access point nothing is wrong: the job does not start. To turn it off, set `ap: no` in `go.d.conf`. Otherwise, check that the driver of the wireless card is loaded: `lsmod | grep cfg80211` must list the `cfg80211` module.
+          - error: no wireless interfaces of type AP
+            cause: "`iw dev` lists no interface in access point mode: the access point daemon, such as `hostapd`, is not running, or the wireless interfaces are clients (`type managed`)."
+            fix: |
+              Start the access point and check that `iw dev` lists its interface with `type AP`. If the job did not start, restart Netdata or set `autodetection_retry`.
+          - error: no stations connected to the access points
+            when: The job starts.
+            cause: The access points run, but no client is connected to any of them, so there is nothing to chart yet.
+            fix: Connect a client and restart Netdata. To have the job start on its own once a client connects, set `autodetection_retry`, for example to `60`.
+          - error: "list wireless interfaces: RunUnprivileged: `nd-run-path` /usr/sbin/iw dev: context deadline exceeded (stderr: )"
+            cause: "`iw dev` did not answer within `timeout`, because the host or the wireless driver is busy."
+            fix: Run `time iw dev` to see how long it takes, and set `timeout` to a higher value.
+          - error: "dump stations of \"`interface`\": RunUnprivileged: `nd-run-path` /usr/sbin/iw `interface` station dump: context deadline exceeded (stderr: )"
+            cause: "The command that lists the clients of the access point did not answer within `timeout`, because the host or the wireless driver is busy."
+            fix: Run `time iw interface station dump` with the name of the interface to see how long it takes, and set `timeout` to a higher value.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        The traffic, packet and transmit issue charts are the totals of the clients that are connected at each collection. The signal and bitrate charts average the readings of those clients; a client that does not report a reading counts in the number of clients but adds nothing to the total.
       availability: []
       scopes:
-        - name: wireless device
-          description: "Each instance represents one local access point and its SSID."
+        - name: access point
+          description: One access point interface and its SSID.
           labels:
             - name: device
-              description: Wireless interface name
+              description: Name of the wireless interface, for example `wlan0`.
             - name: ssid
-              description: SSID
+              description: SSID of the access point. Empty when `iw dev` reports none.
           metrics:
             - name: ap.clients
               description: Connected clients

@@ -7,7 +7,6 @@ package ap
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"time"
 
@@ -45,37 +44,18 @@ func New() *Collector {
 	}
 }
 
-type Config struct {
-	UpdateEvery int              `yaml:"update_every,omitempty" json:"update_every"`
-	Timeout     confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	BinaryPath  string           `yaml:"binary_path,omitempty" json:"binary_path"`
-}
-
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
 	store   metrix.CollectorStore
 	metrics apMetrics
-	exec    iwBinary
+
+	iw iwCLI
 }
 
 func (c *Collector) Configuration() any {
 	return c.Config
-}
-
-func (c *Collector) Init(context.Context) error {
-	if err := c.validateConfig(); err != nil {
-		return fmt.Errorf("config validation: %w", err)
-	}
-
-	iw, err := c.initIwExec()
-	if err != nil {
-		return fmt.Errorf("iw exec initialization: %w", err)
-	}
-	c.exec = iw
-
-	return nil
 }
 
 func (c *Collector) MetricStore() metrix.CollectorStore {
@@ -86,29 +66,26 @@ func (c *Collector) ChartTemplateYAML() string {
 	return chartTemplateYAML
 }
 
-func (c *Collector) Check(ctx context.Context) error {
-	ifaces, err := c.poll(ctx)
+func (c *Collector) Init(context.Context) error {
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
+	}
+
+	iw, err := c.initIW()
 	if err != nil {
-		return err
+		return fmt.Errorf("iw exec initialization: %w", err)
 	}
-	for _, iface := range ifaces {
-		if iface.stats.hasMetrics() {
-			return nil
-		}
-	}
-	return errors.New("no metrics collected")
+	c.iw = iw
+
+	return nil
+}
+
+func (c *Collector) Check(ctx context.Context) error {
+	return c.check(ctx)
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	ifaces, err := c.poll(ctx)
-	if err != nil {
-		return err
-	}
-	// A successful empty station dump still confirms the interface exists.
-	for _, iface := range ifaces {
-		c.metrics.observe(iface)
-	}
-	return nil
+	return c.collect(ctx)
 }
 
 func (c *Collector) Cleanup(context.Context) {}

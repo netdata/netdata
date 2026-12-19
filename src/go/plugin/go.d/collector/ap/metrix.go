@@ -56,30 +56,18 @@ func newAPMetrics(store metrix.CollectorStore) apMetrics {
 	}
 }
 
-func (m *apMetrics) observe(iface *iwInterface) {
+func (m *apMetrics) write(ap accessPoint) {
 	labels := m.meter.LabelSet(
 		metrix.Label{
 			Key:   "device",
-			Value: iface.name,
+			Value: ap.device,
 		},
 		metrix.Label{
 			Key:   "ssid",
-			Value: iface.ssid,
+			Value: ap.ssid,
 		},
 	)
-	s := iface.stats
-
-	// Average over all connected stations, including those missing a reading.
-	average := func(total float64) float64 {
-		if s.clients == nil || *s.clients == 0 {
-			return math.NaN()
-		}
-		scaled := total / float64(*s.clients) * 1000
-		if math.IsInf(scaled, 0) {
-			return math.NaN()
-		}
-		return math.Trunc(scaled)
-	}
+	s := ap.stations
 
 	m.stations.ObserveFields(map[string]metrix.SampleValue{
 		"clients":    reading(s.clients),
@@ -89,15 +77,29 @@ func (m *apMetrics) observe(iface *iwInterface) {
 		"tx_packets": reading(s.txPackets),
 		"tx_retries": reading(s.txRetries),
 		"tx_failed":  reading(s.txFailed),
-		"signal_avg": average(reading(s.signalAvg)),
-		"rx_bitrate": average(reading(s.rxBitrate)),
-		"tx_bitrate": average(reading(s.txBitrate)),
+		"signal_avg": stationAverage(s.signalAvg, s.clients),
+		"rx_bitrate": stationAverage(s.rxBitrate, s.clients),
+		"tx_bitrate": stationAverage(s.txBitrate, s.clients),
 	}, labels)
 }
 
+// reading returns a station total, or NaN (a gap) when no station reported it.
 func reading[T int64 | float64](v *T) float64 {
 	if v == nil {
 		return math.NaN()
 	}
 	return float64(*v)
+}
+
+// stationAverage divides a station total by the number of connected stations, including those that did not report
+// it. The result is in thousandths, truncated: the charts divide by 1000.
+func stationAverage[T int64 | float64](total *T, clients *int64) float64 {
+	if clients == nil || *clients == 0 {
+		return math.NaN()
+	}
+	scaled := reading(total) / float64(*clients) * 1000
+	if math.IsInf(scaled, 0) {
+		return math.NaN()
+	}
+	return math.Trunc(scaled)
 }
