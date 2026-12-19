@@ -23,7 +23,7 @@ with `CC=clang`. The test extracts the actual lookup functions and journal
 structs, and compiles them with the actual mapped-access macros and signal
 handler. Only surrounding types, logging and mapping construction are supplied
 by the fixture. Each run keeps its sources, executable and receipt in a
-`journal-lookup-*` directory of the run's scratch directory, until the run ends
+`journal-lookup` directory of the run's directory, until the run ends
 (see [Scratch and evidence](README.md#scratch-and-evidence)).
 
 The fixture checks empty, singleton and larger directories, all present UUIDs

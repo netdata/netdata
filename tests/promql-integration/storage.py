@@ -385,8 +385,6 @@ def check_census(rows, codec):
             raise RuntimeError(f"unexpected stored format or coverage for census request {i}: {kinds}, {formats}")
 
 
-
-
 def check_journal_order(rows, result, codec, root):
     cases = [row for row in rows if "journal_order_case" in row]
     page_cases = [row for row in rows if "journal_page_case" in row]
@@ -632,9 +630,14 @@ class Storage:
                 process.communicate(input=census_input, timeout=PHASE_SECONDS)
             except subprocess.TimeoutExpired:
                 process.kill()
-                process.communicate(timeout=60)
+                process.wait()
                 raise RuntimeError(f"{self.codec}/{phase} did not finish in {PHASE_SECONDS} seconds and was "
                                    f"stopped; retained logs in {root}") from None
+            except BaseException:
+                # An interrupt: end and reap this exact child before the run removes its directory.
+                process.kill()
+                process.wait()
+                raise
             result = process.returncode
         rows = [json.loads(line) for line in (root / f"{phase}.stdout").read_text().splitlines()
                 if line.startswith("{")]

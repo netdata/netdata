@@ -26,14 +26,16 @@ reason. Use `--promql-require all` to make a missing input fail the run:
 python3 -m pytest tests/promql-integration --promql-agent=BUILD/netdata --promql-require all
 ```
 
-The run does not build the query helper. When an input is present but cannot be used, its tests fail. For example, an Agent that does not know the test
-entry `-W promql-http-fixture` fails all the Agent tests with the reason.
+When an input is present but cannot be used, its tests fail. For example, an Agent that does not know the test entry
+`-W promql-http-fixture` fails all the Agent tests with the reason.
 
 | Input | What it is | Where the run finds it |
 |---|---|---|
 | `agent` | An Agent binary [built for these checks](#build-an-agent-for-the-checks) | `--promql-agent` |
 | `cc` | A C compiler | `CC`, else `cc` |
 | `helpers` | The engine's query helper `promql-query-fixture` | `--promql-helpers`, else `src/crates/target/debug` |
+
+The run does not build the query helper.
 
 You can run the command from another directory: give the path of this directory. From this directory, give `.` as
 the path, or write a path value after `=`, as in `--promql-agent=PATH`. Pytest reads the options of this directory
@@ -91,14 +93,19 @@ phases of one codec stay together on one worker. The driver sets `--dist loadgro
 
 ### Scratch and evidence
 
-Each run makes a private directory `promql-run-*` in the repository's ignored `.tmp/`, and makes `.tmp/` when it is
-missing. `--promql-scratch` moves it. The run deletes its directory at its end. Use `--promql-keep` to keep it. A run
-that was stopped can leave its directory; delete it when no run is active.
+Each run makes a private directory `promql-XXXXXXXX` in the scratch root: the repository's ignored `.tmp/`, which
+the run makes when it is missing. `--promql-scratch` gives another scratch root. The run deletes its directory at its
+end. Use `--promql-keep` to keep it.
 
-- Each check writes its logs, receipt, compiled probe or Agent data into a directory of its own in the run directory.
-- The tests that start an Agent give it a command pipe in that directory. The pipe path must be shorter than 104
-  bytes. With a deep repository path, the test fails before the Agent starts, and the message tells you to use
-  `--promql-scratch` with a shorter directory.
+- Each check writes its logs, receipt, compiled probe or Agent data into a directory of its own in the run directory,
+  named after the check, for example `live` and `live-2`.
+- Each Agent that a run starts gets a runtime directory `run1`, `run2`, ... in the run directory. Its command pipe
+  goes there. A local socket path must be shorter than 104 bytes, so the scratch root may have at most 69 bytes: a
+  repository path of up to 64 bytes works with the default. With a longer scratch root, the run stops before any test
+  with one message that shows the scratch root and its length. Then give a shorter one with `--promql-scratch`.
+- When a test fails or you stop the run (for example with Ctrl-C), the test ends the Agent that it started before the
+  run deletes the directory. A run that was killed (for example with `kill -9`) can leave its directory and its Agent;
+  delete the directory when no run is active.
 
 A failing test prints what failed and a command to run it again with `--promql-keep`. The command repeats the options
 of the run that change what runs (`CC`, `--promql-agent`, `--promql-helpers`, `--promql-emulator` and
@@ -223,8 +230,10 @@ Two hosts are seeded with gauge and incremental dimensions through Netdata's fix
   metric descriptions, plain and gzip 100,000-point ranges, syntax errors and explicit timeouts.
 - The native initial-load checks of the hosts use private SQLite preparation and partial-scan failures, creator
   ownership, concurrent query references and cancellation of waiters.
-- The test ends the Agent through its `/exit` endpoint and waits for that exact child process. It sends no signal
-  to any process.
+- The test ends the Agent through its `/exit` endpoint and waits up to 90 seconds for that exact child process to
+  exit; the Agent's own shutdown takes about 40 seconds. When the Agent does not exit in time, or when a check fails or
+  the run is stopped, the test kills that child (after 5 seconds when it was asked to exit) and waits for it. It sends
+  no signal to any other process.
 - With `PROMQL_QUALIFICATION_FOOTPRINT=1` or `PROMQL_QUALIFICATION_PLAN=1` set and a qualification build, it also
   joins the request memory records to its checks.
 

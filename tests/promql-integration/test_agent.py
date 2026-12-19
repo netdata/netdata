@@ -39,5 +39,5 @@ def test_storage(toolbox, request, codec, phase):
 
 def test_live(toolbox, request, codec):
     binary = toolbox.find("agent")["binary"]
-    directory = toolbox.scratch("live")
-    toolbox.check(request.node, lambda: live.check(binary, codec, directory), evidence=directory)
+    directory, runtime = toolbox.scratch("live"), toolbox.agent_runtime()
+    toolbox.check(request.node, lambda: live.check(binary, codec, directory, runtime), evidence=directory)

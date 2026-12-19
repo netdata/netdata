@@ -23,6 +23,15 @@ HOST_CASES = {"context-prepare", "context-step", "chart-prepare", "chart-step", 
               "loading-complete", "unloaded-reset"}
 # The portable limit of a local socket path (sockaddr_un.sun_path), terminating NUL included.
 PIPE_BYTES = 104
+# The name of the Agent's command pipe in its runtime directory.
+PIPE_NAME = "netdata.pipe"
+# How long the Agent may take to publish its readiness, and to exit after /exit (its own shutdown takes about 41 s
+# in a Debug build). The Agent closes the /exit request without an answer, so its read waits only briefly.
+READY_SECONDS = 60
+EXIT_SECONDS = 90
+EXIT_REQUEST_SECONDS = 2
+# After a failure or an interrupt: how long the Agent may take to follow /exit before it is killed.
+STOP_SECONDS = 5
 
 
 def configuration(root, codec):
@@ -54,8 +63,8 @@ def configuration(root, codec):
     (root / "config/stream.conf").write_text("[stream]\n    enabled = no\n")
 
 
-def request(port, target, method="GET", payload=None, compressed=False):
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+def request(port, target, method="GET", payload=None, compressed=False, timeout=30):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     headers = {"Connection": "close", "Accept-Encoding": "gzip" if compressed else "identity"}
     if payload is not None:
         headers["Content-Type"] = "application/x-www-form-urlencoded"
@@ -100,15 +109,44 @@ def request_footprints(root, transactions):
     return request_records(root / "agent.stderr", transactions)
 
 
-def qualify(binary, codec, run, observe=None):
+def end(process, port, item, grace):
+    """End and reap the Agent child `process` that this code started; never signal any other process.
+
+    When its HTTP identity was verified (`port`), ask it to exit through /exit. Kill this exact child when it has not
+    exited within `grace` seconds, or when anything interrupts the wait, and always wait for it.
+    """
+    try:
+        if port is not None and process.poll() is None:
+            try:
+                item["shutdown"], _ = request(port, "/exit", timeout=EXIT_REQUEST_SECONDS)
+            except (OSError, http.client.HTTPException) as error:
+                item["shutdown_read_error"] = str(error)
+        try:
+            process.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            pass
+    finally:
+        if process.poll() is None:
+            item["killed"] = True
+            process.kill()
+        item["exit"] = process.wait()
+
+
+def qualify(binary, codec, run, observe=None, runtime=None):
+    """Start the HTTP fixture of `binary` for `codec` in a new directory of `run`, check it, end it.
+
+    `runtime` is the Agent's runtime directory, where its command pipe goes: a private directory that the caller
+    keeps short (a local socket path must stay under PIPE_BYTES); by default a new `run` directory in the fixture.
+    """
     root = make_fixture(run, codec)
     configuration(root, "raw" if codec == "array" else "gorilla")
-    runtime = root / "run"
-    runtime.mkdir(mode=0o700)
+    if runtime is None:
+        runtime = root / "run"
+        runtime.mkdir(mode=0o700)
     runtime = safe_parent(runtime)
-    if runtime.parent != root or runtime.stat().st_uid != os.getuid() or runtime.stat().st_mode & 0o077:
-        raise RuntimeError("fixture runtime directory is not private")
-    pipe = runtime / "netdata.pipe"
+    if runtime.stat().st_uid != os.getuid() or runtime.stat().st_mode & 0o077 or any(runtime.iterdir()):
+        raise RuntimeError("fixture runtime directory is not private and empty")
+    pipe = runtime / PIPE_NAME
     if len(os.fsencode(pipe)) >= PIPE_BYTES:
         raise RuntimeError(f"the Agent's command pipe {pipe} is {len(os.fsencode(pipe))} bytes long; a local socket "
                            f"path must stay under {PIPE_BYTES} bytes. Use a scratch directory with a shorter path "
@@ -126,7 +164,7 @@ def qualify(binary, codec, run, observe=None):
         item["pid"] = process.pid
         (root / "process.json").write_text(json.dumps(item, indent=2) + "\n")
         try:
-            deadline = time.monotonic() + 60
+            deadline = time.monotonic() + READY_SECONDS
             ready_path = root / "cache/promql-live-ready.json"
             while time.monotonic() < deadline:
                 if process.poll() is not None:
@@ -154,7 +192,7 @@ def qualify(binary, codec, run, observe=None):
             item["ready"] = ready
             if not pipe.is_socket():
                 raise RuntimeError("owned Agent did not create its private command pipe")
-            item["runtime"] = {"directory": str(runtime.relative_to(root)), "pipe": str(pipe.relative_to(root)),
+            item["runtime"] = {"directory": os.path.relpath(runtime, root), "pipe": os.path.relpath(pipe, root),
                                "private_pipe_created": True}
 
             def check(
@@ -495,30 +533,29 @@ def qualify(binary, codec, run, observe=None):
             if observe is not None:
                 item["measurements"] = observe(root, ready)
             item["passed"] = True
+        except BaseException:
+            # A failed check, a readiness timeout or an interrupt: end this exact child before the error goes on.
+            end(process, ready["port"] if identified else None, item, STOP_SECONDS)
+            raise
+        else:
+            end(process, ready["port"], item, EXIT_SECONDS)
+            if item["exit"] != 0:
+                item["passed"] = False
+                raise RuntimeError(f"owned Agent exited with status {item['exit']}"
+                                   + (f": killed after {EXIT_SECONDS} s without exiting" if item.get("killed") else ""))
         finally:
-            if process.poll() is None and identified and ready is not None and ready.get("pid") == process.pid:
-                try:
-                    item["shutdown"], _ = request(ready["port"], "/exit")
-                except (OSError, http.client.HTTPException) as error:
-                    item["shutdown_read_error"] = str(error)
-            try:
-                item["exit"] = process.wait(timeout=60)
-                if item["exit"] != 0:
-                    item["passed"] = False
-                    raise RuntimeError(f"owned Agent exited with status {item['exit']}")
-            finally:
-                stdout.flush()
-                rows = [
-                    json.loads(line)
-                    for line in (root / "agent.stdout").read_text().splitlines()
-                    if line.startswith("{")
-                ]
-                item["host_readiness"] = rows
-                if {row.get("host_readiness_case") for row in rows} != HOST_CASES or any(
-                    row.get("errors") for row in rows
-                ):
-                    item["passed"] = False
-                (root / "result.json").write_text(json.dumps(item, indent=2) + "\n")
+            stdout.flush()
+            rows = [
+                json.loads(line)
+                for line in (root / "agent.stdout").read_text().splitlines()
+                if line.startswith("{")
+            ]
+            item["host_readiness"] = rows
+            if {row.get("host_readiness_case") for row in rows} != HOST_CASES or any(
+                row.get("errors") for row in rows
+            ):
+                item["passed"] = False
+            (root / "result.json").write_text(json.dumps(item, indent=2) + "\n")
     if not item["passed"]:
         raise RuntimeError("initial host metadata qualification failed")
     if os.environ.get("PROMQL_QUALIFICATION_FOOTPRINT") == "1" or os.environ.get("PROMQL_QUALIFICATION_PLAN") == "1":
@@ -545,14 +582,17 @@ def qualify(binary, codec, run, observe=None):
     return item
 
 
-def check(binary, codec, directory):
-    """Run the HTTP checks of one codec in `directory`, and keep a receipt there; raise RuntimeError on a failure."""
+def check(binary, codec, directory, runtime=None):
+    """Run the HTTP checks of one codec in `directory`, and keep a receipt there; raise RuntimeError on a failure.
+
+    `runtime` is the Agent's runtime directory (see qualify()).
+    """
     directory = private_directory(directory)
     this = Path(__file__).resolve()
     receipt = {"binary_sha256": sha256(binary), "sources": source_binding(), "runs": [], "passed": False}
     receipt["sources"][str(this.relative_to(REPO))] = sha256(this)
     try:
-        receipt["runs"].append(qualify(binary, codec, directory))
+        receipt["runs"].append(qualify(binary, codec, directory, runtime=runtime))
         current = source_binding()
         current[str(this.relative_to(REPO))] = sha256(this)
         if current != receipt["sources"] or sha256(binary) != receipt["binary_sha256"]:

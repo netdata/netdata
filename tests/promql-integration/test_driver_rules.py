@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The driver's rules, with fakes and no Agent: inputs, the Agent build check, the command pipe length, scratch
-removal and --promql-keep, rerun hints, and the order of the storage phases."""
+removal and --promql-keep, rerun hints, parallel groups, and the order of the storage phases."""
 import os
 from pathlib import Path
 import shutil
+import sys
+import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -15,8 +18,14 @@ import journal_lookup
 import live
 import places
 import storage
+import test_agent
+import test_live
+import test_live_lifecycle
 
 GUARD = "echo 'PromQL fixture requires a private owned directory and explicit configuration.' >&2; exit 1"
+# A test's outcome other than a pass. A skip raised inside subTest() shows as a skipped subtest, not as a failure, so
+# a test of an outcome catches both kinds and then checks which one it got.
+OUTCOMES = (pytest.skip.Exception, pytest.fail.Exception)
 
 
 class Config:
@@ -60,14 +69,16 @@ class InputTests(DriverTest):
             with self.subTest(required=required):
                 toolbox = self.toolbox()
                 toolbox.config.promql_required = required
-                with self.assertRaises(outcome) as raised:
+                with self.assertRaises(OUTCOMES) as raised:
                     toolbox.need("agent")
+                self.assertIs(type(raised.exception), outcome)
                 self.assertIn("agent: no Agent binary: give --promql-agent PATH", str(raised.exception.msg))
 
     def test_a_broken_input_fails_even_when_not_required(self):
         toolbox = self.toolbox(promql_agent=str(self.root / "absent"))
-        with self.assertRaises(pytest.fail.Exception) as raised:
+        with self.assertRaises(OUTCOMES) as raised:
             toolbox.need("agent")
+        self.assertIs(type(raised.exception), pytest.fail.Exception)
         self.assertIn("is not an executable file", str(raised.exception.msg))
 
     def test_a_missing_compiler_skips_or_fails_when_required(self):
@@ -75,8 +86,9 @@ class InputTests(DriverTest):
             toolbox = self.toolbox()
             toolbox.config.promql_required = required
             with (self.subTest(required=required), patch.dict(os.environ, {"CC": "no-such-cc --flag"}),
-                  self.assertRaises(outcome) as raised):
+                  self.assertRaises(OUTCOMES) as raised):
                 toolbox.need("cc")
+            self.assertIs(type(raised.exception), outcome)
             self.assertEqual(str(raised.exception.msg), "cc: no C compiler: no-such-cc is not installed (set CC)")
 
     def test_helpers_are_found_where_given_or_in_the_dev_build_and_never_built(self):
@@ -95,14 +107,15 @@ class InputTests(DriverTest):
         for options, accepted in (({"promql_require": "all"}, True), ({"promql_require": "agent,go"}, False),
                                   ({"promql_codecs": "gorilla"}, True), ({"promql_codecs": "array,array"}, False),
                                   ({"promql_codecs": "raw"}, False), ({"promql_codecs": ""}, False)):
-            config = Config(**options)
+            # A short scratch root: a deep repository's default would be refused, which another test checks.
+            config = Config(promql_scratch="/s", **options)
             with self.subTest(options):
                 if accepted:
                     conftest.pytest_configure(config)
                 else:
                     with self.assertRaises(pytest.UsageError):
                         conftest.pytest_configure(config)
-        config = Config(promql_require="all", promql_codecs="gorilla")
+        config = Config(promql_require="all", promql_codecs="gorilla", promql_scratch="/s")
         conftest.pytest_configure(config)
         self.assertEqual((config.promql_required, config.promql_codecs), (set(conftest.INPUTS), ["gorilla"]))
 
@@ -141,6 +154,28 @@ class AgentBuildTests(DriverTest):
 
 
 class PipeLengthTests(DriverTest):
+    def test_agent_runtime_directories_sit_in_the_run_directory_and_are_counted(self):
+        toolbox = self.toolbox()
+        made = [toolbox.agent_runtime() for _ in range(conftest.AGENT_RUNTIMES)]
+        self.assertEqual([path.name for path in made], [f"run{number}" for number in range(1, 10)])
+        self.assertEqual({path.parent for path in made}, {toolbox.run_root()})
+        with self.assertRaisesRegex(RuntimeError, "a run starts at most 9 Agents"):
+            toolbox.agent_runtime()
+
+    def test_the_budget_lets_a_64_byte_repository_use_the_default_scratch_root(self):
+        self.assertEqual(conftest.PIPE_SUFFIX, len("/promql-01234567/run9/netdata.pipe"))
+        self.assertGreaterEqual(conftest.SCRATCH_ROOT_BYTES, 64 + len("/.tmp"))
+
+    def test_a_longer_scratch_root_stops_the_session_with_one_message(self):
+        root = "/" + "s" * conftest.SCRATCH_ROOT_BYTES
+        with self.assertRaises(pytest.UsageError) as raised:
+            conftest.pytest_configure(Config(promql_scratch=root))
+        self.assertEqual(str(raised.exception), (
+            f"the scratch root {root} is {len(root)} bytes long. The Agent's command pipe goes {conftest.PIPE_SUFFIX} "
+            f"bytes below it, and a local socket path must stay under {live.PIPE_BYTES} bytes, so the scratch root "
+            f"may have at most {conftest.SCRATCH_ROOT_BYTES} bytes. Give a shorter one with --promql-scratch DIR"))
+        conftest.pytest_configure(Config(promql_scratch=root[:-1]))
+
     def test_a_deep_directory_fails_before_the_agent_starts(self):
         deep = self.root / ("d" * 60)
         deep.mkdir(mode=0o700)
@@ -156,16 +191,94 @@ class PipeLengthTests(DriverTest):
         self.assertIn("--promql-scratch", message)
 
 
+class PathBudgetTests(unittest.TestCase):
+    """Every place that starts an Agent, run with a scratch root of the longest length the driver accepts."""
+
+    def setUp(self):
+        base = Path(tempfile.mkdtemp(prefix="budget-"))
+        self.addCleanup(shutil.rmtree, base, True)
+        padding = conftest.SCRATCH_ROOT_BYTES - len(os.fsencode(base)) - 1
+        if padding < 1:
+            self.fail(f"the temporary directory {base} is too long to hold a scratch root of "
+                      f"{conftest.SCRATCH_ROOT_BYTES} bytes")
+        self.root = base / ("r" * padding)
+        self.root.mkdir(mode=0o700)
+        self.assertEqual(len(os.fsencode(self.root)), conftest.SCRATCH_ROOT_BYTES)
+        conftest.pytest_configure(Config(promql_scratch=str(self.root)))
+        self.toolbox = Toolbox(Config(promql_scratch=str(self.root)))
+        self.addCleanup(self.toolbox.close)
+
+    def test_the_live_check_of_each_codec(self):
+        self.toolbox._found["agent"] = {"binary": Path(sys.executable)}
+        pipes = []
+
+        def start(command, **options):
+            pipes.append(options["env"]["NETDATA_PIPENAME"])
+            raise ChildProcessError("recorded")
+
+        for codec in conftest.CODECS:
+            node = Node(places.ROOT / "test_agent.py", f"test_agent.py::test_live[{codec}]")
+            with patch.object(live.subprocess, "Popen", start), self.assertRaises(pytest.fail.Exception) as raised:
+                test_agent.test_live(self.toolbox, SimpleNamespace(node=node), codec)
+            self.assertIn("ChildProcessError: recorded", raised.exception.msg)
+        self.assertEqual(len(pipes), len(conftest.CODECS))
+        for pipe in pipes:
+            self.assertLess(len(os.fsencode(pipe)), live.PIPE_BYTES, pipe)
+
+    def test_the_self_tests_that_build_a_launch(self):
+        # Each asserts the pipe length itself, or fails in qualify()'s own check of it.
+        launch = "test_launch_uses_the_drivers_runtime_after_filtering_inherited_settings"
+        for case in (test_live.LiveLaunchTests(launch),
+                     *(test_live_lifecycle.LifecycleTests(name) for name in (
+                         "test_wrong_http_identity_never_receives_exit",
+                         "test_an_interrupt_during_the_checks_ends_and_reaps_the_child",
+                         "test_a_readiness_timeout_ends_and_reaps_the_child"))):
+            with self.subTest(case.id()):
+                case.toolbox = self.toolbox
+                getattr(case, case._testMethodName)()
+
+
+class ParallelGroupTests(unittest.TestCase):
+    def test_the_storage_phases_of_a_codec_share_one_group(self):
+        calls = []
+        metafunc = SimpleNamespace(config=SimpleNamespace(promql_codecs=["array", "gorilla"]),
+                                   function=test_agent.test_storage, fixturenames=["codec", "phase"],
+                                   parametrize=lambda names, values: calls.append((names, values)))
+        test_agent.pytest_generate_tests(metafunc)
+        (names, values), = calls
+        groups = {param.id: [mark.args for mark in param.marks if mark.name == "xdist_group"] for param in values}
+        self.assertEqual(groups, {f"{codec}-{phase}": [(f"storage-{codec}",)]
+                                  for codec in ("array", "gorilla") for phase in storage.PHASES})
+
+    def test_a_parallel_run_distributes_by_group(self):
+        for dist, expected in (("no", "loadgroup"), ("load", "loadgroup"), ("each", "each")):
+            with self.subTest(dist=dist):
+                config = SimpleNamespace(option=SimpleNamespace(numprocesses=4, dist=dist))
+                conftest.pytest_cmdline_main(config)
+                self.assertEqual(config.option.dist, expected)
+        serial = SimpleNamespace(option=SimpleNamespace(numprocesses=None, dist="no"))
+        conftest.pytest_cmdline_main(serial)
+        self.assertEqual(serial.option.dist, "no")
+        # The controller tells each worker, which parses the command line again without --dist.
+        node = SimpleNamespace(workerinput={}, config=SimpleNamespace(option=SimpleNamespace(dist="loadgroup")))
+        conftest.pytest_configure_node(node)
+        worker = SimpleNamespace(workerinput=node.workerinput, option=SimpleNamespace(dist="no"))
+        conftest.pytest_cmdline_main(worker)
+        self.assertIs(worker.option.loadgroup, True)
+
+
 class ScratchTests(DriverTest):
     def test_a_run_removes_its_directory_unless_it_keeps_it(self):
         for keep in (False, True):
             with self.subTest(keep=keep):
                 toolbox = self.toolbox(keep=keep)
                 first, second = toolbox.scratch("live"), toolbox.scratch("live")
-                self.assertNotEqual(first, second)
+                self.assertEqual((first.name, second.name), ("live", "live-2"))
                 self.assertEqual((first.parent, second.parent), (toolbox.run_root(), toolbox.run_root()))
                 self.assertEqual(toolbox.run_root().parent, self.root.resolve())
-                self.assertEqual(first.stat().st_mode & 0o777, 0o700)
+                self.assertRegex(toolbox.run_root().name, "^promql-[0-9a-f]{8}$")
+                for directory in (first, toolbox.run_root()):
+                    self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
                 toolbox.close()
                 self.assertEqual(toolbox.run_root().exists(), keep)
 

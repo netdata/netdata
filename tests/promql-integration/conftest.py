@@ -9,15 +9,16 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
-import tempfile
 import traceback
 import unittest
 
 import pytest
 
+import live
 import places
 
 # Every directory of this directory's modules goes on sys.path before pytest imports a test module.
@@ -39,6 +40,16 @@ FIXTURE_GUARD = "PromQL fixture requires a private owned directory"
 UNKNOWN_ENTRY = "Unknown -W parameter 'promql-http-fixture'"
 NO_UNITTESTS = "this agent was built with ENABLE_UNITTESTS turned off"
 HELPER = "promql-query-fixture"
+# The directories a run adds below the scratch root. The Agent's command pipe goes into a runtime directory directly
+# in the run directory, so that its path does not depend on the name of a test's directory.
+RUN_PREFIX = "promql-"
+RUN_SUFFIX_BYTES = 4                      # random bytes, written as twice as many hex digits
+AGENT_RUNTIME_PREFIX = "run"              # run1, run2, ...: one per Agent that a run starts
+AGENT_RUNTIMES = 9                        # the most Agents one run (one xdist worker) starts
+# The longest path the driver appends to the scratch root for a command pipe, and so the longest scratch root
+# with which every pipe path stays under live.PIPE_BYTES (which counts the terminating NUL).
+PIPE_SUFFIX = len(f"/{RUN_PREFIX}{'0' * 2 * RUN_SUFFIX_BYTES}/{AGENT_RUNTIME_PREFIX}{AGENT_RUNTIMES}/{live.PIPE_NAME}")
+SCRATCH_ROOT_BYTES = live.PIPE_BYTES - 1 - PIPE_SUFFIX
 
 
 def pytest_addoption(parser):
@@ -93,6 +104,18 @@ def pytest_configure(config):
         raise pytest.UsageError("--promql-codecs: expected one or both of " + ", ".join(CODECS) + ", comma-separated")
     config.promql_required = required
     config.promql_codecs = codecs
+    root = scratch_root(config)
+    if len(os.fsencode(root)) > SCRATCH_ROOT_BYTES:
+        raise pytest.UsageError(
+            f"the scratch root {root} is {len(os.fsencode(root))} bytes long. The Agent's command pipe goes "
+            f"{PIPE_SUFFIX} bytes below it, and a local socket path must stay under {live.PIPE_BYTES} bytes, so the "
+            f"scratch root may have at most {SCRATCH_ROOT_BYTES} bytes. Give a shorter one with --promql-scratch DIR")
+
+
+def scratch_root(config):
+    """Where each run makes its directory: --promql-scratch, else the repository's ignored .tmp."""
+    given = config.getoption("--promql-scratch")
+    return Path(given).resolve() if given else places.SCRATCH
 
 
 def rerun_options(config):
@@ -135,21 +158,49 @@ class Toolbox:
     # -- scratch ----------------------------------------------------------------------------------------------
 
     def scratch_root(self):
-        """Where each run makes its directory: --promql-scratch, else the repository's ignored .tmp."""
-        given = self.config.getoption("--promql-scratch")
-        root = Path(given).resolve() if given else places.SCRATCH
+        """Where each run makes its directory (made when missing)."""
+        root = scratch_root(self.config)
         root.mkdir(parents=True, exist_ok=True)
         return root
 
     def run_root(self):
         """This run's directory in the scratch root; removed when the run ends, unless --promql-keep."""
         if self._scratch is None:
-            self._scratch = Path(tempfile.mkdtemp(prefix="promql-run-", dir=self.scratch_root()))
+            while self._scratch is None:
+                try:
+                    candidate = self.scratch_root() / (RUN_PREFIX + secrets.token_hex(RUN_SUFFIX_BYTES))
+                    candidate.mkdir(mode=0o700)
+                    self._scratch = candidate
+                except FileExistsError:
+                    continue
         return self._scratch
 
     def scratch(self, name):
-        """A new private directory in this run's directory, named after `name`; every call gets its own."""
-        return Path(tempfile.mkdtemp(prefix=name + "-", dir=self.run_root()))
+        """A new private directory in this run's directory: `name`, or `name-2`, `name-3`, ... when it is taken."""
+        for number in range(1, 10000):
+            candidate = self.run_root() / (name if number == 1 else f"{name}-{number}")
+            try:
+                candidate.mkdir(mode=0o700)
+                return candidate
+            except FileExistsError:
+                continue
+        raise RuntimeError(f"no free directory name for {name} in {self.run_root()}")
+
+    def agent_runtime(self):
+        """A new private runtime directory for an Agent that this run starts, where its command pipe goes.
+
+        It sits directly in the run directory (run1, run2, ...), so that the pipe path stays within PIPE_SUFFIX
+        bytes of the scratch root.
+        """
+        for number in range(1, AGENT_RUNTIMES + 1):
+            candidate = self.run_root() / f"{AGENT_RUNTIME_PREFIX}{number}"
+            try:
+                candidate.mkdir(mode=0o700)
+                return candidate
+            except FileExistsError:
+                continue
+        raise RuntimeError(f"a run starts at most {AGENT_RUNTIMES} Agents; raise AGENT_RUNTIMES (the scratch root "
+                           "limit follows from it)")
 
     def redact(self, text):
         """Replace paths in this run's directory, which the run removes, unless the run keeps them."""

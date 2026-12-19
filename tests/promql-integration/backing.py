@@ -127,9 +127,14 @@ def execute(run, name, command):
             status = process.wait(timeout=COMMAND_SECONDS)
         except subprocess.TimeoutExpired:
             process.kill()
-            process.wait(timeout=60)
+            process.wait()
             raise RuntimeError(f"{name} did not finish in {COMMAND_SECONDS} seconds and was stopped: "
                                f"{' '.join(command)}") from None
+        except BaseException:
+            # An interrupt: end and reap this exact child before the run removes its directory.
+            process.kill()
+            process.wait()
+            raise
     (run / f"{name}.exit.json").write_text(json.dumps({"exit": status}) + "\n")
     return status
 
