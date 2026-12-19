@@ -35,13 +35,18 @@ references and control are explicit shims; extent geometry accepts only the
 fixture's 4096-byte extent.
 
 For each case the test checks the result, the selected descriptor (its index,
-bounds, cadence, extent and page), the file references and the locks; for
-cancellation, that it happens at the second poll. The search reads its probes
-under one mapping guard with `memcpy` (since `97423a2c8c`), so the test does not
-see which records a search probes. Through the copy function it sees only the
-whole page-list copies (`alternating-journals` copies the list once and then
-reuses its checksum) and the record that the CRC check of a singleton list
-copies. gcc's `-Wclobbered` is off for the fixture: after a jump back from
+bounds, cadence, extent and page), the file references and the locks. A
+candidate search polls its operation once per probe, so the test also checks the
+number of polls of each case: a search that probes more or fewer records fails,
+for example a linear scan. Cancellation must happen at the second poll. The case
+`exact-end` asks for the end of a page (20 in 10/20/30/40): the search must keep
+that page, so a `<=` comparison fails it.
+
+The search reads its probes under one mapping guard with `memcpy` (since
+`97423a2c8c`), so the test does not see which records a search probes. Through
+the copy function it sees only the whole page-list copies (`alternating-journals`
+copies the list once and then reuses its checksum) and the record that the CRC
+check of a singleton list copies. gcc's `-Wclobbered` is off for the fixture: after a jump back from
 the guard, `journal_first_page()` returns `false` and reads none of the locals it
 flags.
 

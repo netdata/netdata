@@ -82,6 +82,8 @@ typedef struct {
     const char *name;
     unsigned count, minimum, maximum;
     int selected, invalid_index;
+    // The operation polls of a candidate search: one per probe of its binary search over the page list.
+    unsigned polls;
     bool cancel;
 } CASE;
 
@@ -109,6 +111,7 @@ static int check_case(const CASE *c, bool overlap) {
             errors += candidate.first != 1000 + 10 * (c->selected + 1) || candidate.last != candidate.first ||
                       candidate.cadence != 10 || candidate.block != 1 || candidate.bytes != 4096 || candidate.page;
         if(c->cancel) errors += control.polls != 2;
+        errors += control.polls != c->polls;
         candidate_release(&f.reader, &candidate);
     }
     // The search reads its probes under one mapping guard, without the copy function, so the only traced record copy
@@ -162,18 +165,20 @@ static int check_alternating_journals(void) {
 
 int main(void) {
     const CASE cases[] = {
-        {.name="before", .count=4, .minimum=5, .maximum=100, .selected=0, .invalid_index=-1},
-        {.name="middle", .count=4, .minimum=15, .maximum=100, .selected=1, .invalid_index=-1},
-        {.name="gap", .count=4, .minimum=25, .maximum=100, .selected=2, .invalid_index=-1},
-        {.name="last", .count=4, .minimum=35, .maximum=100, .selected=3, .invalid_index=-1},
-        {.name="past", .count=4, .minimum=45, .maximum=100, .selected=-1, .invalid_index=-1},
-        {.name="upper-gap", .count=4, .minimum=25, .maximum=29, .selected=2, .invalid_index=-1},
-        {.name="upper-exact", .count=4, .minimum=25, .maximum=30, .selected=2, .invalid_index=-1},
-        {.name="invalid-selected", .count=4, .minimum=25, .maximum=100, .selected=2, .invalid_index=2},
-        {.name="invalid-discarded", .count=4, .minimum=25, .maximum=100, .selected=2, .invalid_index=1},
-        {.name="empty", .minimum=5, .maximum=100, .selected=-1, .invalid_index=-1},
-        {.name="singleton", .count=1, .minimum=5, .maximum=100, .selected=0, .invalid_index=-1},
-        {.name="cancel-second", .count=4, .minimum=25, .maximum=100, .selected=2, .invalid_index=-1, .cancel=true},
+        {.name="before", .count=4, .minimum=5, .maximum=100, .selected=0, .invalid_index=-1, .polls=3},
+        // The minimum equals the end of page 1: the search must keep that page (a `<=` search skips it).
+        {.name="exact-end", .count=4, .minimum=20, .maximum=100, .selected=1, .invalid_index=-1, .polls=3},
+        {.name="middle", .count=4, .minimum=15, .maximum=100, .selected=1, .invalid_index=-1, .polls=3},
+        {.name="gap", .count=4, .minimum=25, .maximum=100, .selected=2, .invalid_index=-1, .polls=2},
+        {.name="last", .count=4, .minimum=35, .maximum=100, .selected=3, .invalid_index=-1, .polls=2},
+        {.name="past", .count=4, .minimum=45, .maximum=100, .selected=-1, .invalid_index=-1, .polls=2},
+        {.name="upper-gap", .count=4, .minimum=25, .maximum=29, .selected=2, .invalid_index=-1, .polls=2},
+        {.name="upper-exact", .count=4, .minimum=25, .maximum=30, .selected=2, .invalid_index=-1, .polls=2},
+        {.name="invalid-selected", .count=4, .minimum=25, .maximum=100, .selected=2, .invalid_index=2, .polls=2},
+        {.name="invalid-discarded", .count=4, .minimum=25, .maximum=100, .selected=2, .invalid_index=1, .polls=2},
+        {.name="empty", .minimum=5, .maximum=100, .selected=-1, .invalid_index=-1, .polls=0},
+        {.name="singleton", .count=1, .minimum=5, .maximum=100, .selected=0, .invalid_index=-1, .polls=1},
+        {.name="cancel-second", .count=4, .minimum=25, .maximum=100, .selected=2, .invalid_index=-1, .polls=2, .cancel=true},
     };
     int errors = check_alternating_journals();
     for(unsigned i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
