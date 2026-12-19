@@ -115,10 +115,17 @@ static uint64_t capacity_clock(void) {
 }
 
 int main(int argc, char **argv) {
-    assert(argc == 4);
+    assert(argc == 4 || argc == 2);
     netdata_promql_engine_t *engine = NULL;
     assert(netdata_promql_engine_create(NULL, &engine) == NETDATA_PROMQL_OK);
     netdata_promql_engine_observations_t idle = engine_observations(engine);
+    if (argc == 2) {
+        assert(strcmp(argv[1], "--metadata-controls") == 0);
+        metadata_discovery(engine);
+        balanced(engine, &idle);
+        assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);
+        return 0;
+    }
     capacity_source source;
     memset(&source, 0, sizeof(source));
     init_fixture(&source.base, 1, 1);

@@ -252,7 +252,7 @@ def records(output):
 
 def instant_set_records(name, values):
     summary = {"instant_set_replay": "pass", "cases": 54, "page_sizes": 3, "request_kinds": 3}
-    fields = {"instant_set_case", "page", "request_kind", "arm", "status", "chunks",
+    fields = {"instant_set_case", "page", "request_kind", "delayed", "arm", "status", "chunks",
               "commit_attempts", "failed_series", "fetched", "work"}
     expected = [(page, kind, arm) for page in (1, 17, 1024) for kind in range(3) for arm in range(6)]
     if len(values) != 55 or values[-1] != summary:
@@ -262,7 +262,7 @@ def instant_set_records(name, values):
             set(value) != fields
             or value["instant_set_case"] != "pass"
             or any(type(value[key]) is not int or value[key] < 0 for key in fields - {"instant_set_case"})
-            or (value["page"], value["request_kind"], value["arm"]) != (page, kind, arm)
+            or (value["page"], value["request_kind"], value["arm"], value["delayed"]) != (page, kind, arm, 0)
             or value["status"] != (0, 5, 5, 3, 6, 6)[arm]
             or value["chunks"] != (4, 0, 0, 1, 1, 4)[arm]
         ):

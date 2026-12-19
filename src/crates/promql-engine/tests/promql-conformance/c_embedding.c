@@ -623,14 +623,10 @@ static void balanced(netdata_promql_engine_t *engine, const netdata_promql_engin
     assert(observed.temporary_storage.extent.acquired == observed.temporary_storage.extent.released);
     assert(observed.temporary_storage.stores.acquired == observed.temporary_storage.stores.released);
 }
-static void label_copy_equal(netdata_promql_label_t actual, netdata_promql_label_t expected) {
-    assert(actual.name.len == expected.name.len && actual.value.len == expected.value.len);
-    assert(memcmp(actual.name.data, expected.name.data, (size_t)actual.name.len) == 0);
-    assert(memcmp(actual.value.data, expected.value.data, (size_t)actual.value.len) == 0);
-}
 static uint64_t temporary_window(netdata_promql_engine_t *engine, uint64_t rows, uint64_t maximum,
-                                 uint64_t *sample_peak) {
-    netdata_promql_query_t *query = compile(engine, "quantile_over_time(0.5,m[100000s])");
+                                 uint64_t *sample_peak, int derived) {
+    netdata_promql_query_t *query = compile(engine, derived ?
+        "quantile_over_time(0.5,(m or m)[16s:1s])" : "quantile_over_time(0.5,m[100000s])");
     fixture f;
     init_fixture(&f, rows, maximum);
     f.mixed_values = 1;
@@ -670,11 +666,27 @@ static uint64_t temporary_window(netdata_promql_engine_t *engine, uint64_t rows,
     assert(netdata_promql_result_series_info(result, 0, &series) == NETDATA_PROMQL_OK);
     assert(series.label_count == 1 && series.point_count == 1);
     assert(netdata_promql_result_label(result, 0, 0, &label) == NETDATA_PROMQL_OK);
-    label_copy_equal(label, f.labels[1]);
+    assert(label.name.len == f.labels[1].name.len && label.value.len == f.labels[1].value.len);
+    assert(memcmp(label.name.data, f.labels[1].name.data, label.name.len) == 0);
+    assert(memcmp(label.value.data, f.labels[1].value.data, label.value.len) == 0);
     assert(netdata_promql_result_release(result) == NETDATA_PROMQL_OK);
     assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
     assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
-    printf("{\"temporary_rows\":%" PRIu64 ",\"page_size\":%" PRIu64 ",\"workspace_peak\":%" PRIu64
+    if (derived) {
+        printf("{\"derived_kind_backing\":\"pass\",\"fetched\":%" PRIu64
+               ",\"pages\":%" PRIu64 ",\"work\":%" PRIu64 ",\"statistics\":[%" PRIu64 ",%" PRIu64 ",%" PRIu64
+               "],\"extent_peak\":%" PRIu64 ",\"stores\":%" PRIu64 ",\"memory\":[",
+               maximum, observed.samples_fetched, observed.work,
+               observed.statistics.samples.total_queryable_samples, observed.statistics.samples.samples_read,
+               observed.statistics.samples.peak_samples, observed.temporary_storage.extent.peak,
+               observed.temporary_storage.stores.acquired);
+        for (unsigned kind = 0; kind < NETDATA_PROMQL_MEMORY_KINDS; kind++) {
+            const netdata_promql_memory_observation_t *memory = &observed.memory[kind];
+            printf("%s[%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "]", kind ? "," : "",
+                   memory->current, memory->peak, memory->acquired, memory->released);
+        }
+        puts("]}");
+    } else printf("{\"temporary_rows\":%" PRIu64 ",\"page_size\":%" PRIu64 ",\"workspace_peak\":%" PRIu64
            ",\"borrowed_peak\":%" PRIu64 ",\"extent_peak\":%" PRIu64 ",\"read_calls\":%" PRIu64 ",\"write_calls\":%" PRIu64 "}\n",
            rows, maximum, observed.memory[NETDATA_PROMQL_MEMORY_WORKSPACE].peak,
            observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].peak, observed.temporary_storage.extent.peak,
@@ -881,6 +893,68 @@ static void basic_statistics_cases(netdata_promql_engine_t *engine) {
     }
     puts("{\"basic_statistics\":\"pass\",\"cases\":21,\"page_sizes\":3}");
 }
+static void absence_parameter_edges(netdata_promql_engine_t *engine) {
+    const char *expressions[] = {
+        "topk(scalar(absent((missing{job=\"a\"})) + on(job) vector(1)), m)",
+        "quantile(scalar(absent((missing{job=\"a\"})) + on(job) vector(0)), m)",
+    };
+    const uint64_t pages[] = {1, 17, 1024};
+    netdata_promql_engine_observations_t idle = engine_observations(engine);
+    for (unsigned expression = 0; expression < 2; expression++) {
+        for (unsigned page = 0; page < 3; page++) {
+            for (unsigned range = 0; range < 2; range++) {
+                for (unsigned failure = 0; failure < 2; failure++) {
+                    netdata_promql_query_t *query = compile(engine, expressions[expression]);
+                    fixture source;
+                    init_fixture(&source, 3, pages[page]);
+                    source.failure = failure ? 6 : 0;
+                    netdata_promql_provider_t p = provider(&source);
+                    netdata_promql_request_t request = instant(range ? 1000 : 2000);
+                    if (range) {
+                        request.kind = NETDATA_PROMQL_REQUEST_RANGE;
+                        request.end_ms = 2000;
+                        request.step_ms = 1000;
+                    }
+                    netdata_promql_result_t *result = NULL;
+                    netdata_promql_report_t *report = NULL;
+                    uint32_t status = netdata_promql_collect(query, &p, &request, NULL, &result, &report);
+                    assert(status == (failure ? NETDATA_PROMQL_PROVIDER_ERROR : NETDATA_PROMQL_OK));
+                    assert(report && (failure ? !result : result != NULL));
+                    released(&source);
+                    if (!failure) {
+                        netdata_promql_result_info_t info;
+                        assert(netdata_promql_result_info(result, &info) == NETDATA_PROMQL_OK);
+                        assert(info.header.value_type == (range ? NETDATA_PROMQL_TYPE_MATRIX : NETDATA_PROMQL_TYPE_VECTOR));
+                        assert(info.series_count == 1 && info.annotation_count == 0);
+                        netdata_promql_series_info_t series;
+                        assert(netdata_promql_result_series_info(result, 0, &series) == NETDATA_PROMQL_OK);
+                        assert(series.label_count == (expression ? 0u : source.label_count));
+                        assert(series.point_count == (range ? 2u : 1u));
+                        for (uint64_t label = 0; label < series.label_count; label++) {
+                            netdata_promql_label_t actual;
+                            assert(netdata_promql_result_label(result, 0, label, &actual) == NETDATA_PROMQL_OK);
+                            assert(actual.name.len == source.labels[label].name.len && actual.value.len == source.labels[label].value.len);
+                            assert(memcmp(actual.name.data, source.labels[label].name.data, (size_t)actual.name.len) == 0);
+                            assert(memcmp(actual.value.data, source.labels[label].value.data, (size_t)actual.value.len) == 0);
+                        }
+                        for (uint64_t index = 0; index < series.point_count; index++) {
+                            int64_t tick = range ? (int64_t)(index + 1) * 1000 : 2000;
+                            netdata_promql_point_info_t point;
+                            assert(netdata_promql_result_point(result, 0, index, &point) == NETDATA_PROMQL_OK);
+                            assert(point.time_ms == tick && point.value_kind == NETDATA_PROMQL_VALUE_FLOAT);
+                            assert(point.reserved == 0 && point.value_bits == netdata_promql_double_bits((double)tick / 1000));
+                        }
+                        assert(netdata_promql_result_release(result) == NETDATA_PROMQL_OK);
+                    }
+                    assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
+                    assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
+                    balanced(engine, &idle);
+                }
+            }
+        }
+    }
+    puts("{\"absence_parameter_edges\":\"pass\",\"cases\":24,\"page_sizes\":3}");
+}
 
 static void range_result(netdata_promql_engine_t *engine) {
     netdata_promql_query_t *query = compile(engine, "m");
@@ -1063,7 +1137,12 @@ static uint32_t join_cursor_next(void *context, void *handle, int64_t until_ms,
     return cursor_next(&f->source, handle, until_ms, control, out, error);
 }
 
-enum { FOUR_SERIES_JOIN, FOUR_SERIES_NUMERIC, FOUR_SERIES_RATE, FOUR_SERIES_FLOAT_MAP };
+enum { FOUR_SERIES_JOIN, FOUR_SERIES_NUMERIC, FOUR_SERIES_RATE, FOUR_SERIES_FLOAT_MAP,
+       FOUR_SERIES_GROUP_LEFT, FOUR_SERIES_GROUP_RIGHT };
+
+static int grouped_query(uint8_t kind) {
+    return kind == FOUR_SERIES_GROUP_LEFT || kind == FOUR_SERIES_GROUP_RIGHT;
+}
 
 typedef struct {
     delivery output;
@@ -1103,15 +1182,17 @@ static uint32_t join_chunk(void *context, const netdata_promql_chunk_t *chunk,
     }
     assert(chunk->kind == NETDATA_PROMQL_CHUNK_SERIES && chunk->reserved == 0);
     const netdata_promql_series_chunk_t *series = &chunk->payload.series;
-    unsigned rows = d->input->aggregate_members ? 2u : 4u;
+    unsigned rows = d->input->aggregate_members ? 2u : grouped_query(d->query_kind) ? 3u : 4u;
     assert(series->series_id == position % rows && series->labels.len == 1 && series->points.len == 1);
     assert(series->labels.data[0].name.len == 4 && memcmp(series->labels.data[0].name.data, "zone", 4) == 0);
     assert(series->labels.data[0].value.len == 1 && series->labels.data[0].value.data[0] == '0' + position % rows);
-    int64_t time_ms = d->query_kind == FOUR_SERIES_JOIN || d->query_kind == FOUR_SERIES_FLOAT_MAP ? (position < rows ? 1000 : 2000) :
+    int64_t time_ms = d->query_kind == FOUR_SERIES_JOIN || d->query_kind == FOUR_SERIES_FLOAT_MAP || grouped_query(d->query_kind) ? (position < rows ? 1000 : 2000) :
                       d->query_kind == FOUR_SERIES_RATE ? (position < rows ? 2000 : 3000) : 2000;
     assert(series->points.data[0].time_ms == time_ms);
     assert(series->points.data[0].value.kind == NETDATA_PROMQL_VALUE_FLOAT);
-    double expected = d->query_kind == FOUR_SERIES_NUMERIC ? 1.5 : 1;
+    double expected = d->query_kind == FOUR_SERIES_GROUP_LEFT ? .25 :
+                      d->query_kind == FOUR_SERIES_GROUP_RIGHT ? 4 :
+                      d->query_kind == FOUR_SERIES_NUMERIC ? 1.5 : 1;
     assert(series->points.data[0].value.payload.float_bits == netdata_promql_double_bits(expected));
     uint32_t status = output_status(&d->output, 2, control, error);
     // Range inputs must advance to 2s after the entire first tick has been published.
@@ -1124,7 +1205,7 @@ static uint32_t join_commit(void *context, const netdata_promql_query_observatio
                              const netdata_promql_callback_control_t *control,
                              netdata_promql_bytes_t *error) {
     join_delivery *d = (join_delivery *)context;
-    uint32_t points = d->query_kind == FOUR_SERIES_NUMERIC || d->input->aggregate_members ? 4 : 8;
+    uint32_t points = d->query_kind == FOUR_SERIES_NUMERIC || d->input->aggregate_members ? 4 : grouped_query(d->query_kind) ? 6 : 8;
     assert(!d->arm_after && d->output.calls[1] == points + d->annotation_chunks && observations->output_samples == points);
     assert(d->annotation_chunks == (d->expect_sort_warning ? 1u : 0u));
     assert(observations->memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
@@ -1149,6 +1230,7 @@ static void four_series_float_query_members(netdata_promql_engine_t *engine, uin
             static const uint8_t zones[] = {'0', '1', '2', '3'};
             for (unsigned row = 0; row < 4; row++) {
                 source.labels[row][0] = source.source.labels[0];
+                if (grouped_query(query_kind) && row == 3) source.labels[row][0].value = text("n");
                 source.labels[row][1].name = text("zone");
                 source.labels[row][1].value = bytes(&zones[aggregate_members ? row / 2 : row], 1);
                 if (aggregate_members) {
@@ -1201,8 +1283,8 @@ static void four_series_float_query_members(netdata_promql_engine_t *engine, uin
             assert(status == expected);
             if (arm == 1) assert(source.failed_series == 4);
             assert(report && output.output.calls[0] == 1);
-            unsigned chunks = !arm ? (query_kind == FOUR_SERIES_NUMERIC || aggregate_members ? 4u : 8u) :
-                              arm == 1 ? 0u : query_kind == FOUR_SERIES_RATE ? 1u : 4u;
+            unsigned chunks = !arm ? (query_kind == FOUR_SERIES_NUMERIC || aggregate_members ? 4u : grouped_query(query_kind) ? 6u : 8u) :
+                              arm == 1 ? 0u : query_kind == FOUR_SERIES_RATE ? 1u : grouped_query(query_kind) ? 3u : 4u;
             chunks += output.annotation_chunks;
             assert(output.annotation_chunks == (!arm && output.expect_sort_warning ? 1u : 0u));
             assert(output.output.calls[1] == chunks);
@@ -1251,6 +1333,11 @@ static void four_series_float_query_members(netdata_promql_engine_t *engine, uin
             assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
         }
     }
+    if (grouped_query(query_kind)) {
+        printf("{\"grouped_float_replay\":\"pass\",\"group_right\":%u,\"cases\":9,\"page_sizes\":3}\n",
+               (unsigned)(query_kind == FOUR_SERIES_GROUP_RIGHT));
+        return;
+    }
     if (query_kind == FOUR_SERIES_FLOAT_MAP) {
         fputs("{\"direct_float_map_replay\":\"pass\",\"expression\":", stdout);
         print_json_string(expression_override);
@@ -1268,6 +1355,96 @@ static void four_series_float_query_members(netdata_promql_engine_t *engine, uin
 
 static void four_series_float_query(netdata_promql_engine_t *engine, uint8_t query_kind, const char *expression_override) {
     four_series_float_query_members(engine, query_kind, expression_override, 0, 0);
+}
+
+static void completed_group_value_expressions(netdata_promql_engine_t *engine, const char *const expressions[2]) {
+    const uint64_t pages[] = {1, 17, 1024};
+    for (unsigned direction = 0; direction < 2; direction++) {
+        four_series_float_query_members(engine, FOUR_SERIES_FLOAT_MAP, expressions[direction], 0, 1);
+        for (unsigned page = 0; page < 3; page++) {
+            for (unsigned kind = 0; kind < 3; kind++) {
+                netdata_promql_engine_observations_t idle;
+                assert(netdata_promql_engine_observations(engine, &idle) == NETDATA_PROMQL_OK);
+                join_fixture source;
+                memset(&source, 0, sizeof(source));
+                init_fixture(&source.source, 3, pages[page]);
+                static const uint8_t zones[] = {'0', '1', '2', '3'};
+                for (unsigned row = 0; row < 4; row++) {
+                    source.labels[row][0] = source.source.labels[0];
+                    source.labels[row][1].name = text("zone");
+                    source.labels[row][1].value = bytes(&zones[row], 1);
+                }
+                netdata_promql_provider_t input = provider(&source.source);
+                input.context = &source;
+                input.selection_next = join_selection_next;
+                input.cursor_open = join_cursor_open;
+                input.cursor_next = join_cursor_next;
+                netdata_promql_query_t *query = compile(engine, expressions[direction]);
+                netdata_promql_request_t request = instant(kind == 2 ? 1000 : 2000);
+                if (kind) {
+                    request.kind = NETDATA_PROMQL_REQUEST_RANGE;
+                    request.end_ms = 2000;
+                    request.step_ms = 1000;
+                }
+                netdata_promql_result_t *result = NULL;
+                netdata_promql_report_t *report = NULL;
+                assert(netdata_promql_collect(query, &input, &request, NULL, &result, &report) == NETDATA_PROMQL_OK);
+                assert(result && report);
+                released(&source.source);
+                netdata_promql_query_observations_t observed;
+                assert(netdata_promql_report_observations(report, &observed) == NETDATA_PROMQL_OK);
+                assert(observed.samples_fetched == source.source.samples_returned);
+                assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
+                statistics_valid(&observed.statistics);
+                unsigned points = kind == 2 ? 2u : 1u;
+                assert(observed.output_samples == 4u * points);
+                assert(observed.statistics.samples.total_queryable_samples == 8u * points);
+                assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
+                assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
+                memset(source.labels, 0, sizeof(source.labels));
+                memset(source.source.labels, 0, sizeof(source.source.labels));
+                netdata_promql_result_info_t info;
+                assert(netdata_promql_result_info(result, &info) == NETDATA_PROMQL_OK);
+                assert(info.series_count == 4 && info.annotation_count == 0);
+                assert(info.header.value_type == (kind ? NETDATA_PROMQL_TYPE_MATRIX : NETDATA_PROMQL_TYPE_VECTOR));
+                for (uint64_t row = 0; row < 4; row++) {
+                    netdata_promql_series_info_t series;
+                    netdata_promql_label_t label;
+                    assert(netdata_promql_result_series_info(result, row, &series) == NETDATA_PROMQL_OK);
+                    assert(series.label_count == 1 && series.point_count == points);
+                    assert(netdata_promql_result_label(result, row, 0, &label) == NETDATA_PROMQL_OK);
+                    assert(label.name.len == 4 && memcmp(label.name.data, "zone", 4) == 0);
+                    assert(label.value.len == 1 && label.value.data[0] == '0' + row);
+                    for (uint64_t point = 0; point < points; point++) {
+                        netdata_promql_point_info_t actual;
+                        assert(netdata_promql_result_point(result, row, point, &actual) == NETDATA_PROMQL_OK);
+                        assert(actual.time_ms == (kind == 2 ? (int64_t)(point + 1) * 1000 : 2000));
+                        assert(actual.value_kind == NETDATA_PROMQL_VALUE_FLOAT && actual.value_bits == netdata_promql_double_bits(1.0));
+                    }
+                }
+                assert(netdata_promql_result_release(result) == NETDATA_PROMQL_OK);
+                fputs("{\"completed_single_group_case\":\"pass\",\"mode\":\"collect\",\"expression\":", stdout);
+                print_json_string(expressions[direction]);
+                printf(",\"page\":%" PRIu64 ",\"request_kind\":%u,\"status\":0,\"output_samples\":%" PRIu64
+                       ",\"work\":%" PRIu64 ",\"fetched\":%" PRIu64 ",\"statistics\":[%" PRIu64 ",%" PRIu64 ",%" PRIu64 "],\"memory\":[",
+                       pages[page], kind, observed.output_samples, observed.work, observed.samples_fetched,
+                       observed.statistics.samples.total_queryable_samples, observed.statistics.samples.samples_read,
+                       observed.statistics.samples.peak_samples);
+                for (unsigned memory_kind = 0; memory_kind < NETDATA_PROMQL_MEMORY_KINDS; memory_kind++) {
+                    netdata_promql_memory_observation_t memory = observed.memory[memory_kind];
+                    printf("%s[%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "]", memory_kind ? "," : "",
+                           memory.current, memory.peak, memory.acquired, memory.released);
+                }
+                puts("]}");
+                balanced(engine, &idle);
+            }
+        }
+    }
+}
+
+static void completed_single_group_values(netdata_promql_engine_t *engine) {
+    const char *expressions[] = {"m/on()group_left()avg(m)", "avg(m)/on()group_right()m"};
+    completed_group_value_expressions(engine, expressions);
 }
 
 typedef struct {
@@ -1314,7 +1491,7 @@ static uint32_t instant_set_commit(void *context, const netdata_promql_query_obs
     return output_status(&d->output, 3, control, error);
 }
 
-static void instant_set_queries(netdata_promql_engine_t *engine) {
+static void instant_set_queries(netdata_promql_engine_t *engine, unsigned delayed) {
     const uint64_t pages[] = {1, 17, 1024};
     const char *expression = "histogram_quantile(.5,label_replace(m,\"le\",\"1\",\"zone\",\".*\") or label_replace(m,\"le\",\"+Inf\",\"zone\",\".*\"))";
     for (unsigned page = 0; page < 3; page++) {
@@ -1383,8 +1560,8 @@ static void instant_set_queries(netdata_promql_engine_t *engine) {
                     assert(error.kind == (expected == NETDATA_PROMQL_PROVIDER_ERROR ? NETDATA_PROMQL_ERROR_PROVIDER : NETDATA_PROMQL_ERROR_OUTPUT));
                     assert(error.message.len >= length && memcmp(error.message.data + error.message.len - length, message, length) == 0);
                 }
-                printf("{\"instant_set_case\":\"pass\",\"page\":%" PRIu64 ",\"request_kind\":%u,\"arm\":%u,\"status\":%u,\"chunks\":%u,\"commit_attempts\":%u,\"failed_series\":%" PRIuPTR ",\"fetched\":%" PRIu64 ",\"work\":%" PRIu64 "}\n",
-                       pages[page], kind, arm, status, output.output.calls[1], output.output.calls[2],
+                printf("{\"instant_set_case\":\"pass\",\"page\":%" PRIu64 ",\"request_kind\":%u,\"delayed\":%u,\"arm\":%u,\"status\":%u,\"chunks\":%u,\"commit_attempts\":%u,\"failed_series\":%" PRIuPTR ",\"fetched\":%" PRIu64 ",\"work\":%" PRIu64 "}\n",
+                       pages[page], kind, delayed, arm, status, output.output.calls[1], output.output.calls[2],
                        source.failed_series, observations.samples_fetched, observations.work);
                 assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
                 if (output.output.control) assert(netdata_promql_control_release(output.output.control) == NETDATA_PROMQL_OK);
@@ -2108,8 +2285,12 @@ static uint32_t metadata_chunk(void *context, const netdata_promql_chunk_t *chun
     assert(chunk->kind == NETDATA_PROMQL_CHUNK_SERIES);
     const netdata_promql_labels_t labels = chunk->payload.series.labels;
     assert(chunk->payload.series.points.len == 0 && labels.len == output->source->label_count);
-    for(uint64_t i = 0; i < labels.len; i++)
-        label_copy_equal(labels.data[i], output->source->labels[i]);
+    for(uint64_t i = 0; i < labels.len; i++) {
+        const netdata_promql_label_t *expected = &output->source->labels[i], *actual = &labels.data[i];
+        assert(actual->name.len == expected->name.len && actual->value.len == expected->value.len);
+        assert(memcmp(actual->name.data, expected->name.data, (size_t)actual->name.len) == 0);
+        assert(memcmp(actual->value.data, expected->value.data, (size_t)actual->value.len) == 0);
+    }
     assert(chunk->payload.series.series_id == output->rows++);
     uint32_t status = output_status(&output->output, 2, control, error);
     return status == NETDATA_PROMQL_OK && output->stop ? NETDATA_PROMQL_END : status;
@@ -2195,6 +2376,174 @@ static void metadata_discovery(netdata_promql_engine_t *engine) {
         }
     }
     puts("{\"metadata_discovery\":\"pass\",\"cases\":7}");
+}
+
+typedef struct {
+    delivery output;
+    fixture *source;
+    netdata_promql_label_t expected[18];
+    uint64_t label_count, points;
+} label_copy_output;
+
+static void label_copy_equal(netdata_promql_label_t actual, netdata_promql_label_t expected) {
+    assert(actual.name.len == expected.name.len && actual.value.len == expected.value.len);
+    assert(memcmp(actual.name.data, expected.name.data, (size_t)actual.name.len) == 0);
+    assert(memcmp(actual.value.data, expected.value.data, (size_t)actual.value.len) == 0);
+}
+
+static uint32_t label_copy_begin(void *context, const netdata_promql_output_header_t *header,
+                                 const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
+    label_copy_output *output = (label_copy_output *)context;
+    assert(header->value_type == NETDATA_PROMQL_TYPE_MATRIX && header->reserved == 0);
+    assert(header->start_ms == 1000 && header->end_ms == 2000 && header->step_ms == 1000);
+    return output_status(&output->output, 1, control, error);
+}
+
+static uint32_t label_copy_chunk(void *context, const netdata_promql_chunk_t *chunk,
+                                 const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
+    label_copy_output *output = (label_copy_output *)context;
+    assert(chunk->kind == NETDATA_PROMQL_CHUNK_SERIES && chunk->reserved == 0);
+    const netdata_promql_series_chunk_t *series = &chunk->payload.series;
+    assert(series->series_id == 0 && series->labels.len == output->label_count && series->points.len == 1);
+    for (uint64_t label = 0; label < output->label_count; label++)
+        label_copy_equal(series->labels.data[label], output->expected[label]);
+    int64_t time_ms = (int64_t)(++output->points) * 1000;
+    assert(series->points.data[0].time_ms == time_ms && series->points.data[0].value.kind == NETDATA_PROMQL_VALUE_FLOAT);
+    assert(series->points.data[0].value.payload.float_bits == netdata_promql_double_bits((double)time_ms / 1000));
+    return output_status(&output->output, 2, control, error);
+}
+
+static uint32_t label_copy_commit(void *context, const netdata_promql_query_observations_t *observations,
+                                  const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
+    label_copy_output *output = (label_copy_output *)context;
+    assert(output->points == 2 && observations->output_samples == 2);
+    assert(observations->memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
+    released(output->source);
+    return output_status(&output->output, 3, control, error);
+}
+
+static void label_copy_abort(void *context, const netdata_promql_accounting_context_t *account) {
+    output_abort(&((label_copy_output *)context)->output, account);
+}
+
+static void owned_label_outputs(netdata_promql_engine_t *engine, unsigned scheduled) {
+    static const char *names[] = {"zz00", "zz01", "zz02", "zz03", "zz04", "zz05", "zz06", "zz07",
+                                  "zz08", "zz09", "zz10", "zz11", "zz12", "zz13", "zz14"};
+    const char *owned_expressions[] = {"m", "label_replace(m,\"added\",\"north\",\"__name__\",\".*\")", "sum by(zone)(m)",
+                                        "quantile by(zone)(0.5,m)",
+                                        "quantile by(zone)(0.5,sum by(zone,zz00)(m))",
+                                        "sum by(zone)(topk(1,sum by(zone,zz00)(m)))",
+                                        "sum by(zone)(bottomk(1,sum by(zone,zz00)(m)))",
+                                        "topk(1,m)", "bottomk(1,m)"};
+    const char *scheduled_expressions[] = {"m+0", "0+m", "m>0", "timestamp(m)"};
+    const char **expressions = scheduled ? scheduled_expressions : owned_expressions;
+    unsigned expression_count = scheduled ? sizeof(scheduled_expressions) / sizeof(scheduled_expressions[0]) :
+                                           sizeof(owned_expressions) / sizeof(owned_expressions[0]);
+    const uint64_t counts[] = {9, 17}, pages[] = {1, 17, 1024};
+    netdata_promql_engine_observations_t idle = engine_observations(engine);
+    for (unsigned ci = 0; ci < 2; ci++) for (unsigned shape = 0; shape < expression_count; shape++) {
+        for (unsigned page = 0; page < 3; page++) for (unsigned streamed = 0; streamed < 2; streamed++) {
+            for (unsigned failure = 0; failure < 2; failure++) {
+                fixture source;
+                init_fixture(&source, 3, pages[page]);
+                source.label_count = counts[ci];
+                source.failure = failure ? 6 : 0;
+                for (unsigned label = 2; label < source.label_count; label++) {
+                    source.labels[label].name = text(names[label - 2]);
+                    source.labels[label].value = text("extra");
+                }
+                label_copy_output output;
+                memset(&output, 0, sizeof(output));
+                output.source = &source;
+                unsigned full_selection = !scheduled && shape >= 7;
+                output.label_count = scheduled ? source.label_count - (shape != 2) :
+                                    full_selection ? source.label_count :
+                                    shape >= 2 ? 1 : source.label_count + (shape == 1);
+                if (scheduled) {
+                    unsigned first = shape != 2;
+                    for (uint64_t label = first; label < source.label_count; label++)
+                        output.expected[label - first] = source.labels[label];
+                }
+                else if (full_selection) {
+                    for (uint64_t label = 0; label < source.label_count; label++)
+                        output.expected[label] = source.labels[label];
+                }
+                else if (shape >= 2) output.expected[0] = source.labels[1];
+                else {
+                    output.expected[0] = source.labels[0];
+                    if (shape == 1) {
+                        output.expected[1].name = text("added");
+                        output.expected[1].value = text("north");
+                    }
+                    for (uint64_t label = 1; label < source.label_count; label++)
+                        output.expected[label + (shape == 1)] = source.labels[label];
+                }
+                netdata_promql_output_t table = delivery_table(&output.output);
+                table.context = &output;
+                table.begin = label_copy_begin; table.chunk = label_copy_chunk;
+                table.commit = label_copy_commit; table.abort = label_copy_abort;
+                netdata_promql_provider_t p = provider(&source);
+                netdata_promql_query_t *query = compile(engine, expressions[shape]);
+                netdata_promql_request_t request = instant(1000);
+                request.kind = NETDATA_PROMQL_REQUEST_RANGE;
+                request.end_ms = 2000;
+                request.step_ms = 1000;
+                netdata_promql_result_t *result = NULL;
+                netdata_promql_report_t *report = NULL;
+                uint32_t status = streamed ? netdata_promql_execute(query, &p, &request, NULL, &table, &report) :
+                                            netdata_promql_collect(query, &p, &request, NULL, &result, &report);
+                assert(status == (failure ? NETDATA_PROMQL_PROVIDER_ERROR : NETDATA_PROMQL_OK));
+                assert(report && (streamed || failure ? !result : result != NULL));
+                released(&source);
+                assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
+                memset(source.labels, 0, sizeof(source.labels));
+                netdata_promql_query_observations_t observed;
+                assert(netdata_promql_report_observations(report, &observed) == NETDATA_PROMQL_OK);
+                assert(observed.output_samples == (failure ? 0u : 2u));
+                if (streamed) {
+                    assert(output.output.calls[0] == 1 && output.output.calls[2] == !failure);
+                    assert(output.output.calls[3] == failure && output.points == (failure ? 0u : 2u));
+                } else if (!failure) {
+                    netdata_promql_result_info_t info;
+                    netdata_promql_series_info_t series;
+                    assert(netdata_promql_result_info(result, &info) == NETDATA_PROMQL_OK);
+                    assert(info.header.value_type == NETDATA_PROMQL_TYPE_MATRIX && info.series_count == 1 && info.annotation_count == 0);
+                    assert(netdata_promql_result_series_info(result, 0, &series) == NETDATA_PROMQL_OK);
+                    assert(series.label_count == output.label_count && series.point_count == 2);
+                    for (uint64_t label = 0; label < output.label_count; label++) {
+                        netdata_promql_label_t actual;
+                        assert(netdata_promql_result_label(result, 0, label, &actual) == NETDATA_PROMQL_OK);
+                        label_copy_equal(actual, output.expected[label]);
+                    }
+                    for (uint64_t point = 0; point < 2; point++) {
+                        netdata_promql_point_info_t actual;
+                        assert(netdata_promql_result_point(result, 0, point, &actual) == NETDATA_PROMQL_OK);
+                        assert(actual.time_ms == (int64_t)(point + 1) * 1000 && actual.value_kind == NETDATA_PROMQL_VALUE_FLOAT);
+                        assert(actual.value_bits == netdata_promql_double_bits((double)point + 1));
+                    }
+                }
+                printf("{\"%s\":\"pass\",\"labels\":%" PRIu64 ",\"shape\":%u,\"page\":%" PRIu64 ",\"streamed\":%u,\"failure\":%u,\"work\":%" PRIu64 ",\"fetched\":%" PRIu64 ",\"memory\":[",
+                       scheduled ? "scheduled_labels" : "owned_labels", counts[ci], shape, pages[page], streamed, failure,
+                       observed.work, observed.samples_fetched);
+                for (unsigned kind = 0; kind < NETDATA_PROMQL_MEMORY_KINDS; kind++) {
+                    netdata_promql_memory_observation_t memory = observed.memory[kind];
+                    printf("%s[%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "]", kind ? "," : "",
+                           memory.current, memory.peak, memory.acquired, memory.released);
+                }
+                putchar(']');
+                if (scheduled || shape >= 3) {
+                    statistics_valid(&observed.statistics);
+                    printf(",\"statistics\":[%" PRIu64 ",%" PRIu64 ",%" PRIu64 "]",
+                           observed.statistics.samples.total_queryable_samples,
+                           observed.statistics.samples.samples_read, observed.statistics.samples.peak_samples);
+                }
+                puts("}");
+                if (result) assert(netdata_promql_result_release(result) == NETDATA_PROMQL_OK);
+                assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
+                balanced(engine, &idle);
+            }
+        }
+    }
 }
 
 static uint32_t empty_group_commit(void *context, const netdata_promql_query_observations_t *observations,
@@ -2287,16 +2636,295 @@ static void empty_group_owner_outputs(netdata_promql_engine_t *engine) {
     }
 }
 
-int main(void) {
+static void count_values_lookup_outputs(netdata_promql_engine_t *engine, unsigned borrowed) {
+    const char *expressions[][2] = {
+        {
+            "count_values by(zone)(\"v\",m)",
+            "count_values by(zone)(\"out\",count_values by(zone)(\"v\",m))",
+        },
+        {
+            "count_values by(zone)(\"v\",label_join(m,\"copy\",\"/\",\"zone\"))",
+            "count_values by(zone)(\"out\",count_values by(zone)(\"v\",label_join(m,\"copy\",\"/\",\"zone\")))",
+        },
+    };
+    const uint64_t pages[] = {1, 17, 1024};
+    static const uint8_t zones[] = {'0', '1', '2', '3'};
+    netdata_promql_engine_observations_t idle = engine_observations(engine);
+    for (unsigned page = 0; page < 3; page++) for (unsigned nested = 0; nested < 2; nested++) {
+        for (unsigned range = 0; range < 2; range++) {
+            join_fixture source;
+            memset(&source, 0, sizeof(source));
+            init_fixture(&source.source, 3, pages[page]);
+            for (unsigned row = 0; row < 4; row++) {
+                source.labels[row][0] = source.source.labels[0];
+                source.labels[row][1].name = text("zone");
+                source.labels[row][1].value = bytes(&zones[row], 1);
+            }
+            netdata_promql_provider_t input = provider(&source.source);
+            input.context = &source;
+            input.selection_next = join_selection_next;
+            input.cursor_open = join_cursor_open;
+            input.cursor_next = join_cursor_next;
+            netdata_promql_query_t *query = compile(engine, expressions[borrowed][nested]);
+            netdata_promql_request_t request = instant(range ? 1000 : 3000);
+            if (range) {
+                request.kind = NETDATA_PROMQL_REQUEST_RANGE;
+                request.end_ms = 3000;
+                request.step_ms = 1000;
+            }
+            netdata_promql_result_t *result = NULL;
+            netdata_promql_report_t *report = NULL;
+            assert(netdata_promql_collect(query, &input, &request, NULL, &result, &report) == NETDATA_PROMQL_OK);
+            released(&source.source);
+            netdata_promql_result_info_t info;
+            assert(netdata_promql_result_info(result, &info) == NETDATA_PROMQL_OK);
+            assert(info.annotation_count == 0 && info.series_count == (range && !nested ? 12 : 4));
+            assert(info.header.value_type == (range ? NETDATA_PROMQL_TYPE_MATRIX : NETDATA_PROMQL_TYPE_VECTOR));
+            assert(info.header.start_ms == (range ? 1000 : 3000) && info.header.end_ms == 3000);
+            assert(info.header.step_ms == (range ? 1000 : 0));
+            for (uint64_t row = 0; row < info.series_count; row++) {
+                netdata_promql_series_info_t series;
+                assert(netdata_promql_result_series_info(result, row, &series) == NETDATA_PROMQL_OK);
+                assert(series.label_count == 2 && series.point_count == (range && nested ? 3 : 1));
+                netdata_promql_label_t label;
+                assert(netdata_promql_result_label(result, row, 0, &label) == NETDATA_PROMQL_OK);
+                const char *name = nested ? "out" : "v";
+                assert(label.name.len == strlen(name) && memcmp(label.name.data, name, label.name.len) == 0);
+                uint8_t value = nested ? '1' : range ? (uint8_t)('1' + row / 4) : '3';
+                assert(label.value.len == 1 && label.value.data[0] == value);
+                assert(netdata_promql_result_label(result, row, 1, &label) == NETDATA_PROMQL_OK);
+                assert(label.name.len == 4 && memcmp(label.name.data, "zone", 4) == 0);
+                assert(label.value.len == 1 && label.value.data[0] == zones[row % 4]);
+                for (uint64_t point = 0; point < series.point_count; point++) {
+                    netdata_promql_point_info_t value_point;
+                    assert(netdata_promql_result_point(result, row, point, &value_point) == NETDATA_PROMQL_OK);
+                    int64_t expected = range ? (int64_t)(nested ? point + 1 : row / 4 + 1) * 1000 : 3000;
+                    assert(value_point.time_ms == expected && value_point.value_kind == NETDATA_PROMQL_VALUE_FLOAT);
+                    assert(value_point.value_bits == netdata_promql_double_bits(1));
+                }
+            }
+            netdata_promql_query_observations_t observed;
+            assert(netdata_promql_report_observations(report, &observed) == NETDATA_PROMQL_OK);
+            statistics_valid(&observed.statistics);
+            assert(observed.statistics.samples.total_queryable_samples == (range ? 12 : 4));
+            assert(observed.output_samples == (range ? 12 : 4));
+            assert(observed.samples_fetched == source.source.samples_returned);
+            assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
+            printf("{\"count_values_lookup\":\"pass\",\"page\":%" PRIu64 ",\"nested\":%u,\"range\":%u,\"borrowed\":%u,\"work\":%" PRIu64
+                   ",\"fetched\":%" PRIu64 ",\"statistics\":[%" PRIu64 ",%" PRIu64 ",%" PRIu64 "],\"workspace_peak\":%" PRIu64 "}\n",
+                   pages[page], nested, range, borrowed, observed.work, observed.samples_fetched,
+                   observed.statistics.samples.total_queryable_samples, observed.statistics.samples.samples_read,
+                   observed.statistics.samples.peak_samples, observed.memory[NETDATA_PROMQL_MEMORY_WORKSPACE].peak);
+            assert(netdata_promql_result_release(result) == NETDATA_PROMQL_OK);
+            assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
+            assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
+            balanced(engine, &idle);
+        }
+    }
+}
+
+int main(int argc, char **argv) {
     assert(netdata_promql_abi_version() == NETDATA_PROMQL_ABI_VERSION);
     netdata_promql_engine_options_t options;
     assert(netdata_promql_engine_options_default(&options) == NETDATA_PROMQL_OK);
     assert(options.header.struct_size == sizeof(options));
     assert(options.lookback_ms == 300000 && options.no_step_subquery_interval_ms == 60000);
+    if (argc == 2 && strcmp(argv[1], "--window-folds-only") == 0)
+        options.flags |= NETDATA_PROMQL_EXPERIMENTAL_FUNCTIONS | NETDATA_PROMQL_START_TIMESTAMPS;
+    if (argc == 2 && (strcmp(argv[1], "--instant-sets-delayed-only") == 0 ||
+                      strcmp(argv[1], "--single-group-values-delayed-only") == 0 ||
+                      strcmp(argv[1], "--derived-kind-delayed-only") == 0 ||
+                      strcmp(argv[1], "--count-values-borrowed-delayed-only") == 0 ||
+                      strcmp(argv[1], "--count-values-delayed-only") == 0))
+        options.flags |= NETDATA_PROMQL_DELAYED_NAME_REMOVAL;
     netdata_promql_engine_t *engine = NULL;
     assert(netdata_promql_engine_create(&options, &engine) == NETDATA_PROMQL_OK);
     netdata_promql_engine_observations_t idle;
     assert(netdata_promql_engine_observations(engine, &idle) == NETDATA_PROMQL_OK);
+    if (argc == 2 && (strcmp(argv[1], "--count-values-only") == 0 ||
+                      strcmp(argv[1], "--count-values-borrowed-only") == 0 ||
+                      strcmp(argv[1], "--count-values-borrowed-delayed-only") == 0 ||
+                      strcmp(argv[1], "--count-values-delayed-only") == 0)) {
+        unsigned borrowed = strcmp(argv[1], "--count-values-borrowed-only") == 0 ||
+                            strcmp(argv[1], "--count-values-borrowed-delayed-only") == 0;
+        count_values_lookup_outputs(engine, borrowed);
+        balanced(engine, &idle);
+        assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);
+        return 0;
+    }
+    if (argc == 2 && (strcmp(argv[1], "--derived-kind-only") == 0 ||
+                      strcmp(argv[1], "--derived-kind-delayed-only") == 0)) {
+        const uint64_t pages[] = {1, 17, 1024};
+        for (unsigned page = 0; page < 3; page++) {
+            uint64_t sample_peak;
+            temporary_window(engine, 16, pages[page], &sample_peak, 1);
+            balanced(engine, &idle);
+        }
+        assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);
+        return 0;
+    }
+    if (argc == 2 && (strcmp(argv[1], "--single-group-values-only") == 0 ||
+                      strcmp(argv[1], "--single-group-values-delayed-only") == 0)) {
+        completed_single_group_values(engine);
+        balanced(engine, &idle);
+        assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "--empty-groups-only") == 0) {
+        empty_group_owner_outputs(engine);
+        assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);
+        return 0;
+    }
+    if (argc == 2 && (strcmp(argv[1], "--instant-sets-only") == 0 ||
+                      strcmp(argv[1], "--instant-sets-delayed-only") == 0)) {
+        instant_set_queries(engine, (options.flags & NETDATA_PROMQL_DELAYED_NAME_REMOVAL) != 0);
+        balanced(engine, &idle);
+        assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "--owned-labels-only") == 0) {
+        owned_label_outputs(engine, 0);
+        assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "--scheduled-labels-only") == 0) {
+        owned_label_outputs(engine, 1);
+        assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "--mapped-rate-only") == 0) {
+        const char *expressions[] = {
+            "clamp_min(rate(m_total[3s]),0) / on(zone) rate(m_total[3s])",
+            "rate(m_total[3s]) / on(zone) abs(rate(m_total[3s]))",
+            "abs(clamp_min(rate(m_total[3s]),-time())) / on(zone) abs(rate(m_total[3s]))"
+        };
+        four_series_float_query(engine, FOUR_SERIES_RATE, NULL);
+        balanced(engine, &idle);
+        for (unsigned i = 0; i < sizeof(expressions) / sizeof(expressions[0]); i++) {
+            four_series_float_query(engine, FOUR_SERIES_RATE, expressions[i]);
+            balanced(engine, &idle);
+        }
+        assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);
+        puts("{\"mapped_rate_embedding\":\"pass\",\"mapped_cases\":36,\"direct_cases\":12}");
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "--range-rates-only") == 0) {
+        const char *functions[] = {"rate", "increase", "delta", "irate", "idelta"};
+        const char *templates[] = {
+            "%s(m_total[3s]) / on(zone) %s(m_total[3s])",
+            "clamp_min(%s(m_total[3s]),0) / on(zone) %s(m_total[3s])",
+            "%s(m_total[3s]) / on(zone) abs(%s(m_total[3s]))",
+            "abs(clamp_min(%s(m_total[3s]),-time())) / on(zone) abs(%s(m_total[3s]))"
+        };
+        for (unsigned f = 0; f < sizeof(functions) / sizeof(functions[0]); f++) {
+            for (unsigned t = 0; t < sizeof(templates) / sizeof(templates[0]); t++) {
+                char expression[256];
+                int length = snprintf(expression, sizeof(expression), templates[t], functions[f], functions[f]);
+                assert(length > 0 && (size_t)length < sizeof(expression));
+                four_series_float_query(engine, FOUR_SERIES_RATE, expression);
+                balanced(engine, &idle);
+            }
+        }
+        assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);
+        puts("{\"range_rate_embedding\":\"pass\",\"functions\":5,\"cases\":240}");
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "--count-windows-only") == 0) {
+        completed_count_windows(engine);
+        balanced(engine, &idle);
+        assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "--window-folds-only") == 0) {
+        const char *functions[] = {
+            "rate", "count_over_time", "present_over_time", "first_over_time", "last_over_time",
+            "min_over_time", "max_over_time", "sum_over_time", "avg_over_time", "stdvar_over_time",
+            "stddev_over_time", "ts_of_first_over_time", "ts_of_last_over_time", "ts_of_min_over_time",
+            "ts_of_max_over_time", "changes", "resets"
+        };
+        const char *templates[] = {
+            "(%s(m_total[3s])+1) / on(zone) (%s(m_total[3s])+1)",
+            "(clamp_min(%s(m_total[3s]),0)+1) / on(zone) (%s(m_total[3s])+1)",
+            "(%s(m_total[3s])+1) / on(zone) (abs(%s(m_total[3s]))+1)",
+            "(abs(clamp_min(%s(m_total[3s]),-time()))+1) / on(zone) (abs(%s(m_total[3s]))+1)"
+        };
+        for (unsigned f = 0; f < sizeof(functions) / sizeof(functions[0]); f++) {
+            for (unsigned t = 0; t < sizeof(templates) / sizeof(templates[0]); t++) {
+                char expression[256];
+                int length = snprintf(expression, sizeof(expression), templates[t], functions[f], functions[f]);
+                assert(length > 0 && (size_t)length < sizeof(expression));
+                four_series_float_query(engine, FOUR_SERIES_RATE, expression);
+                balanced(engine, &idle);
+            }
+        }
+        assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);
+        puts("{\"window_fold_embedding\":\"pass\",\"functions\":17,\"cases\":816}");
+        return 0;
+    }
+    if (argc == 2 && (strcmp(argv[1], "--aggregate-joins-only") == 0 ||
+                      strcmp(argv[1], "--wrapped-aggregate-joins-only") == 0)) {
+        unsigned wrapped = strcmp(argv[1], "--wrapped-aggregate-joins-only") == 0;
+        const char *operators[] = {"sum", "avg", "count", "min", "max", "group", "stdvar", "stddev"};
+        const char *templates[] = {
+            "(%s by(zone)(m_total)+1) / on(zone) (%s by(zone)(m_total)+1)",
+            "(%s without(member)(rate(m_total[3s]))+1) / on(zone) (%s without(member)(rate(m_total[3s]))+1)",
+            "(clamp_min(%s by(zone)(abs(m_total)),0)+1) / on(zone) (clamp_min(%s by(zone)(abs(m_total)),0)+1)",
+            "(sum by(zone)(%s by(zone,member)(m_total))+1) / on(zone) (sum by(zone)(%s by(zone,member)(m_total))+1)",
+            "(%s by(zone)(sum_over_time(m_total[3s]))+1) / on(zone) (%s by(zone)(sum_over_time(m_total[3s]))+1)"
+        };
+        const char *wrappers[] = {"abs(%s)", "(%s) > .5", "(%s) > bool .5", "((%s))", "clamp_min((%s),.25)"};
+        for (unsigned op = 0; op < sizeof(operators) / sizeof(operators[0]); op++) {
+            for (unsigned t = 0; t < (wrapped ? 5u : 4u); t++) {
+                char expression[256];
+                int length = snprintf(expression, sizeof(expression), templates[t], operators[op], operators[op]);
+                assert(length > 0 && (size_t)length < sizeof(expression));
+                char outer[512];
+                if (wrapped) {
+                    length = snprintf(outer, sizeof(outer), wrappers[t], expression);
+                    assert(length > 0 && (size_t)length < sizeof(outer));
+                }
+                four_series_float_query_members(engine, FOUR_SERIES_RATE, wrapped ? outer : expression, 1, 0);
+                balanced(engine, &idle);
+            }
+        }
+        assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);
+        puts(wrapped ? "{\"wrapped_group_embedding\":\"pass\",\"operators\":8,\"cases\":480}" :
+                       "{\"group_contributor_embedding\":\"pass\",\"operators\":8,\"cases\":384}");
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "--regex-only") == 0) {
+        protocol_primitives(engine);
+        balanced(engine, &idle);
+        four_series_float_query(engine, FOUR_SERIES_FLOAT_MAP,
+            "label_replace(m, \"zone\", \"$1\", \"zone\", \"(.*)\") / on(zone) m");
+        balanced(engine, &idle);
+        assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);
+        puts("{\"native_regex_embedding\":\"pass\"}");
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "--sort-only") == 0) {
+        four_series_float_query(engine, FOUR_SERIES_FLOAT_MAP,
+            "abs(sort(m)) / on(zone) m");
+        four_series_float_query(engine, FOUR_SERIES_FLOAT_MAP,
+            "m / on(zone) abs(sort_desc(m))");
+        assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);
+        puts("{\"sort_prefix_only\":\"pass\"}");
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "--absence-only") == 0) {
+        absence_parameter_edges(engine);
+        assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "--grouped-only") == 0) {
+        four_series_float_query(engine, FOUR_SERIES_GROUP_LEFT, "m / on() group_left() (n*4)");
+        balanced(engine, &idle);
+        four_series_float_query(engine, FOUR_SERIES_GROUP_RIGHT, "(n*4) / on() group_right m");
+        balanced(engine, &idle);
+        assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);
+        return 0;
+    }
+    assert(argc == 1);
     const uint64_t sizes[] = {1, 7, 1024};
     for (unsigned i = 0; i < 3; i++) {
         uint64_t first_samples, second_samples;
@@ -2310,9 +2938,9 @@ int main(void) {
     const uint64_t temporary_sizes[] = {1, 17, 1024};
     for (unsigned i = 0; i < 3; i++) {
         uint64_t first_samples, second_samples;
-        uint64_t first = temporary_window(engine, 2048, temporary_sizes[i], &first_samples);
+        uint64_t first = temporary_window(engine, 2048, temporary_sizes[i], &first_samples, 0);
         balanced(engine, &idle);
-        uint64_t second = temporary_window(engine, 100000, temporary_sizes[i], &second_samples);
+        uint64_t second = temporary_window(engine, 100000, temporary_sizes[i], &second_samples, 0);
         assert(second >= first + (100000 - 2048) * sizeof(uint64_t));
         assert(first_samples == second_samples);
         balanced(engine, &idle);
@@ -2347,7 +2975,7 @@ int main(void) {
     balanced(engine, &idle);
     four_series_float_query(engine, FOUR_SERIES_JOIN, NULL);
     balanced(engine, &idle);
-    instant_set_queries(engine);
+    instant_set_queries(engine, 0);
     balanced(engine, &idle);
     four_series_float_query(engine, FOUR_SERIES_NUMERIC, NULL);
     balanced(engine, &idle);
