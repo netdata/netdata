@@ -27,7 +27,7 @@ modules:
         metrics_description: |
           Monitor the health of Typesense search servers and the rate and latency of the search, write, import, and delete requests they serve.
 
-          You see whether a node is healthy or has run out of disk or memory, how many requests per second it serves in total and by operation, how long each operation takes on average, and how many requests it rejects because it is overloaded. The request charts need an API key; without one, you get the health status only.
+          You see whether a node is ready and healthy or has run out of disk or memory, how many requests per second it serves in total and by operation, how long each operation takes on average, and how many requests it rejects because it is overloaded. The request charts need an API key; without one, you get the health status only.
         method_description: |
           Every time Netdata collects data, it sends two requests to the Typesense API, usually on port 8108: `GET /health` for the health of the node, and `GET /stats.json` for its request statistics. The health request needs no key. The statistics request carries the API key from `api_key` in the `X-TYPESENSE-API-KEY` header; without a key, Netdata skips it. Netdata only reads and changes nothing in Typesense.
 
@@ -53,8 +53,7 @@ modules:
             Both rules take the API key from the `--api-key=` argument of the Typesense command line. They do not find a key that Typesense reads from the `TYPESENSE_API_KEY` environment variable or from its configuration file, where the Debian and RPM packages put it: such jobs chart the health status only. To get the request charts, add a job with the same name and an `api_key` to `go.d/typesense.conf`; it replaces the discovered job.
         limits:
           description: |
-            - When Typesense rejects the API key, Netdata stops asking for statistics until the job restarts. A key you fix on the Typesense side takes effect after you restart the job.
-            - A node that is not ready, because it is still loading its data or its cluster has no leader, answers `/health` with an error. All its charts show gaps instead of an unhealthy state until it is ready. A job that fails to start this way tries again only with `autodetection_retry` set, which jobs from service discovery do not have.
+            - When a node that is ready rejects the API key, Netdata stops asking for statistics until the job restarts. A key you fix on the Typesense side takes effect after you restart the job.
         performance_impact:
           description: |
             Typesense answers two small requests every second by default, one when the job has no API key. Both count in its own request statistics. To reduce them, raise `update_every`.
@@ -194,7 +193,7 @@ modules:
               required: false
               group: Collection
               detailed_description: |
-                Typesense answers `/health` with an error until it has loaded its data, which takes longer for a large data set. Set a retry if Netdata can start before Typesense is ready. Without retries, a job that fails to start stays failed until you restart it.
+                Set a retry if Netdata can start before Typesense accepts connections. Without retries, a job that fails to start stays failed until you restart it.
 
                 Jobs that service discovery creates never retry. To give one a retry, add a job with the same name, its `url`, and `autodetection_retry` to `go.d/typesense.conf`; it replaces the discovered job.
 
@@ -295,9 +294,15 @@ modules:
               ```
           - error: "request health: GET '`url`/health' returned HTTP status code: 503"
             cause: |
-              Typesense answers, but the node is not ready: it is still loading its data after a start, or it is in a cluster that has no leader, because it cannot reach most of the nodes in its nodes file. All charts of the job show gaps while this lasts.
+              A proxy between Netdata and Typesense, either a reverse proxy or the one in `proxy_url`, answers instead of Typesense, because it cannot reach Typesense or considers it down. A node that is not ready also answers `/health` with 503, but Netdata charts that answer as the health status.
             fix: |
-              Wait until Typesense has loaded its data: its log shows the progress. In a cluster, make the other nodes reachable on their peering port (8107 by default). A running job recovers by itself; a job that fails to start this way tries again only with `autodetection_retry` set. Jobs from service discovery have no retry: restart Netdata once Typesense is ready, or replace the discovered job with a file job of the same name that sets `autodetection_retry`.
+              From the proxy host, send the request to Typesense directly, with the address of Typesense:
+
+              ```bash
+              curl http://search1.example.com:8108/health
+              ```
+
+              No answer means that Typesense is down or the proxy host cannot reach it. An answer of `{"ok":false}` means that the node is not ready: it is still loading its data, or its cluster has no quorum, and a proxy that checks `/health` can consider it down until it is ready.
           - error: "request health: GET '`url`/health' returned HTTP status code: 404 (Not Found)"
             cause: |
               `url` has a path, but Typesense serves its API at the root, so it does not find `/health` under that path.
@@ -375,6 +380,8 @@ modules:
         enabled: false
       description: |
         Typesense computes the request rates and latencies itself, as averages over its last 10 seconds. They include the requests of Netdata. The request charts appear only for a job with an API key that Typesense accepts.
+
+        A node that is not ready, because it is still loading its data or its cluster has no quorum, shows `ok` off on the health status chart. Its request charts continue, with gaps while a starting node does not yet accept the API key.
       availability: []
       scopes:
         - name: global

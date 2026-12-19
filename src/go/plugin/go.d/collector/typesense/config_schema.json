@@ -279,9 +279,6 @@
     "proxy_password": {
       "ui:widget": "password"
     },
-    "autodetection_retry": {
-      "ui:help": "Typesense answers with an error until it has loaded its data, which takes longer for a large data set. A retry starts the job once Typesense is ready."
-    },
     "vnode": {
       "ui:placeholder": "search-cluster",
       "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."

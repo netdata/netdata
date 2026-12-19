@@ -72,6 +72,7 @@ func TestCollector_Cleanup(t *testing.T) {
 
 func TestCollector_HealthOnly(t *testing.T) {
 	tests := map[string]struct {
+		status int
 		body   string
 		active string
 	}{
@@ -86,12 +87,21 @@ func TestCollector_HealthOnly(t *testing.T) {
 		},
 		"unknown resource error":           {body: `{"ok":true,"resource_error":"UNKNOWN"}`},
 		"unhealthy without resource error": {body: `{"ok":false}`},
+		"not ready":                        {status: http.StatusServiceUnavailable, body: `{"ok":false}`},
+		"not ready and out of disk": {
+			status: http.StatusServiceUnavailable,
+			body:   `{"ok":false,"resource_error":"OUT_OF_DISK"}`,
+			active: "out_of_disk",
+		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			c := newTestCollector(t, "", func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "/health", r.URL.Path)
+				if test.status != 0 {
+					w.WriteHeader(test.status)
+				}
 				_, _ = io.WriteString(w, test.body)
 			})
 			require.NoError(t, c.Check(t.Context()))
@@ -108,6 +118,63 @@ func TestCollector_HealthOnly(t *testing.T) {
 			assert.False(t, ok)
 		})
 	}
+}
+
+// requestCharts requires the request charts, which appear only with statistics.
+var requestCharts = collecttest.ChartCoverageExpectation{
+	RequiredContexts: map[string][]string{
+		"typesense.total_requests":       {"requests"},
+		"typesense.latency_by_operation": {"search", "write", "import", "delete"},
+	},
+}
+
+func TestCollector_NotReadyKeepsStats(t *testing.T) {
+	stats := readFile(t, "testdata/v27.0/stats.json")
+	c := newTestCollector(t, "fixture", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"ok":false}`)
+			return
+		}
+		_, _ = w.Write(stats)
+	})
+
+	require.NoError(t, c.Check(t.Context()))
+	collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+	collecttest.AssertChartCoverage(t, c, requestCharts)
+	health, ok := c.MetricStore().Read().StateSet("health_status", nil)
+	require.True(t, ok)
+	assert.Equal(t, map[string]bool{"ok": false, "out_of_disk": false, "out_of_memory": false}, health.States)
+}
+
+func TestCollector_StatsUnauthorizedWhileNotReady(t *testing.T) {
+	stats := readFile(t, "testdata/v27.0/stats.json")
+	var ready atomic.Bool
+	c := newTestCollector(t, "fixture", func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/health" && ready.Load():
+			_, _ = io.WriteString(w, `{"ok":true}`)
+		case r.URL.Path == "/health":
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"ok":false}`)
+		case ready.Load():
+			_, _ = w.Write(stats)
+		default:
+			// A starting node rejects a valid key until it has loaded its keys.
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"message":"Forbidden"}`)
+		}
+	})
+
+	require.NoError(t, c.Check(t.Context()))
+	engine := collecttest.NewChartEngine(t, c)
+	collecttest.CollectPlan(t, c, engine)
+	_, seen := c.MetricStore().Read().MeasureSet("stats", nil)
+	assert.False(t, seen)
+
+	ready.Store(true)
+	collecttest.CollectPlan(t, c, engine)
+	collecttest.AssertChartCoverage(t, c, requestCharts)
 }
 
 func TestCollector_Collect(t *testing.T) {
@@ -254,10 +321,20 @@ func TestCollector_Errors(t *testing.T) {
 		body    string
 		wantErr string
 	}{
-		"missing health":     {body: `{"other":true}`, wantErr: "no 'ok' field"},
-		"invalid health":     {body: "bad JSON", wantErr: "request health"},
-		"health 404":         {status: http.StatusNotFound, wantErr: "404"},
-		"health 401":         {status: http.StatusUnauthorized, wantErr: "401"},
+		"missing health": {body: `{"other":true}`, wantErr: "no 'ok' field"},
+		"invalid health": {body: "bad JSON", wantErr: "request health"},
+		"health 404":     {status: http.StatusNotFound, wantErr: "404"},
+		"health 401":     {status: http.StatusUnauthorized, wantErr: "401"},
+		"health 503 page": {
+			status:  http.StatusServiceUnavailable,
+			body:    "<html>503 Service Unavailable</html>",
+			wantErr: "returned HTTP status code: 503",
+		},
+		"health 503 without ok": {
+			status:  http.StatusServiceUnavailable,
+			body:    `{"message":"no upstream"}`,
+			wantErr: "returned HTTP status code: 503 (no upstream)",
+		},
 		"connection refused": {closed: true, wantErr: "request health"},
 		"invalid stats":      {stats: true, body: "bad JSON", wantErr: "request stats"},
 		"stats forbidden":    {stats: true, status: http.StatusForbidden, wantErr: "403"},
