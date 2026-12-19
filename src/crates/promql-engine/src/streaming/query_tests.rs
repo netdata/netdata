@@ -13857,11 +13857,36 @@ fn step_invariant_aggregates_refuse_parameter_windows_on_several_ticks() {
             range(3000, 5000, 1000),
             refused,
         ),
+        // A subquery between the aggregation and the window has its own grid, so the window
+        // is refused there whatever the request; Go answers 1 and 4 at each tick.
+        (
+            "topk(scalar(last_over_time(rate(p[2s] @ 3)[1s:1s])) + 1, vector(1))".to_owned(),
+            range(3000, 5000, 1000),
+            refused,
+        ),
+        (
+            "quantile(scalar(max_over_time(rate(p[2s] @ 3)[2s:1s])) / 10, counter_total @ 4)"
+                .to_owned(),
+            range(3000, 5000, 1000),
+            refused,
+        ),
         // One tick evaluates the parameter once, as Go does.
         (
             format!("topk({k}, vector(1))"),
             QueryRequest::Instant { time_ms: 4000 },
             Some(&[&[(4000, 0x3ff0_0000_0000_0000)][..]][..]),
+        ),
+        // The same subquery in a parameter of an aggregation that is not step-invariant.
+        (
+            format!("quantile(scalar(max_over_time(rate(p[2s] @ 3)[2s:1s])) / 10, {body})"),
+            range(3000, 5000, 1000),
+            Some(
+                &[&[
+                    (3000, 0x3ff0_0000_0000_0000),
+                    (4000, 0x3ff0_0000_0000_0000),
+                    (5000, 0x3fd0_0000_0000_0000),
+                ][..]][..],
+            ),
         ),
         // Go evaluates the parameter of an aggregation that is not step-invariant at each tick.
         (

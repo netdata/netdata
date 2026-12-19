@@ -1048,11 +1048,12 @@ impl Plan {
             let dynamic_range = parameter_nodes.iter().any(Option::is_some);
             // Go evaluates a step-invariant aggregation, parameter included, once at the first
             // tick of its clock (class N1). Here the window would move its range on later ticks.
+            // Below a subquery, `grid` is that subquery's and not the aggregation's clock.
             if per_tick
                 && function != RangeFunction::Numeric(NumericRangeFunction::PredictLinear)
                 && !dynamic_range
-                && grid.steps().is_ok_and(|steps| steps > 1)
                 && step_invariant_parameter(query, prepared, selector, control, account)?
+                    .is_some_and(|crossed| crossed || grid.steps().is_ok_and(|steps| steps > 1))
             {
                 return Err(unsupported().into());
             }
@@ -1472,39 +1473,43 @@ fn has_graph_input(
     }
 }
 
-/// Whether `target` sits in a parameter of a step-invariant aggregation. Go never preprocesses
-/// a parameter, so the parameter belongs to the first aggregation above it that is preprocessed.
+/// Whether `target` sits in a parameter of a step-invariant aggregation, and if so whether a
+/// subquery lies between that aggregation and `target`. Go never preprocesses a parameter, so the
+/// parameter belongs to the first aggregation above it that is preprocessed.
 fn step_invariant_parameter(
     query: &CompiledQuery,
     prepared: &Prepared<'_>,
     target: NodeId,
     control: &Control,
     account: &QueryAccounting,
-) -> Result<bool, ExecutionError> {
+) -> Result<Option<bool>, ExecutionError> {
     let arena = &query.expression.arena;
     let mut tasks = AccountedVec::new(account, MemoryKind::Workspace);
-    tasks.push((query.expression.root, None));
-    while let Some((node, owner)) = tasks.pop() {
+    tasks.push((query.expression.root, None, false));
+    while let Some((node, owner, crossed)) = tasks.pop() {
         control.check()?;
         account.work(1);
         if node == target {
-            return Ok(owner.is_some_and(|owner: NodeId| prepared.flags().invariants[owner.0]));
+            return Ok(owner
+                .is_some_and(|owner: NodeId| prepared.flags().invariants[owner.0])
+                .then_some(crossed));
         }
         let value = &arena[node].expression;
         let parameter = match value {
             Expr::Aggregate { parameter, .. } if owner.is_none() => *parameter,
             _ => None,
         };
+        let crossed = crossed || owner.is_some() && matches!(value, Expr::Subquery { .. });
         for child in value.children() {
             let owner = if Some(child) == parameter {
                 Some(node)
             } else {
                 owner
             };
-            tasks.push((child, owner));
+            tasks.push((child, owner, crossed));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 fn plain_time(m: &crate::frontend::ast::SelectorModifiers, offset_ns: i64) -> bool {
