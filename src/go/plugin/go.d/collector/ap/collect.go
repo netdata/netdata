@@ -7,18 +7,19 @@ package ap
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
 
-const precision = 1000
-
 type iwInterface struct {
-	name string
-	ssid string
-	typ  string
+	name  string
+	ssid  string
+	typ   string
+	stats *stationStats
 }
 
 type stationStats struct {
@@ -34,88 +35,35 @@ type stationStats struct {
 	rxBitrate *float64
 }
 
-func (c *Collector) collect() (map[string]int64, error) {
-	bs, err := c.exec.devices()
+func (c *Collector) poll(ctx context.Context) ([]*iwInterface, error) {
+	bs, err := c.exec.devices(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("listing wireless interfaces: %w", err)
 	}
 
-	// TODO: call this periodically, not on every data collection
-	apInterfaces, err := parseIwDevices(bs)
+	ifaces, err := parseIwDevices(bs)
 	if err != nil {
-		return nil, fmt.Errorf("parsing AP interfaces: %v", err)
+		return nil, fmt.Errorf("parsing AP interfaces: %w", err)
 	}
-
-	if len(apInterfaces) == 0 {
+	if len(ifaces) == 0 {
 		return nil, errors.New("no type AP interfaces found")
 	}
 
-	mx := make(map[string]int64)
-	seen := make(map[string]bool)
-
-	for _, iface := range apInterfaces {
-		bs, err = c.exec.stationStatistics(iface.name)
+	for _, iface := range ifaces {
+		bs, err := c.exec.stationStatistics(ctx, iface.name)
 		if err != nil {
-			return nil, fmt.Errorf("getting station statistics for %s: %v", iface, err)
+			return nil, fmt.Errorf("getting station statistics for %s: %w", iface.name, err)
 		}
-
-		stats := parseIwStationStatistics(bs)
-
-		key := fmt.Sprintf("%s-%s", iface.name, iface.ssid)
-
-		seen[key] = true
-
-		if _, ok := c.seenIfaces[key]; !ok {
-			c.seenIfaces[key] = iface
-			c.addInterfaceCharts(iface)
-		}
-
-		px := fmt.Sprintf("ap_%s_%s_", iface.name, cleanSSID(iface.ssid))
-
-		if stats.clients != nil {
-			mx[px+"clients"] = *stats.clients
-		}
-		if stats.rxBytes != nil {
-			mx[px+"bw_received"] = *stats.rxBytes
-		}
-		if stats.txBytes != nil {
-			mx[px+"bw_sent"] = *stats.txBytes
-		}
-		if stats.rxPackets != nil {
-			mx[px+"packets_received"] = *stats.rxPackets
-		}
-		if stats.txPackets != nil {
-			mx[px+"packets_sent"] = *stats.txPackets
-		}
-		if stats.txRetries != nil {
-			mx[px+"issues_retries"] = *stats.txRetries
-		}
-		if stats.txFailed != nil {
-			mx[px+"issues_failures"] = *stats.txFailed
-		}
-
-		if stats.clients != nil && *stats.clients > 0 {
-			clients := float64(*stats.clients)
-			if stats.signalAvg != nil {
-				mx[px+"average_signal"] = int64(float64(*stats.signalAvg) / clients * precision)
-			}
-			if stats.rxBitrate != nil {
-				mx[px+"bitrate_receive"] = int64(*stats.rxBitrate / clients * precision)
-			}
-			if stats.txBitrate != nil {
-				mx[px+"bitrate_transmit"] = int64(*stats.txBitrate / clients * precision)
-			}
-		}
+		iface.stats = parseIwStationStatistics(bs)
 	}
 
-	for key, iface := range c.seenIfaces {
-		if !seen[key] {
-			delete(c.seenIfaces, key)
-			c.removeInterfaceCharts(iface)
-		}
-	}
+	return ifaces, nil
+}
 
-	return mx, nil
+func (s *stationStats) hasMetrics() bool {
+	// Signal and bitrate are averages and require a station count.
+	return s.clients != nil || s.rxBytes != nil || s.txBytes != nil ||
+		s.rxPackets != nil || s.txPackets != nil || s.txRetries != nil || s.txFailed != nil
 }
 
 func parseIwDevices(resp []byte) ([]*iwInterface, error) {
@@ -135,7 +83,9 @@ func parseIwDevices(resp []byte) ([]*iwInterface, error) {
 			}
 			name := parts[1]
 			if _, ok := ifaces[name]; !ok {
-				iface = &iwInterface{name: name}
+				iface = &iwInterface{
+					name: name,
+				}
 				ifaces[name] = iface
 			}
 		case strings.HasPrefix(line, "ssid") && iface != nil:
@@ -228,7 +178,14 @@ func get3rdValue(line string) (float64, error) {
 	if v == "-" {
 		return 0.0, nil
 	}
-	return strconv.ParseFloat(v, 64)
+	value, err := strconv.ParseFloat(v, 64)
+	if err != nil {
+		return 0, err
+	}
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0, errors.New("non-finite station value")
+	}
+	return value, nil
 }
 
 func (s *stationStats) addInt64(dst **int64, v int64) {

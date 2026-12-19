@@ -12,11 +12,15 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
 //go:embed "config_schema.json"
 var configSchema string
+
+//go:embed "charts.yaml"
+var chartTemplateYAML string
 
 func init() {
 	collectorapi.Register("ap", collectorapi.Creator{
@@ -24,19 +28,20 @@ func init() {
 		Defaults: collectorapi.Defaults{
 			UpdateEvery: 10,
 		},
-		Create: func() collectorapi.CollectorV1 { return New() },
-		Config: func() any { return &Config{} },
+		CreateV2: func() collectorapi.CollectorV2 { return New() },
+		Config:   func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
 		Config: Config{
 			BinaryPath: "/usr/sbin/iw",
 			Timeout:    confopt.Duration(time.Second * 2),
 		},
-		charts:     &collectorapi.Charts{},
-		seenIfaces: make(map[string]*iwInterface),
+		store:   store,
+		metrics: newAPMetrics(store),
 	}
 }
 
@@ -50,11 +55,9 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts *collectorapi.Charts
-
-	exec iwBinary
-
-	seenIfaces map[string]*iwInterface
+	store   metrix.CollectorStore
+	metrics apMetrics
+	exec    iwBinary
 }
 
 func (c *Collector) Configuration() any {
@@ -63,46 +66,49 @@ func (c *Collector) Configuration() any {
 
 func (c *Collector) Init(context.Context) error {
 	if err := c.validateConfig(); err != nil {
-		return fmt.Errorf("config validation: %s", err)
+		return fmt.Errorf("config validation: %w", err)
 	}
 
 	iw, err := c.initIwExec()
 	if err != nil {
-		return fmt.Errorf("iw exec initialization: %v", err)
+		return fmt.Errorf("iw exec initialization: %w", err)
 	}
 	c.exec = iw
 
 	return nil
 }
 
-func (c *Collector) Check(context.Context) error {
-	mx, err := c.collect()
+func (c *Collector) MetricStore() metrix.CollectorStore {
+	return c.store
+}
+
+func (c *Collector) ChartTemplateYAML() string {
+	return chartTemplateYAML
+}
+
+func (c *Collector) Check(ctx context.Context) error {
+	ifaces, err := c.poll(ctx)
 	if err != nil {
 		return err
 	}
-
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
+	for _, iface := range ifaces {
+		if iface.stats.hasMetrics() {
+			return nil
+		}
 	}
-
-	return nil
+	return errors.New("no metrics collected")
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
-
-func (c *Collector) Collect(context.Context) map[string]int64 {
-	mx, err := c.collect()
+func (c *Collector) Collect(ctx context.Context) error {
+	ifaces, err := c.poll(ctx)
 	if err != nil {
-		c.Error(err)
+		return err
 	}
-
-	if len(mx) == 0 {
-		return nil
+	// A successful empty station dump still confirms the interface exists.
+	for _, iface := range ifaces {
+		c.metrics.observe(iface)
 	}
-
-	return mx
+	return nil
 }
 
 func (c *Collector) Cleanup(context.Context) {}
