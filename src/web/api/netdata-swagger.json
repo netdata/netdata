@@ -2585,7 +2585,7 @@
           {
             "name": "transition",
             "in": "query",
-            "description": "Return only the alert that produced the transition with this ID (a UUID, as returned by `alert_transitions`); the Agent then returns its instance with values, without needing `options=instances` or `options=values`. An unknown or malformed ID returns HTTP 404.\n",
+            "description": "Return only the alert that produced the transition with this ID (a UUID, as returned by `alert_transitions`); request it together with `options=instances` or `options=values`, or the response has no alert instances. An unknown or malformed ID returns HTTP 404.\n",
             "required": false,
             "schema": {
               "type": "string",
@@ -5156,7 +5156,7 @@
               "type": "string",
               "format": "uuid"
             },
-            "description": "Filter current alerts by transition ID (UUID); the matching alert instance is returned with its values (`options=instances` and `options=values` are implied). An unknown or malformed ID returns HTTP 404."
+            "description": "Filter current alerts by transition ID (UUID). Request `options=instances` or `options=values` to receive the matching alert instance. An unknown or malformed ID returns HTTP 404."
           },
           {
             "$ref": "#/components/parameters/contextsQueryOptions"
@@ -8307,7 +8307,7 @@
                 "type": "integer"
               },
               "cardinality": {
-                "description": "Present only when the query's `cardinality_limit` (or `limit`) folded dimensions into the `remaining` aggregate.\nAggregators merging limited responses from many agents can use `cut` to bound what they did not receive: a dimension this agent did not return contributes at most `cut` in magnitude, positive or negative. A dimension returned by no agent therefore totals at most the sum of all agents' cuts in magnitude, and a returned candidate's total lies within its merged sum plus or minus the cuts of the agents that did not return it. JSON numbers are rounded (to 7 fractional digits, or to 18 significant digits from about 1.8e18 up), so widen every bound by that rounding error for each serialized value it uses. If the smallest possible magnitude of every selected candidate exceeds the largest possible magnitude of every excluded or unseen dimension, top-N membership is guaranteed; otherwise these bounds alone may not establish it, and the missing contributions may need to be fetched.\n",
+                "description": "Present only when the query's `cardinality_limit` (or `limit`) folded dimensions into the `remaining` aggregate.\nAggregators merging limited responses from many agents can use `cut` to bound what they did not receive: a dimension this agent did not return contributes at most `cut` in magnitude, positive or negative. A dimension returned by no agent therefore totals at most the sum of all agents' cuts in magnitude, and a returned candidate's total lies within its merged sum plus or minus the cuts of the agents that did not return it. JSON numbers are rounded when serialized (to 7 fractional digits; values from about 1.8e18 up use exponent notation, normalized in floating point and then rounded), so widen every bound conservatively by that rounding error for each serialized value it uses. If the smallest possible magnitude of every selected candidate exceeds the largest possible magnitude of every excluded or unseen dimension, top-N membership is guaranteed; otherwise these bounds alone may not establish it, and the missing contributions may need to be fetched.\n",
                 "type": "object",
                 "required": [
                   "folded",
