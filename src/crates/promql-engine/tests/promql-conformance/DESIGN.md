@@ -3719,7 +3719,7 @@ output identity procedure (old guide, section "Final output identity lookup").
   cannot infer unreported memory. These limitations remain visible rather than hidden in a supposedly exact total.
   Rust keeps its normal allocator; accounting does not replace the process allocator.
 - **Evidence:** [runtime accounting contract](contract.json),
-  [regex backend accounting](../../src/frontend/regex_nfa.rs).
+  [regex backend accounting](../../src/frontend/regex/nfa.rs).
 
 ### 18. One precisely accounted shared owner; explicit cancellation attribution
 
