@@ -222,10 +222,10 @@ modules:
               unit: queries/s
               chart_type: line
               dimensions:
-                - name: rule_drop
-                - name: dynamic_blocked
-                - name: no_policy
-                - name: non_queries
+                - name: rule drop
+                - name: dynamic blocked
+                - name: no policy
+                - name: non queries
             - name: dnsdist.packets_dropped
               description: Packets dropped
               unit: packets/s
@@ -237,10 +237,10 @@ modules:
               unit: answers/s
               chart_type: line
               dimensions:
-                - name: self_answered
+                - name: self answered
                 - name: nxdomain
                 - name: refused
-                - name: trunc_failures
+                - name: trunc failures
             - name: dnsdist.backend_responses
               description: Backend responses
               unit: responses/s
@@ -252,7 +252,7 @@ modules:
               unit: errors/s
               chart_type: line
               dimensions:
-                - name: send_errors
+                - name: send errors
             - name: dnsdist.backend_errors
               description: Backend error responses
               unit: responses/s
@@ -260,7 +260,7 @@ modules:
               dimensions:
                 - name: timeouts
                 - name: servfail
-                - name: non_compliant
+                - name: non compliant
             - name: dnsdist.cache
               description: Cache performance
               unit: answers/s
@@ -273,14 +273,14 @@ modules:
               unit: ms/s
               chart_type: stacked
               dimensions:
-                - name: system_state
-                - name: user_state
+                - name: system state
+                - name: user state
             - name: dnsdist.servermem
               description: DNSdist server memory utilization
               unit: MiB
               chart_type: area
               dimensions:
-                - name: memory_usage
+                - name: memory usage
             - name: dnsdist.query_latency
               description: Query latency
               unit: queries/s
