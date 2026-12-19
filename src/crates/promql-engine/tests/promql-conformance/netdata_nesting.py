@@ -13,9 +13,6 @@ AGGREGATES = "sum avg min max count group stddev stdvar topk bottomk quantile co
 BINARY = "+ - * / % ^ atan2 == != < > <= >= >/ </ and or unless".split()
 SHAPES = {"local": 'fixture_http{netdata_dimension_id="gauge"}', "fleet": "fixture_http"}
 SEED = 67371
-# The oracle binary the stored nesting capture was made with; the replay checks that the capture names it.
-# refresh.py nesting prints the value for a new capture.
-ORACLE_SHA256 = "28f31b32475f05ca6ff47e9dc79a65df4811155fec8d80c4eab8e266d76e7f62"
 
 
 def functions():
@@ -228,31 +225,30 @@ REPLACEMENTS = {
 }
 
 
-def insertion_oracle(go, mod_cache, output):
-    """Build the insertion-order oracle below `output` (a private copy of the pinned sources) and return it."""
-    import hashlib
-    import json
-    import os
-    import shutil
-    import subprocess
+def insertion_oracle(mod_cache, output):
+    """Build the insertion-order oracle below `output` and return it.
 
-    from build import directory, scratch_root
+    Go does not build changed files inside its module cache, so the oracle module and the pinned Prometheus module
+    are copied below `output`, side by side, and the copy of the oracle module replaces Prometheus with the patched
+    copy by a relative path. With build.ORACLE_BUILD (-trimpath) the program then names no directory of this machine,
+    and its digest is the same wherever it is built. The environment, the Go profile check and the verification of
+    the module cache are build.py's, before the copy.
+    """
+    import hashlib
+    import shutil
+
+    from build import ORACLE_BUILD, directory, oracle_environment, run
 
     output, cache = directory(output), directory(mod_cache)
-    if subprocess.check_output([go, "version"], text=True, timeout=600).strip() != "go version go1.27.1 linux/amd64":
-        raise ValueError("the nesting reference requires the pinned Go toolchain")
-    upstream = directory(cache / "github.com/prometheus/prometheus@v0.315.0/promql")
-    # Go disallows overlays inside its module cache. Build against a private source copy and use a separate module
-    # file to bind the reference driver.
-    source = output / "prometheus"
-    shutil.copytree(upstream.parent, source, copy_function=shutil.copyfile)
-    module = output / "policy.mod"
-    module.write_text((HERE / "oracle/go.mod").read_text()
-                      + "\nreplace github.com/prometheus/prometheus => " + json.dumps(str(source)) + "\n")
-    shutil.copyfile(HERE / "oracle/go.sum", output / "policy.sum")
-    replacements = {}
+    env = oracle_environment(cache)
+    upstream = directory(cache / "github.com/prometheus/prometheus@v0.315.0")
+    oracle, source = output / "oracle", output / "prometheus"
+    shutil.copytree(HERE / "oracle", oracle, copy_function=shutil.copyfile)
+    shutil.copytree(upstream, source, copy_function=shutil.copyfile)
+    with (oracle / "go.mod").open("a") as module:
+        module.write("\nreplace github.com/prometheus/prometheus => ../prometheus\n")
     for name, additions in REPLACEMENTS.items():
-        raw = (upstream / name).read_bytes()
+        raw = (upstream / "promql" / name).read_bytes()
         if hashlib.sha256(raw).hexdigest() != SOURCES[name]:
             raise ValueError(f"unrecognized upstream reference {name}")
         body = raw.decode()
@@ -260,27 +256,17 @@ def insertion_oracle(go, mod_cache, output):
             if body.count(boundary) != 1:
                 raise ValueError(f"ambiguous map assembly in {name}")
             body = body.replace(boundary, statement)
-        target = output / name
-        target.write_text(body)
-        replacements[str(source / "promql" / name)] = str(target)
-    overlay = output / "overlay.json"
-    overlay.write_text(json.dumps({"Replace": replacements}))
-    env = os.environ | dict(GOMODCACHE=str(cache), GOCACHE=str(scratch_root("go-build")), GOPROXY="off",
-                            GOSUMDB="off", GOWORK="off", GOTOOLCHAIN="local", GOAMD64="v1")
-    # -buildvcs=false, as for the plain oracle: the program does not embed the git revision, so its digest does not
-    # change with every commit.
-    subprocess.run([go, "build", "-mod=readonly", "-modfile", module, "-p", "4", "-buildvcs=false", "-overlay",
-                    overlay, "-o", output / "policy-oracle", "."], cwd=HERE / "oracle", env=env, check=True,
-                   timeout=1800)
+        (source / "promql" / name).write_text(body)
+    run(["go", "build", *ORACLE_BUILD, "-o", output / "policy-oracle", "."], oracle, env)
     return output / "policy-oracle"
 
 
-def capture(oracle, go, mod_cache, *, output):
+def capture(oracle, mod_cache, *, output):
     """Answer every generated composition with the plain oracle and the insertion-order one; the capture's bytes.
 
-    Its raw_executable and insertion_executable name the two programs (ORACLE_SHA256 must name the first). The
-    insertion oracle records the path of its private source copy, a new temporary directory, so its digest changes
-    with every build; nothing checks it.
+    raw_executable and insertion_executable record the two programs' digests, for provenance: both are built with
+    -trimpath, so the same sources and Go give the same digests on any machine. The replay does not check them; the
+    capture file's own digest in testdata.sha256 identifies the stored capture.
     """
     import gzip
     import hashlib
@@ -295,7 +281,7 @@ def capture(oracle, go, mod_cache, *, output):
             return hashlib.file_digest(source, "sha256").hexdigest()
 
     task = directory(tempfile.mkdtemp(prefix="nesting-capture-", dir=output))
-    insertion = insertion_oracle(go, mod_cache, task)
+    insertion = insertion_oracle(mod_cache, task)
     with gzip.open(reference_json.fixture_path("netdata-composition-capture.json.gz"), "rt") as source:
         groups = requests(json.load(source)["datasets"])
     captures = []
@@ -357,8 +343,8 @@ def check(binary, *, page_size):
         groups = requests(json.load(source)["datasets"])
     with gzip.open(reference_json.fixture_path("netdata-nesting-capture.json.gz"), "rt") as source:
         capture = json.load(source)
-    if (capture["reference"] != REFERENCE or capture["raw_executable"] != ORACLE_SHA256
-            or capture["input_sha256"] != payload_hash(groups)):
+    # The capture's own digest is pinned in testdata.sha256; these checks bind it to the generated requests.
+    if capture["reference"] != REFERENCE or capture["input_sha256"] != payload_hash(groups):
         raise ValueError("nesting reference or generated roster changed")
     raw, policy = [], []
     for group in groups.values():

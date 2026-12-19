@@ -148,8 +148,7 @@ def unicode_print_ranges(found, work):
 def nesting(found, work):
     import netdata_nesting
 
-    made = netdata_nesting.capture(found["prometheus"]["oracle"], found["go"]["go"], found["go"]["modcache"],
-                                   output=work)
+    made = netdata_nesting.capture(found["prometheus"]["oracle"], found["go"]["modcache"], output=work)
     return {testdata("netdata-nesting-capture.json.gz"): made}
 
 
@@ -162,17 +161,8 @@ def compare_nesting(stored, made):
              f"differ{': ' + ', '.join(report['deciding'][:10]) if report['deciding'] else ''}",
              f"  unmodified-oracle answers: {len(report['raw'])} of {report['cases']} differ; they follow Go map "
              "order and vary between two captures of the same programs"]
-    lines += [f"  {key}: {old} -> {new}" for key, (old, new) in report["fields"].items()]
+    lines += [f"  {key} (provenance, not checked): {old} -> {new}" for key, (old, new) in report["fields"].items()]
     return report["equal"], lines
-
-
-def print_constants(content):
-    import gzip
-
-    document = json.loads(gzip.decompress(content))
-    print(f"netdata_nesting.ORACLE_SHA256 = \"{document['raw_executable']}\"\n"
-          f"insertion_executable = {document['insertion_executable']} (stored in the capture only; it changes with "
-          "every build and nothing checks it)")
 
 
 @dataclass(frozen=True)
@@ -207,8 +197,7 @@ REFRESHES = [
     Refresh("parser-cases", parser_cases, "parser-cases.json.gz (test data)", testdata=True),
     Refresh("literal-cases", literal_cases, "tests/promql-conformance/literal-cases.json"),
     Refresh("unicode-print-ranges", unicode_print_ranges, "the PRINT_RANGES table of src/frontend/unicode.rs"),
-    Refresh("nesting", nesting, "netdata-nesting-capture.json.gz (test data); prints the digests it names",
-            testdata=True, compare=compare_nesting, written=print_constants),
+    Refresh("nesting", nesting, "netdata-nesting-capture.json.gz (test data)", testdata=True, compare=compare_nesting),
 ]
 BY_NAME = {refresh.name: refresh for refresh in REFRESHES}
 

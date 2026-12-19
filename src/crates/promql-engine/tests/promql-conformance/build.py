@@ -103,13 +103,20 @@ def generated_rust(files, output):
     return current
 
 
-def build(mod_cache, test=True):
-    directory(HERE)
-    output = scratch_root()
+# Flags of every oracle build. Without -buildvcs=false the program would embed the git revision and differ per
+# commit; -trimpath keeps the checkout and module-cache paths out of it, so its digest does not depend on them.
+ORACLE_BUILD = ("-p", "4", "-buildvcs=false", "-trimpath")
+
+
+def oracle_environment(mod_cache):
+    """The environment of every oracle build: offline, on `mod_cache`, with the pinned Go profile.
+
+    It checks the Go profile and verifies the oracle module's dependencies in the module cache (go mod verify).
+    """
     env = os.environ.copy()
     # GOAMD64=v1 keeps the compiler from fusing x*y+z, which changes results in the last bit; every reference
-    # was captured that way. Without -buildvcs=false the program would embed the git revision and differ per commit.
-    env.update(GOMODCACHE=str(directory(mod_cache)), GOCACHE=str(output / "go-build"), GOAMD64="v1",
+    # was captured that way.
+    env.update(GOMODCACHE=str(directory(mod_cache)), GOCACHE=str(scratch_root("go-build")), GOAMD64="v1",
                GOPROXY="off", GOSUMDB="off", GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="-mod=readonly")
     oracle = HERE / "oracle"
     found = json.loads(subprocess.check_output(
@@ -118,7 +125,15 @@ def build(mod_cache, test=True):
     if found != GO_PROFILE:
         raise ValueError(f"the oracle needs the Go profile {GO_PROFILE}; this one is {found}")
     run(["go", "mod", "verify"], oracle, env)
-    run(["go", "build", "-p", "4", "-buildvcs=false", "-o", output / "oracle", "."], oracle, env)
+    return env
+
+
+def build(mod_cache, test=True):
+    directory(HERE)
+    output = scratch_root()
+    env = oracle_environment(mod_cache)
+    oracle = HERE / "oracle"
+    run(["go", "build", *ORACLE_BUILD, "-o", output / "oracle", "."], oracle, env)
     if test:
         run(["go", "test", "-p", "4", "-count=1", "./..."], oracle, env)
     return output / "oracle"
