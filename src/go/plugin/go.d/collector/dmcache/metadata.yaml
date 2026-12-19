@@ -87,7 +87,7 @@ modules:
           name: go.d/dmcache.conf
         options:
           description: |
-            The following options can be defined globally: update_every.
+            The following options can be defined globally: update_every, autodetection_retry.
           folding:
             title: Config options
             enabled: true
@@ -95,6 +95,10 @@ modules:
             - name: update_every
               description: Data collection interval, in seconds.
               default_value: 10
+              required: false
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
               required: false
             - name: timeout
               description: Command execution timeout, in seconds.
