@@ -51,7 +51,7 @@ modules:
           description: |
             - Netdata lists the tubes at most once a minute, so a new tube gets its charts within about a minute. beanstalkd deletes a tube that holds no jobs and that no client uses or watches; its charts are then removed.
             - Tubes whose names are the same once dots are replaced by underscores, such as `app.one` and `app_one`, would share charts. Netdata charts the tube it finds first and logs a warning for the other. Use `tube_selector` to choose one.
-            - The job does not start on a server with more than 1,998 tubes: Netdata reads at most 2,000 lines of a reply, and the tube list has a line for each tube.
+            - The job does not start on a server with more than 1,998 tubes: Netdata reads at most 2,000 lines of a reply, and the tube list has a line for each tube. If the server passes that number while the job runs, the tube charts get gaps.
             - A query that fails leaves a gap in the charts it would update, not a zero.
         performance_impact:
           description: |
@@ -69,13 +69,13 @@ modules:
 
               :::
 
-              1. In `/etc/default/beanstalkd`, set the listen address to `0.0.0.0`. beanstalkd then listens on every address of its host, so local clients keep working:
+              1. In `/etc/default/beanstalkd`, set the listen address to `0.0.0.0`. beanstalkd then listens on every IPv4 address of its host, so local clients keep working:
 
                  ```text
                  BEANSTALKD_LISTEN_ADDR=0.0.0.0
                  ```
 
-              2. Restart beanstalkd with `sudo systemctl restart beanstalkd`.
+              2. Restart beanstalkd with `sudo systemctl restart beanstalkd`. The packages keep jobs in memory only, unless `BEANSTALKD_EXTRA` enables the binlog with `-b`, so the restart discards the queued jobs: restart it when the queues are empty.
 
               3. In the firewall of the beanstalkd host, allow TCP port 11300 from the Netdata host only.
       configuration:
@@ -186,7 +186,7 @@ modules:
             cause: The server at `address` is not beanstalkd, or beanstalkd reported an error, such as `INTERNAL_ERROR`. An SSH server, for example, answers with its version, such as `SSH-2.0-OpenSSH_10.0p2`.
             fix: Set `address` to the port of beanstalkd, usually 11300. If it is beanstalkd, check its log.
           - error: "command 'list-tubes': read line limit exceeded (2000"
-            cause: The server has more than 1,998 tubes. The tube list has a line for each tube, and Netdata reads at most 2,000 lines of a reply, so the job does not start.
+            cause: The server has more than 1,998 tubes. The tube list has a line for each tube, and Netdata reads at most 2,000 lines of a reply. A job fails to start on such a server; a running job logs the error as an `incomplete tube statistics` warning, and its tube charts get gaps.
             fix: None with this collector. It cannot monitor a server with that many tubes.
           - error: "incomplete tube statistics: command '`command`': `error`"
             when: Netdata logs it as a warning, at most once an hour.

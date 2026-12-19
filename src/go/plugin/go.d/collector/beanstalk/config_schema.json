@@ -150,7 +150,7 @@
       "ui:help": "Applies to connecting and to each command. Netdata sends one command for the server and one for each selected tube, so a slow server with many tubes can make one collection take several timeouts. Accepts decimals, for example `1.5`."
     },
     "tube_selector": {
-      "ui:help": "Separate patterns with spaces. A pattern that starts with `!` excludes the tubes it matches, and the first pattern that matches a tube decides. For example, `!test_* *` collects every tube except those whose names start with `test_`.\n\nEach selected tube gets its own charts and one more command on every collection."
+      "ui:help": "Separate patterns with spaces. A pattern that starts with `!` excludes the tubes it matches, and the first pattern that matches a tube decides. A tube that matches no pattern is not collected, so end the list with `*` to keep the others. For example, `!test_* *` collects every tube except those whose names start with `test_`.\n\nEach selected tube gets its own charts and one more command on every collection."
     },
     "vnode": {
       "ui:placeholder": "queue-server",
