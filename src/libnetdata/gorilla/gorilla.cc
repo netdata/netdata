@@ -728,7 +728,7 @@ int gorilla_unittest_serialize(void)
 
 #ifdef NETDATA_INTERNAL_CHECKS
     {
-        // the writer appends one value to the tail between the snapshot of its header and its copy:
+        // the writer appends one value to the tail between the serializer's entries and nbits loads:
         // the copy is the page as it was before the append
         gorilla_unittest_hot_page page(slots);
         page.fill(3);
@@ -748,7 +748,7 @@ int gorilla_unittest_serialize(void)
     }
 
     {
-        // the writer fills the tail and links a new buffer between the snapshot of the tail's header and its copy:
+        // the writer fills the tail and links a new buffer between the serializer's entries and nbits loads:
         // the copy must end at the old tail, as it was before the appends
         gorilla_unittest_hot_page page(slots);
         page.fill(3);
