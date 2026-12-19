@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 )
 
 type dmCacheDevice struct {
@@ -53,17 +52,7 @@ func (c *Collector) readDevices(ctx context.Context) (map[string]*dmCacheDevice,
 			return nil, fmt.Errorf("malformed dmsetup status line: %w", err)
 		}
 
-		// Names such as vg.cache and vg_cache share a chart ID. Keep the existing
-		// device, or the first one seen, so the planner never sums their readings.
-		suffix := deviceChartSuffix.Replace(dev.name)
-		if other := devices[suffix]; other != nil && other.name != dev.name {
-			c.Limit("dmcache:device-name-collision", 1, time.Hour).Warningf(
-				"dm-cache devices %q and %q share a chart ID, reporting only one", other.name, dev.name)
-			if current := c.metrics[suffix]; current == nil || current.name != dev.name {
-				continue
-			}
-		}
-		devices[suffix] = dev
+		devices[dev.name] = dev
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("read dmsetup status: %w", err)
@@ -71,17 +60,6 @@ func (c *Collector) readDevices(ctx context.Context) (map[string]*dmCacheDevice,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-
-	// Bound instruments live only as long as their device is present.
-	next := make(map[string]*deviceMetrics, len(devices))
-	for suffix, dev := range devices {
-		m := c.metrics[suffix]
-		if m == nil || m.name != dev.name {
-			m = newDeviceMetrics(c.store, dev.name)
-		}
-		next[suffix] = m
-	}
-	c.metrics = next
 	return devices, nil
 }
 

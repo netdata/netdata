@@ -1,94 +1,77 @@
 version: v1
 context_namespace: dmcache
 groups:
-  - chart_defaults:
-      instances:
-        by_labels: [device]
-    # dmsetup lists every cache device. One complete report establishes removal.
-    groups:
-      - family: space usage
-        metrics: [cache_free_bytes, cache_used_bytes, metadata_free_bytes, metadata_used_bytes]
-        charts:
-          - context: device_cache_space_usage
-            title: DMCache space usage
-            units: bytes
-            type: stacked
-            lifecycle:
-              expire_after_cycles: 1
-            dimensions:
-              - selector: cache_free_bytes
-                name: free
-              - selector: cache_used_bytes
-                name: used
-          - context: device_metadata_space_usage
-            title: DMCache metadata space usage
-            units: bytes
-            type: stacked
-            priority: 70001
-            lifecycle:
-              expire_after_cycles: 1
-            dimensions:
-              - selector: metadata_free_bytes
-                name: free
-              - selector: metadata_used_bytes
-                name: used
+  - family: space usage
+    metrics: [cache_free_bytes, cache_used_bytes, metadata_free_bytes, metadata_used_bytes]
+    charts:
+      - context: device_cache_space_usage
+        title: DMCache space usage
+        units: bytes
+        type: stacked
+        dimensions:
+          - selector: cache_free_bytes
+            name: free
+          - selector: cache_used_bytes
+            name: used
+      - context: device_metadata_space_usage
+        title: DMCache metadata space usage
+        units: bytes
+        type: stacked
+        priority: 70001
+        dimensions:
+          - selector: metadata_free_bytes
+            name: free
+          - selector: metadata_used_bytes
+            name: used
 
-      - family: efficiency
-        metrics: [read_hits, read_misses, write_hits, write_misses]
-        charts:
-          - context: device_cache_read_efficiency
-            title: DMCache read efficiency
-            units: requests/s
-            type: stacked
-            priority: 70002
-            lifecycle:
-              expire_after_cycles: 1
-            dimensions:
-              - selector: read_hits
-                name: hits
-              - selector: read_misses
-                name: misses
-          - context: device_cache_write_efficiency
-            title: DMCache write efficiency
-            units: requests/s
-            type: stacked
-            priority: 70003
-            lifecycle:
-              expire_after_cycles: 1
-            dimensions:
-              - selector: write_hits
-                name: hits
-              - selector: write_misses
-                name: misses
+  - family: efficiency
+    metrics: [read_hits, read_misses, write_hits, write_misses]
+    charts:
+      - context: device_cache_read_efficiency
+        title: DMCache read efficiency
+        units: requests/s
+        type: stacked
+        priority: 70002
+        dimensions:
+          - selector: read_hits
+            name: hits
+          - selector: read_misses
+            name: misses
+      - context: device_cache_write_efficiency
+        title: DMCache write efficiency
+        units: requests/s
+        type: stacked
+        priority: 70003
+        dimensions:
+          - selector: write_hits
+            name: hits
+          - selector: write_misses
+            name: misses
 
-      - family: activity
-        metrics: [promotions_bytes, demotions_bytes]
-        charts:
-          - context: device_cache_activity
-            title: DMCache activity
-            units: bytes/s
-            type: area
-            priority: 70004
-            lifecycle:
-              expire_after_cycles: 1
-            dimensions:
-              - selector: promotions_bytes
-                name: promotions
-              - selector: demotions_bytes
-                name: demotions
-                options:
-                  multiplier: -1
+  - family: activity
+    metrics: [promotions_bytes, demotions_bytes]
+    charts:
+      - context: device_cache_activity
+        title: DMCache activity
+        units: bytes/s
+        type: area
+        priority: 70004
+        dimensions:
+          - selector: promotions_bytes
+            name: promotions
+          - selector: demotions_bytes
+            name: demotions
+            options:
+              multiplier: -1
 
-      - family: dirty size
-        metrics: [dirty_bytes]
-        charts:
-          - context: device_cache_dirty_size
-            title: DMCache dirty data size
-            units: bytes
-            type: area
-            priority: 70005
-            lifecycle:
-              expire_after_cycles: 1
-            dimensions:
-              - selector: dirty_bytes
-                name: dirty
+  - family: dirty size
+    metrics: [dirty_bytes]
+    charts:
+      - context: device_cache_dirty_size
+        title: DMCache dirty data size
+        units: bytes
+        type: area
+        priority: 70005
+        dimensions:
+          - selector: dirty_bytes
+            name: dirty

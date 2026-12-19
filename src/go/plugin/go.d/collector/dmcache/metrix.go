@@ -7,8 +7,6 @@ package dmcache
 import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
 type deviceMetrics struct {
-	name string
-
 	cacheFree    metrix.SnapshotGauge
 	cacheUsed    metrix.SnapshotGauge
 	metadataFree metrix.SnapshotGauge
@@ -23,10 +21,9 @@ type deviceMetrics struct {
 	demotions   metrix.SnapshotCounter
 }
 
-func newDeviceMetrics(store metrix.CollectorStore, name string) *deviceMetrics {
-	meter := store.Write().SnapshotMeter("").WithLabels(metrix.Label{Key: "device", Value: name})
+func newDeviceMetrics(store metrix.CollectorStore, prefix, name string) *deviceMetrics {
+	meter := store.Write().SnapshotMeter(prefix).WithLabels(metrix.Label{Key: "device", Value: name})
 	return &deviceMetrics{
-		name:         name,
 		cacheFree:    meter.Gauge("cache_free_bytes"),
 		cacheUsed:    meter.Gauge("cache_used_bytes"),
 		metadataFree: meter.Gauge("metadata_free_bytes"),
