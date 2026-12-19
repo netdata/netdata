@@ -13734,6 +13734,87 @@ fn aggregated_anchored_and_smoothed_rates_use_their_extended_windows() {
     engine.accounting.snapshot().assert_memory_released();
 }
 
+// Expected bits: the pinned Prometheus oracle (`oracle --cases`) on the same series.
+#[test]
+fn aggregated_extended_windows_fixed_with_at_keep_their_extension() {
+    fn uneven(index: usize) -> Sample {
+        let (time_ms, value) = [(500, 1.0), (1500, 2.0), (2500, 4.0), (3500, 5.0)][index];
+        Sample {
+            time_ms,
+            value: SampleValue::Float(value),
+            ..crate::test_storage::counter(index)
+        }
+    }
+    let control = Control::default();
+    let engine = Engine::default();
+    let mut options = EngineOptions::default();
+    options.parser.extended_range_selectors = true;
+    // Without the modifier the same windows give 4, 8 and 1.
+    for (source, value, statistics) in [
+        (
+            "sum(rate(counter_total[2s] anchored @ 3))",
+            0x4008_0000_0000_0000,
+            [(18, 6), (6, 6)],
+        ),
+        (
+            "sum(increase(counter_total[2s] smoothed @ 3))",
+            0x4018_0000_0000_0000,
+            [(24, 8), (8, 8)],
+        ),
+        (
+            "max(changes(counter_total[2s] anchored @ 3))",
+            0x4000_0000_0000_0000,
+            [(18, 6), (6, 6)],
+        ),
+    ] {
+        let query = engine
+            .compile(source.as_bytes(), options, &control)
+            .unwrap();
+        for (request, expected, statistics) in [
+            (
+                range(3000, 5000, 1000),
+                &[(3000, value), (4000, value), (5000, value)][..],
+                statistics[0],
+            ),
+            (
+                QueryRequest::Instant { time_ms: 4000 },
+                &[(4000, value)][..],
+                statistics[1],
+            ),
+        ] {
+            for page in [1, 17, 1024] {
+                let mut provider = FixtureProvider::new(4, page, 2);
+                for series in &mut provider.series {
+                    series.source.sample = uneven;
+                }
+                let (answer, work) = collect(&query, &provider, request);
+                assert!(answer.annotations.is_empty(), "{source}");
+                assert_eq!(answer.series.len(), 1, "{source}");
+                assert_eq!(floats(&answer.series[0]), expected, "{source}");
+                let samples = work.statistics.samples;
+                assert_eq!(
+                    (samples.total_queryable_samples, samples.samples_read),
+                    statistics,
+                    "{source}"
+                );
+                // One read of each series at the fixed time.
+                assert_eq!(
+                    provider.series[0]
+                        .source
+                        .counters
+                        .opened
+                        .load(Ordering::Relaxed),
+                    2,
+                    "{source}"
+                );
+                drop(answer);
+                work.assert_memory_released();
+            }
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
 #[test]
 fn aggregate_parameter_and_extended_windows_stop_on_later_ticks_when_cancelled() {
     fn p_sample(index: usize) -> Sample {
@@ -13752,6 +13833,10 @@ fn aggregate_parameter_and_extended_windows_stop_on_later_ticks_when_cancelled()
         "sum by (instance) (rate(counter_total[2s] anchored))".to_string(),
         "sum(increase(counter_total[2s] smoothed))".to_string(),
         "sum(changes(counter_total[2s] anchored))".to_string(),
+        // Fixed by @: one read of the extended window, then its value on every tick.
+        "sum by (instance) (rate(counter_total[50s] anchored @ 100))".to_string(),
+        "sum(increase(counter_total[50s] smoothed @ 100))".to_string(),
+        "max(changes(counter_total[50s] anchored @ 100))".to_string(),
     ] {
         for page in [1, 17, 1024] {
             let engine = Engine::default();

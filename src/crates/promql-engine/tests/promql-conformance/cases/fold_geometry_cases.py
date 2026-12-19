@@ -150,8 +150,7 @@ def geometry_cases():
     return cases
 
 
-def aggregated_extended_cases():
-    """Aggregations of anchored and smoothed windows, on uneven samples where the plain rate differs."""
+def _aggregated_extended_data():
     records = []
     for identity in range(4):
         points = []
@@ -160,7 +159,12 @@ def aggregated_extended_cases():
             value = 0.5 if identity == 2 and tick == 4 else value + (identity + 1) * (1.5 if tick % 3 == 0 else 1)
             points.append((300 + 1000 * tick + 150 * identity, value, 'float'))
         records.append(series({'__name__': 'm_total', 'id': str(identity), 'job': 'ab'[identity % 2]}, points))
-    data = {'schema_version': 1, 'series': records}
+    return {'schema_version': 1, 'series': records}
+
+
+def aggregated_extended_cases():
+    """Aggregations of anchored and smoothed windows, on uneven samples where the plain rate differs."""
+    data = _aggregated_extended_data()
     shapes = [('sum', 'sum({x})'), ('by-job', 'sum by(job)({x})')]
     cases = []
     for modifier, functions in [('anchored', ('rate', 'increase', 'delta', 'resets', 'changes')),
@@ -182,5 +186,50 @@ def aggregated_extended_cases():
                             ),
                         }
                     )
+    assert len({c['request']['id'] for c in cases}) == len(cases)
+    return cases
+
+
+def aggregated_extended_at_cases():
+    """The same aggregations with windows fixed by @, which keep their anchored or smoothed extension."""
+    data = _aggregated_extended_data()
+    mixed = _aggregated_extended_data()
+    native = mixed['series'][3]
+    mixed['series'][3] = series(
+        {'__name__': 'm_total', 'id': '3', 'job': 'b'},
+        [(300 + 1000 * tick + 450, 4.0 * (tick + 1), 'float_histogram') for tick in range(7)],
+    )
+    assert native['labels'] == mixed['series'][3]['labels']
+    cases = []
+
+    def add(ident, query, dataset=data):
+        for mode in ('instant', 'range'):
+            cases.append(
+                {
+                    'shape': 'control',
+                    'dataset': dataset,
+                    'request': _request(f'geometry-aggregated-{ident}-{mode}', query, 4, mode, 'upstream-tests'),
+                }
+            )
+
+    shapes = [('sum', 'sum({x})'), ('by-job', 'sum by(job)({x})')]
+    for modifier, functions in [('anchored', ('rate', 'increase', 'delta', 'resets', 'changes')),
+                                ('smoothed', ('rate', 'increase', 'delta'))]:
+        for function in functions:
+            more = [('max-by-job', 'max by(job)({x})'), ('avg-without', 'avg without(id)({x})')]
+            for shape, template in shapes + (more if function == 'rate' else []):
+                add(f'{modifier}-{function}-{shape}-at',
+                    template.format(x=expression(function, f'm_total[2s] {modifier} @ 5')))
+    # The request is 4 to 6 s: start(), end(), an offset, and times before and after it.
+    for modifier, function in (('anchored', 'rate'), ('smoothed', 'rate'), ('anchored', 'changes')):
+        for name, at in (('at-start', '@ start()'), ('at-end', '@ end()'), ('at-offset', '@ 5 offset 1s'),
+                         ('at-before', '@ 2.5'), ('at-after', '@ 7.5')):
+            add(f'{modifier}-{function}-sum-{name}', f'sum({expression(function, f"m_total[2s] {modifier} {at}")})')
+    add('anchored-rate-subquery-at', 'max_over_time(sum(rate(m_total[2s] anchored @ 5))[3s:1s])')
+    add('smoothed-increase-binary-at',
+        'sum(increase(m_total[2s] smoothed @ 5)) - sum(increase(m_total[2s] smoothed))')
+    add('anchored-changes-topk-by-job-at', 'topk(1, sum by(job)(changes(m_total[2s] anchored @ 5)))')
+    add('anchored-rate-sum-at-histogram', 'sum(rate(m_total[2s] anchored @ 5))', mixed)
+    add('smoothed-increase-by-job-at-histogram', 'sum by(job)(increase(m_total[2s] smoothed @ 5))', mixed)
     assert len({c['request']['id'] for c in cases}) == len(cases)
     return cases

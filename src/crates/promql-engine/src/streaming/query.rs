@@ -990,9 +990,10 @@ impl Plan {
                 function,
                 RangeFunction::Fold(FoldKind::Changes | FoldKind::Resets)
             );
-        // An aggregate consumes moving windows even on a single instant tick.
+        // An aggregate consumes extended windows through its member states, even on a single
+        // instant tick and when @ fixes the window.
         let moving_extension =
-            extended && (!instant || aggregate.is_some()) && !fixed && range_ns > 0;
+            extended && range_ns > 0 && (aggregate.is_some() || (!instant && !fixed));
         let moving_anchor =
             moving_extension && anchored_transition && !s.smoothed && !s.skip_histogram_buckets;
         let moving_rate = extended_rate.filter(|_| moving_extension);
@@ -1034,7 +1035,16 @@ impl Plan {
                 return Err(unsupported().into());
             }
             let offset_ns = prepared.adjusted_offset(selector, &s.modifiers, source.start_ms);
-            Some(source.start_ms - offset_ns / 1_000_000)
+            let nominal_end = source.start_ms - offset_ns / 1_000_000;
+            match moving_rate {
+                // A smoothed window reads its physical matrix past the nominal end.
+                Some((_, smoothed)) => Some(
+                    stored_window::matrix_interval(nominal_end, range_ns, lookback_ns, smoothed)
+                        .ok_or_else(unsupported)?
+                        .end_ms,
+                ),
+                None => Some(nominal_end),
+            }
         } else {
             None
         };
@@ -1143,8 +1153,11 @@ impl Plan {
             };
             let first = interval(inner_grid.start_ms)?;
             let last = interval(inner_grid.end_ms)?;
-            inner_grid.start_ms = first.end_ms;
-            inner_grid.end_ms = last.end_ms;
+            // A fixed window keeps the request clock; its lookup already holds the extension.
+            if fixed_window.is_none() {
+                inner_grid.start_ms = first.end_ms;
+                inner_grid.end_ms = last.end_ms;
+            }
             first
                 .end_ms
                 .checked_sub(first.lower_ms)
