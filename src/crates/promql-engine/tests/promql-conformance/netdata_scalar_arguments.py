@@ -1,5 +1,6 @@
 """Cross scalar-argument positions with typed scalar-producing paths: a fixed sample, as a case list."""
 import gzip
+import hashlib
 import json
 
 import reference_json
@@ -95,6 +96,9 @@ def forms():
 # mode): a fixed rule, so every capture asks the same cases. STRIDE is prime, so the sample walks through every
 # position and both modes.
 STRIDE = 997
+# The digest of the sampled requests. The roster follows the function table of src/frontend/functions.rs, so a change
+# there can move the sample without changing its size; this pin makes that visible.
+SAMPLE_SHA256 = "37b70d57f7b9f644a145e79e42bfa50267c898c827d4beb4c44340052f4467dd"
 
 
 def roster():
@@ -107,17 +111,32 @@ def roster():
     return unique, list(positions())
 
 
-def cases():
+def sample():
+    """The sampled requests, checked against SAMPLE_SHA256."""
     unique, consumers = roster()
-    with gzip.open(reference_json.fixture_path("netdata-composition-capture.json.gz"), "rt") as source:
-        dataset = json.load(source)["datasets"]["local"]
-    output = []
+    requests = []
     for index in range(0, len(unique) * len(consumers) * 2, STRIDE):
         label, expression = unique[index // (len(consumers) * 2)]
         position, consumer = consumers[index // 2 % len(consumers)]
         mode = ("instant", "range")[index % 2]
-        output.append({"request": dict(id=f"{label}:{position}:{mode}", query=consumer.replace(CONSUMER, expression),
-                                       profile="upstream-tests", mode=mode, time_ms=5000, start_ms=4000,
-                                       end_ms=6000, step_ms=1000, lookback_ms=300000, subquery_step_ms=1000),
-                       "dataset": dataset, "faults": {}})
-    return output
+        requests.append(dict(id=f"{label}:{position}:{mode}", query=consumer.replace(CONSUMER, expression),
+                             profile="upstream-tests", mode=mode, time_ms=5000, start_ms=4000, end_ms=6000,
+                             step_ms=1000, lookback_ms=300000, subquery_step_ms=1000))
+    digest = sample_digest(requests)
+    if digest != SAMPLE_SHA256:
+        raise ValueError(
+            f"the scalar-argument sample moved (sha256 {digest}, pinned {SAMPLE_SHA256}): the scalar forms or "
+            "consumer positions changed, for example the function order of src/frontend/functions.rs. If the change "
+            f'is intended, accept the new sample with SAMPLE_SHA256 = "{digest}" in netdata_scalar_arguments.py')
+    return requests
+
+
+def sample_digest(requests):
+    return hashlib.sha256(json.dumps(requests, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def cases():
+    requests = sample()
+    with gzip.open(reference_json.fixture_path("netdata-composition-capture.json.gz"), "rt") as source:
+        dataset = json.load(source)["datasets"]["local"]
+    return [{"request": request, "dataset": dataset, "faults": {}} for request in requests]

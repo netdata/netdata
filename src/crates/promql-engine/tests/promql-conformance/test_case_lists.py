@@ -168,3 +168,15 @@ class VerdictTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "did not answer every case"):
             case_lists.decide(row, judge, recheck, stored, {"a": helper("a", 2)}, {})
 
+
+
+class SampleTests(unittest.TestCase):
+    def test_a_moved_scalar_argument_sample_fails_and_says_how_to_accept_it(self):
+        import netdata_scalar_arguments as scalar
+
+        self.assertEqual(len(scalar.sample()), 4087)
+        swapped = list(scalar.positions())
+        swapped[0], swapped[1] = swapped[1], swapped[0]
+        with patch.object(scalar, "positions", lambda: iter(swapped)):
+            with self.assertRaisesRegex(ValueError, "sample moved.*SAMPLE_SHA256 = \"[0-9a-f]{64}\""):
+                scalar.sample()
