@@ -978,15 +978,11 @@ impl Plan {
         let range_ns = prepared.range(argument, range);
         let offset_ns = prepared.offset(selector, s.modifiers.original_offset);
         let fixed = prepared.timestamp(selector, &s.modifiers).is_some();
-        // Go resolves @ start() and @ end() only where it preprocesses; inside an aggregation
-        // parameter they stay unresolved and the window moves as if it had no @.
-        let unresolved_start_or_end = !fixed
-            && prepared.preprocessing.visited[selector.0]
-            && s.modifiers.start_or_end.is_some();
-        // Such a window of a step-invariant aggregation would move on later ticks, where Go
-        // evaluates it once (class N1): it stays refused there, as a window fixed with @ does.
+        // Go resolves @ start() and @ end() only where it preprocesses, and so does `timestamp`.
+        // Inside an aggregation parameter they stay unresolved and the window moves as if it had
+        // no @. Such a window of a step-invariant aggregation would move on later ticks, where
+        // Go evaluates it once (class N1): it stays refused there, as a window fixed with @ does.
         if !fixed
-            && !prepared.preprocessing.visited[selector.0]
             && s.modifiers.start_or_end.is_some()
             && step_invariant_parameter(query, prepared, selector, control, account)?
                 .is_some_and(|crossed| crossed || grid.steps().is_ok_and(|steps| steps > 1))
@@ -1091,11 +1087,7 @@ impl Plan {
                 0
             };
             let invariant = fixed && !dynamic_range && (root_invariant || request_maps != 0);
-            if aggregate.is_some()
-                || range_ns <= 0
-                || unresolved_start_or_end
-                || !grid.steps().is_ok_and(|steps| steps > 0)
-            {
+            if aggregate.is_some() || range_ns <= 0 || !grid.steps().is_ok_and(|steps| steps > 0) {
                 return Err(unsupported().into());
             }
             let header = prepared.evaluator_header();
@@ -1137,9 +1129,6 @@ impl Plan {
                 extended_rate,
             })
         } else {
-            if unresolved_start_or_end {
-                return Err(unsupported().into());
-            }
             // Checked reset comparisons need the order of the single-series walk.
             if let Some((kind, smoothed)) = moving_rate {
                 Operator::Window(WindowOperator::Rolling(RollingOperator::Extended {
