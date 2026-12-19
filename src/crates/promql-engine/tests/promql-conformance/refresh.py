@@ -6,13 +6,15 @@
     refresh.py NAME DIRECTORY              write the result into DIRECTORY; exit 0 when it equals the stored file
     refresh.py NAME --write                replace the stored file with the result
 
-A file in the test data directory, and a DIRECTORY inside it, also need --testdata. This is the only way to rewrite
+For nesting, equal means that every answer that decides the replay is equal; the unmodified oracle's answers vary
+between captures and are counted. A file in the test data directory, and a DIRECTORY inside it, also need --testdata. This is the only way to rewrite
 these files; no test runs it. It finds the pinned Go, the module cache, the oracle and the test data the way the
 conformance run does, and it needs the same: run it from an environment where that run passes.
 """
 import argparse
 from dataclasses import dataclass
 import hashlib
+import json
 import os
 from pathlib import Path
 import sys
@@ -107,12 +109,44 @@ def parser_cases(found, work):
     return {testdata("parser-cases.json.gz"): gzip.compress(raw, compresslevel=9, mtime=0)}
 
 
+def nesting(found, work):
+    import netdata_nesting
+
+    made = netdata_nesting.capture(found["prometheus"]["oracle"], found["go"]["go"], found["go"]["modcache"],
+                                   output=work)
+    return {testdata("netdata-nesting-capture.json.gz"): made}
+
+
+def compare_nesting(stored, made):
+    """Equal when every answer that decides the replay is equal; the unmodified oracle's answers are counted."""
+    import netdata_nesting
+
+    report = netdata_nesting.compare_captures(stored, made)
+    lines = [f"  deciding answers (exact flag, insertion-order answer): {len(report['deciding'])} of {report['cases']} "
+             f"differ{': ' + ', '.join(report['deciding'][:10]) if report['deciding'] else ''}",
+             f"  unmodified-oracle answers: {len(report['raw'])} of {report['cases']} differ; they follow Go map "
+             "order and vary between two captures of the same programs"]
+    lines += [f"  {key}: {old} -> {new}" for key, (old, new) in report["fields"].items()]
+    return report["equal"], lines
+
+
+def print_constants(content):
+    import gzip
+
+    document = json.loads(gzip.decompress(content))
+    print(f"netdata_nesting.ORACLE_SHA256 = \"{document['raw_executable']}\"\n"
+          f"insertion_executable = {document['insertion_executable']} (stored in the capture only; it changes with "
+          "every build and nothing checks it)")
+
+
 @dataclass(frozen=True)
 class Refresh:
     name: str
     make: Callable      # (inputs, work directory) -> {stored file: bytes}
     what: str
     testdata: bool = False  # the stored file is in the test data directory
+    compare: Callable = None  # (stored bytes, made bytes) -> (equal, lines); default: byte for byte
+    written: Callable = None  # (bytes written) -> None: what to change by hand with them
 
 
 REFRESHES = [
@@ -135,6 +169,8 @@ REFRESHES = [
             "src/frontend/regex_unicode.rs and src/frontend/regex_normalization_data.rs"),
     Refresh("api-limits", api_limits, "tests/promql-conformance/api-limit-original.json"),
     Refresh("parser-cases", parser_cases, "parser-cases.json.gz (test data)", testdata=True),
+    Refresh("nesting", nesting, "netdata-nesting-capture.json.gz (test data); prints the digests it names",
+            testdata=True, compare=compare_nesting, written=print_constants),
 ]
 BY_NAME = {refresh.name: refresh for refresh in REFRESHES}
 
@@ -175,22 +211,29 @@ def main():
         made = BY_NAME[args.name].make(found, Path(work))
     if args.write and not args.testdata and any(inside(path, data) for path in made):
         raise SystemExit(f"{args.name} replaces a file in the test data directory; it must say so (Refresh.testdata)")
-    same = True
+    refresh, same = BY_NAME[args.name], True
     for stored, content in made.items():
         old = stored.read_bytes() if stored.exists() else None
-        equal = old == content
+        identical = old == content
+        equal, notes = (refresh.compare(old, content) if refresh.compare and old is not None and not identical
+                        else (identical, []))
         same &= equal
         sizes = f"{len(content)} bytes, sha256 {hashlib.sha256(content).hexdigest()}"
-        if old is not None and not equal:
+        if old is not None and not identical:
             sizes += f"; stored: {len(old)} bytes, sha256 {hashlib.sha256(old).hexdigest()}"
         if args.write:
-            if not equal:
+            if not identical:
                 stored.write_bytes(content)
-            print(f"{stored}: {'unchanged' if equal else 'written'} ({sizes})")
+            print(f"{stored}: {'unchanged' if identical else 'written'} ({sizes})")
+            if refresh.written and not identical:
+                refresh.written(content)
         else:
             target = args.directory / stored.name
             target.write_bytes(content)
-            print(f"{target}: {'equals' if equal else 'differs from'} {stored} ({sizes})")
+            verdict = "equals" if identical else "equals (see below)" if equal else "differs from"
+            print(f"{target}: {verdict} {stored} ({sizes})")
+        for line in notes:
+            print(line)
     return 0 if same or args.write else 1
 
 
