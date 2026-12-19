@@ -29,7 +29,7 @@ modules:
         method_description: |
           The collector reads files on the Netdata host and does not connect to Dnsmasq, so it monitors a Dnsmasq instance on the same host. On every collection it checks the Dnsmasq lease file, and reads it again when it has changed: each lease line is one allocated address. Once a minute it reads the Dnsmasq configuration again, the main configuration file and a configuration directory together with the files they include with `conf-file` and `conf-dir`, for `dhcp-range` and `dhcp-host` lines.
 
-          An address counts as allocated in the first range that contains it, IPv4 ranges before IPv6 ranges. Within a family, ranges keep the order in which the collector reads them: the lines of a file first, then the files it includes. A static host (a `dhcp-host` line with an address) counts in its range even when it has no lease.
+          An address counts as allocated in the first range that contains it, IPv4 ranges before IPv6 ranges. Within a family, ranges keep the order in which the collector reads them: the lines of a file first, then the files it includes. A static host (a `dhcp-host` line with an address) counts in its range even when it has no lease. Each address counts once, also when a static host has a lease.
       supported_platforms:
         include: [Linux]
         exclude: []
@@ -47,7 +47,6 @@ modules:
             No service discovery rule covers this collector. Add a job yourself for a lease file at another path.
         limits:
           description: |
-            - The allocated count adds the lease lines and the static hosts of a range. A static host that has a lease, because its client is online, counts twice, so the count and the utilization can be higher than the number of addresses in use.
             - Only ranges with addresses to allocate have charts. A range in `static` mode or in an IPv6 router advertisement mode such as `ra-only` has none, and addresses outside every range are not counted.
             - A DHCPv6 range written relative to an interface (`constructor:`) has charts, but its allocations stay at zero: the collector does not resolve the interface prefix.
             - Changes to ranges and static hosts in the configuration appear within about a minute.

@@ -191,8 +191,8 @@ func TestCollector_HostOnlyRefresh(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, float64(33), before[`dhcp_range_utilization{dhcp_range="192.0.2.1-192.0.2.3"}`])
 
-		// Static hosts and leases both count, each in the first matching range only.
-		require.NoError(t, os.WriteFile(c.ConfPath, []byte(config+"dhcp-host=host,192.0.2.2\n"), 0600))
+		// A static host counts without a lease, in the first matching range only.
+		require.NoError(t, os.WriteFile(c.ConfPath, []byte(config+"dhcp-host=host,192.0.2.3\n"), 0600))
 		unchanged, err := collecttest.CollectScalarSeries(c)
 		require.NoError(t, err)
 		assert.Equal(t, before, unchanged)
@@ -211,6 +211,22 @@ func TestCollector_HostOnlyRefresh(t *testing.T) {
 			`dhcp_range_utilization{dhcp_range="192.0.2.2-192.0.2.4"}`:      0,
 		}, after)
 	})
+}
+
+func TestCollector_StaticHostWithLease(t *testing.T) {
+	// Dnsmasq writes a lease line for a static host that is online: the address counts once.
+	c := newFileCollector(t, testRange+"dhcp-host=host,192.0.2.2\n", testLease)
+	require.NoError(t, c.Check(t.Context()))
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]float64{
+		"ipv4_dhcp_ranges": 1,
+		"ipv6_dhcp_ranges": 0,
+		"ipv4_dhcp_hosts":  1,
+		"ipv6_dhcp_hosts":  0,
+		`dhcp_range_allocated_leases{dhcp_range="192.0.2.1-192.0.2.3"}`: 1,
+		`dhcp_range_utilization{dhcp_range="192.0.2.1-192.0.2.3"}`:      33,
+	}, got)
 }
 
 func TestCollector_RangeRemoval(t *testing.T) {

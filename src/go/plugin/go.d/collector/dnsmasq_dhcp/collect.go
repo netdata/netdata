@@ -22,7 +22,7 @@ const configRereadInterval = time.Minute
 // dhcpRange is a dynamic address range of the Dnsmasq configuration with its allocation count.
 type dhcpRange struct {
 	addresses   iprange.Range
-	allocated   int64   // leases and static hosts in the range, each counted in the first range that contains it
+	allocated   int64   // leased or static addresses in the range, each counted once, in the first range that contains it
 	utilization float64 // allocated as a whole percentage of the range size
 	gauges      rangeGauges
 }
@@ -120,13 +120,21 @@ func (c *Collector) applyDHCPConfig(ranges []iprange.Range, hosts []netip.Addr) 
 	}
 }
 
+// countAllocations counts every address once, whether it has a lease, a static host (dhcp-host) or both: Dnsmasq
+// also writes a lease line for a static host that is online.
 func (c *Collector) countAllocations(leases []netip.Addr) {
 	for i := range c.ranges {
 		c.ranges[i].allocated = 0
 	}
 
+	counted := make(map[netip.Addr]bool, len(leases)+len(c.hosts))
 	for _, addrs := range [][]netip.Addr{leases, c.hosts} {
 		for _, addr := range addrs {
+			if counted[addr] {
+				continue
+			}
+			counted[addr] = true
+
 			if i := c.firstRangeContaining(addr); i >= 0 {
 				c.ranges[i].allocated++
 			}
