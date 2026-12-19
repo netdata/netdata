@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""
-Generate netdata-swagger.json from netdata-swagger.yaml.
-
-The YAML file is the source of truth. Edit it, then run this script to
-regenerate the JSON copy. With --check, nothing is written and the exit
-status is non-zero when the committed JSON is out of date. Requires PyYAML.
-"""
+"""Generate netdata-swagger.json from netdata-swagger.yaml."""
+# The YAML file is the source of truth. Edit it, then run this script to
+# regenerate the JSON copy. With --check, nothing is written and the exit
+# status is non-zero when the committed JSON is out of date. Requires PyYAML.
 
 import argparse
 import json
