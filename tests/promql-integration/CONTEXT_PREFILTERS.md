@@ -27,7 +27,7 @@ Selectors without a name, context or host predicate still visit every metric.
 ## Tests
 
 The `context-prefilters` storage fixture (`src/web/api/promql/metadata-test.c`) runs
-in the read phase of `storage.py`, for each codec. Its scans cover exact and alias
+in the read phase of the storage test, for each codec. Its scans cover exact and alias
 names, alias collisions, contradictory and inequality name predicates, context and
 host predicates, dimension rejection, included and excluded identity errors,
 readiness before filtering, cancellation, and a real `rrdinstance_from_rrdset()`

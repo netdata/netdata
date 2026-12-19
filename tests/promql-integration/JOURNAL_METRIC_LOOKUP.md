@@ -18,18 +18,15 @@ file selection and sample decoding remain unchanged.
 
 ## Isolated test
 
-Run `python3 tests/promql-integration/journal_lookup.py --cc gcc` or select Clang
-with `--cc clang`. The runner extracts the actual lookup functions and journal
+Run `CC=gcc python3 -m pytest tests/promql-integration -k test_journal_lookup`, or select Clang
+with `CC=clang`. The test extracts the actual lookup functions and journal
 structs, and compiles them with the actual mapped-access macros and signal
 handler. Only surrounding types, logging and mapping construction are supplied
-by the fixture. Each execution retains its sources, executable and receipt in
-an isolated `.tmp/journal-lookup-*` directory.
+by the fixture. Each run keeps its sources, executable and receipt in a
+`journal-lookup-*` directory of the run's scratch directory, until the run ends
+(see [Scratch and evidence](README.md#scratch-and-evidence)).
 
 The fixture checks empty, singleton and larger directories, all present UUIDs
 and intervening absent keys, invalid geometry, an unreadable page after a
 successful probe, enclosing-context cleanup, signal mask restoration and a
 successful subsequent lookup.
-
-The compiled fixture also accepts a directory size (1 to 65,535 records) as its only argument. It then
-runs a bounded benchmark of 100,000 successful lookups with varied keys. These are
-lookup costs, not complete-query latency.

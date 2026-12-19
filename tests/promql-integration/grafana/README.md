@@ -104,9 +104,11 @@ not establish full PromQL compatibility, complete retained history or production
 The twelve dashboards contain **136 panel expressions**. The original four dashboards remain regression workloads;
 [workloads.py](workloads.py) generates the eight expanded dashboards and [workload-catalogue.json](workload-catalogue.json).
 The catalogue references each actual dashboard target instead of maintaining a second copy of its expression.
-Run `python3 workloads.py --check` from this directory to verify generated files. The expanded dashboards start with
-all CPU-reporting hosts selected and **automatic refresh disabled**: they are deliberately broad diagnostic workloads,
-and slow queries should not overlap indefinitely. Use the host selector to compare one host, several hosts and the fleet.
+Run `python3 workloads.py --check` from this directory to verify generated files. The
+[integration checks](../README.md#run-the-checks) run this check and the tests in `test_workloads.py`; two of them need
+the engine's query helper. The expanded dashboards start with all CPU-reporting hosts selected and **automatic refresh
+disabled**: they are deliberately broad diagnostic workloads, and slow queries should not overlap indefinitely. Use
+the host selector to compare one host, several hosts and the fleet.
 
 The fleet views distinguish these meanings:
 

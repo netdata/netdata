@@ -71,7 +71,7 @@ cancellation, geometry/owner/scope changes and checked clock overflow. The disjo
 Replay the retained original evaluation, SRE recording/alert, temporal, native-histogram, grouping and precise-time
 panels in both profiles. Keep existing source-unspecified ordering classifications visible; they are not strict
 original-output passes. Build and execute actual native, ARM64 and ARM32 C/C++ callers. Qualify the changed Netdata
-binary through `tests/promql-integration/storage.py`, including late cursor starts for native/legacy counters,
+binary through `pytest tests/promql-integration -k test_storage`, with late cursor starts for native/legacy counters,
 reset/gap pages, mixed history and aliases.
 
 ## Performance checks

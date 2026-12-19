@@ -15,7 +15,7 @@ when the list turns out to be outside the query.
 
 Keeping the last probe would be incorrect: with endpoints 10, 20, 30 and 40,
 searching for 25 probes indices 2 then 1, but must select index 2. The tests
-check this case explicitly, including the actual copied-offset sequence.
+check this case explicitly.
 
 There is no new heap allocation, retained cache or query-sized state. Each
 search has one additional 20-byte source-level local descriptor; actual stack
@@ -25,19 +25,26 @@ external in-place modification between probes is not an equivalence claim.
 
 ## Tests
 
-Run `python3 tests/promql-integration/journal_pages.py --cc gcc` (or `--cc clang`).
-The runner extracts actual search/CRC code, journal layouts and mapped-access
+Run `CC=gcc python3 -m pytest tests/promql-integration -k test_journal_pages` (or `CC=clang`).
+The test extracts actual search/CRC code, journal layouts and mapped-access
 handling. Its cases cover empty/singleton tables, first/middle/gap/last/past-end
 selection, upper bounds, second-probe cancellation, selected versus discarded
 invalid extent indices, alternating journals, a bad checksum in a third file,
 and reference/frame cleanup. Surrounding types, locks,
 references and control are explicit shims; extent geometry accepts only the
-fixture's 4096-byte extent. `--expect-baseline` selects the previous duplicate-read
-expectation when testing an unchanged baseline checkout.
+fixture's 4096-byte extent.
 
-The runner does not compile on the current tree: its extraction list does not copy
-`journal_first_page()`, a helper that `src/database/engine/demand.c` now uses.
+For each case the test checks the result, the selected descriptor (its index,
+bounds, cadence, extent and page), the file references and the locks; for
+cancellation, that it happens at the second poll. The search reads its probes
+under one mapping guard with `memcpy` (since `97423a2c8c`), so the test does not
+see which records a search probes. Through the copy function it sees only the
+whole page-list copies (`alternating-journals` copies the list once and then
+reuses its checksum) and the record that the CRC check of a singleton list
+copies. gcc's `-Wclobbered` is off for the fixture: after a jump back from
+the guard, `journal_first_page()` returns `false` and reads none of the locals it
+flags.
 
-The real Agent fixture runs in the `journal-order` phase of `storage.py`. It persists
+The real Agent fixture runs in the `journal-order` phase of the storage test. It persists
 separate pages, evicts cached descriptors, and checks actual reader positions and
 promise-expiry boundaries.

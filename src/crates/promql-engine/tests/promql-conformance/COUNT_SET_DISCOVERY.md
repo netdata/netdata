@@ -77,7 +77,7 @@ The published generator was checked against the original private generator and a
 
 Run the three `grouped_count_set_discovery` unit tests and the full library suite in both profiles.
 The actual C lifecycle panel was `comparison_sets.c`, since removed; the collected HTTP panel is Netdata's
-`tests/promql-integration/live.py` with an internal-check Agent. Existing upstream qualification remains
+`pytest tests/promql-integration -k test_live` with an internal-check Agent. Existing upstream qualification remains
 historically attributed: this cohort compares the unchanged engine against the candidate rather than claiming
 a new exhaustive Prometheus run or new ARM execution coverage.
 

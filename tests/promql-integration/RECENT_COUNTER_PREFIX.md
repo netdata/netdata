@@ -33,8 +33,8 @@ several metrics and cursors. Gauge cursors also gain the eight-byte field.
 
 ## Tests
 
-The canonical `storage.py --binary BUILD/netdata` runner executes both codecs and
-requires all 18 moving-window rows in each read phase. The fixture is in
+The storage test (`test_storage` in [the integration checks](README.md#run-the-checks))
+runs both codecs and requires all 18 moving-window rows in each read phase. The fixture is in
 `prefix_cost_fixture()` in `src/web/api/promql/provider-test.c`. In one provider
 query, fresh cursors return a moving two-point window over a native counter, a
 legacy counter and a gauge, and every returned timestamp and value is checked.
