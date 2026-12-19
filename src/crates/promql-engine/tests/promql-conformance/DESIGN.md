@@ -9,18 +9,23 @@ This document extracts the approved design and its consequences. Its original co
 `e5a9338d766eea359425641e1539760fca33c491` and qualification checkpoint
 `5d1cb3c03caf202535161321ccde9f41b5803dc6`. Later source-bound qualification records preserve each actual implementation.
 
+"Old guide" below means the earlier conformance README, which held the records of past qualification runs. References
+to it name its sections as (old guide, section "Heading"). Read it with
+`git show b67e487961:src/crates/promql-engine/tests/promql-conformance/README.md`; when the commit is missing, fetch it
+first with `git fetch <netdata remote> pull/25372/head`.
+
 ## Implementation status
 
 | Status | Scope |
 | --- | --- |
-| Completed standalone core | Owned parser/type checker, float and native-histogram values, selectors, time/range/subquery evaluation, operators, joins, aggregations, stable and explicitly enabled optional functions, diagnostics, typed storage/output interfaces, C ABI 4, accounting and cooperative control. |
+| Completed standalone core | Owned parser/type checker, float and native-histogram values, selectors, time/range/subquery evaluation, operators, joins, aggregations, stable and explicitly enabled optional functions, diagnostics, typed storage/output interfaces, C ABI 5, accounting and cooperative control. |
 | Qualified evidence | Pinned upstream and required SRE expression panels, source-bound native/foreign checks, ownership/control regressions and actual C/C++ embedding. These finite checks do not prove equivalence for every possible input. |
 | Implemented Netdata integration | Caller-owned contexts metadata, dual metric names, paged dbengine reads, fixed counter origin, endpoint/tier policy, Agent/Parent query/discovery APIs, fleet/explicit-host scope and bounded sealed responses. [Installation and API guide](../../../../../tests/promql-integration/GETTING_STARTED.md). |
 | Approved later integration | Go Cloud distribution and a meta health engine parallel to existing health. |
 | Designs still open | Distributed plan/transport, rule configuration/lifecycle/ownership, adaptive enforcement and broader platform/rollout policy. |
 | Excluded | Alertmanager implementation and compatibility. |
 
-The [README](README.md#standalone-expression-core) summarizes implementation and qualification.
+The implementation summary (old guide, section "Standalone expression core") covers implementation and qualification.
 [contract.json](contract.json) records the comparison/runtime contract;
 [core-qualification.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/core-qualification.json) preserves actual source/binary cohorts and limitations.
 
@@ -69,7 +74,8 @@ The [README](README.md#standalone-expression-core) summarizes implementation and
 - **Reason:** upstream release, parser options, Go arithmetic and Unicode behavior all affect observable results.
 - **Consequence:** optional support is implemented and gated, rather than silently folded into server defaults.
   Upstream upgrades require deliberate source/profile qualification.
-- **Evidence:** [reference and profiles](README.md#reference-and-profiles), [language catalog](data/language-catalog.json).
+- **Evidence:** reference and profiles (old guide, section "Reference and profiles"),
+  [language catalog](data/language-catalog.json).
 
 ### 5. Own the byte lexer, Pratt parser and ordered typed validator
 
@@ -85,7 +91,7 @@ The [README](README.md#standalone-expression-core) summarizes implementation and
   label inference inspects the resulting immediate node; it does not remove surviving parentheses a second time.
   The separate generic matrix-call path remains intact.
   See [absence argument qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/absence-argument-qualification.json).
-- **Evidence:** [owned frontend](README.md#owned-rust-frontend), [frontend source](../../src/frontend).
+- **Evidence:** owned frontend (old guide, section "Owned Rust frontend"), [frontend source](../../src/frontend).
 
 ### 6. Own Go regex compatibility; reuse a Rust execution backend
 
@@ -107,10 +113,10 @@ The [README](README.md#standalone-expression-core) summarizes implementation and
   fixture binary size; no mode is retained in each compiled matcher.
 - **Shared byte validation:** validate bounded 1024-byte batches, repairing a crossing scalar against the original
   suffix. This removes per-rune accounting updates without a buffer, dependency or caller change. Malformed input
-  charges through its first invalid byte; valid U+FFFD remains accepted. The initial control check, bounded later
-  polls and existing terminal phase remain. The [UTF-8 panel](README.md#bounded-utf-8-validation) distinguishes
+  charges through its first invalid byte; valid U+FFFD remains accepted. The initial control check, bounded later polls
+  and existing terminal phase remain. The UTF-8 panel (old guide, section "Bounded UTF-8 validation") distinguishes
   unchanged work/memory from measured execution time.
-- **Evidence:** [Go-compatible regex frontend](README.md#owned-go-compatible-regex-frontend),
+- **Evidence:** Go-compatible regex frontend (old guide, section "Owned Go-compatible regex frontend"),
   [pinned dependencies](../../Cargo.toml).
 
 ### 7. Preserve upstream arithmetic and exact expression outcomes
@@ -135,8 +141,8 @@ The [README](README.md#standalone-expression-core) summarizes implementation and
 - **Consequence:** portable arithmetic/conversions can require more work than host primitives, including software
   fused arithmetic. Runtime CPU features must not select different semantics. Semantic integer behavior stays
   canonical while physical slice/allocation indexes remain checked, target-sized indexes.
-- **Evidence:** [canonical numerical behavior](README.md#canonical-numerical-operations-and-semantic-integer-widths),
-  [numerical source](../../src/numerical.rs).
+- **Evidence:** canonical numerical behavior (old guide, section "Canonical numerical operations and semantic integer
+  widths"), [numerical source](../../src/numerical.rs).
 
 ### 9. Define deterministic order only where upstream leaves it unspecified
 
@@ -165,7 +171,7 @@ The small-map rotation proof applies only to one-group small maps. Qualification
 the original oracle results alongside the deterministic reference and checks order-sensitive
 controls on unmodified Go. See [map seed](https://github.com/golang/go/blob/go1.27.1/src/internal/runtime/maps/map.go#L198),
 [table traversal](https://github.com/golang/go/blob/go1.27.1/src/internal/runtime/maps/table.go#L980)
-and the [nesting panel](README.md#netdata-nesting-panel).
+and the nesting panel (old guide, section "Netdata nesting panel").
 
 ### 10. Preserve value fidelity and keep float slots compact
 
@@ -188,7 +194,7 @@ and the [nesting panel](README.md#netdata-nesting-panel).
 | Reject each finalized/provider label name or value of at least `2^24` bytes. | The pinned encoder corrupts the exactly-16 MiB boundary. Apply representation validity per field, preserving source phases and provisional label operations; this is not an enabled memory/cardinality cap or a total-labelset limit. |
 
 Original failures remain evidence. [Approved exceptions](contract.json) and
-[label encoding](README.md#label-encoding-compatibility-exception) record the exact scope.
+label encoding (old guide, section "Label encoding compatibility exception") record the exact scope.
 
 ## Execution and memory
 
@@ -205,7 +211,7 @@ Original failures remain evidence. [Approved exceptions](contract.json) and
   raw-history cache. Its completed-fold cache replaces earlier clocks and retains scalar progress certificates,
   rather than raw timelines.
 - **Evidence:** [typed storage](../../src/storage.rs),
-  [fold cache](../../src/range_cache.rs), [memory contract](contract.json).
+  fold cache (`src/range_cache.rs`, removed with the legacy evaluators), [memory contract](contract.json).
 
 ### Shared streaming API for stored and computed series
 
@@ -3399,7 +3405,7 @@ Samples then flow forward through the prepared readers and operators.
 For example, initialization knows the five-minute input window of `rate(m[5m])`. The current rate calculation
 records downward counter transitions for reset correction. Two series with the same cadence and time span can
 have different numbers of resets, so the exact bytes for those records become known during the scan.
-[Rate window implementation](../../src/forward_range.rs)
+Rate window implementation: `src/forward_range.rs`, removed with the legacy evaluators.
 
 #### Scheduling and memory
 
@@ -3560,7 +3566,7 @@ view with a lifetime tied to the wrapper borrow. Invalidation detaches the wrapp
 Only this immutable wrapper carries the public page's thread-marker requirements; the C owner remains unchanged.
 Raw pointer/count avoids protected embedded slice references conflicting with provider cleanup during an owned
 cursor move/drop. Generic Rust page paths and timestamp/error phases remain intact. See
-[borrowed page qualification](README.md#borrowed-foreign-sample-pages).
+borrowed page qualification (old guide, section "Borrowed foreign sample pages").
 
 ### 14. Stream certified common chains; retain general replay for other shapes
 
@@ -3572,15 +3578,15 @@ cursor move/drop. Generic Rust page paths and timestamp/error phases remain inta
   matrix children and vector-derived scalar parameters retain ordinary replay.
 - **Consequence:** those are optimization boundaries, not unsupported language features. Nested replay can still
   multiply work; this is not a general distributed planner or a universal performance guarantee.
-- **Evidence:** [single-selector schedules](README.md#common-single-selector-schedules),
-  [certification owner](../../src/scheduled_expression.rs).
+- **Evidence:** single-selector schedules (old guide, section "Common single-selector schedules"),
+  certification owner (`src/scheduled_expression.rs`, removed with the legacy evaluators).
 
-Final vector range output uses that certificate after every physical row and final label identity are checked.
-It emits each row chronologically through one source cursor/page. Delayed cleanup and root negation preserve
+Final vector range output uses that certificate after every physical row and final label identity are checked. It emits
+each row chronologically through one source cursor/page. Delayed cleanup and root negation preserve
 first-productive-time series IDs with a bounded prefix pass and compact row-order metadata; collisions keep ordinary
 evaluation. Direct clock initialization retains latched errors for their original lookup phase and withholds the
-certificate when such an error exists. Preparation owns logical statistics and diagnostics; final traversal accounts
-its actual work, resources and delivered points. See [final range output](README.md#certified-final-range-output).
+certificate when such an error exists. Preparation owns logical statistics and diagnostics; final traversal accounts its
+actual work, resources and delivered points. See final range output (old guide, section "Certified final range output").
 
 An ordinary selector inside a generic body can evaluate only its requested logical instant when the checked
 nonwrapping schedule, exact grid membership and positive lookback prove that earlier Plain projections carry no
@@ -3588,7 +3594,7 @@ state. The local window and driver use the same admission. Full request headers,
 sample indexes and the ordinary predecessor search remain intact. Fixed bindings, histogram-statistics decoding,
 smoothed selectors and unsupported clocks keep their existing traversal. This adds no retained samples or cache.
 Sparse data can require an additional physical Seek; its actual error remains observable. See
-[single-clock Plain selectors](README.md#single-clock-plain-selectors).
+single-clock Plain selectors (old guide, section "Single-clock Plain selectors").
 
 ### 15. Advance within the immutable raw page already held
 
@@ -3600,7 +3606,7 @@ Sparse data can require an additional physical Seek; its actual error remains ob
 - **Measured witness:** the retained 100,000-point fixture fell from 7.44 billion fetched entries / 151.65 seconds
   to 7.3 million / 16.49 seconds, with flat accounted workspace. These are original fixture-cohort measurements,
   not dbengine/device throughput guarantees or total-RAM measurements.
-- **Evidence:** [shared cursor replay](README.md#shared-instantaneous-cursor-replay),
+- **Evidence:** shared cursor replay (old guide, section "Shared instantaneous cursor replay"),
   [paging driver](../../src/storage.rs).
 
 ## Runtime, ownership and accounting
@@ -3619,7 +3625,7 @@ Sparse data can require an additional physical Seek; its actual error remains ob
 - **Tradeoff:** indexes reduce repeated searches and add metadata RAM. The measured AMD64 Frame remains 240 B and
   Active 16 B; the boxed binary Step grows 384→672 B. This does not remove computed-child replay or bound all metadata.
 - **Evidence:** [lookup owner](../../src/position_index.rs),
-  [measured grouping and joins](README.md#compact-group-and-join-lookups),
+  measured grouping and joins (old guide, section "Compact group and join lookups"),
   [source-bound cohorts](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/core-qualification.json).
 
 #### Four-byte position slots
@@ -3640,11 +3646,11 @@ remain private until success, with both capacity leases live during copying and 
 Cold rebuild and dense-conversion loops borrow their hash/key callbacks through shared routines. Hot equality
 predicates remain specialized. This shares growth code without boxing callbacks or adding persistent metadata.
 
-The ordinary table payload halves on 64-bit targets. Whole-query peaks can stay unchanged when other metadata
-dominates. A rare width-only promotion temporarily holds compact old plus wide new storage and can exceed an
-always-wide steady table; this overlap remains accounted. Linked code, callback dispatch and stack costs are
-separate from heap payload. See [the finite slot qualification](README.md#four-byte-position-slots) for measured
-query, memory and code tradeoffs; raw histories and public interfaces are unchanged.
+The ordinary table payload halves on 64-bit targets. Whole-query peaks can stay unchanged when other metadata dominates.
+A rare width-only promotion temporarily holds compact old plus wide new storage and can exceed an always-wide steady
+table; this overlap remains accounted. Linked code, callback dispatch and stack costs are separate from heap payload.
+See the finite slot qualification (old guide, section "Four-byte position slots") for measured query, memory and code
+tradeoffs; raw histories and public interfaces are unchanged.
 
 #### Mapped label and kind identity
 
@@ -3660,7 +3666,7 @@ omission, name-removal and per-tick ownership rules remain with their existing c
 
 The native frame remains 240 B. Plural queries pay additional index/header metadata; no raw samples or output values
 are cached here. Removing this scan does not establish linear total execution across other metadata/replay owners.
-See the [mapped identity procedure](README.md#mapped-label-identity-lookup) for causal controls and
+See the mapped identity procedure (old guide, section "Mapped label identity lookup") for causal controls and
 complete-query costs.
 
 #### Final output identities
@@ -3686,7 +3692,7 @@ no terminal lookup poll; checked output observes cancellation. Failure discards 
 Keys occupy 8 B versus the old 16 B tuple on measured native/ARM targets. Up to two identities allocate no slots;
 larger tables add metadata and overlapping rebuild charges. The inline owner is once per generic query, not per
 evaluator frame; it introduces no raw/value/label cache. Actual accounting, type layouts and linked costs are in the
-[output identity procedure](README.md#final-output-identity-lookup).
+output identity procedure (old guide, section "Final output identity lookup").
 
 ### 16. Observe resources now; keep every resource cap disabled
 
@@ -3750,9 +3756,10 @@ evaluator frame; it introduces no raw/value/label cache. Actual accounting, type
   actual matcher semantics. Selection, series, cursor and query scopes close through their declared lifecycle.
 - **Reason:** typed cursors avoid caller materialization of the complete query dataset and define callback lifetimes.
 - **Consequence:** borrowing, successful NULL tokens and failed-open cleanup are explicit contracts. Headers,
-  adapters, callers and observations use one coherent ABI 4; incompatible versions are rejected and ABI 2/3
-  consumers must rebuild. Optional temporary callbacks are supplied as one complete group or absent until needed.
-  Callers check ABI version before using unprefixed observation layouts.
+  adapters, callers and observations use one coherent ABI (version 5 now, `NETDATA_PROMQL_ABI_VERSION`);
+  incompatible versions are rejected and ABI 2/3/4 consumers must rebuild. Optional temporary callbacks are
+  supplied as one complete group or absent until needed. Callers check ABI version before using unprefixed
+  observation layouts.
 - **Metadata discovery:** the additive `netdata_promql_discover` operation uses the same query accounting,
   provider lifetimes and provisional output while opening no sample cursors. It validates every supplied series
   before matching, releases each series promptly and closes provider scopes before final commit. Selector unions,
@@ -3776,11 +3783,11 @@ evaluator frame; it introduces no raw/value/label cache. Actual accounting, type
   retaining the whole answer while collection remains useful for callers needing independent ownership.
 - **Consequence:** there is no post-return provider access, output spool or selected HTTP publication policy.
   Owned collection deliberately grows with the answer and does not inherit the raw-page memory guarantee.
-- **Singleton floats:** the C adapter borrows one stack sample descriptor through its callback and error copying.
-  Labels keep their existing copied descriptors; other point shapes retain pointer-stable general buffers.
-  Callback cadence, both point-work/control phases and transactional publication remain unchanged. No persistent
-  buffer, batching or additional retained point is introduced. See
-  [singleton output qualification](README.md#borrowed-singleton-float-output) for allocation, timing and footprint costs.
+- **Singleton floats:** the C adapter borrows one stack sample descriptor through its callback and error copying. Labels
+  keep their existing copied descriptors; other point shapes retain pointer-stable general buffers. Callback cadence,
+  both point-work/control phases and transactional publication remain unchanged. No persistent buffer, batching or
+  additional retained point is introduced. See singleton output qualification (old guide, section "Borrowed singleton
+  float output") for allocation, timing and footprint costs.
 - **Evidence:** [output model](../../src/result.rs),
   [C output bridge](../../src/c_abi/output.rs).
 
@@ -3798,8 +3805,8 @@ with equal labels, pinned sort provenance, partial-copy ownership, abort, take a
 their existing behavior. The proof never escapes with the collected result. Owned output still grows with the
 answer; this specialization does not add a total query-memory bound.
 
-The [dense collection procedure](README.md#dense-owned-result-collection) separates actual Collector callback work
-from complete-query timing. Rust collection and the C convenience collector use this path. Netdata's HTTP streaming
+The dense collection procedure (old guide, section "Dense owned-result collection") separates actual Collector callback
+work from complete-query timing. Rust collection and the C convenience collector use this path. Netdata's HTTP streaming
 consumer has its own indexed row lookup; this change does not accelerate that lookup.
 
 ### 22. Contain ordinary Rust panics; preserve source failure semantics
@@ -3824,7 +3831,7 @@ consumer has its own indexed row lookup; this change does not accelerate that lo
   already completed source failure or publish an incomplete diagnostic.
 - **Consequence:** formatting uses accounted candidate storage before publishing a complete message; successful
   output commit has no later fallible setup. Controls do not preempt a blocking foreign callback.
-- **Evidence:** [control/work observations](README.md#cooperative-control-and-work-observations),
+- **Evidence:** control/work observations (old guide, section "Cooperative control and work observations"),
   [annotation owner](../../src/annotations.rs).
 
 ## Netdata data policies
@@ -3898,7 +3905,7 @@ consumer has its own indexed row lookup; this change does not accelerate that lo
   Native caller sanitizers instrument C/C++, not Rust. Historical selected-owner Miri used ABI 2; it is not a
   complete current ABI 4 gate. Wider platform/operational qualification remains later work.
 - **Evidence:** [qualification report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/core-qualification.json), [catalog witnesses](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/catalog-coverage.json),
-  [SRE source and replay contract](README.md#required-sre-expression-sources).
+  SRE source and replay contract (old guide, section "Required SRE expression sources").
 
 ### 28. Complete the approved integration stages through explicit contracts
 
@@ -3925,9 +3932,9 @@ integration, and Alertmanager remains excluded.
 - **Catalog behavior:** evaluate frozen selector matchers before copying a provisional descriptor. Continue
   draining nonmatches for reached errors/annotations; preserve upstream's empty-expansion behavior. Narrow
   selectors therefore avoid retaining the unrelated catalog's labels.
-- **Evidence:** `protocol-original.json` (in the test data) and `data/precision-original.json` preserve unchanged original outcomes.
-  Their replay tools bind each actual binary/source cohort. These checks qualify primitives and execution clocks;
-  they do not qualify Netdata endpoints, forms, metadata discovery or retained-data projections.
+- **Evidence:** `protocol-original.json` (in the test data) and `data/precision-original.json` preserve unchanged
+  original outcomes. Their replay tools bind each actual binary/source cohort. These checks qualify primitives and
+  execution clocks; they do not qualify Netdata endpoints, forms, metadata discovery or retained-data projections.
 
 ## Basic query statistics
 
@@ -3981,6 +3988,8 @@ integration, and Alertmanager remains excluded.
   output transaction. The helper observes borrowed exposure and actual sort work without copying the index array.
 - **Evidence:** `src/c_abi/sort.rs`, `src/go_sort.rs`, the empty-group-label execution/collector fixtures and the
   six actual C controls. The new callback is additive; existing ABI4 table layouts remain unchanged.
+- **Contract:** the sorter keeps the pinned Go controller's sequence of comparisons and swaps, so equal keys keep
+  their provenance. A comparator must not access the index array, which Rust borrows exclusively during the sort.
 
 ## Retained library qualification
 
@@ -4008,8 +4017,9 @@ integration, and Alertmanager remains excluded.
   are unchanged. The prior sorting521/519 and448-record cohort retains its56fea9c source identity.
 - Native Clang C ASan/UBSan checks and the rejected panic-abort compilation pass. Caller instrumentation
   does not instrument the linked Rust archive. No current full-engine Miri gate is claimed.
-- `core-qualification.json` binds every fresh receipt to its actual sources and binaries. These finite checks
-  qualify the library; live metadata, dbengine projection, HTTP routing and response delivery belong to Netdata.
+- `core-qualification.json` (since retired with the other receipts) bound every fresh receipt to its actual sources
+  and binaries. These finite checks qualify the library; live metadata, dbengine projection, HTTP routing and
+  response delivery belong to Netdata.
 
 ## Final range output qualification
 
@@ -4077,8 +4087,9 @@ integration, and Alertmanager remains excluded.
 - **Compatibility:** final initialization, scalar parameters, labels and diagnostic/statistics handling remain
   unchanged. Exact-key misses recompute normally. Parameterless functions have no separate outer initialization;
   omitted internal fold reads follow the existing physical-operation policy. Completed backing closes before reuse.
-- **Evidence:** `src/execution.rs`, `src/range_cache.rs`, exact quantile/absent/history controls and the actual C
-  caller's error armed after first output. The public instant step0 is distinct from effective evaluator step1.
+- **Evidence:** `src/execution.rs`, `src/range_cache.rs` (removed with the legacy evaluators), exact
+  quantile/absent/history controls and the actual C caller's error armed after first output. The public instant
+  step0 is distinct from effective evaluator step1.
 
 ## Completed direct rate join scans
 
@@ -4324,7 +4335,7 @@ is documented under [single-reset correction ownership](#single-reset-correction
 - **Costs:** one Plan flag and a longer-lived existing Step, with no additional index or cache. Presence/group and
   other metadata searches remain. Measure peak, allocation traffic and useful/physical sample counts separately; no
   universal linear-work or lower-RSS claim. Procedure and finite evidence belong to
-  [the owning guide](README.md#ordered-histogram-streaming).
+  the owning guide (old guide, section "Ordered histogram streaming").
 
 ## Direct classic quantile probes
 
@@ -4343,9 +4354,9 @@ is documented under [single-reset correction ownership](#single-reset-correction
 - **Controls:** the complete first sweep retains input errors. Prepared traversal polls before its next action;
   cancellation after promotion releases all owners. Errors from remaining physical operations retain their existing
   precedence; the provider contract does not promise errors at omitted callbacks.
-- **Evidence:** the [owning guide](README.md#direct-classic-quantile-probes) describes complete helper/original,
-  duplicate/repair/control, plural dispatcher, caller and finite whole-query qualification. Fewer Count requests do
-  not by themselves establish lower peak RAM or general throughput.
+- **Evidence:** the owning guide (old guide, section "Direct classic quantile probes") describes complete
+  helper/original, duplicate/repair/control, plural dispatcher, caller and finite whole-query qualification. Fewer Count
+  requests do not by themselves establish lower peak RAM or general throughput.
 
 ## Completed set-input discovery
 
@@ -4430,6 +4441,22 @@ is documented under [single-reset correction ownership](#single-reset-correction
 - **Phases and memory:** retain complete cold discovery, preparation clearing, fresh requested and unverified
   values, original completion/truncation, duplicate controls and one accounted current-key snapshot. No values,
   history, cache field or persistent Step field is added. New instant metadata costs are measured explicitly.
+
+## Instant set discovery
+
+- **Choice:** ordinary instant and equal-bound range scopes use the same certified membership/prefix owner as
+  eligible multi-tick sets. Instant execution keeps effective interval 1.
+- **Direct body:** initialization and advancement recognize a certified set singleton with no ordered roster. A
+  direct body needs a certified set and absent ordered metadata. Plain publication and projection moves keep its
+  emitted set ordinal. With canonical remapping, entry keeps OrderedRows and its original source translation.
+- **Unchanged:** Matrix/bypass and Matrix preparation-owner routes, Pair activation and unfiltered Vector
+  truncation. Complete cold discovery, first-final preparation clearing, fresh requested and unverified reads and
+  duplicate handling still apply. No raw values, history or persistent cache/Step field is added.
+- **Qualification:** cover the direct singleton body as well as ordered Matrix consumers, in both name-removal
+  modes. Instant scalar collectors store scalar results in `scalar`; range requests of scalar expressions produce
+  matrix rows.
+- **Evidence:** the `instant_set` case list and the C modes `--instant-sets-only` and `--instant-sets-delayed-only`;
+  the earlier measurements (old guide, section "Instant set discovery").
 
 ## Copied grouping-label construction
 
@@ -4577,13 +4604,13 @@ only in an active certified frontier; this section retains its original qualific
 - **Fresh Pair digest:** reuse the first successful full 64-bit result hash after reservation. Labels remain
   immutable until emission; false filtering still follows the original hash/reservation. Seen/prefix/pending
   checks remain. Set hashes once, without moving any observable work or fallible phase. This is a local tuple
-  value, not a retained cache. See [fresh Pair result digests](README.md#fresh-pair-result-digests).
+  value, not a retained cache. See fresh Pair result digests (old guide, section "Fresh Pair result digests").
 - **Lifetime:** the frozen Plan outlives evaluated samples and Machine frames/re-entry. OrderedRows keeps its
   conditional canonical replacement; real mutation, retained descriptors and public output materialize independent
   checked/accounted ownership. Borrowing never reaches the mutable preparation RefCell.
-- **Evidence:** [the binary-result procedure](README.md#borrowed-binary-result-labels) and its finite qualification
-  bind causal ownership failure, complete original outcomes, terminal controls, actual native C statistics and
-  matched memory/timing/linked costs. Fixture statistics, foreign focused execution, query allocations and actual
+- **Evidence:** the binary-result procedure (old guide, section "Borrowed binary-result labels") and its finite
+  qualification bind causal ownership failure, complete original outcomes, terminal controls, actual native C statistics
+  and matched memory/timing/linked costs. Fixture statistics, foreign focused execution, query allocations and actual
   default-library/live throughput retain their distinct scopes.
 
 ## Borrowed matching-signature labels
@@ -4602,7 +4629,7 @@ only in an active certified frontier; this section retains its original qualific
   constructor controls pass with width-independent acquisition. Whole-query peaks remain unchanged in the13,152
   binary pairs;11952reduce allocation traffic. Default C text grows28960/424 B release/size. These are explicit
   traffic/code trade-offs, not a universal reduction of resident memory or proof of throughput.
-- **Evidence:** [the procedure](README.md#borrowed-matching-signatures) and
+- **Evidence:** the procedure (old guide, section "Borrowed matching signatures") and
   [finite qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/matching-signature-qualification.json) retain original/before/literal outcomes, native C
   statistics, portable controls, layouts and every timing/resource/linked cost. Existing caps remain disabled.
 
@@ -4623,8 +4650,9 @@ only in an active certified frontier; this section retains its original qualific
 - **Tradeoff:** the lookup reduces repeated hash comparisons but adds temporary allocations. Whole-query peaks,
   allocation traffic and elapsed time require separate measurements. Hash probing has no universal linear bound,
   and the cutoff is a measured private policy rather than a proven optimum.
-- **Evidence:** the conformance guide's completed vector-sort section binds the actual owner regression, source
-  phases, collision/gate/cache/error/interruption controls, complete outcomes and containing-Agent qualification.
+- **Evidence:** the vector-sort qualification (old guide, section "Completed vector-sort publication") binds the
+  actual owner regression, source phases, collision/gate/cache/error/interruption controls, complete outcomes and
+  containing-Agent qualification.
 
 ## Completed vector-sort emission
 
@@ -4772,7 +4800,8 @@ only in an active certified frontier; this section retains its original qualific
 - **Reason:** exact byte buffers still left spare outer descriptors. Copy-only clipping exposed later 9→18 and
   10→20 mutable growth; the local insertion rule removes that measured retention regression without a global policy.
 - **Evidence:** [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/owned-label-capacity-qualification.json) and
-  [complete measured scope](README.md#bounded-owned-label-copies): 1,032 native pairs preserve complete outcomes and
+  complete measured scope (old guide, section "Bounded owned-label copies"): 1,032 native pairs preserve complete
+  outcomes and
   nonmemory/nonelapsed observations. Workspace peaks fall in 852, retained results in 750, with no measured increase.
   The 64-series/17-label case reduces Workspace peak 237,480→145,320 B and retained Result 224,064→131,904 B.
 - **Tradeoffs:** all 20 timing groups remain, including 13 slower medians; native fixture text grows 32,128/480 B in
@@ -4792,7 +4821,8 @@ only in an active certified frontier; this section retains its original qualific
   additional lifetime guarantee. Moving the existing owner avoids allocation and byte-walk work without retaining
   raw samples, adding state or changing a callback lifetime.
 - **Evidence:** [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/scheduled-label-transfer-qualification.json) and
-  [measured scope](README.md#scheduled-selector-label-ownership) record 1,656 native and 1,104 compiled ARM complete
+  measured scope (old guide, section "Scheduled selector label ownership") record 1,656 native and 1,104 compiled ARM
+  complete
   comparisons, 654 native units/profile and actual C/C++ consumers. Workspace peaks fall in 864 pairs; allocation
   traffic/work fall in 1,218, with no measured increases. Other memory kinds and exported native counters match.
   Basic sample statistics are compared separately in 384 scheduled native C pairs; the JSON fixture omits them.
@@ -4810,7 +4840,8 @@ only in an active certified frontier; this section retains its original qualific
   selector/control/statistics phases, the visitor and second diagnostic drain. Release unused selected points before
   returning empty storage; errors and panics drop active state before provider unwind. No raw values survive reuse.
 - **Evidence:** [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/scheduled-frame-reuse-qualification.json) and
-  [measured scope](README.md#scheduled-evaluator-frame-reuse) retain the old-runtime allocation failure, fresh-state/
+  measured scope (old guide, section "Scheduled evaluator frame reuse") retain the old-runtime allocation failure,
+  fresh-state/
   growth/page/failure controls, 1,836 native and 1,224 compiled ARM original comparisons, 657 native units/profile
   and actual C/C++ consumers. Workspace peaks fall in 1,296 native pairs and allocation traffic in 1,374; none rises.
 - **Tradeoffs:** the 256-tick map halves allocation traffic but lowers workspace peak by only 960 bytes. Shared-host
@@ -4837,11 +4868,13 @@ only in an active certified frontier; this section retains its original qualific
   existing accounted Pair maps and one-step membership bitmap; their small-query peak cost must remain visible.
   Lower cumulative allocation traffic does not imply lower peak memory or process RSS.
 - **Original mapped-rate evidence:** [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/mapped-rate-join-qualification.json) and
-  [measured scope](README.md#completed-mapped-rate-join-discovery) bind complete pinned expressions, the causal
+  measured scope (old guide, section "Completed mapped rate join discovery") bind complete pinned expressions, the
+  causal
   old-runtime work regression, calibrated source/output failures, actual C/C++ consumers and optimized timings.
   Public interfaces, contexts authority, storage, raw paging, dependencies and disabled caps remain unchanged.
 - **Family evidence:** [range-rate qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/range-rate-join-qualification.json) and the
-  [measured scope](README.md#completed-range-rate-join-discovery) separately bind all five numerical dispatches,
+  measured scope (old guide, section "Completed range-rate join discovery") separately bind all five numerical
+  dispatches,
   mixed-family joins, resets and typed-tail behavior. Numerical and diagnostic owners remain unchanged; equal-function
   ratios alone do not establish correct dispatch. Earlier rate-only measurements retain their original identities.
 - **Measured result:** 804 native comparisons, 18 supplemental candidate boundary outcomes, 536 compiled ARM
@@ -4865,7 +4898,8 @@ only in an active certified frontier; this section retains its original qualific
   reads. First/Last preserve names; optional timestamp functions require their explicit parser options. No raw-point
   marker, retained history, new cache, Pair layout, provider, metadata, storage or ABI change is introduced.
 - **Evidence:** [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/fold-join-qualification.json) and
-  [measured scope](README.md#completed-per-series-fold-join-discovery) bind distinguishing complete original outcomes,
+  measured scope (old guide, section "Completed per-series fold join discovery") bind distinguishing complete original
+  outcomes,
   optional positive paths, global absence, mixed/native states, failure phases and actual C statistics. Single-ID
   boundary controls establish clock/fallback outcomes; they cannot install a multi-row Pair.
 - **Costs:** reuse existing membership metadata. Small-query peaks may rise; allocation traffic, tracked peaks,
@@ -4891,14 +4925,14 @@ only in an active certified frontier; this section retains its original qualific
   vector edge. Invariant, boundary, source/scope grid and aggregate leaf/producer checks still apply. Unary/Paren
   only propagate inherited demand. Nested sum/scalar consumers of All can contain ordered children that select rows;
   admission therefore belongs to each eligible map, rather than only the root. There is no additional Task field
-  or persistent node context. The [procedure and costs](README.md#mapped-group-contributors) distinguish added
+  or persistent node context. The procedure and costs (old guide, section "Mapped group contributors") distinguish added
   membership metadata from saved repeated label work.
-- **Label projections:** ordered `label_join` and `label_replace` seed the same demand from their resolved vector
-  child, including instant/equal-header consumers. Preserve label-argument preparation and each child's existing
+- **Label projections:** ordered `label_join` and `label_replace` seed the same demand from their resolved vector child,
+  including instant/equal-header consumers. Preserve label-argument preparation and each child's existing
   clock/ordinary-group/supported-leaf guards; label calls remain excluded from global numeric-map classification.
-  Original ordinals and merged aliases select contributors without caching aggregate values or raw history.
-  The [procedure and measured costs](README.md#label-projection-group-contributors) include complete cold/selected/
-  next-clock failure controls, singleton/merged setup costs and the retained incomplete large baseline.
+  Original ordinals and merged aliases select contributors without caching aggregate values or raw history. The
+  procedure and measured costs (old guide, section "Label projection group contributors") include complete
+  cold/selected/ next-clock failure controls, singleton/merged setup costs and the retained incomplete large baseline.
 - **Completion:** a full child traversal must reach successful Done for the exact clock before membership filters
   later requests. Clear preparation credit before final delivery. Singleton group lookup is direct; nested requests
   use sorted/deduplicated accounted ordinal unions without changing arithmetic traversal order. RefCell borrows stay
@@ -4910,7 +4944,7 @@ only in an active certified frontier; this section retains its original qualific
   or aggregate payload; completed singleton Float ownership has its separate bounded owner below.
 - **Costs and evidence:** the optional roster pointer has a per-node cost even for standalone queries. Demanded plans
   add member/group metadata and temporary construction storage; lower allocation traffic does not imply a lower
-  peak. The [procedure and measurements](README.md#grouped-aggregate-contributors) and
+  peak. The procedure and measurements (old guide, section "Grouped aggregate contributors") and
   [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/group-contributor-qualification.json) keep complete original outcomes, actual callback phases,
   resource counters and fixed paired timings separate from historical broader cohorts.
 
@@ -4938,8 +4972,8 @@ only in an active certified frontier; this section retains its original qualific
   retained values or child labels. Completed singleton Float ownership is separate; no dependency or public change.
   Metadata restoration and prefix
   walks can still grow quadratically with series count; no linear-runtime or optimality claim follows.
-- **Evidence:** the [procedure](README.md#wrapped-grouped-joins) separates complete original outcomes, declared
-  ordering-policy qualification, callback/control phases, query-owned memory and paired timing measurements.
+- **Evidence:** the procedure (old guide, section "Wrapped grouped joins") separates complete original outcomes,
+  declared ordering-policy qualification, callback/control phases, query-owned memory and paired timing measurements.
 
 ## Ordered binary discovery
 
@@ -4961,8 +4995,8 @@ only in an active certified frontier; this section retains its original qualific
 - **Ownership and cost:** reuse existing metadata, accounting and paged cursors without a new Plan field, evaluator
   mode, raw-value history or public contract. Extra matching metadata can raise peak bytes while reducing replay
   reads and allocation traffic. Whole-query linear complexity, minimal peak RAM or universal speed does not follow.
-- **Evidence:** [the procedure](README.md#ordered-binary-discovery) and its finite qualification retain complete
-  causal outcomes before growth assertions, actual inner failures, fresh dynamic parameters, fallback guards,
+- **Evidence:** the procedure (old guide, section "Ordered binary discovery") and its finite qualification retain
+  complete causal outcomes before growth assertions, actual inner failures, fresh dynamic parameters, fallback guards,
   original/native C/foreign checks and every memory, linked-size and paired-timing cost.
 
 ## Local grouped join operands
@@ -4986,10 +5020,10 @@ only in an active certified frontier; this section retains its original qualific
 - **Numerics:** retain upstream tolerance for continuous values and exact discrete outcomes. Preserve all original
   strict-bit diagnostics, exact native before/current results and exact reused cross-target/profile/page results.
   A diagnostic continuous one-ULP original difference is not a strict-bit pass or a changed tolerance.
-- **Evidence:** [the procedure](README.md#local-grouped-join-operands) and its finite report retain the meaningful
-  unchanged growth failure, actual group/Pair controls, complete original/default C/foreign outcomes, all measured
-  memory/linked costs and both primary/slower followup timing samples. Existing shared reducer/projection algorithms
-  are unchanged; no unrelated historical reducer corpus is reattributed to this source.
+- **Evidence:** the procedure (old guide, section "Local grouped join operands") and its finite report retain the
+  meaningful unchanged growth failure, actual group/Pair controls, complete original/default C/foreign outcomes, all
+  measured memory/linked costs and both primary/slower followup timing samples. Existing shared reducer/projection
+  algorithms are unchanged; no unrelated historical reducer corpus is reattributed to this source.
 
 ## Completed pair-metadata traversal
 
@@ -5022,7 +5056,7 @@ only in an active certified frontier; this section retains its original qualific
 - **Complexity and scope:** certified physical-prefix selection is amortized over rows and requests for an exact
   key. This does not establish linear whole-query execution: child evaluation, fallback paths and other metadata
   work remain. Public API/ABI, storage, contexts, math, dependencies, temporary backing and disabled implicit caps
-  are unchanged. See the [qualification procedure](README.md#completed-pair-metadata-traversal) for complete
+  are unchanged. See the qualification procedure (old guide, section "Completed pair-metadata traversal") for complete
   results, costs and the separate original/order-policy reports.
 
 ## Borrowed quantile-result labels
@@ -5036,7 +5070,7 @@ Retained descriptors, public output and actual mutation materialize independent 
 owners. Whole-matrix and per-step name flags retain their existing precedence. Source paging, parameter and
 error phases, sorting/interpolation arithmetic, sample leases and provider backing keep their existing contracts.
 
-The [finite qualification](README.md#borrowed-quantile-result-labels) records actual owner/terminal controls,
+The finite qualification (old guide, section "Borrowed quantile-result labels") records actual owner/terminal controls,
 complete original/order-policy/native/C/foreign outcomes and all resource/timing/linked costs. Two historical raw
 membership differences per quantile corpus remain explicit. No public type, field, cache or operator workflow is
 introduced; no arbitrary-input, live, concurrent, RSS, physical-device or MSRV-execution claim follows.
@@ -5058,7 +5092,7 @@ introduced; no arbitrary-input, live, concurrent, RSS, physical-device or MSRV-e
 - **Trade-off:** metadata can raise peak memory and tiny-query costs while reducing raw replay and cumulative
   allocation. The 16-group timing cases save about 25.2/8.6 MB allocation traffic with equal peaks, but expression
   qualification retains up to 880 extra peak bytes, all slower controls and all linked costs. There is no universal
-  speed or total-memory bound. See the [finite procedure and evidence](README.md#quantile-group-contributors).
+  speed or total-memory bound. See the finite procedure and evidence (old guide, section "Quantile group contributors").
 
 ## Selection group contributors
 
@@ -5075,7 +5109,7 @@ introduced; no arbitrary-input, live, concurrent, RSS, physical-device or MSRV-e
 - **Trade-off:** extra metadata can raise tiny-query peaks and time while removing repeated raw reads/allocation.
   The finite panel includes reduced peaks, all positive costs, slower follow-ups and linked-size changes; no universal
   speed or total-memory bound follows. The actual C shape checks one inner group; plural activation belongs to
-  Engine fixtures. See the [procedure and evidence](README.md#selection-group-contributors).
+  Engine fixtures. See the procedure and evidence (old guide, section "Selection group contributors").
 
 ## Empty group owners
 
@@ -5090,7 +5124,7 @@ introduced; no arbitrary-input, live, concurrent, RSS, physical-device or MSRV-e
   raw failures remain separate. Rust gate reuse across C-only assertion calibration keeps actual source identity.
 - **Trade-off:** nonempty construction pays an emptiness check; retain all normal/fallback/slower and linked
   costs. Accounted memory and fixture timings do not prove RSS bounds or universal speed. See the existing
-  [procedure and finite evidence](README.md#empty-group-owners).
+  procedure and finite evidence (old guide, section "Empty group owners").
 
 ## Shared scheduling and group proof owner
 
@@ -5108,7 +5142,7 @@ introduced; no arbitrary-input, live, concurrent, RSS, physical-device or MSRV-e
 - **Trade-off:** tagged getters change branch/code shape. Retain all tiny/normal/fallback/slower timing and linked
   costs rather than infer speed from smaller structs. The earlier empty-owner cohort remains historical evidence;
   singleton representation is now inline. See the
-  [procedure and finite evidence](README.md#shared-scheduling-and-group-proof-owner).
+  procedure and finite evidence (old guide, section "Shared scheduling and group proof owner").
 
 ## Completed singleton aggregate values
 
@@ -5129,7 +5163,7 @@ introduced; no arbitrary-input, live, concurrent, RSS, physical-device or MSRV-e
 - **Costs:** Folds grows eight header bytes on each target. First table costs 192 bytes on AMD64/ARM64 and 168 on
   ARM32; two slots use normal vector growth to capacity four. No raw Record, Frame or NodeRoster field is added.
   Finite queries reduce reads/allocation traffic while some add Workspace peak; retain every cost and slower sample.
-- **Evidence:** the [procedure and qualification](README.md#completed-singleton-aggregate-values) cover actual
+- **Evidence:** the procedure and qualification (old guide, section "Completed singleton aggregate values") cover actual
   read phases, complete bits/labels/clocks, controls, sample ownership, native/ARM/C scopes and all source attempts.
   No public/provider/contexts/storage/numerical/profile/dependency/cap change or linear/minimal-RAM claim follows.
 
@@ -5165,7 +5199,7 @@ introduced; no arbitrary-input, live, concurrent, RSS, physical-device or MSRV-e
 - **Consequences:** retain the explicit replacement-site control check, existing kind/head/error priority,
   canonical ordinal/flags/times, fresh winner reads and snapshot semantics. Actual mutation, first descriptor
   retention and public collection still materialize independently. No new representation, owner or cache.
-- **Evidence:** [the ranking-result procedure](README.md#borrowed-ranking-result-labels) and
+- **Evidence:** the ranking-result procedure (old guide, section "Borrowed ranking-result labels") and
   [finite qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/ranking-result-labels-qualification.json) retain complete identities, controls,
   C ownership/statistics, all resource costs and slower timings. Allocation traffic differs from tracked peak
   and RSS; these finite shared-host observations establish no universal performance guarantee.
@@ -5176,8 +5210,9 @@ introduced; no arbitrary-input, live, concurrent, RSS, physical-device or MSRV-e
 - Keep first-position empty-name errors, initial/terminal control checks and transactional conversion before mutation.
 - No-match scans remain exhaustive. Raw order, duplicate/opaque/later-empty names and both removal modes stay valid.
 - The frozen source remains independent through interrupted copies and partially changed owned cleanup.
-- The conformance README records complete ownership/cancellation, real Engine/C, unchanged-memory and paired
-  early/last/no-op measurements. Original campaigns retain their actual historical attribution.
+- The qualification record (old guide, section "Borrowed reserved-label detection") holds complete
+  ownership/cancellation, real Engine/C, unchanged-memory and paired early/last/no-op measurements. Original
+  campaigns retain their actual historical attribution.
 
 ## Grouping helper inlining experiment
 
@@ -5185,7 +5220,8 @@ introduced; no arbitrary-input, live, concurrent, RSS, physical-device or MSRV-e
 - The fixed positive/negative panel showed small mixed timings with identical query-memory/work observations.
 - Text and local caller-frame costs did not establish a useful overall throughput or query-memory gain.
 - Reject the measured candidate and retain the original source plus compiler discretion; no algorithm changes.
-- The conformance README/report preserve all slower results, compiled costs and the corrected call-target check.
+- The experiment record (old guide, section "Grouping helper inlining experiment") and its report preserve all
+  slower results, compiled costs and the corrected call-target check.
 
 
 ## Completed ranking delivery
@@ -5209,7 +5245,7 @@ The original full-input102 panel finds median ABS time ratios 0.43250/0.43762 fo
 with unchanged tracked peak in the 32-series wide TOPK example. A scalar fallback remains 6.5% slower in its fixed
 release-min follow-up; every slower primary/follow-up and linked cost remains visible. Qualification preserves
 the 216 existing strict upstream failures and their separate ordering-policy attribution. See
-[completed ranking delivery](README.md#completed-ranking-delivery) for the mechanism, controls, measurements,
+completed ranking delivery (old guide, section "Completed ranking delivery") for the mechanism, controls, measurements,
 commands and exact source/runtime report. These finite results do not establish universal compatibility or speed.
 
 
@@ -5218,19 +5254,18 @@ without public output when its first canonical row is absent; its first public r
 New actual Machine/C controls distinguish that phase from before-Done cancellation. No runtime field or value
 array is added. All four measured target layouts equal accepted102. The subset panel finds grouped ABS median
 ratios 0.96919/0.94395 for release/release-min, with mixed global/control results and all costs retained; no
-universal speedup is claimed. See [proper ranking winner subsets](README.md#proper-ranking-winner-subsets)
+universal speedup is claimed. See proper ranking winner subsets (old guide, section "Proper ranking winner subsets")
 and its separate exact source/runtime report. The earlier full-input measurements retain102 attribution.
 
 
-Completed ranking delivery now borrows the frozen node source table transiently at its singleton
-Machine call. Inside the existing warm certificate, resolve canonical descriptor -> sole original
-input -> Binding.group, then check membership in only that heap. Preserve forward-only row/group/
-position progress, target zero, pending replies and held-snapshot completion. Missing mapping retains
-the canonical target and ordinary scan. Cold selection/validation, full Done, exact keys, reset and
-fresh selected values are unchanged. No persistent field/array/cache is added; charge the actual
-mapping attempt. Static argument/entry/code costs and all slower timing controls are separate from
-tracked allocation layouts. See [direct completed ranking-group lookup](README.md#direct-completed-ranking-group-lookup)
-and its separate accepted103/current report. The earlier102/103measurements keep their original scope.
+Completed ranking delivery now borrows the frozen node source table transiently at its singleton Machine call. Inside
+the existing warm certificate, resolve canonical descriptor -> sole original input -> Binding.group, then check
+membership in only that heap. Preserve forward-only row/group/ position progress, target zero, pending replies and
+held-snapshot completion. Missing mapping retains the canonical target and ordinary scan. Cold selection/validation,
+full Done, exact keys, reset and fresh selected values are unchanged. No persistent field/array/cache is added; charge
+the actual mapping attempt. Static argument/entry/code costs and all slower timing controls are separate from tracked
+allocation layouts. See direct completed ranking-group lookup (old guide, section "Direct completed ranking-group
+lookup") and its separate accepted103/current report. The earlier102/103measurements keep their original scope.
 
 
 ## Certified derived Float completion
@@ -5244,7 +5279,7 @@ required visit/write-before-tail failure priority, child options and sample cred
 later/disjoint, fixed/unchecked, native/mixed/multiple and scheduled paths retain their algorithms.
 No Reader/Frame/history/value/completion cache is added. Input's small private source-mode enum and
 BackingSource's proof have explicit per-target layout costs; no new metadata provider is introduced.
-The [owning procedure](README.md#certified-derived-float-completion) distinguishes real Writer flush,
+The owning procedure (old guide, section "Certified derived Float completion") distinguishes real Writer flush,
 simulated Reader tail, calibrated Machine faults, actual full outcomes and every weaker/slower cost.
 
 ## Generated-label lookup indexes
@@ -5267,7 +5302,7 @@ The first measured candidate allocated on its second entry and added insertion p
 refinement restores tiny work/polling, with measured512-series direct ratios0.37465/0.35953 and nested
 0.27099/0.27189. Native private owners grow8bytes; lookup Workspace grows up to14608bytes in the panel.
 Tiny/ordinary timing and linked costs remain explicit, including a5.18%slower projection follow-up.
-The [owning procedure](README.md#generated-label-lookup-indexes) records both candidates, actual allocated
+The owning procedure (old guide, section "Generated-label lookup indexes") records both candidates, actual allocated
 interruption/cleanup, distinct C activation scopes and the finite original/target/profile attribution.
 
 ## Conditional COUNT_VALUES preparation
@@ -5281,7 +5316,7 @@ interruption/cleanup, distinct C activation scopes and the finite original/targe
   and all nonelapsed observations remain unchanged. Compiled C-provider paths prove the bypass; mixed timing
   and linked costs are explicit. Smaller entry frames do not prove runtime stack high-water or lower heap.
 - **Evidence:** [finite qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/conditional-count-preparation-qualification.json) and
-  [procedure and costs](README.md#conditional-count_values-preparation).
+  procedure and costs (old guide, section "Conditional COUNT_VALUES preparation").
 
 
 ## Borrowed COUNT_VALUES input labels
@@ -5295,7 +5330,7 @@ interruption/cleanup, distinct C activation scopes and the finite original/targe
   fields still validate. Formatting precedes encoding. Poll after final destination membership even if it is
   discarded;an empty key has no later hashing poll. Result keys remain independently owned before unchanged
   collection/binding logic. There is no persistent layout,ABI/provider,metadata or raw-history change.
-- **Evidence:** [procedure and finite measured scope](README.md#borrowed-count_values-input-labels) and
+- **Evidence:** procedure and finite measured scope (old guide, section "Borrowed COUNT_VALUES input labels") and
   [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/count-values-borrowed-inputs-qualification.json). All small/retained-label and compiled costs
   remain explicit;the local acquisition guard is distinct from whole-query peak memory.
 
@@ -5305,8 +5340,8 @@ The accepted borrowed-input path filters discarded fields while constructing its
 collection lookup. A later investigation of deferred ownership, checked borrowed hashing and transient
 selection bits did not meet its throughput retention condition; none of those variants is retained.
 Allocation traffic improved, while tracked query peaks stayed equal. The existing copying, binding and
-collection contracts remain. The conformance guide's
-[rejected investigation](README.md#rejected-count_values-hit-ownership) owns the
+collection contracts remain. The
+rejected investigation (old guide, section "Rejected COUNT_VALUES hit ownership") owns the
 candidate mechanisms, measured costs, validation limits and historical evidence.
 
 ## Histogram result label ownership
@@ -5316,7 +5351,7 @@ A private experiment with exact borrowed views preserved complete outcomes and o
 allocation acquisition, but did not improve the fixed target timing median in both native profiles.
 All experimental code and tests were reversed; tracked whole-query peaks were unchanged. Mutable
 preparation, downstream materialization, lookup/duplicate/control phases and accepted qualification remain.
-The conformance guide's [rejected investigation](README.md#rejected-frozen-histogram-label-borrowing)
+The conformance guide's rejected investigation (old guide, section "Rejected frozen histogram label borrowing")
 owns the measured trade-off, complete failed/slower evidence and candidate-specific scope.
 
 ## Completed no-reset float windows
@@ -5510,7 +5545,7 @@ input count, rather than its fractional parameter. The capacity qualification se
 live snapshot ownership and measures complete-query peaks/traffic. It preserves complete original outcomes,
 all other exported resource fields and every slower timing; requested bytes are not an RSS contract.
 See [the finite report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/ranking-buffer-capacity-qualification.json) and
-[the procedure](README.md#bounded-ranking-buffer-capacity).
+the procedure (old guide, section "Bounded ranking-buffer capacity").
 
 
 ## Set-aside cold ranking routing experiment
@@ -5524,7 +5559,7 @@ See [the finite report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071
 - Preserve the negative measurements and original criteria. Do not infer complete-query value from a local unit's
   growth bound. Existing warm routing, storage paging, completion credit and numerical/public contracts remain.
 - See [the experiment report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/cold-ranking-routing-set-aside-qualification.json) and
-  [its measured scope](README.md#set-aside-cold-ranking-routing).
+  its measured scope (old guide, section "Set-aside cold ranking routing").
 
 
 ## Set-aside incoming ranking-value experiment
@@ -5538,7 +5573,8 @@ See [the finite report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071
 - Reject the candidate and restore runtime, added test and factory exactly. Do not replace failed primary criteria
   with follow-ups or infer instruction-level causes from observed timing alone.
 - See [the measured record](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/ranking-push-value-set-aside-qualification.json) and
-  [its qualification scope](README.md#set-aside-incoming-ranking-value-reuse). No new field, sample array, cap,
+  its qualification scope (old guide, section "Set-aside incoming ranking-value reuse"). No new field, sample array,
+  cap,
   public contract, data format or metadata owner is retained.
 
 
@@ -5551,7 +5587,8 @@ See [the finite report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071
 - The original complete-query throughput gates fail. Runtime, causal/helper tests, factory and test-only C
   observer are restored exactly; the optimization is not retained. Fewer transitions do not establish faster queries.
 - See [the measured record](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/ranking-first-item-set-aside-qualification.json) and
-  [its scope](README.md#set-aside-first-ranking-item-controller). Follow-ups do not replace failed primary gates;
+  its scope (old guide, section "Set-aside first ranking-item controller"). Follow-ups do not replace failed primary
+  gates;
   no new field, raw array, cap, public contract, data format or metadata owner is retained.
 
 
@@ -5565,7 +5602,7 @@ See [the finite report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071
 - Original complete-query throughput gates fail. Runtime, shared helper, tests and factory are restored
   exactly; borrowing is not retained. Fewer temporary copies do not establish faster complete queries.
 - See [the measured record](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/histogram-constructor-borrowing-set-aside-qualification.json) and
-  [its scope](README.md#set-aside-histogram-constructor-key-borrowing). No new owner, field, raw array,
+  its scope (old guide, section "Set-aside histogram constructor key borrowing"). No new owner, field, raw array,
   public/data contract or cap is retained; follow-ups do not replace primary gates.
 
 
@@ -5579,7 +5616,8 @@ See [the finite report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071
 - Actual release fixture/default-C linked sections grew 16,352/9,700 bytes, exceeding the frozen 8,192-byte
   ceiling each. Both implementation files were restored exactly. No lookup optimization is retained.
 - See [the measured record](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/histogram-delivery-lookup-set-aside-qualification.json) and
-  [its scope](README.md#set-aside-histogram-delivery-lookup). No changed public/storage/provider/metadata contract.
+  its scope (old guide, section "Set-aside histogram delivery lookup"). No changed public/storage/provider/metadata
+  contract.
 
 
 ## Set-aside shared histogram group ordering
@@ -5593,7 +5631,8 @@ See [the finite report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071
 - Actual release fixture linked sections grew 12,248 bytes, exceeding the frozen 8,192-byte ceiling. The
   default-C link grew 508 bytes and passed. Both implementation files were restored exactly; no variant retained.
 - See [the measured record](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/histogram-shared-order-set-aside-qualification.json) and
-  [its scope](README.md#set-aside-shared-histogram-group-ordering). No changed public/storage/provider/metadata contract.
+  its scope (old guide, section "Set-aside shared histogram group ordering"). No changed
+  public/storage/provider/metadata contract.
 
 
 ## Set-aside typed histogram selection
@@ -5606,7 +5645,8 @@ See [the finite report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071
 - The larger-case timing median improved by about 5.6% in `release` and 2.0% in `release-min`. The latter
   missed the frozen 3% requirement, so both implementation paths were restored. No runtime variant was retained.
 - See [the measured record](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/histogram-typed-selection-set-aside-qualification.json) and
-  [its scope](README.md#set-aside-typed-histogram-selection). Historical failures and public contracts remain unchanged.
+  its scope (old guide, section "Set-aside typed histogram selection"). Historical failures and public contracts remain
+  unchanged.
 
 ## Validated Sum acquisition reuse
 
@@ -5616,7 +5656,8 @@ See [the finite report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071
   allocations, including stale history, retain consuming validation; later native arithmetic keeps its phase.
   No raw-history cache, persistent field, provider/ABI or limit change follows.
 - **Evidence:** the [finite qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/sum-acquisition-qualification.json) and
-  [measured scope](README.md#validated-sum-acquisition-reuse) distinguish complete outcomes, logical statistics,
+  measured scope (old guide, section "Validated Sum acquisition reuse") distinguish complete outcomes, logical
+  statistics,
   physical reads, memory and timing. SRE parents are produced by each candidate, not copied from Go.
 - **Trade-off:** the original 8,192-byte C-consumer growth ceiling fails only on ARM64, whose compiled text grows
   8,256 bytes. Decision 65.A explicitly accepts that specific increase. Native profiles and ARM32 have zero
@@ -5656,7 +5697,7 @@ separately rejected under their original criteria.
 - **Contract:** preserve all existing traversal, validation, error, cancellation, credit and ownership phases.
   No persistent state, allocation, provider/ABI, arithmetic or query-limit change is introduced.
 - **Evidence:** the [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/acquisition-visitor-qualification.json) and
-  [measured scope](README.md#shared-acquisition-validation-visitor) record emitted bodies, every section size,
+  measured scope (old guide, section "Shared acquisition validation visitor") record emitted bodies, every section size,
   complete query/accounting equality, original comparisons and actual C callers. All frozen footprint/timing gates pass.
 - **Limits:** this reduces compiled size on the measured builds. Timings and measured query-memory observations
   are roughly unchanged and exactly unchanged respectively. Present read reuse remains a rejected separate experiment.
@@ -5671,7 +5712,7 @@ separately rejected under their original criteria.
 - **Boundary:** reuse the existing checked window geometry. No new state, allocation, raw history, provider/ABI,
   arithmetic or limit change; other folds and unproven paths remain unchanged.
 - **Evidence and trade-off:** the [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/shared-present-acquisition-qualification.json) and
-  [measured scope](README.md#shared-present-acquisition) retain complete outcomes, physical reads, unchanged
+  measured scope (old guide, section "Shared Present acquisition") retain complete outcomes, physical reads, unchanged
   logical credits, nonincreasing memory, all section sizes and the slower individual Sum control. Growth is
   measured against the already smaller shared-visitor build. All original frozen gates pass without exceptions.
 
@@ -5732,8 +5773,8 @@ separately rejected under their original criteria.
   retained history, provider surface, arithmetic route or implicit limit is introduced.
 - **Fallback:** one-pass/instant/equal/grouped/nested/fixed/unsupported-wrapper consumers and native or absent
   reduction outputs keep ordinary evaluation. Float NaNs and native-input COUNT may qualify as Float results.
-- **Evidence:** [finite qualification](README.md#completed-scalar-aggregate-values) includes complete originals,
-  actual cold/warm/new-clock failures, C logical statistics/cleanup, compiler layout, footprint, timing and
+- **Evidence:** finite qualification (old guide, section "Completed scalar aggregate values") includes complete
+  originals, actual cold/warm/new-clock failures, C logical statistics/cleanup, compiler layout, footprint, timing and
   memory costs. The prior grouped-join-only admission description records the preceding checkpoint.
 
 ## Rejected literal scalar arithmetic trial
@@ -5808,8 +5849,8 @@ individual slower cases and unfinished checks.
   Every arithmetic continuation remains unchanged; only the completed aggregate value is cached.
 - Parenthesized/unary/compound/data-dependent siblings and call-based min/max retain ordinary evaluation.
   Native/absent values remain uncached. No new state or buffer is added.
-- Finite results, errors, callback phases and costs are recorded in
-  [the qualification](README.md#literal-scalar-arithmetic). Historical scalar-only evidence retains its original scope.
+- Finite results, errors, callback phases and costs are recorded in the qualification (old guide, section "Literal
+  scalar arithmetic"). Historical scalar-only evidence retains its original scope.
 
 ## C output label descriptor capacity
 
@@ -5819,8 +5860,9 @@ individual slower cases and unfinished checks.
   retained descriptor cache or output table change is introduced. Metadata END and query callback errors keep their semantics.
 - Measured savings concern transient descriptor capacity and allocation traffic. Whole-query peaks can remain unchanged
   because other owned state dominates. Timing and cumulative fixed-binary costs remain separate measurements.
-- [Finite qualification](README.md#c-output-label-descriptor-capacity) records actual C calls, all slower primary cases,
-  their bounded follow-up, native/ARM ownership checks and precise retained-versus-current evidence attribution.
+- Finite qualification (old guide, section "C output label descriptor capacity") records actual C calls, all slower
+  primary cases, their bounded follow-up, native/ARM ownership checks and precise retained-versus-current evidence
+  attribution.
 
 ## Rejected scalar arithmetic ownership transfer
 
@@ -5828,8 +5870,9 @@ individual slower cases and unfinished checks.
   The experiment targeted mutex/reference bookkeeping, not heap memory. The missing-owner fallback followed frame release.
 - Complete native pilot outputs and fixture non-time observations matched, but release-min scalar-family timing
   missed the benefit criterion fixed before implementation. Exact baseline runtime and tests were restored.
-- [Retained negative qualification](README.md#rejected-scalar-arithmetic-ownership-transfer) records all samples,
-  both profiles, unchanged memory, unrun broader checks and source attribution. No new ownership rule was adopted.
+- Retained negative qualification (old guide, section "Rejected scalar arithmetic ownership transfer") records all
+  samples, both profiles, unchanged memory, unrun broader checks and source attribution. No new ownership rule was
+  adopted.
 
 
 ## Completed binary subquery clocks
@@ -5852,7 +5895,8 @@ individual slower cases and unfinished checks.
   The report preserves all controls and compiled costs separately from runtime memory. These observations
   do not establish live-dbengine throughput or RSS.
 - **Evidence:** [completed-clock qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/derived-binary-clocks-qualification.json) and the corresponding
-  [reproduction procedure](README.md#completed-clocks-in-binary-subqueries). Initial non-activation, mismatched
+  reproduction procedure (old guide, section "Completed clocks in binary subqueries"). Initial non-activation,
+  mismatched
   original options and strict order differences remain historical evidence, not silently converted passes.
 
 
@@ -5866,7 +5910,8 @@ individual slower cases and unfinished checks.
   observation matches. Preserve individual slower measurements and their single follow-up; no universal or live
   throughput claim follows. Compiled costs are separate from runtime memory.
 - **Evidence:** [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/unchanged-resource-snapshots-qualification.json) and
-  [procedure](README.md#unchanged-provider-resource-snapshots). This is separate from the rejected generic zero-count
+  procedure (old guide, section "Unchanged provider resource snapshots"). This is separate from the rejected generic
+  zero-count
   experiment; `MemoryLease::resize` and provider callback frequency remain unchanged.
 
 
@@ -5883,7 +5928,7 @@ individual slower cases and unfinished checks.
 - **Trade-off:** about 64% lower target-family time in the finite panel, with 512–816 B extra target workspace.
   Existing two-plan controls add 48 B; longer tested time extents keep workspace flat. Compiled costs and limits
   remain separate in the [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/grouped-subquery-clocks-qualification.json) and
-  [procedure](README.md#completed-clocks-in-grouped-subqueries).
+  procedure (old guide, section "Completed clocks in grouped subqueries").
 
 
 ## Grouped rate-family admission
@@ -5909,7 +5954,7 @@ individual slower cases and unfinished checks.
 - **Costs:** existing metadata becomes active without new fields. The measured larger case reduces both reads and
   workspace; the smaller case adds 344 B. Finite timings, per-target executable costs, original-order differences and
   all slower controls remain in the [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/grouped-ratio-clocks-qualification.json) and
-  [procedure](README.md#completed-clocks-in-grouped-ratio-subqueries).
+  procedure (old guide, section "Completed clocks in grouped ratio subqueries").
 
 
 ## Completed classic histogram discovery
@@ -6154,7 +6199,8 @@ adds a separate metadata proof; this section retains its original qualification 
 - **Boundaries:** anchored/statistics/buffered/wider geometry and derived folds remain unchanged. Timestamp
   extrema and variance are separate opportunities, not unsupported expressions.
 - **Evidence:** [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/extrema-acquisition-qualification.json) and
-  [measured scope](README.md#validated-extrema-acquisition-reuse) retain exact comparisons, early-lease failures,
+  measured scope (old guide, section "Validated extrema acquisition reuse") retain exact comparisons, early-lease
+  failures,
   38–45% target time reductions, unchanged measured category peaks and separate proportional compiled costs.
 
 
@@ -6166,7 +6212,7 @@ adds a separate metadata proof; this section retains its original qualification 
   and Float-only shortcut credit. Histogram allocation still requires consumption with per-sample credit;
   unsupported geometry keeps the existing path.
 - **Evidence:** [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/variance-acquisition-qualification.json) and
-  [measured scope](README.md#validated-variance-acquisition-reuse) retain original arithmetic edge cases,
+  measured scope (old guide, section "Validated variance acquisition reuse") retain original arithmetic edge cases,
   33–39% lower target query times, unchanged measured memory peaks and separate proportional compiled costs.
 
 
@@ -6179,7 +6225,7 @@ adds a separate metadata proof; this section retains its original qualification 
 - **Names:** direct endpoint results retain the metric name, including mixed histories. Arithmetic consumers apply
   their normal name rules. Geometry fallbacks and derived folds retain their established paths.
 - **Evidence:** [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/endpoint-acquisition-qualification.json) and
-  [measured scope](README.md#validated-endpoint-acquisition-reuse) record 36–58% lower target times,
+  measured scope (old guide, section "Validated endpoint acquisition reuse") record 36–58% lower target times,
   unchanged measured peaks including wide histograms, and separate proportional compiled costs.
 
 
@@ -6190,7 +6236,7 @@ adds a separate metadata proof; this section retains its original qualification 
 - **Contracts:** retain exact compensated arithmetic, prediction evaluation time, mixed diagnostics, parameter
   initialization, instant Numeric caching and shared/derived/fallback scanning. No new persistent storage.
 - **Evidence:** [finite qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/regression-acquisition-qualification.json) and
-  [measured scope](README.md#validated-regression-acquisition-reuse) separate timing, accounted peaks,
+  measured scope (old guide, section "Validated regression acquisition reuse") separate timing, accounted peaks,
   actual failure/control witnesses, preserved test correction and proportional compiled costs.
 
 
@@ -6204,7 +6250,8 @@ adds a separate metadata proof; this section retains its original qualification 
   Resets remains separate because its native operation can return additional errors during evaluation.
 - **Cost:** earlier predecessor ownership can modestly increase native-buffer overlap. Retain actual peak
   changes, failed preparation records, complete reference comparisons and proportional compiled costs in the
-  [finite report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/changes-acquisition-qualification.json) and [measured scope](README.md#validated-changes-acquisition-reuse).
+  [finite report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/changes-acquisition-qualification.json)
+  and measured scope (old guide, section "Validated Changes acquisition reuse").
 
 
 ## Rejected Float Resets acquisition
@@ -6229,7 +6276,8 @@ adds a separate metadata proof; this section retains its original qualification 
   Derived controls do not all improve. No new persistent fields, raw arrays, implicit limits or public contract.
 - Use current proportional compiled-size review. The old stage 116 rejection and its then-fixed gate remain
   historical; they are not rewritten or treated as present performance evidence. See the current
-  [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/previous-owner-reuse-qualification.json) and [measured scope](README.md#reused-float-predecessor-ownership).
+  [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/previous-owner-reuse-qualification.json)
+  and measured scope (old guide, section "Reused Float predecessor ownership").
 
 
 ## Single-reset correction ownership
@@ -6413,7 +6461,7 @@ Cache lifetimes, lookup and control phases, sample accounting, arithmetic and pr
 unchanged. Absent results may still carry meaningful progress. This adds no heap owner, raw history,
 public contract or query cap. Full progress users keep their ordinary representation. Layout, memory,
 throughput costs and finite compatibility evidence are recorded in
-[the qualification guide](README.md#compact-cached-window-geometry) and its linked report.
+the qualification guide (old guide, section "Compact cached window geometry") and its linked report.
 
 
 ## Completed instant literal rate filters
@@ -6435,7 +6483,7 @@ throughput costs and finite compatibility evidence are recorded in
   interruption boundary. Filter tests cover actual acquisition failures, exact labels, final read/statistic
   counts and both scalar orientations. Native-middle cases supplement first/last native fallback controls.
 - The finite qualification and retained earlier rejection are linked from
-  [Completed instant literal rate filters](README.md#completed-instant-literal-rate-filters).
+  Completed instant literal rate filters (old guide, section "Completed instant literal rate filters").
 
 
 ## Compact precise range keys
@@ -6454,7 +6502,7 @@ throughput costs and finite compatibility evidence are recorded in
   The constructor mismatch has an explicit internal-invariant test; valid query control/error phases are unchanged.
 - Measure actual Key, Snapshot and shared allocations on every supported target. A smaller isolated enum does
   not establish reduced containing allocations or full-query memory. Results and costs are recorded in
-  [Compact precise range keys](README.md#compact-precise-range-keys).
+  Compact precise range keys (old guide, section "Compact precise range keys").
 
 
 ## Atomic work accounting
@@ -6522,7 +6570,8 @@ qualifies direct ratios separately; this section retains its original direct-gro
   raw selector pairs, nested ratio operands, mapped and prefix fallbacks retain their existing evaluation.
 - **Evidence:** [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/delayed-ratio-clocks-qualification.json) preserves both implementation revisions,
   complete outputs/resources, pinned originals, strict ordering differences, individual timings, C/ARM owners,
-  static checks and executable costs. [Procedure](README.md#completed-grouped-ratios-with-delayed-metadata-removal)
+  static checks and executable costs. Procedure (old guide, section "Completed grouped ratios with delayed metadata
+  removal")
   distinguishes query profiles, build profiles, accounted memory and the limits of finite synthetic measurements.
 
 ## Completed nested groups with delayed metadata removal
@@ -6546,7 +6595,8 @@ qualifies direct ratios separately; this section retains its original direct-gro
   1.05 control threshold; no main-panel rerun, threshold change or additional original claim is involved.
 - **Evidence:** [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/delayed-nested-clocks-qualification.json) retains actual original/baseline results,
   strict row-order failures, per-case timing/resources, causal interruption tests and actual C/ARM callers.
-  The [procedure](README.md#completed-nested-groups-with-delayed-metadata-removal) distinguishes finite synthetic
+  The procedure (old guide, section "Completed nested groups with delayed metadata removal") distinguishes finite
+  synthetic
   observations from universal compatibility, live-provider performance, concurrency and process RSS.
 
 ## Certified frozen pair label lookup
@@ -6569,10 +6619,10 @@ root aggregate edge in delayed mode. The measurements below retain their earlier
   ratios may reach the path. Root replay and other unqualified forms continue normally. The restored test-only
   hit observer is absent from production and fixture builds. No state field, retained label copy, shared owner,
   raw page cache, ABI, dependency or default changes.
-- **Measured trade-off:** the selected longer-label grouped cases take about 3.1% less time in release and 6.6%
-  less in release-min, with exact observed memory and physical reads. The [qualification procedure](README.md#certified-frozen-pair-label-lookup)
-  separates the fixed compiled cost, current resource measurements, historical originals and existing row-order
-  policy. Finite measurements do not establish universal speedup or compatibility.
+- **Measured trade-off:** the selected longer-label grouped cases take about 3.1% less time in release and 6.6% less in
+  release-min, with exact observed memory and physical reads. The qualification procedure (old guide, section "Certified
+  frozen pair label lookup") separates the fixed compiled cost, current resource measurements, historical originals and
+  existing row-order policy. Finite measurements do not establish universal speedup or compatibility.
 
 ## Delayed raw pair discovery
 
@@ -6591,10 +6641,10 @@ root aggregate edge in delayed mode. The measurements below retain their earlier
   is 792 bytes of accounted Workspace, while targeted queries take about 84% less time. The representative
   32-pair narrow-label query reads 25,088 rather than 406,016 entries, with a 120-byte peak increase. These
   observations do not establish universal memory or performance bounds.
-- **Evidence:** [qualification procedure](README.md#delayed-raw-pair-discovery) separates exact baseline outcomes,
-  preserved strict upstream differences, canonical-order variance evidence, rejected first implementation,
-  native/ARM/C execution and fixed compiled costs. Deterministic intermediate label order remains the existing
-  numerical contract; the optimization changes no arithmetic recurrence.
+- **Evidence:** qualification procedure (old guide, section "Delayed raw pair discovery") separates exact baseline
+  outcomes, preserved strict upstream differences, canonical-order variance evidence, rejected first implementation,
+  native/ARM/C execution and fixed compiled costs. Deterministic intermediate label order remains the existing numerical
+  contract; the optimization changes no arithmetic recurrence.
 
 ## Borrowed direct-selector group labels
 
@@ -6613,8 +6663,8 @@ root aggregate edge in delayed mode. The measurements below retain their earlier
 - **Cost:** no label cache, new shared allocation or raw-history buffer. Native label/sample layouts are unchanged.
   The earlier broader candidate repeated lookup/hash work and remains rejected evidence; the current resolved
   position removes that duplicate work. See [current ownership and measurements](RESOLVED_GROUP_INPUTS.md).
-- **Evidence:** [historical one-key qualification](README.md#borrowed-direct-selector-group-labels) retains its
-  original sources and limitations. Current qualification separately covers multiple keys, actual ownership,
+- **Evidence:** historical one-key qualification (old guide, section "Borrowed direct-selector group labels") retains
+  its original sources and limitations. Current qualification separately covers multiple keys, actual ownership,
   complete outputs and memory. API, ABI, implicit limits, dbengine and contexts contracts are unchanged.
 
 ## Borrowed rate and increase group labels
@@ -6633,11 +6683,11 @@ root aggregate edge in delayed mode. The measurements below retain their earlier
 - **Cost and evidence:** the direct consumer uses the resolved-position ownership above; no label cache is added.
   Avoiding transient full labels reduces measured
   allocation traffic and time without increasing measured query-memory peaks. The finite
-  [qualification](README.md#borrowed-rate-and-increase-group-labels) records complete results, metadata
+  qualification (old guide, section "Borrowed rate and increase group labels") records complete results, metadata
   aliases, native diagnostics, sparse/cancelled owner checks, actual C consumers and fixed compiled costs.
   Numerical algorithms, language coverage, contexts/dbengine ownership, API/ABI and defaults are unchanged.
 
-The [direct rate-family extension](README.md#borrowed-direct-rate-family-group-labels) qualifies
+The direct rate-family extension (old guide, section "Borrowed direct rate-family group labels") qualifies
 `delta`, `irate` and `idelta` with the same group owner. Whole-window mixed suppression, final-pair
 type selection, native gauge diagnostics and signed reset arithmetic retain their distinct rules.
 The counter-name diagnostic predicate and the separate mapped-label consumer proof are unchanged.
@@ -6652,7 +6702,7 @@ The counter-name diagnostic predicate and the separate mapped-label consumer pro
   five prescribed individual controls remained above the frozen 5% slowdown threshold. Family averages do
   not override those failures. No gate relaxation or unchanged retry was performed.
 - **Consequence:** this candidate is not part of the implementation. The accepted rate/increase and raw-selector
-  shortcuts remain unchanged. The [finite record](README.md#rejected-sumavg-group-label-borrowing) retains
+  shortcuts remain unchanged. The finite record (old guide, section "Rejected Sum/Avg group-label borrowing") retains
   complete measured outcomes, all slower-case results and restored source identities. No established causal
   fix follows merely from the observed generated-code differences.
 
@@ -6664,12 +6714,12 @@ The counter-name diagnostic predicate and the separate mapped-label consumer pro
   followups exceeded the predeclared ceiling. Restore `result.rs` including trial tests exactly.
 - **Interpretation:** baseline timings varied materially within the same panel, so code-level causation is
   unestablished. Do not infer an allocator or generated-code explanation, retry unchanged, or accept based
-  on family averages. The [finite investigation](README.md#rejected-checked-label-view-compaction) preserves
+  on family averages. The finite investigation (old guide, section "Rejected checked label-view compaction") preserves
   both the failed qualification and the repeatability limitation. No runtime change is retained.
 
 ## Timing repeatability evidence
 
-The unchanged-binary [calibration](README.md#unchanged-binary-timing-calibration) demonstrates that short
+The unchanged-binary calibration (old guide, section "Unchanged-binary timing calibration") demonstrates that short
 pooled wall-time medians can suggest substantial differences even for identical executables. Report
 paired blocks and absolute drift alongside pooled summaries, and declare measurement choices before
 candidate execution. This evidence changes no historical gate and selects no new universal threshold.
@@ -6679,7 +6729,7 @@ and accounted memory. No production implementation changed.
 
 ## Complete mapped-label reuse prerequisite
 
-The [availability census](README.md#complete-mapped-label-availability-census) finds existing complete
+The availability census (old guide, section "Complete mapped-label availability census") finds existing complete
 mapped descriptors during its range queries, but not instant queries. Catalog ordinals preserve handle
 identity; the generic provider contract does not establish unchanged label bytes. Reuse therefore needs
 checked equivalence with current complete mapped labels, with mismatch fallback. Preserve all existing
@@ -6696,13 +6746,13 @@ removal is reflected in comparison without normalizing raw empty values. Map dup
 hash/head/equality checks still execute. Native, scheduled, absent-owner, multi-source and mismatching
 paths retain their existing ownership. Comparison polls in bounded chunks and after the final charge.
 
-[Measured qualification](README.md#borrowed-complete-mapped-labels) distinguishes reduced allocation
+Measured qualification (old guide, section "Borrowed complete mapped labels") distinguishes reduced allocation
 traffic from unchanged live peaks, and records extra comparison work for changed-label fallback.
 
 Numeric Float maps share the same label-independent application and metadata-removal rule. Scalar
 parameters complete before the Map state is installed; borrowing does not move parameter diagnostics,
 errors or filtering. This proof excludes timestamp and native-histogram maps and keeps the existing
-exact frame shape. [Numeric-map qualification](README.md#borrowed-numeric-map-labels) includes actual
+exact frame shape. Numeric-map qualification (old guide, section "Borrowed numeric-map labels") includes actual
 borrow hits, changing provider labels, sparse/native inputs and valid/empty/valid clamp bounds.
 
 Scalar arithmetic uses the existing `binary_value::changes_metadata` predicate for this same complete-label
@@ -6710,14 +6760,14 @@ proof, on either scalar side. The selected Float/Float operation still executes 
 parameter evaluation precedes Map installation. The arithmetic extension excludes comparisons; the
 separately qualified comparison path below handles their different metadata rule. Unary and other frame
 shapes retain their existing paths.
-[Scalar-arithmetic qualification](README.md#borrowed-scalar-arithmetic-labels) covers actual owner hits,
+Scalar-arithmetic qualification (old guide, section "Borrowed scalar-arithmetic labels") covers actual owner hits,
 parameter Info/Warning/error outcomes and current-label mismatches without assuming provider immutability.
 
 Scalar comparisons reuse that exact owner only after checking the operation's actual metadata projection:
 ordinary comparisons retain all labels; Boolean comparisons remove reserved metadata early or at final
 output according to the existing option. The comparator receives whether metadata is retained, preserving
 raw empty labels. Actual filtering, Boolean zero values and scalar-left vector values are computed by the
-unchanged Map code. [Comparison qualification](README.md#borrowed-scalar-comparison-labels) includes
+unchanged Map code. Comparison qualification (old guide, section "Borrowed scalar-comparison labels") includes
 independently expected membership/labels, real borrow hits, NaN/stale inputs and parameter failures.
 
 
@@ -6728,10 +6778,10 @@ For these new admissions, the ordered/map/selection triple must be the whole sta
 below a collecting ordinary aggregate. A nested map may need a newly owned outer descriptor, so
 borrowing there can add comparison before rematerialization; that broad trial failed its work gate.
 All existing Instant behavior is retained. Native, absent, extended and other-operation paths retain
-their existing owners. [Qualification](README.md#borrowed-mapped-rate-labels) records the retained failure,
+their existing owners. Qualification (old guide, section "Borrowed mapped rate labels") records the retained failure,
 the consumer-qualified successor, current-label fallbacks and separate runtime/compiled costs.
 
-The remaining [rate-family qualification](README.md#borrowed-mapped-rate-family-labels) separates
+The remaining rate-family qualification (old guide, section "Borrowed mapped rate-family labels") separates
 ownership eligibility from counter-name diagnostics. Only completed Float values borrow: `delta`
 suppresses mixed whole windows, while `irate`/`idelta` may return Float after older native history
 when their selected final pair is Float. Irregular spacing and final-pair resets retain their distinct
@@ -6748,7 +6798,7 @@ Only the new Fold admission excludes delayed-name root consumers before comparin
 output removes reserved metadata and must materialize a borrowed descriptor, defeating the original
 copy saving while adding comparison work. Existing collecting aggregates and nondelayed roots can
 consume the descriptor directly. Existing Rate/Instant admission is unchanged. The
-[measured qualification](README.md#borrowed-mapped-sum-and-avg-labels) retains the failed broad trial,
+measured qualification (old guide, section "Borrowed mapped Sum and Avg labels") retains the failed broad trial,
 unchanged prospective cases/gates and exact-resource fallback checks.
 
 ## Rejected root rate-label ownership
@@ -6758,7 +6808,7 @@ removal. That reasoning requires both a retained Float and actual metadata to re
 comparisons, invalid Clamp bounds and metadata-free rows can still benefit from borrowing. A machine-local
 root alone does not identify the final consumer; child machines and restricted instant cohorts differ.
 
-The [finite experiment](README.md#rejected-root-rate-label-ownership) failed both target timing medians
+The finite experiment (old guide, section "Rejected root rate-label ownership") failed both target timing medians
 and metadata-free allocation/work gates. Its runtime/tests were restored exactly. A metadata-presence
 refinement remained unexecuted because fixing that allocation boundary did not establish a remedy for
 the timing failure. Existing Rate/Instant/Fold ownership policies remain unchanged.
@@ -6774,7 +6824,7 @@ Count and presence can produce a Float from native-only windows. Mixed extrema/v
 their Float and informational diagnostic; native-only windows produce no value. Complete diagnostics,
 statistics and sample credits precede label borrowing. `absent_over_time` has an intervening absence
 frame and remains structurally excluded despite sharing the Present reducer. See the
-[measured qualification](README.md#borrowed-mapped-reducer-labels).
+measured qualification (old guide, section "Borrowed mapped reducer labels").
 
 ## Fixed ranking over grouped histories
 
@@ -6787,7 +6837,8 @@ The implementation reuses existing membership bits and completed contributor ide
 history or selected values. Root intersections request the existing left-group contributor plan; fixed literal TOPK
 uses a separate demand for its collapsed SUM child. Other contributor consumers retain their prior admission rules.
 Selected values are read again, and completion credit is cleared before final execution. Existing alias and Float-kind
-checks remain mandatory; unsupported shapes use ordinary evaluation. See the finite qualification in the README.
+checks remain mandatory; unsupported shapes use ordinary evaluation. See the finite qualification
+(old guide, section "Fixed end-of-range grouped ranking").
 
 ## Completed Count boundary summaries
 

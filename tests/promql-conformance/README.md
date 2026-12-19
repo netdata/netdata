@@ -5,9 +5,10 @@ The generic frontend, evaluator, source-bound fixtures and C/C++ qualification b
 are ordinary files in this Netdata branch. The engine is a member of the Cargo workspace in `src/crates`.
 
 See its [conformance guide](../../src/crates/promql-engine/tests/promql-conformance/README.md),
-[approved engine decisions](../../src/crates/promql-engine/tests/promql-conformance/DESIGN.md),
-[import bindings](../../src/crates/promql-engine/IMPORT.json) and
-[relocation qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/extraction-qualification.json).
+[approved engine decisions](../../src/crates/promql-engine/tests/promql-conformance/DESIGN.md)
+and [import record](../../src/crates/promql-engine/IMPORT.json). The relocation qualification record has been
+retired; read it with
+`git show 62d24e4e1c:src/crates/promql-engine/tests/promql-conformance/extraction-qualification.json`.
 
 Historical private captures under this directory's ignored `.tmp/` remain in place with their original
 source and binary identities. The original experiment remains in `tests/promql-prototype/`. These
@@ -20,6 +21,6 @@ cd src/crates/promql-engine
 python3 -m pytest tests/promql-conformance
 ```
 
-For commands shown inside the library's conformance guide, first change into `src/crates/promql-engine`;
-its "repository root" means that independent Cargo root. Fixture tests use their own project-local scratch
-directory. Existing private Netdata evidence remains separately retained and is not included in published source.
+Run the commands of the library's conformance guide from `src/crates/promql-engine`. The harness keeps its
+scratch data in `src/crates/target/promql-conformance`. Existing private Netdata evidence remains separately
+retained and is not included in published source.

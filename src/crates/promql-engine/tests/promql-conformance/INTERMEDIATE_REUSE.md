@@ -2,7 +2,7 @@
 
 The engine can retain completed grouped Float values, evaluated selector points and successful subquery reader
 progress in provider-owned temporary storage. This removes repeated computation without holding raw query history
-in RAM. The optional storage capability uses the existing ABI4 callbacks; absence of that capability retains replay.
+in RAM. The optional storage capability uses the existing C ABI callbacks; absence of that capability retains replay.
 An error from an available backing store fails the query.
 
 This developer guide is referenced by the `tests-promql-conformance` skill. The approved ownership and traversal
@@ -35,8 +35,8 @@ cargo test --locked --features fixtures --release
 cargo test --locked --features fixtures --profile release-min
 ```
 
-The relevant tests live in `computed_groups`, `derived_progress`, `derived_matrix`, `instant_select`,
-`storage_observed`, `c_abi::tests::temporary` and `execution::computed_group_tests`.
+The relevant tests live in `computed_groups`, `instant_select`, `storage_observed`, `c_abi::tests::temporary` and
+`execution::computed_group_tests`. The earlier `derived_progress` and `derived_matrix` tests no longer exist.
 
 Check exact Float bits, labels, source clocks, stale barriers, native/mixed fallback, sparse series and windows,
 both name-removal modes, complete diagnostics and logical sample totals. Exercise physical pages of 1, 17 and 1,024

@@ -1011,11 +1011,13 @@ production disk throughput or process RSS.
 
 ## Borrowed singleton float delivery
 
-The [Rust C-adapter qualification](../../src/crates/promql-engine/tests/promql-conformance/README.md#borrowed-singleton-float-output)
+The Rust C-adapter qualification (old guide, section "Borrowed singleton float output")
 removes the temporary sample-vector allocation for each singleton float chunk. Callback cadence, work, exact
 values and labels remain unchanged; no batch, persistent buffer or additional retained point is introduced.
 The actual optimized Agent passes the existing 672-record storage/API panel and 82 HTTP/readiness checks plus
 224 complete measured responses. All 16 real output/account records match the preceding C-writer cohort.
+The old guide is the engine's earlier conformance README; the introduction of
+[DESIGN.md](../../src/crates/promql-engine/tests/promql-conformance/DESIGN.md) says how to read it.
 
 | Delivery workload | Raw before → after (ms) | Gorilla before → after (ms) |
 | --- | ---: | ---: |
@@ -1030,7 +1032,7 @@ It establishes no maximum throughput, cold/high-cardinality behavior or total-me
 
 ## Direct empty-vector ownership
 
-The [constructor panel](../../src/crates/promql-engine/tests/promql-conformance/README.md#direct-empty-vector-owners)
+The constructor panel (old guide, section "Direct empty-vector owners")
 removes a temporary query-reference pair while preserving zero-byte leases and all memory/accounting boundaries.
 The current optimized Agent passes 672 storage/API records, 82 HTTP/readiness checks and 224 complete measured
 responses. All 16 real output/account records remain exactly equal to the singleton-output predecessor.
