@@ -160,7 +160,7 @@ Existing user files and saved Dynamic Configuration rules are not rewritten duri
 
   ```yaml
   - id: mysql
-    match: '{{ and (eq .Port "3306") (eq .Comm "mysqld") }}'
+    match: '{{ or (eq .Port "3306") (eq .Comm "mysqld") }}'
     config_template: |
       {{ job "name" "local" "dsn" "netdata@unix(/var/run/mysqld/mysqld.sock)/" }}
       {{ job "name" "local" "dsn" (printf "netdata@tcp(%s)/" .Address) }}
