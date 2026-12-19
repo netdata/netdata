@@ -178,7 +178,7 @@ void pulse_daemon_memory_do(bool extended __maybe_unused) {
         rrddim_set_by_pointer(
             st_memory, rd_db_rrd,
             (collected_number)__atomic_load_n(&pulse_rrd_memory_size, __ATOMIC_RELAXED));
-        rrddim_set_by_pointer(st_memory, rd_db_sqlite3, (collected_number)sqlite3_memory_used_highwater);
+        rrddim_set_by_pointer(st_memory, rd_db_sqlite3, (collected_number)sqlite3_memory_used_current);
 
 #ifdef DICT_WITH_STATS
         rrddim_set_by_pointer(st_memory, rd_collectors,
