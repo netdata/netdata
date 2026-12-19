@@ -3,6 +3,7 @@
 package oracledb
 
 import (
+	"net/url"
 	"strings"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
@@ -20,7 +21,10 @@ var defaultPorts = map[string]int{"oracle": 1521}
 // that names its servers in a connect descriptor (connStr) or a server list
 // declares nothing: the job falls back to its name. A DSN with a UNIX SOCKET,
 // which go-ora dials instead of the host, is local to each Agent. A service
-// name that holds a secret reference is kept as written, not lowercased.
+// name that holds a secret reference is kept as written, not lowercased. A
+// DSN that does not parse, such as one whose port is a secret reference, is
+// read for its options and is local for a local host, as URLTarget reads it;
+// otherwise it declares nothing.
 func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.TargetIdentity, error) {
 	cfg := struct {
 		DSN string `yaml:"dsn"`
@@ -28,12 +32,21 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 	if err := decode(&cfg); err != nil {
 		return ownershipunit.TargetIdentity{}, err
 	}
-	u, ok := ownershipunit.ParseURL(strings.TrimSpace(cfg.DSN))
-	if !ok || u.Scheme != "oracle" {
-		return ownershipunit.TargetIdentity{}, nil
+	dsn := strings.TrimSpace(cfg.DSN)
+	var service, sid string
+	var query url.Values
+	if u, ok := ownershipunit.ParseURL(dsn); ok {
+		if u.Scheme != "oracle" {
+			return ownershipunit.TargetIdentity{}, nil
+		}
+		service, query = strings.Trim(u.Path, "/"), ownershipunit.ParseQuery(u.RawQuery)
+	} else {
+		if scheme, _, _ := strings.Cut(dsn, ":"); !strings.EqualFold(scheme, "oracle") {
+			return ownershipunit.TargetIdentity{}, nil
+		}
+		// URLTarget below then declares no target, only a local host.
+		query = rawQuery(dsn)
 	}
-	service, sid := strings.Trim(u.Path, "/"), ""
-	query := ownershipunit.ParseQuery(u.RawQuery)
 	// go-ora dials a UNIX SOCKET instead of every server the DSN names, so it
 	// is read first: the query is a map, whose order must not decide.
 	for key, values := range query {
@@ -69,4 +82,19 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 		identity.Input["service"] = strings.ToLower(service)
 	}
 	return identity, nil
+}
+
+// rawQuery returns the options of a DSN that ParseURL rejects, found as
+// url.Parse finds them in the DSN go-ora reads, with secret references as
+// single units: the fragment starts at the first '#', then the query after
+// the first '?'.
+func rawQuery(dsn string) url.Values {
+	if i := ownershipunit.IndexAnyOutsideReferences(dsn, "#"); i >= 0 {
+		dsn = dsn[:i]
+	}
+	i := ownershipunit.IndexAnyOutsideReferences(dsn, "?")
+	if i < 0 {
+		return nil
+	}
+	return ownershipunit.ParseQuery(dsn[i+1:])
 }

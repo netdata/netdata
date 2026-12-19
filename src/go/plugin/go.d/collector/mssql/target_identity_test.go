@@ -75,6 +75,22 @@ func TestCollector_TargetIdentity(t *testing.T) {
 		"url query key a reference": {
 			config: "dsn: 'sqlserver://netdata@192.0.2.10?${env:MSSQL_KEY}=1434'\n",
 		},
+		// The authority names the server, so a local host is local whatever the port.
+		"url query key a reference, localhost": {
+			config:    "dsn: 'sqlserver://netdata@localhost?${env:MSSQL_KEY}=1434'\n",
+			wantLocal: true,
+		},
+		"url port a reference, localhost": {
+			config:    "dsn: 'sqlserver://netdata@localhost:${env:MSSQL_PORT}'\n",
+			wantLocal: true,
+		},
+		"url port a reference": {
+			config: "dsn: 'sqlserver://netdata@192.0.2.10:${env:MSSQL_PORT}'\n",
+		},
+		"url quoted value, localhost": {
+			config:    "dsn: 'sqlserver://netdata@localhost?app+name=\"netdata\"'\n",
+			wantLocal: true,
+		},
 		"ado instance a reference": {
 			config: "dsn: 'server=192.0.2.10\\${env:MSSQL_INSTANCE};user id=netdata'\n",
 			want:   map[string]string{"host": "192.0.2.10", "port": "", "instance": "${env:MSSQL_INSTANCE}"},

@@ -3,6 +3,7 @@
 package mssql
 
 import (
+	"errors"
 	"net"
 	"slices"
 	"strconv"
@@ -23,7 +24,9 @@ const defaultPort = 1433
 // quoted values, whose split needs the driver's quoting rules, declares
 // nothing; a quote inside a secret reference does not count. A shared memory
 // connection or a local host, such as "." or "(local)", is local to each
-// Agent. An instance name that holds a reference is kept as written.
+// Agent, and so is a local host in a sqlserver:// URL that is not read
+// otherwise, such as one whose port is a secret reference. An instance name
+// that holds a reference is kept as written.
 func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.TargetIdentity, error) {
 	cfg := struct {
 		DSN string `yaml:"dsn"`
@@ -31,9 +34,10 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 	if err := decode(&cfg); err != nil {
 		return ownershipunit.TargetIdentity{}, err
 	}
-	endpoint, ok := mssqlServer(strings.TrimSpace(cfg.DSN))
+	dsn := strings.TrimSpace(cfg.DSN)
+	endpoint, ok := mssqlServer(dsn)
 	if !ok {
-		return ownershipunit.TargetIdentity{}, nil
+		return unreadEndpoint(dsn)
 	}
 	switch endpoint.protocol {
 	case "", "tcp":
@@ -75,6 +79,20 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 		identity.Input["instance"] = instance
 	}
 	return identity, nil
+}
+
+// unreadEndpoint is the identity of a DSN whose endpoint mssqlServer does not
+// read. A sqlserver:// URL names its server in the authority, and the driver
+// rejects a query key that repeats it, so a local host is local whatever the
+// port: also one written as a secret reference, which does not parse, or one
+// a key that holds a reference may set. Anything else declares nothing.
+func unreadEndpoint(dsn string) (ownershipunit.TargetIdentity, error) {
+	if strings.HasPrefix(dsn, "sqlserver://") {
+		if _, err := ownershipunit.URLTarget(dsn, nil); errors.Is(err, ownershipunit.ErrLocalTarget) {
+			return ownershipunit.TargetIdentity{}, err
+		}
+	}
+	return ownershipunit.TargetIdentity{}, nil
 }
 
 // mssqlEndpoint is the server, port and protocol a DSN names.

@@ -89,6 +89,27 @@ func TestCollector_TargetIdentity(t *testing.T) {
 		"query key a reference": {
 			config: "dsn: 'oracle://netdata@192.0.2.10:1521/xe?${env:ORACLE_KEY}=x'\n",
 		},
+		// A port written as a reference does not parse: only a local host is known.
+		"port a reference, localhost": {
+			config:    "dsn: 'oracle://netdata@localhost:${env:ORACLE_PORT}/xe'\n",
+			wantLocal: true,
+		},
+		"port a reference": {
+			config: "dsn: 'oracle://netdata@192.0.2.10:${env:ORACLE_PORT}/xe'\n",
+		},
+		"port a reference, localhost, a connect descriptor": {
+			config: "dsn: 'oracle://netdata@localhost:${env:ORACLE_PORT}/xe?connStr=(DESCRIPTION=(ADDRESS=(HOST=192.0.2.10)))'\n",
+		},
+		"port a reference, localhost, a query key a reference": {
+			config: "dsn: 'oracle://netdata@localhost:${env:ORACLE_PORT}/xe?${env:ORACLE_KEY}=x'\n",
+		},
+		"port a reference, unix socket": {
+			config:    "dsn: 'oracle://netdata@192.0.2.10:${env:ORACLE_PORT}/xe?unix socket=/run/oracle/listener.sock'\n",
+			wantLocal: true,
+		},
+		"port a reference, unix socket in the fragment": {
+			config: "dsn: 'oracle://netdata@192.0.2.10:${env:ORACLE_PORT}/xe#?unix socket=/run/oracle/listener.sock'\n",
+		},
 		"service a reference": {
 			config: "dsn: 'oracle://netdata@192.0.2.10:1521/${env:ORACLE_SERVICE}'\n",
 			want:   map[string]string{"host": "192.0.2.10", "port": "1521", "service": "${env:ORACLE_SERVICE}"},
