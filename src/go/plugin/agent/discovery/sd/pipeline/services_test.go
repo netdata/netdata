@@ -530,6 +530,12 @@ func TestStockRulesMatchOnlyTheCollectorPort(t *testing.T) {
 			targets:  stockListenerTargets("memcached", "/usr/bin/memcached -m 64 -p 11211 -u memcache", "11211"),
 			wantJobs: map[string][]string{"11211": {"memcached/local"}},
 		},
+		"network listener memcached on another port": {
+			file:     "net_listeners.conf",
+			modules:  []string{"memcached"},
+			targets:  stockListenerTargets("memcached", "/usr/bin/memcached -m 64 -p 11212 -u memcache", "11212"),
+			wantJobs: map[string][]string{"11212": {"memcached/local"}},
+		},
 		"network listener mysql": {
 			file:    "net_listeners.conf",
 			modules: []string{"mysql"},
@@ -537,11 +543,30 @@ func TestStockRulesMatchOnlyTheCollectorPort(t *testing.T) {
 			targets:  stockListenerTargets("mysqld", "/usr/sbin/mysqld", "3306", "33060"),
 			wantJobs: map[string][]string{"3306": {"mysql/local", "mysql/local"}},
 		},
+		"network listener mysql on another port": {
+			file:    "net_listeners.conf",
+			modules: []string{"mysql"},
+			// 33061 is the group replication port by convention, 33062 the administrative connection port.
+			targets:  stockListenerTargets("mysqld", "/usr/sbin/mysqld --port=3307", "3307", "33060", "33061", "33062"),
+			wantJobs: map[string][]string{"3307": {"mysql/local", "mysql/local"}},
+		},
+		"network listener mariadb on another port": {
+			file:     "net_listeners.conf",
+			modules:  []string{"mysql"},
+			targets:  stockListenerTargets("mariadbd", "/usr/sbin/mariadbd --port=3307", "3307"),
+			wantJobs: map[string][]string{"3307": {"mysql/local", "mysql/local"}},
+		},
 		"network listener openldap": {
 			file:     "net_listeners.conf",
 			modules:  []string{"openldap"},
 			targets:  stockListenerTargets("slapd", "/usr/sbin/slapd -h ldap:/// ldaps:/// ldapi:///", "389", "636"),
 			wantJobs: map[string][]string{"389": {"openldap/local"}},
+		},
+		"network listener openldap on another port": {
+			file:     "net_listeners.conf",
+			modules:  []string{"openldap"},
+			targets:  stockListenerTargets("slapd", "/usr/sbin/slapd -h ldap://:3890/ ldaps:///", "3890", "636"),
+			wantJobs: map[string][]string{"3890": {"openldap/local"}},
 		},
 		"network listener proxysql": {
 			file:     "net_listeners.conf",
@@ -562,6 +587,18 @@ func TestStockRulesMatchOnlyTheCollectorPort(t *testing.T) {
 			// 16379 is the cluster bus of a node in cluster mode.
 			targets:  stockListenerTargets("redis-server", "/usr/bin/redis-server 127.0.0.1:6379 [cluster]", "6379", "16379"),
 			wantJobs: map[string][]string{"6379": {"redis/local"}},
+		},
+		"network listener redis on another port": {
+			file:     "net_listeners.conf",
+			modules:  []string{"redis"},
+			targets:  stockListenerTargets("redis-server", "/usr/bin/redis-server 127.0.0.1:6380", "6380"),
+			wantJobs: map[string][]string{"6380": {"redis/local"}},
+		},
+		"network listener redis sentinel": {
+			file:     "net_listeners.conf",
+			modules:  []string{"redis"},
+			targets:  stockListenerTargets("redis-server", "/usr/bin/redis-server *:26379 [sentinel]", "26379"),
+			wantJobs: map[string][]string{},
 		},
 		"network listener zookeeper": {
 			file:    "net_listeners.conf",
