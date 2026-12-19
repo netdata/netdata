@@ -81,7 +81,7 @@ When an input is present but cannot be prepared (for example, a build fails), it
 | `testdata` | the PromQL test data | `NETDATA_PROMQL_TESTDATA_DIR`, else `src/go/testdata/promql` |
 | `rustfmt` | the Rust formatter, for the generated Rust files | `rustfmt` on `PATH` |
 | `library` | the engine's static library | built by Cargo, or `--promql-library` |
-| `cc` | a C compiler | `CC`, else `cc` |
+| `cc` | a C compiler; some C program tests also need gcc, g++, clang, clang++ and `nm` | `CC`, else `cc`; the others on `PATH` |
 
 [Getting the reference](#getting-the-reference) tells you how to get `go`, `prometheus` and `testdata`.
 
@@ -141,9 +141,18 @@ python3 -m pytest tests/promql-conformance --collect-only -q
 
 ### Continuous integration
 
-The workflow `.github/workflows/promql-conformance.yml` runs three test groups: `testdata_digests`,
-`netdata_composition` and `netdata_nesting`. They need only the helper programs and the test data. Run the other
-tests on your machine.
+The workflow `.github/workflows/promql-conformance.yml` does the complete run with `--promql-require all` and four
+workers (`-n 4`). It uses the dev Cargo profile. It runs on each pull request that changes this crate, the
+workspace's `Cargo.toml` or `Cargo.lock`, or the workflow, and on each push to `master`.
+
+Before the run, the job gets every input: the pinned Go release, the Go modules (see
+[Prometheus](#prometheus)), the test data at the pinned commit, rustfmt, gcc, g++, clang and clang++. It also runs
+`cargo test --locked --features fixtures`.
+
+A skipped test fails the job: the job counts the skipped tests in the JUnit report of the run.
+
+When the job fails, read the short test summary at the end of the log of the step "Complete conformance run". The
+JUnit report is the artifact `promql-conformance-junit` of the job.
 
 ## Getting the reference
 
@@ -167,11 +176,17 @@ GOTOOLCHAIN=go1.27.1 go version
 
 ### Prometheus
 
-The oracle module `oracle/go.mod` requires the pinned Prometheus module. To put it and its dependencies in the Go
-module cache:
+The oracle module `oracle/go.mod` requires the pinned Prometheus module. Some captures also run Prometheus's own
+tests, and these need the modules of Prometheus's `go.mod`. To put all of them in the Go module cache:
 
 ```sh
-(cd tests/promql-conformance/oracle && GOTOOLCHAIN=go1.27.1 go mod download)
+cd tests/promql-conformance/oracle
+GOTOOLCHAIN=go1.27.1 go mod download
+module="$(GOTOOLCHAIN=go1.27.1 go list -m -f '{{.Dir}}' github.com/prometheus/prometheus)"
+requirements="$(mktemp -d)"
+cp "$module/go.mod" "$module/go.sum" "$requirements"
+(cd "$requirements" && GOTOOLCHAIN=go1.27.1 go mod download)
+cd -
 ```
 
 The run builds the oracle with `build.py` when its sources changed since the last build. The build is offline
