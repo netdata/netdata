@@ -10,7 +10,7 @@ REPOSITORY = WORKSPACE.parents[1]
 ORACLE = ROOT / "oracle"                 # the oracle's Go module
 GO_CAPTURE = ROOT / "capture"            # Go programs, test overlays and templates the captures use
 C_SOURCES = ROOT / "c"                   # the C programs and the header they include
-DATA = ROOT                              # stored references and input ledgers read by path
+DATA = ROOT / "data"                     # stored references and input ledgers read by path
 CASES = ROOT                             # case generators, imported by module name
 PYTHON = tuple(dict.fromkeys((ROOT, CASES)))  # every directory of importable harness modules
 
