@@ -590,7 +590,7 @@ void gorilla_unittest_writer_in_window(void) {
 #endif
 
 // values with long runs and noisy stretches, as real metrics have
-static uint32_t gorilla_unittest_value(uint32_t i, uint32_t pattern)
+uint32_t gorilla_unittest_value(uint32_t i, uint32_t pattern)
 {
     switch (pattern) {
         case 0: return 42;                                       // constant
@@ -600,7 +600,7 @@ static uint32_t gorilla_unittest_value(uint32_t i, uint32_t pattern)
     }
 }
 
-static std::vector<uint32_t> gorilla_unittest_read_all(const gorilla_buffer_t *head)
+std::vector<uint32_t> gorilla_unittest_read_all(const gorilla_buffer_t *head)
 {
     std::vector<uint32_t> values;
     gorilla_reader_t gr = gorilla_reader_init(head);
@@ -611,8 +611,8 @@ static std::vector<uint32_t> gorilla_unittest_read_all(const gorilla_buffer_t *h
 }
 
 // seeking to every position must give the same values as reading from the start
-static bool gorilla_unittest_seek_matches(const char *what, const gorilla_buffer_t *head,
-                                          const std::vector<uint32_t> &all, bool with_total)
+bool gorilla_unittest_seek_matches(const char *what, const gorilla_buffer_t *head,
+                                   const std::vector<uint32_t> &all, bool with_total)
 {
     uint32_t n = all.size();
     for (uint32_t position = 0; position <= n + 2; position++) {
@@ -639,7 +639,7 @@ static bool gorilla_unittest_seek_matches(const char *what, const gorilla_buffer
     return true;
 }
 
-static bool gorilla_unittest_seek(void)
+bool gorilla_unittest_seek(void)
 {
     bool ok = true;
     size_t pages = 0, buffers = 0;
