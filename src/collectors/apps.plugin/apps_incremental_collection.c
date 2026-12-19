@@ -107,6 +107,29 @@ static inline int incrementally_read_pid_io(struct pid_stat *p, void *ptr) {
 
 // --------------------------------------------------------------------------------------------------------------------
 
+#if defined(OS_LINUX)
+static bool apps_pid_cgroup_read_due(const struct pid_stat *p) {
+    return !p->cgroup_path || p->cgroup_burst_reads || global_iterations_counter >= p->cgroup_next_read_iteration;
+}
+
+static void apps_pid_cgroup_schedule_next_read(struct pid_stat *p) {
+    // The first iteration after this one that falls on the PID's phase: at most `every` iterations away.
+    size_t every = update_every < APPS_PID_CGROUP_REFRESH_SECONDS ? APPS_PID_CGROUP_REFRESH_SECONDS / update_every : 1;
+    size_t next = global_iterations_counter + 1;
+    p->cgroup_next_read_iteration = next + ((size_t)p->pid % every + every - next % every) % every;
+}
+
+static void apps_pid_cgroup_refresh(struct pid_stat *p, void *ptr) {
+    if(!apps_pid_cgroup_read_due(p))
+        return;
+
+    if(p->cgroup_burst_reads)
+        p->cgroup_burst_reads--;
+    apps_pid_cgroup_schedule_next_read(p);
+    managed_log(p, PID_LOG_CGROUP, apps_os_read_pid_cgroup_linux(p, ptr));
+}
+#endif
+
 int incrementally_collect_data_for_pid_stat(struct pid_stat *p, void *ptr) {
     if(unlikely(p->read)) return 0;
 
@@ -149,7 +172,7 @@ int incrementally_collect_data_for_pid_stat(struct pid_stat *p, void *ptr) {
     // /proc/<pid>/cgroup
 
 #if defined(OS_LINUX)
-    managed_log(p, PID_LOG_CGROUP, apps_os_read_pid_cgroup_linux(p, ptr));
+    apps_pid_cgroup_refresh(p, ptr);
 #endif
 
     // --------------------------------------------------------------------

@@ -23,6 +23,32 @@ bool apps_os_get_pid_cmdline_linux(struct pid_stat *p __maybe_unused, char *buf,
     return true;
 }
 
+static const char *os_cgroup;
+static size_t cgroup_reads;
+
+bool apps_os_read_pid_cgroup_linux(struct pid_stat *p, void *ptr __maybe_unused) {
+    cgroup_reads++;
+    string_freez(p->cgroup_path);
+    p->cgroup_path = os_cgroup ? string_strdupz(os_cgroup) : NULL;
+    if(!os_cgroup) errno = ENOENT;
+    return os_cgroup != NULL;
+}
+
+// Collection-level stubs: the cgroup refresh runs after successful stat and status reads.
+static bool os_stat_ok = true, os_status_ok = true;
+bool apps_ebpf_sync_pid_stat(struct pid_stat *p __maybe_unused) { return false; }
+bool apps_os_read_pid_stat_linux(struct pid_stat *p __maybe_unused, void *ptr __maybe_unused) {
+    if(!os_stat_ok) errno = ENOENT;
+    return os_stat_ok;
+}
+bool apps_os_read_pid_io_linux(struct pid_stat *p __maybe_unused, void *ptr __maybe_unused) { return true; }
+bool apps_os_read_pid_status_linux(struct pid_stat *p __maybe_unused, void *ptr __maybe_unused) {
+    if(!os_status_ok) errno = ENOENT;
+    return os_status_ok;
+}
+bool apps_os_read_pid_limits_linux(struct pid_stat *p __maybe_unused, void *ptr __maybe_unused) { return true; }
+int read_pid_file_descriptors(struct pid_stat *p __maybe_unused, void *ptr __maybe_unused) { return 1; }
+
 #define CHECK(condition) do { if(!(condition)) { \
     fprintf(stderr, "%s:%d: %s\n", __func__, __LINE__, #condition); return false; \
 } } while(0)
@@ -286,8 +312,133 @@ static bool test_inherited_assignments(void) {
     return true;
 }
 
+static size_t cgroup_reads_between(struct pid_stat *p, size_t from, size_t to) {
+    size_t before = cgroup_reads;
+    for(global_iterations_counter = from; global_iterations_counter <= to; global_iterations_counter++)
+        apps_pid_cgroup_refresh(p, NULL);
+    return cgroup_reads - before;
+}
+
+static bool test_cgroup_refresh_schedule(void) {
+    struct pid_stat p = {.pid = 65};
+    update_every = 1;
+    cgroup_reads = 0;
+    os_cgroup = "/system.slice/a.service";
+
+    // First sight: unknown path, read immediately; then once per 30 iterations, on the PID's phase (65 % 30 = 5).
+    CHECK(cgroup_reads_between(&p, 100, 100) == 1);
+    CHECK(p.cgroup_next_read_iteration == 125);
+    CHECK(cgroup_reads_between(&p, 101, 124) == 0);
+    CHECK(cgroup_reads_between(&p, 125, 125) == 1 && p.cgroup_next_read_iteration == 155);
+
+    // A due read skipped by an earlier collection failure happens on the next collected iteration.
+    CHECK(cgroup_reads_between(&p, 157, 157) == 1 && p.cgroup_next_read_iteration == 185);
+
+    // A cgroup move without exec is picked up by the periodic read.
+    os_cgroup = "/user.slice/session-1.scope";
+    CHECK(cgroup_reads_between(&p, 158, 184) == 0);
+    CHECK(strcmp(string2str(p.cgroup_path), "/system.slice/a.service") == 0);
+    CHECK(cgroup_reads_between(&p, 185, 185) == 1);
+    CHECK(strcmp(string2str(p.cgroup_path), os_cgroup) == 0);
+
+    // A failed read clears the path, and it is retried on every iteration until it succeeds.
+    os_cgroup = NULL;
+    CHECK(cgroup_reads_between(&p, 215, 217) == 3 && !p.cgroup_path);
+    os_cgroup = "/user.slice/session-1.scope";
+    CHECK(cgroup_reads_between(&p, 218, 218) == 1 && p.cgroup_path);
+    CHECK(cgroup_reads_between(&p, 219, 244) == 0);
+
+    // A comm change (exec) arms a burst of reads, then the periodic schedule resumes.
+    global_iterations_counter = 250;
+    update_pid_comm(&p, "first");
+    CHECK(p.cgroup_burst_reads == APPS_PID_CGROUP_BURST_READS);
+    CHECK(cgroup_reads_between(&p, 250, 252) == APPS_PID_CGROUP_BURST_READS && !p.cgroup_burst_reads);
+    CHECK(cgroup_reads_between(&p, 253, 274) == 0);
+    update_pid_comm(&p, "first");
+    CHECK(!p.cgroup_burst_reads);
+    update_pid_comm(&p, "second");
+    CHECK(p.cgroup_burst_reads == APPS_PID_CGROUP_BURST_READS);
+
+    // The bound is in seconds: every 3 iterations at update_every 10, every iteration above 30 seconds.
+    p.cgroup_burst_reads = 0;
+    update_every = 10;
+    CHECK(cgroup_reads_between(&p, 300, 300) == 1 && p.cgroup_next_read_iteration == 302);
+    CHECK(cgroup_reads_between(&p, 301, 310) == 3);
+    update_every = 45;
+    CHECK(cgroup_reads_between(&p, 311, 315) == 5);
+    update_every = 1;
+
+    string_freez(p.cgroup_path);
+    clear_identity(&p);
+    os_cgroup = NULL;
+    return true;
+}
+
+static bool test_cgroup_refresh_spread(void) {
+    struct pid_stat processes[300] = {0};
+    update_every = 1;
+    os_cgroup = "/system.slice/b.service";
+
+    // PIDs first seen together are spread over the refresh period, not read together.
+    global_iterations_counter = 1;
+    for(size_t i = 0; i < 300; i++) {
+        processes[i].pid = 1000 + i;
+        apps_pid_cgroup_refresh(&processes[i], NULL);
+    }
+    for(global_iterations_counter = 2; global_iterations_counter <= 31; global_iterations_counter++) {
+        cgroup_reads = 0;
+        for(size_t i = 0; i < 300; i++)
+            apps_pid_cgroup_refresh(&processes[i], NULL);
+        CHECK(cgroup_reads == 10);
+    }
+    for(size_t i = 0; i < 300; i++)
+        string_freez(processes[i].cgroup_path);
+    os_cgroup = NULL;
+    return true;
+}
+
+static bool collect_at(struct pid_stat *p, size_t iteration) {
+    global_iterations_counter = iteration;
+    p->read = false;
+    return incrementally_collect_data_for_pid_stat(p, NULL) == 1;
+}
+
+static bool test_cgroup_refresh_collection(void) {
+    struct pid_stat p = {.pid = 65};
+    int saved_file_charts = enable_file_charts;
+    enable_file_charts = CONFIG_BOOLEAN_NO;
+    update_every = 1;
+    cgroup_reads = 0;
+    os_cgroup = "/system.slice/c.service";
+
+    CHECK(collect_at(&p, 100) && cgroup_reads == 1);
+    for(size_t i = 101; i <= 124; i++)
+        CHECK(collect_at(&p, i));
+    CHECK(cgroup_reads == 1);
+
+    // A failed status read returns before the due cgroup read; the next collected iteration catches up.
+    os_status_ok = false;
+    CHECK(!collect_at(&p, 125) && cgroup_reads == 1);
+    os_status_ok = true;
+    CHECK(collect_at(&p, 126) && cgroup_reads == 2 && p.cgroup_next_read_iteration == 155);
+
+    // The same for a failed stat read.
+    os_stat_ok = false;
+    CHECK(!collect_at(&p, 155) && cgroup_reads == 2);
+    os_stat_ok = true;
+    CHECK(collect_at(&p, 156) && cgroup_reads == 3);
+
+    string_freez(p.cgroup_path);
+    enable_file_charts = saved_file_charts;
+    os_cgroup = NULL;
+    return true;
+}
+
 int main(void) {
     apps_managers_and_aggregators_init();
+    if(!test_cgroup_refresh_schedule() || !test_cgroup_refresh_spread() || !test_cgroup_refresh_collection())
+        return 1;
+
     if(!test_refresh_schedule() || !test_staggering_and_initial_failure() ||
        !test_failed_read_after_name_change() || !test_empty_read_clears_cmdline() ||
        !test_empty_identity() || !test_literal_parentheses() || !test_derived_metadata() || !test_inherited_assignments())

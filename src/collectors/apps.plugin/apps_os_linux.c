@@ -823,11 +823,17 @@ bool apps_os_read_pid_status_linux(struct pid_stat *p, void *ptr __maybe_unused)
 }
 
 /* REQUIRES apps_pids_mutex held by caller; MUST NOT lock apps_pids_mutex itself. */
-static bool apps_os_pid_cgroup_fail(struct pid_stat *p, int error)
+static void apps_os_pid_cgroup_clear(struct pid_stat *p)
 {
     apps_cgroups_lookup_unlink_pid(p);
     string_freez(p->cgroup_path);
     p->cgroup_path = NULL;
+}
+
+/* REQUIRES apps_pids_mutex held by caller; MUST NOT lock apps_pids_mutex itself. */
+static bool apps_os_pid_cgroup_fail(struct pid_stat *p, int error)
+{
+    apps_os_pid_cgroup_clear(p);
     errno = error;
     return false;
 }
@@ -1177,6 +1183,11 @@ bool apps_os_read_pid_stat_linux(struct pid_stat *p, void *ptr __maybe_unused) {
     pid_incremental_cpu(stat, PDF_CUTIME,  str2kernel_uint_t(fields[15]));
     pid_incremental_cpu(stat, PDF_CSTIME,  str2kernel_uint_t(fields[16]));
     p->values[PDF_THREADS] = (int32_t) str2uint32_t(fields[19], NULL);
+    if(unlikely(p->starttime != birth)) {
+        // A new process instance (first sight or PID reuse): the cached cgroup belongs to the previous one.
+        apps_os_pid_cgroup_clear(p);
+        p->cgroup_burst_reads = APPS_PID_CGROUP_BURST_READS;
+    }
     p->starttime = birth;
     kernel_uint_t collected_starttime = p->starttime / system_hz;
     p->values[PDF_UPTIME] = (system_uptime_secs > collected_starttime)?(system_uptime_secs - collected_starttime):0;

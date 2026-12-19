@@ -46,6 +46,14 @@ bool apps_update_scoped_pid_comm(struct pid_stat *p, const char *comm) {
 }
 #endif
 
+static unsigned cgroup_unlinks;
+
+void apps_cgroups_lookup_unlink_pid(struct pid_stat *p) {
+    if(p->cgroup_cache)
+        cgroup_unlinks++;
+    p->cgroup_cache = NULL;
+}
+
 #define CHECK(condition) do { if(!(condition)) { \
     fprintf(stderr, "%s:%d: %s\n", __func__, __LINE__, #condition); return false; \
 } } while(0)
@@ -55,6 +63,49 @@ static void stat_fixture(char *buf, size_t size, const char *comm, size_t count)
     for(size_t field = 3; field < count; field++)
         len += snprintf(buf + len, size - len, " %zu", field);
     snprintf(buf + len, size - len, "\n");
+}
+
+static bool write_stat_birth(FILE *fp, uint64_t birth) {
+    char buf[4096];
+    size_t len = snprintf(buf, sizeof(buf), "123 (worker) S");
+    for(size_t field = 3; field < 22; field++)
+        len += snprintf(buf + len, sizeof(buf) - len, " %" PRIu64, field == 21 ? birth : (uint64_t)field);
+    snprintf(buf + len, sizeof(buf) - len, "\n");
+    rewind(fp);
+    return ftruncate(fileno(fp), 0) == 0 && fputs(buf, fp) >= 0 && fflush(fp) == 0;
+}
+
+static bool test_new_instance_clears_cgroup(void) {
+    FILE *fp = tmpfile();
+    CHECK(fp);
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/self/fd/%d", fileno(fp));
+    struct cgroup_lookup_entry *cache = (struct cgroup_lookup_entry *)&cgroup_unlinks;
+    struct pid_stat p = {.pid = 123, .stat_filename = path, .stat_collected_usec = 2 * USEC_PER_SEC,
+                         .last_stat_collected_usec = USEC_PER_SEC};
+    cgroup_unlinks = 0;
+
+    // First sight arms the burst of cgroup reads.
+    CHECK(write_stat_birth(fp, 500));
+    CHECK(apps_os_read_pid_stat_linux(&p, NULL));
+    CHECK(p.starttime == 500 && !p.cgroup_path && p.cgroup_burst_reads == APPS_PID_CGROUP_BURST_READS);
+
+    // The same process keeps its cached cgroup and does not re-arm the burst.
+    p.cgroup_path = string_strdupz("/system.slice/old.service");
+    p.cgroup_cache = cache;
+    p.cgroup_burst_reads = 0;
+    CHECK(apps_os_read_pid_stat_linux(&p, NULL));
+    CHECK(p.cgroup_path && p.cgroup_cache == cache && !p.cgroup_burst_reads && !cgroup_unlinks);
+
+    // A reused PID (new start time) drops the previous process' cgroup and metadata link before anything else can fail.
+    CHECK(write_stat_birth(fp, 900));
+    CHECK(apps_os_read_pid_stat_linux(&p, NULL));
+    CHECK(p.starttime == 900 && !p.cgroup_path && !p.cgroup_cache && cgroup_unlinks == 1);
+    CHECK(p.cgroup_burst_reads == APPS_PID_CGROUP_BURST_READS);
+
+    string_freez(p.comm_orig);
+    CHECK(fclose(fp) == 0);
+    return true;
 }
 
 static bool test_names(void) {
@@ -220,7 +271,8 @@ static bool test_live_scope_identity(void) {
 #endif
 
 int main(void) {
-    if(!test_names() || !test_invalid_records() || !test_reader() || !test_live_kernel_names())
+    if(!test_names() || !test_invalid_records() || !test_reader() || !test_live_kernel_names() ||
+       !test_new_instance_clears_cgroup())
         return 1;
 #if defined(ENABLE_PLUGIN_EBPF_DEV)
     if(!test_live_scope_identity())
