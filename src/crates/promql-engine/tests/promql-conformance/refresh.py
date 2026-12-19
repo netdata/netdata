@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from typing import Callable
@@ -109,6 +110,41 @@ def parser_cases(found, work):
     return {testdata("parser-cases.json.gz"): gzip.compress(raw, compresslevel=9, mtime=0)}
 
 
+def go_run(program, cwd, mod_cache, stdin=None):
+    """The output of `go run program` with the pinned Go, offline; the module cache serves the oracle's module."""
+    from build import scratch_root, tool_path
+
+    env = os.environ.copy()
+    env.update(GOTOOLCHAIN="local", GOPROXY="off", GOSUMDB="off", GOWORK="off", GOFLAGS="-mod=readonly",
+               GOMODCACHE=str(mod_cache), GOCACHE=str(scratch_root("go-build")))
+    done = subprocess.run([tool_path("go", env), "run", str(program)], cwd=cwd, env=env, input=stdin,
+                          capture_output=True, timeout=1800, check=False)
+    if done.returncode:
+        raise RuntimeError(f"go run {program.name} failed ({done.returncode}): {done.stderr.decode(errors='replace')}")
+    return done.stdout
+
+
+def literal_cases(found, work):
+    stored = HERE / "literal-cases.json"
+    # The requests are the stored cases' own inputs; the capture answers them again.
+    requests = [{"id": case["id"], "input": case["input"]} for case in json.loads(stored.read_bytes())["cases"]]
+    raw = go_run(HERE / "capture/literal_cases.go", HERE / "oracle", found["go"]["modcache"],
+                 json.dumps(requests).encode())
+    return {stored: (json.dumps(json.loads(raw), indent=2) + "\n").encode()}
+
+
+def unicode_print_ranges(found, work):
+    stored = CRATE / "src/frontend/unicode.rs"
+    data = json.loads(go_run(HERE / "capture/go_tables.go", HERE / "capture", found["go"]["modcache"]))
+    if (data["go_version"], data["unicode_version"]) != ("go1.27.1", "17.0.0"):
+        raise ValueError("unexpected Go or Unicode version")
+    # The function above the table is written by hand; only the table is generated.
+    text, table = stored.read_text(), "const PRINT_RANGES: &[(u32, u32)] = &[\n"
+    head = text[:text.index(table) + len(table)]
+    return {stored: (head + "".join(f"    (0x{low:x}, 0x{high:x}),\n" for low, high in data["print_ranges"])
+                     + "];\n").encode()}
+
+
 def nesting(found, work):
     import netdata_nesting
 
@@ -169,6 +205,8 @@ REFRESHES = [
             "src/frontend/regex_unicode.rs and src/frontend/regex_normalization_data.rs"),
     Refresh("api-limits", api_limits, "tests/promql-conformance/api-limit-original.json"),
     Refresh("parser-cases", parser_cases, "parser-cases.json.gz (test data)", testdata=True),
+    Refresh("literal-cases", literal_cases, "tests/promql-conformance/literal-cases.json"),
+    Refresh("unicode-print-ranges", unicode_print_ranges, "the PRINT_RANGES table of src/frontend/unicode.rs"),
     Refresh("nesting", nesting, "netdata-nesting-capture.json.gz (test data); prints the digests it names",
             testdata=True, compare=compare_nesting, written=print_constants),
 ]
