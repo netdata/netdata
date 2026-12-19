@@ -10,7 +10,6 @@ from parser import difference
 from regex_reference import load
 from verdict import Verdict
 
-HERE = Path(__file__).resolve().parent
 
 
 def check(capture, binary, *, output):

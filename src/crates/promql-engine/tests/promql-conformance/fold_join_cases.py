@@ -181,17 +181,3 @@ def cases():
         for function in FUNCTIONS:
             output.append(_function(case, function))
     return output
-
-
-def candidate_packets(inputs, page_size):
-    from cursor_calls import candidate_packets as ordinary_packets
-
-    groups, packets = ordinary_packets(inputs, page_size)
-    requests = {case["request"]["id"]: case["request"] for case in inputs}
-    for packet in packets:
-        if packet.get("op") == "dataset":
-            continue
-        request = requests[packet["id"]]
-        if "delayed_name_removal" in request:
-            packet["delayed_name_removal"] = request["delayed_name_removal"]
-    return groups, packets

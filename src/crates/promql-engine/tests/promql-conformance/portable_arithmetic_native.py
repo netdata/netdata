@@ -8,18 +8,6 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def histogram(state):
-    return {
-        name: state[name]
-        for name in ('count', 'sum', 'schema', 'zero_count', 'zero_threshold', 'positive_spans', 'negative_spans')
-    } | {
-        'reset_hint': state['hint'],
-        'positive_buckets': state['positive'],
-        'negative_buckets': state['negative'] or None,
-        'custom_values': state['custom'] or None,
-    }
-
-
 def state(hist):
     if hist is None:
         return None

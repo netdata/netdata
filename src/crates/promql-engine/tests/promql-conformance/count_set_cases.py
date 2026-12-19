@@ -58,38 +58,3 @@ def requests(groups, page):
         yield {"id": operation, "dataset_id": identity, "expression": expression(operation).encode().hex(),
                "profile": "server-default", "mode": "range", "start_ms": 3600000,
                "end_ms": 4500000, "step_ms": 30000}
-
-
-def normalized(rows):
-    return sorted(rows, key=lambda row: tuple((label["name"], label["value"]) for label in row["labels"]))
-
-
-def expected(data, operation):
-    """Independent membership/count calculation for this synthetic fixture."""
-    if operation not in OPERATIONS:
-        raise ValueError(operation)
-    output = {}
-    for timestamp in range(3600000, 4500001, 30000):
-        left, right = {}, {}
-        for row in data["series"]:
-            group = tuple((label["name"], label["value"]) for label in row["labels"]
-                          if bytes.fromhex(label["name"]) not in (b"__name__", b"instance"))
-            if any(timestamp - 3600000 < point["time_ms"] <= timestamp and point["float"] != STALE
-                   for point in row["points"]):
-                left[group] = left.get(group, 0) + 1
-            latest = next((point for point in reversed(row["points"]) if point["time_ms"] <= timestamp), None)
-            if latest and latest["time_ms"] >= timestamp - 300000 and latest["float"] != STALE:
-                right[group] = right.get(group, 0) + 1
-        if operation == "left":
-            selected = left
-        elif operation == "right":
-            selected = right
-        elif operation == "or":
-            selected = {**right, **left}
-        else:
-            selected = {key: value for key, value in left.items() if (key in right) == (operation == "and")}
-        for group, value in selected.items():
-            output.setdefault(group, []).append({"time_ms": timestamp, "kind": "float", "float": bits(float(value))})
-    return [{"labels": [{"name": key, "value": value} for key, value in group], "points": points}
-            for group, points in sorted(output.items())]
-

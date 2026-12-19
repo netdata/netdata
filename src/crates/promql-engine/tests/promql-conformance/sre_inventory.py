@@ -12,7 +12,6 @@ import tempfile
 import yaml
 from build import scratch_root
 
-HERE = Path(__file__).resolve().parent
 INFRA_COMMIT = "05c9aa6d5bf38e2c5064df83845b0cc16e7cb483"
 ALERTS = "aws/common/eks-resources/monitoring/prometheus/alerts.hcl"
 SLOS = "aws/common/eks-resources/monitoring/slos/output/thanos/ruler.yaml"

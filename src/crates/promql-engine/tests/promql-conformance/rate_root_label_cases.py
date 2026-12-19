@@ -3,8 +3,6 @@ import base64
 from copy import deepcopy
 from mapped_fold_label_cases import cases as previous
 
-FUNCTIONS = ('rate', 'increase', 'delta', 'irate', 'idelta')
-
 
 def cases():
     seed = previous()

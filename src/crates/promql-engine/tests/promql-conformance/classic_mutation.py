@@ -11,7 +11,6 @@ from classic import compare_outcomes
 from classic_reference import load
 from histogram import kernel_verdict
 
-HERE = Path(__file__).resolve().parent
 
 
 def quantile_runs(original):

@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from capture import BUILTIN_OPTIONS, HERE, source_commands, validate_evaluation
+from capture import BUILTIN_OPTIONS, source_commands, validate_evaluation
 from build import scratch_root
 
 

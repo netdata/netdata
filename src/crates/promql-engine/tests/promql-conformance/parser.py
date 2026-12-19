@@ -9,7 +9,6 @@ from build import directory
 from capture import validate_frontend
 from verdict import Verdict
 
-HERE = Path(__file__).resolve().parent
 
 
 def difference(expected, actual):
