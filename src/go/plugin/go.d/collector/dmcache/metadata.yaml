@@ -35,7 +35,8 @@ modules:
         auto_detection:
           description: ""
         limits:
-          description: ""
+          description: |
+            If two device names produce the same chart ID, such as `vg.cache` and `vg_cache`, Netdata reports only one device and logs a warning. The `device` label identifies which device the charts show. To monitor both, use names that differ by more than dots and underscores.
         performance_impact:
           description: ""
     setup:

@@ -7,10 +7,12 @@ package dmcache
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type dmCacheDevice struct {
@@ -30,81 +32,57 @@ type dmCacheDevice struct {
 	dirtyBlocks           int64
 }
 
-func (c *Collector) collect() (map[string]int64, error) {
-	bs, err := c.exec.cacheStatus()
+func (c *Collector) readDevices(ctx context.Context) (map[string]*dmCacheDevice, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	data, err := c.exec.cacheStatus()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("dmsetup cache status: %w", err)
 	}
 
-	mx := make(map[string]int64)
-
-	if err := c.collectCacheStatus(mx, bs); err != nil {
-		return nil, err
-	}
-
-	return mx, nil
-}
-
-func (c *Collector) collectCacheStatus(mx map[string]int64, data []byte) error {
-	var devices []*dmCacheDevice
-
+	devices := make(map[string]*dmCacheDevice)
 	sc := bufio.NewScanner(bytes.NewReader(data))
-
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
 			continue
 		}
-
 		dev, err := parseDmsetupStatusLine(line)
 		if err != nil {
-			return fmt.Errorf("malformed dmsetup status line: %v ('%s')", err, line)
+			return nil, fmt.Errorf("malformed dmsetup status line: %w", err)
 		}
 
-		devices = append(devices, dev)
-	}
-
-	seen := make(map[string]bool)
-
-	for _, dev := range devices {
-		seen[dev.name] = true
-
-		if !c.devices[dev.name] {
-			c.devices[dev.name] = true
-			c.addDeviceCharts(dev.name)
+		// Names such as vg.cache and vg_cache share a chart ID. Keep the existing
+		// device, or the first one seen, so the planner never sums their readings.
+		suffix := deviceChartSuffix.Replace(dev.name)
+		if other := devices[suffix]; other != nil && other.name != dev.name {
+			c.Limit("dmcache:device-name-collision", 1, time.Hour).Warningf(
+				"dm-cache devices %q and %q share a chart ID, reporting only one", other.name, dev.name)
+			if current := c.metrics[suffix]; current == nil || current.name != dev.name {
+				continue
+			}
 		}
-
-		px := fmt.Sprintf("dmcache_device_%s_", dev.name)
-
-		const sectorSize = 512
-		metaMul := dev.metaBlockSizeSectors * sectorSize
-		cacheMul := dev.cacheBlockSizeSectors * sectorSize
-
-		mx[px+"metadata_free_bytes"] = (dev.metaTotalBlocks - dev.metaUsedBlocks) * metaMul
-		mx[px+"metadata_used_bytes"] = dev.metaUsedBlocks * metaMul
-		mx[px+"cache_free_bytes"] = (dev.cacheTotalBlocks - dev.cacheUsedBlocks) * cacheMul
-		mx[px+"cache_used_bytes"] = dev.cacheUsedBlocks * cacheMul
-		mx[px+"read_hits"] = dev.readHits
-		mx[px+"read_misses"] = dev.readMisses
-		mx[px+"write_hits"] = dev.writeHits
-		mx[px+"write_misses"] = dev.writeMisses
-		mx[px+"demotions_bytes"] = dev.demotionsBlocks * cacheMul
-		mx[px+"promotions_bytes"] = dev.promotionsBlocks * cacheMul
-		mx[px+"dirty_bytes"] = dev.dirtyBlocks * cacheMul
+		devices[suffix] = dev
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("read dmsetup status: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
-	for dev := range c.devices {
-		if !seen[dev] {
-			delete(c.devices, dev)
-			c.removeDeviceCharts(dev)
+	// Bound instruments live only as long as their device is present.
+	next := make(map[string]*deviceMetrics, len(devices))
+	for suffix, dev := range devices {
+		m := c.metrics[suffix]
+		if m == nil || m.name != dev.name {
+			m = newDeviceMetrics(c.store, dev.name)
 		}
+		next[suffix] = m
 	}
-
-	if len(devices) == 0 {
-		return errors.New("no dm-cache devices found")
-	}
-
-	return nil
+	c.metrics = next
+	return devices, nil
 }
 
 func parseDmsetupStatusLine(line string) (*dmCacheDevice, error) {

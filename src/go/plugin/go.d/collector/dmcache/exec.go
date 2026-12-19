@@ -15,13 +15,6 @@ type dmsetupCli interface {
 	cacheStatus() ([]byte, error)
 }
 
-func newDmsetupExec(timeout time.Duration, log *logger.Logger) *dmsetupExec {
-	return &dmsetupExec{
-		Logger:  log,
-		timeout: timeout,
-	}
-}
-
 type dmsetupExec struct {
 	*logger.Logger
 

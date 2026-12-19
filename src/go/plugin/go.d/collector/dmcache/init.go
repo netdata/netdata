@@ -4,8 +4,9 @@
 
 package dmcache
 
-func (c *Collector) initDmsetupCLI() (dmsetupCli, error) {
-	dmsetup := newDmsetupExec(c.Timeout.Duration(), c.Logger)
-
-	return dmsetup, nil
+func (c *Collector) initDmsetupCLI() dmsetupCli {
+	return &dmsetupExec{
+		Logger:  c.Logger,
+		timeout: c.Timeout.Duration(),
+	}
 }
