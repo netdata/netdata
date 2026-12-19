@@ -21,7 +21,7 @@ boolean comparisons, rates, temporal functions and subqueries all run against re
 
 ## Import and use
 
-1. Install the PromQL-enabled branch using [the installation guide](../GETTING_STARTED.md).
+1. Install a PromQL-enabled Agent using [the installation guide](../GETTING_STARTED.md).
 2. Add a Prometheus datasource pointing to the Agent or Parent. Use POST and the collection interval of the source
    data; the playground uses 1s. For counters with historical negative presentation, add `options=absolute` to the
    datasource's custom query parameters. Provisioned datasources require the same setting under
@@ -46,7 +46,7 @@ complete vector/matrix row encodings. The latter preserves duplicates, labels, t
 it separates row order from content without discarding the original ordering check. Scalar/string order remains
 unchanged. Older captures containing only `result_sha256` cannot distinguish reordering from changed contents.
 Use private compressed complete-response captures when diagnosing a mismatch; counts and hashes alone cannot
-reconstruct absent historical values. See [the findings](FINDINGS.md) for the current comparison limitations.
+reconstruct absent historical values.
 
 For before/after diagnosis, pass `--responses` with an existing private scratch directory. Each completed JSON
 response, including a PromQL error response, is saved as a separate mode-0600 gzip file; its filename, sizes and
@@ -55,18 +55,8 @@ keep them private and out of Git. Per-request latency excludes archival work, wh
 use the same capture setting on both sides. An archival failure stops the run. This option cannot recover response
 values omitted by historical captures.
 
-Metric titles, types and native units are now available through `/api/v1/metadata`, including Grafana’s datasource
-proxy. [Live metadata measurements](metadata-descriptions-live.json) record exact-name and full-catalogue latency,
-four-client requests and continuing reception. The [zero-limit follow-up](metadata-zero-limit-live.json) reduces
-`limit=0` median latency from 2.35 seconds to 91 ms by omitting intermediate output preparation. Contexts traversal
-remains active. The subsequent [buffered-key follow-up](metadata-buffered-keys-live.json) reduces full-catalogue
-median latency from 2.48 to 0.76 seconds and `limit=1` from 2.44 to 0.73 seconds. All serial response digest sets
-match; four concurrent full-catalogue requests finish in 1.05 seconds as a batch. These are warm playground
-measurements with uncontrolled caches and live data; positive limits still traverse and sort the complete catalogue.
-
-The latest [journal lookup replay](journal-order-live.json) covers all 360 retained requests. Nine long-history
-requests still time out, unchanged by the missing-data correction; all short/concurrent and instant cohorts complete.
-These dashboards remain an optimization workload, not a claim that every expression is fast at every retention range.
+Metric titles, types and native units are available through `/api/v1/metadata`, including Grafana’s datasource
+proxy.
 
 The default is 15 minutes, with a 30-second minimum panel interval and 1-minute refresh. These are dashboard settings,
 not new engine resource limits. Empty series remain empty; no expression substitutes zero for unavailable data.
@@ -85,7 +75,7 @@ Native MiB, GiB, KiB/s and decimal kbit/s magnitudes are retained without additi
 Application I/O writes are presentation-negated gauges, so their panel uses `abs()` for positive display. Historical
 network/disk counters need `options=absolute` **before counter reconstruction and rate evaluation**. Applying
 `abs(rate(...))` afterwards cannot repair false counter-reset detection. This option leaves gauges unchanged.
-New counter pages already reconstruct positive values. See [storage semantics](../../../src/web/api/promql/README.md#storage-semantics)
+New counter pages already reconstruct positive values. See [retained-data behavior](../../../src/web/api/promql/README.md#retained-data-behavior)
 for the remaining limitations of historical and coarse-tier reconstruction.
 
 Fleet network totals are not formed by summing physical and virtual interface charts together. Host and chart identity
@@ -106,63 +96,10 @@ and can otherwise disagree with the trend ranking. Summary totals retain their e
 Freshness only describes hosts whose samples remain within lookback; absence does not mean healthy. Threshold counts
 are examples of expressions, not installed alert rules.
 
-## Qualification and findings
-
-The initial live serial cohort on Netdata `7f0a1e1a3a` exercised all 36 panels at 15 minutes and 18 range panels at 6 hours,
-plus five scoped metadata operations. Explicit counter normalization was used for direct API qualification.
-
-- 57 of 59 requests succeeded with nonempty results.
-- Two 6-hour application top-10 CPU/RSS trend requests exceeded an explicit 25-second deadline. The corresponding
-  15-minute queries succeeded in about 8–11 seconds. These are retained measurements of the original per-step ranking queries; the fixed-membership revision below
-  is qualified separately.
-- The 6-hour fleet RAM-ratio query took about 19 seconds. These are live observations during collection/replication,
-  not isolated benchmarks or latency guarantees.
-- Scoped host/application/device values, label names and series discovery took about 0.16–0.23 seconds in that cohort.
-  This does not qualify unfiltered fleet-wide label discovery.
-- That initial binary exposed only timings and sample counts through `stats=all`. The optional resource extension
-  described below now exposes evaluation memory and work. Process RSS and shared DBengine charts still cannot
-  provide precise per-query attribution.
-
-A separate four-request concurrent Grafana-backend cohort passed all 26 panels in the Fleet, Host Resources and
-Applications dashboards at 15 minutes, with nonempty frames. Whole-process Netdata RSS ranged from about 2,171 to
-2,180 MiB during a 60-second observation window with collection and replication active. That change includes shared
-caches and other activity; it is not a measurement of query-owned allocations.
-
-The dashboards preserve these expressions so they remain useful regression workloads. A successful dashboard does
-not establish full PromQL compatibility, complete retained history or production capacity for every query shape.
-
-After activating the documented datasource option, all ten Storage & Network panels passed Grafana-backend checks.
-Browser testing also exposed and corrected generic variable-formatting errors for mount paths; direct API substitutions
-alone did not exercise that layer. The four dashboards use the Prometheus datasource's default variable interpolation.
-
-
-## Fixed-ranking deployment
-
-The VM runs the engine from `00e7704947`, installed through the existing helper with configuration and retained data
-preserved. Both services are active; 24 hosts remain available and local/replicated timestamps advance. The saved
-Applications dashboard now shows fixed end-of-range top-ten histories, with CPU/RSS bars using the same aligned
-endpoint. The host/application filters, native units and real source gaps are preserved.
-
-- All eight direct trend checks (four panels at 15 minutes and 6 hours) match the complete unranked histories filtered
-  by the endpoint ranking. Fifteen-minute requests at 30-second steps took 2.68–5.28 seconds; six-hour requests at
-  five-minute steps took 7.46–13.13 seconds. The previous fixed-ranking expressions hit 25-second deadlines.
-- All ten panels pass the four-request concurrent Grafana backend check. Browser checks pass with all applications
-  and with two dotted application names selected. CPU/RSS bars are sorted by their endpoint values.
-- The actual six-hour browser request uses **one-minute steps**. Its four concurrent trends completed in
-  **15.64–28.73 seconds**. Longer-range latency remains a limitation; the coarser serial measurements above are not
-  representative of this heavier browser workload. These are live observations during collection, not guarantees.
-- Separate Grafana endpoint checks at 15 minutes and 6 hours show exact CPU/RSS bar/trend label and value equality.
-  Small selections use bounded bar text/height and a zero baseline for readable physical-value comparisons.
-
-The core's [qualification record](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/fixed-ranking-qualification.json)
-binds both optimized profiles, 2,784 reference comparisons, read-failure checks and native C/C++ callers. Its synthetic
-read/time savings and query-memory measurements do not measure live per-query RAM. No storage format, collection,
-interpolation or configured query limit changed.
-
-
 ## Practical fleet workload catalogue
 
-Read the [measured findings and next priorities](FINDINGS.md) before treating the expanded suite as a production-capacity claim.
+The dashboards preserve their expressions so they remain useful regression workloads. A successful dashboard does
+not establish full PromQL compatibility, complete retained history or production capacity for every query shape.
 
 The twelve dashboards contain **136 panel expressions**. The original four dashboards remain regression workloads;
 [workloads.py](workloads.py) generates the eight expanded dashboards and [workload-catalogue.json](workload-catalogue.json).
@@ -234,20 +171,15 @@ first-pass and repeated live measurements are not claimed isolated cold-cache or
 
 ## Frozen baseline workload
 
-Run `python3 baseline.py` in this directory to print the 360 historical requests, their nine cohorts and the additional qualification cases. The original runner submitted each repeat in catalogue order and recorded requests as they finished. The manifest restores submission order from the hash-bound catalogue. It freezes executed templates, rate windows and endpoint modes. Two historical expressions placed `offset 1h` inside a host regex. Their four requests returned empty and provide no offset coverage. The earlier capture had 66 timeouts across 33 panels. The later capture had nine across five. The generator verifies both compressed and uncompressed capture hashes. `--end UNIX_SECONDS` moves the clocks while preserving each original duration and step.
+Run `python3 baseline.py` in this directory to print the 360 historical requests, their nine cohorts and the additional qualification cases. The original runner submitted each repeat in catalogue order and recorded requests as they finished. The manifest restores submission order from the hash-bound catalogue. It freezes executed templates, rate windows and endpoint modes. Two historical expressions placed `offset 1h` inside a host regex. Their four requests returned empty and provide no offset coverage. The manifest reads two recorded captures that stay in this directory as its inputs: `practical-measurements.jsonl.gz`, the original submission, and `journal-order-after-measurements.jsonl.gz`, the reference capture whose nine timeouts select the timeout-panel extracts. The generator verifies both compressed and uncompressed capture hashes. `--end UNIX_SECONDS` moves the clocks while preserving each original duration and step.
 
 Run a cohort through `measure.py --baseline-cohort NAME --url URL --output NEW.jsonl.gz`. Supply the recorded number of distinct `--host` arguments for host or group scope. Use the same `--end` and hosts on both measured sides. `--plan` prints the bound plan without making requests. The cohort fixes the selectors, endpoint, scope, repeats, concurrency and deadline. Its output records the manifest and host-selection digests. Each completed HTTP response records its transaction ID so private plan and memory receipts can be joined even when body capture is disabled. Separate comparisons must establish dataset, metadata, tier/span and counter-basis identity. For a reference that times out, repeat the same cohort with `--reference-deadline SECONDS` and a new output file. Its plan records `reference_only`, the original deadline and the extended deadline. Use that result to check values. Keep the original run for timing and timeout counts.
 
 `leaves-*` includes the designated plain selector, rate, constructed average and timeout-panel extracts. Subquery extracts use the parent evaluator's aligned child grid and strict lower boundary. One seven-day extract has 20,170 evaluations. It exercises Netdata's public range endpoint beyond the pinned Prometheus HTTP limit of 11,000 steps (11,001 inclusive grid positions). `tier-count` is the pre-registered exact-count candidate. `controls` includes an input-free constant, the selective PostgreSQL metric selector and a broad matcher with a deliberately absent dimension. `controls-host` reads a single host's used-RAM selector. For storage controls, `control_exercised` requires a nonempty answer and fetched samples. For the broad metadata reference it requires an empty answer and positive metrics visited. These cases are additional to the 360. The control cohort writes the IDs of unmet controls and exits unsuccessfully if a case skips its intended work. A changed prefilter can legitimately avoid traversal on the candidate. Use the matched reference and result to document that change.
 
-Two completing requests provide three historical memory controls. The instant
-applications ranking reached 18,637,800 bytes in `providerHeld` and 36,656,948
-bytes in `workspace` in 6.9 seconds. Its range counterpart reached 40,551,182 bytes
-in 23.1 seconds and remains in the 360 as a stress case. The short fleet
-applications panel reached 160,990 bytes in `result`. The 24-hour service CPU request timed
-out after 25 seconds at 20,756,138 bytes in `providerHeld`. Record that
-observation as partial. Whole-request peaks for a timeout case require completed
-reference runs on both sides under the same extended deadline. Keep the original
+The manifest's `memory_controls` names three requests that completed in the reference capture, with their
+recorded peak bytes in one memory category each. Record a timeout case's peak as partial. Whole-request peaks for a
+timeout case require completed reference runs on both sides under the same extended deadline. Keep the original
 deadline for the 360-request latency gate. For new runs `semantic_sha256` covers the entire response envelope,
-including ordering and diagnostic text, with timing and resource statistics
-removed. A transport failure has no comparable result digest.
+including ordering and diagnostic text, with timing and resource statistics removed. A transport failure has no
+comparable result digest.
