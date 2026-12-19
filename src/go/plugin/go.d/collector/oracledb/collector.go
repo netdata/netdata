@@ -49,6 +49,9 @@ type Collector struct {
 	db         *sql.DB
 	funcRouter funcapi.MethodHandler
 
+	// sysMetricsQuery reads the system metrics of the job's container. The first poll chooses it.
+	sysMetricsQuery string
+
 	// probe is what Check read. The first successful poll charts its wait classes and tablespaces even when it
 	// does not read them itself.
 	probe *snapshot

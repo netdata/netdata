@@ -30,7 +30,9 @@ WHERE
         'parse count (total)',
         'execute count',
         'user commits',
-        'user rollbacks'
+        'user rollbacks',
+        'gc blocks corrupt',
+        'gc blocks lost'
     )
 `
 
@@ -51,6 +53,8 @@ var sysStatFields = map[string]string{
 	"execute count":              "executes",
 	"user commits":               "commits",
 	"user rollbacks":             "rollbacks",
+	"gc blocks corrupt":          "gc_blocks_corrupted",
+	"gc blocks lost":             "gc_blocks_lost",
 }
 
 func (c *Collector) collectSysStat(ctx context.Context, s *snapshot) error {

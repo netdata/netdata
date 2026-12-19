@@ -15,3 +15,5 @@ parse count (total)				|		    1251128
 execute count					|		    4066130
 sorts (memory)					|		     220071
 sorts (disk)					|			  0
+gc blocks lost					|			0
+gc blocks corrupt				|			0

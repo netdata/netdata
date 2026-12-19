@@ -22,9 +22,11 @@ SELECT
         -- For PERMANENT tablespaces: allocated - free
         WHEN ts.contents = 'PERMANENT' THEN 
             COALESCE(df_all.allocated_bytes, 0) - COALESCE(fs.free_bytes, 0)
-        -- For UNDO tablespaces: sum of UNDO segments
-        WHEN ts.contents = 'UNDO' THEN 
-            COALESCE(us.used_bytes, 0)
+        -- For UNDO tablespaces: undo that new transactions cannot reuse. Expired undo is free to reuse, and
+        -- unexpired undo too unless the tablespace guarantees retention.
+        WHEN ts.contents = 'UNDO' THEN
+            COALESCE(ue.active_bytes, 0)
+            + CASE WHEN ts.retention = 'GUARANTEE' THEN COALESCE(ue.unexpired_bytes, 0) ELSE 0 END
         -- For TEMPORARY tablespaces: use v$temp_space_header
         WHEN ts.contents = 'TEMPORARY' THEN 
             COALESCE(tu.used_bytes, 0)
@@ -72,15 +74,15 @@ FROM
         FROM dba_free_space
         GROUP BY tablespace_name
     ) fs ON ts.tablespace_name = fs.tablespace_name
-    -- Used space for UNDO tablespaces
+    -- Undo extents by status for UNDO tablespaces
     LEFT JOIN (
-        SELECT 
+        SELECT
             tablespace_name,
-            SUM(bytes) AS used_bytes
-        FROM dba_segments
-        WHERE segment_type LIKE 'UNDO%'
+            SUM(CASE WHEN status = 'ACTIVE' THEN bytes ELSE 0 END) AS active_bytes,
+            SUM(CASE WHEN status = 'UNEXPIRED' THEN bytes ELSE 0 END) AS unexpired_bytes
+        FROM dba_undo_extents
         GROUP BY tablespace_name
-    ) us ON ts.tablespace_name = us.tablespace_name
+    ) ue ON ts.tablespace_name = ue.tablespace_name
     -- Used space for TEMPORARY tablespaces
     LEFT JOIN (
         SELECT 
