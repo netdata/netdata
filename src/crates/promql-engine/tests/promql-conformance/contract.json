@@ -5,8 +5,8 @@
     "release": "Prometheus v3.15.0",
     "module": "github.com/prometheus/prometheus@v0.315.0",
     "commit": "5241a27fe3c6983549fccc32f6e65917408c63cd",
-    "source_manifest": "upstream-sources.json",
-    "language_catalog": "language-catalog.json"
+    "source_manifest": "data/upstream-sources.json",
+    "language_catalog": "data/language-catalog.json"
   },
   "language_target": {
     "server-default": "Complete stable grammar, types, functions, aggregations, matching and time semantics; duration expressions enabled as in the server.",
@@ -36,7 +36,7 @@
       "files": 21,
       "eval_commands": 2243,
       "profile": "upstream-tests",
-      "current_status": "All 2243 source DSL commands captured with original assertions. Fresh native candidate replay passes all 21442 generated requests in both builds at pages 1/17/1024 with no unsupported outcome, mismatch or paired bit difference in that panel. Compiled foreign expression panels and the final control/accounting follow-up are separately source-bound in https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/core-qualification.json; finite evidence is not arbitrary-input proof.",
+      "current_status": "All 2243 source DSL commands captured with original assertions. Fresh native candidate replay passes all 21442 generated requests in both builds at pages 1/17/1024 with no unsupported outcome, mismatch or paired bit difference in that panel. Compiled foreign expression panels and the final control/accounting follow-up are separately source-bound in core-qualification.json (retired; git show 62d24e4e1c:src/crates/promql-engine/tests/promql-conformance/core-qualification.json); finite evidence is not arbitrary-input proof.",
       "evaluation_variants": 21442,
       "datasets": 296,
       "capture_tool": "upstream_capture.py",
@@ -48,7 +48,7 @@
         "promql/parser/parse_test.go",
         "promql/parser/lex_test.go"
       ],
-      "current_status": "Complete unchanged lexer/string, literal, parser/profile and regex panels pass on compiled AMD64/ARM64/ARM32 in release/release-min: 135936 records. Their actual source checkpoint and the independently assessed final control/accounting follow-up are recorded separately in https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/core-qualification.json; finite evidence is not arbitrary-input proof.",
+      "current_status": "Complete unchanged lexer/string, literal, parser/profile and regex panels pass on compiled AMD64/ARM64/ARM32 in release/release-min: 135936 records. Their actual source checkpoint and the independently assessed final control/accounting follow-up are recorded separately in core-qualification.json (retired; git show 62d24e4e1c:src/crates/promql-engine/tests/promql-conformance/core-qualification.json); finite evidence is not arbitrary-input proof.",
       "lexer_cases": 157,
       "expression_cases": 356,
       "lexer_declared_failures": 52,
@@ -76,7 +76,7 @@
     "regex_accounting": "Approved option 8.C: retain the qualified matcher. Explicitly estimate opaque backend/selector-table memory; precisely account observable engine-owned buffers and borrowed pages. Disclose hidden regex temporary peaks; totals including estimates are not exact requested bytes or guaranteed bounds.",
     "enforcement": "All engine resource caps disabled for now. Caller cancellation/deadlines remain explicit.",
     "future_policy": "Device-adaptive enforcement remains a later runtime/integration design; no fixed profile or adaptive formula selected.",
-    "status": "Implemented independent Rust/C ABI4 expression runtime; finite native/foreign, ownership and C caller cohorts retain their actual source and interface versions in https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/core-qualification.json. Netdata contexts/DBengine and live API integration is implemented and qualified separately in the containing repository's tests/promql-integration/.",
+    "status": "Implemented independent Rust/C ABI5 expression runtime; finite native/foreign, ownership and C caller cohorts retain their actual source and interface versions in core-qualification.json (retired; git show 62d24e4e1c:src/crates/promql-engine/tests/promql-conformance/core-qualification.json). Netdata contexts/DBengine and live API integration is implemented and qualified separately in the containing repository's tests/promql-integration/.",
     "cooperative_control": {
       "query_walks": "Labels, validation, diagnostic formatting/merging, metadata rosters/filters, task scheduling and parenthesis projection poll existing cancellation/deadline control and record work. Compilation checks each variadic argument before enqueue.",
       "provider_failure_precedence": "An already returned provider failure keeps precedence while transporting its diagnostics; success/END callbacks poll before diagnostic conversion. Query-prefix work remains accounted while later cancellation is suppressed.",
@@ -86,7 +86,7 @@
     },
     "protocol_primitives": {
       "requests": "Additive precise instant/range requests preserve the existing millisecond API and converge into the same checked execution ownership.",
-      "parsing": "Pinned time/duration parsing and owned metric-selector parsing, matcher order, errors, spans, nonempty guard and conjunctions are exposed through Rust and ABI4.",
+      "parsing": "Pinned time/duration parsing and owned metric-selector parsing, matcher order, errors, spans, nonempty guard and conjunctions are exposed through Rust and the C ABI.",
       "formatting": "Pinned sample/scalar float and timestamp text are returned as length-delimited ASCII. The caller owns quoting, envelope JSON and HTTP parameter validation.",
       "qualification": "New source-bound protocol and precision cohorts supplement historical complete expression cohorts. The primitives do not qualify an HTTP router, live dbengine provider or response transport."
     },
@@ -143,7 +143,7 @@
       "normalize": 46
     },
     "backend": "Owned flat Go program to iterative regex-automata 0.4.16 Thompson Builder/PikeVM; regex-syntax 0.8.11 UTF-8 range encoding. No backend grammar or recursive HIR compiler.",
-    "status": "Finite source-bound byte/metadata/capture/replacement and selector qualification, plus complete pinned expression panels. RE2/Fowler/exhaustive and other independent helper suites are outside current evidence. Finite boolean-selector complete-query throughput and allocation measurements are in https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/selector-boolean-qualification.json; arbitrary-pattern performance remains unqualified."
+    "status": "Finite source-bound byte/metadata/capture/replacement and selector qualification, plus complete pinned expression panels. RE2/Fowler/exhaustive and other independent helper suites are outside current evidence. Finite boolean-selector complete-query throughput and allocation measurements are in selector-boolean-qualification.json (retired; git show 62d24e4e1c:src/crates/promql-engine/tests/promql-conformance/selector-boolean-qualification.json); arbitrary-pattern performance remains unqualified."
   },
   "initial_value_kernels": {
     "capture_tool": "histogram_capture.py",
@@ -190,7 +190,7 @@
   "histogram_fraction_and_trimming": {
     "capture_tool": "trim_capture.py",
     "comparison_tool": "trim.py",
-    "input_ledger": "trim-original-inputs.json",
+    "input_ledger": "trim-original-inputs.json.gz",
     "original_tests": 3,
     "original_cases": 180,
     "original_bucket_fractions": 7,
@@ -220,7 +220,7 @@
   "numerical_prerequisites": {
     "capture_tool": "numerical_capture.py",
     "comparison_tool": "numerical.py",
-    "input_ledger": "numerical-original-inputs.json",
+    "input_ledger": "numerical-original-inputs.json.gz",
     "reference_profile": "Go 1.27.1 linux/amd64 GOAMD64=v1, no GOEXPERIMENT; Rust 1.97.1.",
     "source_files": 113,
     "original_math_tests": 6,
@@ -251,88 +251,5 @@
     "nonadvancing_merge": "Approved 11.A: changes()/resets() return a specific execution error when the reached float/histogram merge has equal timestamps and the pinned source loop cannot advance. Earlier operand acquisition and errors retain precedence.",
     "label_encoding": "Approved 17.A: every materialized label name/value must be shorter than 16777216 bytes. Reject the exactly-2^24-byte upstream corrupted-length boundary. This is per-field representation validity, not enabled query resource enforcement."
   },
-  "current_native_qualification": {
-    "source_cohort": "Source/binary cohorts and the minimal control/accounting follow-up are separately identified in https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/core-qualification.json; older panels retain original attribution.",
-    "builds": [
-      "release",
-      "release-min"
-    ],
-    "page_sizes": [
-      1,
-      17,
-      1024
-    ],
-    "builtin_expression_comparisons": 128652,
-    "temporal_comparisons": 12912,
-    "temporary_store_comparisons": 504,
-    "scheduled_expression_comparisons": 1248,
-    "scheduled_strict_order_disagreements": 42,
-    "scheduled_order_disposition": "All 1248 policy-qualified complete results pass; the 42 original strict row-order differences are retained under the explicitly declared 9.A subset. Other comparisons remain exact.",
-    "count_values_comparisons": 4776,
-    "plural_selector_comparisons": 2556,
-    "matrix_native_operation_comparisons": 19374,
-    "sre_comparisons": 231540,
-    "arithmetic_comparisons": 115284,
-    "logical_bucket_width_comparisons": 192,
-    "qualification": "Complete declared pinned panels and independent assessment qualify this standalone scope; finite corpora do not prove equivalence for every possible input."
-  },
-  "current_catalog_qualification": {
-    "upstream_tests": {
-      "functions": 90,
-      "aggregations": 14,
-      "source_commands": 2243,
-      "evaluation_variants": 21442
-    },
-    "server_default": {
-      "stable_functions": 73,
-      "stable_aggregations": 12,
-      "additional_cases": 42,
-      "positive_cases": 37,
-      "disabled_optional_controls": 5,
-      "comparisons": 756,
-      "previous_41_inputs_and_results_preserved": true
-    },
-    "meaning": "Named functions/aggregations occur in actual original ASTs of successful expressions with nonempty final results. This is expression evidence, not instrumented node visitation or branch coverage. Candidate receipts and explicit source-equivalence bindings retain their actual source/binary attribution."
-  },
-  "current_compiled_frontend_qualification": {
-    "targets": [
-      "x86_64-unknown-linux-gnu",
-      "aarch64-unknown-linux-gnu",
-      "armv7-unknown-linux-gnueabihf"
-    ],
-    "builds": [
-      "release",
-      "release-min"
-    ],
-    "comparisons": 135936,
-    "lexer_string_cases_per_variant": 164,
-    "literal_cases_per_variant": 32,
-    "parser_cases_per_variant": 356,
-    "parser_option_cases_per_variant": 784,
-    "regex_cases_per_variant": 21320,
-    "strict_clippy_checks": 12,
-    "focused_duration_regressions": 12,
-    "native_unit_tests_per_build": 460,
-    "rust_1_91_production_unit_tests": 459,
-    "recorded_assessment_checkpoint": "e4c2ec86e7dd357dc7428a5ae83341dc9416d2c9"
-  },
-  "raw_input_memory_contract": "Bounded storage pages and decoder/operator state; no retained raw history/matrix. Cardinality-dependent metadata, groups, histogram payloads and owned complete output may grow. With enforcement disabled, neither total query memory nor process RSS is guaranteed bounded.",
-  "current_control_and_accounting_qualification": {
-    "code_checkpoint": "e5a9338d766eea359425641e1539760fca33c491",
-    "source_owners_including_header": 129,
-    "compiled_checks": 69,
-    "native_fixture_units_per_build": 471,
-    "strict_clippy_checks": 12,
-    "rust_1_91_checks": 10,
-    "targets": [
-      "x86_64-unknown-linux-gnu",
-      "aarch64-unknown-linux-gnu",
-      "armv7-unknown-linux-gnueabihf"
-    ],
-    "builds": [
-      "release",
-      "release-min"
-    ],
-    "evidence": "https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/core-qualification.json"
-  }
+  "raw_input_memory_contract": "Bounded storage pages and decoder/operator state; no retained raw history/matrix. Cardinality-dependent metadata, groups, histogram payloads and owned complete output may grow. With enforcement disabled, neither total query memory nor process RSS is guaranteed bounded."
 }
