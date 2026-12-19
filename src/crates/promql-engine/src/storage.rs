@@ -2466,6 +2466,57 @@ mod tests {
         }
     }
     #[test]
+    fn probe_walk_releases_each_cursor_and_retains_only_error_bytes() {
+        use crate::test_storage::{GeneratedSeries, counter};
+        for mode in 0..3 {
+            let account = EngineAccounting::default().query();
+            let mut source = GeneratedSeries::new(usize::from(mode != 0), 17, counter);
+            if mode == 2 {
+                source.fail_page = Some(0);
+            }
+            let mut failure = None;
+            let outcome = walk::<_, StorageError>(
+                &source,
+                TimeBounds {
+                    start_ms: 0,
+                    end_ms: 2000,
+                },
+                WalkStart::Probe(&mut failure),
+                &Control::default(),
+                &account,
+                |_| Ok(CursorAction::Stop),
+            )
+            .unwrap();
+            match (&failure, mode) {
+                // An empty series ends the walk; a sample stops it.
+                (None, 0) => assert!(outcome.is_continue()),
+                (None, 1) => assert!(outcome.is_break()),
+                (Some(StorageError::Provider(bytes)), 2) => {
+                    assert_eq!(&**bytes, b"injected page failure");
+                    assert_eq!(
+                        bytes.context().unwrap().accounting().test_identity(),
+                        account.test_identity()
+                    );
+                    // The latched error is the only memory the probe leaves behind.
+                    assert_eq!(
+                        account.snapshot().memory[MemoryKind::Workspace as usize].current,
+                        bytes.capacity() as u64
+                    );
+                }
+                _ => panic!("unexpected probe status"),
+            }
+            assert_eq!(source.counters.next_calls.load(Ordering::Relaxed), 1);
+            assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
+            assert_eq!(source.counters.closed.load(Ordering::Relaxed), 1);
+            assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
+            for kind in [MemoryKind::ProviderHeld, MemoryKind::BorrowedView] {
+                assert_eq!(account.snapshot().memory[kind as usize].current, 0);
+            }
+            drop((failure, source));
+            account.snapshot().assert_memory_released();
+        }
+    }
+    #[test]
     fn standalone_scan_retains_failed_page_bytes_after_releasing_the_cursor() {
         use crate::test_storage::{GeneratedSeries, counter};
         let engine = EngineAccounting::default();
