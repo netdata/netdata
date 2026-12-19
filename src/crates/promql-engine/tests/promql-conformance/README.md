@@ -538,7 +538,12 @@ The topic notes describe one engine change each:
 | `RESOLVED_GROUP_INPUTS.md` | Direct aggregate inputs reuse the resolved group position. |
 
 `../../IMPORT.json` records the original import of this crate into the Netdata repository. It is a record of
-that one time. Many of its paths do not exist now.
+that one time. Many of its paths do not exist now. The qualification record of the move into `src/crates` is in
+the history (see below for how to fetch that commit):
+
+```sh
+git show 62d24e4e1c:src/crates/promql-engine/tests/promql-conformance/extraction-qualification.json
+```
 
 ## Related documents and history
 

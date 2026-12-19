@@ -4,8 +4,8 @@ Netdata exposes PromQL instant queries, range queries and label discovery over i
 The Rust expression engine reads the existing contexts catalogue and DBengine pages through Netdata's C adapter.
 Agents and Parents use the same API; a Parent can query the hosts whose data it retains.
 
-For branch installation and example queries over collected Linux data, see
-[Install and try the PromQL branch](../../../../tests/promql-integration/GETTING_STARTED.md).
+For a source installation and example queries over collected Linux data, see
+[Install and try the PromQL API](../../../../tests/promql-integration/GETTING_STARTED.md).
 
 ## Before upgrading or downgrading
 
@@ -208,7 +208,7 @@ repository is required. Custom builds can opt out with
 `--disable-promql` in `netdata-installer.sh` or `-DENABLE_PROMQL=Off` in CMake. The engine uses an unwind profile
 so ordinary Rust panics can return an error through its C interface.
 
-The [Agent integration design](../../../../tests/promql-conformance/DESIGN.md) explains storage and ownership.
+The [Agent integration design](DESIGN.md) explains storage and ownership.
 The [library design](../../../crates/promql-engine/tests/promql-conformance/DESIGN.md) records expression
 compatibility decisions. This API does not implement distributed Cloud query processing, a separate alert-rule
 evaluation engine or Alertmanager.

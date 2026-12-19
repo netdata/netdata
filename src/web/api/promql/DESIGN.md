@@ -1,12 +1,12 @@
 # PromQL design decisions
 
 The approved expression-engine decisions are in
-[the contained library design document](../../src/crates/promql-engine/tests/promql-conformance/DESIGN.md).
+[the contained library design document](../../../crates/promql-engine/tests/promql-conformance/DESIGN.md).
 The complete Rust library and generic conformance suite are included in this branch. Historical qualification
 identities and extraction provenance are preserved.
 
 Netdata owns contexts metadata, dbengine page formats and retained-data projection, temporary backing,
-HTTP and transport integration. The [operator guide](../../src/web/api/promql/README.md) describes the public API.
+HTTP and transport integration. The [operator guide](README.md) describes the public API.
 Generic expression qualification and Agent integration qualification establish different contracts.
 Alertmanager remains outside this work.
 
@@ -106,7 +106,7 @@ The target evaluator uses one operator interface for DBengine samples and comput
 Each reader exposes its scan progress and the earliest time its consumer may revisit. DBengine owns page
 residency and I/O for its files. Its existing pinned-window reader supplies forward reads, trimming and
 replay of the retained interval. Its synchronized group reader schedules forward reads across metrics so
-they can share extent expansion. [Shared streaming API design](../../src/crates/promql-engine/tests/promql-conformance/DESIGN.md#shared-streaming-api-for-stored-and-computed-series) · [DBengine reader interface](../../src/database/engine/demand.h)
+they can share extent expansion. [Shared streaming API design](../../../crates/promql-engine/tests/promql-conformance/DESIGN.md#shared-streaming-api-for-stored-and-computed-series) · [DBengine reader interface](../../../database/engine/demand.h)
 
 ### Native float range queries
 
@@ -141,8 +141,8 @@ A float `rate` window needs its first value and the shared last value. For exact
 
 ## Qualification boundaries
 
-The [integration runners](../promql-integration/README.md) exercise real storage, collected data, contexts,
-routed HTTP and loopback WebRTC independently of the library's same-input PromQL corpus. Receipts bind source,
+The [integration runners](../../../../tests/promql-integration/README.md) exercise real storage, collected data,
+contexts, routed HTTP and loopback WebRTC independently of the library's same-input PromQL corpus. Receipts bind source,
 contained engine hashes and actual binary. Historical receipts preserve their separate-library pins. Controlled
 MQTT/ACLK tests establish bounded source ownership and framing; they do not substitute for a live Cloud connection.
 Distributed Cloud execution and a separate rule evaluation engine remain subsequent targets.

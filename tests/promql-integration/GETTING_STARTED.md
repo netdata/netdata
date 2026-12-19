@@ -19,7 +19,7 @@ data collected on that machine. It uses a separate directory and a loopback HTTP
   Implicit resource limits remain disabled pending adaptive policy.
 
 Distributed Cloud evaluation, a separate alert-rule lifecycle and Alertmanager are later or excluded work.
-See the [API reference](../../src/web/api/promql/README.md) and [design decisions](../promql-conformance/DESIGN.md)
+See the [API reference](../../src/web/api/promql/README.md) and [design decisions](../../src/web/api/promql/DESIGN.md)
 for the detailed contract and qualification boundaries.
 
 ## Prerequisites

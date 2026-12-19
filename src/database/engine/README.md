@@ -83,7 +83,7 @@ presentation sign and unknown legacy provenance. There is no absolute counter fi
 The anchor and retained contributions allow page-by-page cumulative reconstruction for the
 [PromQL API](/src/web/api/promql/README.md). Interpolation, streaming and native unit magnitudes remain unchanged.
 Higher tiers do not preserve reset order or missing-point positions within a bucket; older pages lack anchors
-and some flags. The [integration design](/tests/promql-conformance/DESIGN.md#counter-pages-and-migration) describes
+and some flags. The [integration design](/src/web/api/promql/DESIGN.md#counter-pages-and-migration) describes
 these approximations and the starting-basis rule. The ordinary estimates above do not describe counter-format
 capacity or compression guarantees.
 
