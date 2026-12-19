@@ -353,6 +353,8 @@ impl QueryAccounting {
         (&*self.0 as *const QueryState) as usize
     }
     pub fn work(&self, amount: u64) {
+        // `try_update` replaces `fetch_update` only from Rust 1.95; the workspace MSRV is 1.91.
+        #[allow(deprecated)]
         if self
             .0
             .work
