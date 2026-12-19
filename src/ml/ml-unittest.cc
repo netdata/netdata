@@ -6,6 +6,7 @@
 #include "ml_kmeans.h"
 #include "ml_private.h"
 #include "ml_queue.h"
+#include "daemon/pulse/pulse-ml.h"
 
 #include <algorithm>
 #include <array>
@@ -2188,6 +2189,44 @@ static void test_downstream_model_during_local_training()
                    "the next pop of X stops local training");
 }
 
+// The global new/delete overrides (ml_memory.cc) count every C++ allocation
+// in the ML memory counter. Every delete form must take back what its new
+// added, or the counter drifts upward for as long as the agent runs. The
+// unsized delete has no size argument, so it relies on the platform's block
+// size call (_msize() / _aligned_msize() on Windows). Runs single-threaded,
+// so nothing else allocates in between.
+struct alignas(64) ml_test_overaligned { char bytes[200]; };
+
+// the compiler may drop a new-expression whose result never escapes
+static void * volatile ml_test_memory_sink;
+
+static void test_memory_accounting_balances()
+{
+    fprintf(stderr, "  test_memory_accounting_balances...\n");
+
+    const uint64_t before = pulse_ml_get_current_memory_usage();
+
+    void *plain = ::operator new(1000);
+    void *array = ::operator new[](3000);
+    void *sized = ::operator new(5000);
+    ml_test_overaligned *aligned = new ml_test_overaligned;
+    ml_test_overaligned *aligned_array = new ml_test_overaligned[7];
+    ml_test_memory_sink = aligned;
+    ml_test_memory_sink = aligned_array;
+
+    ML_TEST_ASSERT(pulse_ml_get_current_memory_usage() >= before + 1000 + 3000 + 5000 + 8 * sizeof(ml_test_overaligned),
+                   "memory accounting: every allocation is counted");
+
+    ::operator delete(plain);                    // unsized
+    ::operator delete[](array);                  // unsized array
+    ::operator delete(sized, (size_t)5000);      // sized
+    delete aligned;                              // over-aligned
+    delete[] aligned_array;                      // over-aligned array
+
+    ML_TEST_ASSERT(pulse_ml_get_current_memory_usage() == before,
+                   "memory accounting: every delete form takes back what its new added");
+}
+
 static void test_pending_models_keep_install_order()
 {
     fprintf(stderr, "  test_pending_models_keep_install_order...\n");
@@ -2498,6 +2537,7 @@ extern "C" int ml_unittest()
     test_dimension_accept_downstream_model();
     test_downstream_model_during_local_training();
     test_pending_models_keep_install_order();
+    test_memory_accounting_balances();
 
     fprintf(stderr, "\nML tests: %d run, %d failed\n", tests_run, tests_failed);
 

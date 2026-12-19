@@ -22,18 +22,10 @@ static void update_cygpath_env(void) {
     if(done) return;
     done = true;
 
-    char win_path[MAX_PATH];
-
-    // Convert Cygwin root path to Windows path
-    errno_clear();
-    if(cygwin_conv_path(CCP_POSIX_TO_WIN_A, "/", win_path, sizeof(win_path)) != 0) {
-        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot convert Cygwin/MSYS2 base path to Windows path: %s", strerror(errno));
-        return;
-    }
-
-    nd_setenv("NETDATA_CYGWIN_BASE_PATH", win_path, 1);
-
-    nd_log(NDLS_COLLECTORS, NDLP_INFO, "Cygwin/MSYS2 base path set to '%s'", win_path);
+    CLEAN_CHAR_P *runtime_prefix = nd_windows_detect_install_prefix();
+    const char *install_prefix = runtime_prefix ? runtime_prefix : NETDATA_WINDOWS_PATH_PREFIX;
+    nd_setenv("NETDATA_CYGWIN_BASE_PATH", install_prefix, 1);
+    nd_log(NDLS_COLLECTORS, NDLP_INFO, "Windows install prefix set to '%s'", install_prefix);
 }
 
 SPAWN_SERVER* spawn_server_create(SPAWN_SERVER_OPTIONS options __maybe_unused, const char *name, spawn_request_callback_t cb  __maybe_unused, int argc __maybe_unused, const char **argv __maybe_unused) {
@@ -63,14 +55,8 @@ void spawn_server_destroy(SPAWN_SERVER *server) {
 
 static BUFFER *argv_to_windows(const char **argv) {
     // argv[0] is the path
-    ssize_t converted_size = cygwin_conv_path(CCP_POSIX_TO_WIN_A | CCP_ABSOLUTE, argv[0], NULL, 0);
-    if(converted_size <= 0)
-        return NULL;
-
-    size_t b_size = (size_t)converted_size;
-    CLEAN_CHAR_P *b = mallocz(b_size);
-    if(cygwin_conv_path(CCP_POSIX_TO_WIN_A | CCP_ABSOLUTE, argv[0], b, b_size) != 0)
-        return NULL;
+    CLEAN_CHAR_P *translated_argv0 = os_translate_msys_to_windows_path(argv[0]);
+    CLEAN_CHAR_P *b = strdupz(translated_argv0);
 
     BUFFER *wb = buffer_create(0, NULL);
 
@@ -124,18 +110,10 @@ static BUFFER *argv_to_windows(const char **argv) {
 }
 
 int set_fd_blocking(int fd) {
-    int flags = fcntl(fd, F_GETFL, 0);
-    if (flags == -1) {
-        nd_log(NDLS_COLLECTORS, NDLP_ERR, "SPAWN PARENT: fcntl(F_GETFL) failed");
-        return -1;
-    }
-
-    flags &= ~O_NONBLOCK;
-    if (fcntl(fd, F_SETFL, flags) == -1) {
-        nd_log(NDLS_COLLECTORS, NDLP_ERR, "SPAWN PARENT: fcntl(F_SETFL) failed");
-        return -1;
-    }
-
+    // Windows anonymous pipes are blocking by default.  The fcntl(F_SETFL)
+    // stub in os/os-ucrt64-compat.h uses ioctlsocket, which only accepts socket handles;
+    // calling it on a pipe handle yields WSAENOTSOCK (10038).  Nothing to do.
+    (void)fd;
     return 0;
 }
 
@@ -157,19 +135,6 @@ static void spawn_server_release_stderr_fd(SPAWN_SERVER *server, SPAWN_INSTANCE 
     si->stderr_fd = -1;
 }
 
-//static void print_environment_block(char *env_block) {
-//    if (env_block == NULL) {
-//        fprintf(stderr, "Environment block is NULL\n");
-//        return;
-//    }
-//
-//    char *env = env_block;
-//    while (*env) {
-//        fprintf(stderr, "ENVIRONMENT: %s\n", env);
-//        // Move to the next string in the block
-//        env += strlen(env) + 1;
-//    }
-//}
 
 // Each child runs in a job of its own. An MSYS exec() starts a new Windows process, so a plugin is
 // usually a chain of processes (sh -> bash -> ...), and only the job reaches all of them. The job is
@@ -215,53 +180,79 @@ static void spawn_server_job_close(SPAWN_INSTANCE *si, bool keep_descendants) {
 // Set once Windows reports that it cannot put a process in a job at creation (before Windows 10 / Server 2016).
 static bool spawn_server_job_list_unsupported = false;
 
-// Prepares the attributes that make CreateProcess() put the process in the job before it runs, so there is no
-// moment when it, or anything it starts, is outside the job. When Windows cannot do this, *attrs stays NULL and
-// the process must be started suspended and assigned to the job before it runs (see spawn_server_job_join()).
-// Returns false only when the launch cannot proceed.
-static bool spawn_server_job_attributes(HANDLE *job, LPPROC_THREAD_ATTRIBUTE_LIST *attrs, size_t request_id) {
-    *attrs = NULL;
+// Prepares the attributes of CreateProcess():
+// - the handle list restricts inheritance to exactly the given handles, so no other inheritable handle of the
+//   parent leaks into the child;
+// - the job list puts the process in the job before it runs, so there is no moment when it, or anything it
+//   starts, is outside the job. When Windows cannot do this, *in_job is false and the process must be started
+//   suspended and assigned to the job before it runs (see spawn_server_job_join()).
+// Both arrays must stay valid until CreateProcess() returns. Returns NULL, with GetLastError() set, only when the
+// launch cannot proceed. It runs inside the spawn critical section, so it does not log: *job_err is the error to
+// report with spawn_server_job_list_log() afterwards, or 0 when there is nothing to report.
+static LPPROC_THREAD_ATTRIBUTE_LIST spawn_server_process_attributes(HANDLE *job, HANDLE *inherit_handles, size_t inherit_handles_count, bool *in_job, DWORD *job_err) {
+    *in_job = false;
+    *job_err = 0;
 
-    if(__atomic_load_n(&spawn_server_job_list_unsupported, __ATOMIC_RELAXED))
-        return true;
+    bool try_job = !__atomic_load_n(&spawn_server_job_list_unsupported, __ATOMIC_RELAXED);
 
-    SIZE_T size = 0;
-    InitializeProcThreadAttributeList(NULL, 1, 0, &size);
-    if(!size)
-        return false;
+    for(;;) {
+        DWORD count = try_job ? 2 : 1;
+        SIZE_T size = 0;
+        InitializeProcThreadAttributeList(NULL, count, 0, &size);
+        if(!size)
+            return NULL;
 
-    LPPROC_THREAD_ATTRIBUTE_LIST list = mallocz(size);
-    if(!InitializeProcThreadAttributeList(list, 1, 0, &size)) {
-        DWORD err = GetLastError();
-        freez(list);
-        SetLastError(err);
-        return false;
-    }
-
-    if(!UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, job, sizeof(*job), NULL, NULL)) {
-        DWORD err = GetLastError();
-        DeleteProcThreadAttributeList(list);
-        freez(list);
-        SetLastError(err);
-
-        if(err == ERROR_NOT_SUPPORTED) {
-            if(!__atomic_exchange_n(&spawn_server_job_list_unsupported, true, __ATOMIC_RELAXED))
-                nd_log(NDLS_COLLECTORS, NDLP_NOTICE,
-                       "SPAWN PARENT: this Windows cannot put a process in a job when it is created (err %lu); "
-                       "processes will be started suspended and join their job before they run",
-                       (unsigned long)err);
+        LPPROC_THREAD_ATTRIBUTE_LIST attrs = mallocz(size);
+        if(!InitializeProcThreadAttributeList(attrs, count, 0, &size)) {
+            DWORD err = GetLastError();
+            freez(attrs);
+            SetLastError(err);
+            return NULL;
         }
-        else
-            nd_log(NDLS_COLLECTORS, NDLP_WARNING,
-                   "SPAWN PARENT: cannot set the job of the process at creation (err %lu) for request No %zu; "
-                   "it will be started suspended and join its job before it runs",
-                   (unsigned long)err, request_id);
 
-        return true;
+        if(!UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                      inherit_handles, inherit_handles_count * sizeof(*inherit_handles), NULL, NULL)) {
+            DWORD err = GetLastError();
+            DeleteProcThreadAttributeList(attrs);
+            freez(attrs);
+            SetLastError(err);
+            return NULL;
+        }
+
+        if(!try_job)
+            return attrs;
+
+        if(UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, job, sizeof(*job), NULL, NULL)) {
+            *in_job = true;
+            return attrs;
+        }
+
+        DWORD err = GetLastError();
+        DeleteProcThreadAttributeList(attrs);
+        freez(attrs);
+
+        // ERROR_NOT_SUPPORTED is reported once; any other error with every launch it affects
+        if(err != ERROR_NOT_SUPPORTED || !__atomic_exchange_n(&spawn_server_job_list_unsupported, true, __ATOMIC_RELAXED))
+            *job_err = err;
+
+        try_job = false;
     }
+}
 
-    *attrs = list;
-    return true;
+static void spawn_server_job_list_log(DWORD job_err, size_t request_id) {
+    if(!job_err)
+        return;
+
+    if(job_err == ERROR_NOT_SUPPORTED)
+        nd_log(NDLS_COLLECTORS, NDLP_NOTICE,
+               "SPAWN PARENT: this Windows cannot put a process in a job when it is created (err %lu); "
+               "processes will be started suspended and join their job before they run",
+               (unsigned long)job_err);
+    else
+        nd_log(NDLS_COLLECTORS, NDLP_WARNING,
+               "SPAWN PARENT: cannot set the job of the process at creation (err %lu) for request No %zu; "
+               "it will be started suspended and join its job before it runs",
+               (unsigned long)job_err, request_id);
 }
 
 // For a process created suspended: put it in its job, then let it run. On failure the process is terminated,
@@ -308,7 +299,7 @@ static bool spawn_server_job_join(HANDLE job, PROCESS_INFORMATION *pi, size_t re
     return true;
 }
 
-static void spawn_server_job_attributes_free(LPPROC_THREAD_ATTRIBUTE_LIST *attrs) {
+static void spawn_server_process_attributes_free(LPPROC_THREAD_ATTRIBUTE_LIST *attrs) {
     if(!*attrs)
         return;
 
@@ -346,6 +337,15 @@ SPAWN_INSTANCE* spawn_server_exec(SPAWN_SERVER *server, int stderr_fd __maybe_un
     }
 
     char *command = (char *)buffer_tostring(wb);
+    // Keep this byte-based check conservative: CreateProcess enforces its limit
+    // after converting the narrow command line to UTF-16, so multibyte input may
+    // be rejected below that limit, but an over-limit command cannot slip through.
+    if (buffer_strlen(wb) > SPAWN_SERVER_WINDOWS_MAX_COMMAND_LENGTH) {
+        nd_log(NDLS_COLLECTORS, NDLP_ERR,
+               "SPAWN PARENT: command line exceeds the Windows CreateProcess limit for request No %zu",
+               instance->request_id);
+        goto cleanup;
+    }
 
     if (pipe(pipe_stdin) == -1) {
         nd_log(NDLS_COLLECTORS, NDLP_ERR,
@@ -387,13 +387,6 @@ SPAWN_INSTANCE* spawn_server_exec(SPAWN_SERVER *server, int stderr_fd __maybe_un
         goto cleanup;
     }
 
-    if(!spawn_server_job_attributes(&job, &attrs, instance->request_id)) {
-        nd_log(NDLS_COLLECTORS, NDLP_ERR,
-               "SPAWN PARENT: Cannot prepare the job attributes of the process (err %lu) for request No %zu, command: %s",
-               (unsigned long)GetLastError(), instance->request_id, command);
-        goto cleanup;
-    }
-
     // do not run multiple times this section
     // to prevent handles leaking
     spinlock_lock(&spinlock);
@@ -422,50 +415,54 @@ SPAWN_INSTANCE* spawn_server_exec(SPAWN_SERVER *server, int stderr_fd __maybe_un
         goto cleanup;
     }
 
-    // Set up the STARTUPINFO structure
+    HANDLE inherit_handles[3] = { stdin_read_handle, stdout_write_handle, stderr_write_handle };
+    bool in_job = false;
+    DWORD job_err = 0;
+    attrs = spawn_server_process_attributes(&job, inherit_handles, _countof(inherit_handles), &in_job, &job_err);
+    if(!attrs) {
+        DWORD err = GetLastError();
+        spinlock_unlock(&spinlock);
+        spawn_server_job_list_log(job_err, instance->request_id);
+        nd_log(NDLS_COLLECTORS, NDLP_ERR,
+               "SPAWN PARENT: Cannot set the inherited handles of the process (err %lu) for request No %zu, command: %s",
+               (unsigned long)err, instance->request_id, command);
+        goto cleanup;
+    }
+
+    // Set up the STARTUPINFOEX structure
     STARTUPINFOEX si;
     PROCESS_INFORMATION pi;
-    DWORD creation_flags;
     ZeroMemory(&si, sizeof(si));
+    si.StartupInfo.cb = sizeof(si);
     si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     si.StartupInfo.hStdInput = stdin_read_handle;
     si.StartupInfo.hStdOutput = stdout_write_handle;
     si.StartupInfo.hStdError = stderr_write_handle;
-    if(attrs) {
-        si.StartupInfo.cb = sizeof(si);
-        si.lpAttributeList = attrs;
-        creation_flags = EXTENDED_STARTUPINFO_PRESENT;
-    }
-    else {
-        si.StartupInfo.cb = sizeof(si.StartupInfo);
-        creation_flags = CREATE_SUSPENDED;
-    }
+    si.lpAttributeList = attrs;
 
-    // Retrieve the current environment block
-    char* env_block = GetEnvironmentStrings();
-//    print_environment_block(env_block);
+    // a process that cannot join its job at creation starts suspended and joins it before it runs
+    DWORD creation_flags = EXTENDED_STARTUPINFO_PRESENT | (in_job ? 0 : CREATE_SUSPENDED);
 
     nd_log(NDLS_COLLECTORS, NDLP_INFO,
            "SPAWN PARENT: Running request No %zu, command: '%s'",
            instance->request_id, command);
 
-    int fds_to_keep_open[] = { pipe_stdin[PIPE_READ], pipe_stdout[PIPE_WRITE], pipe_stderr[PIPE_WRITE] };
-    os_close_all_non_std_open_fds_except(fds_to_keep_open, 3, CLOSE_RANGE_CLOEXEC);
-
-    // Spawn the process
+    // EXTENDED_STARTUPINFO_PRESENT tells CreateProcess to honour lpAttributeList: the job (when supported),
+    // and handle inheritance restricted to the three pipe ends listed above.
+    // Pass NULL for lpEnvironment to inherit the parent's environment directly;
+    // an explicit ANSI block (GetEnvironmentStrings) is capped at 32,767 chars
+    // and fails with ERROR_INSUFFICIENT_BUFFER on machines with a large PATH.
     errno_clear();
-    if (!CreateProcess(NULL, command, NULL, NULL, TRUE, creation_flags, env_block, NULL, &si.StartupInfo, &pi)) {
+    if (!CreateProcess(NULL, command, NULL, NULL, TRUE, creation_flags,
+                       NULL, NULL, &si.StartupInfo, &pi)) {
         DWORD err = GetLastError();
         spinlock_unlock(&spinlock);
+        spawn_server_job_list_log(job_err, instance->request_id);
         nd_log(NDLS_COLLECTORS, NDLP_ERR,
                "SPAWN PARENT: cannot CreateProcess() (err %lu) for request No %zu, command: %s",
                (unsigned long)err, instance->request_id, command);
-        if(env_block)
-            FreeEnvironmentStrings(env_block);
         goto cleanup;
     }
-
-    FreeEnvironmentStrings(env_block);
 
     // Close the child's ends of the pipes before another launch can sweep or inherit them
     close(pipe_stdin[PIPE_READ]); pipe_stdin[PIPE_READ] = -1;
@@ -479,7 +476,10 @@ SPAWN_INSTANCE* spawn_server_exec(SPAWN_SERVER *server, int stderr_fd __maybe_un
     // - one for the process (pi.hProcess) and
     // - one for the primary thread of the new process (pi.hThread).
     // Both of these handles need to be explicitly closed when they are no longer needed.
-    if(!attrs && !spawn_server_job_join(job, &pi, instance->request_id, command)) {
+    // join first: a process outside its job is terminated before anything is logged
+    bool joined = in_job || spawn_server_job_join(job, &pi, instance->request_id, command);
+    spawn_server_job_list_log(job_err, instance->request_id);
+    if(!joined) {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
         goto cleanup;
@@ -487,11 +487,12 @@ SPAWN_INSTANCE* spawn_server_exec(SPAWN_SERVER *server, int stderr_fd __maybe_un
 
     CloseHandle(pi.hThread);
 
-    spawn_server_job_attributes_free(&attrs);
+    spawn_server_process_attributes_free(&attrs);
 
     // Store process information in instance
     instance->dwProcessId = pi.dwProcessId;
-    instance->child_pid = cygwin_winpid_to_pid((pid_t)pi.dwProcessId);
+    // On UCRT64, the Windows process ID is the native PID directly.
+    instance->child_pid = (pid_t)pi.dwProcessId;
     instance->process_handle = pi.hProcess;
     instance->job_handle = job;
 
@@ -517,7 +518,7 @@ SPAWN_INSTANCE* spawn_server_exec(SPAWN_SERVER *server, int stderr_fd __maybe_un
     return instance;
 
     cleanup:
-    spawn_server_job_attributes_free(&attrs);
+    spawn_server_process_attributes_free(&attrs);
     if (job) CloseHandle(job);
     if (pipe_stdin[PIPE_READ] >= 0) close(pipe_stdin[PIPE_READ]);
     if (pipe_stdin[PIPE_WRITE] >= 0) close(pipe_stdin[PIPE_WRITE]);
