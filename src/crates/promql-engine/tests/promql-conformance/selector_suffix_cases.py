@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Original suffix and optional-character tables through complete selectors."""
 import json
 from pathlib import Path
@@ -111,8 +110,4 @@ cases = _panel.cases
 validate_generated = _panel.validate_generated
 validate_original = _panel.validate_original
 compare_candidate = _panel.compare_candidate
-write_fixtures = _panel.write_fixtures
 
-
-if __name__ == "__main__":
-    _panel.cli(__doc__, validate_extraction)

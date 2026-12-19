@@ -66,6 +66,9 @@ GROUPS = [
     # Prometheus's own test files: 2,243 eval commands, 21,442 requests.
     Group("upstream_inventory", cases=21, check=lambda run: module("upstream_inventory").check(run.upstream),
           needs=("go", "prometheus")),
+    # The selector lists' input ledgers equal the tables of Prometheus's own tests (prefix, suffix).
+    Group("selector_extraction", cases=2,
+          check=lambda run: module("selector_source_cases").check_sources(run.upstream), needs=("go", "prometheus")),
     Group("upstream_evaluation", cases=21442,
           check=lambda run: module("query").check(run.captured(), run.upstream, run.oracle, run.helper("query"),
                                                   page_size=run.page, output=run.output),

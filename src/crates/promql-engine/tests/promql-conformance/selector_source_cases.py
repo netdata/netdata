@@ -1,15 +1,16 @@
 """Complete complementary selector queries for validated original declarations."""
-import argparse
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
+import subprocess
 from typing import NamedTuple
 
-from build import directory
+from build import scratch_root, tool_path
 from compare import checked_results, compare
 from info_cases import series
-from query import checked_candidate_packets, dataset_hex, request_hex
-from regex_reference import PROMETHEUS_COMMIT, integer, keys
+from query import checked_candidate_packets
+from regex_reference import PROMETHEUS_COMMIT, keys
 from utf8_work_cases import _quote
 
 
@@ -86,39 +87,33 @@ class Panel:
                                            "selector source examples")
         return self.comparison({"schema_version": 1, "results": original["results"]}, actual)
 
-    def write_fixtures(self, target, page_size=17):
-        target = directory(target)
-        integer(page_size, 1)
-        dataset, requests, _ = self.cases()
-        for name, value in (("dataset.json", dataset), ("requests.json", requests)):
-            with (target / name).open("x") as stream:
-                json.dump(value, stream, indent=2)
-                stream.write("\n")
-        packets = [{"op": "dataset", "dataset_id": self.dataset_id, "page_size": page_size,
-                    "dataset": dataset_hex(dataset)}]
-        packets.extend(request_hex(request, self.dataset_id) for request in requests)
-        with (target / "inputs.jsonl").open("x") as stream:
-            for packet in packets:
-                stream.write(json.dumps(packet) + "\n")
 
-    def cli(self, description, validate_extraction):
-        cli = argparse.ArgumentParser(description=description)
-        action = cli.add_mutually_exclusive_group(required=True)
-        action.add_argument("--write-dir", help="existing private directory for fresh fixture files")
-        action.add_argument("--check-source", help="standalone Go extractor JSON output")
-        action.add_argument("--check-original", help="fresh complete original probe JSON output")
-        action.add_argument("--compare", nargs=2, metavar=("ORIGINAL", "CANDIDATE"))
-        cli.add_argument("--page-size", type=int, default=17)
-        args = cli.parse_args()
-        if args.write_dir:
-            self.write_fixtures(args.write_dir, args.page_size)
-        elif args.check_source:
-            validate_extraction(json.loads(Path(args.check_source).read_bytes()))
-        elif args.check_original:
-            self.validate_original(json.loads(Path(args.check_original).read_bytes()))
-        else:
-            original, candidate = map(Path, args.compare)
-            self.compare_candidate(json.loads(original.read_bytes()),
-                                   [json.loads(line) for line in candidate.read_bytes().splitlines()])
-        _, requests, _ = self.cases()
-        print(json.dumps({"status": "pass", "source_pairs": len(requests) // 2, "expressions": len(requests)}))
+HERE = Path(__file__).resolve().parent
+# What capture/selector_prefix_sources.go reads for each panel: the original test tables (no name: the prefix table).
+EXTRACTIONS = {"selector_prefix_cases": (), "selector_suffix_cases": ("TestStringMatcherFromRegexp_LiteralSuffix",
+                                                                     "TestStringMatcherFromRegexp_Quest")}
+
+
+def check_sources(upstream):
+    """Both panels' committed input ledgers equal what the Go extractor reads from the pinned Prometheus sources."""
+    from importlib import import_module
+
+    from verdict import Verdict
+
+    env = os.environ.copy()
+    env.update(GOTOOLCHAIN="local", GOPROXY="off", GOSUMDB="off", GOWORK="off", GOFLAGS="",
+               GOCACHE=str(scratch_root("go-build")))
+    failing = []
+    for module, tables in EXTRACTIONS.items():
+        extractor = HERE / "capture/selector_prefix_sources.go"
+        command = [tool_path("go", env), "run", str(extractor), str(upstream), *tables]
+        done = subprocess.run(command, cwd=HERE, env=env, capture_output=True, timeout=1800, check=False)
+        if done.returncode:
+            raise RuntimeError(f"the selector extractor failed ({done.returncode}): "
+                               f"{done.stderr.decode(errors='replace')}")
+        try:
+            import_module(module).validate_extraction(json.loads(done.stdout))
+        except ValueError as difference:
+            print(f"{module}: {difference}", flush=True)
+            failing.append(module)
+    return Verdict(cases=len(EXTRACTIONS), failing=tuple(failing))

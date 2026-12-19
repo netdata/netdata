@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Source-defined prefix combinations through complete PromQL selectors."""
 import json
 from pathlib import Path
@@ -70,11 +69,6 @@ def _pairs():
 _panel = Panel(DATASET, "selector_prefix_case", _pairs)
 cases = _panel.cases
 validate_generated = _panel.validate_generated
-_comparison = _panel.comparison
 validate_original = _panel.validate_original
 compare_candidate = _panel.compare_candidate
-write_fixtures = _panel.write_fixtures
 
-
-if __name__ == "__main__":
-    _panel.cli(__doc__, validate_extraction)
