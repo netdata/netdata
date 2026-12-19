@@ -588,12 +588,24 @@ def oracle_asker(oracle, rows, task):
     return ask
 
 
-def rerun_hint(name, page_size):
+def rerun_hint(name, page_size, options=()):
+    """The command that runs this list again at this page size and keeps its evidence; `options` are the run's
+    rerun options (conftest.rerun_options)."""
     return (f"Run it again keeping the evidence: python3 -m pytest tests/promql-conformance/test_conformance.py "
-            f"-k 'test_case_list[page{page_size}-{name}]' --promql-pages {page_size} --promql-keep")
+            f"-k 'test_case_list[page{page_size}-{name}]' --promql-pages {page_size}"
+            f"{''.join(' ' + word for word in options)} --promql-keep")
 
 
-def replay(row, reference, binary, oracle, page_sizes, output, keep=False):
+def failure_message(name, page_size, new, now_passing, evidence, keep, options=()):
+    """The message of a replay whose failing ids differ from the record; it names the evidence when the run keeps it."""
+    message = (f"{name} at page size {page_size}: {len(new)} cases fail that known_differences.json does not list: "
+               f"{sorted(new)}; {len(now_passing)} listed cases now pass: {now_passing}. ")
+    if keep:
+        message += f"Evidence: {evidence} (report.json there names each failing case and where it differs). "
+    return message + rerun_hint(name, page_size, options)
+
+
+def replay(row, reference, binary, oracle, page_sizes, output, keep=False, options=()):
     """Replay one capture at each page size below `output`, from one loaded reference; one summary per page size."""
     started = time.monotonic()
     if not page_sizes or any(type(size) is not int or size < 1 for size in page_sizes) or (
@@ -631,10 +643,8 @@ def replay(row, reference, binary, oracle, page_sizes, output, keep=False):
                                                   for reason in report["open"].values()),
                    "seconds": round(time.monotonic() - began, 1), "setup_seconds": setup, "evidence": str(page)}
         if new or fixed:
-            summary["message"] = (
-                f"{row.name} at page size {page_size}: {len(new)} cases fail that known_differences.json does not "
-                f"list: {sorted(new)}; {len(fixed)} listed cases now pass: {summary['now_passing']}. "
-                f"{rerun_hint(row.name, page_size)}")
+            summary["message"] = failure_message(row.name, page_size, new, summary["now_passing"], page, keep,
+                                                 options)
         (page / "report.json").write_text(json.dumps(summary | {"failing_ids": sorted(failing),
                                                                 "semantic_failures": report["semantic_failures"],
                                                                 "open": report["open"],

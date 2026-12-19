@@ -15,7 +15,8 @@ import pytest
 
 import build
 import compare
-from conftest import Broken, KnownFailure, Toolbox
+import conftest
+from conftest import Broken, KnownFailure, Missing, Toolbox
 import layout
 import query
 from reference_json import MissingTestdata
@@ -28,11 +29,13 @@ UNREACHED = {"sre_inventory.py": {"read"}}
 
 
 class Config:
-    def __init__(self, pdb=False, keep=False):
-        self.options = {"usepdb": pdb, "--promql-keep": keep}
+    def __init__(self, pdb=False, keep=False, **options):
+        self.options = {"usepdb": pdb, "--promql-keep": keep} | {"--" + name.replace("_", "-"): value
+                                                                for name, value in options.items()}
+        self.promql_required = set()
 
-    def getoption(self, name):
-        return self.options[name]
+    def getoption(self, name, *default):
+        return self.options.get(name, *default) if default else self.options[name]
 
 
 class Data:
@@ -270,6 +273,31 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(toolbox.find("testdata"), {"directory": layout.ROOT})
 
 
+class PlatformTests(unittest.TestCase):
+    def test_another_platform_lacks_the_reference_instead_of_breaking(self):
+        # The references are amd64 arithmetic: elsewhere the Go input is missing, so its tests skip, or fail when
+        # required, with the reason.
+        for system, machine in (("linux", "aarch64"), ("darwin", "x86_64"), ("linux", "riscv64")):
+            with (self.subTest(system=system, machine=machine), patch.object(conftest.sys, "platform", system),
+                  patch.object(conftest.platform, "machine", lambda machine=machine: machine)):
+                found = Toolbox(Config())._find_go()
+                self.assertIsInstance(found, Missing)
+                self.assertIn("made on linux/amd64 only", found.reason)
+                for required, outcome in ((set(), pytest.skip.Exception), ({"go"}, pytest.fail.Exception)):
+                    toolbox = Toolbox(Config())
+                    toolbox.config.promql_required = required
+                    toolbox._found["go"] = found
+                    with self.assertRaises(outcome) as raised:
+                        toolbox.need("go")
+                    self.assertIn("made on linux/amd64 only", str(raised.exception.msg))
+
+    def test_linux_amd64_goes_on_to_look_for_go(self):
+        with (patch.object(conftest.sys, "platform", "linux"),
+              patch.object(conftest.platform, "machine", lambda: "x86_64"),
+              patch.object(conftest.shutil, "which", lambda name: None)):
+            self.assertEqual(Toolbox(Config())._find_go().reason, "go is not installed")
+
+
 class RunTests(unittest.TestCase):
     def test_a_check_reads_only_what_its_group_declares(self):
         group = Group("x", check=lambda run: None, uses=("histogram",), needs=("helpers",), cases=None)
@@ -319,6 +347,33 @@ class RunGroupTests(unittest.TestCase):
             with self.subTest(check), self.assertRaises(pytest.fail.Exception) as raised:
                 self.run_group(Group("x", check=check, needs=(), cases=1))
             self.assertIn("-k 'test_group[x]' --promql-keep", raised.exception.msg)
+
+    def test_a_failing_id_with_a_bit_difference_counts_once(self):
+        # "12 of 6 cases fail": an id with a semantic failure and a bit difference was listed twice.
+        report = {"semantic_pass": False, "bitwise_pass": False}
+        verdict = Verdict.from_report(report, ["a", "b"], ["a", "c"], cases=3)
+        with self.assertRaises(pytest.fail.Exception) as raised:
+            self.run_group(Group("x", check=lambda run: verdict, strict_bits=True, needs=(), cases=3))
+        self.assertTrue(raised.exception.msg.startswith("x: 3 of 3 cases fail: a, b, c\n"), raised.exception.msg)
+
+    def test_a_rerun_hint_repeats_the_options_that_change_the_run(self):
+        # Following the hint must reproduce the failure: without --promql-helpers it would test other programs.
+        config = Config(promql_helpers="/my helpers", promql_library="lib.a", promql_link_libraries="-lm -ldl",
+                        promql_scratch="/s", promql_pages="17")
+        self.assertEqual(conftest.rerun_options(config),
+                         ["--promql-helpers='/my helpers'", "--promql-library=lib.a",
+                          "--promql-link-libraries='-lm -ldl'", "--promql-scratch=/s"])
+        self.assertEqual(conftest.rerun_options(Config()), [])
+        toolbox = toolbox_in_scratch(self)
+        toolbox.config = config
+        paged = "-k 'test_group_by_page_size[page17-x]' --promql-pages 17"
+        for page_size, test in ((None, "-k 'test_group[x]'"), (17, paged)):
+            with self.subTest(page_size=page_size), self.assertRaises(pytest.fail.Exception) as raised:
+                run_group(toolbox, Group("x", check=lambda run: Verdict(cases=1, failing=("a",)), needs=(),
+                                         cases=1), None, [], page_size)
+            self.assertIn(f"{test} --promql-helpers='/my helpers' --promql-library=lib.a "
+                          "--promql-link-libraries='-lm -ldl' --promql-scratch=/s --promql-keep",
+                          raised.exception.msg)
 
     def test_a_failed_check_shows_its_evidence_only_when_the_run_keeps_it(self):
         # F9

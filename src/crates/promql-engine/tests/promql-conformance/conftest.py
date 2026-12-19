@@ -40,6 +40,11 @@ INPUTS = ("helpers", "go", "prometheus", "testdata", "rustfmt", "library", "cc")
 CACHES = (("compare", "_bits"), ("compare", "_byte_value"), ("query", "_byte_base64"))
 # Variables of the driver's environment (Toolbox.env: the pinned Go, the test data) that harness code needs.
 EXPORTED = ("PATH", "GOROOT", "GOTOOLCHAIN", "GOFLAGS", "NETDATA_PROMQL_TESTDATA_DIR")
+# Options that change what a run builds or reads. A rerun hint repeats them, so that following it reproduces the
+# failure; the hint sets --promql-pages itself where the page size matters.
+RERUN_OPTIONS = ("--promql-helpers", "--promql-library", "--promql-link-libraries", "--promql-scratch")
+# The platform of every stored reference and of the oracle build (build.GO_PROFILE).
+REFERENCE_PLATFORM = ("linux", "amd64")
 # What harness code tried to do when it raised one of these instead of returning; only the driver decides outcomes.
 ATTEMPTS = ((pytest.xfail.Exception, "mark the test as an expected failure (pytest.xfail)"),
             (pytest.skip.Exception, "skip the test (pytest.skip)"),
@@ -86,6 +91,21 @@ def pytest_cmdline_main(config):
 @pytest.hookimpl(optionalhook=True)
 def pytest_configure_node(node):
     node.workerinput["promql_loadgroup"] = node.config.option.dist == "loadgroup"
+
+
+def rerun_options(config):
+    """The RERUN_OPTIONS this run was given (on the command line or through their variables), as command words."""
+    words = []
+    for name in RERUN_OPTIONS:
+        value = config.getoption(name, None)
+        if value:
+            words.append(f"{name}={shlex.quote(str(value))}")
+    return words
+
+
+def go_platform():
+    """This machine as Go names it (GOOS, GOARCH)."""
+    return sys.platform, {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine(), platform.machine())
 
 
 def together(name):
@@ -267,14 +287,17 @@ class Toolbox:
 
     def _find_go(self):
         """The pinned Go release. Another release changes the reference arithmetic and Unicode tables."""
+        if go_platform() != REFERENCE_PLATFORM:
+            # The references hold amd64 arithmetic; a capture made elsewhere would not be a reference.
+            return Missing("the reference is made on {}/{} only; this machine is {}/{}".format(
+                *REFERENCE_PLATFORM, *go_platform()))
         go = shutil.which("go")
         if go is None:
             return Missing("go is not installed")
         found = self._go_env(go)
         cache = found.get("GOMODCACHE", "")
         if found.get("GOVERSION") != GO_VERSION:
-            machine = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine(), platform.machine())
-            go = str(Path(cache) / f"golang.org/toolchain@v0.0.1-{GO_VERSION}.{sys.platform}-{machine}" / "bin/go")
+            go = str(Path(cache) / "golang.org/toolchain@v0.0.1-{}.{}-{}".format(GO_VERSION, *go_platform()) / "bin/go")
             if not Path(go).is_file() or self._go_env(go).get("GOVERSION") != GO_VERSION:
                 return Missing(f"the reference needs {GO_VERSION}; found {found.get('GOVERSION') or 'none'} "
                                f"(fetch it with: GOTOOLCHAIN={GO_VERSION} go version)")

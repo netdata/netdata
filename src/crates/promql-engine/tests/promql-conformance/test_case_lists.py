@@ -170,6 +170,20 @@ class VerdictTests(unittest.TestCase):
 
 
 
+class FailureMessageTests(unittest.TestCase):
+    def test_the_message_names_the_evidence_only_when_the_run_keeps_it(self):
+        for keep in (False, True):
+            with self.subTest(keep=keep):
+                message = case_lists.failure_message("frame", 17, {"b", "a"}, {"c": "E1"}, "/run/page17", keep,
+                                                     ["--promql-helpers=/h"])
+                self.assertTrue(message.startswith("frame at page size 17: 2 cases fail that known_differences.json "
+                                                   "does not list: ['a', 'b']; 1 listed cases now pass: {'c': 'E1'}."),
+                                message)
+                self.assertEqual("Evidence: /run/page17 " in message, keep)
+                self.assertTrue(message.endswith("-k 'test_case_list[page17-frame]' --promql-pages 17 "
+                                                 "--promql-helpers=/h --promql-keep"), message)
+
+
 class SampleTests(unittest.TestCase):
     def test_a_moved_scalar_argument_sample_fails_and_says_how_to_accept_it(self):
         import netdata_scalar_arguments as scalar

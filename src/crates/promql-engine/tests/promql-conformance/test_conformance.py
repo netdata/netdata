@@ -26,7 +26,7 @@ import warnings
 import pytest
 
 import case_lists
-from conftest import INPUTS, Broken, Missing, together
+from conftest import INPUTS, Broken, Missing, rerun_options, together
 from verdict import Verdict
 
 HELPERS = ("helpers",)
@@ -293,16 +293,17 @@ def captured(toolbox, group, tmp_path):
     return toolbox.capture(group.name, lambda: group.capture(Run(toolbox, group, tmp_path, f"capture-{group.name}")))
 
 
-def rerun_hint(group, page_size):
+def rerun_hint(group, page_size, options=()):
+    """The command that runs this test again and keeps its evidence; `options` are the run's rerun_options."""
     if page_size is None:
         test, pages = f"test_group[{group.name}]", ""
     else:
         test, pages = f"test_group_by_page_size[page{page_size}-{group.name}]", f" --promql-pages {page_size}"
     return (f"Run it again keeping the evidence: python3 -m pytest tests/promql-conformance/test_conformance.py "
-            f"-k '{test}'{pages} --promql-keep")
+            f"-k '{test}'{pages}{''.join(' ' + word for word in options)} --promql-keep")
 
 
-def failure(group, verdict, failing, page_size, keep):
+def failure(group, verdict, failing, page_size, keep, options=()):
     """The message of a failed check: what failed, the counts, the evidence if the run keeps it, how to run it again."""
     where = group.name if page_size is None else f"{group.name} at page size {page_size}"
     shown = ", ".join(failing[:20]) + (f", and {len(failing) - 20} more" if len(failing) > 20 else "")
@@ -311,13 +312,14 @@ def failure(group, verdict, failing, page_size, keep):
         lines.append("summary: " + json.dumps(verdict.summary, default=str)[:4000])
     if verdict.evidence is not None and keep:
         lines.append(f"evidence: {verdict.evidence}")
-    lines.append(rerun_hint(group, page_size))
+    lines.append(rerun_hint(group, page_size, options))
     return "\n".join(lines)
 
 
 def run_group(toolbox, group, tmp_path, properties, page_size=None):
     """Run one test of a group; its counts go to `properties` (the test's JUnit properties)."""
     toolbox.need(*group.needs)
+    options = rerun_options(toolbox.config)
     directory = f"group-{group.name}" + ("" if page_size is None else f"-page{page_size}")
     run = Run(toolbox, group, tmp_path, directory, page_size)
     try:
@@ -330,16 +332,17 @@ def run_group(toolbox, group, tmp_path, properties, page_size=None):
         problem = (f"{group.name} fails on bit differences, but its check did not compare bit patterns "
                    "(build its Verdict with Verdict.from_report)")
     if problem is not None:
-        pytest.fail(f"{problem}\n{rerun_hint(group, page_size)}", pytrace=False)
+        pytest.fail(f"{problem}\n{rerun_hint(group, page_size, options)}", pytrace=False)
     properties.extend((("cases", verdict.cases), ("failing", len(verdict.failing)),
                        ("bit_differences", len(verdict.bits))))
     if group.cases is not None and verdict.cases != group.cases:
         where = group.name if page_size is None else f"{group.name} at page size {page_size}"
         pytest.fail(f"{where}: expected {group.cases} {group.unit}, compared {verdict.cases}\n"
-                    f"{rerun_hint(group, page_size)}", pytrace=False)
-    failing = verdict.failing + (verdict.bits if group.strict_bits else ())
+                    f"{rerun_hint(group, page_size, options)}", pytrace=False)
+    # An id with a semantic failure and a bit difference is one failing case.
+    failing = tuple(dict.fromkeys(verdict.failing + (verdict.bits if group.strict_bits else ())))
     if failing:
-        message = failure(group, verdict, failing, page_size, toolbox.config.getoption("--promql-keep"))
+        message = failure(group, verdict, failing, page_size, toolbox.config.getoption("--promql-keep"), options)
         pytest.fail(toolbox.redact(message), pytrace=False)
 
 
@@ -368,7 +371,8 @@ def replayed(toolbox, row, tmp_path):
         try:
             summaries = toolbox.call(lambda: case_lists.replay(
                 row, reference, query, prometheus["oracle"], toolbox.config.promql_pages,
-                toolbox.scratch(f"list-{scratch}-replay"), toolbox.config.getoption("--promql-keep")))
+                toolbox.scratch(f"list-{scratch}-replay"), toolbox.config.getoption("--promql-keep"),
+                rerun_options(toolbox.config)))
         except pytest.fail.Exception as failure:
             REPLAYS[row.name] = failure.msg
         else:
@@ -387,13 +391,14 @@ def test_case_list(toolbox, row, page_size, tmp_path, request):
         summary, problem = replayed(toolbox, row, tmp_path)[page_size], None
     except pytest.fail.Exception as error:
         summary, problem = None, error.msg
+    options = rerun_options(toolbox.config)
     if problem is not None:
-        pytest.fail(f"{problem}\n{case_lists.rerun_hint(row.name, page_size)}", pytrace=False)
+        pytest.fail(f"{problem}\n{case_lists.rerun_hint(row.name, page_size, options)}", pytrace=False)
     request.node.user_properties.extend((("cases", summary["cases"]), ("failing", summary["failing"]),
                                          ("bit_differences", summary["bit_differences"])))
     if row.cases is not None and summary["cases"] != row.cases:
         pytest.fail(f"{row.name} at page size {page_size}: expected {row.cases} cases, compared {summary['cases']}\n"
-                    f"{case_lists.rerun_hint(row.name, page_size)}", pytrace=False)
+                    f"{case_lists.rerun_hint(row.name, page_size, options)}", pytrace=False)
     if summary["varying"]:
         warnings.warn(f"{row.name} at page size {page_size}: the verdict of these cases changes with Prometheus's "
                       f"answer from one run to the next; record them under R in known_differences.json: "
