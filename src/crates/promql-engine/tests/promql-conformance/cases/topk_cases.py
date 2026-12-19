@@ -110,6 +110,30 @@ def cases():
              f"{operator}(scalar({operator}(time()+1,p @0))+2,m)",
              f"{operator}(scalar({operator}(time()+1,p @0))+2,m @0)"),
             windows=WINDOWS + (("range", 0, 1000, 2000, 1000),))
+        # Prometheus reads an @ matrix in a parameter once and moves rate ranges with each step.
+        counter = [
+            series(
+                {"__name__": "h"},
+                [(time, value, "histogram") for time, value in ((-2000, 1), (-1000, 3), (0, 4), (1000, 6), (2000, 9))],
+            )
+        ]
+        windows = (("instant", 2000, 0, 0, 0), ("range", 0, 0, 2000, 1000), ("range", 0, 1000, 2000, 1000))
+        if operator == "topk":
+            add("parameter-window-" + operator, ordinary + clock + counter,
+                (f"{operator}(scalar(increase(p[2s] @0))+2,m)",
+                 f"{operator}(scalar(sum_over_time(p[2s] @0))/2,m)",
+                 f"{operator}(scalar(changes(p[3s] @0))+2,m)",
+                 f"{operator}(scalar(irate(p[2s] @0))+2,m)",
+                 f"{operator}(scalar(rate(p[2s] @1))+2,m)",
+                 f"{operator}(scalar(quantile(scalar(delta(p[2s] @0))/8,p))/4,m)",
+                 f"{operator}(scalar(histogram_sum(rate(h[2s] @0)))+1,m)"),
+                windows=windows, profiles=("upstream-tests",))
+        else:
+            add("parameter-window-" + operator, ordinary + clock,
+                (f"{operator}(scalar(increase(p[2s] @0))+2,m)",
+                 f"{operator}(scalar(deriv(p[3s] @0))+2,m)",
+                 f"{operator}(scalar(rate(p[2s] @1))+2,m)"),
+                windows=windows, profiles=("upstream-tests",))
 
     special = ["8000000000000000", "0000000000000000", "7ff8000000000063",
                "fff8000000000027", "7ff0000000000044", "7ff0000000000000",

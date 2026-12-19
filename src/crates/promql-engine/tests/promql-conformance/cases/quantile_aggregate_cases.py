@@ -236,6 +236,19 @@ def cases():
         ),
         windows=WINDOWS + (("range", 0, 1000, 2000, 1000),),
     )
+    # Prometheus reads an @ matrix in a parameter once and moves rate ranges with each step.
+    add(
+        "parameter-windows",
+        ordinary + [clock],
+        (
+            "quantile(scalar(increase(p[2s] @0))/2,m)",
+            "quantile(scalar(sum_over_time(p[2s] @0)),m)",
+            "quantile(scalar(changes(p[3s] @0))/2,m)",
+            "quantile(scalar(rate(p[2s] @1)),m)",
+        ),
+        windows=(("instant", 2000, 0, 0, 0), ("range", 0, 0, 2000, 1000), ("range", 0, 1000, 2000, 1000)),
+        profiles=("server-default",),
+    )
     add(
         "context-parameter",
         ordinary,

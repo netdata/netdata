@@ -148,3 +148,39 @@ def geometry_cases():
             cases.append({'shape': 'control', 'dataset': data, 'request': request})
     assert len({c['request']['id'] for c in cases}) == len(cases)
     return cases
+
+
+def aggregated_extended_cases():
+    """Aggregations of anchored and smoothed windows, on uneven samples where the plain rate differs."""
+    records = []
+    for identity in range(4):
+        points = []
+        value = 0
+        for tick in range(7):
+            value = 0.5 if identity == 2 and tick == 4 else value + (identity + 1) * (1.5 if tick % 3 == 0 else 1)
+            points.append((300 + 1000 * tick + 150 * identity, value, 'float'))
+        records.append(series({'__name__': 'm_total', 'id': str(identity), 'job': 'ab'[identity % 2]}, points))
+    data = {'schema_version': 1, 'series': records}
+    shapes = [('sum', 'sum({x})'), ('by-job', 'sum by(job)({x})')]
+    cases = []
+    for modifier, functions in [('anchored', ('rate', 'increase', 'delta', 'resets', 'changes')),
+                                ('smoothed', ('rate', 'increase', 'delta'))]:
+        for function in functions:
+            more = [('max-by-job', 'max by(job)({x})'), ('avg-without', 'avg without(id)({x})')]
+            for shape, template in shapes + (more if function == 'rate' else []):
+                for mode in ('instant', 'range'):
+                    cases.append(
+                        {
+                            'shape': 'control',
+                            'dataset': data,
+                            'request': _request(
+                                f'geometry-aggregated-{modifier}-{function}-{shape}-{mode}',
+                                template.format(x=expression(function, f'm_total[2s] {modifier}')),
+                                4,
+                                mode,
+                                'upstream-tests',
+                            ),
+                        }
+                    )
+    assert len({c['request']['id'] for c in cases}) == len(cases)
+    return cases
