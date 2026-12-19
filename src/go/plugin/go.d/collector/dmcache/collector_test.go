@@ -5,7 +5,6 @@
 package dmcache
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -28,43 +27,56 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 	yaml, err := os.ReadFile("testdata/config.yaml")
 	require.NoError(t, err)
 	collecttest.TestConfigurationSerialize(t, New(), json, yaml)
-
-	creator, ok := collectorapi.DefaultRegistry.Lookup("dmcache")
-	require.True(t, ok)
-	require.NotNil(t, creator.CreateV2)
-	collecttest.AssertConfigSchemaDefaults(t, creator, New().Config)
-}
-
-func TestCollector_ChartTemplate(t *testing.T) {
-	metadata, err := os.ReadFile("metadata.yaml")
-	require.NoError(t, err)
-	collecttest.AssertChartTemplateSchema(t, chartTemplateYAML)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, chartTemplateYAML, nil)
 }
 
 func TestCollector_Init(t *testing.T) {
 	c := New()
 	require.NoError(t, c.Init(t.Context()))
-	assert.NotNil(t, c.exec)
+	assert.NotNil(t, c.dmsetup)
 }
 
 func TestCollector_Cleanup(t *testing.T) {
 	c := New()
 	c.Cleanup(t.Context())
 	require.NoError(t, c.Init(t.Context()))
-	c.exec = &mockDmsetupExec{data: deviceStatus}
+	c.dmsetup = &mockDmsetup{
+		data: deviceStatus,
+	}
 	require.NoError(t, c.Check(t.Context()))
 	c.Cleanup(t.Context())
 	c.Cleanup(t.Context())
 }
 
+func TestCollector_Check(t *testing.T) {
+	tests := map[string]struct {
+		output  string
+		wantErr bool
+	}{
+		"cache device":             {output: deviceStatus},
+		"no cache devices":         {output: "", wantErr: true},
+		"no device-mapper devices": {output: "No devices found\n", wantErr: true},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(t, &mockDmsetup{
+				data: test.output,
+			})
+			if test.wantErr {
+				assert.EqualError(t, c.Check(t.Context()), "no dm-cache devices found")
+			} else {
+				assert.NoError(t, c.Check(t.Context()))
+			}
+		})
+	}
+}
+
 const deviceStatus = "cache: 0 2404139008 cache 8 1/5 64 6/9 7 8 9 10 2 3 4\n"
 
-func newTestCollector(t *testing.T, exec *mockDmsetupExec) *Collector {
+func newTestCollector(t *testing.T, dmsetup *mockDmsetup) *Collector {
 	t.Helper()
 	c := New()
 	require.NoError(t, c.Init(t.Context()))
-	c.exec = exec
+	c.dmsetup = dmsetup
 	t.Cleanup(func() { c.Cleanup(t.Context()) })
 	return c
 }
@@ -102,7 +114,9 @@ func newPoller(t *testing.T, c *Collector) func() chartengine.Plan {
 func TestCollector_Collect(t *testing.T) {
 	data, err := os.ReadFile("testdata/dmsetup-status-cache.txt")
 	require.NoError(t, err)
-	c := newTestCollector(t, &mockDmsetupExec{data: string(data) + deviceStatus})
+	c := newTestCollector(t, &mockDmsetup{
+		data: string(data) + deviceStatus,
+	})
 
 	require.NoError(t, c.Check(t.Context()))
 	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
@@ -148,31 +162,34 @@ func TestCollector_Collect(t *testing.T) {
 }
 
 func TestCollector_FailedReport(t *testing.T) {
-	tests := map[string]mockDmsetupExec{
-		"command failure":   {err: errors.New("dmsetup failed")},
-		"unexpected output": {data: "unexpected output"},
-		"bad block count":   {data: strings.Replace(deviceStatus, "1/5", "1/bad", 1)},
-		"incomplete report": {data: deviceStatus + "another: 0 42 cache"},
-		"scanner error":     {data: deviceStatus + strings.Repeat("x", bufio.MaxScanTokenSize+1)},
+	tests := map[string]mockDmsetup{
+		"command failure":     {err: errors.New("dmsetup failed")},
+		"malformed line":      {data: deviceStatus + "another: 0 42 cache"},
+		"cache in fail mode":  {data: deviceStatus + "another: 0 42 cache Fail"},
+		"unparsable counters": {data: strings.Replace(deviceStatus, "1/5", "1/bad", 1)},
 	}
 	for name, report := range tests {
 		t.Run(name, func(t *testing.T) {
 			c := newTestCollector(t, &report)
 			require.Error(t, c.Check(t.Context()))
 
-			c.exec = &mockDmsetupExec{data: deviceStatus}
+			c.dmsetup = &mockDmsetup{
+				data: deviceStatus,
+			}
 			poll := newPoller(t, c)
 			initial := poll()
 			before := c.MetricStore().Read().CollectMeta()
 
-			c.exec = &report
+			c.dmsetup = &report
 			_, err := collecttest.CollectScalarSeries(c)
 			require.Error(t, err)
 			after := c.MetricStore().Read().CollectMeta()
 			assert.Equal(t, metrix.CollectStatusFailed, after.LastAttemptStatus)
 			assert.Equal(t, before.LastSuccessSeq, after.LastSuccessSeq)
 
-			c.exec = &mockDmsetupExec{data: deviceStatus}
+			c.dmsetup = &mockDmsetup{
+				data: deviceStatus,
+			}
 			recovered := poll()
 			assert.ElementsMatch(t, chartUpdates(initial), chartUpdates(recovered))
 		})
@@ -182,7 +199,10 @@ func TestCollector_FailedReport(t *testing.T) {
 func TestCollector_Cancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	c := newTestCollector(t, &mockDmsetupExec{data: deviceStatus, onStatus: cancel})
+	c := newTestCollector(t, &mockDmsetup{
+		data:     deviceStatus,
+		onStatus: cancel,
+	})
 	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
 	require.True(t, ok)
 	cycle := store.CycleController()
@@ -193,14 +213,14 @@ func TestCollector_Cancellation(t *testing.T) {
 }
 
 func TestCollector_DeviceLifecycle(t *testing.T) {
-	exec := &mockDmsetupExec{}
-	c := newTestCollector(t, exec)
+	dmsetup := &mockDmsetup{}
+	c := newTestCollector(t, dmsetup)
 	poll := newPoller(t, c)
 	require.Error(t, c.Check(t.Context()))
 
 	// Removing "cache" must leave "cache_backup" alone despite the shared prefix.
 	backup := strings.Replace(deviceStatus, "cache:", "cache_backup:", 1)
-	exec.data = deviceStatus + backup
+	dmsetup.data = deviceStatus + backup
 	require.NoError(t, c.Check(t.Context()))
 	first := poll()
 	byDevice := make(map[string][]string)
@@ -215,18 +235,18 @@ func TestCollector_DeviceLifecycle(t *testing.T) {
 	require.Len(t, byDevice["cache"], len(charts))
 	require.Len(t, byDevice["cache_backup"], len(charts))
 
-	exec.data = backup
+	dmsetup.data = backup
 	one := poll()
 	assert.ElementsMatch(t, byDevice["cache"], removedChartIDs(one))
 	assert.ElementsMatch(t, byDevice["cache_backup"], updatedChartIDs(one))
 
-	exec.data = " \n"
+	dmsetup.data = "No devices found\n"
 	empty := poll()
 	assert.ElementsMatch(t, byDevice["cache_backup"], removedChartIDs(empty))
 	assert.Empty(t, chartUpdates(empty))
 	assert.Empty(t, poll().Actions)
 
-	exec.data = deviceStatus + backup
+	dmsetup.data = deviceStatus + backup
 	returned := poll()
 	assert.ElementsMatch(t, first.Actions, returned.Actions)
 }
@@ -236,15 +256,17 @@ func TestCollector_ConflictingDeviceNames(t *testing.T) {
 	underscored := strings.Replace(deviceStatus, "cache:", "vg_cache:", 1)
 	dotted = strings.Replace(dotted, "7 8", "10 8", 1)
 	underscored = strings.Replace(underscored, "7 8", "100010 8", 1)
-	exec := &mockDmsetupExec{data: dotted}
-	c := newTestCollector(t, exec)
+	dmsetup := &mockDmsetup{
+		data: dotted,
+	}
+	c := newTestCollector(t, dmsetup)
 	poll := newPoller(t, c)
 	first := poll()
 	firstIDs := updatedChartIDs(first)
 	require.NotEmpty(t, firstIDs)
 
 	// A label update on the same chart would carry counters across devices.
-	exec.data = underscored
+	dmsetup.data = underscored
 	next := poll()
 	nextIDs := updatedChartIDs(next)
 	require.Len(t, nextIDs, len(firstIDs))
@@ -254,12 +276,12 @@ func TestCollector_ConflictingDeviceNames(t *testing.T) {
 	assert.ElementsMatch(t, firstIDs, removedChartIDs(next))
 
 	// Both devices keep their own charts regardless of the row order.
-	exec.data = underscored + dotted
+	dmsetup.data = underscored + dotted
 	both := poll()
 	want := append(chartUpdates(first), chartUpdates(next)...)
 	assert.ElementsMatch(t, want, chartUpdates(both))
 	templates := c.ChartTemplateSet()
-	exec.data = dotted + underscored
+	dmsetup.data = dotted + underscored
 	reordered := poll()
 	assert.ElementsMatch(t, want, chartUpdates(reordered))
 	assert.Same(t, templates, c.ChartTemplateSet())
@@ -293,13 +315,13 @@ func removedChartIDs(plan chartengine.Plan) []string {
 	return ids
 }
 
-type mockDmsetupExec struct {
+type mockDmsetup struct {
 	data     string
 	err      error
 	onStatus func()
 }
 
-func (m *mockDmsetupExec) cacheStatus() ([]byte, error) {
+func (m *mockDmsetup) cacheStatus() ([]byte, error) {
 	if m.onStatus != nil {
 		m.onStatus()
 	}

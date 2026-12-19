@@ -1,5 +1,6 @@
 version: v1
 context_namespace: dmcache
+# Per-chart priorities, from the default 70000 up, keep the chart order the collector had before V2.
 groups:
   - family: space usage
     metrics: [cache_free_bytes, cache_used_bytes, metadata_free_bytes, metadata_used_bytes]

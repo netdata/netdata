@@ -5,57 +5,27 @@
 package dmcache
 
 import (
-	"bufio"
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
-	"strconv"
-	"strings"
+	"maps"
+	"slices"
+
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 )
 
-type dmCacheDevice struct {
-	name                  string
-	metaBlockSizeSectors  int64
-	metaUsedBlocks        int64
-	metaTotalBlocks       int64
-	cacheBlockSizeSectors int64
-	cacheUsedBlocks       int64
-	cacheTotalBlocks      int64
-	readHits              int64
-	readMisses            int64
-	writeHits             int64
-	writeMisses           int64
-	demotionsBlocks       int64
-	promotionsBlocks      int64
-	dirtyBlocks           int64
-}
-
-func (c *Collector) readDevices(ctx context.Context) (map[string]*dmCacheDevice, error) {
+// queryDevices runs dmsetup and returns the cache devices it reports, by name. A running dmsetup cannot be canceled,
+// so the context is checked before and after it.
+func (c *Collector) queryDevices(ctx context.Context) (map[string]*cacheDevice, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	data, err := c.exec.cacheStatus()
+	output, err := c.dmsetup.cacheStatus()
 	if err != nil {
 		return nil, fmt.Errorf("dmsetup cache status: %w", err)
 	}
-
-	devices := make(map[string]*dmCacheDevice)
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		dev, err := parseDmsetupStatusLine(line)
-		if err != nil {
-			return nil, fmt.Errorf("malformed dmsetup status line: %w", err)
-		}
-
-		devices[dev.name] = dev
-	}
-	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("read dmsetup status: %w", err)
+	devices, err := parseCacheStatus(output)
+	if err != nil {
+		return nil, fmt.Errorf("parse dmsetup cache status: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -63,69 +33,56 @@ func (c *Collector) readDevices(ctx context.Context) (map[string]*dmCacheDevice,
 	return devices, nil
 }
 
-func parseDmsetupStatusLine(line string) (*dmCacheDevice, error) {
-	// https://www.kernel.org/doc/html/next/admin-guide/device-mapper/cache.html#status
-
-	parts := strings.Fields(line)
-	if len(parts) < 15 {
-		return nil, fmt.Errorf("want at least 15 fields, got %d", len(parts))
-	}
-
-	var dev dmCacheDevice
-	var err error
-
-	for i, s := range parts {
-		switch i {
-		case 0:
-			dev.name = strings.TrimSuffix(parts[0], ":")
-		case 4:
-			dev.metaBlockSizeSectors, err = parseInt(s)
-		case 5:
-			dev.metaUsedBlocks, dev.metaTotalBlocks, err = parseUsedTotalBlocks(s)
-		case 6:
-			dev.cacheBlockSizeSectors, err = parseInt(s)
-		case 7:
-			dev.cacheUsedBlocks, dev.cacheTotalBlocks, err = parseUsedTotalBlocks(s)
-		case 8:
-			dev.readHits, err = parseInt(s)
-		case 9:
-			dev.readMisses, err = parseInt(s)
-		case 10:
-			dev.writeHits, err = parseInt(s)
-		case 11:
-			dev.writeMisses, err = parseInt(s)
-		case 12:
-			dev.demotionsBlocks, err = parseInt(s)
-		case 13:
-			dev.promotionsBlocks, err = parseInt(s)
-		case 14:
-			dev.dirtyBlocks, err = parseInt(s)
-		}
-
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse %d field '%s': %v", i, s, err)
+// collectDevices writes the readings of every reported device. A report without devices is not an error: it removes
+// the charts of the last device.
+func (c *Collector) collectDevices(devices map[string]*cacheDevice) error {
+	if !c.hasDevices(devices) {
+		if err := c.setDevices(slices.Sorted(maps.Keys(devices))); err != nil {
+			return err
 		}
 	}
-
-	return &dev, nil
+	for name, dev := range devices {
+		c.devices[name].write(dev)
+	}
+	return nil
 }
 
-func parseUsedTotalBlocks(info string) (int64, int64, error) {
-	parts := strings.Split(info, "/")
-	if len(parts) != 2 {
-		return 0, 0, errors.New("expected used/total")
+// hasDevices reports whether the charted devices are exactly the devices of this poll.
+func (c *Collector) hasDevices(devices map[string]*cacheDevice) bool {
+	if len(devices) != len(c.devices) {
+		return false
 	}
-	used, err := parseInt(parts[0])
-	if err != nil {
-		return 0, 0, err
+	for name := range devices {
+		if _, ok := c.devices[name]; !ok {
+			return false
+		}
 	}
-	total, err := parseInt(parts[1])
-	if err != nil {
-		return 0, 0, err
-	}
-	return used, total, nil
+	return true
 }
 
-func parseInt(s string) (int64, error) {
-	return strconv.ParseInt(s, 10, 64)
+// setDevices replaces the template set with one entry for each device, and keeps the instruments of the devices that
+// remain.
+func (c *Collector) setDevices(names []string) error {
+	entries := make([]chartengine.TemplateEntry, 0, len(names))
+	devices := make(map[string]*deviceMetrics, len(names))
+	for _, name := range names {
+		// The planner routes series by metric name. Hex-encoding the device name keeps metric names valid and
+		// distinct for every device name (vg.cache and vg_cache).
+		metricPrefix := fmt.Sprintf("device_%x", name)
+		entries = append(entries, deviceTemplate(c.deviceCharts, name, metricPrefix))
+		metrics, ok := c.devices[name]
+		if !ok {
+			metrics = newDeviceMetrics(c.store, metricPrefix, name)
+		}
+		devices[name] = metrics
+	}
+
+	templates, err := chartengine.NewTemplateSet(chartengine.TemplateSetSpec{
+		Entries: entries,
+	})
+	if err != nil {
+		return fmt.Errorf("compile device charts: %w", err)
+	}
+	c.devices, c.templates = devices, templates
+	return nil
 }

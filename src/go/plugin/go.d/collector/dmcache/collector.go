@@ -37,50 +37,44 @@ func New() *Collector {
 		Config: Config{
 			Timeout: confopt.Duration(2 * time.Second),
 		},
+		// Each successful poll reports every cache device. A device missing from it is gone: its series and
+		// descriptors are retired at once, together with its charts.
 		store: metrix.NewCollectorStore(metrix.WithExpireAfterSuccessCycles(1), metrix.WithDescriptorGraceCycles(0)),
 	}
-}
-
-type Config struct {
-	UpdateEvery int              `yaml:"update_every,omitempty" json:"update_every"`
-	Timeout     confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	exec      dmsetupCli
-	store     metrix.CollectorStore
-	metrics   map[string]*deviceMetrics
-	catalog   *charttpl.Spec
-	templates *chartengine.TemplateSet
+	dmsetup dmsetupCLI
+
+	store        metrix.CollectorStore
+	deviceCharts *charttpl.Spec            // charts.yaml: the charts of one device
+	devices      map[string]*deviceMetrics // charted devices, by name
+	templates    *chartengine.TemplateSet
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
-func (c *Collector) MetricStore() metrix.CollectorStore {
-	return c.store
-}
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 
-func (c *Collector) ChartTemplateSet() *chartengine.TemplateSet {
-	return c.templates
-}
+func (c *Collector) ChartTemplateSet() *chartengine.TemplateSet { return c.templates }
 
 func (c *Collector) Init(context.Context) error {
 	spec, err := charttpl.DecodeYAML([]byte(chartTemplateYAML))
 	if err != nil {
-		return fmt.Errorf("decode dmcache charts: %w", err)
+		return fmt.Errorf("decode device charts: %w", err)
 	}
-	c.catalog = spec
-	c.exec = c.initDmsetupCLI()
+	c.deviceCharts = spec
+	c.dmsetup = c.initDmsetup()
+
+	// No charts until the first poll reports a device.
 	return c.setDevices(nil)
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	devices, err := c.readDevices(ctx)
+	devices, err := c.queryDevices(ctx)
 	if err != nil {
 		return err
 	}
@@ -91,20 +85,11 @@ func (c *Collector) Check(ctx context.Context) error {
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	devices, err := c.readDevices(ctx)
+	devices, err := c.queryDevices(ctx)
 	if err != nil {
 		return err
 	}
-	// A complete empty report retires the last device's charts.
-	if !c.hasDevices(devices) {
-		if err := c.setDevices(devices); err != nil {
-			return err
-		}
-	}
-	for name, dev := range devices {
-		c.metrics[name].write(dev)
-	}
-	return nil
+	return c.collectDevices(devices)
 }
 
 func (c *Collector) Cleanup(context.Context) {}

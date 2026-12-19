@@ -6,6 +6,7 @@ package dmcache
 
 import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
+// deviceMetrics holds the instruments of one cache device.
 type deviceMetrics struct {
 	cacheFree    metrix.SnapshotGauge
 	cacheUsed    metrix.SnapshotGauge
@@ -21,8 +22,11 @@ type deviceMetrics struct {
 	demotions   metrix.SnapshotCounter
 }
 
-func newDeviceMetrics(store metrix.CollectorStore, prefix, name string) *deviceMetrics {
-	meter := store.Write().SnapshotMeter(prefix).WithLabels(metrix.Label{Key: "device", Value: name})
+func newDeviceMetrics(store metrix.CollectorStore, metricPrefix, name string) *deviceMetrics {
+	meter := store.Write().SnapshotMeter(metricPrefix).WithLabels(metrix.Label{
+		Key:   "device",
+		Value: name,
+	})
 	return &deviceMetrics{
 		cacheFree:    meter.Gauge("cache_free_bytes"),
 		cacheUsed:    meter.Gauge("cache_used_bytes"),
@@ -36,23 +40,4 @@ func newDeviceMetrics(store metrix.CollectorStore, prefix, name string) *deviceM
 		promotions:   meter.Counter("promotions_bytes"),
 		demotions:    meter.Counter("demotions_bytes"),
 	}
-}
-
-func (m *deviceMetrics) write(dev *dmCacheDevice) {
-	const sectorSize = 512
-	metadataBlockBytes := dev.metaBlockSizeSectors * sectorSize
-	cacheBlockBytes := dev.cacheBlockSizeSectors * sectorSize
-
-	m.metadataFree.Observe(float64((dev.metaTotalBlocks - dev.metaUsedBlocks) * metadataBlockBytes))
-	m.metadataUsed.Observe(float64(dev.metaUsedBlocks * metadataBlockBytes))
-	m.cacheFree.Observe(float64((dev.cacheTotalBlocks - dev.cacheUsedBlocks) * cacheBlockBytes))
-	m.cacheUsed.Observe(float64(dev.cacheUsedBlocks * cacheBlockBytes))
-	m.dirty.Observe(float64(dev.dirtyBlocks * cacheBlockBytes))
-
-	m.readHits.ObserveTotal(float64(dev.readHits))
-	m.readMisses.ObserveTotal(float64(dev.readMisses))
-	m.writeHits.ObserveTotal(float64(dev.writeHits))
-	m.writeMisses.ObserveTotal(float64(dev.writeMisses))
-	m.promotions.ObserveTotal(float64(dev.promotionsBlocks * cacheBlockBytes))
-	m.demotions.ObserveTotal(float64(dev.demotionsBlocks * cacheBlockBytes))
 }
