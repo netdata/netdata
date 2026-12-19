@@ -2,7 +2,6 @@
 
 #include "lookup.inc"
 #include <sys/mman.h>
-#include <time.h>
 #include <inttypes.h>
 
 static unsigned checks, errors;
@@ -125,39 +124,7 @@ static void mapping_faults(void) {
     if(sigprocmask(SIG_SETMASK, &before, NULL) || munmap(data, bytes) || close(fd)) abort();
 }
 
-static uint64_t now(void) {
-    struct timespec t;
-    if(clock_gettime(CLOCK_MONOTONIC, &t)) abort();
-    return (uint64_t)t.tv_sec * 1000000000 + t.tv_nsec;
-}
-
-static int benchmark(unsigned count) {
-    if(!count || count > 65535) return 2;
-    size_t bytes = count * sizeof(struct journal_metric_list);
-    void *data = calloc(1, bytes);
-    if(!data) abort();
-    populate(data, count);
-    struct rrdengine_journalfile journal = {.mmap = {data, bytes}};
-    struct journal_v2_header header = {.magic = JOURVAL_V2_MAGIC, .metric_count = count};
-    uint64_t checksum = 0, started = now();
-    for(unsigned i = 0; i < 100000; i++) {
-        nd_uuid_t uuid;
-        unsigned index = (i * 7919U) % count;
-        key(uuid, 2 * index + 2);
-        struct journal_metric_list output;
-        bool found = false;
-        if(!journal_metric(&journal, &header, uuid, &output, &found) || !found || output.entries != index + 1)
-            abort();
-        checksum += output.entries;
-    }
-    printf("{\"records\":%u,\"lookups\":100000,\"elapsed_ns\":%"PRIu64",\"checksum\":%"PRIu64"}\n",
-           count, now() - started, checksum);
-    free(data);
-    return 0;
-}
-
-int main(int argc, char **argv) {
-    if(argc == 2) return benchmark(strtoul(argv[1], NULL, 10));
+int main(void) {
     // Keep the general copy helper covered when metric lookup no longer uses it.
     char input = 1, output = 0;
     struct rrdengine_journalfile journal = {.mmap = {&input, 1}};
