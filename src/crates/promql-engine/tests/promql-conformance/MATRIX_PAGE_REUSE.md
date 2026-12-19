@@ -77,7 +77,7 @@ The C caller's compiled text grows by 74,616 bytes in release (7,971,214 to 8,04
 
 Build the crate with `cargo build --locked --features fixtures --release --lib`, or use `--profile release-min`.
 Build the library explicitly: building only the fixture binary may leave the top-level static archive stale.
-Compile `matrix_page_reuse.c` as C11 with `-O2 -Wall -Wextra -Werror`, the crate's `include/` directory and the
+Compile `c/matrix_page_reuse.c` as C11 with `-O2 -Wall -Wextra -Werror`, the crate's `include/` directory and the
 resulting `libnetdata_promql_engine.a`, linking `dl`, `pthread` and `m`. Reuse the existing Cargo target directory.
 
 The executable takes six positional arguments:

@@ -74,7 +74,7 @@ Netdata metadata, dbengine formats, HTTP transports and rule scheduling are call
 - The `protocol_primitives` group (`-k 'test_group[protocol_primitives]'`) replays frozen parsing/formatting/selectors
   through the protocol helper. Its two time-parameter and twelve batch-wrapper exclusions are caller coverage, not
   passing core cases.
-- The separate `protocol_api_limits` group (`api-limit-original.json`) replays 34 unchanged pinned AMD64 limit
+- The separate `protocol_api_limits` group (`data/api-limit-original.json`) replays 34 unchanged pinned AMD64 limit
   outcomes, including 64-bit width on ARM32. It has no wrapper exclusions; retain its distinct original/source/binary
   identity.
 - Metadata discovery must fetch zero samples, release each provisional series and close providers before commit.

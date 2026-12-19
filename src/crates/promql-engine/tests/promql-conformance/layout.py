@@ -16,7 +16,7 @@ PYTHON = tuple(dict.fromkeys((ROOT, CASES)))  # every directory of importable ha
 
 
 def importable():
-    """Put the harness's module directories first on sys.path, as pytest does for the root."""
+    """Put the harness's module directories on sys.path; their order does not matter, as module names are unique."""
     for folder in reversed(PYTHON):
         if str(folder) not in sys.path:
             sys.path.insert(0, str(folder))

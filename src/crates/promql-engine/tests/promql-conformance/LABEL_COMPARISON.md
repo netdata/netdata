@@ -56,7 +56,7 @@ The measured C caller's text grows by 112 bytes in release (7,972,189 to 7,972,3
 ## Reproduction
 
 Build the crate with `cargo build --locked --features fixtures --release`, or use `--profile release-min`.
-Compile `label_comparison.c` as C11 with `-O2 -Wall -Wextra -Werror`, the crate's `include/` directory and the
+Compile `c/label_comparison.c` as C11 with `-O2 -Wall -Wextra -Werror`, the crate's `include/` directory and the
 resulting `libnetdata_promql_engine.a`, linking `dl`, `pthread` and `m`. Use the existing Cargo target directory.
 Build `--lib` explicitly before linking: a `--bin` build can leave that top-level archive stale. The initial
 comparison caught such a mismatch through unequal sample/work counters; those observations were discarded as

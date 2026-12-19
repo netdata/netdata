@@ -3925,7 +3925,7 @@ integration, and Alertmanager remains excluded.
 - **Catalog behavior:** evaluate frozen selector matchers before copying a provisional descriptor. Continue
   draining nonmatches for reached errors/annotations; preserve upstream's empty-expansion behavior. Narrow
   selectors therefore avoid retaining the unrelated catalog's labels.
-- **Evidence:** `protocol-original.json` and `precision-original.json` preserve unchanged original outcomes.
+- **Evidence:** `protocol-original.json` (in the test data) and `data/precision-original.json` preserve unchanged original outcomes.
   Their replay tools bind each actual binary/source cohort. These checks qualify primitives and execution clocks;
   they do not qualify Netdata endpoints, forms, metadata discovery or retained-data projections.
 
