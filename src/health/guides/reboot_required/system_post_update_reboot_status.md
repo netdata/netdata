@@ -2,7 +2,7 @@
 
 *Added in version 2.1.0*
 
-This alert is triggered on Debian-based systems when a reboot is required to complete the update of (system) packages. The corresponding metric is Post-Update Reboot Status (`system.post_update_reboot_status`).
+This alert is triggered on Debian-based systems and on Windows when a reboot is required to complete the update of (system) packages. The corresponding metric is Post-Update Reboot Status (`system.post_update_reboot_status`).
 
 ### What does “reboot required” mean?
 
@@ -28,7 +28,7 @@ The reboot-required flag can be set in the following scenarios:
 
 The most appropriate action is to reboot the (virtual) machine at the earliest convenience. This ensures the operating system and all services run on the latest installed version of their components and dependencies.
 
-In some cases it may be sufficient to restart some services. This does not clear the flag, but may help to plan the appropriate time to schedule the reboot. The packages involved with setting the flag are listed in `/var/run/reboot-required.pkgs`. The flag and this list is managed by the `update-notifier-common` package.
+On Debian-based systems, in some cases it may be sufficient to restart some services. This does not clear the flag, but may help to plan the appropriate time to schedule the reboot. The packages involved with setting the flag are listed in `/var/run/reboot-required.pkgs`. The flag and this list is managed by the `update-notifier-common` package.
 
 There are several tools to interpret the list of packages to futher understand which processes and services are involved. These all have a different perspective on what to do and may give an incomplete picture.
 
@@ -113,6 +113,15 @@ User sessions running outdated binaries:
 ```
 </details>
 
+
+### Windows
+
+On Windows the flag is the existence of either of these registry keys, which Windows removes at the next boot:
+
+- `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending`: updates, roles or features staged by the servicing stack.
+- `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired`: updates installed by Windows Update.
+
+Restart the machine at the earliest convenience. Settings > Windows Update shows the pending updates.
 
 ### Useful resources
 

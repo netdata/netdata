@@ -427,6 +427,97 @@ modules:
                 - name: used
   - meta:
       plugin_name: windows.plugin
+      module_name: GetRebootRequired
+      monitored_instance:
+        name: Pending Reboot (Win)
+        link: "https://learn.microsoft.com/en-us/windows/deployment/update/waas-restart"
+        categories:
+          - data-collection.operating-systems
+        icon_filename: "windows.svg"
+      related_resources:
+        integrations:
+          list: []
+      info_provided_to_referring_integrations:
+        description: ""
+      keywords:
+        - windows
+        - reboot
+        - restart
+        - pending reboot
+        - windows update
+        - updates
+    overview:
+      data_collection:
+        metrics_description: |
+          This collector shows whether Windows needs a restart to finish installing updates.
+        method_description: |
+          It checks the registry for the two keys Windows keeps while a restart is pending:
+          `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending` (updates, roles and features staged by the servicing stack) and
+          `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired` (updates installed by Windows Update).
+          A restart is reported as required when either key exists.
+      supported_platforms:
+        include: ["windows"]
+        exclude: []
+      multi_instance: false
+      additional_permissions:
+        description: ""
+      default_behavior:
+        auto_detection:
+          description: |
+            The collector automatically detects all of the metrics, no further configuration is required.
+        limits:
+          description: |
+            The collector does not check `PendingFileRenameOperations`: installers and security software set it often without an update waiting for a restart.
+            When neither key is found and at least one of them cannot be read (for example, the Agent's service account has no read access), the status is unknown: the collector logs an error and reports 0 for both dimensions instead of reporting that no restart is needed.
+        performance_impact:
+          description: ""
+    setup:
+      prerequisites:
+        list: []
+      configuration:
+        file:
+          name: "netdata.conf"
+          section_name: "[plugin:windows:GetRebootRequired]"
+          description: "The Netdata main configuration file."
+        options:
+          description: ""
+          folding:
+            title: "Config option"
+            enabled: false
+          list:
+            - name: update every
+              description: Data collection frequency.
+              default_value: 1
+              required: false
+        examples:
+          folding:
+            enabled: false
+            title: ""
+          list: []
+    troubleshooting:
+      problems:
+        list: []
+    metrics:
+      folding:
+        title: Metrics
+        enabled: false
+      description: |
+        - `system.post_update_reboot_status`: `required` is 1 while a restart is pending, and `not_required` is 1 when both keys are confirmed absent. Both are 0 when the status is unknown because a key could not be read.
+      availability: []
+      scopes:
+        - name: System
+          description: "These metrics refer to the entire system."
+          labels: []
+          metrics:
+            - name: system.post_update_reboot_status
+              description: Post-Update Reboot Status
+              unit: "status"
+              chart_type: line
+              dimensions:
+                - name: not_required
+                - name: required
+  - meta:
+      plugin_name: windows.plugin
       module_name: PerflibMemory
       monitored_instance:
         name: Memory Statistics (Win)
