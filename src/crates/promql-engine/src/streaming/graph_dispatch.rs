@@ -470,6 +470,7 @@ where
                 // The failed scalar prevents body activation. Earlier arguments
                 // still advance on the request clock and can supply the first error.
                 while args.next_active(&mut index, at).is_some() {
+                    args.tick(index - 1);
                     if let arguments::ScalarRead::Child(id, time) = args.read(index - 1, at) {
                         stack.push(frame(TickAction::BlockedArguments {
                             index,
@@ -534,6 +535,7 @@ where
                         continue;
                     };
                     let index = args.index(ast)?;
+                    args.tick(index);
                     match args.read(index, local.time) {
                         arguments::ScalarRead::Value(value) => resume = Some((cursor, value)),
                         arguments::ScalarRead::Child(child, time) => {

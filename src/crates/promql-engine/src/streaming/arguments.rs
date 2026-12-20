@@ -8,6 +8,8 @@ struct Argument {
     child: usize,
     before_input: bool,
     evaluation_time: Option<i64>,
+    per_tick_samples: bool,
+    reads: u32,
     reached: bool,
     current: Option<(i64, f64)>,
 }
@@ -41,6 +43,8 @@ impl Arguments {
                 child: spec.graph,
                 before_input: spec.before_input,
                 evaluation_time: spec.evaluation_time,
+                per_tick_samples: spec.per_tick_samples,
+                reads: 0,
                 reached: false,
                 current: None,
             });
@@ -69,6 +73,24 @@ impl Arguments {
 
     pub(super) fn reached(&mut self, index: usize) {
         self.slots[index].reached = true;
+    }
+
+    /// Records that the owner uses the slot's value at one more tick.
+    pub(super) fn tick(&mut self, index: usize) {
+        let slot = &mut self.slots[index];
+        if slot.per_tick_samples {
+            slot.reads = slot.reads.saturating_add(1);
+        }
+    }
+
+    /// How many times the slot's sample statistics count: once per tick that used the value.
+    pub(super) fn sample_copies(&self, index: usize) -> i64 {
+        let slot = &self.slots[index];
+        if slot.per_tick_samples {
+            i64::from(slot.reads.max(1))
+        } else {
+            1
+        }
     }
 
     pub(super) fn read(&self, index: usize, time: i64) -> ScalarRead {

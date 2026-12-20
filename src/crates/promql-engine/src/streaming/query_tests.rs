@@ -14784,24 +14784,43 @@ fn step_invariant_aggregate_parameters_are_read_once_and_stop_when_cancelled() {
         }
     }
     let body = r#"(counter_total{instance="0"} * 0 or counter_total{instance="1"} * 0 + 10)"#;
+    // (total queryable samples, samples read) on 3 and on 200 ticks. The parameter of a
+    // step-invariant aggregation is read once. Go evaluates it once as well, reads its samples
+    // once, and counts the single evaluation's total at every step (`engine.go`,
+    // `StepInvariantExpr`), as the engine did when it evaluated the parameter at every tick.
     for (source, short, long) in [
-        // Step-invariant: the parameter's window is read and counted once, also on 200 ticks.
-        // Go reads it once too, but counts the samples of the single evaluation at every step.
         (
             "topk(scalar(rate(p[2s] @ 3)) + 1, vector(1))".to_owned(),
-            (2, 2),
-            (2, 2),
+            (6, 2),
+            (400, 2),
         ),
-        // The fixed vector argument still counts its two samples at every tick.
+        // The fixed vector argument counts its two samples at every tick as well.
         (
             "quantile(scalar(sum_over_time(p[5s] @ 50)) / 1e6, counter_total @ 100)".to_owned(),
-            (11, 205),
-            (405, 205),
+            (21, 205),
+            (1400, 205),
         ),
         (
             "max_over_time(topk(scalar(p) + 1, vector(1))[2s:1s])".to_owned(),
             (6, 2),
             (400, 2),
+        ),
+        // Answered alike when the parameter was evaluated at every tick: the same totals. A moving
+        // parameter read its new samples at every tick then (13 and 210 samples read).
+        (
+            "topk(scalar(p), counter_total @ 4)".to_owned(),
+            (9, 11),
+            (600, 11),
+        ),
+        (
+            "quantile(scalar(p) / 100, counter_total @ 4)".to_owned(),
+            (9, 11),
+            (600, 11),
+        ),
+        (
+            "topk(scalar(p @ 2), counter_total @ 4)".to_owned(),
+            (9, 10),
+            (600, 10),
         ),
         // Not step-invariant: the window is read again on every tick.
         (
@@ -14869,6 +14888,81 @@ fn step_invariant_aggregate_parameters_are_read_once_and_stop_when_cancelled() {
             drop(query);
             engine.accounting.snapshot().assert_memory_released();
         }
+    }
+    // Interrupts inside the parameter's single evaluation: its 400-sample window is the only
+    // storage the query reads, and it is read before the first tick of the vector argument.
+    let parameter = "scalar(sum_over_time(p[400s] @ 400))";
+    let source = format!("topk({parameter} - 79000, vector(1))");
+    let request = range(3000, 202_000, 1000);
+    for page in [1, 17, 1024] {
+        let engine = Engine::default();
+        let provider = || {
+            let mut provider = FixtureProvider::new(400, page, 3);
+            provider.series[2].labels[0].1 = b"p".to_vec();
+            provider.series[2].source.sample = p_sample;
+            provider
+        };
+        let alone = engine
+            .compile(
+                parameter.as_bytes(),
+                EngineOptions::default(),
+                &Control::default(),
+            )
+            .unwrap();
+        let alone_work = alone
+            .collect_reported(
+                &provider(),
+                QueryRequest::Instant { time_ms: 3000 },
+                &Control::default(),
+            )
+            .observations
+            .work;
+        drop(alone);
+        let query = engine
+            .compile(
+                source.as_bytes(),
+                EngineOptions::default(),
+                &Control::default(),
+            )
+            .unwrap();
+        let (answer, work, account) = collect_with_account(&query, &provider(), request);
+        let samples = work.statistics.samples;
+        assert_eq!(
+            (samples.total_queryable_samples, samples.samples_read),
+            (80_000, 400),
+            "page {page}"
+        );
+        drop(answer);
+        account.snapshot().assert_memory_released();
+        for remaining in [alone_work / 2, alone_work * 3 / 4] {
+            let provider = provider();
+            let control = Control::default();
+            let account = engine.accounting.query();
+            let report =
+                crate::test_storage::interrupt_after_work(&account, &control, remaining, || {
+                    query.collect_reported_in(&provider, request, &control, &account)
+                });
+            assert!(
+                matches!(
+                    &report.result,
+                    Err(ExecutionError::Evaluation(
+                        EvaluationError::Interrupted(crate::storage::Interrupted::Cancelled)
+                            | EvaluationError::Storage(StorageError::Interrupted(
+                                crate::storage::Interrupted::Cancelled
+                            ))
+                    ))
+                ),
+                "page {page}, after {remaining}"
+            );
+            // The parameter's window was being read when the work limit was reached.
+            assert!(report.observations.samples_fetched > 0, "page {page}");
+            assert!(report.observations.work < work.work / 4, "page {page}");
+            provider.assert_closed();
+            drop(report);
+            account.snapshot().assert_memory_released();
+        }
+        drop(query);
+        engine.accounting.snapshot().assert_memory_released();
     }
 }
 

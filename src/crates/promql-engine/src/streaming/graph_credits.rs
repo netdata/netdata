@@ -232,12 +232,20 @@ where
                     } else {
                         runs[owner.id].as_ref().unwrap()
                     };
+                    let args = chain.arguments.as_ref().expect("argument graph");
+                    // The subtotal belongs to the slot before `index`; the first visit adds none.
+                    let copies = index
+                        .checked_sub(1)
+                        .map_or(1, |slot| args.sample_copies(slot));
                     crate::statistics::add_units(
                         &mut sum,
-                        result.expect("argument subtotal"),
+                        crate::statistics::repeated_units(
+                            result.expect("argument subtotal"),
+                            copies,
+                            account,
+                        ),
                         account,
                     );
-                    let args = chain.arguments.as_ref().expect("argument graph");
                     if let Some((id, time)) = args.next_active(&mut index, owner.time) {
                         let child = Request {
                             id,
