@@ -674,6 +674,23 @@ impl LabelChecks {
     }
 }
 
+/// Whether a member has a metadata label besides the name.
+fn other_metadata<Q: QueryProvider>(
+    roster: &[crate::plan::query_catalog::OwnedSeries<'_, Q>],
+    control: &Control,
+) -> Result<bool, ExecutionError> {
+    for row in roster {
+        for index in 0..row.value.label_count() {
+            control.check()?;
+            let name = row.value.label(index).name;
+            if name != b"__name__" && crate::plan::evaluator::metadata(name) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// Classes of a window's own output labels. With a label-keeping function and fused maps that
 /// change the labels, the maps' checks instead.
 pub(super) fn window_collisions<Q: QueryProvider>(
@@ -713,6 +730,16 @@ pub(super) fn window_collisions<Q: QueryProvider>(
     };
     let checks = match second {
         None => LabelChecks {
+            first: None,
+            last: LabelCheck {
+                depth: first.0,
+                classes: output,
+            },
+            failed: None,
+        },
+        // Without `__type__` or `__unit__` the two projections give the same classes, and a
+        // duplicate at the second map implies one at the first: one check suffices.
+        Some(_) if !other_metadata::<Q>(roster, run.control)? => LabelChecks {
             first: None,
             last: LabelCheck {
                 depth: first.0,
