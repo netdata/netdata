@@ -3,7 +3,6 @@
 package openldap
 
 import (
-	"net/url"
 	"strings"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
@@ -26,7 +25,7 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.URL)), "ldapi:") {
 		return ownershipunit.TargetIdentity{}, ownershipunit.ErrLocalTarget
 	}
-	if u, err := url.Parse(strings.TrimSpace(cfg.URL)); err == nil && u.Opaque == "" && u.Hostname() == "" {
+	if u, ok := ownershipunit.ParseURL(strings.TrimSpace(cfg.URL)); ok && u.Opaque == "" && u.Hostname() == "" {
 		if _, ok := ldapPorts[u.Scheme]; ok {
 			return ownershipunit.TargetIdentity{}, ownershipunit.ErrLocalTarget
 		}

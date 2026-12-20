@@ -3,27 +3,13 @@
 package beanstalk
 
 import (
-	"errors"
-
 	"github.com/netdata/netdata/go/plugins/pkg/matcher"
 )
 
-func (c *Collector) validateConfig() error {
-	if c.Address == "" {
-		return errors.New("beanstalk address is required")
-	}
-	return nil
-}
-
+// initTubeSelector returns the matcher of the tube names to collect. An empty selector matches every tube.
 func (c *Collector) initTubeSelector() (matcher.Matcher, error) {
 	if c.TubeSelector == "" {
 		return matcher.TRUE(), nil
 	}
-
-	m, err := matcher.NewSimplePatternsMatcher(c.TubeSelector)
-	if err != nil {
-		return nil, err
-	}
-
-	return m, nil
+	return matcher.NewSimplePatternsMatcher(c.TubeSelector)
 }

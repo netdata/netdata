@@ -43,7 +43,9 @@ var urlDefaultPorts = map[string]int{
 // query and fragment are left out: they do not name another server, and user
 // information and queries can hold credentials.
 //
-// A URL that does not parse, names no host or a host that is not literal
+// The URL is read with ParseURL, so user information that does not parse,
+// such as a password written as a secret reference, keeps the target. A URL
+// that does not parse otherwise, names no host or a host that is not literal
 // (LiteralHost), such as a secret reference, declares nothing: the job falls
 // back to its name. A unix or file URL, or a local host, returns
 // ErrLocalTarget, also when the rest of the URL does not parse, such as a
@@ -56,9 +58,9 @@ func URLTarget(raw string, defaultPorts map[string]int) (TargetIdentity, error) 
 	if strings.EqualFold(scheme, "unix") || strings.EqualFold(scheme, "file") {
 		return TargetIdentity{}, ErrLocalTarget
 	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		if unparsedLocal(urlAuthority(raw)) {
+	u, ok := ParseURL(raw)
+	if !ok {
+		if _, host, end, found := urlAuthority(raw); found && unparsedLocal(raw[host:end]) {
 			return TargetIdentity{}, ErrLocalTarget
 		}
 		return TargetIdentity{}, nil
@@ -84,6 +86,60 @@ func URLTarget(raw string, defaultPorts map[string]int) (TargetIdentity, error) 
 		}
 	}
 	return endpointTarget(host, port)
+}
+
+// ParseURL parses a URL as written in a job's configuration, for a target
+// identity. It is url.Parse, except that user information never fails the
+// parse of a URL with "://" and is never returned: such a URL that url.Parse
+// rejects is parsed again without its user information, which url.Parse
+// rejects when it holds a secret reference, such as a password written as
+// ${env+urienc:PASSWORD}. The parts of such a URL are found with secret
+// references as single units (IndexAnyOutsideReferences), so a '/', '?', '#'
+// or '@' inside one, such as the key of a store reference, ends nothing: a
+// path that holds a reference is unescaped around it, and a query or fragment
+// that holds one is kept as written (read the query with ParseQuery). It
+// reports false, without an error that could quote the URL, when the URL does
+// not parse.
+func ParseURL(raw string) (*url.URL, bool) {
+	start, host, end, found := urlAuthority(raw)
+	if found && HasReference(raw[end:]) {
+		return parseReferencedTail(raw[:start]+raw[host:end], raw[end:])
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		if !found || host == start {
+			return nil, false
+		}
+		if u, err = url.Parse(raw[:start] + raw[host:]); err != nil {
+			return nil, false
+		}
+	}
+	u.User = nil
+	return u, true
+}
+
+// parseReferencedTail parses a URL whose path, query or fragment holds a
+// secret reference: authority is its "scheme://host:port", tail the rest.
+// url.Parse would end the path or query at a '?' or '#' inside the reference.
+func parseReferencedTail(authority, tail string) (*url.URL, bool) {
+	path, fragment, hasFragment := tail, "", false
+	if i := IndexAnyOutsideReferences(tail, "#"); i >= 0 {
+		path, fragment, hasFragment = tail[:i], tail[i+1:], true
+	}
+	query, hasQuery := "", false
+	if i := IndexAnyOutsideReferences(path, "?"); i >= 0 {
+		path, query, hasQuery = path[:i], path[i+1:], true
+	}
+	u, err := url.Parse(authority + escapeInsideReferences(path))
+	if err != nil {
+		return nil, false
+	}
+	u.RawPath = ""
+	u.RawQuery, u.ForceQuery = query, hasQuery && query == ""
+	if hasFragment {
+		u.Fragment, u.RawFragment = fragment, ""
+	}
+	return u, true
 }
 
 // TargetFromURLKey declares the target of a collector whose endpoint is the
@@ -216,20 +272,34 @@ func localHost(host string) bool {
 // isLocalHost reports whether a host as written is literal and local.
 func isLocalHost(host string) bool { return LiteralHost(host) && localHost(canonicalHost(host)) }
 
-// urlAuthority returns the "host:port" part of a URL that url.Parse rejects,
-// read leniently from its authority, or "" when it has none.
-func urlAuthority(raw string) string {
-	_, authority, ok := strings.Cut(raw, "://")
-	if !ok {
-		return ""
+// urlAuthority locates the authority of a URL as written, read leniently: it
+// starts after the first "://" and ends at the first '/', '?' or '#', and its
+// user information ends at its last '@'. Secret references are single units
+// (IndexAnyOutsideReferences). It returns the offsets in raw where the
+// authority starts, where its host part ("host:port") starts, equal to start
+// without user information, and where both end; found is false when raw has
+// no "://".
+func urlAuthority(raw string) (start, host, end int, found bool) {
+	for i := range outsideReferences(raw) {
+		if strings.HasPrefix(raw[i:], "://") {
+			start, found = i+len("://"), true
+			break
+		}
 	}
-	if i := strings.IndexAny(authority, "/?#"); i >= 0 {
+	if !found {
+		return 0, 0, 0, false
+	}
+	authority := raw[start:]
+	if i := IndexAnyOutsideReferences(authority, "/?#"); i >= 0 {
 		authority = authority[:i]
 	}
-	if i := strings.LastIndex(authority, "@"); i >= 0 {
-		authority = authority[i+1:]
+	host = start
+	for i := range outsideReferences(authority) {
+		if authority[i] == '@' {
+			host = start + i + 1
+		}
 	}
-	return authority
+	return start, host, start + len(authority), true
 }
 
 // unparsedLocal reports whether a "host:port" text that does not parse, such
