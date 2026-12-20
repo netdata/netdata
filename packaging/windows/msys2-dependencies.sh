@@ -41,7 +41,6 @@ pacman -S --noconfirm --needed \
     mingw64/mingw-w64-x86_64-nsis \
     mingw64/mingw-w64-x86_64-openssl \
     mingw64/mingw-w64-x86_64-pcre2 \
-    mingw64/mingw-w64-x86_64-protobuf \
     mingw64/mingw-w64-x86_64-zlib \
     ucrt64/mingw-w64-ucrt-x86_64-brotli \
     ucrt64/mingw-w64-ucrt-x86_64-go \

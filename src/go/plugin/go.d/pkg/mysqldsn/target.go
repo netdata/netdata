@@ -6,7 +6,6 @@ package mysqldsn
 
 import (
 	"errors"
-	"strings"
 
 	"github.com/go-sql-driver/mysql"
 
@@ -44,14 +43,28 @@ func Target(dsn string) (ownershipunit.TargetIdentity, error) {
 }
 
 // withoutParams returns the DSN without its parameters, which start at the
-// first '?' after the last '/', where mysql.ParseDSN looks for them.
+// first '?' after the last '/', where mysql.ParseDSN looks for them. Both
+// count only outside secret references, which resolve first. A database name
+// that holds a reference is cut too, so that a '/' inside it, such as in a
+// file path, is not the driver's last.
 func withoutParams(dsn string) string {
-	slash := strings.LastIndexByte(dsn, '/')
+	slash := -1
+	for i := 0; ; {
+		j := ownershipunit.IndexAnyOutsideReferences(dsn[i:], "/")
+		if j < 0 {
+			break
+		}
+		slash = i + j
+		i = slash + 1
+	}
 	if slash < 0 {
 		return dsn
 	}
-	if i := strings.IndexByte(dsn[slash:], '?'); i >= 0 {
-		return dsn[:slash+i]
+	if i := ownershipunit.IndexAnyOutsideReferences(dsn[slash:], "?"); i >= 0 {
+		dsn = dsn[:slash+i]
+	}
+	if ownershipunit.HasReference(dsn[slash+1:]) {
+		dsn = dsn[:slash+1]
 	}
 	return dsn
 }

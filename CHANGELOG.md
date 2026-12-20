@@ -652,6 +652,11 @@
 - Refactor(go.d): migrate Supervisord to collector V2 ([#25616](https://github.com/netdata/netdata/issues/25616))
 - Refactor(go.d): migrate Typesense to collector V2 ([#25615](https://github.com/netdata/netdata/issues/25615))
 - Regenerate integrations docs ([#25627](https://github.com/netdata/netdata/issues/25627))
+- Fix(go.d/rabbitmq): read cluster labels from current RabbitMQ sources and refresh the queue type ([#25626](https://github.com/netdata/netdata/issues/25626))
+- Fix(go.d/typesense): chart a node that is not ready instead of failing ([#25625](https://github.com/netdata/netdata/issues/25625))
+- Fix(go.d/oracledb): correct undo, wait class, PDB and global cache chart values ([#25628](https://github.com/netdata/netdata/issues/25628))
+- Regenerate integrations docs ([#25631](https://github.com/netdata/netdata/issues/25631))
+- Fix(go.d): keep the ha target when a URL or DSN holds a secret reference ([#25635](https://github.com/netdata/netdata/issues/25635))
 
 ## [2.13.0] - 2026-11-19
 

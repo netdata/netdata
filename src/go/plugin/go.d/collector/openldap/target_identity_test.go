@@ -43,6 +43,10 @@ func TestCollector_TargetIdentityLDAPSchemes(t *testing.T) {
 		"no host":             {config: "url: ldap:///\n", wantLocal: true},
 		"no host, ldaps":      {config: "url: ldaps://\n", wantLocal: true},
 		"no host, a port":     {config: "url: ldap://:389\n", wantLocal: true},
+		"no host, user information a reference": {
+			config:    "url: 'ldap://${env+urienc:LDAP_USER}@'\n",
+			wantLocal: true,
+		},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {

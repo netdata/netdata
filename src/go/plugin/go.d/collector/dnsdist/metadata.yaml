@@ -6,14 +6,17 @@ modules:
       module_name: dnsdist
       monitored_instance:
         name: DNSdist
-        description: "Monitor DNSdist queries, responses, drops, backend health, cache performance, latency, CPU, and memory."
+        description: "Monitor DNSdist query rates, drops, answers, backend errors, cache hits, UDP query latency, and CPU and memory use."
         link: https://dnsdist.org/
-        icon_filename: network-wired.svg
+        icon_filename: powerdns.svg
         categories:
           - data-collection.networking
       keywords:
         - dnsdist
+        - powerdns
         - dns
+        - dns load balancer
+        - dns proxy
       related_resources:
         integrations:
           list: []
@@ -22,27 +25,77 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors DNSDist servers.
-        method_description: ""
+          Monitor the queries that DNSdist load balancers receive, drop, and answer, and how their backends, packet cache, and process keep up.
+
+          You see how many client queries arrive per second, how many DNSdist drops because of a rule, a dynamic block, a missing backend, or as non-compliant, and how many packets its ACL drops. You also see the answers that DNSdist gives itself, the responses it sends, the errors and timeouts of its backends, the hits and misses of its packet cache, how fast it answers queries received over UDP, and its CPU time and memory use.
+
+          The values cover the whole DNSdist instance, with all its frontends, backends, and pools together.
+        method_description: |
+          Every time Netdata collects data, it requests the statistics of DNSdist from its built-in web server, usually on port 8083: `GET /jsonstat?command=stats`. The request carries the DNSdist API key in the `X-API-Key` header, or the web server password with HTTP basic authentication. Netdata only reads the statistics and changes nothing in DNSdist.
+
+          The web server is off by default, accepts connections only from the same host, and serves plain HTTP. Prerequisites show how to enable it.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          | Permission | Needed when |
+          |---|---|
+          | DNSdist API key, or the web server password | Always, unless DNSdist serves the statistics without authentication. See Prerequisites. |
+          | The address that Netdata connects from, in the web server `acl` | When it is not `127.0.0.1` or `::1`: Netdata runs on another host or in a container with its own network, or DNSdist runs in a container. |
+          | Read access of the `netdata` user to the files in `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates one: the `net_listeners` discoverer matches a `dnsdist` process that listens on port 8083, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
+
+            The discovered job sends the placeholder API key `dnsdist-api-key`, so DNSdist rejects it with HTTP 401 unless it serves the statistics without authentication. To use your key, add a job named `local` with it to `go.d/dnsdist.conf`; it replaces the discovered job.
         limits:
           description: ""
         performance_impact:
-          description: ""
+          description: |
+            DNSdist answers one small request every second by default. To reduce the requests, raise `update_every`.
     setup:
       prerequisites:
         list:
-          - title: Enable DNSdist built-in Webserver
+          - title: Enable the DNSdist web server
             description: |
-              For collecting metrics via HTTP, you need to [enable the built-in webserver](https://dnsdist.org/guides/webserver.html).
+              Netdata reads the statistics from the built-in web server of DNSdist, which is off by default.
+
+              1. Add the web server and an API key to the DNSdist configuration. In `dnsdist.conf`:
+
+                 ```lua
+                 webserver("127.0.0.1:8083")
+                 setWebserverConfig({apiKey="YOUR_API_KEY"})
+                 ```
+
+                 Or, with a YAML configuration (DNSdist 2.0 and later), in `dnsdist.yml`:
+
+                 ```yaml
+                 webserver:
+                   listen_addresses:
+                     - "127.0.0.1:8083"
+                   api_key: "YOUR_API_KEY"
+                 ```
+
+                 The web server accepts connections only from `127.0.0.1` and `::1`. If Netdata runs on another host or in a container with its own network, listen on an address that Netdata can reach, and allow the address of Netdata in `acl`, for example `acl="127.0.0.1, ::1, 192.0.2.10"` (YAML: a list under `acl`).
+
+                 If DNSdist runs in a container, listen on `0.0.0.0:8083` inside it, and allow the container network in `acl`, for example `172.16.0.0/12`. Requests to a published port reach DNSdist from the network gateway, such as `172.17.0.1`, not from `127.0.0.1`.
+
+              2. Restart DNSdist.
+
+              3. Request the statistics from the Netdata host. The answer must be a JSON document with counters such as `"queries"`.
+
+                 ```bash
+                 curl -H 'X-API-Key: YOUR_API_KEY' 'http://127.0.0.1:8083/jsonstat?command=stats'
+                 ```
+
+                 `<h1>Unauthorized</h1>` means that DNSdist does not accept the key. `Empty reply from server` means that `acl` does not allow your address.
+
+              Instead of the API key, Netdata can use the web server `password`: set `username` and `password` in the job.
+
+              To let Netdata read the statistics without credentials, add `statsRequireAuthentication=false` to `setWebserverConfig`, for example `setWebserverConfig({apiKey="YOUR_API_KEY", statsRequireAuthentication=false})`. In YAML, add `stats_require_authentication: false` under `webserver`. Any address that `acl` allows can then read the statistics, but not the dashboard or the API. DNSdist then ignores the placeholder key of the job that service discovery creates, so that job works as it is.
       configuration:
         file:
           name: go.d/dnsdist.conf
@@ -53,109 +106,102 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
+              description: URL of the DNSdist built-in web server.
               default_value: http://127.0.0.1:8083
               required: true
               group: Target
+              detailed_description: |
+                The address of the `webserver()` directive in the DNSdist configuration (`listen_addresses` in YAML). Netdata adds `/jsonstat?command=stats`, so leave out the path, unless a reverse proxy serves DNSdist under one. DNSdist serves plain HTTP: start the URL with `https://` only for a reverse proxy that adds TLS.
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds.
               default_value: 1
               required: false
               group: Target
 
+            - name: headers
+              description: HTTP headers to add to every request. Set the DNSdist API key in `X-API-Key`, and refer to it as `${env:VARIABLE}` instead of entering its value.
+              default_value: ""
+              required: false
+              group: Auth
+              detailed_description: |
+                A map of header names and values. DNSdist accepts its API key (`apiKey`, or `api_key` in YAML) in the `X-API-Key` header:
+
+                ```yaml
+                headers:
+                  X-API-Key: ${env:DNSDIST_API_KEY}
+                ```
+
+                See [secrets](/src/collectors/SECRETS.md) for the other ways to refer to a secret.
             - name: username
-              description: Username for Basic HTTP authentication.
+              description: Username for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                Set `username` and `password` to use the web server password instead of the API key. DNSdist checks only the password, but rejects an empty user name: enter any name, such as `netdata`. A password that contains `:` never matches: use the API key instead.
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: Password for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
-            - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
-              default_value: ""
-              required: false
-              group: HTTP Auth
+              group: Auth
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
+              detailed_description: |
+                If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
-            - name: method
-              description: HTTP method to use.
-              default_value: "GET"
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
               required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
               required: false
-              group: Request
-            - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
-              default_value: ""
-              required: false
-              group: Request
-            - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
-              default_value: no
-              required: false
-              group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
-              default_value: no
-              required: false
-              group: Request
+              group: Collection
+              detailed_description: |
+                Set a retry if Netdata can start before DNSdist accepts connections. Without retries, a job that fails to start stays failed until you restart it.
+
+                Jobs that service discovery creates never retry. To give one a retry, add a job with the same name, its `url`, and `autodetection_retry` to `go.d/dnsdist.conf`; it replaces the discovered job.
 
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -172,13 +218,27 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: An example configuration.
+              description: DNSdist on the same host, with the API key from Prerequisites. The key comes from the environment of the Netdata service.
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:8083
                     headers:
-                      X-API-Key: your-api-key # static pre-shared authentication key for access to the REST API (api-key).
+                      X-API-Key: ${env:DNSDIST_API_KEY}
+            - name: Web server password
+              description: With the web server password instead of the API key. DNSdist ignores the user name, but it must not be empty.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:8083
+                    username: netdata
+                    password: ${env:DNSDIST_WEB_PASSWORD}
+            - name: Statistics without authentication
+              description: For DNSdist with `statsRequireAuthentication=false`, which serves the statistics without credentials.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:8083
             - name: Multi-instance
               description: |
                 > **Note**: When you define multiple jobs, their names must be unique.
@@ -189,15 +249,113 @@ modules:
                   - name: local
                     url: http://127.0.0.1:8083
                     headers:
-                      X-API-Key: 'your-api-key' # static pre-shared authentication key for access to the REST API (api-key).
+                      X-API-Key: ${env:DNSDIST_API_KEY}
 
                   - name: remote
-                    url: http://203.0.113.0:8083
+                    url: http://192.0.2.1:8083
                     headers:
-                      X-API-Key: 'your-api-key'
+                      X-API-Key: ${env:DNSDIST_REMOTE_API_KEY}
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "error on HTTP request to '`url`/jsonstat?command=stats': Get \"`url`/jsonstat?command=stats\": dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at the address and port in `url`: DNSdist is down, its web server is not enabled or listens on another address, or Netdata runs in a container with its own network, where `127.0.0.1` is the container itself.
+            fix: |
+              Find the address that DNSdist listens on, and set it in `url`. The `webserver()` line of the DNSdist configuration shows it too.
+
+              ```bash
+              sudo ss -ltnp | grep dnsdist
+              ```
+
+              If DNSdist starts later than Netdata, also set `autodetection_retry`.
+          - error: "error on HTTP request to '`url`/jsonstat?command=stats': Get \"`url`/jsonstat?command=stats\": EOF"
+            cause: |
+              DNSdist closed the connection without an answer, because the web server `acl` does not allow the address that the request comes from. By default it allows only `127.0.0.1` and `::1`, so it rejects:
+
+              - Netdata on another host, or in a container with its own network.
+              - Every request to a DNSdist container through a published port. Such requests come from the container network gateway, such as `172.17.0.1`.
+
+              The same message appears when `url` starts with `https://`, because DNSdist serves plain HTTP.
+            fix: |
+              Add the address of Netdata, or the container network, to `acl` in the DNSdist configuration, and restart DNSdist:
+
+              ```lua
+              setWebserverConfig({apiKey="YOUR_API_KEY", acl="127.0.0.1, ::1, 192.0.2.10, 172.16.0.0/12"})
+              ```
+
+              If `url` starts with `https://` and no reverse proxy adds TLS, start it with `http://`. Then restart Netdata.
+          - error: "error on HTTP request to '`url`/jsonstat?command=stats': Get \"`url`/jsonstat?command=stats\": net/http: request canceled (Client.Timeout exceeded while awaiting headers)"
+            cause: |
+              DNSdist did not answer within `timeout`. The message can also be `context deadline exceeded`. The address is wrong, a firewall drops the requests, or `url` has the DNS port of DNSdist instead of the web server port.
+            fix: |
+              Send the request from the Netdata host, and see how long it takes:
+
+              ```bash
+              curl -w '%{time_total}\n' -H 'X-API-Key: YOUR_API_KEY' 'http://127.0.0.1:8083/jsonstat?command=stats'
+              ```
+
+              If it succeeds but slowly, increase `timeout`. If it never finishes, check the address, the port, and the firewall.
+          - error: "error on HTTP request to '`url`/jsonstat?command=stats': Get \"`url`/jsonstat?command=stats\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              `url` starts with `https://`, and the reverse proxy in front of DNSdist uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
+            fix: |
+              Set `tls_ca` to the certificate of the authority that signed the proxy certificate. For a self-signed certificate, set it to the certificate itself. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then no longer detects that another server answers in place of the proxy.
+          - error: "error on HTTP request to '`url`/jsonstat?command=stats': Get \"`url`/jsonstat?command=stats\": dial tcp: lookup `host` on `resolver`: no such host"
+            cause: |
+              The host name in `url` does not resolve on the Netdata host.
+            fix: |
+              Correct the host name, or use the IP address of DNSdist.
+          - error: "DNSdist did not accept the API key or password (HTTP 401 Unauthorized): GET '`url`/jsonstat?command=stats' returned HTTP status code: 401"
+            cause: |
+              The request has no credentials or wrong ones:
+
+              - The job has no `X-API-Key` header and no `username` and `password`, or the key or password differs from the DNSdist configuration. The job that service discovery creates sends the placeholder key `dnsdist-api-key`.
+              - The API key is in `password`. DNSdist accepts the API key only in the `X-API-Key` header.
+              - The job sets `password` but no `username`. DNSdist ignores the user name, but rejects an empty one.
+              - The web server password contains `:`. DNSdist never accepts such a password.
+              - `url` has a path, such as `/jsonstat`. Netdata then requests `/jsonstat/jsonstat`, which DNSdist treats as a dashboard request that needs the password.
+
+              A job that takes the key or password from a secret reference, such as `${env:DNSDIST_API_KEY}`, logs the message only up to `(HTTP 401 Unauthorized)`.
+            fix: |
+              Check the key with the `curl` command from Prerequisites, and set it in `headers` as `X-API-Key`. With the web server password, also set `username` to any name; if the password contains `:`, use the API key instead. Remove any path from `url`, for example `http://127.0.0.1:8083`. Then restart Netdata.
+          - error: "GET '`url`/jsonstat?command=stats' returned HTTP status code: 404"
+            cause: |
+              The server at `url` has no statistics at this path: `url` has a path, such as `/jsonstat`, or points at another web server.
+            fix: |
+              Set `url` to the address of the DNSdist web server, without a path, for example `http://127.0.0.1:8083`.
+          - error: "error on parsing response from '`url`/jsonstat?command=stats': invalid character `'<'` looking for beginning of value"
+            cause: |
+              Another web server answered with an HTML page instead of the statistics: `url` points at a server other than DNSdist, or a proxy between them returned its own page, such as a login page.
+            fix: |
+              Run the `curl` command from Prerequisites with the address in `url`. If the answer is not a JSON document with counters such as `"queries"`, set `url` to the address of the DNSdist web server.
+          - error: "config validation: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `127.0.0.1:8083`, its port is not a number, or the user name or password in it contains a special character such as `#` or `%`. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://`. If it contains a user name and password, remove them and set `username` and `password` instead.
+          - error: "error on HTTP request to '`url`?command=stats': Get \"`url`?command=stats\": unsupported protocol scheme \"`scheme`\""
+            cause: |
+              The value of `url` does not start with `http://` or `https://`, for example `localhost:8083`.
+            fix: |
+              Start `url` with `http://`: `http://localhost:8083`.
+          - error: "config validation: the URL must start with 'http://' or 'https://', written once and followed by the host or 'user:password@host'"
+            cause: |
+              The value of `url` contains a user name and password but no scheme, for example `user:password@127.0.0.1:8083`, or the scheme is written twice. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://`, once. Better, remove the user name and password from `url` and set `username` and `password` instead.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed or logged a problem, and it uses a secret reference such as `${env:DNSDIST_API_KEY}`. Netdata replaces the messages of such a job with this line when they can contain the secret. A rejected API key or password still shows its own message.
+            fix: |
+              To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
+
+              A made-up key makes the copy fail with HTTP 401, which is expected. If the copy fails only with HTTP 401, Netdata reaches DNSdist: run the `curl` command from Prerequisites with the real key and the address in `url` to see what DNSdist answers.
     metrics:
       folding:
         title: Metrics
@@ -222,10 +380,10 @@ modules:
               unit: queries/s
               chart_type: line
               dimensions:
-                - name: rule_drop
-                - name: dynamic_blocked
-                - name: no_policy
-                - name: non_queries
+                - name: rule drop
+                - name: dynamic blocked
+                - name: no policy
+                - name: non queries
             - name: dnsdist.packets_dropped
               description: Packets dropped
               unit: packets/s
@@ -237,12 +395,12 @@ modules:
               unit: answers/s
               chart_type: line
               dimensions:
-                - name: self_answered
+                - name: self answered
                 - name: nxdomain
                 - name: refused
-                - name: trunc_failures
+                - name: trunc failures
             - name: dnsdist.backend_responses
-              description: Backend responses
+              description: Responses sent to clients
               unit: responses/s
               chart_type: line
               dimensions:
@@ -252,7 +410,7 @@ modules:
               unit: errors/s
               chart_type: line
               dimensions:
-                - name: send_errors
+                - name: send errors
             - name: dnsdist.backend_errors
               description: Backend error responses
               unit: responses/s
@@ -260,7 +418,7 @@ modules:
               dimensions:
                 - name: timeouts
                 - name: servfail
-                - name: non_compliant
+                - name: non compliant
             - name: dnsdist.cache
               description: Cache performance
               unit: answers/s
@@ -273,14 +431,14 @@ modules:
               unit: ms/s
               chart_type: stacked
               dimensions:
-                - name: system_state
-                - name: user_state
+                - name: system state
+                - name: user state
             - name: dnsdist.servermem
               description: DNSdist server memory utilization
               unit: MiB
               chart_type: area
               dimensions:
-                - name: memory_usage
+                - name: memory usage
             - name: dnsdist.query_latency
               description: Query latency
               unit: queries/s

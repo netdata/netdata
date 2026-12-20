@@ -35,6 +35,66 @@ func TestCollector_TargetIdentity(t *testing.T) {
 			config: "dsn: sqlserver://netdata@192.0.2.10\n",
 			want:   map[string]string{"host": "192.0.2.10", "port": "1433"},
 		},
+		"url password a reference": {
+			config: "dsn: 'sqlserver://netdata:${env+urienc:MSSQL_PASSWORD}@192.0.2.10:1433?database=master'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "1433"},
+		},
+		"url password a file reference, instance": {
+			config: "dsn: 'sqlserver://netdata:${file+urienc:/run/secrets/mssql}@192.0.2.10/SQLEXPRESS'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "", "instance": "sqlexpress"},
+		},
+		"url password a reference, localhost": {
+			config:    "dsn: 'sqlserver://netdata:${env+urienc:MSSQL_PASSWORD}@localhost:1433'\n",
+			wantLocal: true,
+		},
+		// A reference in an ADO value is one value: its ';', '=', ',' and
+		// '"' split nothing.
+		"ado password a command reference": {
+			config: "dsn: 'server=192.0.2.10,1434;user id=netdata;password=${cmd:/usr/bin/get-secret \"mssql\";server=192.0.2.11}'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "1434"},
+		},
+		// The resolver leaves a span without ':' as text, so the driver splits it.
+		"ado span without ':' is text": {
+			config: "dsn: 'server=192.0.2.10;password=a${b;server=192.0.2.11;c=}'\n",
+			want:   map[string]string{"host": "192.0.2.11", "port": "1433"},
+		},
+		"ado password a command reference, local": {
+			config:    "dsn: 'server=(local);password=${cmd:/usr/bin/get-secret a;b}'\n",
+			wantLocal: true,
+		},
+		"ado server a command reference with ','": {
+			config: "dsn: 'server=${cmd:/usr/bin/get-host a,b};user id=netdata'\n",
+		},
+		"ado part a reference": {
+			config: "dsn: 'server=192.0.2.10;${env:MSSQL_EXTRA}'\n",
+		},
+		"url query password a store reference, then a port": {
+			config: "dsn: 'sqlserver://netdata@192.0.2.10?password=${store:vault:prod:secret/mssql#password}&port=1434'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "1434"},
+		},
+		"url query key a reference": {
+			config: "dsn: 'sqlserver://netdata@192.0.2.10?${env:MSSQL_KEY}=1434'\n",
+		},
+		// The authority names the server, so a local host is local whatever the port.
+		"url query key a reference, localhost": {
+			config:    "dsn: 'sqlserver://netdata@localhost?${env:MSSQL_KEY}=1434'\n",
+			wantLocal: true,
+		},
+		"url port a reference, localhost": {
+			config:    "dsn: 'sqlserver://netdata@localhost:${env:MSSQL_PORT}'\n",
+			wantLocal: true,
+		},
+		"url port a reference": {
+			config: "dsn: 'sqlserver://netdata@192.0.2.10:${env:MSSQL_PORT}'\n",
+		},
+		"url quoted value, localhost": {
+			config:    "dsn: 'sqlserver://netdata@localhost?app+name=\"netdata\"'\n",
+			wantLocal: true,
+		},
+		"ado instance a reference": {
+			config: "dsn: 'server=192.0.2.10\\${env:MSSQL_INSTANCE};user id=netdata'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "", "instance": "${env:MSSQL_INSTANCE}"},
+		},
 		"url instance": {
 			config: "dsn: sqlserver://netdata@192.0.2.10/SQLEXPRESS\n",
 			want:   map[string]string{"host": "192.0.2.10", "port": "", "instance": "sqlexpress"},

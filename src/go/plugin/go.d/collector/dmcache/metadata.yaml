@@ -6,12 +6,18 @@ modules:
       module_name: dmcache
       monitored_instance:
         name: DMCache devices
-        link: ""
+        link: "https://docs.kernel.org/admin-guide/device-mapper/cache.html"
         icon_filename: filesystem.svg
         categories:
           - data-collection.storage
       keywords:
         - dmcache
+        - dm-cache
+        - device mapper
+        - lvmcache
+        - lvm cache
+        - ssd cache
+        - dmsetup
       related_resources:
         integrations:
           list: []
@@ -19,44 +25,83 @@ modules:
         description: ""
     overview:
       data_collection:
-        metrics_description: >
-          This collector monitors DMCache, providing insights into capacity usage, efficiency, and activity.
-          It relies on the [`dmsetup`](https://man7.org/linux/man-pages/man8/dmsetup.8.html) CLI tool but avoids directly executing the binary.
-          Instead, it utilizes `ndsudo`, a Netdata helper specifically designed to run privileged commands securely within the Netdata environment.
-          This approach eliminates the need to use `sudo`, improving security and potentially simplifying permission management.
-        method_description: ""
+        metrics_description: |
+          Monitor Linux dm-cache devices: state, cache and metadata usage, read and write hit rates, data moved in and out of the cache, and dirty data.
+
+          dm-cache is the Linux device-mapper target that uses a fast device, usually an SSD, as a cache for a slower one, the origin device. LVM cache volumes (`lvmcache`) are built on it. Each cache device has these charts:
+
+          - **State**: whether the cache works normally, its metadata is read-only or needs a check, or it has failed. The kernel reports no other values for a failed cache, so its other charts have no data until it is repaired.
+          - **Space usage**: the used and free space of the cache, and of its metadata.
+          - **Read and write efficiency**: requests served by the cache (hits) and by the origin device (misses).
+          - **Activity**: data copied into the cache (promotions) and moved out of it (demotions).
+          - **Dirty data size**: data written to the cache but not yet to the origin device. Only caches in writeback mode have dirty data.
+        method_description: |
+          At each collection, the collector runs [`dmsetup status --target cache --noflush`](https://man7.org/linux/man-pages/man8/dmsetup.8.html), which prints the status of all dm-cache devices at once. With `--noflush`, reading the status does not make the kernel write the cache metadata.
+
+          Only root can read the status of device-mapper devices. Netdata runs `dmsetup` as root through `ndsudo`, a Netdata helper that runs a fixed set of privileged commands, so no `sudo` setup is needed.
+
+          The collector only reads the status. It never changes cache devices.
       supported_platforms:
-        include: []
+        include: [Linux]
         exclude: []
       multi_instance: false
       additional_permissions:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock configuration runs one `dmcache` job that monitors all dm-cache devices. It starts if at least one exists when Netdata starts. Devices created or removed later get or lose their charts at the next collection.
+
+            If the job finds no cache device or cannot read their status when Netdata starts, it does not start and does not try again. After you fix the cause, for example create the first cache device, restart Netdata. Set `autodetection_retry` to have Netdata try again on its own.
+
+            The stock job does not log why it did not start. To see the reason, run the collector in debug mode (see Diagnostics).
         limits:
           description: ""
         performance_impact:
           description: ""
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Add dmsetup to the Netdata container
+            description: |
+              Applies only to Agents running in a Docker container. The Netdata image does not include `dmsetup`. Set [`NETDATA_EXTRA_DEB_PACKAGES`](/packaging/docker/README.md#netdata_extra_deb_packages) to install it every time the container starts:
+
+              ```bash
+              -e NETDATA_EXTRA_DEB_PACKAGES=dmsetup
+              ```
+          - title: Give the Netdata container access to device-mapper
+            description: |
+              Applies only to Agents running in a Docker container. Pass the device-mapper control device of the host to the container (`devices:` in Docker Compose), and keep the `SYS_ADMIN` capability of the recommended `docker run` command:
+
+              ```bash
+              --device /dev/mapper/control --cap-add SYS_ADMIN
+              ```
+
+              Then check that the container can read the cache devices of the host:
+
+              ```bash
+              docker exec netdata dmsetup status --target cache
+              ```
       configuration:
         file:
           name: go.d/dmcache.conf
         options:
           description: |
-            The following options can be defined globally: update_every.
+            The following options can be defined globally: update_every, autodetection_retry.
           folding:
             title: Config options
             enabled: true
           list:
             - name: update_every
-              description: Data collection frequency.
+              description: Data collection interval, in seconds.
               default_value: 10
               required: false
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
             - name: timeout
-              description: dmsetup binary execution timeout.
+              description: Command execution timeout, in seconds.
               default_value: 2
               required: false
         examples:
@@ -64,15 +109,56 @@ modules:
             title: Config
             enabled: true
           list:
-            - name: Custom update_every
-              description: Allows you to override the default data collection interval.
+            - name: Basic
+              description: The stock configuration. One job monitors all cache devices.
               config: |
                 jobs:
                   - name: dmcache
-                    update_every: 5  # Collect DMCache statistics every 5 seconds
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: no dm-cache devices found
+            when: Netdata logs it as `check failed` when a job you configured starts. The stock job does not log it (see Auto-Detection).
+            cause: The host has no dm-cache device, so the job does not start. This is expected on hosts without LVM cache volumes or other dm-cache devices.
+            fix: |
+              If the host has a cache device, check that the kernel reports it:
+
+              ```bash
+              sudo dmsetup status --target cache
+              ```
+
+              If you created the device after Netdata started, restart Netdata.
+          - error: "dmsetup cache status: RunNDSudo: `ndsudo` dmsetup-status-cache: exit status 4 (stderr: dmsetup : not available in PATH.)"
+            cause: "`dmsetup` is not installed, or is in a directory where Netdata does not look. It looks in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, and `/usr/local/sbin`. If Netdata runs in a container, `dmsetup` is missing in the container."
+            fix: Install the `dmsetup` package, or add it to the Netdata container as described in Prerequisites. Then restart Netdata.
+          - error: "dmsetup cache status: RunNDSudo: `ndsudo` dmsetup-status-cache: exit status 1 (stderr: /dev/mapper/control: open failed: Operation not permitted ...)"
+            when: Netdata runs in a container.
+            cause: The container has no access to the device-mapper control device of the host.
+            fix: Pass `/dev/mapper/control` to the container as described in Prerequisites, and recreate the container.
+          - error: "dmsetup cache status: RunNDSudo: `ndsudo` dmsetup-status-cache: exit status 1 (stderr: device-mapper: version ioctl on   failed: Permission denied ...)"
+            when: Netdata runs in a container.
+            cause: The container does not have the `SYS_ADMIN` capability, which device-mapper requires.
+            fix: Add `--cap-add SYS_ADMIN` (`cap_add` in Docker Compose), as the recommended `docker run` command does, and recreate the container.
+          - error: "dmsetup cache status: RunNDSudo: `ndsudo` dmsetup-status-cache: exit status 7 (stderr: ndsudo: failed to acquire root privileges (is the binary setuid-root?): `error`)"
+            cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
+            fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service.
+          - error: "dmsetup cache status: RunNDSudo: `ndsudo` dmsetup-status-cache: context deadline exceeded (stderr: )"
+            cause: "`dmsetup` did not finish within `timeout`, for example because the host is overloaded."
+            fix: |
+              Run `time sudo dmsetup status --target cache --noflush` to see how long it takes, and set `timeout` to a higher value.
+          - error: "dmsetup cache status: RunNDSudo: `ndsudo` dmsetup-status-cache: a previous run that timed out has not exited (stderr: )"
+            cause: An earlier `dmsetup` command timed out and still runs. It runs as root, so Netdata cannot stop it, and it does not start the command again until it exits. The charts have gaps until then.
+            fix: |
+              Find the command with `pgrep -a dmsetup`. If it does not exit on its own, run `sudo kill` with its process ID.
+          - error: "device \"`device`\": cache state is \"`state`\""
+            when: Netdata logs it as a warning when a cache device changes to any state but `read_write`, and the dm-cache alerts raise. A return to `read_write` is logged as information, unless the cache was deactivated in between.
+            cause: |
+              - `needs_check`: a metadata operation failed, usually on I/O errors of the metadata device. The kernel made the metadata read-only and flagged it for an offline check: the kernel log has `switching cache to read-only mode`. The cache still serves reads and writes, but the kernel does not load it again until its metadata is repaired.
+              - `read_only`: the kernel made the metadata read-only without flagging it for a check.
+              - `fail`: the kernel switched the cache to fail mode, usually after I/O errors on its metadata, and permits no further I/O. The kernel log has `switching cache to fail mode`.
+              - `error`: the kernel could not read the cache metadata.
+            fix: |
+              Find the cause in the kernel log with `sudo dmesg | grep device-mapper`. Deactivate the cache, then check and repair its metadata with `cache_check` and `cache_repair` (package `thin-provisioning-tools` on Debian and Ubuntu, `device-mapper-persistent-data` on RHEL and Fedora), or remove the cache.
     metrics:
       folding:
         title: Metrics
@@ -80,12 +166,22 @@ modules:
       description: ""
       availability: []
       scopes:
-        - name: dmcache device
-          description: These metrics refer to the DMCache device.
+        - name: cache device
+          description: One dm-cache device.
           labels:
             - name: device
-              description: Device name
+              description: Name of the device-mapper device. For an LVM cache volume, the volume group and logical volume names joined by a hyphen, for example `vg0-data`.
           metrics:
+            - name: dmcache.device_cache_state
+              description: DMCache state
+              unit: state
+              chart_type: stacked
+              dimensions:
+                - name: read_write
+                - name: read_only
+                - name: needs_check
+                - name: fail
+                - name: error
             - name: dmcache.device_cache_space_usage
               description: DMCache space usage
               unit: bytes
