@@ -79,6 +79,28 @@ def cases():
             "round(clamp(abs(m),2,time()*4),0.5)",
         ),
     )
+    # Without delayed name removal Go drops a name at every name-dropping step, also one that a
+    # label call wrote after an earlier drop; a comparison keeps it.
+    add(
+        "written-name",
+        [
+            series(
+                {"__name__": "m", "instance": "1"},
+                [(i * 1000, -3.0 * i, "float") for i in range(1, 5)],
+            ),
+            series(
+                {"__name__": "m", "instance": "0"},
+                [(i * 1000, -2.0 * i, "float") for i in range(1, 5)],
+            ),
+        ],
+        (
+            'topk(5,label_join(abs(m),"__name__","-","instance")*time())',
+            'sum by(__name__)(label_replace(abs(m),"__name__","x$1","instance","(.+)")*2)',
+            '-label_join(abs(m),"__name__","-","instance")',
+            'abs(label_join(abs(m),"__name__","-","instance"))',
+            'label_join(abs(m),"__name__","-","instance") > 1',
+        ),
+    )
     add(
         "mixed",
         [

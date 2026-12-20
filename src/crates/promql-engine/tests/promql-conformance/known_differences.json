@@ -1,9 +1,5 @@
 {
  "classes": {
-  "E2": {
-   "description": "Prometheus drops a __name__ label written by label_join or label_replace at the next arithmetic operation, as it drops any metric name. The engine keeps it.",
-   "example": "topk(5, label_join(abs(m), \"__name__\", \"-\", \"instance\") * 1)"
-  },
   "E3": {
    "description": "Label sets built to share one 64-bit hash. Prometheus groups count_values outputs, and the groups of topk, bottomk, limitk, limit_ratio and quantile, by that hash alone, so such label sets fall together. The engine keeps them apart in some places and merges them in others, so the answers differ in both directions.",
    "example": null
@@ -1029,11 +1025,6 @@
     "mapped-fold-rate-metadata:raw-empty:sum_over_time: by(job):0:range-gt-right-aggregate",
     "mapped-fold-rate-metadata:raw-empty:sum_over_time: without(id):0:range-div-right-aggregate",
     "mapped-fold-rate-metadata:raw-empty:sum_over_time: without(id):0:range-gt-right-aggregate"
-   ]
-  },
-  "scheduled_selector": {
-   "E2": [
-    "scheduled:projection:server-default:2:matrix"
    ]
   },
   "temporal_quantile": {

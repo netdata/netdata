@@ -9885,6 +9885,97 @@ fn label_merge_keeps_the_first_productive_inputs_name_mark() {
     }
 }
 
+#[test]
+fn name_dropping_maps_drop_a_name_that_a_label_call_wrote() {
+    // Without delayed name removal Go drops the name at every arithmetic step (engine.go
+    // 3497-3503), also one that label_join wrote after abs dropped the original (functions.go
+    // 2562-2567). Consumers of the map's labels (a parent, a bare subquery, a grouping) must not
+    // see it. With delayed removal the final cleanup drops it. counter_total{instance="0"|"1"}
+    // is 1, 2, 3 at 1s to 3s. Expected values: Prometheus v0.315.0 through the oracle.
+    let call = r#"label_join(abs(counter_total), "__name__", "-", "instance")"#;
+    let instant = QueryRequest::Instant { time_ms: 3000 };
+    const FOUR: u64 = 0x4010_0000_0000_0000;
+    const SIX: u64 = 0x4018_0000_0000_0000;
+    const EIGHT: u64 = 0x4020_0000_0000_0000;
+    const TWELVE: u64 = 0x4028_0000_0000_0000;
+    let rows = |labels: &'static [&'static str], points: &'static [(i64, u64)]| (labels, points);
+    let cases = [
+        (
+            format!("topk(5, {call} * 2)"),
+            instant,
+            vec![
+                rows(&["instance=0", "job=worker"], &[(3000, SIX)]),
+                rows(&["instance=1", "job=worker"], &[(3000, SIX)]),
+            ],
+        ),
+        (
+            format!("({call} * 2)[2s:1s]"),
+            instant,
+            vec![
+                rows(&["instance=0", "job=worker"], &[(2000, FOUR), (3000, SIX)]),
+                rows(&["instance=1", "job=worker"], &[(2000, FOUR), (3000, SIX)]),
+            ],
+        ),
+        (
+            format!("sum by(__name__)({call} * 2)"),
+            range(1000, 3000, 1000),
+            vec![rows(&[], &[(1000, FOUR), (2000, EIGHT), (3000, TWELVE)])],
+        ),
+    ];
+    let control = Control::default();
+    let engine = Engine::default();
+    for delayed in [false, true] {
+        let options = EngineOptions {
+            delayed_name_removal: delayed,
+            ..EngineOptions::default()
+        };
+        for page in [1, 17, 1024] {
+            for (source, request, expected) in &cases {
+                // Delayed cleanup merges the equal label sets of the grouping: an error in Go too.
+                if delayed && source.starts_with("sum") {
+                    continue;
+                }
+                let query = engine
+                    .compile(source.as_bytes(), options, &control)
+                    .unwrap();
+                let provider = FixtureProvider::new(3, page, 2);
+                let (answer, _, account) = collect_with_account(&query, &provider, *request);
+                let mut series: Vec<_> = answer
+                    .series
+                    .iter()
+                    .map(|series| {
+                        let labels: Vec<_> = series
+                            .labels
+                            .0
+                            .iter()
+                            .map(|label| {
+                                format!(
+                                    "{}={}",
+                                    String::from_utf8_lossy(&label.name),
+                                    String::from_utf8_lossy(&label.value)
+                                )
+                            })
+                            .collect();
+                        (labels, floats(series))
+                    })
+                    .collect();
+                series.sort();
+                let expected: Vec<_> = expected
+                    .iter()
+                    .map(|(labels, points)| {
+                        let labels: Vec<_> = labels.iter().map(|label| label.to_string()).collect();
+                        (labels, points.to_vec())
+                    })
+                    .collect();
+                assert_eq!(series, expected, "{source}/{delayed}/{page}");
+                drop(answer);
+                account.snapshot().assert_memory_released();
+            }
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
 fn check_fixed_group_window(request: QueryRequest, times: &[i64]) {
     let control = Control::default();
     let engine = Engine::default();

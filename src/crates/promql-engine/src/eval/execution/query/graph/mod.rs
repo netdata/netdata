@@ -4398,6 +4398,57 @@ impl<'q> Graph<'q> {
         matches!(&nodes[index].operation, Operation::Window(spec) if spec.computed)
     }
 
+    /// Whether the labels `index` presents can hold a metric name that a label call wrote:
+    /// the map that owns them, through maps that forward their input's labels, is such a call.
+    fn reads_written_name<Q>(
+        nodes: &[Node<'_>],
+        states: &[RuntimeState<'_, '_, '_, Q>],
+        selection: Option<&SelectionLabels<'_>>,
+        mut index: usize,
+    ) -> bool
+    where
+        Q: QueryProvider,
+    {
+        loop {
+            let RuntimeState::Map(state) = &states[index] else {
+                return false;
+            };
+            let node = &nodes[index];
+            match state.labels {
+                Some(MapLabels::Selection { .. }) => {
+                    let (Some(selection), Some(depth)) =
+                        (selection, selection.and_then(|s| s.depth(node.ast)))
+                    else {
+                        return false;
+                    };
+                    return selection
+                        .calls_from(depth)
+                        .iter()
+                        .any(|call| call.targets_metric_name());
+                }
+                Some(MapLabels::Owned { .. }) => {
+                    return node
+                        .label_operation
+                        .as_deref()
+                        .is_some_and(|call| call.targets_metric_name());
+                }
+                Some(MapLabels::Forward) | None => {
+                    if node
+                        .label_operation
+                        .as_deref()
+                        .is_some_and(|call| call.targets_metric_name())
+                    {
+                        return true;
+                    }
+                }
+            }
+            let Some(&child) = node.children.first() else {
+                return false;
+            };
+            index = child;
+        }
+    }
+
     fn rebind_map<Q>(
         nodes: &[Node<'_>],
         inputs: &mut [RuntimeState<'_, '_, '_, Q>],
@@ -4523,8 +4574,18 @@ impl<'q> Graph<'q> {
         let defer_cleanup = compiled.options.delayed_name_removal
             && (nodes[index].name_policy == NamePolicy::LastProductive
                 || Self::maps_computed_window(nodes, index));
+        // Go drops a name at once without delayed removal, also one a label call wrote after an
+        // earlier drop (engine.go 3497-3503); an equal projection does not cover that name.
+        let drops_written_name = !compiled.options.delayed_name_removal
+            && matches!(
+                nodes[index].operation,
+                Operation::Map(MapOperator::Value(map))
+                    if map.projects(LabelProjection::All) != LabelProjection::All
+            )
+            && Self::reads_written_name(nodes, inputs, selection, input);
         if matches!(nodes[index].operation, Operation::Map(MapOperator::Sort(_)))
             || (label_operation.is_none()
+                && !drops_written_name
                 && (defer_cleanup || nodes[index].projection == nodes[input].projection))
         {
             state.labels.get_or_insert(MapLabels::Forward);
