@@ -424,6 +424,7 @@ impl<S: SeriesSource> SeriesReader<S> {
             let next = source.value.window_next(to, row);
             match next {
                 Ok(CursorNext::Point(point)) => {
+                    row.tick()?;
                     if point.sample.time_ms > to {
                         self.failed = true;
                         return Err(StorageError::Invalid("replay returned a non-member").into());
@@ -563,6 +564,8 @@ impl<S: SeriesSource> SeriesReader<S> {
         row.provider_call();
         let mut accept = |next: &CursorNext<'a>, row: &Row| match next {
             CursorNext::Point(point) => {
+                // Interruption leaves the stream usable for cleanup; only invalid data fails it.
+                row.tick()?;
                 let time_ms = point.sample.time_ms;
                 let validation = validate_stream_sample(
                     time_ms,

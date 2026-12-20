@@ -3,8 +3,11 @@
 #[cfg(test)]
 use crate::storage::StorageError;
 use crate::{
-    accounting::QueryAccounting, c_abi::checked::Callback, execution::ExecutionError,
-    storage::Control, value::SampleRef,
+    accounting::QueryAccounting,
+    c_abi::checked::Callback,
+    execution::ExecutionError,
+    storage::{CONTROL_STRIDE, Control, ControlStride, Interrupted},
+    value::SampleRef,
 };
 use std::cell::Cell;
 
@@ -26,6 +29,7 @@ pub struct Row<'a> {
     provider_calls: Cell<u64>,
     samples_fetched: Cell<u64>,
     overflow: Cell<bool>,
+    stride: Cell<u32>,
 }
 
 impl<'a> Row<'a> {
@@ -39,6 +43,7 @@ impl<'a> Row<'a> {
             provider_calls: Cell::new(0),
             samples_fetched: Cell::new(0),
             overflow: Cell::new(false),
+            stride: Cell::new(CONTROL_STRIDE),
         }
     }
 
@@ -51,7 +56,15 @@ impl<'a> Row<'a> {
         Ok(())
     }
 
+    /// One delivered point: cancellation at every point, the deadline every `CONTROL_STRIDE`
+    /// points of this row. Window replays of computed or resident data poll nowhere else.
+    pub(crate) fn tick(&self) -> Result<(), Interrupted> {
+        ControlStride::tick_shared(self.control, &self.stride)
+    }
+
     pub(crate) fn work(&self, amount: u64) {
+        #[cfg(test)]
+        crate::test_storage::units_observed(amount);
         self.work
             .set(self.work.get().checked_add(amount).unwrap_or_else(|| {
                 self.overflow.set(true);
@@ -87,6 +100,8 @@ impl<'a> Row<'a> {
     }
 
     pub(crate) fn absorb(&self, other: &Row) {
+        #[cfg(test)]
+        let _transfer = crate::test_storage::unit_transfer();
         self.work(other.work.take());
         self.samples_read(other.samples_read.take());
         self.add_provider_count(&self.provider_calls, other.provider_calls.take());
@@ -101,6 +116,8 @@ impl<'a> Row<'a> {
     }
 
     fn flush(&self) {
+        #[cfg(test)]
+        let _transfer = crate::test_storage::unit_transfer();
         let work = self.work.take();
         if work != 0 {
             self.account.work(work);

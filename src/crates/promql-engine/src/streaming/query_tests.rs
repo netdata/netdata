@@ -15505,3 +15505,194 @@ fn maps_between_a_sort_and_a_window_fixed_with_at_apply_at_every_tick() {
     }
     engine.accounting.snapshot().assert_memory_released();
 }
+
+// Cancellation must be observed inside a window replay, an aggregated window or a member loop,
+// not only at the next step. One page per series, so the test provider's own page-load poll
+// never falls inside these stretches.
+const CANCELLATION_OVERSHOOT_BOUND: u64 = 1024;
+
+fn dense_point(index: usize) -> Sample {
+    Sample {
+        time_ms: index as i64,
+        start_time_ms: 0,
+        value: SampleValue::Float(index as f64),
+    }
+}
+
+/// The largest work charged after a cancellation, over landing points spread over the query.
+fn cancellation_overshoot(
+    engine: &Engine,
+    query: &CompiledQuery,
+    provider: &FixtureProvider,
+    request: QueryRequest,
+    landings: u64,
+) -> u64 {
+    let complete = query.collect_reported(provider, request, &Control::default());
+    assert!(complete.result.is_ok(), "{:?}", complete.result.err());
+    let total = complete.observations.work;
+    drop(complete);
+    provider.assert_closed();
+    let mut worst = 0;
+    for landing in 1..=landings {
+        let remaining = (total * landing / (landings + 1)).max(1);
+        let control = Control::default();
+        let account = engine.accounting.query();
+        let (report, after) =
+            crate::test_storage::interrupt_after_units(&control, remaining, || {
+                query.collect_reported_in(provider, request, &control, &account)
+            });
+        assert!(
+            matches!(
+                &report.result,
+                Err(ExecutionError::Evaluation(
+                    EvaluationError::Interrupted(crate::storage::Interrupted::Cancelled)
+                        | EvaluationError::Storage(StorageError::Interrupted(
+                            crate::storage::Interrupted::Cancelled
+                        ))
+                ))
+            ),
+            "landing at {remaining} of {total}: {:?}",
+            report.result.as_ref().err()
+        );
+        provider.assert_closed();
+        drop(report);
+        account.snapshot().assert_memory_released();
+        worst = worst.max(after.expect("the cancellation landed"));
+    }
+    worst
+}
+
+fn dense_provider(points: usize, series: usize) -> FixtureProvider {
+    let mut provider = FixtureProvider::new(points, points, series);
+    for series in &mut provider.series {
+        series.source.sample = dense_point;
+    }
+    provider
+}
+
+#[test]
+fn computed_window_replay_observes_cancellation_inside_the_window() {
+    let engine = Engine::default();
+    let mut provider = dense_provider(8_000, 3);
+    provider.series[2].labels[0].1 = b"p".to_vec();
+    let body = r#"(counter_total{instance="0"} * 0 or counter_total{instance="1"} * 0 + 10)"#;
+    for source in [
+        format!("quantile(scalar(sum_over_time(p[7s:1ms] @ 7.99)) / 1e12, {body})"),
+        format!("quantile(scalar(rate(p[7s:1ms] @ 7.99)) / 1e3, {body})"),
+    ] {
+        let query = engine
+            .compile(
+                source.as_bytes(),
+                EngineOptions::default(),
+                &Control::default(),
+            )
+            .unwrap();
+        let worst =
+            cancellation_overshoot(&engine, &query, &provider, range(8_000, 9_000, 1000), 16);
+        eprintln!("{{\"test\":\"computed replay\",\"source\":{source:?},\"overshoot\":{worst}}}");
+        assert!(worst <= CANCELLATION_OVERSHOOT_BOUND, "{source}: {worst}");
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn aggregated_window_routes_observe_cancellation_inside_a_member_window() {
+    let engine = Engine::default();
+    let provider = dense_provider(40_000, 2);
+    let mut options = EngineOptions::default();
+    options.parser.extended_range_selectors = true;
+    for source in [
+        "sum(rate(counter_total[39s] anchored @ 39.99))",
+        "sum(rate(counter_total[39s] @ 39.99))",
+        "sum(quantile_over_time(0.5, counter_total[39s]))",
+    ] {
+        let query = engine
+            .compile(source.as_bytes(), options, &Control::default())
+            .unwrap();
+        let worst =
+            cancellation_overshoot(&engine, &query, &provider, range(40_000, 42_000, 1000), 64);
+        eprintln!("{{\"test\":\"aggregated window\",\"source\":{source:?},\"overshoot\":{worst}}}");
+        assert!(worst <= CANCELLATION_OVERSHOOT_BOUND, "{source}: {worst}");
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn changing_stored_window_observes_cancellation_inside_a_member_window() {
+    let engine = Engine::default();
+    // Re-evaluated at every tick over the matrix read at the first tick.
+    let provider = dense_provider(40_000, 2);
+    let source = "sum(predict_linear(counter_total[39s] @ 39.99, 1))";
+    let query = engine
+        .compile(
+            source.as_bytes(),
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+    let worst = cancellation_overshoot(&engine, &query, &provider, range(40_000, 44_000, 1000), 64);
+    eprintln!("{{\"test\":\"changing window\",\"source\":{source:?},\"overshoot\":{worst}}}");
+    assert!(worst <= CANCELLATION_OVERSHOOT_BOUND, "{source}: {worst}");
+    drop(query);
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn range_steps_over_many_members_observe_cancellation_inside_a_step() {
+    let engine = Engine::default();
+    // Every member's page is resident after the first step; later steps load no page.
+    let provider = FixtureProvider::new(8, 8, 4000);
+    for source in [
+        "sum(counter_total)",
+        "counter_total * 2",
+        "topk(5, counter_total)",
+    ] {
+        let query = engine
+            .compile(
+                source.as_bytes(),
+                EngineOptions::default(),
+                &Control::default(),
+            )
+            .unwrap();
+        let worst = cancellation_overshoot(&engine, &query, &provider, range(1000, 8000, 1000), 64);
+        eprintln!("{{\"test\":\"range steps\",\"source\":{source:?},\"overshoot\":{worst}}}");
+        assert!(worst <= CANCELLATION_OVERSHOOT_BOUND, "{source}: {worst}");
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn window_quantile_sort_observes_cancellation_inside_the_sort() {
+    // Equal values with different bits (signed zeros) send the exact quantile to its RAM sort,
+    // which runs after the window's last replayed point.
+    fn signed_zero_point(index: usize) -> Sample {
+        Sample {
+            time_ms: index as i64,
+            start_time_ms: 0,
+            value: SampleValue::Float([-1.0, -0.0, 0.0, 1.0][index % 4]),
+        }
+    }
+    let engine = Engine::default();
+    let mut provider = FixtureProvider::new(20_000, 20_000, 1);
+    provider.series[0].source.sample = signed_zero_point;
+    let mut options = EngineOptions::default();
+    options.parser.experimental_functions = true;
+    for source in [
+        "quantile_over_time(0.5, counter_total[20s])",
+        "mad_over_time(counter_total[20s])",
+    ] {
+        let query = engine
+            .compile(source.as_bytes(), options, &Control::default())
+            .unwrap();
+        let worst = cancellation_overshoot(
+            &engine,
+            &query,
+            &provider,
+            QueryRequest::Instant { time_ms: 19_999 },
+            32,
+        );
+        eprintln!("{{\"test\":\"quantile sort\",\"source\":{source:?},\"overshoot\":{worst}}}");
+        assert!(worst <= CANCELLATION_OVERSHOOT_BOUND, "{source}: {worst}");
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}

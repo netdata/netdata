@@ -351,6 +351,8 @@ impl QueryAccounting {
         }
         #[cfg(test)]
         crate::test_storage::work_observed(self, amount);
+        #[cfg(test)]
+        crate::test_storage::units_observed(amount);
     }
     pub fn output(&self, amount: u64) {
         self.count(|s| &mut s.output_samples, amount);

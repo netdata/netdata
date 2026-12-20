@@ -194,6 +194,20 @@ impl<'a> ControlStride<'a> {
         }
         Ok(())
     }
+    /// The same cadence for a context shared by reference, such as a streaming row.
+    pub(crate) fn tick_shared(
+        control: &Control,
+        remaining: &std::cell::Cell<u32>,
+    ) -> Result<(), Interrupted> {
+        control.check_cancellation()?;
+        let left = remaining.get().saturating_sub(1);
+        if left == 0 {
+            remaining.set(CONTROL_STRIDE);
+            return control.check();
+        }
+        remaining.set(left);
+        Ok(())
+    }
 }
 #[cfg(test)]
 pub(crate) mod clock_reads {

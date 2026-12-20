@@ -288,6 +288,65 @@ pub(crate) mod group_preparation {
     }
 }
 
+/// Cancels once this thread has charged `remaining` work units, then counts the units charged
+/// after the cancellation. Unlike `interrupt_after_work`, it sees streaming row charges when
+/// they happen, not when the row is flushed.
+struct UnitInterruption {
+    remaining: u64,
+    after: Option<u64>,
+    cancellation: crate::storage::Cancellation,
+}
+thread_local! {
+    static UNIT_INTERRUPTION: std::cell::RefCell<Option<UnitInterruption>> = const { std::cell::RefCell::new(None) };
+    static UNIT_TRANSFER: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+pub(crate) fn units_observed(amount: u64) {
+    if UNIT_TRANSFER.get() != 0 {
+        return;
+    }
+    UNIT_INTERRUPTION.with_borrow_mut(|entry| {
+        let Some(entry) = entry else { return };
+        match &mut entry.after {
+            Some(after) => *after += amount,
+            None if amount >= entry.remaining => {
+                entry.after = Some(amount - entry.remaining);
+                entry.remaining = 0;
+                entry.cancellation.cancel();
+            }
+            None => entry.remaining -= amount,
+        }
+    });
+}
+/// Work moved between counters (row flush and absorb) was observed when it was charged.
+pub(crate) struct UnitTransfer;
+impl Drop for UnitTransfer {
+    fn drop(&mut self) {
+        UNIT_TRANSFER.set(UNIT_TRANSFER.get() - 1);
+    }
+}
+pub(crate) fn unit_transfer() -> UnitTransfer {
+    UNIT_TRANSFER.set(UNIT_TRANSFER.get() + 1);
+    UnitTransfer
+}
+/// Returns the operation's result and the work charged after the cancellation, if it landed.
+pub(crate) fn interrupt_after_units<R>(
+    control: &Control,
+    remaining: u64,
+    operation: impl FnOnce() -> R,
+) -> (R, Option<u64>) {
+    UNIT_INTERRUPTION.with_borrow_mut(|entry| {
+        *entry = Some(UnitInterruption {
+            remaining,
+            after: None,
+            cancellation: control.cancellation.clone(),
+        })
+    });
+    let result = operation();
+    let after =
+        UNIT_INTERRUPTION.with_borrow_mut(|entry| entry.take().and_then(|entry| entry.after));
+    (result, after)
+}
+
 struct WorkInterruption {
     query: usize,
     remaining: u64,

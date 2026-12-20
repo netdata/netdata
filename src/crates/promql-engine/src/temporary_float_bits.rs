@@ -57,6 +57,8 @@ pub(crate) fn quantile_ram(
     let mut program = AccountedBox::new(Program::sort(count as u64), &context);
     let mut reply = None;
     loop {
+        // The sort runs O(n log n) steps after the window's last replayed point.
+        row.tick()?;
         row.work(1);
         match program.next(reply.take()) {
             Operation::Step => (),
