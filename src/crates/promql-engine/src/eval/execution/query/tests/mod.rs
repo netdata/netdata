@@ -10083,6 +10083,81 @@ fn label_calls_keep_the_reserved_labels_that_a_label_call_wrote() {
     engine.accounting.snapshot().assert_memory_released();
 }
 
+#[test]
+fn a_parameter_lookup_past_the_stored_end_selects_nothing() {
+    // An `@` selector in an aggregation parameter is not preprocessed, so its lookup moves with
+    // the step (engine.go 4718-4748, 2603) and can pass the end of the data the query reads.
+    // There it selects nothing. counter_total is 1, 2, 3 at 1s to 3s; q is 1, 2, 3 at -0.5s,
+    // 0.5s and 1.5s; lookback 1ms. Expected values: Prometheus v0.315.0 through the oracle.
+    fn off_grid(index: usize) -> Sample {
+        Sample {
+            time_ms: index as i64 * 1000 - 500,
+            start_time_ms: 0,
+            value: SampleValue::Float(index as f64 + 1.0),
+        }
+    }
+    let control = Control::default();
+    let engine = Engine::default();
+    let options = EngineOptions {
+        lookback_ms: 1,
+        ..EngineOptions::default()
+    };
+    let provider = |page| {
+        let mut provider = FixtureProvider::new(3, page, 2);
+        provider.series[1].labels = vec![(b"__name__".to_vec(), b"q".to_vec())];
+        provider.series[1].source.sample = off_grid;
+        provider
+    };
+    for page in [1, 17, 1024] {
+        // At 1s the lookup is 2.5s, past the 2s end: quantile's parameter is NaN there.
+        let query = engine
+            .compile(
+                b"quantile(scalar(q @ 1.5) / 10, counter_total)",
+                options,
+                &control,
+            )
+            .unwrap();
+        let members = provider(page);
+        let (answer, _, account) = collect_with_account(&query, &members, range(1000, 2000, 1000));
+        let points: Vec<_> = answer.series.iter().map(floats).collect();
+        assert_eq!(
+            points,
+            [vec![
+                (1000, 0x3ff0_0000_0000_0000),
+                (2000, 0x7ff8_0000_0000_0001)
+            ]],
+            "{page}"
+        );
+        drop(answer);
+        account.snapshot().assert_memory_released();
+        for (source, request) in [
+            ("topk(scalar(q @ 0.5), counter_total)", range(0, 1000, 1000)),
+            (
+                "topk(scalar(q @ 1.5), counter_total)",
+                range(1000, 2000, 1000),
+            ),
+        ] {
+            let query = engine
+                .compile(source.as_bytes(), options, &control)
+                .unwrap();
+            let members = provider(page);
+            let mut sink = Transaction::default();
+            let report = query.execute_reported(&members, request, &control, &mut sink);
+            let Err(ExecutionError::Evaluation(EvaluationError::Runtime(message))) = &report.result
+            else {
+                panic!(
+                    "unexpected {source} result at page {page}: {:?}",
+                    report.result
+                );
+            };
+            assert_eq!(&**message, b"Parameter value is NaN", "{source}/{page}");
+            assert_eq!((sink.commits, sink.aborts), (0, 1));
+            members.assert_closed();
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
 fn check_fixed_group_window(request: QueryRequest, times: &[i64]) {
     let control = Control::default();
     let engine = Engine::default();

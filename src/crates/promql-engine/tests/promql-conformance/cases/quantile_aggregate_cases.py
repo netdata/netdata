@@ -251,6 +251,18 @@ def cases():
         ),
         windows=WINDOWS + (("range", 0, 1000, 2000, 1000),),
     )
+    # An @ selector in a parameter moves its lookup with the step and can pass the end of the data
+    # read for the query: the parameter is NaN there.
+    add(
+        "parameter-moving-at",
+        ordinary + [shifted],
+        (
+            "quantile(scalar(q @0.5)/10,m)",
+            "quantile(scalar((q @0.5))/10,m)",
+            "quantile(scalar(sum(q @1.5))/10,m)",
+        ),
+        windows=(("range", 0, 0, 1000, 1000), ("range", 0, 1000, 2000, 1000)),
+    )
     # Prometheus reads an @ matrix in a parameter once and moves rate ranges with each step.
     add(
         "parameter-windows",

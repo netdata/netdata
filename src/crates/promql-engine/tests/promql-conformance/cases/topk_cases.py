@@ -121,6 +121,14 @@ def cases():
              f"{operator}(1,timestamp(+(q offset 500ms)))",
              f"{operator}(scalar(last_over_time(timestamp((q offset 500ms))[2s:1s]))+2,m)"),
             windows=WINDOWS + (("range", 0, 1000, 2000, 1000),))
+        # Go never preprocesses a parameter, so an @ selector there moves its lookup with the step
+        # (setOffsetForAtModifier) and can pass the end of the data read for the query: no value.
+        add("parameter-moving-at-" + operator, ordinary + shifted,
+            (f"{operator}(scalar(q @0.5)+2,m)",
+             f"{operator}(scalar((q @0.5))+2,m)",
+             f"{operator}(scalar(sum(q @0.5))+2,m)",
+             f"{operator}(scalar(q @1.5)+2,m)"),
+            windows=(("range", 0, 0, 1000, 1000), ("range", 0, 1000, 2000, 1000)))
         # Prometheus reads an @ matrix in a parameter once and moves rate ranges with each step.
         counter = [
             series(

@@ -319,8 +319,17 @@ impl<S: SeriesSource> SeriesReader<S> {
             let start = self
                 .scanned_to()
                 .map_or(bounds.start_ms, |last| last.saturating_add(1));
-            if target < start || target > bounds.end_ms {
+            if target < start {
                 return Err(StorageError::Invalid("invalid scheduled resume seek").into());
+            }
+            // The deferred form of a seek past the end (below). An `@` selector in an unvisited
+            // aggregation parameter moves its lookup with the step, past the reader's end.
+            if target > bounds.end_ms {
+                self.set_scanned_to(Some(bounds.end_ms));
+                self.release(retention.from(bounds.end_ms.saturating_add(1)), row)?;
+                self.seek_storage(target, row)?;
+                self.scheduled_terminal()?;
+                return Ok(ControlFlow::Continue(()));
             }
             self.seek_to(target, row)?;
         }
