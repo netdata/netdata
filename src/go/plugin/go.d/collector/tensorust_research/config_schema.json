@@ -10,24 +10,6 @@
         "type": "string",
         "enum": ["linkedin-jobs", "instagram-posts"]
       },
-      "keywords": {
-        "title": "Job keywords",
-        "description": "Public job search keywords.",
-        "type": "string",
-        "maxLength": 100
-      },
-      "location": {
-        "title": "Job location",
-        "description": "Public job search location.",
-        "type": "string",
-        "maxLength": 100
-      },
-      "target": {
-        "title": "Instagram profile",
-        "description": "Public Instagram username or profile URL.",
-        "type": "string",
-        "maxLength": 350
-      },
       "update_every": {
         "title": "Update every",
         "description": "Data collection interval in seconds.",
@@ -41,10 +23,64 @@
         "type": "string"
       }
     },
-    "required": ["source"]
+    "required": ["source"],
+    "dependencies": {
+      "source": {
+        "oneOf": [
+          {
+            "title": "LinkedIn jobs",
+            "properties": {
+              "source": {
+                "const": "linkedin-jobs"
+              },
+              "keywords": {
+                "title": "Job keywords",
+                "description": "Public job search keywords.",
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "\\S",
+                "not": {
+                  "pattern": "[\\u0000-\\u001f\\u007f-\\u009f]"
+                }
+              },
+              "location": {
+                "title": "Job location",
+                "description": "Public job search location.",
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "\\S",
+                "not": {
+                  "pattern": "[\\u0000-\\u001f\\u007f-\\u009f]"
+                }
+              }
+            },
+            "required": ["keywords", "location"]
+          },
+          {
+            "title": "Instagram posts",
+            "properties": {
+              "source": {
+                "const": "instagram-posts"
+              },
+              "target": {
+                "title": "Instagram profile",
+                "description": "Public Instagram username or profile URL.",
+                "type": "string",
+                "maxLength": 350,
+                "pattern": "\\S",
+                "not": {
+                  "pattern": "[\\u0000-\\u001f\\u007f-\\u009f]"
+                }
+              }
+            },
+            "required": ["target"]
+          }
+        ]
+      }
+    }
   },
   "uiSchema": {
-    "source": {"ui:widget": "radio", "ui:options": {"inline": true, "enumNames": ["LinkedIn jobs", "Instagram posts"]}},
+    "source": {"ui:widget": "radio", "ui:help": "Choose LinkedIn to search by job keywords and location, or Instagram to follow a public profile.", "ui:options": {"inline": true, "enumNames": ["LinkedIn jobs", "Instagram posts"]}},
     "keywords": {"ui:help": "Required for LinkedIn jobs. Use public keywords only."},
     "location": {"ui:help": "Required for LinkedIn jobs."},
     "target": {"ui:help": "Required for Instagram posts. Enter a public username or profile URL."}
