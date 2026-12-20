@@ -6,20 +6,27 @@
     "properties": {
       "update_every": {
         "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
+        "description": "Data collection interval, in seconds.",
         "type": "integer",
         "minimum": 1,
         "default": 10
       },
+      "autodetection_retry": {
+        "title": "Detection retry",
+        "description": "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
+      },
       "binary_path": {
         "title": "Binary path",
-        "description": "Path to the `iw` binary.",
+        "description": "Path to the `iw` binary, or its name to look it up in `PATH`.",
         "type": "string",
         "default": "/usr/sbin/iw"
       },
       "timeout": {
         "title": "Timeout",
-        "description": "Timeout for executing the binary, specified in seconds.",
+        "description": "Command execution timeout, in seconds.",
         "type": "number",
         "minimum": 0.5,
         "default": 2
@@ -30,11 +37,14 @@
     ]
   },
   "uiSchema": {
+    "autodetection_retry": {
+      "ui:help": "The job fails to start when no access point runs on this host or no client is connected to one. Set a retry interval to have the job start on its own later, for example when the access point starts after Netdata. A missing or rejected `iw` binary is not retried."
+    },
     "binary_path": {
-      "ui:help": "If an absolute path is provided, the collector will use it directly; otherwise, it will search for the binary in directories specified in the PATH environment variable."
+      "ui:help": "The binary and every directory above it must be owned by root and must not be writable by group or others."
     },
     "timeout": {
-      "ui:help": "Accepts decimals for precise control (e.g., type 1.5 for 1.5 seconds)."
+      "ui:help": "Applies to each `iw` command. At every collection the collector runs `iw dev` and one `iw` command per access point. Accepts decimals, for example `1.5`."
     }
   }
 }

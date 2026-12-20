@@ -52,8 +52,9 @@ type Endpoint struct {
 
 // AssertURLTarget checks a collector whose target is the URL under e.Key:
 // the declaration is the URL's host and port, credentials, path and query do
-// not change it, a local target fails with ownershipunit.ErrLocalTarget and a
-// secret reference falls back to the job name.
+// not change it, nor does a secret reference in the user information, a
+// local target fails with ownershipunit.ErrLocalTarget and a secret reference
+// as the URL falls back to the job name.
 func AssertURLTarget(t *testing.T, e Endpoint) {
 	t.Helper()
 	require.NotEmpty(t, e.Scheme, "Endpoint.Scheme is required for a URL")
@@ -64,6 +65,10 @@ func AssertURLTarget(t *testing.T, e Endpoint) {
 		same: map[string]string{
 			"user information, query and fragment": url("sentinel-user:sentinel-password@192.0.2.10:8080",
 				"/status?token=sentinel-token#top"),
+			"secret reference in user information": url("sentinel-user:${env+urienc:SENTINEL_PASSWORD}@192.0.2.10:8080",
+				"/status"),
+			"file reference in user information": url(
+				"sentinel-user:${file+urienc:/run/secrets/sentinel}@192.0.2.10:8080", "/status"),
 			"path":                     url("192.0.2.10:8080", "/other"),
 			"IPv4-mapped IPv6":         url("[::ffff:192.0.2.10]:8080", "/status"),
 			"port with a leading zero": url("192.0.2.10:08080", "/status"),
@@ -81,6 +86,7 @@ func AssertURLTarget(t *testing.T, e Endpoint) {
 			url("127.0.0.1:8080", "/"),
 			url("[::1]:8080", "/"),
 			url(":8080", "/"),
+			url("sentinel-user:${file+urienc:/run/secrets/sentinel}@localhost:8080", "/"),
 		},
 		reference: "${env:TARGET_URL}",
 	})

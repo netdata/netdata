@@ -198,11 +198,10 @@ schema checks). Go test shape (table-driven, `map[string]struct{}`) is the root 
   interval is not a completion guarantee; if the collector promises a whole-cycle deadline, that promise is an
   explicit design decision with its own test.
 
-A fresh V1 result map is a current-cycle snapshot, not rebuilding the static metric surface.
-`src/go/plugin/framework/collectorapi/collector.go` defines that return shape; AP
-(`src/go/plugin/go.d/collector/ap/collect.go`) emits fields conditionally. Reusing an uncleared map can fabricate stale
-measurements. Optimize measured material costs while preserving omission semantics; do not mandate pooling or
-persistent result maps. V2 instrument reuse and expensive parser/client reuse remain separate requirements.
+A fresh V1 result map is a current-cycle snapshot (`src/go/plugin/framework/collectorapi/collector.go`). Reusing an
+uncleared map can fabricate stale measurements for fields omitted this cycle. Preserve omission semantics when
+optimizing measured costs. Do not mandate pooling or persistent result maps. V2 instrument reuse and expensive
+parser/client reuse remain separate requirements.
 
 ### 2.3 Error handling
 

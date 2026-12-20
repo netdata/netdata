@@ -25,7 +25,8 @@ const defaultSRVServiceName = "mongodb"
 // Credentials, the database and other options are not part of it, so jobs that
 // list a replica set's members differently are different targets. A Unix
 // socket or a local host is local to each Agent; a host that is not literal,
-// such as a secret reference, declares nothing.
+// such as a secret reference, declares nothing. A service name that holds a
+// reference is kept as written.
 func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.TargetIdentity, error) {
 	cfg := struct {
 		URI string `yaml:"uri"`
@@ -44,27 +45,28 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 	}
 	// As the driver reads it: user information ends at the first '@' and
 	// holds no '/', and the host list ends at the path. A later '@', or
-	// options without a path, make the URI invalid.
-	if at := strings.IndexByte(rest, '@'); at >= 0 {
-		if strings.Contains(rest[:at], "/") {
+	// options without a path, make the URI invalid. A secret reference becomes
+	// one value first, so the delimiters that count are outside references.
+	if at := ownershipunit.IndexAnyOutsideReferences(rest, "@"); at >= 0 {
+		if ownershipunit.IndexAnyOutsideReferences(rest[:at], "/") >= 0 {
 			return ownershipunit.TargetIdentity{}, nil
 		}
 		rest = rest[at+1:]
 	}
 	var path string
-	if end := strings.IndexAny(rest, "/?@"); end >= 0 {
+	if end := ownershipunit.IndexAnyOutsideReferences(rest, "/?@"); end >= 0 {
 		if rest[end] != '/' {
 			return ownershipunit.TargetIdentity{}, nil
 		}
 		rest, path = rest[:end], rest[end:]
 	}
-	serviceName, ok := srvServiceName(path)
+	serviceName, ok := srvServiceName(path, srv)
 	if !ok || (!srv && serviceName != "") {
 		return ownershipunit.TargetIdentity{}, nil
 	}
 
 	if srv {
-		host, err := url.QueryUnescape(rest)
+		host, err := unescape(rest)
 		if err != nil {
 			return ownershipunit.TargetIdentity{}, nil
 		}
@@ -73,7 +75,10 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 			return identity, err
 		}
 		input := map[string]string{"srv": identity.Input[ownershipunit.InputHost]}
-		if serviceName = strings.ToLower(serviceName); serviceName != "" && serviceName != defaultSRVServiceName {
+		if !ownershipunit.HasReference(serviceName) {
+			serviceName = strings.ToLower(serviceName)
+		}
+		if serviceName != "" && serviceName != defaultSRVServiceName {
 			input["srv_service"] = serviceName
 		}
 		return ownershipunit.TargetIdentity{
@@ -83,8 +88,8 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 
 	var hosts []string
 	var last ownershipunit.TargetIdentity
-	for _, host := range strings.Split(rest, ",") {
-		host, err := url.QueryUnescape(host)
+	for host := range ownershipunit.SplitOutsideReferences(rest, ",") {
+		host, err := unescape(host)
 		if err != nil {
 			return ownershipunit.TargetIdentity{}, nil
 		}
@@ -118,29 +123,52 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 // URI, as the driver reads its options: pairs split on '&' and ';', each with
 // a '=' and query-unescaped, the key in any case, the last setting winning,
 // and a name of 1 to 62 characters. It reports false for options the driver
-// rejects.
-func srvServiceName(path string) (name string, ok bool) {
-	_, query, _ := strings.Cut(path, "?")
-	pairs := strings.FieldsFunc(query, func(r rune) bool { return r == ';' || r == '&' })
-	for _, pair := range pairs {
-		rawKey, rawValue, found := strings.Cut(pair, "=")
-		if !found || rawKey == "" {
+// rejects. A name that holds a secret reference is kept as written, since its
+// length is known only once the reference resolves. A key that holds one may
+// resolve to srvServiceName, so in an SRV URI it reports false too; the driver
+// accepts srvServiceName only there, and no other option moves the hosts.
+func srvServiceName(path string, srv bool) (name string, ok bool) {
+	q := ownershipunit.IndexAnyOutsideReferences(path, "?")
+	if q < 0 {
+		return "", true
+	}
+	for pair := range ownershipunit.SplitOutsideReferences(path[q+1:], ";&") {
+		if pair == "" {
+			continue
+		}
+		eq := ownershipunit.IndexAnyOutsideReferences(pair, "=")
+		if eq <= 0 {
 			return "", false
 		}
-		key, err := url.QueryUnescape(rawKey)
+		key, err := unescape(pair[:eq])
 		if err != nil {
 			return "", false
 		}
-		value, err := url.QueryUnescape(rawValue)
+		value, err := unescape(pair[eq+1:])
 		if err != nil {
 			return "", false
 		}
-		if strings.EqualFold(key, "srvServiceName") {
-			if len(value) < 1 || len(value) > 62 {
+		switch {
+		case ownershipunit.HasReference(key):
+			if srv {
+				return "", false
+			}
+		case strings.EqualFold(key, "srvServiceName"):
+			if !ownershipunit.HasReference(value) && (len(value) < 1 || len(value) > 62) {
 				return "", false
 			}
 			name = value
 		}
 	}
 	return name, true
+}
+
+// unescape query-unescapes a part of the URI as the driver does. A part that
+// holds a secret reference is kept as written: how it decodes is known only
+// once the reference resolves.
+func unescape(part string) (string, error) {
+	if ownershipunit.HasReference(part) {
+		return part, nil
+	}
+	return url.QueryUnescape(part)
 }
