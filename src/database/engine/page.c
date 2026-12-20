@@ -903,10 +903,9 @@ void pgd_copy_to_extent(PGD *pg, uint8_t *dst, uint32_t dst_size)
     // it counts and changes the page state
     internal_fatal(!(pg->states & PGD_STATE_SCHEDULED_FOR_FLUSHING),
                    "Copying to extent a page that is not scheduled for flushing");
-    // a gorilla chain may have grown since it was sized, when a collector still appends at shutdown:
-    // gorilla_writer_serialize() then ends the copy at the last buffer that fits
-    internal_fatal(pg->type == RRDENG_PAGE_TYPE_GORILLA_32BIT ? pgd_extent_size(pg) < dst_size
-                                                              : pgd_extent_size(pg) != dst_size,
+    // a gorilla chain may still grow while it is copied, when a collector appends at shutdown: its
+    // buffer count is not read here, gorilla_writer_serialize() ends the copy at the last buffer that fits
+    internal_fatal(pg->type != RRDENG_PAGE_TYPE_GORILLA_32BIT && pgd_extent_size(pg) != dst_size,
                    "Wrong disk footprint size requested (need %u, available %u)",
                    pgd_extent_size(pg), dst_size);
 
@@ -918,14 +917,11 @@ void pgd_copy_to_extent(PGD *pg, uint8_t *dst, uint32_t dst_size)
             internal_fatal(!pg->gorilla.writer,
                            "pgd_copy_to_extent() not implemented for NULL gorilla writers");
 
-            internal_fatal(pg->gorilla.num_buffers == 0,
-                           "pgd_copy_to_extent() gorilla writer does not have any buffers");
-
             bool ok = gorilla_writer_serialize(pg->gorilla.writer, dst, dst_size);
             UNUSED(ok);
             internal_fatal(!ok,
-                           "pgd_copy_to_extent() tried to serialize pg=%p, gw=%p (with dst_size=%u bytes, num_buffers=%u)",
-                           pg, pg->gorilla.writer, dst_size, pg->gorilla.num_buffers);
+                           "pgd_copy_to_extent() tried to serialize pg=%p, gw=%p (with dst_size=%u bytes)",
+                           pg, pg->gorilla.writer, dst_size);
             break;
         }
 
