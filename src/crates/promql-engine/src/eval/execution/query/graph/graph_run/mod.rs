@@ -2,6 +2,7 @@
 //! Runtime state for an operand chain on the root evaluation clock.
 use super::*;
 use crate::eval::execution::query::group::LabelChecks;
+use crate::plan::evaluator::is_reserved_name_failure;
 pub(crate) mod binary;
 pub(crate) use binary::BinaryState;
 mod arguments;
@@ -1910,6 +1911,9 @@ where
             ));
         }
         let mut cleanup_duplicate = false;
+        // Go's cleanup drops reserved labels after the whole evaluation, so its failure waits
+        // for the last tick and keeps the annotations; a later evaluation error still wins.
+        let mut cleanup_failure = None;
         let ordinal_major = self.fixed
             && self.nodes[self.root].fixed
             && provisional.is_none()
@@ -2015,12 +2019,27 @@ where
                             .any(|s| !matches!(s.value.as_ref(), SampleValueRef::Float(_)));
                     if let Some(index) = publication.as_mut().filter(|_| mixed_instant) {
                         for sample in &vector.samples {
-                            let (id, _) = self.publication_binding(runs, index, sample)?;
+                            if cleanup_failure.is_some() {
+                                break;
+                            }
+                            let (id, _) = match self.publication_binding(runs, index, sample) {
+                                Err(ExecutionError::Evaluation(error))
+                                    if delayed && is_reserved_name_failure(&error) =>
+                                {
+                                    cleanup_failure = Some(ExecutionError::Evaluation(error));
+                                    break;
+                                }
+                                binding => binding?,
+                            };
                             cleanup_duplicate |=
                                 index.observe(id, time, sample.value.as_ref().kind_bit());
                         }
                     }
                     for sample in &mut vector.samples {
+                        if cleanup_failure.is_some() {
+                            // The query fails at the end; nothing more is published.
+                            break;
+                        }
                         let owned_labels;
                         let (series_id, labels): (_, &[_]) = if let Some(marks) = &mut provisional {
                             let ordinal = sample.ordinal;
@@ -2032,7 +2051,15 @@ where
                             (ordinal, &owned_labels)
                         } else if let Some(publication) = &mut publication {
                             let (id, labels) =
-                                self.publication_binding(runs, publication, sample)?;
+                                match self.publication_binding(runs, publication, sample) {
+                                    Err(ExecutionError::Evaluation(error))
+                                        if delayed && is_reserved_name_failure(&error) =>
+                                    {
+                                        cleanup_failure = Some(ExecutionError::Evaluation(error));
+                                        break;
+                                    }
+                                    binding => binding?,
+                                };
                             let duplicate = if mixed_instant {
                                 if sample.value.as_ref().kind_bit() == 1
                                     && publication.keys[id].kinds & 2 != 0
@@ -2194,6 +2221,9 @@ where
         self.finish_operators(runs)?;
         self.finish_work(runs, !(invariant_merge && cleanup_duplicate))?;
         *completed_body = delayed;
+        if let Some(failure) = cleanup_failure {
+            return Err(failure);
+        }
         if cleanup_duplicate {
             return Err(
                 EvaluationError::Invalid(crate::histogram::call::DUPLICATE_LABELSET).into(),

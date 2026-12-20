@@ -76,6 +76,11 @@ def cases():
         queries.extend([f'sum({child})', f'sum(-({child}))', f'sum(abs({child}))',
                         f'sum({child}*1)', f'sum({child}>.5)', f'scalar({child})',
                         f'sum without(q)({child})', f'count({child})'])
+    # Go drops reserved labels after the whole evaluation; its failure on an empty label name
+    # keeps the annotations of every step, also through maps that would drop the name.
+    child = 'histogram_quantiles(m,"",.25,.75)'
+    queries.extend([f'abs({child})', f'-{child}', f'{child}*2', f'timestamp({child})', f'{child}>.5',
+                    f'sort({child})', f'topk(1,abs({child}))', f'sum without(q)(abs({child}))'])
     requests = []
     for delayed in [False, True]:
         for index, text in enumerate(queries):

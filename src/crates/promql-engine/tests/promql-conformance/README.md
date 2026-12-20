@@ -365,7 +365,7 @@ The classes, in short. The description in the file is the full text.
 |---|---|
 | `E2` | A `__name__` label written by `label_join` or `label_replace`, followed by arithmetic. |
 | `E3` | Label sets built to share one 64-bit hash. |
-| `E4` | An error after annotations: Prometheus also returns the annotations. |
+| `E4` | A failed selection in a function's matrix argument after an earlier argument warned: Prometheus also returns that warning. |
 | `N4` | An input label with an empty value. |
 | `N5` | The position in the expression that a warning names. |
 | `N7` | The `anchored` or `smoothed` modifier over native histograms. |

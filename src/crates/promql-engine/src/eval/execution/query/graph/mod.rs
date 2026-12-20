@@ -4540,6 +4540,19 @@ impl<'q> Graph<'q> {
             ),
         };
         let start = labels.len();
+        // Delayed removal drops reserved labels in Go's final cleanup: its failure is the
+        // publication check's, after the last step, so these labels stay as they are.
+        let drop_reserved = |output: &mut OwnedLabels, name_only: bool| {
+            match crate::plan::evaluator::drop_reserved(output, name_only, account, control) {
+                Err(error)
+                    if compiled.options.delayed_name_removal
+                        && crate::plan::evaluator::is_reserved_name_failure(&error) =>
+                {
+                    Ok(())
+                }
+                result => result,
+            }
+        };
         for ordinal in start..count {
             if !Self::available(nodes, inputs, input, ordinal) {
                 labels.push(OwnedLabels::new(account, MemoryKind::Workspace));
@@ -4572,25 +4585,14 @@ impl<'q> Graph<'q> {
                             )
                         })?;
                     }
-                    LabelProjection::DropReserved => {
-                        crate::plan::evaluator::drop_reserved(
-                            &mut output,
-                            false,
-                            account,
-                            control,
-                        )?;
-                    }
-                    LabelProjection::DropName if !rewrote_name => {
-                        crate::plan::evaluator::drop_reserved(&mut output, true, account, control)?;
-                    }
+                    LabelProjection::DropReserved => drop_reserved(&mut output, false)?,
+                    LabelProjection::DropName if !rewrote_name => drop_reserved(&mut output, true)?,
                     _ => {}
                 }
             } else {
-                crate::plan::evaluator::drop_reserved(
+                drop_reserved(
                     &mut output,
                     nodes[index].projection == LabelProjection::DropName,
-                    account,
-                    control,
                 )?;
             }
             labels.push(output);

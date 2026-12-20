@@ -94,4 +94,11 @@ def cases():
     ):
         add("fault-" + ident, [record(["7ff8000000000042", 7.0, 11.0])], queries,
             WINDOWS, {"m": settings})
+    # Go evaluates the parameter over the whole range before it reads the matrix selector, and a
+    # failed Select returns the warnings collected so far in the call (engine.go:2262-2266).
+    add("fault-parameter-warning",
+        [record(["7ff8000000000042", 7.0, 11.0]), series({"__name__": "q"}, [(0, 0.5, "float")])],
+        ("quantile_over_time(scalar(quantile(2,q)),m[1h])", "quantile_over_time(scalar(q),m[1h])"),
+        WINDOWS, {"m": {"set_error": "temporal quantile selection fault",
+                        "warning": "temporal quantile storage warning"}})
     return output

@@ -8815,6 +8815,148 @@ fn general_map_classic_and_plural_histogram_calls() {
 }
 
 #[test]
+fn delayed_cleanup_failure_keeps_the_annotations_of_the_whole_evaluation() {
+    // With delayed name removal Go drops reserved labels in cleanupMetricLabels after the
+    // whole evaluation (engine.go:1246-1254, 4316-4338). An empty destination label name sorts
+    // first and DropReserved panics; Eval's named result keeps every annotation already
+    // collected (1222-1244). Here: the monotonicity info of the steps at 0s, 2s and 4s.
+    // Expected values: Prometheus v0.315.0 through the conformance oracle.
+    fn point(index: usize, value: f64) -> Sample {
+        Sample {
+            time_ms: index as i64 * 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(value),
+        }
+    }
+    fn full(index: usize) -> Sample {
+        point(index, 3.0)
+    }
+    fn alternating(index: usize) -> Sample {
+        point(index, [2.0, 3.0][index % 2])
+    }
+    let provider = |page| {
+        let mut provider = FixtureProvider::new(6, page, 3);
+        let samples: [fn(usize) -> Sample; 3] = [full, alternating, full];
+        for ((series, bound), sample) in provider
+            .series
+            .iter_mut()
+            .zip(["1", "2", "+Inf"])
+            .zip(samples)
+        {
+            series.labels = vec![
+                (b"__name__".to_vec(), b"m".to_vec()),
+                (b"le".to_vec(), bound.as_bytes().to_vec()),
+                (b"role".to_vec(), b"a".to_vec()),
+            ];
+            series.source.sample = sample;
+        }
+        provider
+    };
+    let info = |samples: u32, from: u32, to: u32, column: u32| {
+        format!(
+            "PromQL info: input to histogram_quantile needed to be fixed for monotonicity (see \
+             https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile) \
+             for metric name \"m\", from buckets 2 to 2, with a max diff of 1, over {samples} \
+             samples from 1970-01-01T00:00:0{from}Z to 1970-01-01T00:00:0{to}Z (1:{column})"
+        )
+    };
+    let options = EngineOptions {
+        parser: ParserOptions {
+            experimental_functions: true,
+            ..ParserOptions::default()
+        },
+        delayed_name_removal: true,
+        ..EngineOptions::default()
+    };
+    let plural = r#"histogram_quantiles(m,"",.25,.75)"#;
+    let cases = [
+        (
+            plural.to_string(),
+            range(0, 5000, 1000),
+            Some(info(52, 0, 4, 21)),
+        ),
+        (
+            format!("abs({plural})"),
+            range(0, 5000, 1000),
+            Some(info(52, 0, 4, 25)),
+        ),
+        (
+            format!("sum without(q)({plural})"),
+            range(0, 5000, 1000),
+            Some(info(52, 0, 4, 36)),
+        ),
+        (
+            plural.to_string(),
+            range(0, 0, 1000),
+            Some(info(1, 0, 0, 21)),
+        ),
+        (
+            format!("abs({plural})"),
+            QueryRequest::Instant { time_ms: 2000 },
+            Some(info(1, 2, 2, 25)),
+        ),
+        (
+            plural.to_string(),
+            QueryRequest::Instant { time_ms: 1000 },
+            None,
+        ),
+    ];
+    let control = Control::default();
+    let engine = Engine::default();
+    for page in [1, 17, 1024] {
+        for (expression, request, expected) in &cases {
+            let query = engine
+                .compile(expression.as_bytes(), options, &control)
+                .unwrap();
+            let members = provider(page);
+            let output = EngineAccounting::default().query();
+            let mut sink = Collector::new(&output);
+            let report = query.execute_request_reported_in(
+                &members,
+                (*request).into(),
+                &control,
+                &mut sink,
+                &output,
+            );
+            let Err(ExecutionError::Evaluation(EvaluationError::WrappedRuntime(message))) =
+                &report.result
+            else {
+                panic!(
+                    "{expression}/{page}: runtime failure, got {:?}",
+                    report.result
+                )
+            };
+            assert_eq!(
+                &message[..],
+                b"unexpected error: runtime error: index out of range [0] with length 0",
+                "{expression}/{page}"
+            );
+            let messages: Vec<_> = report
+                .annotations
+                .iter()
+                .map(|annotation| {
+                    assert_eq!(
+                        annotation.severity,
+                        crate::model::annotations::Severity::Info,
+                        "{expression}/{page}"
+                    );
+                    String::from_utf8(annotation.message.to_vec()).unwrap()
+                })
+                .collect();
+            assert_eq!(
+                messages,
+                Vec::from_iter(expected.clone()),
+                "{expression}/{page}"
+            );
+            members.assert_closed();
+            drop(report);
+            drop(sink);
+            output.snapshot().assert_memory_released();
+        }
+    }
+}
+
+#[test]
 fn graph_roots_preserve_empty_selection_results_and_notes() {
     let control = Control::default();
     let engine = Engine::default();

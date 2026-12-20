@@ -212,6 +212,9 @@ pub(crate) fn drop_reserved(
     Ok(())
 }
 
+const RESERVED_NAME_FAILURE: &str =
+    "unexpected error: runtime error: index out of range [0] with length 0";
+
 pub(crate) fn check_reserved_name(
     first: Option<&[u8]>,
     account: &QueryAccounting,
@@ -223,15 +226,19 @@ pub(crate) fn check_reserved_name(
     if first.is_some_and(|name| name.is_empty()) {
         return Err(EvaluationError::WrappedRuntime(
             crate::functions::binary::labels::formatted(
-                format_args!(
-                    "unexpected error: runtime error: index out of range [0] with length 0"
-                ),
+                format_args!("{RESERVED_NAME_FAILURE}"),
                 control,
                 account,
             )?,
         ));
     }
     Ok(())
+}
+
+/// Whether `error` is the failure of `check_reserved_name`.
+pub(crate) fn is_reserved_name_failure(error: &EvaluationError) -> bool {
+    matches!(error, EvaluationError::WrappedRuntime(message)
+        if message[..] == *RESERVED_NAME_FAILURE.as_bytes())
 }
 
 pub(crate) fn scalar_binary(

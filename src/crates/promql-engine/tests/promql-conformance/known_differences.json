@@ -9,8 +9,8 @@
    "example": null
   },
   "E4": {
-   "description": "Both fail with the same error, but Prometheus also returns the annotations (warnings and infos) it collected before the error. The engine returns the error without them. Seen with histogram_quantiles and an empty destination label name.",
-   "example": "histogram_quantiles(m, \"\", 0.25, 0.75) as a range query with delayed name removal"
+   "description": "Both fail with the same error, but Prometheus also returns annotations (warnings and infos) that the engine does not return. Seen when the selector of a function's matrix argument fails to select: Prometheus evaluates the earlier arguments over the whole range first and returns their annotations with the error; the engine selects every series before it evaluates an argument.",
+   "example": "quantile_over_time(scalar(quantile(2, q)), m[1h]) with a selection fault on m"
   },
   "F": {
    "description": "The case injects storage faults keyed to Prometheus's Seek and Next calls. The two engines seek and read at different points, so the fault does not fire at the same point in both, and often fires in only one; without the faults both answers are equal.",
@@ -928,14 +928,6 @@
     "unvisited-supplement-0303-warning-transport-smoothing-second-empty-third-fault-third-selection-upstream-tests-range"
    ]
   },
-  "plural_histogram": {
-   "E4": [
-    "plural:1:19:one-step-range",
-    "plural:1:19:range",
-    "plural:1:61:one-step-range",
-    "plural:1:61:range"
-   ]
-  },
   "quantile_aggregate": {
    "E3": [
     "aggregate-quantile:mixed-heads-0-limit_ratio:upstream-tests:0:3",
@@ -1063,6 +1055,16 @@
    ]
   },
   "temporal_quantile": {
+   "E4": [
+    "temporal-quantile:fault-parameter-warning:server-default:0:0",
+    "temporal-quantile:fault-parameter-warning:server-default:0:1",
+    "temporal-quantile:fault-parameter-warning:server-default:0:2",
+    "temporal-quantile:fault-parameter-warning:server-default:0:3",
+    "temporal-quantile:fault-parameter-warning:upstream-tests:0:0",
+    "temporal-quantile:fault-parameter-warning:upstream-tests:0:1",
+    "temporal-quantile:fault-parameter-warning:upstream-tests:0:2",
+    "temporal-quantile:fault-parameter-warning:upstream-tests:0:3"
+   ],
    "F": [
     "temporal-quantile:fault-seek:server-default:3:2",
     "temporal-quantile:fault-seek:server-default:3:3",
