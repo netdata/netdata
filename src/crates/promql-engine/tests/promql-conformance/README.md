@@ -297,8 +297,8 @@ The oracle writes its answers in the same format, one line at a time:
 
 The answers are not complete when the end line is not there, when `N` is not the number of requests, when the
 last line has no newline, or when a line comes after the end line. The oracle writes no end line when it stops
-with an error. The capture then fails. The comments in `oracle/cases.go` give the details. `oracle/wire/types.go` defines the request,
-dataset and result objects.
+with an error. The capture then fails. The comments in `oracle/cases.go` give the details.
+`oracle/wire/types.go` defines the request, dataset and result objects.
 
 Before version 3, each answer line also had the syntax trees of the query and an evaluation header. Nothing
 compared them, and they were a large part of the file. The stored file `data/public-hour-originals.json` still
