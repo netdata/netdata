@@ -27,6 +27,19 @@ def cases():
         'quantile(scalar(absent((abs(missing{job="a"}))) + on(job) vector(0)),m)',
         'quantile(scalar(absent_over_time(missing{job="a"}[2s]) + on(job) vector(0)),m)',
     )]
+    # The absence of a step-invariant argument under maps, which apply at every step.
+    forms += [(expression, False) for expression in (
+        'absent(missing{job="a"} @ 2) == bool 2',
+        'absent(missing{job="a"} @ 2) * 3',
+        '-absent_over_time(missing{job="a"}[2s] @ 2)',
+        'label_replace(absent(missing{job="a"} @ 2), "x", "y", "", "") + 1',
+        'sort(absent(missing{job="a"} @ 2) * scalar(m{id="b"} @ 2))',
+        'max_over_time((absent(missing{job="a"} @ 2) * 2)[2s:1s])',
+        'sum(absent(m{id="a"} @ 2 > 100) * 2)',
+        'clamp_min(absent(missing{job="a"} @ 2), 5)',
+        'hour(absent(missing{job="a"} @ 2))',
+    )]
+    forms += [('absent(missing{job="a"} @ 2) * 3', True), ('-absent(missing{job="a"}) + 1', False)]
     base = [series({'__name__': 'm', 'id': name, 'job': 'worker'},
                    [(1000, value, 'float'), (2000, value, 'float')])
             for name, value in [('a', 1), ('b', 2), ('c', 3)]]

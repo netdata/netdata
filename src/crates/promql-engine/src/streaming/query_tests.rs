@@ -15137,3 +15137,80 @@ fn maps_above_a_binary_operation_follow_whether_its_operands_repeat() {
     }
     engine.accounting.snapshot().assert_memory_released();
 }
+
+// Expected bits: the pinned Prometheus oracle (`oracle --cases`) on the same series.
+#[test]
+fn maps_above_a_step_invariant_absence_apply_at_every_tick() {
+    fn p_sample(index: usize) -> Sample {
+        let value = [1.0, 3.0, 4.0, 8.0][index];
+        Sample {
+            value: SampleValue::Float(value),
+            ..crate::test_storage::counter(index)
+        }
+    }
+    let control = Control::default();
+    let engine = Engine::default();
+    let ticks = range(1000, 3000, 1000);
+    let at = |value: u64| [1000, 2000, 3000].map(|time| (time, value));
+    let zero = at(0);
+    let two = at(0x4000_0000_0000_0000);
+    let three = at(0x4008_0000_0000_0000);
+    let minus_one = at(0xbff0_0000_0000_0000);
+    // The absence of a step-invariant argument is marked fixed, so a map above it rewrites its
+    // row once and repeats it: the absence must repeat that row instead of writing a new one.
+    for (source, request, expected) in [
+        ("absent(nonexistent @ 3) == bool 2", ticks, &[&zero[..]][..]),
+        ("absent(nonexistent @ 3) * 3", ticks, &[&three[..]][..]),
+        (
+            "-absent_over_time(nonexistent[2s] @ 3)",
+            ticks,
+            &[&minus_one[..]][..],
+        ),
+        (
+            r#"label_replace(absent(nonexistent @ 3), "a", "b", "", "") + 1"#,
+            ticks,
+            &[&two[..]][..],
+        ),
+        (
+            "sort(absent(nonexistent @ 3) * scalar(p @ 2))",
+            ticks,
+            &[&three[..]][..],
+        ),
+        (
+            "max_over_time((absent(nonexistent @ 3) * 2)[2s:1s])",
+            ticks,
+            &[&two[..]][..],
+        ),
+        (
+            r#"sum(absent(counter_total{instance="0"} @ 3 > 100) * 2)"#,
+            ticks,
+            &[&two[..]][..],
+        ),
+        (
+            "absent(nonexistent @ 3) == bool 2",
+            QueryRequest::Instant { time_ms: 2000 },
+            &[&[(2000, 0)][..]][..],
+        ),
+        // Controls: a moving absence recomputes with its map; a present argument stays empty.
+        ("absent(nonexistent) * 2", ticks, &[&two[..]][..]),
+        ("absent(counter_total @ 3) * 2", ticks, &[][..]),
+    ] {
+        let query = engine
+            .compile(source.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        for page in [1, 17, 1024] {
+            let mut provider = FixtureProvider::new(4, page, 3);
+            provider.series[2].labels[0].1 = b"p".to_vec();
+            provider.series[2].source.sample = p_sample;
+            let (answer, _, account) = collect_with_account(&query, &provider, request);
+            let series: Vec<_> = answer.series.iter().map(floats).collect();
+            assert_eq!(series, expected, "{source}, page {page}");
+            assert!(answer.annotations.is_empty(), "{source}");
+            drop(answer);
+            account.snapshot().assert_memory_released();
+        }
+        drop(query);
+        engine.accounting.snapshot().assert_memory_released();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}

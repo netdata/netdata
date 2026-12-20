@@ -1903,6 +1903,7 @@ impl MapState {
 struct AbsenceState {
     labels: OwnedLabels,
     output: Option<TickVector>,
+    fixed_complete: bool,
     _sample: crate::statistics::OwnedSamples,
 }
 
@@ -1917,6 +1918,7 @@ impl AbsenceState {
         Ok(Self {
             labels,
             output: Some(TickVector::with_capacity(0, 1, account)),
+            fixed_complete: false,
             _sample: crate::statistics::OwnedSamples::new(account, 1),
         })
     }
@@ -1925,18 +1927,24 @@ impl AbsenceState {
         &mut self,
         input: &TickVector,
         time: i64,
+        fixed: bool,
         drop_name: bool,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
         let output = self.output.as_mut().expect("absence vector");
-        output.samples.clear();
-        if input.samples.is_empty() {
-            // Duplicate matchers may have removed a provisional label before this point.
-            crate::label_encoding::finalized(&self.labels, control, account)?;
-            let mut sample = TickSample::synthetic_float(0, 1.0, time);
-            sample.drop_name = drop_name;
-            output.samples.push(sample);
+        // A fixed parent map rewrites this row in place on its first tick and then passes it
+        // through, so a fixed absence keeps the rewritten row instead of writing a new one.
+        if !self.fixed_complete {
+            output.samples.clear();
+            if input.samples.is_empty() {
+                // Duplicate matchers may have removed a provisional label before this point.
+                crate::label_encoding::finalized(&self.labels, control, account)?;
+                let mut sample = TickSample::synthetic_float(0, 1.0, time);
+                sample.drop_name = drop_name;
+                output.samples.push(sample);
+            }
+            self.fixed_complete = fixed;
         }
         output.set_computed_time(time);
         Ok(())
@@ -4021,6 +4029,7 @@ impl<'q> Graph<'q> {
                 state.evaluate(
                     inputs[owner].output(),
                     time,
+                    nodes[index].fixed,
                     nodes[index].name_policy == NamePolicy::Drop,
                     run.control,
                     run.account,
