@@ -133,6 +133,40 @@ def cases():
     return output
 
 
+def invariant_operand_cases():
+    """Maps above binary operations whose operands are fixed in time or are computed at every step."""
+    times = [0, 1000, 2000, 3000, 4000]
+    records = [series({'__name__': 'm', 'host': 'h', 'cpu': str(index)},
+                      [(time, 2 + 6 * index + step, 'float') for step, time in enumerate(times)])
+               for index in range(3)]
+    records.append(series({'__name__': 'n', 'host': 'h', 'site': 'north'}, [(time, 4, 'float') for time in times]))
+    expressions = (
+        '(sum(m @ 3 * time()) + sum(n @ 2)) * 2',
+        '-(sum(m{cpu="0"} @ 3 * time()) + sum(n @ 2))',
+        'abs(sum(hour(m @ 3)) - count(n @ 2))',
+        '(m{cpu="0"} @ 3 * time() + on(host) group_left(site) n @ 2) > bool 20',
+        'sum((sum(m @ 3 * time()) + sum(n @ 2)) * 2)',
+        'max_over_time(((sum(m @ 3 * time()) + sum(n @ 2)) * 2)[2s:1s])',
+        'clamp(sum(m @ 3 * time()) / on() sum(n @ 2), 1, 5)',
+        '(sum(m @ 3 * time()) or vector(1)) * 2',
+        '(absent(sum(vector(1)) > 5) + absent(vector(1) > 5)) * 2',
+        '(absent(sum(vector(1)) > 5) or absent(vector(1) > 5)) * 2',
+        '(sum(m @ 3) + sum(n @ 2)) * 2',
+        '-(m @ 3 / on(host) group_left(site) n @ 2)',
+    )
+    output = []
+    for index, expression in enumerate(expressions):
+        for profile in ['server-default', 'upstream-tests']:
+            for mode in ['instant', 'range']:
+                output.append({'request': {
+                    'id': f'grouped:invariant-operands:{index}:{profile}:{mode}', 'query': expression,
+                    'profile': profile, 'mode': mode, 'time_ms': 4000,
+                    'start_ms': 2000, 'end_ms': 4000, 'step_ms': 1000,
+                    'lookback_ms': 1000, 'subquery_step_ms': 1000},
+                    'dataset': {'schema_version': 1, 'series': records}, 'faults': {}})
+    return output
+
+
 def ordered_parent_cases():
     """Complete joins beneath ordinary All-consuming parent expressions."""
     from owned_label_cases import _case

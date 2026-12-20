@@ -169,7 +169,6 @@ pub(super) fn compile_operands<'q>(
                                 *return_bool,
                                 grid,
                                 ast,
-                                prepared,
                                 account,
                             ),
                         }

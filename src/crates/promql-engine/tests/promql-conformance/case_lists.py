@@ -193,7 +193,7 @@ ROWS = [
         "group_contributor_cases": (("cases", "empty_owner_cases", "identity_cases", "local_join_cases",
                                     "mapped_cases", "output_identity_cases", "performance_cases",
                                     "projected_cases", "single_group_value_cases"), 12572),
-        "grouped_join_cases": (("cases", "ordered_parent_cases"), 2040),
+        "grouped_join_cases": (("cases", "ordered_parent_cases", "invariant_operand_cases"), 2088),
         "histogram_contributor_cases": (("cases",), 436),
         "histogram_streaming_cases": (("cases",), 724),
         "instant_set_cases": (("cases", "performance_cases"), 97),

@@ -865,7 +865,9 @@ impl Operation {
 pub(super) enum GraphInput {
     Storage,
     Number(streaming_scalar::OperandPlan),
-    Binary(BinarySpec, bool),
+    /// The operation, whether both operand chains have fixed leaves, and whether both operand
+    /// roots repeat (the binary state then keeps its output).
+    Binary(BinarySpec, bool, bool),
     Subquery(SubquerySpec),
 }
 
@@ -2986,11 +2988,13 @@ impl<'q> Graph<'q> {
         input: GraphInput,
     ) -> Result<Self, ExecutionError> {
         let storage_input = matches!(input, GraphInput::Storage);
-        let (number_leaf, binary_leaf, subquery_leaf, binary_fixed) = match input {
-            GraphInput::Number(number) => (Some(number), None, None, false),
-            GraphInput::Binary(binary, fixed) => (None, Some(binary), None, fixed),
-            GraphInput::Subquery(subquery) => (None, None, Some(subquery), false),
-            GraphInput::Storage => (None, None, None, false),
+        let (number_leaf, binary_leaf, subquery_leaf, binary_fixed, binary_repeats) = match input {
+            GraphInput::Number(number) => (Some(number), None, None, false, false),
+            GraphInput::Binary(binary, fixed, repeats) => {
+                (None, Some(binary), None, fixed, repeats)
+            }
+            GraphInput::Subquery(subquery) => (None, None, Some(subquery), false, false),
+            GraphInput::Storage => (None, None, None, false, false),
         };
         let window_maps = plan.aggregate.is_none()
             && matches!(
@@ -3234,7 +3238,12 @@ impl<'q> Graph<'q> {
             metadata: None,
             operation: leaf,
             projection,
-            fixed,
+            // The binary state keeps its output exactly when both operand roots repeat theirs.
+            fixed: if binary_leaf.is_some() {
+                binary_repeats
+            } else {
+                fixed
+            },
             prepare_label: false,
             label_operation: None,
             histogram: None,
@@ -3563,7 +3572,6 @@ impl<'q> Graph<'q> {
         return_bool: bool,
         map_grid: Grid,
         root_ast: NodeId,
-        prepared: &Prepared<'_>,
         account: &'q QueryAccounting,
     ) -> Self {
         let fixed = chains[left].fixed && chains[right].fixed;
@@ -3582,7 +3590,8 @@ impl<'q> Graph<'q> {
             metadata: None,
             operation: Operation::Binary,
             projection: LabelProjection::All,
-            fixed: fixed && prepared.flags().invariants[root_ast.0],
+            // The binary state keeps its output exactly when both operand roots repeat theirs.
+            fixed: Self::operand_roots_repeat(chains, left, right),
             prepare_label: false,
             label_operation: None,
             histogram: None,
@@ -3663,8 +3672,16 @@ impl<'q> Graph<'q> {
             GraphInput::Binary(
                 BinarySpec::new(binary_ast, left, right, operator, matching, return_bool),
                 fixed,
+                Self::operand_roots_repeat(chains, left, right),
             ),
         )
+    }
+
+    /// Whether `BinaryState` keeps its output after the first tick: it does exactly when both
+    /// operand runs report `fixed_complete`, which reads each operand chain's root flag.
+    fn operand_roots_repeat(chains: &[Self], left: usize, right: usize) -> bool {
+        let repeats = |chain: &Self| chain.nodes[chain.root].fixed;
+        repeats(&chains[left]) && repeats(&chains[right])
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -14993,3 +14993,147 @@ fn maps_above_a_recomputed_step_invariant_input_apply_at_every_tick() {
     }
     engine.accounting.snapshot().assert_memory_released();
 }
+
+// Expected bits: the pinned Prometheus oracle (`oracle --cases`) on the same series.
+#[test]
+fn maps_above_a_binary_operation_follow_whether_its_operands_repeat() {
+    fn p_sample(index: usize) -> Sample {
+        let value = [1.0, 3.0, 4.0, 8.0][index];
+        Sample {
+            value: SampleValue::Float(value),
+            ..crate::test_storage::counter(index)
+        }
+    }
+    let control = Control::default();
+    let engine = Engine::default();
+    let ticks = range(1000, 3000, 1000);
+    let at = |value: u64| [1000, 2000, 3000].map(|time| (time, value));
+    let one = at(0x3ff0_0000_0000_0000);
+    let two = at(0x4000_0000_0000_0000);
+    let four = at(0x4010_0000_0000_0000);
+    let eighteen = at(0x4032_0000_0000_0000);
+    let doubled = [
+        (1000, 0x4034_0000_0000_0000),
+        (2000, 0x4040_0000_0000_0000),
+        (3000, 0x4046_0000_0000_0000),
+    ];
+    // A binary operation keeps its output only while both operand roots repeat theirs. An
+    // operand root recomputed at every tick over a fixed leaf makes the binary recompute, so the
+    // map above it must too; two repeating roots over recomputed leaves make it repeat, so the
+    // map above it must not apply twice.
+    for (source, request, expected) in [
+        (
+            "(sum(counter_total @ 3 * time()) + sum(counter_total @ 2)) * 2",
+            ticks,
+            &[&doubled[..]][..],
+        ),
+        (
+            r#"-(sum(counter_total{instance="0"} @ 3 * time()) + sum(p @ 2))"#,
+            ticks,
+            &[&[
+                (1000, 0xc018_0000_0000_0000),
+                (2000, 0xc022_0000_0000_0000),
+                (3000, 0xc028_0000_0000_0000),
+            ][..]][..],
+        ),
+        (
+            "abs(sum(hour(counter_total @ 3)) - count(p @ 2))",
+            ticks,
+            &[&one[..]][..],
+        ),
+        (
+            r#"(counter_total{instance="0"} @ 3 * time() + on() group_left sum(counter_total @ 2)) > bool 7"#,
+            ticks,
+            &[&[
+                (1000, 0),
+                (2000, 0x3ff0_0000_0000_0000),
+                (3000, 0x3ff0_0000_0000_0000),
+            ][..]][..],
+        ),
+        (
+            "sum((sum(counter_total @ 3 * time()) + sum(counter_total @ 2)) * 2)",
+            ticks,
+            &[&doubled[..]][..],
+        ),
+        (
+            "max_over_time(((sum(counter_total @ 3 * time()) + sum(counter_total @ 2)) * 2)[2s:1s])",
+            ticks,
+            &[&doubled[..]][..],
+        ),
+        (
+            "-(sum(counter_total @ 3 * time()) + sum(counter_total @ 2))",
+            QueryRequest::Instant { time_ms: 2000 },
+            &[&[(2000, 0xc030_0000_0000_0000)][..]][..],
+        ),
+        (
+            "(absent(sum(vector(1)) > 5) + absent(vector(1) > 5)) * 2",
+            ticks,
+            &[&four[..]][..],
+        ),
+        (
+            "(absent(sum(vector(1)) > 5) or absent(vector(1) > 5)) * 2",
+            ticks,
+            &[&two[..]][..],
+        ),
+        // Both operand roots repeat over fixed leaves: the binary and the map repeat.
+        (
+            "(sum(counter_total @ 3) + sum(p @ 2)) * 2",
+            ticks,
+            &[&eighteen[..]][..],
+        ),
+    ] {
+        let query = engine
+            .compile(source.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        for page in [1, 17, 1024] {
+            let mut provider = FixtureProvider::new(4, page, 3);
+            provider.series[2].labels[0].1 = b"p".to_vec();
+            provider.series[2].source.sample = p_sample;
+            let (answer, _, account) = collect_with_account(&query, &provider, request);
+            let series: Vec<_> = answer.series.iter().map(floats).collect();
+            assert_eq!(series, expected, "{source}, page {page}");
+            assert!(answer.annotations.is_empty(), "{source}");
+            drop(answer);
+            account.snapshot().assert_memory_released();
+        }
+    }
+    // The binary now recomputes at every tick of a long request: cancellation stops it there.
+    let source = "(sum(counter_total @ 3 * time()) + sum(counter_total @ 2)) * 2";
+    let request = range(3000, 202_000, 1000);
+    for page in [1, 17, 1024] {
+        let query = engine
+            .compile(source.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let provider = FixtureProvider::new(400, page, 2);
+        let complete = query.collect_reported(&provider, request, &Control::default());
+        assert!(complete.result.is_ok(), "page {page}");
+        let work = complete.observations.work;
+        drop(complete);
+        for remaining in [work / 2, work * 3 / 4] {
+            let control = Control::default();
+            let account = engine.accounting.query();
+            let report =
+                crate::test_storage::interrupt_after_work(&account, &control, remaining, || {
+                    query.collect_reported_in(&provider, request, &control, &account)
+                });
+            assert!(
+                matches!(
+                    &report.result,
+                    Err(ExecutionError::Evaluation(
+                        EvaluationError::Interrupted(crate::storage::Interrupted::Cancelled)
+                            | EvaluationError::Storage(StorageError::Interrupted(
+                                crate::storage::Interrupted::Cancelled
+                            ))
+                    ))
+                ),
+                "page {page}"
+            );
+            provider.assert_closed();
+            drop(report);
+            account.snapshot().assert_memory_released();
+        }
+        drop(query);
+        engine.accounting.snapshot().assert_memory_released();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
