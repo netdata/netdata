@@ -233,3 +233,35 @@ def aggregated_extended_at_cases():
     add('smoothed-increase-by-job-at-histogram', 'sum by(job)(increase(m_total[2s] smoothed @ 5))', mixed)
     assert len({c['request']['id'] for c in cases}) == len(cases)
     return cases
+
+
+def fixed_prediction_cases():
+    """predict_linear over a window fixed with @ under maps that move at every step."""
+    records = [series({'__name__': 'm_total', 'id': str(i), 'job': 'ab'[i % 2]},
+                      [(t, (i + 1) * t / 1000 + (t // 1000 % 3), 'float') for t in range(0, 10001, 400)])
+               for i in range(3)]
+    records.append(series({'__name__': 'p'}, [(t, v, 'float') for t, v in
+                                              zip(range(0, 10001, 1000), [2, 5, 1, 7, 3, 8, 4, 6, 9, 2, 5])]))
+    data = {'schema_version': 1, 'series': records}
+    expressions = [
+        ('scaled', 'predict_linear(m_total[3s] @ 3, 1) * scalar(p)'),
+        ('sort-scaled', 'sort(predict_linear(m_total[3s] @ 3, 1) * scalar(p))'),
+        ('clamp-start', 'clamp(predict_linear(m_total[3s] @ start(), 1), 0, scalar(p))'),
+        ('sort-moving-offset', 'sort_desc(predict_linear(m_total[3s] @ 4 offset 1s, scalar(p)))'),
+        ('time-end', 'abs(predict_linear(m_total[3s] @ end(), 2)) - time()'),
+        ('labels', 'label_replace(predict_linear(m_total[3s] @ 3, 1), "a", "b", "", "") * scalar(p)'),
+        ('aggregation', 'sum by(job)(sort(predict_linear(m_total[3s] @ 3, 1) * scalar(p)))'),
+    ]
+    cases = []
+    for shape, query in expressions:
+        for profile in ('server-default', 'upstream-tests'):
+            for mode in ('instant', 'range'):
+                cases.append({'shape': 'control', 'dataset': data,
+                              'request': {'id': f'geometry-fixed-prediction-{shape}-{profile}-{mode}',
+                                          'query': query, 'profile': profile, 'mode': mode,
+                                          'time_ms': 6000 if mode == 'instant' else 0,
+                                          'start_ms': 0 if mode == 'instant' else 1000,
+                                          'end_ms': 0 if mode == 'instant' else 9000, 'step_ms': 1000,
+                                          'lookback_ms': 300000, 'subquery_step_ms': 1000}})
+    assert len({c['request']['id'] for c in cases}) == len(cases)
+    return cases

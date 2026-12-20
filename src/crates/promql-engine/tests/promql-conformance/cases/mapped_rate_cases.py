@@ -220,3 +220,53 @@ def cases():
                 )
             )
     return output
+
+
+def fixed_window_cases():
+    """Sorts above a moving map over a rate fixed with @: only the window is evaluated once."""
+    records = []
+    for index in range(3):
+        points, value = [], 0.0
+        for time in range(0, 10001, 500):
+            value += (index + 1) * (1 + time // 1000 % 3)
+            points.append((time, value, "float"))
+        records.append(series({"__name__": "m_total", "id": str(index), "job": "worker"}, points))
+    records.append(series({"__name__": "p", "job": "worker"},
+                          [(time, value, "float") for time, value in zip(range(0, 10001, 1000),
+                                                                         [2, 5, 1, 7, 3, 8, 4, 6, 9, 2, 5])]))
+    dataset = {"schema_version": 1, "series": records}
+    expressions = [
+        ("sort-clamp", "sort(clamp(rate(m_total[2s] @ 4), 0, scalar(p)))", False),
+        ("sort-desc-scaled", "sort_desc(rate(m_total[2s] @ 4) * scalar(p))", False),
+        ("sort-round-start", "sort(round(rate(m_total[2s] @ start()), scalar(p)))", False),
+        ("two-sorts-end-offset", "sort(sort_desc(rate(m_total[2s] @ end() offset 1s) * scalar(p)))", False),
+        ("labels-above-sort", 'label_replace(sort(clamp(rate(m_total[2s] @ 4), 0, scalar(p))), "a", "b", "", "")',
+         False),
+        ("labels-below-map", 'sort(clamp(label_replace(rate(m_total[2s] @ 4), "a", "b", "", ""), 0, scalar(p))) * 2',
+         False),
+        ("sort-below-map", "sort(clamp(sort_desc(rate(m_total[2s] @ 4)), 0, scalar(p)))", False),
+        ("sort-by-label", 'sort_by_label(rate(m_total[2s] @ 4) * scalar(p), "id")', True),
+        ("subquery", "max_over_time(sort(rate(m_total[2s] @ 4) * scalar(p))[3s:1s])", False),
+        ("aggregation", "sum by(job)(sort(clamp(rate(m_total[2s] @ 4), 0, scalar(p))))", False),
+    ]
+    output = []
+    for shape, expression, experimental in expressions:
+        for profile in ("upstream-tests",) if experimental else ("server-default", "upstream-tests"):
+            for mode in ("range", "instant"):
+                output.append({
+                    "request": {
+                        "id": f"fixed-window-{shape}-{profile}-{mode}",
+                        "query": expression,
+                        "profile": profile,
+                        "mode": mode,
+                        "time_ms": 6000 if mode == "instant" else 0,
+                        "start_ms": 0 if mode == "instant" else 1000,
+                        "end_ms": 0 if mode == "instant" else 9000,
+                        "step_ms": 1000,
+                        "lookback_ms": 300000,
+                        "subquery_step_ms": 1000,
+                    },
+                    "dataset": dataset,
+                    "faults": {},
+                })
+    return output

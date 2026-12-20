@@ -45,3 +45,34 @@ def calendar_cases():
         case['request']['id'] = 'opposite-' + case['request']['id']
         case['request']['profile'] = 'upstream-tests'
     return primary + other
+
+
+def fixed_timestamp_cases():
+    """timestamp() of a selector or window fixed with @ under maps that move at every step."""
+    records = [series({'__name__': 'm', 'id': str(i)},
+                      [(t, 10.0 * i + t / 1000, 'float') for t in range(0, 10001, 700)]) for i in range(3)]
+    records.append(series({'__name__': 'p'}, [(t, v, 'float') for t, v in
+                                              zip(range(0, 10001, 1000), [2, 5, 1, 7, 3, 8, 4, 6, 9, 2, 5])]))
+    dataset = {'schema_version': 1, 'series': records}
+    expressions = [
+        ('scaled', 'timestamp(m @ 3) * scalar(p)'),
+        ('sort-scaled', 'sort(timestamp(m @ 3) * scalar(p))'),
+        ('time', 'timestamp(m @ 3) - time()'),
+        ('clamp-end', 'clamp(timestamp(m @ end()), 0, scalar(p))'),
+        ('sort-clamp-offset', 'sort_desc(clamp(timestamp(m @ 4 offset 1s), 0, scalar(p)))'),
+        ('labels-start', 'label_replace(timestamp(m @ start()), "a", "b", "", "") * scalar(p)'),
+        ('window', 'sort(timestamp(last_over_time(m[2s] @ 4)) * scalar(p))'),
+        ('hour', 'hour(timestamp(m @ 3) * scalar(p))'),
+    ]
+    cases = []
+    for shape, expression in expressions:
+        for profile in ('server-default', 'upstream-tests'):
+            for mode in ('range', 'instant'):
+                cases.append({'dataset': dataset,
+                              'request': {'id': f'fixed-timestamp-{shape}-{profile}-{mode}', 'query': expression,
+                                          'profile': profile, 'mode': mode,
+                                          'time_ms': 6000 if mode == 'instant' else 0,
+                                          'start_ms': 0 if mode == 'instant' else 1000,
+                                          'end_ms': 0 if mode == 'instant' else 9000, 'step_ms': 1000,
+                                          'lookback_ms': 300000, 'subquery_step_ms': 1000}})
+    return cases

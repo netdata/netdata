@@ -277,3 +277,33 @@ def checked_answers(document):
     """Prometheus's answers to the list, with the extreme-timestamp cases checked against their declared joins."""
     checked_results(document)
     checked_timestamp_outcomes(cases(), document)
+
+
+def fixed_window_cases():
+    """info() over inputs fixed with @, under and over maps that move at every step."""
+    base = {"__name__": "metric", "instance": "a", "job": "worker"}
+    records = [
+        series(base, [(t, 1.0 + t / 1000, "float") for t in range(0, 10001, 500)]),
+        series(dict(base, __name__="target_info", region="eu"), [(t, 1.0, "float") for t in range(0, 5000, 500)]),
+        series(dict(base, __name__="target_info", region="us"), [(t, 1.0, "float") for t in range(5000, 10001, 500)]),
+        series({"__name__": "p"}, [(t, v, "float") for t, v in zip(range(0, 10001, 1000),
+                                                                   [2, 5, 1, 7, 3, 8, 4, 6, 9, 2, 5])]),
+    ]
+    queries = (
+        "info(metric @ 4)",
+        "sort(info(metric @ 4) * scalar(p))",
+        "info(last_over_time(metric[2s] @ 4)) * scalar(p)",
+        "sort(info(clamp(last_over_time(metric[2s] @ 4), 0, scalar(p))))",
+        "sort(info(last_over_time(metric[2s] @ 4) * scalar(p)))",
+        "info(metric @ start())",
+        "info(metric @ end() offset 1s) * scalar(p)",
+        'sort_desc(info(metric @ 7, {region="us"}) * scalar(p))',
+    )
+    contexts = [("instant", 6000, 0, 0, 1000), ("range", 0, 1000, 9000, 1000)]
+    requests = []
+    for qi, query in enumerate(queries):
+        for wi, (mode, time, start, end, step) in enumerate(contexts):
+            requests.append({"id": f"info:fixed-window:{qi}:{wi}", "query": query, "profile": "upstream-tests",
+                             "mode": mode, "time_ms": time, "start_ms": start, "end_ms": end, "step_ms": step,
+                             "lookback_ms": 300000, "subquery_step_ms": 60000})
+    return [{"id": "fixed-window", "dataset": {"schema_version": 1, "series": records}, "requests": requests}]
