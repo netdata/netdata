@@ -2,11 +2,14 @@
 """The case table: its shape adapters, its id rule, its record of known differences and its verdict."""
 import base64
 import json
+import shutil
 import struct
+import tempfile
 import unittest
 from unittest.mock import patch
 
 import case_lists
+from build import directory, scratch_root
 from query import dataset_hex, request_hex
 
 DATASET = {"schema_version": 1, "series": []}
@@ -186,6 +189,27 @@ class VerdictTests(unittest.TestCase):
         recheck = case_lists.Recheck(stored, lambda ids: {})
         with self.assertRaisesRegex(ValueError, "did not answer every case"):
             case_lists.decide(row, judge, recheck, stored, {"a": helper("a", 2)}, {})
+
+
+class ReplayTests(unittest.TestCase):
+    def test_a_reference_without_one_answer_per_case_is_refused(self):
+        # The verdict compares the ids that have a stored answer; a lost one must not pass as compared.
+        row = case_lists.Row("test", "test_module", (), exact_numeric=True, cases=None)
+        rows = [{"request": request(ident), "dataset": DATASET, "faults": {}} for ident in ("a", "b")]
+        output = directory(tempfile.mkdtemp(prefix="replay-roster-falsification-", dir=scratch_root()))
+        self.addCleanup(shutil.rmtree, output, True)
+        binary, oracle = output / "helper", output / "oracle"
+        for path in (binary, oracle):
+            path.write_bytes(b"")
+        for results, error in (([answer("a", 1)], r"first missing: \['b'\]"),
+                               ([answer("a", 1), answer("b", 1), answer("c", 1)], r"first extra: \['c'\]"),
+                               ([answer("a", 1), answer("a", 1), answer("b", 1)], "3 answers, 2 cases")):
+            with self.subTest(error=error), patch("case_capture.read_inputs", return_value=rows), \
+                    patch("case_capture.load_reference", return_value=(rows, {"schema_version": 1,
+                                                                              "results": results})), \
+                    patch("case_lists.run_helper", return_value=[helper(ident, 1) for ident in ("a", "b")]), \
+                    self.assertRaisesRegex(ValueError, "not one per case.*" + error):
+                case_lists.replay(row, output, binary, oracle, [1], output)
 
 
 

@@ -610,6 +610,23 @@ def failure_message(name, page_size, new, now_passing, evidence, keep, options=(
     return message + rerun_hint(name, page_size, options)
 
 
+def stored_answers(name, rows, results):
+    """Prometheus's stored answers by id, exactly one for each case of `rows`.
+
+    The verdict compares only the ids that have an answer and reports every case as compared, so a missing answer
+    would pass unnoticed.
+    """
+    stored = {result["id"]: result for result in results}
+    ids = [case["request"]["id"] for case in rows]
+    known = set(ids)
+    missing = [ident for ident in ids if ident not in stored]
+    extra = [ident for ident in stored if ident not in known]
+    if missing or extra or len(stored) != len(results) or len(known) != len(ids):
+        raise ValueError(f"{name}: the stored answers are not one per case ({len(results)} answers, {len(ids)} cases; "
+                         f"first missing: {missing[:1]}, first extra: {extra[:1]})")
+    return stored
+
+
 def replay(row, reference, binary, oracle, page_sizes, output, keep=False, options=()):
     """Replay one capture at each page size below `output`, from one loaded reference; one summary per page size."""
     started = time.monotonic()
@@ -623,7 +640,7 @@ def replay(row, reference, binary, oracle, page_sizes, output, keep=False, optio
     rows = case_capture.read_inputs(reference)
     rows, expected = case_capture.load_reference(reference, rows, construction_errors=row.construction_errors,
                                                  result_validator=row.validator, oracle=oracle)
-    stored = {result["id"]: result for result in expected["results"]}
+    stored = stored_answers(row.name, rows, expected["results"])
     judge = Judge(row, rows, stored, oracle, task)
     # A row's own comparator checks the answers it is given; the others rely on the check made on arrival.
     recheck = Recheck(stored, oracle_asker(oracle, rows, task),
