@@ -4178,21 +4178,6 @@ integration, and Alertmanager remains excluded.
 - **Evidence:** projection memory/error/cancellation controls, complete matching/include cases, actual derived
   empty-name expressions, discard-output statistics and source-bound whole-query comparisons.
 
-## Single-series range head preparation
-
-- **Choice:** the direct raw range-function branch skips step-kind collection and the accumulated-descriptor
-  head sweep. Each physical series produces at most one optional value per tick; zero/one values of one kind
-  cannot change a head summary. Generic multi-output preparation retains its existing bookkeeping.
-- **Authority:** evaluation, parameters, initialization, label hashing, descriptor kinds/order, folds, diagnostics,
-  clocks, statistics and roster publication keep their original owners and order. Kind changes across different
-  ticks remain recorded independently. Meaningful work and final execution still poll cancellation/deadlines.
-- **Ownership:** no cache, index, raw window, value array or public type is added. The removed one-entry scratch
-  vector accounts for a small constant workspace reduction; raw paging is unchanged.
-- **Boundaries:** other uniqueness and final replay costs remain. Removing this quadratic no-op scan does not
-  make total preparation linear or reduce raw reads. Matched query timings qualify generated workloads only.
-- **Evidence:** a complete-result/statistics/release work regression, retained native/mixed/generic/error/clock
-  controls, and both-profile/page source-bound comparison and integration cohorts.
-
 ## Range preparation label uniqueness
 
 - **Choice:** ordinary range-function preparation indexes descriptor positions with the existing accounted
@@ -4291,33 +4276,6 @@ is documented under [single-reset correction ownership](#single-reset-correction
   the independent historical throughput witness is retained separately.
 - **Evidence:** [active distribution qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/histogram-distribution-qualification.json) binds exact
   pre-sort sequences, sparse/skipped/native/control cases, complete queries, caller/Agent checks and measurements.
-
-## Ordered histogram streaming
-
-- **Choice:** a histogram whose frozen binding order already equals canonical output order keeps one existing Step
-  behind the descriptor adapter. This removes repeated full-vector construction per output row without a new cache.
-- **Admission:** Quantile/Fraction scalar arguments must resolve to numeric literals. Require nonempty, complete
-  one-to-one identity sources, matching full labels/hash/drop flags and single Float output heads. Invariant and
-  boundary owners retain their ordinary route. Runtime admission requires `All`; other filters keep selected replay.
-- **Publication:** certify after the histogram's own complete node finishing. Its own logical preparation starts
-  with a new false Plan and is explicitly excluded at runtime. Ancestors may consume the finished child; stored
-  child diagnostics and primary sample-unit owners remain authoritative. No discovery-completion credit is added.
-- **Traversal:** each invocation still performs fresh full-vector discovery, ordinary Count/Native reads and actual
-  child Done. Keep descriptor hash/head/drop normalization. Align sparse samples by their emitted canonical ordinal;
-  an empty current tick drains normally. Vector forwarding retains the shared child, while ancestor truncation drops it.
-- **Fallbacks:** dynamic scalar arguments, Quantiles, aliases/reordering, empty rosters and One/Ordinals/Contributors
-  retain ordinary behavior, including no-match early exit. Numeric and physical bound order remain unchanged.
-- **Emission:** outside own preparation, Quantile/Fraction reuse the binding ordinal already selected by `choose`.
-  Checked subtraction/get and key/occurrence validation retain the missing-binding error. Dynamic and selected
-  routes use the same identity; logical preparation and Quantiles retain their ordinary searches.
-- **Duplicate proof:** canonical assembly merges equal hashes before certification. The complete singleton binding
-  bijection therefore proves distinct hashes, allowing certified nonlogical emission to omit its seen buffer.
-  Uncertified, plural and own-preparation routes keep hash-only duplicate handling. Poll after checked label copy
-  before phase publication or fallback sample ownership, even when the hash walk is omitted.
-- **Costs:** one Plan flag and a longer-lived existing Step, with no additional index or cache. Presence/group and
-  other metadata searches remain. Measure peak, allocation traffic and useful/physical sample counts separately; no
-  universal linear-work or lower-RSS claim. Procedure and finite evidence belong to
-  the owning guide (old guide, section "Ordered histogram streaming").
 
 ## Direct classic quantile probes
 
@@ -4446,13 +4404,13 @@ is documented under [single-reset correction ownership](#single-reset-correction
 
 ## Parameterized aggregate preparation
 
-- **Ranking:** prepare_rows computes the existing checked borrowed grouping hash at every raw field count.
+- **Ranking:** prepare_current_rows computes the existing checked borrowed grouping hash at every raw field count.
   Its index stores hashes/positions; full input owners remain for selection, sampling and result labels.
 - **Quantile:** the first key must miss and be retained, so it takes the original copied constructor. Later
   <=64-field keys reuse the existing raw-position mask and copy only misses. Above 64 fields preserve original
   copy/hash/lookup/drop-or-retain. Share copied construction with that fallback; no variable mask or retained field.
 - **Contracts:** preserve raw empties/order/delimiter aliases, first labels, literal0 versus empty digest,
-  hash-only identity, input buffers/ordinals/flags/kinds/sources, grouping-before-parameter validation and final
+  hash-only identity, input buffers/ordinals/flags/kinds, grouping-before-parameter validation and final
   publication. Failures consume inputs and release local groups/bindings/partial keys.
 - **Controls:** retain 400 original causal scenarios/four exact regression bodies and 24 raw cases. Calibrate
   first-prefix work/acquisition before actual second-key hash/terminal/masked-copy and copied-fallback controls;
@@ -4976,9 +4934,9 @@ only in an active certified frontier; this section retains its original qualific
 ## Borrowed quantile-result labels
 
 Quantile emission borrows immutable GroupDescriptor labels for the prepared roster lifetime, using the existing
-SampleLabels::aggregate constructor. Sorting/index snapshots retain their own lifetimes; refreshing a snapshot
-leaves descriptor label addresses intact. Empty-valued labels keep the existing copied normalization, preserving
-raw group/hash identity. The helper's existing final control check precedes publication.
+SampleLabels::aggregate constructor. Sorting/index snapshots retain their own lifetimes. Empty-valued labels keep
+the existing copied normalization, preserving raw group/hash identity. The helper's existing final control check
+precedes publication.
 
 Retained descriptors, public output and actual mutation materialize independent labels through the existing
 owners. Whole-matrix and per-step name flags retain their existing precedence. Source paging, parameter and
@@ -4988,42 +4946,6 @@ The finite qualification (old guide, section "Borrowed quantile-result labels") 
 complete original/order-policy/native/C/foreign outcomes and all resource/timing/linked costs. Two historical raw
 membership differences per quantile corpus remain explicit. No public type, field, cache or operator workflow is
 introduced; no arbitrary-input, live, concurrent, RSS, physical-device or MSRV-execution claim follows.
-
-## Quantile group contributors
-
-- **Choice:** aggregate QUANTILE seeds existing contributor demand from its resolved body. Keep parameter demand,
-  Finish, primary role, Task shape and LIFO parameter-first order unchanged. The selection extension below shares this
-  established demand. The local consumer repeats ordinal requests during scanning, sorting and interpolation in
-  instant, equal-header and range queries; no outer unequal-range condition is needed.
-- **Proof and ownership:** each child retains its own invariant/boundary/source/scope clamp and existing supported
-  ordinary/raw/window/map proof. First full child Done, exact-key selected fresh members, changed-clock validation
-  and final preparation clearing keep their current owners. No arithmetic, histogram, name, raw-history, metadata,
-  storage/provider/public interface or implicit-limit policy changes.
-- **Controls:** actual Engine outcomes precede growth assertions; actual inner-group failures exclude both cold
-  and warm requested identities. Preserve the initial miscalibrated test beside the corrected native/foreign
-  executions. The real C shape validates single-group plan/ownership/output/cleanup, while plural activation is
-  qualified by Engine/inner-Machine fixtures. Logical C statistics and broad physical fixture scopes stay distinct.
-- **Trade-off:** metadata can raise peak memory and tiny-query costs while reducing raw replay and cumulative
-  allocation. The 16-group timing cases save about 25.2/8.6 MB allocation traffic with equal peaks, but expression
-  qualification retains up to 880 extra peak bytes, all slower controls and all linked costs. There is no universal
-  speed or total-memory bound. See the finite procedure and evidence (old guide, section "Quantile group contributors").
-
-## Selection group contributors
-
-- **Choice:** extend the existing numeric-aggregate body demand to TOPK/BOTTOMK/LIMITK/LIMIT_RATIO, leaving accepted
-  QUANTILE demand unchanged. Keep parameter Visit false, body primary role, Finish, Task shape and LIFO order.
-  A nested selection inside a scalar parameter independently requests its own grouped child.
-- **Proof and ownership:** preserve each child's clock/invariant/boundary/leaf checks, complete cold Done, fresh
-  selected members, exact-key invalidation and preparation clearing. A nonproductive or cached-empty selection may
-  request no final body. No arithmetic, tie/hash/native/name, provider/storage/contexts/public ABI or cap changes.
-- **Controls:** complete actual Engine outcomes precede growth assertions; actual inner-group faults distinguish
-  both cold/warm identities, selected values and next clocks. Qualify parameter and nested parameter priority.
-  Independently captured original child rows establish only the declared empty-alias order policy; injected
-  controls never supply performance or physical observations. Raw original failures remain visible.
-- **Trade-off:** extra metadata can raise tiny-query peaks and time while removing repeated raw reads/allocation.
-  The finite panel includes reduced peaks, all positive costs, slower follow-ups and linked-size changes; no universal
-  speed or total-memory bound follows. The actual C shape checks one inner group; plural activation belongs to
-  Engine fixtures. See the procedure and evidence (old guide, section "Selection group contributors").
 
 ## Empty group owners
 
@@ -5104,20 +5026,6 @@ introduced; no arbitrary-input, live, concurrent, RSS, physical-device or MSRV-e
   source phases preserve compiler/input identities. The final Python-only input extension refreshes fixtures
   and proves byte equality before reusing earlier code qualification; no old binary is reattributed.
 
-## Borrowed ranking-result labels
-
-- **Choice:** canonical TOPK/BOTTOMK and explicit LIMIT emission borrows the exact immutable first representative
-  through the existing SampleLabels owner. Raw empty fields remain intact; fresh winner labels are not substituted.
-- **Reason:** selection already retains that owner for the sample lifetime. Repeated copying adds byte work and
-  allocation traffic without supplying independent retention at this boundary.
-- **Consequences:** retain the explicit replacement-site control check, existing kind/head/error priority,
-  canonical ordinal/flags/times, fresh winner reads and snapshot semantics. Actual mutation, first descriptor
-  retention and public collection still materialize independently. No new representation, owner or cache.
-- **Evidence:** the ranking-result procedure (old guide, section "Borrowed ranking-result labels") and
-  [finite qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/ranking-result-labels-qualification.json) retain complete identities, controls,
-  C ownership/statistics, all resource costs and slower timings. Allocation traffic differs from tracked peak
-  and RSS; these finite shared-host observations establish no universal performance guarantee.
-
 ## Borrowed reserved-label detection
 
 - Detection stops after its first exact reserved-name match; the existing owned removal still visits every field.
@@ -5136,50 +5044,6 @@ introduced; no arbitrary-input, live, concurrent, RSS, physical-device or MSRV-e
 - Reject the measured candidate and retain the original source plus compiler discretion; no algorithm changes.
 - The experiment record (old guide, section "Grouping helper inlining experiment") and its report preserve all
   slower results, compiled costs and the corrected call-target check.
-
-
-## Completed ranking delivery
-
-TOPK/BOTTOMK shares the existing sort unchanged-selector/same-grid proof, then verifies Float single-head
-inputs and a unique canonical-output-to-input mapping with at least two outputs. Every Some input binding
-must agree with its descriptor/source; never-winning None inputs remain part of selection. Input kinds,
-heads, catalog order, source, canonical ordinal, representative and hash retain their checks. One Plan
-eligibility flag and one snapshot-owned
-AtomicBool admit only warm canonical singleton delivery after checked full Done. Preparation clears completion,
-new exact keys start false, and an old Step credits only its own held snapshot. Machine supplies a transient
-target only for `RowFilter::Ordinals([canonical])`; existing cursor bounds skip completed nonselected delivery.
-The requested winner still follows fresh acquisition and existing head/type/label/replacement checks.
-
-There is no additional value array, cache expansion or Step/Frame/NodeRoster field. Native Plan/Snapshot/Step
-types and accounted requests stay unchanged; actual target layouts, linked costs and all resource changes are
-recorded. Cold suffix and next-clock validation, aliases/native/derived/shifted/plural routes and scalar prefix
-truncation retain ordinary behavior. Heap metadata scanning remains, so fewer raw reads do not prove linear work.
-
-The original full-input102 panel finds median ABS time ratios 0.43250/0.43762 for release/release-min and lower allocation traffic
-with unchanged tracked peak in the 32-series wide TOPK example. A scalar fallback remains 6.5% slower in its fixed
-release-min follow-up; every slower primary/follow-up and linked cost remains visible. Qualification preserves
-the 216 existing strict upstream failures and their separate ordering-policy attribution. See
-completed ranking delivery (old guide, section "Completed ranking delivery") for the mechanism, controls, measurements,
-commands and exact source/runtime report. These finite results do not establish universal compatibility or speed.
-
-
-The proper-subset extension retains all these completion rules. A changing union can reach cold full Done
-without public output when its first canonical row is absent; its first public result may therefore be warm.
-New actual Machine/C controls distinguish that phase from before-Done cancellation. No runtime field or value
-array is added. All four measured target layouts equal accepted102. The subset panel finds grouped ABS median
-ratios 0.96919/0.94395 for release/release-min, with mixed global/control results and all costs retained; no
-universal speedup is claimed. See proper ranking winner subsets (old guide, section "Proper ranking winner subsets")
-and its separate exact source/runtime report. The earlier full-input measurements retain102 attribution.
-
-
-Completed ranking delivery now borrows the frozen node source table transiently at its singleton Machine call. Inside
-the existing warm certificate, resolve canonical descriptor -> sole original input -> Binding.group, then check
-membership in only that heap. Preserve forward-only row/group/ position progress, target zero, pending replies and
-held-snapshot completion. Missing mapping retains the canonical target and ordinary scan. Cold selection/validation,
-full Done, exact keys, reset and fresh selected values are unchanged. No persistent field/array/cache is added; charge
-the actual mapping attempt. Static argument/entry/code costs and all slower timing controls are separate from tracked
-allocation layouts. See direct completed ranking-group lookup (old guide, section "Direct completed ranking-group
-lookup") and its separate accepted103/current report. The earlier102/103measurements keep their original scope.
 
 
 ## Certified derived Float completion
@@ -5206,11 +5070,9 @@ are unchanged. Lookup metadata never orders results. Reserve the owner vector be
 then immediately append before any fallible terminal poll. Failed construction retires local allocations;
 post-append cancellation leaves consistent keys. Allocation capacity need not roll back.
 
-Cache owns its binding vector and optional tracked index together. Plan.finish moves the whole owner;
-Plan.project changes only existing canonical fields, preserving indexed raw keys. Step drops collection
-lookup before sorting. Reset/format/overwrite/full modified-label validation/filter still precede every hit;
-canonical label substitution remains after raw binding resolution. No sample/history array, per-binding
-cached hash, shared index API or external metadata provider is added. All implicit caps remain disabled.
+Cache owns its binding vector and optional tracked index together. Step drops collection lookup before sorting.
+Reset/format/overwrite/full modified-label validation/filter still precede every hit. No sample/history array,
+per-binding cached hash, shared index API or external metadata provider is added. All implicit caps remain disabled.
 
 The first measured candidate allocated on its second entry and added insertion polls. The retained
 refinement restores tiny work/polling, with measured512-series direct ratios0.37465/0.35953 and nested
@@ -5218,20 +5080,6 @@ refinement restores tiny work/polling, with measured512-series direct ratios0.37
 Tiny/ordinary timing and linked costs remain explicit, including a5.18%slower projection follow-up.
 The owning procedure (old guide, section "Generated-label lookup indexes") records both candidates, actual allocated
 interruption/cleanup, distinct C activation scopes and the finite original/target/profile attribution.
-
-## Conditional COUNT_VALUES preparation
-
-- **Choice:** construct the local preparation `Option<RefCell<Cache>>` lazily using the existing exact-node
-  COUNT_VALUES predicate. Borrow `Preparation` through the option; move the complete cache into its Plan only
-  after the replay base drops. Keep actual empty/nested caches and exact-node filtering.
-- **Reason:** ordinary nodes cannot use that local cache. Its empty vector owns a zero-byte accounting lease,
-  so unconditional setup performs query-reference operations without retained payload.
-- **Consequence:** no new persistent state, AST pass, polling, provider or ABI change. Error phases, full caches
-  and all nonelapsed observations remain unchanged. Compiled C-provider paths prove the bypass; mixed timing
-  and linked costs are explicit. Smaller entry frames do not prove runtime stack high-water or lower heap.
-- **Evidence:** [finite qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/conditional-count-preparation-qualification.json) and
-  procedure and costs (old guide, section "Conditional COUNT_VALUES preparation").
-
 
 ## Borrowed COUNT_VALUES input labels
 
@@ -5257,16 +5105,6 @@ Allocation traffic improved, while tracked query peaks stayed equal. The existin
 collection contracts remain. The
 rejected investigation (old guide, section "Rejected COUNT_VALUES hit ownership") owns the
 candidate mechanisms, measured costs, validation limits and historical evidence.
-
-## Histogram result label ownership
-
-Frozen histogram emission still copies the selected binding labels into independent query-owned memory.
-A private experiment with exact borrowed views preserved complete outcomes and ownership, and reduced
-allocation acquisition, but did not improve the fixed target timing median in both native profiles.
-All experimental code and tests were reversed; tracked whole-query peaks were unchanged. Mutable
-preparation, downstream materialization, lookup/duplicate/control phases and accepted qualification remain.
-The conformance guide's rejected investigation (old guide, section "Rejected frozen histogram label borrowing")
-owns the measured trade-off, complete failed/slower evidence and candidate-specific scope.
 
 ## Completed no-reset float windows
 
@@ -5433,19 +5271,6 @@ A rejected fallback-sharing experiment is recorded under
 - **Evidence:** [public hour qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/public-hour-qualification.json) binds the actual original and current
   executions, zero sample/page reads, public replay inputs and deliberately incorrect result control.
 
-## Set-aside inherited ranking completion experiment
-
-- **Trial:** prove certified singleton logical Vector demand through transparent same-key frames while preserving
-  physical Matrix modes and the original full Done completion flag. No partial credit, new cache or Step growth.
-- **Measured benefit:** selected scalar-map timing ratios 0.3980/0.4049; control-family and six linked-cost gates pass.
-- **Failed criterion:** 12 tested read-error scenarios per profile acquire and release 4,434 extra Workspace bytes,
-  with unchanged retained/peak values and complete outcomes. The frozen traffic policy does not permit that cost.
-- **Retained state:** all 377 accepted inputs restored exactly; candidate sources and evidence preserved. The policy
-  exception remains unanswered. Continuing from the accepted engine does not imply a user vote or an accepted gain.
-- **Report:** [complete set-aside qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/ranking-parent-completion-set-aside-qualification.json). A diagnostic
-  allocation sequence alone does not establish typed ownership, a universal memory bound or a no-cost repair.
-
-
 ## Ranking index capacity hints
 
 The private ranking heap bounds tracked index growth with its already-resolved `k`, using the existing
@@ -5463,20 +5288,6 @@ live snapshot ownership and measures complete-query peaks/traffic. It preserves 
 all other exported resource fields and every slower timing; requested bytes are not an RSS contract.
 See [the finite report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/ranking-buffer-capacity-qualification.json) and
 the procedure (old guide, section "Bounded ranking-buffer capacity").
-
-
-## Set-aside cold ranking routing experiment
-
-- Cold canonical-row group lookup was implemented without new persistent fields or arrays, preserving fresh
-  samples, full cold delivery, nonwinner rows, ordinary fallbacks and held-snapshot ownership.
-- Local emission-work gains did not satisfy the frozen complete-query criteria. Nested ABS benefited; bare Matrix
-  delivery remained intentionally ordinary. Size-profile small-query costs also exceeded the original allowance.
-- Requiring a bare-query work gain while preserving its unchanged Matrix admission was a planning conflict, not
-  permission to broaden admission. The implementation, added test and factory were restored exactly to accepted122.
-- Preserve the negative measurements and original criteria. Do not infer complete-query value from a local unit's
-  growth bound. Existing warm routing, storage paging, completion credit and numerical/public contracts remain.
-- See [the experiment report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/cold-ranking-routing-set-aside-qualification.json) and
-  its measured scope (old guide, section "Set-aside cold ranking routing").
 
 
 ## Set-aside incoming ranking-value experiment
