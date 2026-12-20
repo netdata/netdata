@@ -115,11 +115,11 @@ ROWS = [
     Row("mad", "mad_cases", ("cases",), **SCRIPTED | {"ordered": mad_order}, cases=2248),
     Row("count_values", "count_values_cases", ("cases",), **SCRIPTED | {"ordered": False},
         construction_errors=False, cases=796),
-    Row("topk", "topk_cases", ("cases",), **SCRIPTED, construction_errors=False, cases=4026),
+    Row("topk", "topk_cases", ("cases",), **SCRIPTED, construction_errors=False, cases=4046),
     Row("quantile_aggregate", "quantile_aggregate_cases", ("cases",), **SCRIPTED, construction_errors=False,
         cases=3761),
     Row("limit", "limit_cases", ("cases",), arguments=sampler, inputs=("ratio_sampler",),
-        **SCRIPTED, construction_errors=False, cases=2620),
+        **SCRIPTED, construction_errors=False, cases=2625),
     *(Row(f"matrix_reader[{roster}]", "matrix_reader_cases", ("cases",), arguments=lambda _, r=roster: (r,),
           **SCRIPTED, cases=cases)
       for roster, cases in {"zero": 220, "ordinary": 1832, "clipped": 370, "timestamp": 376}.items()),

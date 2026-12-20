@@ -12,6 +12,10 @@
    "description": "The case injects storage faults keyed to Prometheus's Seek and Next calls. The two engines seek and read at different points, so the fault does not fire at the same point in both, and often fires in only one; without the faults both answers are equal.",
    "example": null
   },
+  "N11": {
+   "description": "The order of the groups of an aggregation evaluated over several steps. Prometheus numbers the groups once per evaluation, each at its first input series that has a point anywhere on the grid; a series with no point on the grid does not place its group. The engine places each group at its first stored series, also one with no point. The order shows where a consumer depends on it: which groups limitk keeps (also without ties), which tied groups topk and bottomk keep, the row order of an instant result read from a subquery, and the low bits of a parent sum or avg. A one-step evaluation has the same order in both.",
+   "example": "topk(1, avg by(job)(m)) as a range query, where the first stored series of job y has no point on the grid"
+  },
   "N4": {
    "description": "An input series has a label with an empty value, which Prometheus's storage never holds. Output groups then end with identical labels, and Prometheus and the engine group or keep them differently.",
    "example": null
@@ -396,6 +400,13 @@
     "limits:limitk:topk:iterator-fault-topk-Inf:upstream-tests:0:3",
     "limits:limitk:topk:iterator-fault-topk-NaN:upstream-tests:0:3",
     "limits:limitk:topk:iterator-fault-topk-scalar(p):upstream-tests:0:3"
+   ],
+   "N11": [
+    "limits:multistep-group-order-ties:0:0",
+    "limits:multistep-group-order:0:0",
+    "limits:multistep-group-order:0:1",
+    "limits:multistep-group-order:1:0",
+    "limits:multistep-group-order:1:1"
    ],
    "R": [
     "limits:limit_ratio:topk:body-producers-topk:upstream-tests:3:0",
@@ -1425,6 +1436,28 @@
     "topk:iterator-fault-topk-NaN:upstream-tests:0:3",
     "topk:iterator-fault-topk-scalar(p):server-default:0:3",
     "topk:iterator-fault-topk-scalar(p):upstream-tests:0:3"
+   ],
+   "N11": [
+    "topk:multistep-group-order-subquery:server-default:0:0",
+    "topk:multistep-group-order-subquery:server-default:1:0",
+    "topk:multistep-group-order-subquery:upstream-tests:0:0",
+    "topk:multistep-group-order-subquery:upstream-tests:1:0",
+    "topk:multistep-group-order-sum:server-default:0:0",
+    "topk:multistep-group-order-sum:server-default:0:1",
+    "topk:multistep-group-order-sum:upstream-tests:0:0",
+    "topk:multistep-group-order-sum:upstream-tests:0:1",
+    "topk:multistep-group-order:server-default:0:0",
+    "topk:multistep-group-order:server-default:0:1",
+    "topk:multistep-group-order:server-default:1:0",
+    "topk:multistep-group-order:server-default:1:1",
+    "topk:multistep-group-order:server-default:2:0",
+    "topk:multistep-group-order:server-default:2:1",
+    "topk:multistep-group-order:upstream-tests:0:0",
+    "topk:multistep-group-order:upstream-tests:0:1",
+    "topk:multistep-group-order:upstream-tests:1:0",
+    "topk:multistep-group-order:upstream-tests:1:1",
+    "topk:multistep-group-order:upstream-tests:2:0",
+    "topk:multistep-group-order:upstream-tests:2:1"
    ],
    "R": [
     "topk:body-producers-bottomk:server-default:3:0",

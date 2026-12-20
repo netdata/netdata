@@ -180,6 +180,32 @@ def cases(sampler_inputs, sampler_outputs):
                 ),
                 windows=WINDOWS[:1],
             )
+    # limitk keeps the first groups in Prometheus's order: per evaluation, by each group's first
+    # series with a point on the grid (engine.go 1651-1667), also without ties. y's first stored
+    # series has no point on it (known_differences.json, N11).
+    def group_order(values):
+        never = series({"__name__": "m", "job": "y", "z": "0"}, [(9000, 1, "float")])
+        return [never] + [
+            series(
+                {"__name__": "m", "job": job, "z": str(index)},
+                [(time, value, "float") for time in (0, 1000, 2000)],
+            )
+            for index, (job, value) in enumerate(values, start=1)
+        ]
+
+    multistep = (("range", 0, 0, 2000, 1000), ("range", 0, 1000, 2000, 1000))
+    add(
+        "multistep-group-order",
+        group_order((("x", 1), ("y", 2), ("w", 3))),
+        ("limitk(1,sum by(job)(m))", "limitk(1,max by(job)(m))"),
+        windows=multistep,
+    )
+    add(
+        "multistep-group-order-ties",
+        group_order((("x", 1), ("y", 1), ("w", 1))),
+        ("limitk(1,avg by(job)(m))",),
+        windows=multistep[:1],
+    )
     for request, outcome in zip(sampler_inputs, sampler_outputs, strict=True):
         if request["labels"] is None or not request["labels"]:
             continue

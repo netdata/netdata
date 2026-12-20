@@ -369,6 +369,7 @@ The classes, in short. The description in the file is the full text.
 | `N5` | The position in the expression that a warning names. |
 | `N7` | The `anchored` or `smoothed` modifier over native histograms. |
 | `N8` | Storage faults in two selectors: the error that is returned. |
+| `N11` | The order of the groups of an aggregation over several steps, when a series has no point on the grid. |
 | `F` | Storage faults: they fire at different points, because the two engines read the storage at different points. |
 | `R` | Prometheus's own answer changes from run to run. These cases are not part of the verdict. |
 

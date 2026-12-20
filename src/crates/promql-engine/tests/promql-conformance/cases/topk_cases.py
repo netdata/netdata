@@ -191,6 +191,29 @@ def cases():
                  f"{operator}(scalar(rate(p[2s] @1))+2,m)"),
                 windows=windows, profiles=("upstream-tests",))
 
+    # Prometheus numbers the groups of an aggregation once per evaluation, each at its first input
+    # series with a point anywhere on the grid (engine.go 1651-1667); y's first stored series has
+    # no point on it. The engine keeps y at that first stored series (known_differences.json, N11).
+    def group_order(values):
+        never = series({"__name__": "m", "job": "y", "z": "0"}, [(9000, 1, "float")])
+        return [never] + [
+            series({"__name__": "m", "job": job, "z": str(index)},
+                   [(time, value, "float") for time in (0, 1000, 2000)])
+            for index, (job, value) in enumerate(values, start=1)
+        ]
+
+    ties = group_order((("x", 1), ("y", 1), ("w", 1)))
+    multistep = (("range", 0, 0, 2000, 1000), ("range", 0, 1000, 2000, 1000))
+    add("multistep-group-order", ties,
+        ("topk(1,avg by(job)(m))", "bottomk(1,avg by(job)(m))", "topk(1,max by(job)(m))"), windows=multistep)
+    add("multistep-group-order-subquery", ties,
+        ("last_over_time((sum by(job)(m))[2s:1s])", "topk(1,last_over_time((avg by(job)(m))[2s:1s]))"),
+        windows=(("instant", 2000, 0, 0, 0),))
+    # The summation order of the parent changes its low bits.
+    add("multistep-group-order-sum",
+        group_order((("x", 1e16), ("w", 1), ("a", 0.1), ("b", 0.1), ("y", -1e16))),
+        ("sum(avg by(job)(m))",), windows=multistep)
+
     special = ["8000000000000000", "0000000000000000", "7ff8000000000063",
                "fff8000000000027", "7ff0000000000044", "7ff0000000000000",
                "fff0000000000000", "3ff0000000000000", "bff0000000000000"]
