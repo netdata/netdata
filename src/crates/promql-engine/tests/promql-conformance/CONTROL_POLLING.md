@@ -95,3 +95,36 @@ Result digests and fetched samples are identical for every query. Work counters 
 of 18 to 277 million, growing with steps and series; the change keeps every work increment and the pinned work
 tests pass, so this is attributed to metadata changed across the restart (not verified). Repeated raw-sample reads
 remain the dominant cost; fetched samples are unchanged by design.
+
+## Evaluator loop rule
+
+A loop whose length depends on the input (series, points, steps, buckets, label bytes, expression size) MUST bound
+the engine work between two control checks. The rule is a latency bound and a cost cap:
+
+- **Cancellation at every item.** The cancellation flag is checked at every item. On a streaming row an item is a
+  point the row delivers or replays (`Row::tick`), a lookup that delivers no point and re-uses the member's held
+  one (`RowScheduledInput::walk` in `streaming/scheduled.rs`), or a step of the in-memory quantile sort. Elsewhere
+  it is a `Control::check`, `check_cancelled` or `ControlStride::tick` per item.
+- **The clock once per `CONTROL_STRIDE` items.** The deadline clock is read once per `CONTROL_STRIDE` (1,024) items of
+  a streaming row or of a `ControlStride`: not more often (the cost cap) and not less often (the latency bound). The
+  full checks at `Row::begin`, at walk entry, before each page and seek, and per output step read it as well. The
+  bound counts items, not work units: 1,024 points of a native histogram with 160 buckets are about 1.2 million
+  units.
+- **Constant-size work** (one point's arithmetic, a fixed header) needs no check of its own.
+- **Provider polls do not count.** A provider can poll the control inside its cursor (the Agent does at each page
+  acquisition), but resident and computed data replay without a provider call, so the engine does not rely on it.
+- **Test.** The cancellation tests in `streaming/query_tests.rs` cancel at the moment a work unit is charged
+  (`test_storage::interrupt_after_units`) and bound the work charged after it by `CANCELLATION_OVERSHOOT_BOUND`
+  (1,024 units).
+
+The rule is not met everywhere yet. Known exceptions, as the longest engine-only stretch between two checks
+(work units, dev profile, measured at `1029c7bf3e` with the `check-probe` instrumentation):
+
+| Where | Longest stretch | Grows with |
+| --- | ---: | --- |
+| Native-histogram bucket loops on a streaming row: `HistogramWork::check`, `check_cancelled` and `step` do not check when the work belongs to a row | 1,142 per point (160 buckets) | buckets |
+| Label hashing (`label_hash.rs`, `field`): one check per 32 KiB chunk | 10,000 (10 KB values), at most 32,768 | label bytes, by design per chunk |
+| `label_replace` bookkeeping: one charge for the literal | 200,000 (200 KB literal) | literal length; the expansion itself checks |
+| Histogram `emit` tail | 8 | constant |
+| Stretches that charge no work: a 50-term `g + g + …` over 2,000 series, `g or n` planning, collecting `p[1h]` | 0 units for 102 ms, 14.5 ms and 11 ms | terms × series; not located |
+| Rows made without `Row::begin` (`streaming/cursor.rs`, window replays and traversals) start a fresh stride: a row with fewer than 1,024 points never reads the clock from `Row::tick` | deadline only; per-member full checks elsewhere read the clock on the measured routes | — |
