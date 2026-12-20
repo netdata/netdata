@@ -536,7 +536,6 @@ impl State {
                 step.finish_in_order(
                     options,
                     Some(crate::count_values::Preparation { cache }),
-                    true,
                     control,
                     account,
                 )?;

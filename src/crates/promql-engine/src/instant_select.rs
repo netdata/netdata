@@ -283,11 +283,8 @@ struct Point<T> {
 impl<T> Point<T> {
     #[cfg(test)]
     fn admit(&self, account: &QueryAccounting) {
-        self.admit_with(crate::histogram_work::HistogramWork::accounting(account));
-    }
-    fn admit_with(&self, work: crate::histogram_work::HistogramWork<'_>) {
         if !self.admitted.replace(true) {
-            work.samples_read(self.units);
+            account.samples_read(self.units);
         }
     }
 
@@ -353,7 +350,7 @@ fn access_with<P: Projector>(
 trait ScheduleRow {
     fn check(&self, control: &Control, cancellation_only: bool) -> Result<(), Interrupted>;
     fn work(&self, account: &QueryAccounting, amount: u64);
-    fn admit<T>(&self, point: &Point<T>, account: &QueryAccounting, charge_delivered: bool);
+    fn admit<T>(&self, point: &Point<T>, account: &QueryAccounting);
     fn access<P: Projector>(
         &self,
         projector: &mut P,
@@ -363,7 +360,6 @@ trait ScheduleRow {
         account: &QueryAccounting,
         unit_weight: bool,
         admitted: bool,
-        charge_delivered: bool,
     ) -> Result<Point<P::Value>, P::Error>;
 }
 
@@ -381,7 +377,7 @@ impl ScheduleRow for CheckedScheduleRow {
     fn work(&self, account: &QueryAccounting, amount: u64) {
         account.work(amount);
     }
-    fn admit<T>(&self, point: &Point<T>, account: &QueryAccounting, _charge_delivered: bool) {
+    fn admit<T>(&self, point: &Point<T>, account: &QueryAccounting) {
         point.admit(account);
     }
     fn access<P: Projector>(
@@ -393,7 +389,6 @@ impl ScheduleRow for CheckedScheduleRow {
         account: &QueryAccounting,
         unit_weight: bool,
         admitted: bool,
-        _charge_delivered: bool,
     ) -> Result<Point<P::Value>, P::Error> {
         access(
             projector,
@@ -414,11 +409,8 @@ impl ScheduleRow for crate::streaming::Row<'_> {
     fn work(&self, _account: &QueryAccounting, amount: u64) {
         self.work(amount);
     }
-    fn admit<T>(&self, point: &Point<T>, _account: &QueryAccounting, charge_delivered: bool) {
-        if !charge_delivered {
-            point.admit_with(crate::histogram_work::HistogramWork::streaming(self));
-        }
-    }
+    // Streaming charges each delivered point when it is accessed, not when it is offered.
+    fn admit<T>(&self, _point: &Point<T>, _account: &QueryAccounting) {}
     fn access<P: Projector>(
         &self,
         projector: &mut P,
@@ -428,7 +420,6 @@ impl ScheduleRow for crate::streaming::Row<'_> {
         _account: &QueryAccounting,
         unit_weight: bool,
         admitted: bool,
-        charge_delivered: bool,
     ) -> Result<Point<P::Value>, P::Error> {
         let point = access_with(
             projector,
@@ -438,7 +429,7 @@ impl ScheduleRow for crate::streaming::Row<'_> {
             unit_weight,
             admitted,
         )?;
-        if charge_delivered && !point.stale {
+        if !point.stale {
             self.samples_read(point.units);
         }
         Ok(point)
@@ -630,7 +621,6 @@ fn scheduled_values<P: Projector>(
         control,
         account,
         &CheckedScheduleRow,
-        false,
         projector,
         next_lookup,
         visit,
@@ -653,7 +643,6 @@ pub(crate) fn visit_once_with<P: Projector>(
         row.control,
         row.account,
         row,
-        true,
         projector,
         || Ok(None),
         |_, _| Ok(false),
@@ -682,7 +671,6 @@ pub(crate) fn visit_selected_with<P: Projector>(
         row.control,
         row.account,
         row,
-        true,
         projector,
         || Ok(None),
         |_, _| Ok(false),
@@ -698,7 +686,6 @@ fn scheduled<P: Projector, R: ScheduleRow>(
     control: &Control,
     account: &QueryAccounting,
     schedule_row: &R,
-    charge_delivered: bool,
     mut projector: P,
     mut next_lookup: impl FnMut() -> Result<Option<i64>, StorageError>,
     mut visit: impl FnMut(i64, Option<(i64, i64, &P::Value)>) -> Result<bool, P::Error>,
@@ -791,7 +778,6 @@ fn scheduled<P: Projector, R: ScheduleRow>(
                         account,
                         window.unit_weight,
                         admitted,
-                        charge_delivered,
                     )?);
                     return Ok(CursorAction::Next);
                 }
@@ -811,7 +797,6 @@ fn scheduled<P: Projector, R: ScheduleRow>(
                         account,
                         window.unit_weight,
                         admitted,
-                        charge_delivered,
                     )?)
                 };
                 let offered = if future {
@@ -822,7 +807,7 @@ fn scheduled<P: Projector, R: ScheduleRow>(
                     current.as_ref().filter(|point| !point.stale)
                 };
                 if let Some(point) = offered {
-                    schedule_row.admit(point, account, charge_delivered);
+                    schedule_row.admit(point, account);
                 }
                 if visit(
                     lookup_ms,
@@ -858,7 +843,7 @@ fn scheduled<P: Projector, R: ScheduleRow>(
                 .as_ref()
                 .and_then(|point| point.valid_ref(lookup_ms, window));
             if let Some(point) = offered {
-                schedule_row.admit(point, account, charge_delivered);
+                schedule_row.admit(point, account);
             }
             if visit(
                 lookup_ms,

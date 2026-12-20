@@ -19,15 +19,6 @@ impl<'a> HistogramWork<'a> {
             row: None,
         }
     }
-    #[cfg(test)]
-    pub(crate) fn accounting(account: &'a QueryAccounting) -> Self {
-        Self {
-            control: None,
-            account: Some(account),
-            row: None,
-        }
-    }
-
     pub(crate) fn streaming(row: &'a crate::streaming::Row<'a>) -> Self {
         Self {
             control: Some(row.control),
@@ -62,13 +53,6 @@ impl<'a> HistogramWork<'a> {
             return;
         }
         self.account().work(units);
-    }
-    pub(crate) fn samples_read(self, units: u64) {
-        if let Some(row) = self.row {
-            row.samples_read(units);
-            return;
-        }
-        self.account().samples_read(units);
     }
 
     /// Cancellation-only variant for constant-time work inside loops that own deadline checks.

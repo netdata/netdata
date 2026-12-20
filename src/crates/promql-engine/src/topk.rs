@@ -265,18 +265,6 @@ impl Plan {
         self.inputs.get(ordinal).map(|row| &row.labels)
     }
 
-    #[cfg(test)]
-    pub(crate) fn prepare_rows(
-        &mut self,
-        rows: AccountedVec<Descriptor>,
-        expression: &ParsedExpression,
-        node: NodeId,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), EvaluationError> {
-        self.prepare_rows_with_validation(rows, expression, node, true, control, account)
-    }
-
     pub(crate) fn prepare_current_rows(
         &mut self,
         rows: AccountedVec<Descriptor>,
@@ -285,7 +273,18 @@ impl Plan {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
-        self.prepare_rows_with_validation(rows, expression, node, false, control, account)
+        self.clear_prepared(account);
+        let result = (|| {
+            self.append_rows(rows, expression, node, control, account)?;
+            // Current-tick callers validate after the body has completed, preserving the source's
+            // late-body error priority.
+            self.productive = true;
+            Ok(())
+        })();
+        if result.is_err() {
+            self.clear_prepared(account);
+        }
+        result
     }
 
     fn append_rows(
@@ -355,33 +354,6 @@ impl Plan {
         *self.cache.get_mut() = None;
     }
 
-    fn prepare_rows_with_validation(
-        &mut self,
-        rows: AccountedVec<Descriptor>,
-        expression: &ParsedExpression,
-        node: NodeId,
-        validate: bool,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), EvaluationError> {
-        self.clear_prepared(account);
-        let result = (|| {
-            self.append_rows(rows, expression, node, control, account)?;
-            // Frozen supplies the complete parameter summary here. Current-tick callers validate
-            // after the body has completed, preserving the source's late-body error priority.
-            self.productive = if validate {
-                self.parameters.validate(self.operator, control, account)?
-            } else {
-                true
-            };
-            Ok(())
-        })();
-        if result.is_err() {
-            self.clear_prepared(account);
-        }
-        result
-    }
-
     pub(crate) fn append_current_rows(
         &mut self,
         rows: AccountedVec<Descriptor>,
@@ -391,122 +363,6 @@ impl Plan {
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
         self.append_rows(rows, expression, node, control, account)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn project(
-        &mut self,
-        descriptors: &[Descriptor],
-        sources: &[usize],
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), EvaluationError> {
-        for descriptor in descriptors {
-            let representative = sources[descriptor.sources.start];
-            for &source in &sources[descriptor.sources.clone()] {
-                control.check()?;
-                account.work(1);
-                let input = self
-                    .bindings
-                    .get_mut(source)
-                    .ok_or(EvaluationError::Invalid(
-                        "selection projection source is missing",
-                    ))?;
-                input.canonical = Some(Canonical {
-                    ordinal: descriptor.ordinal,
-                    representative,
-                });
-            }
-        }
-        self.projected_rows = Some(descriptors.len());
-        Ok(())
-    }
-    #[cfg(test)]
-    pub(crate) fn clear_emission(&self) {
-        if let Some(snapshot) = &*self.cache.borrow() {
-            snapshot.emitted.store(false, Ordering::Relaxed);
-        }
-    }
-    #[cfg(test)]
-    pub(crate) fn certify_emit(
-        &mut self,
-        descriptors: &[Descriptor],
-        sources: &[usize],
-        catalog_len: usize,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
-        if !matches!(self.operator, TokenKind::TOPK | TokenKind::BOTTOMK)
-            || self.inputs.len() < 2
-            || self.bindings.len() != self.inputs.len()
-            || descriptors.len() < 2
-            || descriptors.len() > self.inputs.len()
-            || self.projected_rows != Some(descriptors.len())
-        {
-            return Ok(());
-        }
-        let mut prior = None;
-        for (input, row) in self.inputs.iter().enumerate() {
-            control.check()?;
-            account.work(1);
-            if row.kinds != 1
-                || row.heads.multiple()
-                || row.ordinal >= catalog_len
-                || prior.is_some_and(|ordinal| row.ordinal <= ordinal)
-            {
-                return Ok(());
-            }
-            prior = Some(row.ordinal);
-            if let Some(canonical) = self.bindings[input].canonical {
-                let Some(descriptor) = descriptors.get(canonical.ordinal) else {
-                    return Ok(());
-                };
-                if descriptor.sources.len() != 1
-                    || sources.get(descriptor.sources.start) != Some(&input)
-                {
-                    return Ok(());
-                }
-            }
-        }
-        for (position, descriptor) in descriptors.iter().enumerate() {
-            control.check()?;
-            account.work(1);
-            if descriptor.kinds != 1
-                || descriptor.heads.multiple()
-                || descriptor.sources.len() != 1
-                || descriptor.ordinal != position
-            {
-                return Ok(());
-            }
-            let Some(&input) = sources.get(descriptor.sources.start) else {
-                return Ok(());
-            };
-            let Some(row) = self.inputs.get(input) else {
-                return Ok(());
-            };
-            let Some(canonical) = self.bindings[input].canonical else {
-                return Ok(());
-            };
-            if canonical.ordinal != descriptor.ordinal
-                || canonical.representative != input
-                || row.hash != descriptor.hash
-            {
-                return Ok(());
-            }
-        }
-        control.check()?;
-        self.emit_certified = true;
-        Ok(())
-    }
-    #[cfg(test)]
-    pub(crate) fn emission_state(&self) -> (bool, bool) {
-        (
-            self.emit_certified,
-            self.cache
-                .borrow()
-                .as_ref()
-                .is_some_and(|snapshot| snapshot.emitted.load(Ordering::Relaxed)),
-        )
     }
 }
 
@@ -1182,15 +1038,14 @@ impl<'a> Step<'a> {
 mod emission_tests {
     use super::*;
     use crate::{
-        accounting::EngineAccounting, evaluator_roster::PointCounts, histogram::FloatHistogram,
-        sample_labels::SampleLabels, statistics::OwnedSamples,
-        test_storage::group_preparation as fixture, value::SampleValueRef,
+        accounting::EngineAccounting, histogram::FloatHistogram, sample_labels::SampleLabels,
+        statistics::OwnedSamples, test_storage::group_preparation as fixture,
+        value::SampleValueRef,
     };
 
     struct Fixture {
         plan: Plan,
-        canonical: AccountedVec<Descriptor>,
-        sources: Vec<usize>,
+        parameter: f64,
     }
 
     #[test]
@@ -1212,56 +1067,6 @@ mod emission_tests {
     }
 
     impl Fixture {
-        fn unique(operator: TokenKind, account: &QueryAccounting) -> Self {
-            let control = Control::default();
-            let expression = fixture::expression(
-                if operator == TokenKind::TOPK {
-                    "topk by(id)(1,m)"
-                } else {
-                    "bottomk by(id)(1,m)"
-                },
-                account,
-                &control,
-            );
-            let labels = |index: usize| {
-                vec![
-                    (b"__name__".to_vec(), b"m".to_vec()),
-                    (b"id".to_vec(), index.to_string().into_bytes()),
-                ]
-            };
-            let mut rows = fixture::rows((0..3).map(labels).collect(), account, &control);
-            for (position, row) in rows.iter_mut().enumerate() {
-                row.ordinal = 1 + 3 * position;
-                row.kinds = 1;
-            }
-            let sources = [2, 0, 1];
-            let mut canonical = fixture::rows(
-                sources.iter().map(|&input| labels(input)).collect(),
-                account,
-                &control,
-            );
-            for (position, row) in canonical.iter_mut().enumerate() {
-                row.ordinal = position;
-                row.kinds = 1;
-                row.sources = position..position + 1;
-            }
-            let mut parameters = Parameters::new(true);
-            parameters.push(1.0, account);
-            let mut plan = Plan::new(operator, parameters, account);
-            plan.prepare_rows(rows, &expression, expression.root, &control, account)
-                .unwrap();
-            plan.project(&canonical, &sources, &control, account)
-                .unwrap();
-            plan.certify_emit(&canonical, &sources, 8, &control, account)
-                .unwrap();
-            assert_eq!(plan.emission_state(), (true, false));
-            Self {
-                plan,
-                canonical,
-                sources: sources.to_vec(),
-            }
-        }
-
         fn new(operator: TokenKind, width: Option<usize>, account: &QueryAccounting) -> Self {
             let (name, parameter) = match operator {
                 TokenKind::TOPK => ("topk", 1.0),
@@ -1304,22 +1109,10 @@ mod emission_tests {
                 assert_ne!(fixture::raw(&rows[0].labels), fixture::raw(&rows[1].labels));
                 assert_eq!(rows[0].hash, 0x9c71_0b2e_3747_e3bd);
             }
-            let mut canonical =
-                fixture::rows(vec![fixture::raw(&rows[0].labels)], account, &control);
-            canonical[0].ordinal = 0;
-            canonical[0].sources = 0..2;
-            let mut parameters = Parameters::new(true);
-            parameters.push(parameter, account);
-            let mut plan = Plan::new(operator, parameters, account);
-            plan.prepare_rows(rows, &expression, expression.root, &control, account)
+            let mut plan = Plan::new(operator, Parameters::new(true), account);
+            plan.prepare_current_rows(rows, &expression, expression.root, &control, account)
                 .unwrap();
-            plan.project(&canonical, &[0, 1], &control, account)
-                .unwrap();
-            Self {
-                plan,
-                canonical,
-                sources: vec![0, 1],
-            }
+            Self { plan, parameter }
         }
     }
 
@@ -1371,535 +1164,13 @@ mod emission_tests {
         }
     }
 
-    fn prime<'a>(fixture: &'a Fixture, clock: i64, account: &QueryAccounting) -> Step<'a> {
-        let control = Control::default();
-        let mut step = Step::new(
-            &fixture.plan,
-            options(clock),
-            clock / 1000,
-            true,
-            true,
-            Some(&fixture.canonical),
-            account,
-        );
-        while step.snapshot.is_none() {
-            match step
-                .advance(Some(1), Some(&fixture.sources), &control, account)
-                .unwrap()
-            {
-                Action::Continue => (),
-                Action::Child { parameter, ordinal } => {
-                    assert!(!parameter);
-                    let input = fixture
-                        .plan
-                        .inputs
-                        .iter()
-                        .position(|row| Some(&row.ordinal) == ordinal)
-                        .unwrap();
-                    step.receive(
-                        source(&fixture.plan, input, false, false, account),
-                        &control,
-                        account,
-                    )
-                    .unwrap();
-                }
-                _ => panic!("selection must publish before delivery"),
-            }
-        }
-        assert!(matches!(step.stage, Stage::Emit));
-        step
-    }
-
-    fn deliver(
-        step: &mut Step<'_>,
-        target: Option<usize>,
-        offset: f64,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> (Vec<(usize, u64)>, Vec<usize>) {
-        let mut output = Vec::new();
-        let mut requests = Vec::new();
-        loop {
-            match step
-                .advance(target, Some(&[2, 0, 1]), control, account)
-                .unwrap()
-            {
-                Action::Continue => (),
-                Action::Child { parameter, ordinal } => {
-                    assert!(!parameter);
-                    let input = step
-                        .plan
-                        .inputs
-                        .iter()
-                        .position(|row| Some(&row.ordinal) == ordinal)
-                        .unwrap();
-                    requests.push(input);
-                    let mut sample = source(step.plan, input, false, false, account);
-                    sample.value = OwnedValue::Float(offset + input as f64);
-                    step.receive(sample, control, account).unwrap();
-                }
-                Action::Sample(sample) => {
-                    let OwnedValue::Float(value) = sample.value else {
-                        panic!("float winner")
-                    };
-                    let input = [2, 0, 1][sample.ordinal];
-                    assert_eq!(
-                        fixture::raw(&sample.labels),
-                        fixture::raw(&step.plan.inputs[input].labels)
-                    );
-                    assert_eq!(value.to_bits(), (offset + input as f64).to_bits());
-                    output.push((sample.ordinal, value.to_bits()));
-                }
-                Action::Done(annotation) => {
-                    assert!(annotation.is_none());
-                    return (output, requests);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn completed_ranking_delivery_uses_canonical_targets_and_fresh_selected_values() {
-        for operator in [TokenKind::TOPK, TokenKind::BOTTOMK] {
-            let account = EngineAccounting::default().query();
-            let fixture = Fixture::unique(operator, &account);
-            let control = Control::default();
-            let mut cold = prime(&fixture, 0, &account);
-            assert_eq!(fixture.plan.emission_state(), (true, false));
-            let (output, requests) = deliver(&mut cold, Some(1), 10.0, &control, &account);
-            assert_eq!(
-                output.iter().map(|&(id, _)| id).collect::<Vec<_>>(),
-                [0, 1, 2]
-            );
-            assert_eq!(requests, [2, 0, 1]);
-            assert_eq!(fixture.plan.emission_state(), (true, true));
-            for target in 0..4 {
-                let mut warm = prime(&fixture, 0, &account);
-                let (output, requests) =
-                    deliver(&mut warm, Some(target), 100.0, &control, &account);
-                if target < 3 {
-                    assert_eq!(requests, [[2], [0], [1]][target]);
-                    assert_eq!(output, [(target, (100.0 + requests[0] as f64).to_bits())]);
-                } else {
-                    assert!(output.is_empty() && requests.is_empty());
-                }
-            }
-            let mut ordinary = prime(&fixture, 0, &account);
-            assert_eq!(
-                deliver(&mut ordinary, None, 20.0, &control, &account).1,
-                [2, 0, 1]
-            );
-            fixture.plan.clear_emission();
-            assert_eq!(fixture.plan.emission_state(), (true, false));
-            let mut reset = prime(&fixture, 0, &account);
-            assert_eq!(
-                deliver(&mut reset, Some(1), 30.0, &control, &account).1,
-                [2, 0, 1]
-            );
-            let mut next = prime(&fixture, 1000, &account);
-            assert_eq!(fixture.plan.emission_state(), (true, false));
-            assert_eq!(
-                deliver(&mut next, Some(1), 40.0, &control, &account).1,
-                [2, 0, 1]
-            );
-            drop((cold, ordinary, reset, next));
-            drop(fixture);
-            account.snapshot().assert_memory_released();
-        }
-    }
-
-    #[test]
-    fn ranking_completion_belongs_to_the_held_snapshot_and_checks_terminal_control() {
-        let account = EngineAccounting::default().query();
-        let fixture = Fixture::unique(TokenKind::TOPK, &account);
-        let control = Control::default();
-        let mut old = prime(&fixture, 0, &account);
-        let mut replacement = prime(&fixture, 1000, &account);
-        deliver(&mut old, Some(1), 10.0, &control, &account);
-        assert!(
-            old.snapshot
-                .as_ref()
-                .unwrap()
-                .emitted
-                .load(Ordering::Relaxed)
-        );
-        assert_eq!(fixture.plan.emission_state(), (true, false));
-        replacement.stage = Stage::Done;
-        let result = crate::test_storage::interrupt_after_work(&account, &control, 1, || {
-            replacement.advance(Some(1), Some(&fixture.sources), &control, &account)
-        });
-        assert!(matches!(
-            result,
-            Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-        ));
-        assert_eq!(fixture.plan.emission_state(), (true, false));
-        drop((old, replacement));
-        drop(fixture);
-        account.snapshot().assert_memory_released();
-    }
-
-    #[test]
-    fn completed_ranking_delivery_keeps_cold_suffix_and_warm_selected_errors() {
-        for warm in [false, true] {
-            for wrong_kind in [false, true] {
-                let account = EngineAccounting::default().query();
-                let fixture = Fixture::unique(TokenKind::TOPK, &account);
-                let control = Control::default();
-                let mut seed = prime(&fixture, 0, &account);
-                if warm {
-                    deliver(&mut seed, Some(1), 10.0, &control, &account);
-                }
-                let mut step = prime(&fixture, 0, &account);
-                let fault = if warm { 0 } else { 1 };
-                let mut delivered = 0;
-                loop {
-                    match step.advance(Some(1), Some(&fixture.sources), &control, &account) {
-                        Ok(Action::Continue) => (),
-                        Ok(Action::Child { parameter, ordinal }) => {
-                            assert!(!parameter);
-                            let input = fixture
-                                .plan
-                                .inputs
-                                .iter()
-                                .position(|row| Some(&row.ordinal) == ordinal)
-                                .unwrap();
-                            if input != fault || wrong_kind {
-                                step.receive(
-                                    source(&fixture.plan, input, input == fault, false, &account),
-                                    &control,
-                                    &account,
-                                )
-                                .unwrap();
-                            }
-                        }
-                        Ok(Action::Sample(_)) => {
-                            delivered += 1;
-                            assert!(!warm);
-                            assert_eq!(fixture.plan.emission_state(), (true, false));
-                        }
-                        Err(EvaluationError::Invalid("selection winner changed during replay")) => {
-                            break;
-                        }
-                        _ => panic!("fresh replay failure must remain visible"),
-                    }
-                }
-                assert_eq!(delivered, if warm { 0 } else { 2 });
-                assert_eq!(fixture.plan.emission_state(), (true, warm));
-                drop((seed, step));
-                drop(fixture);
-                account.snapshot().assert_memory_released();
-            }
-        }
-    }
-
-    #[test]
-    fn ranking_certificate_rejects_aliases_kinds_noncanonical_and_catalog_mismatches() {
-        for scenario in 0..17 {
-            let account = EngineAccounting::default().query();
-            let mut fixture = Fixture::unique(TokenKind::TOPK, &account);
-            fixture.plan.emit_certified = false;
-            let mut sources = [2, 0, 1];
-            let mut catalog_len = 8;
-            match scenario {
-                0 => fixture.plan.operator = TokenKind::LIMITK,
-                1 => fixture.plan.inputs[0].kinds = 3,
-                2 => fixture.canonical[0].kinds = 2,
-                3 => fixture.plan.inputs[1].ordinal = fixture.plan.inputs[0].ordinal,
-                4 => catalog_len = 7,
-                5 => fixture.canonical[0].sources = 0..2,
-                6 => fixture.canonical[0].ordinal = 1,
-                7 => sources[0] = 0,
-                8 => {
-                    fixture.plan.bindings[2]
-                        .canonical
-                        .as_mut()
-                        .unwrap()
-                        .representative = 0
-                }
-                9 => fixture.canonical[0].hash ^= 1,
-                10 => fixture.plan.projected_rows = None,
-                11 => fixture.plan.bindings[2].canonical = None,
-                12 => sources[0] = usize::MAX,
-                13 => {
-                    fixture.plan.bindings.pop();
-                }
-                14 | 15 => {
-                    let mut counts = PointCounts::default();
-                    counts.push(1);
-                    counts.push(1);
-                    if scenario == 14 {
-                        fixture.plan.inputs[0].heads.note(counts, 0);
-                    } else {
-                        fixture.canonical[0].heads.note(counts, 0);
-                    }
-                }
-                _ => fixture.plan.projected_rows = Some(2),
-            }
-            fixture
-                .plan
-                .certify_emit(
-                    &fixture.canonical,
-                    &sources,
-                    catalog_len,
-                    &Control::default(),
-                    &account,
-                )
-                .unwrap();
-            assert_eq!(
-                fixture.plan.emission_state(),
-                (false, false),
-                "scenario={scenario}"
-            );
-            drop(fixture);
-            account.snapshot().assert_memory_released();
-        }
-    }
-
-    fn subset_fixture(
-        operator: TokenKind,
-        keep: usize,
-        account: &QueryAccounting,
-    ) -> (Fixture, Vec<usize>) {
-        let control = Control::default();
-        let name = if operator == TokenKind::TOPK {
-            "topk"
-        } else {
-            "bottomk"
-        };
-        let expression = fixture::expression(&format!("{name}({keep},m)"), account, &control);
-        let labels = |i: usize| {
-            vec![
-                (b"__name__".to_vec(), b"m".to_vec()),
-                (b"id".to_vec(), format!("{i:02}").into_bytes()),
-            ]
-        };
-        let count = 2 * keep;
-        let mut rows = fixture::rows((0..count).map(labels).collect(), account, &control);
-        for (i, row) in rows.iter_mut().enumerate() {
-            row.ordinal = 1 + 3 * i;
-            row.kinds = 1;
-        }
-        let sources: Vec<_> = (keep..count).rev().collect();
-        let mut canonical = fixture::rows(
-            sources.iter().copied().map(labels).collect(),
-            account,
-            &control,
-        );
-        for (i, row) in canonical.iter_mut().enumerate() {
-            row.ordinal = i;
-            row.kinds = 1;
-            row.sources = i..i + 1;
-        }
-        let mut parameters = Parameters::new(true);
-        parameters.push(keep as f64, account);
-        let mut plan = Plan::new(operator, parameters, account);
-        plan.prepare_rows(rows, &expression, expression.root, &control, account)
-            .unwrap();
-        plan.project(&canonical, &sources, &control, account)
-            .unwrap();
-        plan.certify_emit(&canonical, &sources, 3 * count, &control, account)
-            .unwrap();
-        (
-            Fixture {
-                plan,
-                canonical,
-                sources: sources.clone(),
-            },
-            sources,
-        )
-    }
-
-    fn deliver_subset(
-        fixture: &Fixture,
-        sources: &[usize],
-        target: Option<usize>,
-        offset: f64,
-        account: &QueryAccounting,
-    ) -> (Vec<(usize, u64)>, usize) {
-        let control = Control::default();
-        let mut step = Step::new(
-            &fixture.plan,
-            options(0),
-            0,
-            true,
-            true,
-            Some(&fixture.canonical),
-            account,
-        );
-        let value = |input: usize| {
-            let magnitude = (input + 1) as f64;
-            if fixture.plan.operator == TokenKind::TOPK {
-                magnitude
-            } else {
-                -magnitude
-            }
-        };
-        let mut output = Vec::new();
-        let mut requested = 0;
-        loop {
-            match step
-                .advance(target, Some(&fixture.sources), &control, account)
-                .unwrap()
-            {
-                Action::Continue => (),
-                Action::Child { parameter, ordinal } => {
-                    assert!(!parameter);
-                    let input = fixture
-                        .plan
-                        .inputs
-                        .iter()
-                        .position(|row| Some(&row.ordinal) == ordinal)
-                        .unwrap();
-                    let mut sample = source(&fixture.plan, input, false, false, account);
-                    sample.value = OwnedValue::Float(
-                        value(input) + if step.snapshot.is_some() { offset } else { 0.0 },
-                    );
-                    requested += 1;
-                    step.receive(sample, &control, account).unwrap();
-                }
-                Action::Sample(sample) => {
-                    let input = sources[sample.ordinal];
-                    assert_eq!(
-                        fixture::raw(&sample.labels),
-                        fixture::raw(&fixture.plan.inputs[input].labels)
-                    );
-                    assert_eq!(sample.drop_name, input % 2 == 1);
-                    assert_eq!(sample.source_time_ms, 0);
-                    assert_eq!(sample.source_start_time_ms, 0);
-                    let OwnedValue::Float(actual) = sample.value else {
-                        panic!("float winner")
-                    };
-                    assert_eq!(actual.to_bits(), (value(input) + offset).to_bits());
-                    if target.is_none_or(|target| target == sample.ordinal) {
-                        output.push((sample.ordinal, actual.to_bits()));
-                    }
-                }
-                Action::Done(annotation) => {
-                    assert!(annotation.is_none());
-                    return (output, requested);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn proper_ranking_subsets_avoid_repeated_completed_winner_requests() {
-        let mut observations = Vec::new();
-        for operator in [TokenKind::TOPK, TokenKind::BOTTOMK] {
-            let mut requests = Vec::new();
-            for keep in [2, 4, 8, 16] {
-                let account = EngineAccounting::default().query();
-                let (fixture, sources) = subset_fixture(operator, keep, &account);
-                let cold = deliver_subset(&fixture, &sources, None, 10.0, &account);
-                assert_eq!(
-                    cold.0.iter().map(|row| row.0).collect::<Vec<_>>(),
-                    (0..keep).collect::<Vec<_>>()
-                );
-                assert!(
-                    fixture.plan.bindings[..keep]
-                        .iter()
-                        .all(|row| row.canonical.is_none())
-                );
-                let mut fetched = 0;
-                for target in 0..keep {
-                    let offset = 100.0 + target as f64;
-                    let (output, count) =
-                        deliver_subset(&fixture, &sources, Some(target), offset, &account);
-                    let value = (sources[target] + 1) as f64;
-                    let expected = if operator == TokenKind::TOPK {
-                        value
-                    } else {
-                        -value
-                    };
-                    assert_eq!(output, [(target, (expected + offset).to_bits())]);
-                    fetched += count;
-                }
-                println!(
-                    "{{\"ranking_subset\":\"{operator:?}\",\"kept\":{keep},\"warm_requests\":{fetched}}}"
-                );
-                requests.push(fetched);
-                drop(fixture);
-                account.snapshot().assert_memory_released();
-            }
-            observations.push(requests);
-        }
-        // Validate every complete cold/warm value and owner before checking repeated work.
-        assert!(
-            observations.iter().all(|reads| reads[3] <= 3 * reads[2]),
-            "proper ranking subsets must avoid repeated completed winner requests: {observations:?}"
-        );
-    }
-
-    #[test]
-    fn ranking_subset_certificate_checks_inverse_bindings_and_small_unions() {
-        for operator in [TokenKind::TOPK, TokenKind::BOTTOMK] {
-            for keep in [0, 1] {
-                let account = EngineAccounting::default().query();
-                let (fixture, _) = subset_fixture(operator, keep, &account);
-                assert_eq!(fixture.plan.emission_state(), (false, false));
-                drop(fixture);
-                account.snapshot().assert_memory_released();
-            }
-            for scenario in 0..13 {
-                let account = EngineAccounting::default().query();
-                let (mut fixture, mut sources) = subset_fixture(operator, 2, &account);
-                assert_eq!(fixture.plan.emission_state(), (true, false));
-                fixture.plan.emit_certified = false;
-                let mut catalog_len = 12;
-                match scenario {
-                    0 | 1 | 11 => {
-                        fixture.plan.bindings[0].canonical = Some(Canonical {
-                            ordinal: if scenario == 1 { usize::MAX } else { 0 },
-                            representative: if scenario == 11 { 3 } else { 0 },
-                        });
-                    }
-                    2 => fixture.plan.bindings[3].canonical = None,
-                    3 => sources[1] = sources[0],
-                    4 => sources[0] = usize::MAX,
-                    5 => catalog_len = 10,
-                    6 => fixture.canonical[0].sources = 0..2,
-                    7 => fixture.canonical[0].hash ^= 1,
-                    8 => fixture.plan.inputs[0].kinds = 3,
-                    9 => fixture.plan.projected_rows = None,
-                    10 => fixture.canonical[0].ordinal = 1,
-                    _ => {
-                        fixture.plan.bindings.pop();
-                    }
-                }
-                fixture
-                    .plan
-                    .certify_emit(
-                        &fixture.canonical,
-                        &sources,
-                        catalog_len,
-                        &Control::default(),
-                        &account,
-                    )
-                    .unwrap();
-                assert_eq!(
-                    fixture.plan.emission_state(),
-                    (false, false),
-                    "scenario={scenario}"
-                );
-                drop(fixture);
-                account.snapshot().assert_memory_released();
-            }
-        }
-    }
-
-    fn grouped_fixture(operator: TokenKind, groups: usize, account: &QueryAccounting) -> Fixture {
-        let fixture = grouped_fixture_with_limit(operator, groups, 3, 2, account);
-        assert_eq!(fixture.plan.emission_state(), (true, false));
-        fixture
-    }
-
-    fn grouped_fixture_with_limit(
+    fn grouped_plan(
         operator: TokenKind,
         groups: usize,
         members: usize,
         k: usize,
         account: &QueryAccounting,
-    ) -> Fixture {
+    ) -> Plan {
         let control = Control::default();
         let name = if operator == TokenKind::TOPK {
             "topk"
@@ -1924,31 +1195,10 @@ mod emission_tests {
             row.ordinal = 1 + 3 * input;
             row.kinds = 1;
         }
-        let sources: Vec<_> = (0..count).rev().collect();
-        let mut canonical = fixture::rows(
-            sources.iter().copied().map(labels).collect(),
-            account,
-            &control,
-        );
-        for (ordinal, row) in canonical.iter_mut().enumerate() {
-            row.ordinal = ordinal;
-            row.kinds = 1;
-            row.sources = ordinal..ordinal + 1;
-        }
-        let mut parameters = Parameters::new(true);
-        parameters.push(k as f64, account);
-        let mut plan = Plan::new(operator, parameters, account);
-        plan.prepare_rows(rows, &expression, expression.root, &control, account)
+        let mut plan = Plan::new(operator, Parameters::new(true), account);
+        plan.prepare_current_rows(rows, &expression, expression.root, &control, account)
             .unwrap();
-        plan.project(&canonical, &sources, &control, account)
-            .unwrap();
-        plan.certify_emit(&canonical, &sources, 3 * count, &control, account)
-            .unwrap();
-        Fixture {
-            plan,
-            canonical,
-            sources,
-        }
+        plan
     }
 
     fn grouped_value(plan: &Plan, input: usize) -> f64 {
@@ -1960,51 +1210,18 @@ mod emission_tests {
         }
     }
 
-    fn grouped_step<'a>(fixture: &'a Fixture, clock: i64, account: &QueryAccounting) -> Step<'a> {
-        Step::new(
-            &fixture.plan,
-            options(clock),
-            clock / 1000,
-            true,
-            true,
-            Some(&fixture.canonical),
-            account,
-        )
+    struct Delivery {
+        output: Vec<usize>,
+        requests: Vec<usize>,
+        held: u64,
     }
 
-    fn grouped_delivery(
-        fixture: &Fixture,
-        step: &mut Step<'_>,
-        target: Option<usize>,
-        mapped: bool,
-        offset: f64,
-        account: &QueryAccounting,
-    ) -> (Vec<usize>, Vec<usize>) {
-        grouped_delivery_requests(fixture, step, target, mapped, offset, account, false)
-    }
-
-    fn grouped_delivery_requests(
-        fixture: &Fixture,
-        step: &mut Step<'_>,
-        target: Option<usize>,
-        mapped: bool,
-        offset: f64,
-        account: &QueryAccounting,
-        all_requests: bool,
-    ) -> (Vec<usize>, Vec<usize>) {
+    fn grouped_delivery(step: &mut Step<'_>, offset: f64, account: &QueryAccounting) -> Delivery {
         let control = Control::default();
         let mut output = Vec::new();
         let mut requests = Vec::new();
         for _ in 0..100_000 {
-            match step
-                .advance(
-                    target,
-                    mapped.then_some(fixture.sources.as_slice()),
-                    &control,
-                    account,
-                )
-                .unwrap()
-            {
+            match step.advance(None, None, &control, account).unwrap() {
                 Action::Continue => (),
                 Action::Child { parameter, ordinal } => {
                     assert!(!parameter);
@@ -2015,9 +1232,7 @@ mod emission_tests {
                         .position(|row| Some(&row.ordinal) == ordinal)
                         .unwrap();
                     let fresh = step.snapshot.is_some();
-                    if all_requests || fresh {
-                        requests.push(input);
-                    }
+                    requests.push(input);
                     let mut sample = source(step.plan, input, false, false, account);
                     sample.value = OwnedValue::Float(
                         grouped_value(step.plan, input) + if fresh { offset } else { 0.0 },
@@ -2025,14 +1240,12 @@ mod emission_tests {
                     step.receive(sample, &control, account).unwrap();
                 }
                 Action::Sample(sample) => {
-                    let input = fixture.sources[sample.ordinal];
-                    assert_eq!(
-                        fixture::raw(&sample.labels),
-                        fixture::raw(&fixture.plan.inputs[input].labels)
-                    );
+                    let input = sample.ordinal;
+                    let row = &step.plan.inputs[input];
+                    assert_eq!(fixture::raw(&sample.labels), fixture::raw(&row.labels));
                     assert!(matches!(sample.labels, SampleLabels::Borrowed(owner)
-                        if std::ptr::eq(owner, &fixture.plan.inputs[input].labels)));
-                    assert_eq!(sample.drop_name, fixture.plan.inputs[input].drop_name);
+                        if std::ptr::eq(owner, &row.labels)));
+                    assert_eq!(sample.drop_name, !row.drop_name);
                     assert_eq!(sample.source_time_ms, step.options.time_ms);
                     assert_eq!(sample.source_start_time_ms, 0);
                     let OwnedValue::Float(value) = sample.value else {
@@ -2043,11 +1256,15 @@ mod emission_tests {
                         (grouped_value(step.plan, input) + offset).to_bits()
                     );
                     assert!(sample.float_samples.is_some());
-                    output.push(sample.ordinal);
+                    output.push(input);
                 }
                 Action::Done(annotation) => {
                     assert!(annotation.is_none());
-                    return (output, requests);
+                    return Delivery {
+                        output,
+                        requests,
+                        held: account.snapshot().memory[MemoryKind::Workspace as usize].current,
+                    };
                 }
             }
         }
@@ -2070,46 +1287,47 @@ mod emission_tests {
         let mut observations = Vec::new();
         for operator in [TokenKind::TOPK, TokenKind::BOTTOMK] {
             for members in [1, 5] {
-                for k in [0, 1, 2, 3, 4, 5, 8] {
+                // A parameter below one never reaches a step: the rule node answers it alone.
+                for k in [1, 2, 3, 4, 5, 8] {
                     if k == 8 && members != 5 {
                         continue;
                     }
                     let account = EngineAccounting::default().query();
-                    let fixture = grouped_fixture_with_limit(operator, 8, members, k, &account);
+                    let plan = grouped_plan(operator, 8, members, k, &account);
                     let baseline = workspace(&account);
-                    let expected: Vec<_> = (0..8 * members.min(k)).collect();
+                    let kept = members.min(k);
+                    let mut expected: Vec<_> = (0..8 * members)
+                        .filter(|input| input / 8 >= members - kept)
+                        .collect();
+                    expected.sort_unstable();
                     let mut retained = 0;
-                    let mut old_snapshot = None;
                     let mut deliveries = Vec::new();
                     let mut work = Vec::new();
                     for (phase, (clock, offset)) in
                         [(0, 10.0), (0, 20.0), (1000, 30.0)].into_iter().enumerate()
                     {
-                        if phase == 2 {
-                            old_snapshot = fixture.plan.cache.borrow().as_ref().cloned();
-                        }
                         let before = account.snapshot().work;
-                        let mut step = grouped_step(&fixture, clock, &account);
-                        let delivered = grouped_delivery_requests(
-                            &fixture, &mut step, None, true, offset, &account, true,
+                        let mut step = Step::new_current(
+                            &plan,
+                            options(clock),
+                            clock / 1000,
+                            k as f64,
+                            &account,
                         );
-                        assert_eq!(delivered.0, expected);
+                        let delivery = grouped_delivery(&mut step, offset, &account);
                         drop(step);
                         work.push(account.snapshot().work - before);
+                        assert_eq!(workspace(&account), baseline);
+                        let mut selected = delivery.output.clone();
+                        selected.sort_unstable();
+                        assert_eq!(selected, expected);
+                        let held = delivery.held - baseline;
                         if phase == 0 {
-                            retained = workspace(&account) - baseline;
-                        } else if phase == 1 {
-                            assert_eq!(workspace(&account) - baseline, retained);
+                            retained = held;
+                        } else {
+                            assert_eq!(held, retained);
                         }
-                        deliveries.push(delivered);
-                    }
-                    let before_release = workspace(&account);
-                    drop(old_snapshot);
-                    assert_eq!(before_release - workspace(&account), retained);
-                    assert_eq!(workspace(&account) - baseline, retained);
-                    if k == 0 {
-                        assert_eq!(retained, 0);
-                        assert!(fixture.plan.cache.borrow().is_none());
+                        deliveries.push((delivery.output, delivery.requests));
                     }
                     println!(
                         "{{\"ranking_capacity\":true,\"operator\":\"{}\",\"members\":{members},\"k\":{k},\"retained\":{retained},\"requests\":{:?},\"work\":{work:?}}}",
@@ -2123,7 +1341,7 @@ mod emission_tests {
                             .map(|(_, requests)| requests.len())
                             .collect::<Vec<_>>()
                     );
-                    drop(fixture);
+                    drop(plan);
                     account.snapshot().assert_memory_released();
                     assert_eq!(account.current_samples(), 0);
                     observations.push(Observation {
@@ -2137,7 +1355,7 @@ mod emission_tests {
                 }
             }
         }
-        assert_eq!(observations.len(), 26);
+        assert_eq!(observations.len(), 22);
         let mut compared = Vec::new();
         for operator in [TokenKind::TOPK, TokenKind::BOTTOMK] {
             for (members, small_k, large_k) in [(1, 1, 4), (1, 2, 4), (1, 3, 4), (5, 5, 8)] {
@@ -2161,143 +1379,6 @@ mod emission_tests {
         );
     }
 
-    #[test]
-    fn grouped_ranking_winner_lookup_avoids_unrelated_heaps() {
-        let mut all_work = Vec::new();
-        for operator in [TokenKind::TOPK, TokenKind::BOTTOMK] {
-            let mut work = Vec::new();
-            for groups in [2, 4, 8, 16] {
-                let account = EngineAccounting::default().query();
-                let fixture = grouped_fixture(operator, groups, &account);
-                let mut cold = grouped_step(&fixture, 0, &account);
-                let (output, requests) =
-                    grouped_delivery(&fixture, &mut cold, Some(1), true, 10.0, &account);
-                let expected: Vec<_> = (0..2 * groups).collect();
-                let inputs: Vec<_> = fixture.sources[..2 * groups].to_vec();
-                assert_eq!(output, expected);
-                assert_eq!(requests, inputs);
-                assert_eq!(fixture.plan.emission_state(), (true, true));
-                let before = account.snapshot().work;
-                let mut total_requests = 0;
-                for target in 0..3 * groups {
-                    let mut warm = grouped_step(&fixture, 0, &account);
-                    let (output, requests) = grouped_delivery(
-                        &fixture,
-                        &mut warm,
-                        Some(target),
-                        true,
-                        100.0 + target as f64,
-                        &account,
-                    );
-                    if target < 2 * groups {
-                        assert_eq!(output, [target]);
-                        assert_eq!(requests, [fixture.sources[target]]);
-                    } else {
-                        assert!(output.is_empty() && requests.is_empty());
-                    }
-                    total_requests += requests.len();
-                }
-                assert_eq!(total_requests, 2 * groups);
-                let measured = account.snapshot().work - before;
-                println!(
-                    "{{\"ranking_groups\":\"{operator:?}\",\"groups\":{groups},\"warm_work\":{measured},\"fresh_requests\":{total_requests}}}"
-                );
-                work.push(measured);
-                drop(cold);
-                drop(fixture);
-                account.snapshot().assert_memory_released();
-            }
-            all_work.push(work);
-        }
-        // Check growth only after every complete result, fresh request and release assertion.
-        assert!(
-            all_work.iter().all(|work| 2 * work[3] <= 5 * work[2]),
-            "grouped ranking lookup must avoid unrelated heaps: {all_work:?}"
-        );
-    }
-
-    #[test]
-    fn grouped_ranking_routes_keep_partial_snapshots_and_fallback_targets() {
-        for operator in [TokenKind::TOPK, TokenKind::BOTTOMK] {
-            let account = EngineAccounting::default().query();
-            let fixture = grouped_fixture(operator, 4, &account);
-            let control = Control::default();
-            let mut partial = grouped_step(&fixture, 0, &account);
-            let first = loop {
-                match partial
-                    .advance(Some(0), Some(&fixture.sources), &control, &account)
-                    .unwrap()
-                {
-                    Action::Continue => (),
-                    Action::Child { parameter, ordinal } => {
-                        assert!(!parameter);
-                        let input = fixture
-                            .plan
-                            .inputs
-                            .iter()
-                            .position(|row| Some(&row.ordinal) == ordinal)
-                            .unwrap();
-                        let fresh = partial.snapshot.is_some();
-                        let mut sample = source(&fixture.plan, input, false, false, &account);
-                        sample.value = OwnedValue::Float(
-                            grouped_value(&fixture.plan, input) + if fresh { 10.0 } else { 0.0 },
-                        );
-                        partial.receive(sample, &control, &account).unwrap();
-                        if fresh {
-                            break input;
-                        }
-                    }
-                    _ => panic!("pause at the first pending fresh winner"),
-                }
-            };
-            assert_eq!(first, fixture.sources[0]);
-            let held = partial.snapshot.as_ref().unwrap().clone();
-            assert!(!held.emitted.load(Ordering::Relaxed));
-            let mut finisher = grouped_step(&fixture, 0, &account);
-            assert!(std::ptr::eq::<Snapshot>(
-                &**finisher.snapshot.as_ref().unwrap(),
-                &*held
-            ));
-            assert_eq!(
-                grouped_delivery(&fixture, &mut finisher, None, true, 20.0, &account).0,
-                (0..8).collect::<Vec<_>>()
-            );
-            assert!(held.emitted.load(Ordering::Relaxed));
-            let mut next_clock = grouped_step(&fixture, 1000, &account);
-            grouped_delivery(&fixture, &mut next_clock, None, true, 30.0, &account);
-            assert!(!std::ptr::eq::<Snapshot>(
-                &**next_clock.snapshot.as_ref().unwrap(),
-                &*held
-            ));
-            let resumed = grouped_delivery(&fixture, &mut partial, Some(0), true, 10.0, &account);
-            assert_eq!(resumed, (vec![0], vec![]));
-            for target in [0, 4, 7, 8, 11, 12, usize::MAX] {
-                let mut mapped = grouped_step(&fixture, 1000, &account);
-                let actual =
-                    grouped_delivery(&fixture, &mut mapped, Some(target), true, 40.0, &account);
-                let mut ordinary = grouped_step(&fixture, 1000, &account);
-                assert_eq!(
-                    actual,
-                    grouped_delivery(&fixture, &mut ordinary, Some(target), false, 40.0, &account)
-                );
-                if target < 8 {
-                    assert_eq!(actual, (vec![target], vec![fixture.sources[target]]));
-                } else {
-                    assert_eq!(actual, (vec![], vec![]));
-                }
-            }
-            let mut backward = grouped_step(&fixture, 1000, &account);
-            backward.emit_row = 6;
-            assert_eq!(
-                grouped_delivery(&fixture, &mut backward, Some(0), true, 50.0, &account),
-                (vec![], vec![])
-            );
-            drop((partial, finisher, next_clock, backward, held));
-            drop(fixture);
-            account.snapshot().assert_memory_released();
-        }
-    }
-
     struct Collected<'a> {
         samples: Vec<EvaluatedSample<'a>>,
         acquired: u64,
@@ -2307,8 +1388,6 @@ mod emission_tests {
 
     fn collect<'a>(
         fixture: &'a Fixture,
-        project: bool,
-        vector: bool,
         histogram: bool,
         clock: i64,
         flip: bool,
@@ -2316,13 +1395,11 @@ mod emission_tests {
     ) -> Collected<'a> {
         let control = Control::default();
         let plan = &fixture.plan;
-        let mut step = Step::new(
+        let mut step = Step::new_current(
             plan,
             options(clock),
             clock / 1000,
-            project,
-            vector,
-            Some(&fixture.canonical),
+            fixture.parameter,
             account,
         );
         let mut collected = Collected {
@@ -2334,10 +1411,7 @@ mod emission_tests {
         loop {
             let input = step.expected;
             let before = account.snapshot();
-            match step
-                .advance(None, Some(&fixture.sources), &control, account)
-                .unwrap()
-            {
+            match step.advance(None, None, &control, account).unwrap() {
                 Action::Continue => (),
                 Action::Child { parameter, ordinal } => {
                     assert!(!parameter);
@@ -2356,20 +1430,13 @@ mod emission_tests {
                 }
                 Action::Sample(sample) => {
                     let index = input.expect("fresh selected input");
-                    let representative = &plan.inputs[if project { 0 } else { index }];
+                    let representative = &plan.inputs[index];
                     assert_eq!(
                         fixture::raw(&sample.labels),
                         fixture::raw(&representative.labels)
                     );
-                    assert_eq!(sample.ordinal, if project { 0 } else { index });
-                    assert_eq!(
-                        sample.drop_name,
-                        if project {
-                            representative.drop_name
-                        } else {
-                            !representative.drop_name
-                        }
-                    );
+                    assert_eq!(sample.ordinal, index);
+                    assert_eq!(sample.drop_name, !representative.drop_name);
                     assert_eq!(
                         (sample.source_time_ms, sample.source_start_time_ms),
                         (clock, 0)
@@ -2405,7 +1472,7 @@ mod emission_tests {
     }
 
     #[test]
-    fn selection_emission_preserves_canonical_metadata_before_copy_guard() {
+    fn selection_emission_preserves_input_metadata_before_copy_guard() {
         let mut costs = vec![];
         for operator in [
             TokenKind::TOPK,
@@ -2414,40 +1481,30 @@ mod emission_tests {
             TokenKind::LIMIT_RATIO,
         ] {
             for width in [None, Some(0), Some(13), Some(16), Some(4096)] {
-                for project in [false, true] {
-                    for vector in [false, true] {
-                        for histogram in [false, true] {
-                            if histogram && matches!(operator, TokenKind::TOPK | TokenKind::BOTTOMK)
-                            {
-                                continue;
-                            }
-                            let account = EngineAccounting::default().query();
-                            let fixture = Fixture::new(operator, width, &account);
-                            let output =
-                                collect(&fixture, project, vector, histogram, 0, false, &account);
-                            let count = if matches!(operator, TokenKind::TOPK | TokenKind::BOTTOMK)
-                                || project && vector
-                            {
-                                1
-                            } else {
-                                2
-                            };
-                            assert_eq!(output.samples.len(), count);
-                            assert!(output.requests > output.samples.len());
-                            costs.push((
-                                operator,
-                                width,
-                                project,
-                                vector,
-                                histogram,
-                                output.acquired,
-                                output.exact_borrows,
-                            ));
-                            drop(output);
-                            drop(fixture);
-                            account.snapshot().assert_memory_released();
-                        }
+                for histogram in [false, true] {
+                    if histogram && matches!(operator, TokenKind::TOPK | TokenKind::BOTTOMK) {
+                        continue;
                     }
+                    let account = EngineAccounting::default().query();
+                    let fixture = Fixture::new(operator, width, &account);
+                    let output = collect(&fixture, histogram, 0, false, &account);
+                    let count = if matches!(operator, TokenKind::TOPK | TokenKind::BOTTOMK) {
+                        1
+                    } else {
+                        2
+                    };
+                    assert_eq!(output.samples.len(), count);
+                    assert!(output.requests > output.samples.len());
+                    costs.push((
+                        operator,
+                        width,
+                        histogram,
+                        output.acquired,
+                        output.exact_borrows,
+                    ));
+                    drop(output);
+                    drop(fixture);
+                    account.snapshot().assert_memory_released();
                 }
             }
         }
@@ -2455,33 +1512,29 @@ mod emission_tests {
             "complete selection emission scenarios={} {costs:?}",
             costs.len()
         );
-        assert_eq!(costs.len(), 120);
+        assert_eq!(costs.len(), 30);
         assert!(
-            costs.iter().all(|case| case.5 == 0 && case.6),
-            "canonical emission must borrow exact raw owners without allocation"
+            costs.iter().all(|case| case.3 == 0 && case.4),
+            "selection emission must borrow exact raw owners without allocation"
         );
     }
 
     #[test]
-    fn selection_emission_keeps_snapshots_fresh_values_and_independent_mutation() {
+    fn selection_emission_keeps_fresh_values_and_independent_mutation() {
         let account = EngineAccounting::default().query();
         let fixture = Fixture::new(TokenKind::TOPK, Some(4096), &account);
         let original = fixture::raw(&fixture.plan.inputs[0].labels);
-        let mut cold = collect(&fixture, true, true, false, 0, false, &account);
-        let cached = collect(&fixture, true, true, false, 0, true, &account);
-        let next = collect(&fixture, true, true, false, 1000, true, &account);
-        assert_eq!(
-            (cold.samples.len(), cached.samples.len(), next.samples.len()),
-            (1, 1, 1)
-        );
-        assert!(cold.requests > cached.requests && next.requests > cached.requests);
+        let mut cold = collect(&fixture, false, 0, false, &account);
+        let next = collect(&fixture, false, 1000, true, &account);
+        assert_eq!((cold.samples.len(), next.samples.len()), (1, 1));
+        assert_eq!((cold.samples[0].ordinal, next.samples[0].ordinal), (1, 0));
         let bits = |output: &Collected<'_>| match output.samples[0].value {
             OwnedValue::Float(value) => value.to_bits(),
             _ => unreachable!(),
         };
         assert_eq!(
-            (bits(&cold), bits(&cached), bits(&next)),
-            (2.0f64.to_bits(), 1.0f64.to_bits(), 2.0f64.to_bits())
+            (bits(&cold), bits(&next)),
+            (2.0f64.to_bits(), 2.0f64.to_bits())
         );
         assert_eq!(fixture::raw(&cold.samples[0].labels), original);
         cold.samples[0]
@@ -2497,9 +1550,9 @@ mod emission_tests {
             )
             .unwrap();
         assert_eq!(fixture::raw(&fixture.plan.inputs[0].labels), original);
-        assert_eq!(fixture::raw(&cached.samples[0].labels), original);
+        assert_eq!(fixture::raw(&fixture.plan.inputs[1].labels), original);
         assert_eq!(fixture::raw(&next.samples[0].labels), original);
-        drop((cold, cached, next));
+        drop((cold, next));
         drop(fixture);
         account.snapshot().assert_memory_released();
     }
@@ -2507,20 +1560,9 @@ mod emission_tests {
     fn ready_emit<'a>(fixture: &'a Fixture, account: &QueryAccounting) -> Step<'a> {
         let plan = &fixture.plan;
         let control = Control::default();
-        let mut step = Step::new(
-            plan,
-            options(0),
-            0,
-            true,
-            true,
-            Some(&fixture.canonical),
-            account,
-        );
+        let mut step = Step::new_current(plan, options(0), 0, fixture.parameter, account);
         loop {
-            match step
-                .advance(None, Some(&fixture.sources), &control, account)
-                .unwrap()
-            {
+            match step.advance(None, None, &control, account).unwrap() {
                 Action::Continue => (),
                 Action::Child { parameter, ordinal } => {
                     assert!(!parameter);
@@ -2545,16 +1587,10 @@ mod emission_tests {
     }
 
     #[test]
-    fn selection_emission_checks_the_replacement_boundary_after_head_and_replay_errors() {
-        for scenario in 0..4 {
+    fn selection_emission_reports_replay_errors_without_allocation() {
+        for scenario in 0..3 {
             let account = EngineAccounting::default().query();
-            let mut fixture = Fixture::new(TokenKind::TOPK, Some(4096), &account);
-            if scenario == 3 {
-                let mut counts = PointCounts::default();
-                counts.push(1);
-                counts.push(1);
-                fixture.canonical[0].heads.note(counts, -1);
-            }
+            let fixture = Fixture::new(TokenKind::TOPK, Some(4096), &account);
             let mut step = ready_emit(&fixture, &account);
             if scenario == 1 {
                 step.emitted = None;
@@ -2566,19 +1602,17 @@ mod emission_tests {
             let control = Control::default();
             let before = account.snapshot();
             let result = crate::test_storage::interrupt_after_work(&account, &control, 1, || {
-                step.advance(None, Some(&fixture.sources), &control, &account)
+                step.advance(None, None, &control, &account)
             });
             assert_eq!(account.snapshot().work - before.work, 1);
             match (scenario, result) {
-                (0, Err(EvaluationError::Interrupted(Interrupted::Cancelled))) => (),
+                // The received winner is published after the entry poll; the next call polls.
+                (0, Ok(Action::Sample(_))) => (),
                 (
                     1 | 2,
                     Err(EvaluationError::Invalid("selection winner changed during replay")),
                 ) => (),
-                (3, Ok(Action::Continue)) => (),
-                _ => {
-                    panic!("replacement boundary changed replay/head/error precedence: {scenario}")
-                }
+                _ => panic!("selection emission changed replay/error precedence: {scenario}"),
             }
             assert!(
                 account
@@ -2630,7 +1664,7 @@ mod preparation_tests {
                                 parameters.push(2.0, &account);
                                 let mut plan = Plan::new(operator, parameters, &account);
                                 let before = account.snapshot();
-                                plan.prepare_rows(
+                                plan.prepare_current_rows(
                                     rows,
                                     &expression,
                                     expression.root,
@@ -2649,16 +1683,6 @@ mod preparation_tests {
                                     (0..count)
                                         .map(|position| if unique { position } else { 0 })
                                         .collect::<Vec<_>>()
-                                );
-                                assert!(
-                                    plan.bindings
-                                        .iter()
-                                        .all(|binding| binding.canonical.is_none())
-                                );
-                                assert!(
-                                    plan.productive
-                                        && plan.projected_rows.is_none()
-                                        && plan.cache.borrow().is_none()
                                 );
                                 let acquired = after.memory[MemoryKind::Workspace as usize]
                                     .acquired
@@ -2704,7 +1728,7 @@ mod preparation_tests {
                 let mut parameters = Parameters::new(true);
                 parameters.push(2.0, &account);
                 let mut plan = Plan::new(TokenKind::TOPK, parameters, &account);
-                plan.prepare_rows(rows, &expression, expression.root, &control, &account)
+                plan.prepare_current_rows(rows, &expression, expression.root, &control, &account)
                     .unwrap();
                 assert_eq!(fixture::identities(&plan.inputs), expected);
                 assert_eq!(plan.groups, groups.len());
@@ -2714,11 +1738,6 @@ mod preparation_tests {
                         .map(|binding| binding.group)
                         .collect::<Vec<_>>(),
                     bindings
-                );
-                assert!(
-                    plan.bindings
-                        .iter()
-                        .all(|binding| binding.canonical.is_none())
                 );
                 drop((plan, expression));
                 account.snapshot().assert_memory_released();
@@ -2737,7 +1756,7 @@ mod preparation_tests {
                 let expression = fixture::expression("topk by(job)(2,m)", &account, &control);
                 let mut parameters = Parameters::new(true);
                 parameters.push(parameter, &account);
-                let mut plan = Plan::new(TokenKind::TOPK, parameters, &account);
+                let mut plan = Plan::new(TokenKind::TOPK, Parameters::new(true), &account);
                 let inputless = account.snapshot().memory[MemoryKind::Workspace as usize].current;
                 let rows = fixture::population(8, 65_536, 4, false, &account, &control);
                 let Expr::Aggregate {
@@ -2757,8 +1776,15 @@ mod preparation_tests {
                 .unwrap();
                 let hash_work = account.snapshot().work - start;
                 let before = account.snapshot();
-                let operation =
-                    || plan.prepare_rows(rows, &expression, expression.root, &control, &account);
+                let operation = || {
+                    plan.prepare_current_rows(
+                        rows,
+                        &expression,
+                        expression.root,
+                        &control,
+                        &account,
+                    )
+                };
                 let result = match boundary {
                     0 => operation(),
                     1 => {
@@ -2788,34 +1814,31 @@ mod preparation_tests {
                         account.snapshot().memory[MemoryKind::Workspace as usize].acquired,
                         before.memory[MemoryKind::Workspace as usize].acquired
                     );
-                } else if parameter == 0.0 {
+                } else {
+                    // The rule node validates the parameter summary after the body, as Go does.
                     result.unwrap();
-                    assert!(!plan.productive);
                     assert_eq!(plan.inputs.len(), 8);
                     assert_eq!(plan.bindings.len(), 8);
                     assert_eq!(plan.groups, 1);
                     assert!(account.snapshot().work - before.work >= 8 * hash_work);
-                } else {
-                    let Err(EvaluationError::Runtime(message)) = &result else {
-                        panic!("parameter error after grouping: {result:?}")
-                    };
-                    assert_eq!(
-                        &**message,
-                        if parameter.is_nan() {
-                            b"Parameter value is NaN".as_slice()
-                        } else {
-                            b"Scalar value +Inf overflows int64".as_slice()
-                        }
-                    );
-                    assert!(account.snapshot().work - before.work >= 8 * hash_work);
-                    assert!(plan.inputs.is_empty() && plan.bindings.is_empty() && plan.groups == 0);
-                    drop(result);
-                    assert_eq!(
-                        account.snapshot().memory[MemoryKind::Workspace as usize].current,
-                        inputless
-                    );
+                    let validated = parameters.validate(TokenKind::TOPK, &control, &account);
+                    if parameter == 0.0 {
+                        assert_eq!(validated, Ok(false));
+                    } else {
+                        let Err(EvaluationError::Runtime(message)) = &validated else {
+                            panic!("parameter error after grouping: {validated:?}")
+                        };
+                        assert_eq!(
+                            &**message,
+                            if parameter.is_nan() {
+                                b"Parameter value is NaN".as_slice()
+                            } else {
+                                b"Scalar value +Inf overflows int64".as_slice()
+                            }
+                        );
+                    }
                 }
-                drop((plan, expression));
+                drop((plan, parameters, expression));
                 account.snapshot().assert_memory_released();
                 drop(account);
                 engine.snapshot().assert_memory_released();
@@ -2838,8 +1861,13 @@ mod preparation_tests {
                 if cancelled {
                     control.cancellation.cancel();
                 }
-                let result =
-                    plan.prepare_rows(rows, &expression, expression.root, &control, &account);
+                let result = plan.prepare_current_rows(
+                    rows,
+                    &expression,
+                    expression.root,
+                    &control,
+                    &account,
+                );
                 if cancelled && count != 0 {
                     assert_eq!(
                         result,

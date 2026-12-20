@@ -48,13 +48,6 @@ impl Descriptor {
 #[cfg(test)]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct PointCounts([u8; 2]);
-#[cfg(test)]
-impl PointCounts {
-    pub(crate) fn push(&mut self, kind: u8) {
-        let index = usize::from(kind == 2);
-        self.0[index] = self.0[index].saturating_add(1).min(2);
-    }
-}
 
 pub(crate) struct MergeGuard {
     hashes: AccountedVec<u64>,

@@ -957,7 +957,7 @@ mod tests {
         drop_name: bool,
         account: &QueryAccounting,
     ) -> Step<'a> {
-        let mut step = Step::new(
+        let mut step = Step::new_current(
             plan,
             descriptors,
             EvaluationOptions {
@@ -970,6 +970,7 @@ mod tests {
                 delayed_name_removal: false,
             },
             2,
+            -1.0,
             account,
         );
         let mut indices = AccountedVec::new(account, MemoryKind::Workspace);
@@ -1041,10 +1042,10 @@ mod tests {
                     }
                     let retained = sample.labels.into_owned(&account, &control).unwrap();
                     drop(sample.float_samples);
-                    let mut replay = Step::new(&plan, &descriptors, step.options, 2, &account);
+                    let mut replay = published(&plan, &descriptors, drop_name, &account);
                     let Action::Sample(mut sample) = replay.advance(&control, &account).unwrap()
                     else {
-                        panic!("completed snapshot must replay");
+                        panic!("published quantile group must emit again");
                     };
                     sample
                         .labels
@@ -1102,21 +1103,7 @@ mod tests {
             assert!(work > 8192);
             drop((sample, step));
             for budget in [0, 1, 8192, work] {
-                let mut step = Step::new(
-                    &plan,
-                    &descriptors,
-                    EvaluationOptions {
-                        time_ms: 3000,
-                        start_ms: 1000,
-                        end_ms: 3000,
-                        step_ms: 1000,
-                        lookback_ms: 1,
-                        start_timestamps: false,
-                        delayed_name_removal: false,
-                    },
-                    2,
-                    &account,
-                );
+                let mut step = published(&plan, &descriptors, false, &account);
                 let control = Control::default();
                 if budget == 0 {
                     control.cancellation.cancel();

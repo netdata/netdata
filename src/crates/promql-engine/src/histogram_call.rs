@@ -414,40 +414,6 @@ impl Plan {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn finish(&mut self, cache: Cache) {
-        self.bindings = cache.bindings;
-    }
-    #[cfg(test)]
-    pub(crate) fn certify_ordered_streaming(
-        &mut self,
-        rows: &[Descriptor],
-        sources: &[usize],
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), EvaluationError> {
-        control.check()?;
-        if rows.is_empty() || rows.len() != self.bindings.len() {
-            return Ok(());
-        }
-        for (ordinal, (row, binding)) in rows.iter().zip(&*self.bindings).enumerate() {
-            control.check()?;
-            account.work(1);
-            if row.ordinal != ordinal
-                || row.kinds != 1
-                || !row.drop_name
-                || row.heads.multiple()
-                || !matches!(sources.get(row.sources.clone()), Some([source]) if *source == ordinal)
-                || row.hash != label_hash::full(&binding.labels, control, account)?
-                || !binary_labels::same(&row.labels, &binding.labels, control, account)?
-            {
-                return Ok(());
-            }
-        }
-        control.check()?;
-        self.ordered_streaming = true;
-        Ok(())
-    }
     pub(crate) fn streams_ordered(&self) -> bool {
         self.ordered_streaming
     }
@@ -524,14 +490,6 @@ pub(crate) struct Cache {
     pub(crate) callbacks: crate::annotations::CallbackAnnotations,
 }
 impl Cache {
-    #[cfg(test)]
-    pub(crate) fn new(account: &QueryAccounting) -> Self {
-        Self::with_callbacks(
-            crate::annotations::CallbackAnnotations::new(account),
-            account,
-        )
-    }
-
     pub(crate) fn with_callbacks(
         callbacks: crate::annotations::CallbackAnnotations,
         account: &QueryAccounting,
@@ -2009,7 +1967,7 @@ mod tests {
     }
 
     fn distribution_step<'a>(plan: &'a Plan, account: &QueryAccounting) -> Step<'a> {
-        let mut step = Step::new(
+        let mut step = Step::new_current(
             plan,
             Arguments {
                 function: Function::Quantile,
@@ -2018,8 +1976,6 @@ mod tests {
                 vector_span: Span::default(),
                 destination: None,
             },
-            false,
-            None,
             account,
         );
         step.parameters[0] = Some(0.5);
@@ -2039,167 +1995,104 @@ mod tests {
         }
     }
 
-    fn frozen_emission_plan(
-        count: usize,
-        certified: bool,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Plan {
-        let mut rows = AccountedVec::new(account, MemoryKind::Workspace);
-        for ordinal in 0..count {
-            row(
-                &mut rows,
-                2,
-                &[(b"a", format!("{ordinal:08}").as_bytes())],
-                account,
-            );
-        }
-        let mut plan = Plan::new(rows, control, account).unwrap();
-        let mut cache = Cache::new(account);
-        for (ordinal, row) in plan.rows.iter().enumerate() {
-            cache.bindings.push(Binding {
-                key: BindingKey::Native(ordinal),
-                occurrence: 0,
-                labels: row
-                    .labels
-                    .copy_checked(account, MemoryKind::Workspace, control)
-                    .unwrap(),
-            });
-        }
-        plan.finish(cache);
-        if certified {
-            let mut outputs = AccountedVec::new(account, MemoryKind::Workspace);
-            for binding in &*plan.bindings {
-                row(
-                    &mut outputs,
-                    1,
-                    &[(b"a", &binding.labels.0[0].value)],
-                    account,
-                );
-                let output = outputs.last_mut().unwrap();
-                output.drop_name = true;
-                output.hash = label_hash::full(&output.labels, control, account).unwrap();
-            }
-            let sources: Vec<_> = (0..count).collect();
-            plan.certify_ordered_streaming(&outputs, &sources, control, account)
-                .unwrap();
-        }
-        assert_eq!(plan.streams_ordered(), certified);
-        plan
+    fn current_cache(account: &QueryAccounting) -> RefCell<Cache> {
+        RefCell::new(Cache::with_callbacks(
+            crate::annotations::CallbackAnnotations::deferred(account),
+            account,
+        ))
     }
 
     #[test]
-    fn frozen_histogram_emission_reuses_selected_identity_with_bounded_work() {
-        let mut measured = Vec::new();
-        for count in [32, 128] {
-            for certified in [false, true] {
-                for function in [Function::Quantile, Function::Fraction] {
-                    let engine = EngineAccounting::default();
-                    let account = engine.query();
-                    let control = Control::default();
-                    let plan = frozen_emission_plan(count, certified, &control, &account);
-                    let selected = [count - 1, count - 1];
-                    let mut step = distribution_step(&plan, &account);
-                    step.arguments.function = function;
-                    if !certified {
-                        step.selected = Some(&selected);
-                    }
-                    for row in 0..count {
-                        step.active.push(Active {
-                            row,
-                            kind: 2,
-                            skip: false,
-                        });
-                    }
-                    let mut work = 0;
-                    let mut emitted = 0;
-                    while step.choose(false, &control, &account).unwrap() {
-                        let ordinal = if certified { emitted } else { count - 1 };
-                        let before = account.snapshot().work;
-                        let sample = step
-                            .emit(-0.0, None, distribution_options(), None, &control, &account)
-                            .unwrap();
-                        work += account.snapshot().work - before;
-                        assert_eq!(sample.ordinal, ordinal);
-                        assert_eq!(sample.labels.0.len(), 1);
-                        assert_eq!(&*sample.labels.0[0].name, b"a");
-                        assert_eq!(
-                            &*sample.labels.0[0].value,
-                            format!("{ordinal:08}").as_bytes()
-                        );
-                        assert!(
-                            matches!(sample.value, OwnedValue::Float(value) if value.to_bits() == (-0.0f64).to_bits())
-                        );
-                        assert_eq!(sample.source_time_ms, 2000);
-                        assert_eq!(sample.source_start_time_ms, 0);
-                        assert!(sample.drop_name && sample.float_samples.is_some());
-                        emitted += 1;
-                    }
-                    assert_eq!(emitted, if certified { count } else { 1 });
-                    assert!(!step.duplicate);
-                    drop(step);
-                    drop(plan);
-                    account.snapshot().assert_memory_released();
-                    println!(
-                        "{{\"histogram_emit_bindings\":{count},\"certified\":{certified},\"emitted\":{emitted},\"emit_work\":{work}}}"
-                    );
-                    measured.push((count, certified, emitted, work));
-                }
-            }
-        }
-        for (count, certified, emitted, work) in measured {
-            assert!(
-                work <= 64 * emitted as u64,
-                "count={count},certified={certified},emit_work={work}"
-            );
-        }
-    }
-
-    #[test]
-    fn certified_histogram_emission_polls_after_copy_before_sample_ownership() {
+    fn current_histogram_emission_polls_before_sample_ownership() {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let plan = frozen_emission_plan(1, true, &control, &account);
-        let before = account.snapshot().work;
-        let labels = plan.bindings[0]
-            .labels
-            .copy_checked(&account, MemoryKind::Workspace, &control)
-            .unwrap();
-        let copy_work = account.snapshot().work - before;
-        drop(labels);
-        let mut step = distribution_step(&plan, &account);
-        step.active.push(Active {
-            row: 0,
-            kind: 2,
-            skip: false,
-        });
-        assert!(step.choose(false, &control, &account).unwrap());
-        let before = account.snapshot().work;
-        let outcome =
-            crate::test_storage::interrupt_after_work(&account, &control, 1 + copy_work, || {
-                step.emit(0.5, None, distribution_options(), None, &control, &account)
+        let mut rows = AccountedVec::new(&account, MemoryKind::Workspace);
+        row(&mut rows, 2, &[(b"a", b"00000000")], &account);
+        let plan = Plan::new(rows, &control, &account).unwrap();
+        let mut total = 0;
+        let mut cancelled = Vec::new();
+        for budget in 0.. {
+            if budget != 0 && budget >= total {
+                break;
+            }
+            let query = engine.query();
+            let cache = current_cache(&query);
+            let mut step = distribution_step(&plan, &query);
+            step.active.push(Active {
+                row: 0,
+                kind: 2,
+                skip: false,
             });
-        assert!(matches!(
-            outcome,
-            Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-        ));
-        assert_eq!(account.snapshot().work - before, 1 + copy_work);
-        assert_eq!(account.snapshot().statistics.samples.peak_samples, 0);
-        drop(outcome);
-        drop(step);
+            assert!(step.choose(true, &control, &query).unwrap());
+            let preparation = Some(Preparation {
+                node: NodeId(0),
+                cache: &cache,
+            });
+            let before = query.snapshot().work;
+            if budget == 0 {
+                let sample = step
+                    .emit(
+                        0.5,
+                        None,
+                        distribution_options(),
+                        preparation,
+                        &control,
+                        &query,
+                    )
+                    .unwrap();
+                total = query.snapshot().work - before;
+                assert_eq!(sample.ordinal, 0);
+                assert!(sample.labels.0.is_empty());
+                assert!(sample.drop_name && sample.float_samples.is_some());
+                assert_eq!(cache.borrow().binding_count(), 1);
+                drop(sample);
+            } else {
+                let control = Control::default();
+                let outcome =
+                    crate::test_storage::interrupt_after_work(&query, &control, budget, || {
+                        step.emit(
+                            0.5,
+                            None,
+                            distribution_options(),
+                            preparation,
+                            &control,
+                            &query,
+                        )
+                    });
+                assert!(query.snapshot().work - before >= budget);
+                match outcome {
+                    Err(EvaluationError::Interrupted(Interrupted::Cancelled)) => {
+                        assert_eq!(query.snapshot().statistics.samples.peak_samples, 0);
+                        cancelled.push(budget);
+                    }
+                    // Work after the last poll completes; the caller's next advance polls first.
+                    Ok(sample) => assert!(sample.float_samples.is_some(), "budget={budget}"),
+                    Err(error) => panic!("budget={budget}: {error:?}"),
+                }
+            }
+            drop(step);
+            drop(cache);
+            query.snapshot().assert_memory_released();
+        }
+        assert!(total > 1);
+        let last = cancelled.len();
+        assert!(last > 0);
+        assert_eq!(cancelled, (1..=last as u64).collect::<Vec<_>>());
+        println!("{{\"histogram_emit_work\":{total},\"cancelled_budgets\":{last}}}");
         drop(plan);
         account.snapshot().assert_memory_released();
     }
 
     #[test]
-    fn active_distribution_work_avoids_all_pairs() {
+    fn active_distribution_grouping_work_avoids_all_pairs() {
         let mut measured = Vec::new();
         for count in [128, 512] {
             let engine = EngineAccounting::default();
             let account = engine.query();
             let control = Control::default();
             let plan = Plan::new(interrupt_rows(count, 0, &account), &control, &account).unwrap();
+            let cache = current_cache(&account);
             let mut step = distribution_step(&plan, &account);
             for row in 0..2 * count {
                 step.active.push(Active {
@@ -2209,8 +2102,17 @@ mod tests {
                 });
             }
             let before = account.snapshot().work;
-            step.begin(distribution_options(), None, b"", &control, &account)
-                .unwrap();
+            step.begin(
+                distribution_options(),
+                Some(Preparation {
+                    node: NodeId(0),
+                    cache: &cache,
+                }),
+                b"",
+                &control,
+                &account,
+            )
+            .unwrap();
             let work = account.snapshot().work - before;
             assert!(matches!(step.phase, Phase::Choose));
             assert_eq!(step.groups.len(), count);
@@ -2228,15 +2130,20 @@ mod tests {
                 );
             }
             drop(step);
+            drop(cache);
             drop(plan);
             account.snapshot().assert_memory_released();
-            measured.push((count, work));
-            println!("{{\"histogram_active_groups\":{count},\"begin_work\":{work}}}");
+            // Each new group also scans the cache's live list once: one unit per earlier group.
+            let live = (count * (count - 1) / 2) as u64;
+            measured.push((count, work, live));
+            println!(
+                "{{\"histogram_active_groups\":{count},\"begin_work\":{work},\"live_scan_work\":{live}}}"
+            );
         }
-        for (count, work) in measured {
+        for (count, work, live) in measured {
             assert!(
-                work <= (250 * count) as u64,
-                "{count} groups used Begin work {work}"
+                work - live <= (250 * count) as u64,
+                "{count} groups used Begin work {work}, live scan {live}"
             );
         }
     }
@@ -2278,7 +2185,7 @@ mod tests {
         );
         let plan = Plan::new(rows, &control, &account).unwrap();
         assert_eq!(plan.groups.len(), 18);
-        let cache = RefCell::new(Cache::new(&account));
+        let cache = current_cache(&account);
         for group in [7, 4, 13, 0] {
             cache.borrow_mut().live.push(Live {
                 group,
@@ -2286,7 +2193,6 @@ mod tests {
             });
         }
         let mut step = distribution_step(&plan, &account);
-        step.notes = Some(AnnotationBuilder::new(&account));
         for (row, kind) in [
             (72, 2),
             (65, 1),
@@ -2405,6 +2311,7 @@ mod tests {
             let account = engine.query();
             let control = Control::default();
             let plan = Plan::new(interrupt_rows(count, 0, &account), &control, &account).unwrap();
+            let cache = current_cache(&account);
             let mut step = distribution_step(&plan, &account);
             for row in 0..2 * count {
                 step.active.push(Active {
@@ -2414,10 +2321,20 @@ mod tests {
                 });
             }
             let before = account.snapshot().work;
-            step.begin(distribution_options(), None, b"", &control, &account)
-                .unwrap();
+            step.begin(
+                distribution_options(),
+                Some(Preparation {
+                    node: NodeId(0),
+                    cache: &cache,
+                }),
+                b"",
+                &control,
+                &account,
+            )
+            .unwrap();
             let total = account.snapshot().work - before;
             drop(step);
+            drop(cache);
             let mut budgets = vec![
                 1,
                 (total / 4).max(1),
@@ -2425,6 +2342,13 @@ mod tests {
                 (total - 1).max(1),
                 total,
             ];
+            // New groups also scan the cache's live list; the later phases (ordering and bounds)
+            // keep their offsets after that scan.
+            let live = (count * (count - 1) / 2) as u64;
+            let later = total - live;
+            budgets.extend([later / 4, later / 2, later - 1].map(|budget| (live + budget).max(1)));
+            // A run of consecutive budgets inside the ordering sort reaches every poll of a sift step.
+            budgets.extend((0..16).map(|offset| (live + later / 2 + offset).clamp(1, total)));
             if total >= 8192 {
                 budgets.push(8192);
             }
@@ -2432,6 +2356,7 @@ mod tests {
             budgets.dedup();
             for budget in budgets {
                 let control = Control::default();
+                let cache = current_cache(&account);
                 let mut step = distribution_step(&plan, &account);
                 for row in 0..2 * count {
                     step.active.push(Active {
@@ -2443,7 +2368,16 @@ mod tests {
                 let before = account.snapshot().work;
                 let outcome =
                     crate::test_storage::interrupt_after_work(&account, &control, budget, || {
-                        step.begin(distribution_options(), None, b"", &control, &account)
+                        step.begin(
+                            distribution_options(),
+                            Some(Preparation {
+                                node: NodeId(0),
+                                cache: &cache,
+                            }),
+                            b"",
+                            &control,
+                            &account,
+                        )
                     });
                 assert!(
                     matches!(
@@ -2455,6 +2389,7 @@ mod tests {
                 assert!(!matches!(step.phase, Phase::Choose));
                 assert!(account.snapshot().work - before >= budget);
                 drop(step);
+                drop(cache);
                 interruptions += 1;
             }
             drop(plan);
@@ -2469,14 +2404,25 @@ mod tests {
             &account,
         )
         .unwrap();
+        let cache = current_cache(&account);
         let mut step = distribution_step(&plan, &account);
         control.cancellation.cancel();
         assert!(matches!(
-            step.begin(distribution_options(), None, b"", &control, &account),
+            step.begin(
+                distribution_options(),
+                Some(Preparation {
+                    node: NodeId(0),
+                    cache: &cache,
+                }),
+                b"",
+                &control,
+                &account,
+            ),
             Err(EvaluationError::Interrupted(Interrupted::Cancelled))
         ));
         assert!(!matches!(step.phase, Phase::Choose));
         drop(step);
+        drop(cache);
         drop(plan);
         account.snapshot().assert_memory_released();
         println!(

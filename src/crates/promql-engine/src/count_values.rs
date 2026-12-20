@@ -374,22 +374,10 @@ impl<'a> Step<'a> {
         control.check()?;
         Ok(labels)
     }
-    #[cfg(test)]
-    pub(crate) fn finish(
-        &mut self,
-        options: EvaluationOptions,
-        preparation: Option<Preparation<'_>>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), EvaluationError> {
-        self.finish_in_order(options, preparation, false, control, account)
-    }
-
     pub(crate) fn finish_in_order(
         &mut self,
         options: EvaluationOptions,
         preparation: Option<Preparation<'_>>,
-        insertion_order: bool,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
@@ -412,14 +400,10 @@ impl<'a> Step<'a> {
                 }
             }
         }
-        if insertion_order {
-            if !options.delayed_name_removal || options.start_ms != options.end_ms {
-                evaluator_order::sort(&mut self.groups, control, account, |a, b| {
-                    a.ordinal.cmp(&b.ordinal)
-                })?;
-            }
-        } else {
-            self.sort(control, account)?;
+        if !options.delayed_name_removal || options.start_ms != options.end_ms {
+            evaluator_order::sort(&mut self.groups, control, account, |a, b| {
+                a.ordinal.cmp(&b.ordinal)
+            })?;
         }
         for group in &mut *self.groups {
             if let Some(preparation) = preparation {
@@ -633,7 +617,7 @@ mod tests {
             let collided = step.groups.iter().find(|group| group.hash == hash).unwrap();
             assert_eq!(collided.count, 2);
             assert!(binary_labels::same(&collided.labels, &first, &control, &account).unwrap());
-            step.finish(
+            step.finish_in_order(
                 options(),
                 Some(Preparation { cache: &cache }),
                 &control,
@@ -654,7 +638,7 @@ mod tests {
                 &account,
             )
             .unwrap();
-            step.finish(
+            step.finish_in_order(
                 options(),
                 Some(Preparation { cache: &cache }),
                 &control,
@@ -963,7 +947,7 @@ mod tests {
                 .unwrap();
                 assert_eq!(group_preparation::raw(&source), original);
             }
-            step.finish(
+            step.finish_in_order(
                 options(),
                 Some(Preparation { cache: &cache }),
                 &control,
@@ -1154,7 +1138,7 @@ mod tests {
                             for (step, cache) in
                                 [(&mut owned, &owned_cache), (&mut borrowed, &borrowed_cache)]
                             {
-                                step.finish(
+                                step.finish_in_order(
                                     options(),
                                     Some(Preparation { cache }),
                                     &control,
