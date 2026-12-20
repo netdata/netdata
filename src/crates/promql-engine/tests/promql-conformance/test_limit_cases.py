@@ -56,7 +56,7 @@ class LimitDeclarations(unittest.TestCase):
         cls.rows = cases(cls.sampler_inputs, cls.sampler_outputs)
 
     def test_roster_and_grouped_operator_replacements_reach_the_declared_paths(self):
-        self.assertEqual(len(self.rows), 2538)
+        self.assertEqual(len(self.rows), 2570)
         self.assertEqual(
             len({row["request"]["id"] for row in self.rows}), len(self.rows)
         )

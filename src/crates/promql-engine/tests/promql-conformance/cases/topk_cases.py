@@ -261,6 +261,19 @@ def cases():
         tuple(f"{reducer} by(job)(m)" for reducer in ("sum", "avg", "count", "min", "max", "group", "stddev",
                                                       "stdvar"))
         + ("sum by(job)(abs(m))", "sum by(job)(rate(m[2s]))", "sum by(job)(m) + 0"))
+    # Equal values: Go keeps the first series met in input order (engine.go:4171-4194) and
+    # sorts each heap with the unstable sort.Sort, so ties follow the input order. Bodies here
+    # are vectors in order (aggregations, a selector); a range body built by rangeEval comes
+    # from a Go map and varies between runs.
+    ties = [
+        series({"__name__": "m", "job": "one" if index % 2 else "two", "z": str(index)},
+               [(time, STALE if index == 0 and time == 2000 else 1, "float") for time in (0, 1000, 2000)])
+        for index in range(5)
+    ]
+    for operator in ("topk", "bottomk"):
+        add("ties-" + operator, ties,
+            (f"{operator}(1,avg by(job)(m))", f"{operator}(2,avg by(job)(m))", f"{operator}(1,max by(job)(m))",
+             f"{operator}(2,m)"))
     if len(inputs) != len({row["request"]["id"] for row in inputs}):
         raise ValueError("duplicate independently declared selection identity")
     return inputs
