@@ -101,6 +101,37 @@ def cases():
             'label_join(abs(m),"__name__","-","instance") > 1',
         ),
     )
+    # Go's label calls drop no reserved label: without delayed removal a name or type that one call
+    # wrote stays through later calls, until a name-dropping step.
+    written = 'label_replace(abs(m),"__name__","x$1","instance","(.+)")'
+    add(
+        "written-chain",
+        [
+            series(
+                {"__name__": "m", "instance": "1"},
+                [(i * 1000, -3.0 * i, "float") for i in range(1, 5)],
+            ),
+            series(
+                {"__name__": "m", "instance": "0"},
+                [(i * 1000, -2.0 * i, "float") for i in range(1, 5)],
+            ),
+            series(
+                {"__name__": "n", "instance": "0"},
+                [(i * 1000, 1.0 * i, "float") for i in range(1, 5)],
+            ),
+        ],
+        (
+            f'sum by(__name__)(label_replace({written},"instance","","instance",".*"))',
+            f'label_replace({written},"instance","","instance",".*") + on(instance) n',
+            'count by(__name__)(label_join(label_join(abs(m),"__name__","-","instance"),'
+            '"other","-","instance"))',
+            'count by(__type__,__unit__)(label_replace(label_replace(abs(m),"__type__","gauge","",""),'
+            '"__unit__","u","",""))',
+            f'sum by(__name__)(label_replace({written},"a","b","","")*2)',
+            'sum by(__name__)(label_replace(label_replace(label_replace(abs(m),"a","b","",""),'
+            '"__name__","x$1","instance","(.+)"),"c","d","",""))',
+        ),
+    )
     add(
         "mixed",
         [

@@ -77,6 +77,15 @@ impl<'a> LabelOperation<'a> {
         }
     }
 
+    /// Whether the call writes `__name__`, `__type__` or `__unit__`.
+    pub(crate) fn targets_metadata(&self) -> bool {
+        match self {
+            Self::Join { destination, .. } | Self::Replace { destination, .. } => {
+                crate::plan::evaluator::metadata(destination)
+            }
+        }
+    }
+
     pub(crate) fn prepare(
         expression: &'a ParsedExpression,
         node: NodeId,

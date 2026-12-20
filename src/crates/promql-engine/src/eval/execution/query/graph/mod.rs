@@ -4398,8 +4398,9 @@ impl<'q> Graph<'q> {
         matches!(&nodes[index].operation, Operation::Window(spec) if spec.computed)
     }
 
-    /// Whether the labels `index` presents can hold a metric name that a label call wrote:
-    /// the map that owns them, through maps that forward their input's labels, is such a call.
+    /// Whether the labels `index` presents can hold a reserved label (`__name__`, `__type__`,
+    /// `__unit__`) that a label call wrote: the map that owns them, through maps that forward their
+    /// input's labels and label calls that keep them, is such a call.
     fn reads_written_name<Q>(
         nodes: &[Node<'_>],
         states: &[RuntimeState<'_, '_, '_, Q>],
@@ -4424,19 +4425,19 @@ impl<'q> Graph<'q> {
                     return selection
                         .calls_from(depth)
                         .iter()
-                        .any(|call| call.targets_metric_name());
+                        .any(|call| call.targets_metadata());
                 }
-                Some(MapLabels::Owned { .. }) => {
-                    return node
-                        .label_operation
-                        .as_deref()
-                        .is_some_and(|call| call.targets_metric_name());
-                }
+                // Without delayed removal a label call keeps the labels of its input.
+                Some(MapLabels::Owned { .. }) => match node.label_operation.as_deref() {
+                    Some(call) if call.targets_metadata() => return true,
+                    Some(_) => {}
+                    None => return false,
+                },
                 Some(MapLabels::Forward) | None => {
                     if node
                         .label_operation
                         .as_deref()
-                        .is_some_and(|call| call.targets_metric_name())
+                        .is_some_and(|call| call.targets_metadata())
                     {
                         return true;
                     }
@@ -4601,6 +4602,13 @@ impl<'q> Graph<'q> {
             ),
         };
         let start = labels.len();
+        // Without delayed removal Go's label calls drop nothing (functions.go 2483-2570): their
+        // input lost its reserved labels already, so only a label that a call wrote is left.
+        let keeps_written = !compiled.options.delayed_name_removal
+            && label_operation.is_some_and(|call| {
+                (call.targets_metadata() && !call.targets_metric_name())
+                    || Self::reads_written_name(nodes, inputs, selection, input)
+            });
         // Delayed removal drops reserved labels in Go's final cleanup: its failure is the
         // publication check's, after the last step, so these labels stay as they are.
         let drop_reserved = |output: &mut OwnedLabels, name_only: bool| {
@@ -4637,7 +4645,7 @@ impl<'q> Graph<'q> {
                     state.record_name_write(ordinal, account);
                 }
                 match nodes[index].projection {
-                    _ if defer_cleanup => {}
+                    _ if defer_cleanup || keeps_written => {}
                     LabelProjection::DropReserved if rewrote_name => {
                         output.retain_labels_checked(account, control, |label| {
                             Ok::<_, Interrupted>(

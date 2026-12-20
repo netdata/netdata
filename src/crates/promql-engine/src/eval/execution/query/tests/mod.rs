@@ -9976,6 +9976,113 @@ fn name_dropping_maps_drop_a_name_that_a_label_call_wrote() {
     engine.accounting.snapshot().assert_memory_released();
 }
 
+#[test]
+fn label_calls_keep_the_reserved_labels_that_a_label_call_wrote() {
+    // Go's label calls never drop reserved labels (functions.go 2483-2570). Without delayed
+    // removal their input already lost them, so a name or type that a call wrote stays through
+    // later calls; a name-dropping map still drops it (engine.go 3497-3503). counter_total
+    // {instance="0"|"1"} is 1, 2, 3 at 1s to 3s. Expected values: Prometheus v0.315.0 through the
+    // oracle.
+    let named = r#"label_replace(abs(counter_total), "__name__", "x$1", "instance", "(.+)")"#;
+    let instant = QueryRequest::Instant { time_ms: 3000 };
+    const ONE: u64 = 0x3ff0_0000_0000_0000;
+    const TWO: u64 = 0x4000_0000_0000_0000;
+    const THREE: u64 = 0x4008_0000_0000_0000;
+    const SIX: u64 = 0x4018_0000_0000_0000;
+    let rows = |labels: &'static [&'static str], points: &'static [(i64, u64)]| (labels, points);
+    let ramp: &[(i64, u64)] = &[(1000, ONE), (2000, TWO), (3000, THREE)];
+    let cases = [
+        (
+            format!(
+                r#"sum by(__name__)(label_replace({named}, "instance", "", "instance", ".*"))"#
+            ),
+            instant,
+            vec![
+                rows(&["__name__=x0"], &[(3000, THREE)]),
+                rows(&["__name__=x1"], &[(3000, THREE)]),
+            ],
+            None,
+        ),
+        (
+            format!(
+                r#"sum by(__name__)(label_replace({named}, "instance", "", "instance", ".*"))"#
+            ),
+            range(1000, 3000, 1000),
+            vec![rows(&["__name__=x0"], ramp), rows(&["__name__=x1"], ramp)],
+            None,
+        ),
+        (
+            r#"count by(__type__)(label_replace(abs(counter_total), "__type__", "gauge", "", ""))"#
+                .to_string(),
+            instant,
+            vec![rows(&["__type__=gauge"], &[(3000, TWO)])],
+            // Delayed removal drops the type at the end: the write kept abs's mark.
+            Some(vec![rows(&[], &[(3000, TWO)])]),
+        ),
+        (
+            format!(r#"topk(5, label_replace({named}, "a", "b", "", "") * 2)"#),
+            instant,
+            vec![
+                rows(&["a=b", "instance=0", "job=worker"], &[(3000, SIX)]),
+                rows(&["a=b", "instance=1", "job=worker"], &[(3000, SIX)]),
+            ],
+            None,
+        ),
+    ];
+    let control = Control::default();
+    let engine = Engine::default();
+    for delayed in [false, true] {
+        let options = EngineOptions {
+            delayed_name_removal: delayed,
+            ..EngineOptions::default()
+        };
+        for page in [1, 17, 1024] {
+            for (source, request, expected, expected_delayed) in &cases {
+                let expected = match expected_delayed {
+                    Some(rows) if delayed => rows,
+                    _ => expected,
+                };
+                let query = engine
+                    .compile(source.as_bytes(), options, &control)
+                    .unwrap();
+                let provider = FixtureProvider::new(3, page, 2);
+                let (answer, _, account) = collect_with_account(&query, &provider, *request);
+                let mut series: Vec<_> = answer
+                    .series
+                    .iter()
+                    .map(|series| {
+                        let labels: Vec<_> = series
+                            .labels
+                            .0
+                            .iter()
+                            .map(|label| {
+                                format!(
+                                    "{}={}",
+                                    String::from_utf8_lossy(&label.name),
+                                    String::from_utf8_lossy(&label.value)
+                                )
+                            })
+                            .collect();
+                        (labels, floats(series))
+                    })
+                    .collect();
+                series.sort();
+                let expected: Vec<_> = expected
+                    .iter()
+                    .map(|(labels, points)| {
+                        let labels: Vec<_> = labels.iter().map(|label| label.to_string()).collect();
+                        (labels, points.to_vec())
+                    })
+                    .collect();
+                assert_eq!(series, expected, "{source}/{delayed}/{page}");
+                drop(answer);
+                account.snapshot().assert_memory_released();
+            }
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
 fn check_fixed_group_window(request: QueryRequest, times: &[i64]) {
     let control = Control::default();
     let engine = Engine::default();
