@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,38 +24,106 @@ type caseRecord struct {
 	ExecutedAST []map[string]any `json:"executed_ast"`
 }
 
-func askCases(t *testing.T, cases []queryCase) []caseRecord {
+// One case of a test: a request with its own dataset and faults.
+type queryCase struct {
+	Request request
+	Dataset dataset
+	Faults  map[string]caseFault
+}
+
+// casesInput is the --cases input of the cases, each under a dataset row of its own.
+func casesInput(t *testing.T, cases []queryCase) []byte {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "cases.json")
-	raw, err := json.Marshal(cases)
-	if err != nil {
-		t.Fatal(err)
+	var out bytes.Buffer
+	encoder := json.NewEncoder(&out)
+	for i, c := range cases {
+		id := fmt.Sprintf("dataset-%d", i)
+		faults := c.Faults
+		if faults == nil {
+			faults = map[string]caseFault{}
+		}
+		for _, row := range []any{
+			caseDatasetRow{Op: "dataset", DatasetID: id, Dataset: c.Dataset, Faults: faults},
+			caseRequestRow{Op: "request", DatasetID: id, Request: c.Request},
+		} {
+			if err := encoder.Encode(row); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
-	if err = os.WriteFile(path, raw, 0o600); err != nil {
+	return out.Bytes()
+}
+
+// runInput runs --cases on the input text; it returns the output rows and the error.
+func runInput(t *testing.T, input []byte) ([]json.RawMessage, error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "cases.jsonl")
+	if err := os.WriteFile(path, input, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err = runCases(path, &out); err != nil {
+	err := runCases(path, &out)
+	rows := []json.RawMessage{}
+	for _, line := range bytes.SplitAfter(out.Bytes(), []byte("\n")) {
+		if len(line) == 0 {
+			continue
+		}
+		if line[len(line)-1] != '\n' {
+			t.Fatalf("an output row without its newline: %q", line)
+		}
+		rows = append(rows, json.RawMessage(line))
+	}
+	return rows, err
+}
+
+// answers checks the header and end rows of a complete output and returns its answer rows.
+func answers(t *testing.T, rows []json.RawMessage) []caseRecord {
+	t.Helper()
+	if len(rows) < 2 {
+		t.Fatalf("got %d output rows", len(rows))
+	}
+	var header map[string]any
+	if err := json.Unmarshal(rows[0], &header); err != nil {
 		t.Fatal(err)
 	}
-	var document struct {
-		Cases []json.RawMessage `json:"cases"`
+	want := provenance(casesSchemaVersion)
+	want["op"] = "header"
+	for key, value := range want {
+		if fmt.Sprint(header[key]) != fmt.Sprint(value) {
+			t.Fatalf("header %s: got %v, want %v", key, header[key], value)
+		}
 	}
-	if err = json.Unmarshal(out.Bytes(), &document); err != nil {
-		t.Fatal(err)
+	if len(header) != len(want) {
+		t.Fatalf("header fields: %v", header)
 	}
 	records := []caseRecord{}
-	for _, item := range document.Cases {
+	for _, item := range rows[1 : len(rows)-1] {
 		// Every record carries exactly these fields; anything else would reach the stored answers unchecked.
 		decoder := json.NewDecoder(bytes.NewReader(item))
 		decoder.DisallowUnknownFields()
 		var record caseRecord
-		if err = decoder.Decode(&record); err != nil {
+		if err := decoder.Decode(&record); err != nil {
 			t.Fatal(err)
 		}
 		records = append(records, record)
 	}
+	var end map[string]any
+	if err := json.Unmarshal(rows[len(rows)-1], &end); err != nil {
+		t.Fatal(err)
+	}
+	if len(end) != 2 || end["op"] != "end" || end["cases"] != float64(len(records)) {
+		t.Fatalf("end row %v after %d answers", end, len(records))
+	}
 	return records
+}
+
+func askCases(t *testing.T, cases []queryCase) []caseRecord {
+	t.Helper()
+	rows, err := runInput(t, casesInput(t, cases))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return answers(t, rows)
 }
 
 func TestCasesRecordConstructionErrorsAsAnswers(t *testing.T) {
@@ -75,12 +144,7 @@ func TestCasesRecordConstructionErrorsAsAnswers(t *testing.T) {
 		t.Fatalf("plain case: %+v", ok)
 	}
 	unknown.Profile = "no-such-profile"
-	path := filepath.Join(t.TempDir(), "cases.json")
-	raw, _ := json.Marshal([]queryCase{{unknown, d, nil}})
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := runCases(path, &bytes.Buffer{}); err == nil {
+	if _, err := runInput(t, casesInput(t, []queryCase{{unknown, d, nil}})); err == nil {
 		t.Fatal("an unknown profile is a broken input, not an answer")
 	}
 }
@@ -198,6 +262,96 @@ func TestSeekFaults(t *testing.T) {
 		}
 		if !c.fails && (v != chunkenc.ValFloat || err != nil || it.AtT() != 60000) {
 			t.Fatalf("%s: got %v, %v", c.name, v, err)
+		}
+	}
+}
+
+// line is one input row as JSON text with its newline.
+func line(t *testing.T, row any) string {
+	t.Helper()
+	raw, err := json.Marshal(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw) + "\n"
+}
+
+func TestCasesShareOneDatasetRowAndKeepInputOrder(t *testing.T) {
+	// Three datasets in turn, the third equal to the first under its own id: each request reads its own.
+	one, two := fixture("m", floatPoint(0, 1)), fixture("m", floatPoint(0, 2))
+	ask := func(id string) request {
+		r := instant("m", 0)
+		r.ID = id
+		return r
+	}
+	none := map[string]caseFault{}
+	input := line(t, caseDatasetRow{"dataset", "a", one, none}) + line(t, caseRequestRow{"request", "a", ask("a1")}) +
+		line(t, caseRequestRow{"request", "a", ask("a2")}) + line(t, caseDatasetRow{"dataset", "b", two, none}) +
+		line(t, caseRequestRow{"request", "b", ask("b1")}) + line(t, caseDatasetRow{"dataset", "c", one, none}) +
+		line(t, caseRequestRow{"request", "c", ask("c1")})
+	rows, err := runInput(t, []byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := answers(t, rows)
+	want := []struct {
+		id    string
+		value float64
+	}{{"a1", 1}, {"a2", 1}, {"b1", 2}, {"c1", 1}}
+	if len(records) != len(want) {
+		t.Fatalf("got %d answers", len(records))
+	}
+	for i, w := range want {
+		if records[i].Request.ID != w.id || records[i].Result.ID != w.id {
+			t.Fatalf("answer %d is for %s", i, records[i].Result.ID)
+		}
+		assertFloat(t, records[i].Result, w.value)
+	}
+}
+
+func TestCasesWithoutRequestsAnswerNothing(t *testing.T) {
+	for name, input := range map[string]string{
+		"empty file":               "",
+		"dataset without requests": line(t, caseDatasetRow{"dataset", "a", fixture("m"), map[string]caseFault{}}),
+	} {
+		rows, err := runInput(t, []byte(input))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if records := answers(t, rows); len(records) != 0 {
+			t.Fatalf("%s: %d answers", name, len(records))
+		}
+	}
+}
+
+func TestCasesRefuseMalformedInput(t *testing.T) {
+	d, none, q := fixture("m", floatPoint(0, 1)), map[string]caseFault{}, instant("m", 0)
+	a, b := line(t, caseDatasetRow{"dataset", "a", d, none}), line(t, caseDatasetRow{"dataset", "b", d, none})
+	for name, c := range map[string]struct{ input, want string }{
+		"request before any dataset": {line(t, caseRequestRow{"request", "a", q}), "not the current dataset"},
+		"request for an earlier dataset": {a + b + line(t, caseRequestRow{"request", "a", q}),
+			"not the current dataset"},
+		"request for an unknown dataset": {a + line(t, caseRequestRow{"request", "x", q}), "not the current dataset"},
+		"unknown op":                     {a + `{"op":"answer","dataset_id":"a"}` + "\n", "unknown op"},
+		"no op":                          {`{"dataset_id":"a"}` + "\n", "no op"},
+		"dataset id declared twice":      {a + a, "repeated dataset id"},
+		"empty dataset id":               {line(t, caseDatasetRow{"dataset", "", d, none}), "repeated dataset id"},
+		"dataset row without faults":     {`{"op":"dataset","dataset_id":"a","dataset":{"schema_version":1,"series":[]}}` + "\n", "fields"},
+		"request row with a dataset": {a + `{"op":"request","dataset_id":"a","dataset":{},"request":{"id":"x"}}` + "\n",
+			"fields"},
+		"unknown request field": {a + `{"op":"request","dataset_id":"a","request":{"id":"x","shape":1}}` + "\n",
+			"unknown field"},
+		"invalid dataset":    {line(t, caseDatasetRow{"dataset", "a", dataset{Schema: 7}, none}), "schema"},
+		"no final newline":   {a + strings.TrimSuffix(line(t, caseRequestRow{"request", "a", q}), "\n"), "newline"},
+		"two rows on a line": {strings.TrimSuffix(a, "\n") + a, "after top-level value"},
+	} {
+		rows, err := runInput(t, []byte(c.input))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Fatalf("%s: got %v, want an error with %q", name, err, c.want)
+		}
+		// The rows written before the error are complete lines, but no end row follows them.
+		if last := rows[len(rows)-1]; bytes.Contains(last, []byte(`"op":"end"`)) {
+			t.Fatalf("%s: an end row after an error", name)
 		}
 	}
 }

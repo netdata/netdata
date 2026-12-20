@@ -7,6 +7,7 @@ import tempfile
 
 from build import directory
 import case_capture
+import case_lists
 import layout
 import query
 from verdict import Verdict
@@ -25,7 +26,8 @@ def cases():
         {"request": row["request"], "dataset": dataset, "faults": {}}
         for row in fixture["default_original"]["cases"]
     ]
-    # The stored answers predate the oracle's --cases mode and still carry the fault hooks' event logs.
+    # The stored answers predate the oracle's --cases mode and still carry the fault hooks' event logs; they are
+    # one document, the format --cases wrote before its JSON Lines (case_capture.checked_original reads it).
     stored = fixture["default_original"]
     stored = stored | {"cases": [{key: value for key, value in row.items() if key != "events"}
                                  for row in stored["cases"]]}
@@ -49,7 +51,7 @@ def packets(page_size):
     if type(page_size) is not int or page_size < 1:
         raise ValueError("page size must be a positive integer")
     inputs, _ = cases()
-    return case_capture.candidate_packets(inputs, page_size)
+    return case_lists.helper_packets(inputs, page_size)
 
 
 def check(binary, *, page_size, output):

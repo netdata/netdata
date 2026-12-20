@@ -348,7 +348,7 @@ def cases(row, inputs):
     """The row's cases in producer order, as plain JSON values.
 
     An id may repeat only for an identical case, which is kept once. Cases that share a dataset object keep
-    sharing one copy, so the replay sends that dataset once.
+    sharing one copy, so grouping them by dataset encodes that dataset once.
     """
     module = import_module(row.module)
     out, seen, datasets, seed = [], {}, {}, None
@@ -405,32 +405,34 @@ def order(row, request):
 def helper_packets(rows, page_size, encoded=None):
     """Helper input: each distinct dataset with its faults once, followed by the requests that use it.
 
-    `encoded` keeps each dataset's helper encoding by object id, for callers that send the same rows again.
+    The cases are grouped as the oracle's input groups them (case_capture.dataset_groups). `encoded` keeps each
+    dataset's helper encoding by object id, for callers that send the same rows again.
     """
-    groups, packets, encoded = {}, {}, {} if encoded is None else encoded
-    for case in rows:
-        key = (id(case["dataset"]), json.dumps(case["faults"], sort_keys=True))
-        if key not in groups:
-            ident = f"dataset-{len(groups)}"
-            groups[key] = {"id": ident, "requests": []}
-            if key[0] not in encoded:
-                encoded[key[0]] = dataset_hex(case["dataset"])
-            packets[key] = [{"op": "dataset", "dataset_id": ident, "page_size": page_size,
-                             "dataset": encoded[key[0]], "faults": deepcopy(case["faults"])}]
-        groups[key]["requests"].append(case["request"])
-        packets[key].append(request_hex(case["request"], groups[key]["id"]))
-    return list(groups.values()), [packet for key in groups for packet in packets[key]]
+    groups, packets, encoded = [], [], {} if encoded is None else encoded
+    for number, members in enumerate(case_capture.dataset_groups(rows)):
+        ident, first = f"dataset-{number}", rows[members[0]]
+        if id(first["dataset"]) not in encoded:
+            encoded[id(first["dataset"])] = dataset_hex(first["dataset"])
+        requests = [rows[index]["request"] for index in members]
+        groups.append({"id": ident, "requests": requests})
+        packets.append({"op": "dataset", "dataset_id": ident, "page_size": page_size,
+                        "dataset": encoded[id(first["dataset"])], "faults": deepcopy(first["faults"])})
+        packets.extend(request_hex(request, ident) for request in requests)
+    return groups, packets
 
 
 def run_helper(binary, rows, page_size, task, encoded=None):
     groups, packets = helper_packets(rows, page_size, encoded)
-    (task / "requests.jsonl").write_text("".join(json.dumps(packet) + "\n" for packet in packets))
+    with (task / "requests.jsonl").open("x") as stream:
+        for packet in packets:
+            stream.write(json.dumps(packet) + "\n")
     with ((task / "requests.jsonl").open("rb") as stdin, (task / "candidate.jsonl").open("wb") as stdout,
           (task / "candidate.stderr").open("wb") as stderr):
         done = subprocess.run([str(binary)], stdin=stdin, stdout=stdout, stderr=stderr, timeout=1800, check=False)
     if done.returncode:
         raise RuntimeError(f"the query helper exited {done.returncode}; evidence: {task}")
-    responses = [json.loads(line) for line in (task / "candidate.jsonl").read_text().splitlines()]
+    with (task / "candidate.jsonl").open("rb") as stream:
+        responses = [json.loads(line) for line in stream]
     by_id = {outcome["id"]: outcome for outcome in checked_candidate_ids(responses, groups, "case list")}
     return [by_id[case["request"]["id"]] for case in rows]
 
@@ -561,15 +563,6 @@ def decide(row, judge, recheck, stored, outcomes, recorded):
     return failing, report, new - varying, fixed - varying, varying
 
 
-def shared_datasets(rows):
-    """Let cases with equal datasets share one object, so the helper receives each dataset once."""
-    shared = {}
-    for case in rows:
-        key = hashlib.sha256(json.dumps(case["dataset"], sort_keys=True).encode()).digest()
-        case["dataset"] = shared.setdefault(key, case["dataset"])
-    return rows
-
-
 def oracle_asker(oracle, rows, task):
     by_id = {case["request"]["id"]: case for case in rows}
     oracle = Path(oracle)
@@ -579,12 +572,20 @@ def oracle_asker(oracle, rows, task):
         # The oracle is shared with other runs, which rebuild it when its sources change.
         if case_capture.sha(oracle) != made_by:
             raise RuntimeError("the oracle changed while this replay was running; run it again")
-        path = task / "recheck-inputs.json"
-        path.write_text(json.dumps([by_id[ident] for ident in ids]) + "\n")
-        done = subprocess.run([str(oracle), "--cases", str(path)], capture_output=True, timeout=1800, check=False)
+        asked = [by_id[ident] for ident in ids]
+        path, answers = task / "recheck-inputs.jsonl", task / "recheck-original.jsonl"
+        for each in (path, answers):
+            each.unlink(missing_ok=True)  # the files of the previous ask
+        order = case_capture.write_input(path, asked)
+        with answers.open("xb") as stdout:
+            done = subprocess.run([str(oracle), "--cases", str(path)], stdout=stdout, stderr=subprocess.PIPE,
+                                  timeout=1800, check=False)
         if done.returncode:
             raise RuntimeError(f"asking the oracle again failed: {done.stderr.decode(errors='replace')[-400:]}")
-        return {item["result"]["id"]: item["result"] for item in json.loads(done.stdout)["cases"]}
+        # Recheck.check checks each answer; any construction error may come back, as the capture allowed it.
+        results = case_capture.read_answers(answers, asked, order, construction_errors=True,
+                                            result_validator=lambda document: None)["results"]
+        return dict(zip(ids, results, strict=True))
 
     return ask
 
@@ -616,10 +617,9 @@ def replay(row, reference, binary, oracle, page_sizes, output, keep=False, optio
     binary = Path(binary).resolve(strict=True)
     task = directory(tempfile.mkdtemp(prefix="case-list-replay-", dir=directory(output)))
     # The capture binds the cases to Prometheus's answers; regenerating the list here would only repeat that work.
-    rows = json.loads((reference / "inputs.json").read_bytes())
+    rows = case_capture.read_inputs(reference)
     rows, expected = case_capture.load_reference(reference, rows, construction_errors=row.construction_errors,
                                                  result_validator=row.validator, oracle=oracle)
-    rows = shared_datasets(rows)
     stored = {result["id"]: result for result in expected["results"]}
     judge = Judge(row, rows, stored, oracle, task)
     # A row's own comparator checks the answers it is given; the others rely on the check made on arrival.

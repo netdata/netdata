@@ -60,6 +60,18 @@ class CaseRuleTests(unittest.TestCase):
             case_lists.cases(row, {})
 
 
+class HelperPacketTests(unittest.TestCase):
+    def test_equal_datasets_are_sent_once_and_requests_keep_their_order_within_one(self):
+        other = {"schema_version": 1, "series": [{"labels": [], "points": []}]}
+        rows = [{"request": request(ident), "dataset": dataset, "faults": {}}
+                for ident, dataset in (("a", DATASET), ("b", other), ("c", dict(DATASET)), ("d", other))]
+        groups, packets = case_lists.helper_packets(rows, 17)
+        self.assertEqual([(group["id"], [r["id"] for r in group["requests"]]) for group in groups],
+                         [("dataset-0", ["a", "c"]), ("dataset-1", ["b", "d"])])
+        self.assertEqual([packet.get("id", packet.get("op")) for packet in packets],
+                         ["dataset", "a", "c", "dataset", "b", "d"])
+
+
 class KnownDifferenceTests(unittest.TestCase):
     def test_the_record_names_rows_and_classes_of_the_table(self):
         known = case_lists.known_differences()

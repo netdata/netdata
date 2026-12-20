@@ -1,17 +1,20 @@
-"""Capture the original outcomes of a case list through the oracle's --cases mode, and load them back."""
+"""Capture the original outcomes of a case list through the oracle's --cases mode, and load them back.
+
+The oracle reads and writes JSON Lines (oracle/cases.go). Its input gives each distinct dataset with its faults
+once, followed by the requests that use it; its output is a header row, one answer row per request in input order,
+and an end row with the count. Both are written and read one line at a time.
+"""
 import reference_json
 
 import hashlib
 import json
 import subprocess
 import tempfile
-from copy import deepcopy
 from pathlib import Path
 
 from build import directory
 from compare import checked_results
 from histogram_reference import COMMIT, MODULE, input_ledger
-from query import dataset_hex, request_hex
 from upstream_capture import verify_facade
 
 INPUT_SHA256 = "8e571234c7f841b4c89059dc2934981869968bb87bb1017cc0d1f53444b9186d"
@@ -24,10 +27,14 @@ PROFILE = {
     "go_arch": "amd64",
     "unicode_version": "17.0.0",
 }
+# The header row of the --cases output: the oracle's provenance, with the version of the line format.
+CASES_PROFILE = PROFILE | {"schema_version": 2}
+ANSWER_FIELDS = {"request", "result", "header", "raw_ast", "prepared_ast", "executed_ast"}
 
 
 def sha(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def manifest_digest(value):
@@ -50,8 +57,9 @@ def cases():
     return result
 
 
-# The oracle's --cases mode writes the answers; the capture binds them to their inputs and sources.
-ARTIFACTS = ("inputs.json", "source.json", "original.json", "original.stderr")
+# The oracle's --cases mode writes the answers; the capture binds them to their inputs and sources. order.json holds
+# the request ids in the order the cases were given; the input file groups them by dataset.
+ARTIFACTS = ("inputs.jsonl", "order.json", "source.json", "original.jsonl", "original.stderr")
 
 
 def wire_request(request):
@@ -62,65 +70,173 @@ def wire_request(request):
     return defaults | request
 
 
-def checked_original(document, inputs, *, construction_errors=False, result_validator=None):
+def dataset_groups(rows):
+    """The positions of `rows` grouped by equal dataset and equal faults, groups in order of first appearance.
+
+    Each dataset object is encoded once to find its equals, so cases that share an object cost one encoding.
+    """
+    digests, groups = {}, {}
+    for index, case in enumerate(rows):
+        key = id(case["dataset"])
+        if key not in digests:
+            # `rows` keeps the object referenced, so its id is not reused while this runs.
+            digests[key] = hashlib.sha256(json.dumps(case["dataset"], sort_keys=True).encode()).digest()
+        groups.setdefault((digests[key], json.dumps(case["faults"], sort_keys=True)), []).append(index)
+    return list(groups.values())
+
+
+def input_rows(rows, groups):
+    """The --cases input rows of `rows` grouped as `groups` (dataset_groups) says."""
+    for number, members in enumerate(groups):
+        ident = f"dataset-{number}"
+        first = rows[members[0]]
+        yield {"op": "dataset", "dataset_id": ident, "dataset": first["dataset"], "faults": first["faults"]}
+        for index in members:
+            yield {"op": "request", "dataset_id": ident, "request": rows[index]["request"]}
+
+
+def write_input(path, rows):
+    """Write the --cases input of `rows` to a new file; return the positions of `rows` in the order it asks them."""
+    groups = dataset_groups(rows)
+    with Path(path).open("x") as stream:
+        for row in input_rows(rows, groups):
+            stream.write(json.dumps(row, separators=(",", ":")) + "\n")
+    return [index for members in groups for index in members]
+
+
+def _lines(stream):
+    """The JSON rows of a JSON Lines stream, one at a time; a last line without its newline was cut off."""
+    for line in stream:
+        if not line.endswith(b"\n"):
+            raise ValueError("the oracle's answers end in the middle of a line")
+        yield json.loads(line)
+
+
+def checked_answer(row, source, construction_errors=False):
+    """The result of one answer row of the oracle, checked against the case `source` it answers."""
+    request = wire_request(source["request"])
+    if (
+        type(row) is not dict
+        or row.keys() != ANSWER_FIELDS
+        or type(row["request"]) is not dict
+        or row["request"] != request
+        or any(
+            type(row["request"][key]) is not type(value)
+            for key, value in request.items()
+        )
+        or type(row["result"]) is not dict
+        or row["result"].get("id") != source["request"]["id"]
+        or any(
+            type(row[key]) is not list
+            for key in ("raw_ast", "prepared_ast", "executed_ast")
+        )
+        or type(row["header"]) is not dict
+    ):
+        raise ValueError(
+            "original cursor request, identity or phase evidence changed"
+        )
+    if (
+        not construction_errors
+        and row["result"].get("kind") == "error"
+        and (row["result"].get("error") or {}).get("phase") == "construction"
+    ):
+        # A list that declares no construction errors must not gain one unnoticed.
+        raise ValueError(
+            f"original cursor case {source['request']['id']} failed to construct"
+        )
+    return row["result"]
+
+
+def _checked_profile(document, profile, fields):
     if (
         type(document) is not dict
-        or document.keys() != PROFILE.keys() | {"cases"}
+        or document.keys() != profile.keys() | fields
         or any(
             type(document.get(key)) is not type(value) or document.get(key) != value
-            for key, value in PROFILE.items()
+            for key, value in profile.items()
         )
-        or type(document["cases"]) is not list
-        or len(document["cases"]) != len(inputs)
     ):
         raise ValueError("original cursor profile or result roster changed")
-    results = []
-    for source, row in zip(inputs, document["cases"], strict=True):
-        request = wire_request(source["request"])
-        if (
-            type(row) is not dict
-            or row.keys()
-            != {
-                "request",
-                "result",
-                "header",
-                "raw_ast",
-                "prepared_ast",
-                "executed_ast",
-            }
-            or type(row["request"]) is not dict
-            or row["request"] != request
-            or any(
-                type(row["request"][key]) is not type(value)
-                for key, value in request.items()
-            )
-            or type(row["result"]) is not dict
-            or row["result"].get("id") != source["request"]["id"]
-            or any(
-                type(row[key]) is not list
-                for key in ("raw_ast", "prepared_ast", "executed_ast")
-            )
-            or type(row["header"]) is not dict
-        ):
-            raise ValueError(
-                "original cursor request, identity or phase evidence changed"
-            )
-        if (
-            not construction_errors
-            and row["result"].get("kind") == "error"
-            and (row["result"].get("error") or {}).get("phase") == "construction"
-        ):
-            # A list that declares no construction errors must not gain one unnoticed.
-            raise ValueError(
-                f"original cursor case {source['request']['id']} failed to construct"
-            )
-        results.append(row["result"])
+
+
+def _validated(results, result_validator):
     expected = {"schema_version": 1, "results": results}
     try:
         (checked_results if result_validator is None else result_validator)(expected)
     except (KeyError, TypeError) as error:
         raise ValueError("original cursor result is incomplete or malformed") from error
     return expected
+
+
+def read_answers(path, rows, order, *, construction_errors=False, result_validator=None):
+    """The oracle's answers in the --cases output file `path`, as {schema_version, results} in the order of `rows`.
+
+    `order` lists the positions of `rows` in the order the input file asked them (write_input). Only the results are
+    kept; the other fields of an answer are checked and dropped. A file without its end row, or with an end row
+    that counts other cases, is incomplete and refused.
+    """
+    results = [None] * len(rows)
+    with Path(path).open("rb") as stream:
+        lines = _lines(stream)
+        _checked_profile(next(lines, None), CASES_PROFILE, {"op"})
+        for index in order:
+            row = next(lines, None)
+            if row is None or type(row) is dict and row.get("op") == "end":
+                raise ValueError("the oracle's answers end before the last case: the output is incomplete")
+            results[index] = checked_answer(row, rows[index], construction_errors)
+        end = next(lines, None)
+        if (type(end) is not dict or end.keys() != {"op", "cases"} or end["op"] != "end"
+                or type(end["cases"]) is not int or end["cases"] != len(order)):
+            raise ValueError("the oracle's answers have no end row for this many cases: the output is incomplete")
+        if next(lines, None) is not None:
+            raise ValueError("the oracle's answers go on after their end row")
+    if len(order) != len(rows) or None in results:
+        raise ValueError("original cursor profile or result roster changed")
+    return _validated(results, result_validator)
+
+
+def checked_original(document, inputs, *, construction_errors=False, result_validator=None):
+    """The answers of a document in the oracle's former --cases format: one object holding every answer.
+
+    Only stored files predate the line format (data/public-hour-originals.json); a capture never writes one.
+    """
+    _checked_profile(document, PROFILE, {"cases"})
+    if type(document["cases"]) is not list or len(document["cases"]) != len(inputs):
+        raise ValueError("original cursor profile or result roster changed")
+    return _validated([checked_answer(row, source, construction_errors)
+                       for source, row in zip(inputs, document["cases"], strict=True)], result_validator)
+
+
+def _same_input(path, rows):
+    """Whether the input file `path` holds exactly the --cases input of `rows`, compared one line at a time."""
+    expected = input_rows(rows, dataset_groups(rows))
+    with Path(path).open("rb") as stream:
+        for line in stream:
+            if not line.endswith(b"\n") or json.loads(line) != next(expected, None):
+                return False
+    return next(expected, None) is None
+
+
+def read_inputs(reference):
+    """The cases of a capture in the order they were given, from its input file and order.json.
+
+    Cases with equal datasets share one dataset object, so a caller that groups them encodes each dataset once.
+    """
+    reference = directory(reference)
+    order = json.loads((reference / "order.json").read_bytes())
+    found, shared, current = {}, {}, None
+    with (reference / "inputs.jsonl").open("rb") as stream:
+        for row in _lines(stream):
+            if row["op"] == "dataset":
+                key = hashlib.sha256(json.dumps(row["dataset"], sort_keys=True).encode()).digest()
+                current = (row["dataset_id"], shared.setdefault(key, row["dataset"]), row["faults"])
+            elif current is None or row["dataset_id"] != current[0] or row["request"]["id"] in found:
+                raise ValueError("original cursor dataset, faults or source binding changed")
+            else:
+                found[row["request"]["id"]] = {"request": row["request"], "dataset": current[1], "faults": current[2]}
+    if type(order) is not list or len(order) != len(found) or set(order) != set(found):
+        raise ValueError("original cursor dataset, faults or source binding changed")
+    return [found[ident] for ident in order]
 
 
 def load_reference(
@@ -150,14 +266,17 @@ def load_reference(
         # A re-check must ask the program that gave the stored answers.
         raise ValueError("the oracle is not the one that made this capture")
     if (
-        json.loads((reference / "inputs.json").read_bytes()) != inputs
+        json.loads((reference / "order.json").read_bytes()) != [row["request"]["id"] for row in inputs]
+        or not _same_input(reference / "inputs.jsonl", inputs)
         or manifest_digest(json.loads((reference / "source.json").read_bytes()))
         != binding["source_manifest_sha256"]
     ):
         raise ValueError("original cursor dataset, faults or source binding changed")
-    return inputs, checked_original(
-        json.loads((reference / "original.json").read_bytes()),
+    order = [index for members in dataset_groups(inputs) for index in members]
+    return inputs, read_answers(
+        reference / "original.jsonl",
         inputs,
+        order,
         construction_errors=construction_errors,
         result_validator=result_validator,
     )
@@ -181,19 +300,24 @@ def capture(
     if manifest_digest(source) != input_ledger()["source_manifest_sha256"]:
         raise ValueError("original cursor source changed")
     inputs = cases() if inputs is None else inputs
+    ids = [row["request"]["id"] for row in inputs]
+    if len(set(ids)) != len(ids):
+        # order.json names the cases by id; the answers are matched to them by position.
+        raise ValueError("two cases of the capture have the same request id")
     run = subprocess.run if process_runner is None else process_runner
     task = directory(
         tempfile.mkdtemp(prefix=subject + "-capture-", dir=directory(parent))
     )
-    for name, value in (("inputs.json", inputs), ("source.json", source)):
+    write_input(task / "inputs.jsonl", inputs)
+    for name, value in (("order.json", ids), ("source.json", source)):
         (task / name).write_text(json.dumps(value, separators=(",", ":")) + "\n")
     digest = sha(oracle)
     with (
-        (task / "original.json").open("xb") as out,
+        (task / "original.jsonl").open("xb") as out,
         (task / "original.stderr").open("xb") as err,
     ):
         process = run(
-            [str(oracle), "--cases", str(task / "inputs.json")],
+            [str(oracle), "--cases", str(task / "inputs.jsonl")],
             stdout=out,
             stderr=err,
             timeout=600,
@@ -230,23 +354,3 @@ def capture(
     )
     print(json.dumps({"capture": str(task), "cases": len(inputs)}), flush=True)
     return task
-
-
-def candidate_packets(inputs, page_size):
-    groups = [
-        {"id": row["request"]["id"], "requests": [row["request"]]} for row in inputs
-    ]
-    rows = []
-    for source, group in zip(inputs, groups, strict=True):
-        # Fault messages use the fixture's UTF-8 string transport.
-        rows.append(
-            {
-                "op": "dataset",
-                "dataset_id": group["id"],
-                "page_size": page_size,
-                "dataset": dataset_hex(source["dataset"]),
-                "faults": deepcopy(source.get("faults", {})),
-            }
-        )
-        rows.append(request_hex(source["request"], group["id"]))
-    return groups, rows

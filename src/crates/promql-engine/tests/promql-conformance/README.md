@@ -272,6 +272,14 @@ A case list is a set of query cases with their data. Its module makes the cases:
 Some cases inject storage faults, to test how the engine handles a failing storage callback. The oracle injects
 the same faults into Prometheus.
 
+The oracle reads the cases from a file in the JSON Lines format: one JSON object on each line. Each dataset is on
+one line, with its storage faults, and the lines of the requests that use that dataset come after it. Thus the file
+holds each dataset only once. The oracle writes its answers in the same format: first a header line, then one line
+for each request, and last an end line with the number of answers. If the end line is not there, the answers are
+not complete and the capture fails. The harness writes and reads these files one line at a time, so a long case
+list does not use much memory. A capture directory holds the input (`inputs.jsonl`), the request ids in the order
+of the list (`order.json`) and the answers (`original.jsonl`).
+
 ### C programs
 
 `test_c_programs.py` compiles each program in `c/` with `cc` (C11, warnings are errors) against the engine's static

@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The --cases mode: each case brings its own dataset and storage faults to the unmodified pinned engine.
+// The --cases mode: cases bring their datasets and storage faults to the unmodified pinned engine.
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"time"
 
 	"github.com/prometheus/prometheus/model/labels"
@@ -28,11 +31,6 @@ type caseFault struct {
 	SetError    string  `json:"set_error,omitempty"`
 	// A storage warning on the selector's series set, as a provider would attach one.
 	Warning string `json:"warning,omitempty"`
-}
-type queryCase struct {
-	Request request              `json:"request"`
-	Dataset dataset              `json:"dataset"`
-	Faults  map[string]caseFault `json:"faults"`
 }
 
 type faultSource struct {
@@ -189,63 +187,180 @@ func constructionRecord(r request, raw []map[string]any, err error) map[string]a
 		"prepared_ast": []map[string]any{}, "executed_ast": []map[string]any{}, "header": map[string]any{}}
 }
 
-func runCases(path string, w io.Writer) error {
-	var cases []queryCase
-	if err := readJSON(path, &cases); err != nil {
+// casesSchemaVersion versions the --cases input and output rows; the other modes keep wire.SchemaVersion.
+const casesSchemaVersion = 2
+
+// The --cases input is JSON Lines. A dataset row declares the current dataset and its storage faults; the request
+// rows after it name that dataset. Only the current dataset is held, so memory does not grow with the cases.
+type caseDatasetRow struct {
+	Op        string               `json:"op"`
+	DatasetID string               `json:"dataset_id"`
+	Dataset   dataset              `json:"dataset"`
+	Faults    map[string]caseFault `json:"faults"`
+}
+type caseRequestRow struct {
+	Op        string  `json:"op"`
+	DatasetID string  `json:"dataset_id"`
+	Request   request `json:"request"`
+}
+
+// decodeStrict decodes one JSON value that must be all of raw and must use only fields of v.
+func decodeStrict(raw []byte, v any) error {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if err := d.Decode(v); err != nil {
 		return err
 	}
-	out := []map[string]any{}
-	for _, c := range cases {
-		if err := c.Dataset.Validate(); err != nil {
-			return err
-		}
-		text, err := c.Request.Text()
-		if err != nil {
-			return err
-		}
-		eng, err := newEngine(c.Request.Profile, c.Request.SubqueryStep, c.Request.DelayedNameRemoval)
-		if err != nil {
-			return err
-		}
-		source := faultSource{c.Dataset, c.Faults}
-		lookback := c.Request.Lookback
-		if lookback == 0 {
-			lookback = 300000
-		}
-		opts := promql.NewPrometheusQueryOpts(false, time.Duration(lookback)*time.Millisecond)
-		po, err := parserOptions(c.Request.Profile)
-		if err != nil {
-			return err
-		}
-		ast, err := parser.NewParser(po).ParseExpr(text)
-		if err != nil {
-			out = append(out, constructionRecord(c.Request, []map[string]any{}, err))
-			eng.Close()
-			continue
-		}
-		rawAST := caseAST(ast)
-		var q promql.Query
-		if c.Request.Mode == "range" {
-			q, err = eng.NewRangeQuery(context.Background(), source, opts, text, time.UnixMilli(c.Request.Start),
-				time.UnixMilli(c.Request.End), time.Duration(c.Request.Step)*time.Millisecond)
-		} else {
-			q, err = eng.NewInstantQuery(context.Background(), source, opts, text, time.UnixMilli(c.Request.Time))
-		}
-		if err != nil {
-			out = append(out, constructionRecord(c.Request, rawAST, err))
-			eng.Close()
-			continue
-		}
-		stmt := q.Statement().(*parser.EvalStmt)
-		mint, maxt := promql.FindMinMaxTime(stmt)
-		item := map[string]any{"request": c.Request, "raw_ast": rawAST, "prepared_ast": caseAST(stmt.Expr),
-			"header": map[string]any{"start_ms": stmt.Start.UnixMilli(), "end_ms": stmt.End.UnixMilli(),
-				"interval_ns": int64(stmt.Interval), "lookback_ns": int64(stmt.LookbackDelta), "mint": mint, "maxt": maxt}}
-		item["result"] = encodeResult(c.Request.ID, text, q.Exec(context.Background()))
-		item["executed_ast"] = caseAST(stmt.Expr)
-		q.Close()
-		eng.Close()
-		out = append(out, item)
+	if _, err := d.Token(); err != io.EOF {
+		return fmt.Errorf("trailing JSON data")
 	}
-	return json.NewEncoder(w).Encode(envelope("cases", out))
+	return nil
+}
+
+// sameKeys reports whether the object has exactly these keys: a missing one must not decode as its zero value.
+func sameKeys(fields map[string]json.RawMessage, keys ...string) bool {
+	if len(fields) != len(keys) {
+		return false
+	}
+	for _, key := range keys {
+		if _, ok := fields[key]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func answerCase(r request, d dataset, faults map[string]caseFault) (map[string]any, error) {
+	text, err := r.Text()
+	if err != nil {
+		return nil, err
+	}
+	eng, err := newEngine(r.Profile, r.SubqueryStep, r.DelayedNameRemoval)
+	if err != nil {
+		return nil, err
+	}
+	defer eng.Close()
+	source := faultSource{d, faults}
+	lookback := r.Lookback
+	if lookback == 0 {
+		lookback = 300000
+	}
+	opts := promql.NewPrometheusQueryOpts(false, time.Duration(lookback)*time.Millisecond)
+	po, err := parserOptions(r.Profile)
+	if err != nil {
+		return nil, err
+	}
+	ast, err := parser.NewParser(po).ParseExpr(text)
+	if err != nil {
+		return constructionRecord(r, []map[string]any{}, err), nil
+	}
+	rawAST := caseAST(ast)
+	var q promql.Query
+	if r.Mode == "range" {
+		q, err = eng.NewRangeQuery(context.Background(), source, opts, text, time.UnixMilli(r.Start),
+			time.UnixMilli(r.End), time.Duration(r.Step)*time.Millisecond)
+	} else {
+		q, err = eng.NewInstantQuery(context.Background(), source, opts, text, time.UnixMilli(r.Time))
+	}
+	if err != nil {
+		return constructionRecord(r, rawAST, err), nil
+	}
+	defer q.Close()
+	stmt := q.Statement().(*parser.EvalStmt)
+	mint, maxt := promql.FindMinMaxTime(stmt)
+	item := map[string]any{"request": r, "raw_ast": rawAST, "prepared_ast": caseAST(stmt.Expr),
+		"header": map[string]any{"start_ms": stmt.Start.UnixMilli(), "end_ms": stmt.End.UnixMilli(),
+			"interval_ns": int64(stmt.Interval), "lookback_ns": int64(stmt.LookbackDelta), "mint": mint, "maxt": maxt}}
+	item["result"] = encodeResult(r.ID, text, q.Exec(context.Background()))
+	item["executed_ast"] = caseAST(stmt.Expr)
+	return item, nil
+}
+
+// runCases answers the cases of a --cases input file. The output is JSON Lines too, each line flushed as it is
+// written: a header row with the provenance, one answer row per request in input order, and an end row with the
+// count. A reader that finds no end row knows the answers are incomplete.
+func runCases(path string, w io.Writer) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	out := bufio.NewWriter(w)
+	encoder := json.NewEncoder(out)
+	emit := func(row any) error {
+		if err := encoder.Encode(row); err != nil {
+			return err
+		}
+		return out.Flush()
+	}
+	header := provenance(casesSchemaVersion)
+	header["op"] = "header"
+	if err := emit(header); err != nil {
+		return err
+	}
+	in := bufio.NewReader(f)
+	var current *caseDatasetRow
+	declared := map[string]bool{}
+	count := 0
+	for number := 1; ; number++ {
+		line, err := in.ReadBytes('\n')
+		if err == io.EOF {
+			if len(line) != 0 {
+				return fmt.Errorf("line %d: the input ends without a newline", number)
+			}
+			break
+		}
+		if err != nil {
+			return err
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(line, &fields); err != nil {
+			return fmt.Errorf("line %d: %w", number, err)
+		}
+		var op string
+		if err := json.Unmarshal(fields["op"], &op); err != nil {
+			return fmt.Errorf("line %d: no op", number)
+		}
+		switch op {
+		case "dataset":
+			row := &caseDatasetRow{}
+			if !sameKeys(fields, "op", "dataset_id", "dataset", "faults") {
+				return fmt.Errorf("line %d: a dataset row has the fields op, dataset_id, dataset and faults", number)
+			}
+			if err := decodeStrict(line, row); err != nil {
+				return fmt.Errorf("line %d: %w", number, err)
+			}
+			if row.DatasetID == "" || declared[row.DatasetID] {
+				return fmt.Errorf("line %d: empty or repeated dataset id %q", number, row.DatasetID)
+			}
+			if err := row.Dataset.Validate(); err != nil {
+				return fmt.Errorf("line %d: %w", number, err)
+			}
+			declared[row.DatasetID] = true
+			current = row
+		case "request":
+			var row caseRequestRow
+			if !sameKeys(fields, "op", "dataset_id", "request") {
+				return fmt.Errorf("line %d: a request row has the fields op, dataset_id and request", number)
+			}
+			if err := decodeStrict(line, &row); err != nil {
+				return fmt.Errorf("line %d: %w", number, err)
+			}
+			if current == nil || row.DatasetID != current.DatasetID {
+				return fmt.Errorf("line %d: request %q names dataset %q, which is not the current dataset",
+					number, row.Request.ID, row.DatasetID)
+			}
+			item, err := answerCase(row.Request, current.Dataset, current.Faults)
+			if err != nil {
+				return fmt.Errorf("line %d: %w", number, err)
+			}
+			if err := emit(item); err != nil {
+				return err
+			}
+			count++
+		default:
+			return fmt.Errorf("line %d: unknown op %q", number, op)
+		}
+	}
+	return emit(map[string]any{"op": "end", "cases": count})
 }

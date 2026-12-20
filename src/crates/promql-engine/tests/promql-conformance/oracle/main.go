@@ -169,10 +169,17 @@ func readJSON(path string, v any) error {
 	return nil
 }
 
-func envelope(field string, value any) map[string]any {
-	return map[string]any{"schema_version": schemaVersion, "reference": referenceModule, "commit": referenceCommit,
+// provenance names the reference and the Go build that answer, with the version of the output's format.
+func provenance(version int) map[string]any {
+	return map[string]any{"schema_version": version, "reference": referenceModule, "commit": referenceCommit,
 		"go_version": runtime.Version(), "go_os": runtime.GOOS, "go_arch": runtime.GOARCH,
-		"unicode_version": unicode.Version, field: value}
+		"unicode_version": unicode.Version}
+}
+
+func envelope(field string, value any) map[string]any {
+	out := provenance(schemaVersion)
+	out[field] = value
+	return out
 }
 
 func catalog() map[string]any {
@@ -248,7 +255,7 @@ func run(args []string) error {
 		return runCases(args[1], os.Stdout)
 	}
 	if len(args) != 2 {
-		return fmt.Errorf("usage: oracle dataset.json requests.json | --analyze requests.json | --cases cases.json")
+		return fmt.Errorf("usage: oracle dataset.json requests.json | --analyze requests.json | --cases cases.jsonl")
 	}
 	var data dataset
 	var requests []request

@@ -11,21 +11,36 @@ from unittest.mock import patch
 from build import directory, scratch_root
 from case_capture import (
     ARTIFACTS,
+    CASES_PROFILE,
     COMMIT,
     PROFILE,
-    candidate_packets,
     capture,
     checked_original,
     load_reference,
     manifest_digest,
+    read_answers,
+    read_inputs,
     sha,
     wire_request,
+    write_input,
 )
+from case_lists import helper_packets
 from query import checked_candidate_packets
 
 
 def empty_result(ident):
     return {"id": ident, "kind": "vector", "rows": [], "warnings": [], "infos": []}
+
+
+def answer(row):
+    return {"request": wire_request(row["request"]), "result": empty_result(row["request"]["id"]), "header": {},
+            "raw_ast": [], "prepared_ast": [], "executed_ast": []}
+
+
+def output_text(answers, cases=None, profile=CASES_PROFILE):
+    """An --cases output: the header row, the answer rows and an end row counting `cases` (default: the answers)."""
+    rows = [profile | {"op": "header"}, *answers, {"op": "end", "cases": len(answers) if cases is None else cases}]
+    return "".join(json.dumps(row) + "\n" for row in rows)
 
 
 class CursorCaptureTests(unittest.TestCase):
@@ -48,22 +63,12 @@ class CursorCaptureTests(unittest.TestCase):
         self.source = {"promql/engine.go": "0" * 64}
         self.task = directory(tempfile.mkdtemp(prefix="cursor-capture-falsification-", dir=scratch_root()))
         self.addCleanup(shutil.rmtree, self.task, True)
-        self.original = PROFILE | {
-            "cases": [
-                {
-                    "request": wire_request(row["request"]),
-                    "result": empty_result(row["request"]["id"]),
-                    "header": {},
-                    "raw_ast": [],
-                    "prepared_ast": [],
-                    "executed_ast": [],
-                }
-                for row in self.inputs
-            ]
-        }
-        for name, value in (("inputs.json", self.inputs), ("source.json", self.source),
-                            ("original.json", self.original)):
+        # The former one-document format, which only stored files still use.
+        self.original = PROFILE | {"cases": [answer(row) for row in self.inputs]}
+        write_input(self.task / "inputs.jsonl", self.inputs)
+        for name, value in (("source.json", self.source), ("order.json", ["case-0", "case-1"])):
             self.write(name, value)
+        (self.task / "original.jsonl").write_text(output_text(self.original["cases"]))
         (self.task / "original.stderr").write_bytes(b"")
         self.oracle = self.task / "oracle"
         self.oracle.write_bytes(b"decoder-only binary fixture")
@@ -84,7 +89,13 @@ class CursorCaptureTests(unittest.TestCase):
         self.write("binding.json", self.binding)
 
     def rebind(self, name, value):
-        self.write(name, value)
+        if name == "inputs.jsonl":
+            (self.task / name).unlink()
+            write_input(self.task / name, value)
+        elif name == "original.jsonl":
+            (self.task / name).write_text(value)
+        else:
+            self.write(name, value)
         self.binding["files"][name] = sha(self.task / name)
         self.flush()
 
@@ -116,7 +127,7 @@ class CursorCaptureTests(unittest.TestCase):
                 self.flush()
                 with self.assertRaises(ValueError):
                     load_reference(self.task)
-        for name in ("unexpected.json", "../original.json", "/original.json"):
+        for name in ("unexpected.json", "../original.jsonl", "/original.jsonl"):
             with self.subTest(extra=name):
                 self.binding = deepcopy(original)
                 self.binding["files"][name] = "0" * 64
@@ -134,9 +145,12 @@ class CursorCaptureTests(unittest.TestCase):
             else:
                 altered[0]["request"]["time_ms"] += 1
             with self.subTest(change=change):
-                self.rebind("inputs.json", altered)
+                self.rebind("inputs.jsonl", altered)
                 with self.assertRaises(ValueError):
                     load_reference(self.task)
+        self.rebind("order.json", ["case-1", "case-0"])
+        with self.assertRaises(ValueError):
+            load_reference(self.task)
 
     def test_answers_bind_the_oracle_that_gave_them(self):
         load_reference(self.task, oracle=self.oracle)
@@ -153,7 +167,7 @@ class CursorCaptureTests(unittest.TestCase):
         failed = deepcopy(self.original)
         failed["cases"][1]["result"] = empty_result("case-1") | {
             "kind": "error", "error": {"phase": "construction", "type": "parse", "message": "YmFk"}}
-        self.rebind("original.json", failed)
+        self.rebind("original.jsonl", output_text(failed["cases"]))
         with self.assertRaisesRegex(ValueError, "case-1 failed to construct"):
             load_reference(self.task)
         _, results = load_reference(self.task, construction_errors=True)
@@ -165,14 +179,23 @@ class CursorCaptureTests(unittest.TestCase):
 
         def oracle(command, stdout, stderr, **options):
             calls.append(command)
-            stdout.write(json.dumps(self.original).encode() + b"\n")
+            stdout.write(output_text(self.original["cases"]).encode())
             return subprocess.CompletedProcess(command, 0)
 
         with patch("case_capture.verify_facade", return_value=self.source):
             task = capture(upstream, self.oracle, self.inputs, process_runner=oracle, parent=self.task)
-        self.assertEqual(calls, [[str(self.oracle.resolve()), "--cases", str(task / "inputs.json")]])
+        self.assertEqual(calls, [[str(self.oracle.resolve()), "--cases", str(task / "inputs.jsonl")]])
         self.assertEqual(sorted(path.name for path in task.iterdir()), sorted({*ARTIFACTS, "binding.json"}))
         self.assertEqual(load_reference(task, self.inputs, oracle=self.oracle)[0], self.inputs)
+        # One dataset row per distinct dataset and faults, each followed by the requests that use it.
+        rows = [json.loads(line) for line in (task / "inputs.jsonl").read_text().splitlines()]
+        self.assertEqual([(row["op"], row["dataset_id"]) for row in rows],
+                         [("dataset", "dataset-0"), ("request", "dataset-0"),
+                          ("dataset", "dataset-1"), ("request", "dataset-1")])
+        repeated = deepcopy(self.inputs) + [deepcopy(self.inputs[0])]
+        with patch("case_capture.verify_facade", return_value=self.source), \
+                self.assertRaisesRegex(ValueError, "same request id"):
+            capture(upstream, self.oracle, repeated, process_runner=oracle, parent=self.task)
 
     def test_rebound_source_profile_counts_and_request_identity_fail(self):
         original = deepcopy(self.binding)
@@ -187,11 +210,20 @@ class CursorCaptureTests(unittest.TestCase):
         self.rebind("source.json", {"promql/engine.go": "1" * 64})
         with self.assertRaises(ValueError):
             load_reference(self.task)
+        self.rebind("source.json", self.source)
+        load_reference(self.task)
         for key in PROFILE:
             changed = deepcopy(self.original)
             changed[key] = "changed"
             with self.subTest(profile=key), self.assertRaises(ValueError):
                 checked_original(changed, self.inputs)
+            self.rebind("original.jsonl", output_text(self.original["cases"], profile=CASES_PROFILE | {key: "x"}))
+            with self.subTest(header=key), self.assertRaisesRegex(ValueError, "profile"):
+                load_reference(self.task)
+        # The other modes' version is not the line format's.
+        self.rebind("original.jsonl", output_text(self.original["cases"], profile=PROFILE))
+        with self.assertRaisesRegex(ValueError, "profile"):
+            load_reference(self.task)
         for field in ("id", "query", "time_ms", "subquery_step_ms"):
             changed = deepcopy(self.original)
             changed["cases"][0]["request"][field] = "changed"
@@ -231,19 +263,22 @@ class CursorPacketTests(unittest.TestCase):
                   {"request": {"id": "seek", "query": "m"}, "dataset": dataset,
                    "faults": {"m": {"message": "seek \"failure\"", "seek_targets": [900], "seek_eof": True}}}]
         before = deepcopy(inputs)
-        groups, rows = candidate_packets(inputs, 17)
-        self.assertEqual(groups, [{"id": "next", "requests": [inputs[0]["request"]]},
-                                  {"id": "seek", "requests": [inputs[1]["request"]]}])
+        # One dataset with two different faults is two helper datasets.
+        groups, rows = helper_packets(inputs, 17)
+        self.assertEqual(groups, [{"id": "dataset-0", "requests": [inputs[0]["request"]]},
+                                  {"id": "dataset-1", "requests": [inputs[1]["request"]]}])
         self.assertEqual(
             rows[0],
-            {"op": "dataset", "dataset_id": "next", "page_size": 17, "dataset": dataset, "faults": inputs[0]["faults"]},
+            {"op": "dataset", "dataset_id": "dataset-0", "page_size": 17, "dataset": dataset,
+             "faults": inputs[0]["faults"]},
         )
         self.assertEqual(
             rows[2],
-            {"op": "dataset", "dataset_id": "seek", "page_size": 17, "dataset": dataset, "faults": inputs[1]["faults"]},
+            {"op": "dataset", "dataset_id": "dataset-1", "page_size": 17, "dataset": dataset,
+             "faults": inputs[1]["faults"]},
         )
-        self.assertEqual(rows[1], {"id": "next", "expression": "6d", "dataset_id": "next"})
-        self.assertEqual(rows[3], {"id": "seek", "expression": "6d", "dataset_id": "seek"})
+        self.assertEqual(rows[1], {"id": "next", "expression": "6d", "dataset_id": "dataset-0"})
+        self.assertEqual(rows[3], {"id": "seek", "expression": "6d", "dataset_id": "dataset-1"})
         self.assertEqual(inputs, before)
 
     def test_lost_reordered_misidentified_and_unsupported_packets_fail(self):
@@ -253,3 +288,66 @@ class CursorPacketTests(unittest.TestCase):
                      [self.responses[0], {"id": "case-0", "result": empty_result("case-1")}, *self.responses[2:]]):
             with self.subTest(rows=rows), self.assertRaises(ValueError):
                 checked_candidate_packets(rows, self.groups, "cursor")
+
+
+class AnswerStreamTests(unittest.TestCase):
+    """read_answers: the --cases output is complete only with its end row, and answers return in the caller's order."""
+
+    def setUp(self):
+        self.task = directory(tempfile.mkdtemp(prefix="cases-output-falsification-", dir=scratch_root()))
+        self.addCleanup(shutil.rmtree, self.task, True)
+        one, two = {"schema_version": 1, "series": []}, {"schema_version": 1, "series": [{"labels": [], "points": []}]}
+        # Two datasets alternate; the second "one" is an equal copy, so it shares the first one's dataset row.
+        self.inputs = [{"request": {"id": ident, "query": "m", "profile": "server-default", "mode": "instant"},
+                        "dataset": dataset, "faults": {}}
+                       for ident, dataset in (("a", one), ("b", two), ("c", deepcopy(one)), ("d", two))]
+        self.order = write_input(self.task / "inputs.jsonl", self.inputs)
+
+    def read(self, text, **options):
+        (self.task / "original.jsonl").write_text(text)
+        return read_answers(self.task / "original.jsonl", self.inputs, self.order, **options)
+
+    def test_answers_return_in_the_callers_order_although_the_file_groups_them(self):
+        self.assertEqual(self.order, [0, 2, 1, 3])
+        rows = [json.loads(line) for line in (self.task / "inputs.jsonl").read_text().splitlines()]
+        self.assertEqual([row.get("request", {}).get("id", row["op"]) for row in rows],
+                         ["dataset", "a", "c", "dataset", "b", "d"])
+        answers = [answer(self.inputs[index]) for index in self.order]
+        results = self.read(output_text(answers))["results"]
+        self.assertEqual([result["id"] for result in results], ["a", "b", "c", "d"])
+        with self.assertRaisesRegex(ValueError, "identity"):
+            # Answers in the caller's order do not match a file that asked in groups.
+            self.read(output_text([answer(row) for row in self.inputs]))
+
+    def test_an_output_without_its_end_row_or_with_another_count_is_incomplete(self):
+        answers = [answer(self.inputs[index]) for index in self.order]
+        text = output_text(answers)
+        for name, changed in (("no end row", text[:text.rindex('{"op": "end"')]),
+                              ("cut in a line", text[:-3]),
+                              ("one answer short", output_text(answers[:-1])),
+                              ("one answer short, counted", output_text(answers[:-1], cases=3)),
+                              ("end counts more", output_text(answers, cases=5)),
+                              ("end counts fewer", output_text(answers, cases=3)),
+                              ("count is not an integer", output_text(answers, cases=4.0)),
+                              ("rows after the end", text + text.splitlines(keepends=True)[1]),
+                              ("empty", ""),
+                              ("header only", text.splitlines(keepends=True)[0])):
+            with self.subTest(name), self.assertRaises(ValueError):
+                self.read(changed)
+
+    def test_zero_cases(self):
+        self.inputs, self.order = [], write_input(self.task / "empty.jsonl", [])
+        self.assertEqual((self.task / "empty.jsonl").read_bytes(), b"")
+        self.assertEqual(self.read(output_text([]))["results"], [])
+        with self.assertRaises(ValueError):
+            self.read(output_text([], cases=1))
+
+    def test_a_capture_reads_back_its_cases_in_the_given_order_with_shared_datasets(self):
+        (self.task / "order.json").write_text(json.dumps([row["request"]["id"] for row in self.inputs]))
+        cases = read_inputs(self.task)
+        self.assertEqual(cases, self.inputs)
+        self.assertIs(cases[0]["dataset"], cases[2]["dataset"])
+        self.assertIs(cases[1]["dataset"], cases[3]["dataset"])
+        (self.task / "order.json").write_text(json.dumps(["a", "b", "c"]))
+        with self.assertRaises(ValueError):
+            read_inputs(self.task)
