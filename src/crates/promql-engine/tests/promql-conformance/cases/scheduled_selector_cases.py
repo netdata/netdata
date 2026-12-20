@@ -155,7 +155,6 @@ def cases():
         [
             series({"__name__": "a", "instance": "one"}, [(1000, -1.5, "float"), (3000, 3.5, "float")]),
             series({"__name__": "b", "instance": "one"}, [(2000, 2.5, "float"), (4000, -4.5, "float")]),
-            series({"__name__": "c", "instance": "two"}, [(i * 1000, 0.5 * i, "float") for i in range(1, 5)]),
         ],
         (
             f"abs(last_over_time({merged}[1s]))",

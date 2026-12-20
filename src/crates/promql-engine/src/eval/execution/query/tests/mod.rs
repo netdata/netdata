@@ -7680,6 +7680,13 @@ fn fused_maps_over_a_label_keeping_window_check_and_merge_like_their_own_steps()
             value: SampleValue::Float(index as f64 + 1.0),
         }
     }
+    fn small_a(index: usize) -> Sample {
+        Sample {
+            time_ms: index as i64 * 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(1.0),
+        }
+    }
     let provider = |page, a: fn(usize) -> Sample| {
         let mut provider = FixtureProvider::new(7, page, 2);
         for (member, name) in provider.series.iter_mut().zip([b"a", b"b"]) {
@@ -7761,7 +7768,8 @@ fn fused_maps_over_a_label_keeping_window_check_and_merge_like_their_own_steps()
                 every_a as fn(usize) -> Sample,
                 true,
             ),
-            (format!("{window} > 6.5"), false, every_a, true),
+            // abs(b) = 3 alone passes the filter: the duplicate of abs at 1s still fails.
+            (format!("{window} > 2"), false, small_a, true),
             // Members at disjoint steps: one matrix with equal labels.
             (
                 r#"max_over_time({__name__=~"a|b"}[1s]) > 100"#.to_string(),
