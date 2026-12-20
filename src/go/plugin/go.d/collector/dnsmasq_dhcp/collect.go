@@ -50,20 +50,17 @@ func (c *Collector) refresh(ctx context.Context) error {
 		return err
 	}
 
-	f, err := openRegularFile(c.LeasesPath)
+	f, fi, err := openRegularFile(c.LeasesPath)
 	if err != nil {
 		return fmt.Errorf("read lease file: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 
-	fi, err := f.Stat()
-	if err != nil {
-		return fmt.Errorf("read lease file: %w", err)
-	}
-
 	c.rereadConfigWhenDue(time.Now())
 
-	if c.countedModTime.Equal(fi.ModTime()) {
+	// Dnsmasq rewrites the lease file in place, truncating it first, and both steps can get the same coarse
+	// modification time. The size tells a file read between them from the rewritten one.
+	if c.countedModTime.Equal(fi.ModTime()) && c.countedSize == fi.Size() {
 		return ctx.Err()
 	}
 
@@ -73,6 +70,7 @@ func (c *Collector) refresh(ctx context.Context) error {
 	}
 	c.countAllocations(leases)
 	c.countedModTime = fi.ModTime()
+	c.countedSize = fi.Size()
 
 	return ctx.Err()
 }

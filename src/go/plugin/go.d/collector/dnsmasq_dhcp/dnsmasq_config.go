@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -159,7 +160,7 @@ func (cf *configFile) values(key string) []string {
 }
 
 func readConfigFile(path string) (*configFile, error) {
-	f, err := openRegularFile(path)
+	f, _, err := openRegularFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -200,27 +201,21 @@ func parseConfigLine(line string) (configOption, bool) {
 	}, true
 }
 
-func openRegularFile(path string) (f *os.File, err error) {
-	defer func() {
-		if err != nil && f != nil {
-			_ = f.Close()
-		}
-	}()
-
-	f, err = os.Open(path)
+func openRegularFile(path string) (*os.File, fs.FileInfo, error) {
+	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	fi, err := f.Stat()
+	if err == nil && !fi.Mode().IsRegular() {
+		err = fmt.Errorf("'%s' is not a regular file", path)
+	}
 	if err != nil {
-		return nil, err
+		_ = f.Close()
+		return nil, nil, err
 	}
-
-	if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("'%s' is not a regular file", path)
-	}
-	return f, nil
+	return f, fi, nil
 }
 
 func findConfigFiles(confPath, confDir string) []*configFile {

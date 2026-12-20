@@ -229,6 +229,38 @@ func TestCollector_StaticHostWithLease(t *testing.T) {
 	}, got)
 }
 
+func TestCollector_LeaseRewriteWithSameModTime(t *testing.T) {
+	// Dnsmasq rewrites its lease file in place, truncating it first, and both steps can get the same coarse
+	// modification time. A count taken from the truncated file must not outlive the rewrite.
+	c := newFileCollector(t, testRange, "")
+	require.NoError(t, c.Check(t.Context()))
+	truncated, err := os.Stat(c.LeasesPath)
+	require.NoError(t, err)
+
+	require.NoError(t, os.WriteFile(c.LeasesPath, []byte(testLease), 0600))
+	require.NoError(t, os.Chtimes(c.LeasesPath, truncated.ModTime(), truncated.ModTime()))
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Equal(t, float64(1), got[`dhcp_range_allocated_leases{dhcp_range="192.0.2.1-192.0.2.3"}`])
+}
+
+func TestCollector_RejectedLeaseFileIsClosed(t *testing.T) {
+	c := New()
+	c.LeasesPath = t.TempDir()
+	require.NoError(t, c.Init(t.Context()))
+	openFiles := func() int {
+		entries, err := os.ReadDir("/proc/self/fd")
+		require.NoError(t, err)
+		return len(entries)
+	}
+
+	before := openFiles()
+	for range 3 {
+		require.ErrorContains(t, c.Check(t.Context()), "is not a regular file")
+	}
+	assert.Equal(t, before, openFiles())
+}
+
 func TestCollector_RangeRemoval(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newFileCollector(t, testRange, testLease)
