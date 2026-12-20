@@ -92,6 +92,58 @@ impl Publication {
     }
 }
 
+// Go's rangeEval keys its output by labels, so ordinals with equal final labels are one series.
+// The map that owns those labels already holds them in collision classes. A class publishes
+// under its lowest ordinal: that first inserted member is the only one a growing roster can
+// publish before the class exists, so the ID holds from the first point.
+struct ClassSeries {
+    chain: Option<usize>,
+    node: usize,
+    first: Option<AccountedVec<usize>>,
+}
+
+impl ClassSeries {
+    fn id<'r, 'q, Q: QueryProvider>(
+        &mut self,
+        owner: &GraphRun<'r, 'q, Q>,
+        runs: &Runs<'r, 'q, Q>,
+        ordinal: usize,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<usize, ExecutionError> {
+        let owner = self.chain.map_or(owner, |id| {
+            runs[id].as_ref().expect("bare subquery producer")
+        });
+        let RuntimeState::Map(state) = &owner.states[self.node] else {
+            return Err(ExecutionError::Internal);
+        };
+        let Some(classes) = state.labels.as_ref().and_then(MapLabels::collision_classes) else {
+            return Ok(ordinal);
+        };
+        let Some(class) = classes.class_of(ordinal) else {
+            return Ok(ordinal);
+        };
+        let first = self
+            .first
+            .get_or_insert_with(|| AccountedVec::new(account, MemoryKind::Workspace));
+        if first.len() <= class {
+            // Classes only grow by appended ordinals; earlier entries stay valid.
+            let known = first.len();
+            first.resize(classes.stamps.len(), usize::MAX);
+            for (member, &member_class) in classes.by_ordinal.iter().enumerate() {
+                control.check()?;
+                if member_class != usize::MAX
+                    && member_class >= known
+                    && first[member_class] == usize::MAX
+                {
+                    first[member_class] = member;
+                }
+            }
+        }
+        Ok(first[class])
+    }
+}
+
 pub(in crate::eval::execution) struct ChainResources {
     pub(super) operand: usize,
     pub(super) expansion_failed: bool,
@@ -822,9 +874,11 @@ where
                         Operation::Info => RuntimeState::Info(info::State::new(account)),
                         Operation::Map(_) => RuntimeState::Map(MapState::new(
                             node.fixed,
+                            // Delayed removal keeps each name through the operator; the root's
+                            // cleanup merges equal labels and checks each value lane.
                             compiled.options.delayed_name_removal
                                 && (map_grid.start_ms == map_grid.end_ms
-                                    || (!nested && index == *root && *fixed))
+                                    || (!nested && index == *root))
                                 && (selection_labels
                                     .as_ref()
                                     .is_none_or(|labels| labels.selector_clock.is_some())
@@ -1603,6 +1657,29 @@ where
         ))
     }
 
+    /// The map whose own label table gives the root's final labels, through nodes that pass
+    /// their input's ordinals and labels on unchanged.
+    fn identity_map(&self, runs: &Runs<'r, 'q, Q>) -> Option<(Option<usize>, usize)> {
+        let (mut owner, mut chain, mut index) = (self, None, self.root);
+        loop {
+            match owner.states.get(index)? {
+                RuntimeState::Map(state) => match state.labels.as_ref()? {
+                    MapLabels::Forward => {}
+                    labels => return labels.collision_classes().map(|_| (chain, index)),
+                },
+                RuntimeState::Rule(state) if state.forwards_ordinals() => {}
+                RuntimeState::Subquery(state) => {
+                    let id = state.bare_child()?;
+                    owner = runs[id].as_ref()?;
+                    (chain, index) = (Some(id), owner.root);
+                    continue;
+                }
+                _ => return None,
+            }
+            index = *owner.nodes[index].children.first()?;
+        }
+    }
+
     pub(in crate::eval::execution) fn mark_may_change(&self, runs: &Runs<'r, 'q, Q>) -> bool {
         self.mark_at_may_change(runs, self.root)
     }
@@ -1819,6 +1896,16 @@ where
         // A stored projection is fixed for the roster. Remember only a dense
         // prefix of delivered IDs. Holes cost a repeat projection, never a bitmap.
         let reuse_labels = source_labels.is_some() && sink.retains_series_labels();
+        // Other merges own their identities; this one serves roots that publish source ordinals.
+        // One tick has no later step to join, and its duplicates already failed.
+        let mut merge_classes = !delayed
+            && self.run.plan.first < self.run.plan.last
+            && !ordinal_major
+            && publication.is_none()
+            && provisional.is_none()
+            && source_labels.is_none()
+            && !computed_window;
+        let mut class_series: Option<ClassSeries> = None;
         let mut delivered = 0;
         let snapshots = ctx.catalog.query().needs_row_snapshots();
         let mut tick = Some(self.run.plan.first);
@@ -1946,8 +2033,24 @@ where
                                 (sample.ordinal, labels)
                             }
                         } else {
+                            if merge_classes {
+                                // Labels exist once a sample does, also in a bare subquery.
+                                merge_classes = false;
+                                class_series =
+                                    self.identity_map(runs).map(|(chain, node)| ClassSeries {
+                                        chain,
+                                        node,
+                                        first: None,
+                                    });
+                            }
+                            let id = match &mut class_series {
+                                Some(classes) => {
+                                    classes.id(self, runs, sample.ordinal, control, account)?
+                                }
+                                None => sample.ordinal,
+                            };
                             owned_labels = self.labels(runs, sample.ordinal, control, account)?;
-                            (sample.ordinal, &owned_labels)
+                            (id, &owned_labels)
                         };
                         emit_series_point(
                             sink,

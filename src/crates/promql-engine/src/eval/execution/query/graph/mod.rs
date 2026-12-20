@@ -1284,6 +1284,15 @@ impl CollisionState {
         !self.stamps.is_empty()
     }
 
+    /// The class of `ordinal`, when another ordinal has the same labels.
+    fn class_of(&self, ordinal: usize) -> Option<usize> {
+        self.by_ordinal
+            .get(ordinal)
+            .copied()
+            .filter(|_| self.has_collisions())
+            .filter(|class| *class != usize::MAX)
+    }
+
     fn begin(&mut self) {
         if self.stamps.is_empty() {
             return;

@@ -7416,6 +7416,232 @@ fn direct_label_merges_and_negation_join_disjoint_points_and_finish_the_child_on
 }
 
 #[test]
+fn series_with_equal_output_labels_at_different_steps_form_one_series() {
+    // engine.go:1597-1610 keys rangeEval output by labels: a later step appends to the
+    // series, the same step fails. Delayed cleanup merges each value lane (4345-4398).
+    // Expected values: Prometheus v0.315.0 through the conformance oracle.
+    fn alternate_a(index: usize) -> Sample {
+        let value = if index % 2 == 0 {
+            index as f64 + 1.0
+        } else {
+            f64::from_bits(STALE_NAN_BITS)
+        };
+        Sample {
+            time_ms: index as i64 * 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(value),
+        }
+    }
+    fn alternate_b(index: usize) -> Sample {
+        let value = if index % 2 == 0 {
+            -(index as f64 + 3.0)
+        } else {
+            f64::from_bits(STALE_NAN_BITS)
+        };
+        Sample {
+            time_ms: (index as i64 + 1) * 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(value),
+        }
+    }
+    fn every_a(index: usize) -> Sample {
+        Sample {
+            time_ms: index as i64 * 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(index as f64 + 1.0),
+        }
+    }
+    fn every_b_histogram(index: usize) -> Sample {
+        Sample {
+            time_ms: index as i64 * 1000,
+            start_time_ms: 0,
+            value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+                zero_threshold: 0.001,
+                zero_count: 1.0,
+                count: 1.0,
+                sum: -(index as f64 + 2.0),
+                ..Default::default()
+            }),
+        }
+    }
+    let provider = |page, a: fn(usize) -> Sample, b: fn(usize) -> Sample, b_count| {
+        let mut provider = FixtureProvider::new(7, page, 2);
+        for (member, name) in provider.series.iter_mut().zip([b"a", b"b"]) {
+            member.labels = vec![
+                (b"__name__".to_vec(), name.to_vec()),
+                (b"instance".to_vec(), b"one".to_vec()),
+                (b"job".to_vec(), b"j".to_vec()),
+            ];
+        }
+        provider.series[0].source.sample = a;
+        provider.series[1].source.sample = b;
+        provider.series[1].source.count = b_count;
+        provider
+    };
+    let abs = [1.0_f64, 3.0, 3.0, 5.0, 5.0, 7.0, 7.0];
+    let scaled = [1.0_f64, -3.0, 3.0, -5.0, 5.0, -7.0, 7.0];
+    let negated = [3.0_f64, -3.0, 5.0, -5.0, 7.0, -7.0];
+    let selector = r#"{__name__=~"a|b"}"#;
+    let control = Control::default();
+    let engine = Engine::default();
+    for page in [1, 17, 1024] {
+        for delayed in [false, true] {
+            let options = EngineOptions {
+                delayed_name_removal: delayed,
+                lookback_ms: 300_000,
+                ..Default::default()
+            };
+            for (expression, request, first, values) in [
+                (
+                    format!("abs({selector})"),
+                    range(0, 6000, 1000),
+                    0,
+                    &abs[..],
+                ),
+                (
+                    format!("{selector}*1"),
+                    range(0, 6000, 1000),
+                    0,
+                    &scaled[..],
+                ),
+                (
+                    format!("{selector}>bool 0"),
+                    range(0, 6000, 1000),
+                    0,
+                    &[1.0_f64, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0][..],
+                ),
+                (
+                    format!("topk(1,abs({selector}))"),
+                    range(0, 6000, 1000),
+                    0,
+                    &abs[..],
+                ),
+                (
+                    format!("sort(abs({selector}))"),
+                    range(0, 6000, 1000),
+                    0,
+                    &abs[..],
+                ),
+                (
+                    format!("(abs({selector}))[6s:1s]"),
+                    QueryRequest::Instant { time_ms: 6000 },
+                    1000,
+                    &abs[1..],
+                ),
+                (
+                    format!("(-{selector})[6s:1s]"),
+                    QueryRequest::Instant { time_ms: 6000 },
+                    1000,
+                    &negated[..],
+                ),
+            ] {
+                if delayed && first != 0 {
+                    // Only the default profile's bare subquery was checked against the oracle.
+                    continue;
+                }
+                let query = engine
+                    .compile(expression.as_bytes(), options, &control)
+                    .unwrap();
+                let members = provider(page, alternate_a, alternate_b, 6);
+                let (answer, observations, account) =
+                    collect_with_account(&query, &members, request);
+                let [series] = &answer.series[..] else {
+                    panic!(
+                        "{expression}/{page}/{delayed}: one series, got {}",
+                        answer.series.len()
+                    )
+                };
+                assert_eq!(
+                    series
+                        .labels
+                        .0
+                        .iter()
+                        .map(|l| (&*l.name, &*l.value))
+                        .collect::<Vec<_>>(),
+                    [(&b"instance"[..], &b"one"[..]), (b"job", b"j")],
+                    "{expression}"
+                );
+                let expected: Vec<_> = (first..)
+                    .step_by(1000)
+                    .zip(values)
+                    .map(|(time, value)| (time, value.to_bits()))
+                    .collect();
+                assert_eq!(floats(series), expected, "{expression}/{page}/{delayed}");
+                assert_eq!(
+                    observations.statistics.samples.total_queryable_samples,
+                    values.len() as u64,
+                    "{expression}/{page}/{delayed}"
+                );
+                drop(answer);
+                account.snapshot().assert_memory_released();
+                members.assert_closed();
+            }
+            // The same labels at one step are an error, as in Go.
+            let query = engine
+                .compile(format!("abs({selector})").as_bytes(), options, &control)
+                .unwrap();
+            let members = provider(page, every_a, alternate_b, 6);
+            let report = query.collect_reported(&members, range(0, 6000, 1000), &control);
+            assert!(
+                matches!(
+                    report.result,
+                    Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+                        "vector cannot contain metrics with the same labelset"
+                    )))
+                ),
+                "{page}/{delayed}: {:?}",
+                report.result
+            );
+            members.assert_closed();
+        }
+        // Delayed cleanup keeps a float and a histogram of one step in their own lanes.
+        let query = engine
+            .compile(
+                format!("{selector}*1").as_bytes(),
+                EngineOptions {
+                    delayed_name_removal: true,
+                    lookback_ms: 300_000,
+                    ..Default::default()
+                },
+                &control,
+            )
+            .unwrap();
+        let members = provider(page, every_a, every_b_histogram, 7);
+        let (answer, _, account) = collect_with_account(&query, &members, range(0, 6000, 1000));
+        let [series] = &answer.series[..] else {
+            panic!(
+                "page {page}: one series with two lanes, got {}",
+                answer.series.len()
+            )
+        };
+        let mut lanes: Vec<_> = series
+            .points
+            .iter()
+            .map(|point| match point.value.as_ref() {
+                SampleValueRef::Float(value) => (point.time_ms, 0, value.to_bits()),
+                SampleValueRef::FloatHistogram(value) => (point.time_ms, 1, value.sum.to_bits()),
+                SampleValueRef::IntegerHistogram(_) => panic!("float histogram output"),
+            })
+            .collect();
+        lanes.sort_unstable();
+        let expected: Vec<_> = (0..7)
+            .flat_map(|step| {
+                let time = step * 1000;
+                [
+                    (time, 0, (step as f64 + 1.0).to_bits()),
+                    (time, 1, (-(step as f64) - 2.0).to_bits()),
+                ]
+            })
+            .collect();
+        assert_eq!(lanes, expected, "page {page}");
+        drop(answer);
+        account.snapshot().assert_memory_released();
+        members.assert_closed();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn instant_info_uses_source_time_and_preserves_or_drops_the_base_name() {
     let control = Control::default();
     let engine = Engine::default();
