@@ -149,46 +149,17 @@ func (p *faultIterator) Err() error {
 	return err
 }
 
-func caseAST(e parser.Expr) []map[string]any {
-	out := []map[string]any{}
-	parser.Inspect(e, func(n parser.Node, path []parser.Node) error {
-		if n == nil {
-			return nil
-		}
-		parents := []string{}
-		for _, p := range path {
-			parents = append(parents, fmt.Sprintf("%T", p))
-		}
-		item := map[string]any{"type": fmt.Sprintf("%T", n), "parents": parents, "text": n.String()}
-		switch x := n.(type) {
-		case *parser.VectorSelector:
-			item["timestamp_ms"] = x.Timestamp
-			item["start_or_end"] = x.StartOrEnd.String()
-			item["original_offset_ns"] = int64(x.OriginalOffset)
-		case *parser.AggregateExpr:
-			item["grouping"] = x.Grouping
-			item["without"] = x.Without
-		case *parser.SubqueryExpr:
-			item["timestamp_ms"] = x.Timestamp
-			item["range_ns"] = int64(x.Range)
-			item["step_ns"] = int64(x.Step)
-		}
-		out = append(out, item)
-		return nil
-	})
-	return out
-}
-
 // A query that fails to parse or to construct has no prepared or evaluated scope; its error is its answer.
-func constructionRecord(r request, raw []map[string]any, err error) map[string]any {
+func constructionRecord(r request, err error) map[string]any {
 	value := result{ID: r.ID, Kind: "error", Rows: []series{}, Warnings: [][]byte{}, Infos: [][]byte{},
 		Error: encodeError("construction", err)}
-	return map[string]any{"request": r, "result": value, "raw_ast": raw,
-		"prepared_ast": []map[string]any{}, "executed_ast": []map[string]any{}, "header": map[string]any{}}
+	return map[string]any{"request": r, "result": value}
 }
 
 // casesSchemaVersion versions the --cases input and output rows; the other modes keep wire.SchemaVersion.
-const casesSchemaVersion = 2
+// Version 3 answer rows carry only the echoed request and its result: nothing compared the syntax trees and the
+// evaluation header that version 2 also wrote, and they were most of the output's bytes.
+const casesSchemaVersion = 3
 
 // The --cases input is JSON Lines. A dataset row declares the current dataset and its storage faults; the request
 // rows after it name that dataset. Only the current dataset is held, so memory does not grow with the cases.
@@ -250,11 +221,10 @@ func answerCase(r request, d dataset, faults map[string]caseFault) (map[string]a
 	if err != nil {
 		return nil, err
 	}
-	ast, err := parser.NewParser(po).ParseExpr(text)
-	if err != nil {
-		return constructionRecord(r, []map[string]any{}, err), nil
+	// The parser's own error is the answer of an expression that does not parse.
+	if _, err := parser.NewParser(po).ParseExpr(text); err != nil {
+		return constructionRecord(r, err), nil
 	}
-	rawAST := caseAST(ast)
 	var q promql.Query
 	if r.Mode == "range" {
 		q, err = eng.NewRangeQuery(context.Background(), source, opts, text, time.UnixMilli(r.Start),
@@ -263,17 +233,10 @@ func answerCase(r request, d dataset, faults map[string]caseFault) (map[string]a
 		q, err = eng.NewInstantQuery(context.Background(), source, opts, text, time.UnixMilli(r.Time))
 	}
 	if err != nil {
-		return constructionRecord(r, rawAST, err), nil
+		return constructionRecord(r, err), nil
 	}
 	defer q.Close()
-	stmt := q.Statement().(*parser.EvalStmt)
-	mint, maxt := promql.FindMinMaxTime(stmt)
-	item := map[string]any{"request": r, "raw_ast": rawAST, "prepared_ast": caseAST(stmt.Expr),
-		"header": map[string]any{"start_ms": stmt.Start.UnixMilli(), "end_ms": stmt.End.UnixMilli(),
-			"interval_ns": int64(stmt.Interval), "lookback_ns": int64(stmt.LookbackDelta), "mint": mint, "maxt": maxt}}
-	item["result"] = encodeResult(r.ID, text, q.Exec(context.Background()))
-	item["executed_ast"] = caseAST(stmt.Expr)
-	return item, nil
+	return map[string]any{"request": r, "result": encodeResult(r.ID, text, q.Exec(context.Background()))}, nil
 }
 
 // runCases answers the cases of a --cases input file. The output is JSON Lines too, each line flushed as it is

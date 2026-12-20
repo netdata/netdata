@@ -28,8 +28,13 @@ PROFILE = {
     "unicode_version": "17.0.0",
 }
 # The header row of the --cases output: the oracle's provenance, with the version of the line format.
-CASES_PROFILE = PROFILE | {"schema_version": 2}
-ANSWER_FIELDS = {"request", "result", "header", "raw_ast", "prepared_ast", "executed_ast"}
+CASES_PROFILE = PROFILE | {"schema_version": 3}
+# An answer row of the --cases output: the echoed request and its result.
+ANSWER_FIELDS = {"request", "result"}
+# An answer of the former one-document format, which stored files keep, also has the query's syntax trees and the
+# evaluation header. Nothing compares them; only their types are checked.
+STORED_SYNTAX_TREES = ("raw_ast", "prepared_ast", "executed_ast")
+STORED_ANSWER_FIELDS = ANSWER_FIELDS | {"header", *STORED_SYNTAX_TREES}
 
 
 def sha(path):
@@ -132,11 +137,6 @@ def checked_answer(row, source, construction_errors=False):
         )
         or type(row["result"]) is not dict
         or row["result"].get("id") != source["request"]["id"]
-        or any(
-            type(row[key]) is not list
-            for key in ("raw_ast", "prepared_ast", "executed_ast")
-        )
-        or type(row["header"]) is not dict
     ):
         raise ValueError(
             "original cursor request, identity or phase evidence changed"
@@ -178,7 +178,7 @@ def read_answers(path, rows, order, *, construction_errors=False, result_validat
     """The oracle's answers in the --cases output file `path`, as {schema_version, results} in the order of `rows`.
 
     `order` lists the positions of `rows` in the order the input file asked them (write_input). Only the results are
-    kept; the other fields of an answer are checked and dropped. A file without its end row, or with an end row
+    kept; the echoed request of an answer is checked and dropped. A file without its end row, or with an end row
     that counts other cases, is incomplete and refused.
     """
     results = [None] * len(rows)
@@ -209,8 +209,20 @@ def checked_original(document, inputs, *, construction_errors=False, result_vali
     _checked_profile(document, PROFILE, {"cases"})
     if type(document["cases"]) is not list or len(document["cases"]) != len(inputs):
         raise ValueError("original cursor profile or result roster changed")
-    return _validated([checked_answer(row, source, construction_errors)
+    return _validated([checked_answer(_stored_answer(row), source, construction_errors)
                        for source, row in zip(inputs, document["cases"], strict=True)], result_validator)
+
+
+def _stored_answer(row):
+    """The request and result of an answer in the former format, after checking the fields only it has."""
+    if (
+        type(row) is not dict
+        or row.keys() != STORED_ANSWER_FIELDS
+        or any(type(row[key]) is not list for key in STORED_SYNTAX_TREES)
+        or type(row["header"]) is not dict
+    ):
+        raise ValueError("original cursor request, identity or phase evidence changed")
+    return {key: row[key] for key in ANSWER_FIELDS}
 
 
 def _same_input(path, rows):

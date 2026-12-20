@@ -16,12 +16,8 @@ import (
 )
 
 type caseRecord struct {
-	Request     request          `json:"request"`
-	Result      result           `json:"result"`
-	Header      map[string]any   `json:"header"`
-	RawAST      []map[string]any `json:"raw_ast"`
-	PreparedAST []map[string]any `json:"prepared_ast"`
-	ExecutedAST []map[string]any `json:"executed_ast"`
+	Request request `json:"request"`
+	Result  result  `json:"result"`
 }
 
 // One case of a test: a request with its own dataset and faults.
@@ -136,11 +132,11 @@ func TestCasesRecordConstructionErrorsAsAnswers(t *testing.T) {
 	}
 	parse := records[0]
 	if parse.Result.ID != "parse" || parse.Result.Kind != "error" || parse.Result.Error.Phase != "construction" ||
-		len(parse.RawAST) != 0 || len(parse.PreparedAST) != 0 || len(parse.Header) != 0 {
+		len(parse.Result.Error.ParseErrors) == 0 {
 		t.Fatalf("parse failure: %+v", parse)
 	}
 	ok := records[1]
-	if ok.Result.Kind != "vector" || len(ok.RawAST) != 1 || len(ok.PreparedAST) != 1 || ok.Header["mint"] == nil {
+	if ok.Result.Kind != "vector" {
 		t.Fatalf("plain case: %+v", ok)
 	}
 	unknown.Profile = "no-such-profile"
@@ -179,8 +175,8 @@ func TestCasesRecordQueryConstructionErrors(t *testing.T) {
 	q := instant("m[1m]", 0)
 	q.Mode, q.Start, q.End, q.Step = "range", 0, 60000, 1000
 	record := askCases(t, []queryCase{{q, fixture("m", floatPoint(0, 1)), nil}})[0]
-	if record.Result.Kind != "error" || record.Result.Error.Phase != "construction" || len(record.RawAST) == 0 ||
-		len(record.PreparedAST) != 0 || len(record.ExecutedAST) != 0 || len(record.Header) != 0 {
+	if record.Result.Kind != "error" || record.Result.Error.Phase != "construction" ||
+		len(record.Result.Error.ParseErrors) != 0 {
 		t.Fatalf("construction failure: %+v", record)
 	}
 }

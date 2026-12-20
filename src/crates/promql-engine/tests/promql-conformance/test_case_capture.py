@@ -33,8 +33,12 @@ def empty_result(ident):
 
 
 def answer(row):
-    return {"request": wire_request(row["request"]), "result": empty_result(row["request"]["id"]), "header": {},
-            "raw_ast": [], "prepared_ast": [], "executed_ast": []}
+    return {"request": wire_request(row["request"]), "result": empty_result(row["request"]["id"])}
+
+
+def stored_answer(row):
+    """An answer of the former one-document format, which only stored files still use."""
+    return answer(row) | {"header": {}, "raw_ast": [], "prepared_ast": [], "executed_ast": []}
 
 
 def output_text(answers, cases=None, profile=CASES_PROFILE):
@@ -64,11 +68,12 @@ class CursorCaptureTests(unittest.TestCase):
         self.task = directory(tempfile.mkdtemp(prefix="cursor-capture-falsification-", dir=scratch_root()))
         self.addCleanup(shutil.rmtree, self.task, True)
         # The former one-document format, which only stored files still use.
-        self.original = PROFILE | {"cases": [answer(row) for row in self.inputs]}
+        self.original = PROFILE | {"cases": [stored_answer(row) for row in self.inputs]}
+        self.answers = [answer(row) for row in self.inputs]
         write_input(self.task / "inputs.jsonl", self.inputs)
         for name, value in (("source.json", self.source), ("order.json", ["case-0", "case-1"])):
             self.write(name, value)
-        (self.task / "original.jsonl").write_text(output_text(self.original["cases"]))
+        (self.task / "original.jsonl").write_text(output_text(self.answers))
         (self.task / "original.stderr").write_bytes(b"")
         self.oracle = self.task / "oracle"
         self.oracle.write_bytes(b"decoder-only binary fixture")
@@ -164,10 +169,10 @@ class CursorCaptureTests(unittest.TestCase):
             load_reference(self.task)
 
     def test_construction_errors_count_only_where_the_list_declares_them(self):
-        failed = deepcopy(self.original)
-        failed["cases"][1]["result"] = empty_result("case-1") | {
+        failed = deepcopy(self.answers)
+        failed[1]["result"] = empty_result("case-1") | {
             "kind": "error", "error": {"phase": "construction", "type": "parse", "message": "YmFk"}}
-        self.rebind("original.jsonl", output_text(failed["cases"]))
+        self.rebind("original.jsonl", output_text(failed))
         with self.assertRaisesRegex(ValueError, "case-1 failed to construct"):
             load_reference(self.task)
         _, results = load_reference(self.task, construction_errors=True)
@@ -179,7 +184,7 @@ class CursorCaptureTests(unittest.TestCase):
 
         def oracle(command, stdout, stderr, **options):
             calls.append(command)
-            stdout.write(output_text(self.original["cases"]).encode())
+            stdout.write(output_text(self.answers).encode())
             return subprocess.CompletedProcess(command, 0)
 
         with patch("case_capture.verify_facade", return_value=self.source):
@@ -217,18 +222,36 @@ class CursorCaptureTests(unittest.TestCase):
             changed[key] = "changed"
             with self.subTest(profile=key), self.assertRaises(ValueError):
                 checked_original(changed, self.inputs)
-            self.rebind("original.jsonl", output_text(self.original["cases"], profile=CASES_PROFILE | {key: "x"}))
+            self.rebind("original.jsonl", output_text(self.answers, profile=CASES_PROFILE | {key: "x"}))
             with self.subTest(header=key), self.assertRaisesRegex(ValueError, "profile"):
                 load_reference(self.task)
-        # The other modes' version is not the line format's.
-        self.rebind("original.jsonl", output_text(self.original["cases"], profile=PROFILE))
-        with self.assertRaisesRegex(ValueError, "profile"):
-            load_reference(self.task)
+        # The other modes' version is not the line format's, and neither is version 2, whose answers had more fields.
+        for profile in (PROFILE, CASES_PROFILE | {"schema_version": 2}):
+            self.rebind("original.jsonl", output_text(self.answers, profile=profile))
+            with self.subTest(version=profile["schema_version"]), self.assertRaisesRegex(ValueError, "profile"):
+                load_reference(self.task)
         for field in ("id", "query", "time_ms", "subquery_step_ms"):
             changed = deepcopy(self.original)
             changed["cases"][0]["request"][field] = "changed"
             with self.subTest(request=field), self.assertRaises(ValueError):
                 checked_original(changed, self.inputs)
+
+    def test_answer_rows_hold_request_and_result_while_stored_answers_keep_their_shape(self):
+        # The line format has no syntax trees or header; the former format of the stored files keeps all of them.
+        self.rebind("original.jsonl", output_text([stored_answer(row) for row in self.inputs]))
+        with self.assertRaisesRegex(ValueError, "identity"):
+            load_reference(self.task)
+        self.assertEqual(checked_original(self.original, self.inputs)["results"],
+                         [empty_result("case-0"), empty_result("case-1")])
+        for key, value in (("raw_ast", {}), ("prepared_ast", None), ("executed_ast", "x"), ("header", [])):
+            for change in ("missing", "type"):
+                changed = deepcopy(self.original)
+                if change == "missing":
+                    changed["cases"][0].pop(key)
+                else:
+                    changed["cases"][0][key] = value
+                with self.subTest(key=key, change=change), self.assertRaisesRegex(ValueError, "identity"):
+                    checked_original(changed, self.inputs)
 
     def test_lost_moved_and_incomplete_original_outcomes_fail(self):
         for rows in (self.original["cases"][:-1], self.original["cases"][::-1],
