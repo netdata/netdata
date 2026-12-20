@@ -103,10 +103,12 @@ the engine work between two control checks. The rule is a latency bound and a co
 
 - **Cancellation at every item.** The cancellation flag is checked at every item. On a streaming row an item is a
   point the row delivers or replays (`Row::tick`), a lookup that delivers no point and re-uses the member's held
-  one (`RowScheduledInput::walk` in `src/eval/streaming/scheduled.rs`), or a step of the in-memory quantile sort. Elsewhere
-  it is a `Control::check`, `check_cancelled` or `ControlStride::tick` per item.
-- **The clock once per `CONTROL_STRIDE` items.** The deadline clock is read once per `CONTROL_STRIDE` (1,024) items of
-  a streaming row or of a `ControlStride`: not more often (the cost cap) and not less often (the latency bound). The
+  one (`RowScheduledInput::walk` in `src/eval/streaming/scheduled.rs`), or a step of the in-memory quantile
+  sort. Elsewhere it is a `Control::check`, `check_cancelled` or `ControlStride::tick` per item.
+- **The clock at least once per `CONTROL_STRIDE` items.** The deadline clock is read at least once per
+  `CONTROL_STRIDE` (1,024) items: the latency bound. A streaming row and a `ControlStride` read it exactly once per
+  stride: the cost cap. A per-item `Control::check` reads it at every item; the member loops of `info()`
+  (`src/functions/info/range.rs`) and the rows that drain a group (`src/eval/execution/query/group.rs`) do. The
   full checks at `Row::begin`, at walk entry, before each page and seek, and per output step read it as well. The
   bound counts items, not work units: 1,024 points of a native histogram with 160 buckets are about 1.2 million
   units.
