@@ -90,10 +90,6 @@ def capture(upstream, *, output):
     return task
 
 
-def outcomes(raw, requests):
-    return list(checked_outcomes(raw.splitlines(), requests))
-
-
 def checked_outcomes(lines, requests):
     """The outcomes of the JSON lines `lines`, each checked against its request as it is read."""
     for line, request in zip_longest(lines, requests):

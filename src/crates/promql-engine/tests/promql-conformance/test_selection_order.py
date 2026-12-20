@@ -1,10 +1,16 @@
 """Adversarial checks for ordering identities, source helper returns and heap mutation scope."""
+import io
 import json
 import unittest
 from copy import deepcopy
 
-from selection_order import outcomes
+from selection_order import checked_outcomes
 from selection_order_cases import generate
+
+
+def outcomes(row, requests):
+    """The checked outcomes of an answer file holding the one row `row`, read as the comparison reads its files."""
+    return list(checked_outcomes(io.BytesIO(json.dumps(row).encode() + b"\n"), requests))
 
 
 class SelectionOrderTests(unittest.TestCase):
@@ -24,7 +30,7 @@ class SelectionOrderTests(unittest.TestCase):
         original = {"id": "one", "actual": {"items": [
             {"ordinal": 0, "bits": request["values"][0]}, {"ordinal": 1, "bits": request["values"][1]}],
             "comparisons": 0, "swaps": 0, "trace": "0000000000000000", "result": None}}
-        self.assertEqual(outcomes(json.dumps(original).encode(), [request]), [original])
+        self.assertEqual(outcomes(original, [request]), [original])
         mutations = (lambda row: row.update(id="other"),
                      lambda row: row["actual"]["items"][0].update(ordinal=True),
                      lambda row: row["actual"]["items"][0].update(ordinal=1),
@@ -37,7 +43,7 @@ class SelectionOrderTests(unittest.TestCase):
                 changed = deepcopy(original)
                 mutation(changed)
                 with self.assertRaises(ValueError):
-                    outcomes(json.dumps(changed).encode(), [request])
+                    outcomes(changed, [request])
 
     def test_fix_can_replace_only_one_sample_value(self):
         request = {"id": "one", "action": "fix", "replacement": "3ff0000000000000",
@@ -45,8 +51,8 @@ class SelectionOrderTests(unittest.TestCase):
         original = {"id": "one", "actual": {"items": [
             {"ordinal": 1, "bits": "8000000000000000"}, {"ordinal": 0, "bits": "3ff0000000000000"}],
             "comparisons": 0, "swaps": 0, "trace": "0000000000000000", "result": None}}
-        self.assertEqual(outcomes(json.dumps(original).encode(), [request]), [original])
+        self.assertEqual(outcomes(original, [request]), [original])
         changed = deepcopy(original)
         changed["actual"]["items"][0]["bits"] = request["replacement"]
         with self.assertRaises(ValueError):
-            outcomes(json.dumps(changed).encode(), [request])
+            outcomes(changed, [request])
