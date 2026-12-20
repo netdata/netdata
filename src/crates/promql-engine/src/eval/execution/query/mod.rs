@@ -441,9 +441,25 @@ impl FoldRun<'_> {
         first_label: Option<&[u8]>,
         metric_at: impl Fn(NodeId) -> Result<Bytes<'n>, ExecutionError>,
     ) -> Result<Option<SelectorValue<'v>>, ExecutionError> {
+        let reached =
+            self.value_reaching(ordinal, time, value, units, name, first_label, metric_at)?;
+        Ok(reached.0)
+    }
+
+    /// Also how many fused maps produced a value; `None` when the function produced none.
+    fn value_reaching<'v, 'n>(
+        &mut self,
+        ordinal: usize,
+        time: i64,
+        value: Option<SampleValueRef<'v>>,
+        units: u64,
+        name: &[u8],
+        first_label: Option<&[u8]>,
+        metric_at: impl Fn(NodeId) -> Result<Bytes<'n>, ExecutionError>,
+    ) -> Result<(Option<SelectorValue<'v>>, Option<usize>), ExecutionError> {
         self.credit_input(time, units, value.is_some(), first_label)?;
         let Some(value) = value else {
-            return Ok(None);
+            return Ok((None, None));
         };
         if let Operator::Window(WindowOperator::Rolling(
             RollingOperator::Extrapolated { kind, .. } | RollingOperator::Extended { kind, .. },
@@ -455,22 +471,25 @@ impl FoldRun<'_> {
             self.window_notes(&[Some(AnnotationKind::PossibleNonCounter)], name)?;
         }
         if self.map_effects.is_empty() {
-            return Ok(Some(SelectorValue::Borrowed(value)));
+            return Ok((Some(SelectorValue::Borrowed(value)), Some(0)));
         }
         let point = SampleRef {
             time_ms: time,
             start_time_ms: 0,
             value,
         };
-        Ok(self
-            .map_effects
-            .apply(point.into(), time, ordinal, metric_at)?
-            .map(|result| match result.as_ref() {
+        let (value, reached) =
+            self.map_effects
+                .apply_reaching(point.into(), time, ordinal, metric_at)?;
+        Ok((
+            value.map(|result| match result.as_ref() {
                 SampleValueRef::Float(value) => {
                     SelectorValue::Borrowed(SampleValueRef::Float(value))
                 }
                 _ => result,
-            }))
+            }),
+            Some(reached),
+        ))
     }
 }
 
@@ -504,6 +523,14 @@ impl Plan {
             first: grid.start_ms,
             last: grid.end_ms,
         }
+    }
+
+    /// Whether this leaf's rows carry a name removal: its function drops the name, or it still
+    /// publishes every label (a nested leaf under delayed removal) and a fused map drops it.
+    fn marks_name_drop(&self) -> bool {
+        self.operator.labels() != LabelProjection::All
+            || (self.projection == LabelProjection::All
+                && map_labels(&self.maps, LabelProjection::All, false) != LabelProjection::All)
     }
 
     fn graph_window_maps(&self, delayed: bool) -> bool {

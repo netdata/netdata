@@ -148,6 +148,35 @@ def cases():
             f"abs(sum by(__name__)({merged}))",
         ),
     )
+    # last_over_time and first_over_time keep the labels (engine.go:2314), the maps above check and join them
+    # per step (rangeEval); a filter above cannot hide a duplicate, nor the matrix check of max_over_time (2512).
+    add(
+        "window-merge",
+        [
+            series({"__name__": "a", "instance": "one"}, [(1000, -1.5, "float"), (3000, 3.5, "float")]),
+            series({"__name__": "b", "instance": "one"}, [(2000, 2.5, "float"), (4000, -4.5, "float")]),
+            series({"__name__": "c", "instance": "two"}, [(i * 1000, 0.5 * i, "float") for i in range(1, 5)]),
+        ],
+        (
+            f"abs(last_over_time({merged}[1s]))",
+            f"last_over_time({merged}[1s])*2",
+            f"abs(first_over_time({merged}[1s]))>1",
+            f"sgn(last_over_time({merged}[1s])) or vector(7)",
+            f"max_over_time({merged}[1s])>100",
+        ),
+    )
+    add(
+        "window-touch",
+        [
+            series({"__name__": "a", "instance": "one"},
+                   [(1000, 1.0, "float"), (2000, 2.0, "float"), (3000, 3.0, "float")]),
+            series({"__name__": "b", "instance": "one"}, [(3000, -4.0, "float"), (4000, -5.0, "float")]),
+        ],
+        (
+            f"abs(last_over_time({merged}[1s]))",
+            f"abs(last_over_time({merged}[1s]))>3.5",
+        ),
+    )
     # A float and a histogram with the same final labels at one step: delayed removal keeps them in their
     # lanes at the end of the range (engine.go:4345-4398); rangeEval fails on the step (1599-1601).
     add(

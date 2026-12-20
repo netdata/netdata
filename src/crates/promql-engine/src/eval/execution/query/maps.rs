@@ -169,6 +169,25 @@ impl<'a> MapEffects<'a> {
         self.maps.is_empty()
     }
 
+    /// The maps in application order with their depth, innermost first.
+    pub(super) fn applied(&self) -> impl Iterator<Item = (usize, Map)> + '_ {
+        self.maps.iter().rev().copied().enumerate()
+    }
+
+    /// Raise the earliest failure if it precedes `order` (map depth, tick, ordinal), as Go
+    /// evaluates each map over the whole range before the next one.
+    pub(super) fn failure_before(&mut self, order: (usize, i64, usize)) -> Option<ExecutionError> {
+        if self
+            .failure
+            .as_ref()
+            .is_some_and(|failure| failure.order < order)
+        {
+            self.failure.take().map(|failure| failure.error)
+        } else {
+            None
+        }
+    }
+
     /// Go keeps the last incompatible operand per tick, then merges the distinct messages.
     pub(super) fn prepare_moving_trim(
         &mut self,
@@ -982,14 +1001,15 @@ impl SelectorValue<'_> {
 }
 
 impl MapEffects<'_> {
-    pub(super) fn apply<'a, 'n>(
+    /// The value and the number of maps, in application order, that produced one.
+    pub(super) fn apply_reaching<'a, 'n>(
         &mut self,
         sample: SelectorPoint<'a>,
         time_ms: i64,
         ordinal: usize,
         name: impl Fn(NodeId) -> Result<Bytes<'n>, ExecutionError>,
-    ) -> Result<Option<SelectorValue<'a>>, ExecutionError> {
-        self.apply_resolving(sample, time_ms, ordinal, name, &mut |_, _| Ok(None))
+    ) -> Result<(Option<SelectorValue<'a>>, usize), ExecutionError> {
+        self.apply_with(sample, time_ms, ordinal, name, &mut |_, _| Ok(None))
     }
 
     pub(super) fn apply_resolving<'a, 'n>(
@@ -1000,6 +1020,17 @@ impl MapEffects<'_> {
         name: impl Fn(NodeId) -> Result<Bytes<'n>, ExecutionError>,
         resolve: &mut dyn FnMut(NodeId, i64) -> Result<Option<f64>, ExecutionError>,
     ) -> Result<Option<SelectorValue<'a>>, ExecutionError> {
+        Ok(self.apply_with(sample, time_ms, ordinal, name, resolve)?.0)
+    }
+
+    fn apply_with<'a, 'n>(
+        &mut self,
+        sample: SelectorPoint<'a>,
+        time_ms: i64,
+        ordinal: usize,
+        name: impl Fn(NodeId) -> Result<Bytes<'n>, ExecutionError>,
+        resolve: &mut dyn FnMut(NodeId, i64) -> Result<Option<f64>, ExecutionError>,
+    ) -> Result<(Option<SelectorValue<'a>>, usize), ExecutionError> {
         let (control, account) = (self.control, self.account);
         let mut source_ms = sample.time_ms;
         let mut start_time_ms = sample.start_time_ms;
@@ -1017,7 +1048,7 @@ impl MapEffects<'_> {
                 .as_ref()
                 .is_some_and(|earlier| earlier.order <= order)
             {
-                return Ok(None);
+                return Ok((None, depth));
             }
             value = match map.apply(
                 value,
@@ -1029,7 +1060,7 @@ impl MapEffects<'_> {
                 resolve,
             ) {
                 Ok(Some(value)) => value,
-                Ok(None) => return Ok(None),
+                Ok(None) => return Ok((None, depth)),
                 Err(
                     error @ ExecutionError::Evaluation(
                         EvaluationError::Runtime(_)
@@ -1038,13 +1069,13 @@ impl MapEffects<'_> {
                     ),
                 ) => {
                     self.failure = Some(MapFailure { order, error });
-                    return Ok(None);
+                    return Ok((None, depth));
                 }
                 Err(error) => return Err(error),
             };
             source_ms = time_ms;
             start_time_ms = 0;
         }
-        Ok(Some(value))
+        Ok((Some(value), self.maps.len()))
     }
 }

@@ -540,10 +540,19 @@ pub(super) fn projected_collisions<Q: QueryProvider>(
     {
         return Ok(super::graph::CollisionState::empty(account));
     }
+    collisions_at::<Q>(roster, plan.projection, run.control, account)
+}
+
+fn collisions_at<Q: QueryProvider>(
+    roster: &[crate::plan::query_catalog::OwnedSeries<'_, Q>],
+    projection: LabelProjection,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<super::graph::CollisionState, ExecutionError> {
     let workspace = AllocationContext::new(account, MemoryKind::Workspace);
     let mut projected = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
     for row in roster {
-        let (_, labels) = projected_labels(&row.value, plan.projection, run.control, account)?;
+        let (_, labels) = projected_labels(&row.value, projection, control, account)?;
         projected.push(labels);
     }
     super::graph::CollisionState::new(
@@ -551,7 +560,7 @@ pub(super) fn projected_collisions<Q: QueryProvider>(
         |ordinal| {
             crate::support::label_hash::full_views(
                 projected[ordinal].iter().copied(),
-                run.control,
+                control,
                 account,
             )
             .map_err(Into::into)
@@ -563,9 +572,139 @@ pub(super) fn projected_collisions<Q: QueryProvider>(
                     .zip(projected[right].iter())
                     .all(|(a, b)| a.name == b.name && a.value == b.value))
         },
-        run.control,
+        control,
         account,
     )
+}
+
+// Go's rangeEval keys each map's output by its labels (engine.go:1597-1610): one label set twice
+// at one step fails, at later steps it is one series. A fused map that changes the labels of a
+// label-keeping window checks the members it produced, before an outer map can filter them.
+pub(super) struct LabelCheck {
+    depth: usize,
+    classes: super::graph::CollisionState,
+}
+
+// Value maps change labels at most twice (All, DropName, DropReserved). The last change has the
+// final classes, held inline; an earlier one is boxed only when it has collisions of its own.
+pub(super) struct LabelChecks {
+    first: Option<AccountedBox<LabelCheck>>,
+    last: LabelCheck,
+}
+
+impl LabelChecks {
+    pub(super) fn begin(&mut self) {
+        if let Some(first) = &mut self.first {
+            first.classes.begin();
+        }
+        self.last.classes.begin();
+    }
+
+    /// The first map depth at which `ordinal` repeats a label set of this tick. `reached`
+    /// counts the maps that produced a value for it.
+    pub(super) fn duplicate(
+        &mut self,
+        ordinal: usize,
+        reached: usize,
+        control: &Control,
+    ) -> Result<Option<usize>, ExecutionError> {
+        for check in self
+            .first
+            .as_deref_mut()
+            .into_iter()
+            .chain([&mut self.last])
+        {
+            if check.depth < reached && check.classes.duplicate(ordinal, control)? {
+                return Ok(Some(check.depth));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Classes of equal final labels.
+    pub(super) fn output_classes(&self) -> &super::graph::CollisionState {
+        &self.last.classes
+    }
+
+    /// The map failure that Go raises first: an earlier one, or the duplicate at `depth`.
+    pub(super) fn failure(depth: usize, time: i64, run: &mut FoldRun<'_>) -> ExecutionError {
+        // Go's call completes its step before rangeEval compares the labels.
+        run.map_effects
+            .failure_before((depth, time, usize::MAX))
+            .unwrap_or_else(|| {
+                EvaluationError::Invalid(crate::histogram::call::DUPLICATE_LABELSET).into()
+            })
+    }
+}
+
+/// Classes of a window's own output labels. With a label-keeping function and fused maps that
+/// change the labels, the maps' checks instead.
+pub(super) fn window_collisions<Q: QueryProvider>(
+    roster: &[crate::plan::query_catalog::OwnedSeries<'_, Q>],
+    plan: &Plan,
+    run: &mut FoldRun<'_>,
+) -> Result<(super::graph::CollisionState, Option<LabelChecks>), ExecutionError> {
+    let output = projected_collisions::<Q>(roster, plan, run)?;
+    if run.compiled.options.delayed_name_removal
+        || plan.operator.labels() != LabelProjection::All
+        || !output.has_collisions()
+    {
+        return Ok((output, None));
+    }
+    // Each map that changes the labels checks its own classes; the last one has `output`'s.
+    // A finer intermediate projection has classes only where the final one has.
+    let changes = || {
+        run.map_effects
+            .applied()
+            .scan(LabelProjection::All, |labels, (depth, map)| {
+                let next = map.projects(*labels);
+                let changed = next != *labels;
+                *labels = next;
+                Some((depth, next, changed))
+            })
+            .filter(|&(_, _, changed)| changed)
+    };
+    if changes().last().map(|(_, labels, _)| labels) != Some(plan.projection) {
+        // Not a fused value-map chain these checks describe; keep the window's own rule.
+        debug_assert!(false, "fused maps project other labels than the plan");
+        return Ok((output, None));
+    }
+    let mut changes = changes();
+    let (Some(first), second, None) = (changes.next(), changes.next(), changes.next()) else {
+        debug_assert!(false, "value maps change labels at most twice");
+        return Ok((output, None));
+    };
+    let checks = match second {
+        None => LabelChecks {
+            first: None,
+            last: LabelCheck {
+                depth: first.0,
+                classes: output,
+            },
+        },
+        Some(second) => {
+            let classes = collisions_at::<Q>(roster, first.1, run.control, run.account)?;
+            LabelChecks {
+                first: classes.has_collisions().then(|| {
+                    AccountedBox::new(
+                        LabelCheck {
+                            depth: first.0,
+                            classes,
+                        },
+                        &AllocationContext::new(run.account, MemoryKind::Workspace),
+                    )
+                }),
+                last: LabelCheck {
+                    depth: second.0,
+                    classes: output,
+                },
+            }
+        }
+    };
+    Ok((
+        super::graph::CollisionState::empty(run.account),
+        Some(checks),
+    ))
 }
 
 pub(super) struct SelectorState<'r, 'q, Q, T: RawSelection = ValueParts>
@@ -1843,6 +1982,7 @@ where
     members: AccountedVec<Member<'r, WindowInput>>,
     readers: AccountedVec<RawReader<'r, 'q, Q>>,
     collisions: super::graph::CollisionState,
+    pub(super) label_checks: Option<LabelChecks>,
     pub(super) duplicate: bool,
     pub(super) operands: RangeOperands,
     fixed_complete: bool,
@@ -1868,10 +2008,10 @@ where
         let plan = &spec.plan;
         let account = run.account;
         let workspace = AllocationContext::new(account, MemoryKind::Workspace);
-        let collisions = if run.compiled.options.delayed_name_removal {
-            super::graph::CollisionState::empty(account)
+        let (collisions, label_checks) = if run.compiled.options.delayed_name_removal {
+            (super::graph::CollisionState::empty(account), None)
         } else {
-            projected_collisions::<Q>(roster, plan, run)?
+            window_collisions::<Q>(roster, plan, run)?
         };
         let fold_into_parent = fold && !collisions.has_collisions();
         Ok(Self {
@@ -1883,6 +2023,7 @@ where
             members,
             readers: AccountedVec::with_capacity_in(roster.len(), Some(&workspace)),
             collisions,
+            label_checks,
             duplicate: false,
             operands: spec.operands.clone(),
             fixed_complete: false,
@@ -2016,6 +2157,10 @@ where
         let last_read = repeat || time == plan.last;
         let output = self.output.as_mut().expect("window output");
         output.samples.clear();
+        if let Some(checks) = &mut self.label_checks {
+            checks.begin();
+        }
+        let mut repeated: Option<usize> = None;
         for ordinal in 0..self.members.len() {
             let source = Self::source_ordinal(ordinals, ordinal);
             if !run.visit_range_member(source) {
@@ -2024,6 +2169,7 @@ where
             let advance = (|| {
                 if let Some(window) = numeric {
                     let mut value = None;
+                    let mut reached = None;
                     let evaluation_time = plan.fixed.map_or(time, |fixed| fixed.lookup_ms);
                     let range = TimeBounds {
                         start_ms: (evaluation_time - plan.schedule.width + 1)
@@ -2068,7 +2214,7 @@ where
                         let name = membership.at(source).name;
                         run.annotations(&result, Some(window.parameters[0]), name)?;
                         let before = run.progress.units();
-                        let produced = run.value(
+                        let produced = run.value_reaching(
                             source,
                             request_time,
                             result.value.as_ref().map(OwnedValue::as_ref),
@@ -2082,7 +2228,9 @@ where
                             run.progress.units().saturating_sub(before),
                             run.account,
                         );
-                        if let Some(produced) = produced? {
+                        let (produced, at) = produced?;
+                        reached = at;
+                        if let Some(produced) = produced {
                             let parts = match produced {
                                 SelectorValue::Owned(parts) => parts,
                                 SelectorValue::Borrowed(_) if run.map_effects.is_empty() => {
@@ -2135,7 +2283,7 @@ where
                             )?;
                         }
                     }
-                    Ok(value)
+                    Ok((value, reached))
                 } else {
                     plan.advance_window_member(
                         source,
@@ -2150,17 +2298,18 @@ where
                     )
                 }
             })();
-            let result = advance.and_then(|value| {
+            let result = advance.and_then(|(value, reached)| {
                 if last_read {
                     self.readers[ordinal].close(row)?;
                 }
                 if let Some(value) = value {
-                    let drop_name = plan.operator.labels() != LabelProjection::All;
+                    let drop_name = plan.marks_name_drop();
                     // A float prefix of SUM/AVG cannot raise diagnostics. Keep the first
                     // histogram and the suffix together until the child has completed.
                     if let Some(parent) = aggregate.as_deref_mut() {
                         if matches!(value.value.as_ref(), SampleValueRef::Float(_)) {
-                            return parent.add(source, &value.value, drop_name, run, row);
+                            parent.add(source, &value.value, drop_name, run, row)?;
+                            return Ok(reached);
                         }
                         aggregate = None;
                     }
@@ -2169,22 +2318,34 @@ where
                     sample.drop_name = drop_name;
                     output.samples.push_with_capacity_hint(sample, self.len);
                 }
-                Ok(())
+                Ok(reached)
             });
-            if let Err(error) = result {
-                if numeric.is_some() {
-                    run.range_error(source, request_time, error)?;
-                    break;
+            let reached = match result {
+                Ok(reached) => reached,
+                Err(error) => {
+                    if numeric.is_some() {
+                        run.range_error(source, request_time, error)?;
+                        break;
+                    }
+                    return Err(plan.arbitrate_group_failure(
+                        error,
+                        ordinal,
+                        &mut self.members,
+                        &mut self.readers,
+                        membership,
+                        ordinals,
+                        run,
+                    ));
                 }
-                return Err(plan.arbitrate_group_failure(
-                    error,
-                    ordinal,
-                    &mut self.members,
-                    &mut self.readers,
-                    membership,
-                    ordinals,
-                    run,
-                ));
+            };
+            // Go checks the function's matrix, then each map's output, before a later map filters it.
+            if let Some(reached) = reached {
+                self.duplicate |= self.collisions.conflicting_series(source, run.control)?;
+                if let Some(checks) = &mut self.label_checks
+                    && let Some(depth) = checks.duplicate(source, reached, run.control)?
+                {
+                    repeated = Some(repeated.map_or(depth, |first| first.min(depth)));
+                }
             }
         }
         if let Some(failure) = &run.range_failure {
@@ -2197,15 +2358,18 @@ where
             }
             run.progress.fail(credits);
         }
+        // A function failure of the range precedes any map's check.
+        if let Some(depth) = repeated
+            && run.range_failure.is_none()
+        {
+            return Err(LabelChecks::failure(depth, request_time, run));
+        }
         if repeat {
             self.readers.clear();
         }
         output.set_request_time(request_time);
-        if !run.compiled.options.delayed_name_removal {
-            self.duplicate |= self.collisions.conflicting_series(output, run.control)?;
-            if self.duplicate {
-                output.samples.clear();
-            }
+        if self.duplicate {
+            output.samples.clear();
         }
         self.fixed_complete = repeat;
         Ok(output)
@@ -2674,8 +2838,9 @@ impl Plan {
         discard_pending: bool,
         row: &mut Row,
         run: &mut FoldRun<'_>,
-    ) -> Result<Option<ValueParts>, ExecutionError> {
+    ) -> Result<(Option<ValueParts>, Option<usize>), ExecutionError> {
         let mut output = None;
+        let mut reached = None;
         let scan = self.series_scan();
         let fixed = self.fixed.map(|fixed| fixed.lookup_ms);
         let per_tick = self.fixed.is_some_and(|fixed| fixed.per_tick);
@@ -2824,7 +2989,7 @@ impl Plan {
             };
             run.window_notes(&result.annotations, name)?;
             let before = run.progress.units();
-            let produced = run.value(
+            let produced = run.value_reaching(
                 ordinal,
                 publish_time,
                 result.value.as_ref().map(OwnedValue::as_ref),
@@ -2838,7 +3003,9 @@ impl Plan {
                 run.progress.units().saturating_sub(before),
                 run.account,
             );
-            if let Some(value) = produced?
+            let (produced, at) = produced?;
+            reached = reached.max(at);
+            if let Some(value) = produced
                 && !discard_pending
             {
                 let value = match value {
@@ -2890,7 +3057,7 @@ impl Plan {
                 }
             }
         }
-        Ok(output)
+        Ok((output, reached))
     }
 
     fn arbitrate_group_failure<I: MemberInput, S: SeriesSource>(

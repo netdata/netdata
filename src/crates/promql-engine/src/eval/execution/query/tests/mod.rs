@@ -7642,6 +7642,169 @@ fn series_with_equal_output_labels_at_different_steps_form_one_series() {
 }
 
 #[test]
+fn fused_maps_over_a_label_keeping_window_check_and_merge_like_their_own_steps() {
+    // engine.go:2314 keeps the name for last_over_time, so the matrix check at 2512 finds no
+    // equal labels. The maps above run in rangeEval (1597-1610): the same labels at one step
+    // fail, at later steps they are one series. Each map checks its own output, so a filter
+    // above cannot hide a duplicate, nor the matrix check of a name-dropping function (2512).
+    // Delayed removal skips 2512 and merges at the end (4316-4398).
+    // Expected values: Prometheus v0.315.0 through the conformance oracle.
+    fn alternate_a(index: usize) -> Sample {
+        let value = if index % 2 == 0 {
+            index as f64 + 1.0
+        } else {
+            f64::from_bits(STALE_NAN_BITS)
+        };
+        Sample {
+            time_ms: index as i64 * 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(value),
+        }
+    }
+    fn alternate_b(index: usize) -> Sample {
+        let value = if index % 2 == 0 {
+            -(index as f64 + 3.0)
+        } else {
+            f64::from_bits(STALE_NAN_BITS)
+        };
+        Sample {
+            time_ms: (index as i64 + 1) * 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(value),
+        }
+    }
+    fn every_a(index: usize) -> Sample {
+        Sample {
+            time_ms: index as i64 * 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(index as f64 + 1.0),
+        }
+    }
+    let provider = |page, a: fn(usize) -> Sample| {
+        let mut provider = FixtureProvider::new(7, page, 2);
+        for (member, name) in provider.series.iter_mut().zip([b"a", b"b"]) {
+            member.labels = vec![
+                (b"__name__".to_vec(), name.to_vec()),
+                (b"instance".to_vec(), b"one".to_vec()),
+                (b"job".to_vec(), b"j".to_vec()),
+            ];
+        }
+        provider.series[0].source.sample = a;
+        provider.series[1].source.sample = alternate_b;
+        provider.series[1].source.count = 6;
+        provider
+    };
+    let options = |delayed| EngineOptions {
+        delayed_name_removal: delayed,
+        lookback_ms: 300_000,
+        ..Default::default()
+    };
+    let merged = [1.0_f64, 3.0, 3.0, 5.0, 5.0, 7.0, 7.0];
+    let window = r#"abs(last_over_time({__name__=~"a|b"}[1s]))"#;
+    let control = Control::default();
+    let engine = Engine::default();
+    for page in [1, 17, 1024] {
+        for (expression, delayed, request, first) in [
+            (window.to_string(), false, range(0, 6000, 1000), 0),
+            (
+                format!("({window})[6s:1s]"),
+                false,
+                QueryRequest::Instant { time_ms: 6000 },
+                1,
+            ),
+            (
+                format!("({window})[6s:1s]"),
+                true,
+                QueryRequest::Instant { time_ms: 6000 },
+                1,
+            ),
+        ] {
+            let query = engine
+                .compile(expression.as_bytes(), options(delayed), &control)
+                .unwrap();
+            let members = provider(page, alternate_a);
+            let (answer, observations, account) = collect_with_account(&query, &members, request);
+            let [series] = &answer.series[..] else {
+                panic!(
+                    "{expression}/{page}/{delayed}: one series, got {}",
+                    answer.series.len()
+                )
+            };
+            assert_eq!(
+                series
+                    .labels
+                    .0
+                    .iter()
+                    .map(|l| (&*l.name, &*l.value))
+                    .collect::<Vec<_>>(),
+                [(&b"instance"[..], &b"one"[..]), (b"job", b"j")],
+                "{expression}/{page}/{delayed}"
+            );
+            let expected: Vec<_> = (first..7)
+                .map(|step| (step as i64 * 1000, merged[step].to_bits()))
+                .collect();
+            assert_eq!(floats(series), expected, "{expression}/{page}/{delayed}");
+            assert_eq!(
+                observations.statistics.samples.total_queryable_samples,
+                expected.len() as u64,
+                "{expression}/{page}/{delayed}"
+            );
+            drop(answer);
+            account.snapshot().assert_memory_released();
+            members.assert_closed();
+        }
+        for (expression, delayed, a, error) in [
+            // Both members at 1s, 3s and 5s.
+            (
+                window.to_string(),
+                false,
+                every_a as fn(usize) -> Sample,
+                true,
+            ),
+            (format!("{window} > 6.5"), false, every_a, true),
+            // Members at disjoint steps: one matrix with equal labels.
+            (
+                r#"max_over_time({__name__=~"a|b"}[1s]) > 100"#.to_string(),
+                false,
+                alternate_a,
+                true,
+            ),
+            (
+                r#"max_over_time({__name__=~"a|b"}[1s]) > 100"#.to_string(),
+                true,
+                alternate_a,
+                false,
+            ),
+        ] {
+            let query = engine
+                .compile(expression.as_bytes(), options(delayed), &control)
+                .unwrap();
+            let members = provider(page, a);
+            let report = query.collect_reported(&members, range(0, 6000, 1000), &control);
+            if error {
+                assert!(
+                    matches!(
+                        report.result,
+                        Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+                            "vector cannot contain metrics with the same labelset"
+                        )))
+                    ),
+                    "{expression}/{page}/{delayed}: {:?}",
+                    report.result
+                );
+            } else {
+                let answer = report.result.as_ref().unwrap();
+                assert!(answer.series.is_empty(), "{expression}/{page}/{delayed}");
+            }
+            drop(report.result);
+            report.observations.assert_memory_released();
+            members.assert_closed();
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn instant_info_uses_source_time_and_preserves_or_drops_the_base_name() {
     let control = Control::default();
     let engine = Engine::default();

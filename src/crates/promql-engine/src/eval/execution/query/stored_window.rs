@@ -100,6 +100,7 @@ where
 {
     members: AccountedVec<StoredMember<'r, 'q, Q>>,
     collisions: super::graph::CollisionState,
+    pub(super) label_checks: Option<super::group::LabelChecks>,
     defer_duplicates: bool,
     pub(super) operands: RangeOperands,
     pub(super) output: Option<super::graph::TickVector>,
@@ -147,9 +148,12 @@ where
                 });
             }
         }
+        let (collisions, label_checks) =
+            super::group::window_collisions::<Q>(roster, &spec.plan, run)?;
         Ok(Self {
             members,
-            collisions: super::group::projected_collisions::<Q>(roster, &spec.plan, run)?,
+            collisions,
+            label_checks,
             defer_duplicates,
             operands: spec.operands.clone(),
             output: Some(super::graph::TickVector::with_capacity(
@@ -179,6 +183,7 @@ where
         )
     }
 
+    /// The mapped value and how many maps produced a value.
     fn map_value(
         effects: &mut MapEffects<'_>,
         value: ValueParts,
@@ -188,22 +193,22 @@ where
         control: &Control,
         account: &QueryAccounting,
         row: &mut crate::eval::streaming::Row,
-    ) -> Result<Option<ValueParts>, ExecutionError> {
+    ) -> Result<(Option<ValueParts>, usize), ExecutionError> {
         let point = SelectorPoint {
             time_ms: time,
             start_time_ms: 0,
             value: SelectorValue::Owned(value),
         };
-        let Some(value) = effects.apply(point, time, ordinal, |_| {
+        let (value, reached) = effects.apply_reaching(point, time, ordinal, |_| {
             Ok(crate::frontend::bytes::Bytes::Borrowed(
                 maps::series_label(series, b"__name__", control, account)?.unwrap_or_default(),
             ))
-        })?
-        else {
-            return Ok(None);
+        })?;
+        let Some(value) = value else {
+            return Ok((None, reached));
         };
         match value {
-            SelectorValue::Owned(parts) => Ok(Some(parts)),
+            SelectorValue::Owned(parts) => Ok((Some(parts), reached)),
             SelectorValue::Borrowed(value) => {
                 let value = OwnedValue::from_sample_with(
                     value,
@@ -212,10 +217,13 @@ where
                     crate::histogram::work::HistogramWork::streaming(row),
                 )?;
                 let float_samples = crate::base::statistics::hold_float(account, value.as_ref());
-                Ok(Some(ValueParts {
-                    value,
-                    float_samples,
-                }))
+                Ok((
+                    Some(ValueParts {
+                        value,
+                        float_samples,
+                    }),
+                    reached,
+                ))
             }
         }
     }
@@ -234,6 +242,14 @@ where
             roster.len(),
             run.account,
         );
+        // Go checks the function's matrix, then each map's output, before a later map filters it.
+        let check = !self.defer_duplicates && self.collisions.has_collisions();
+        self.collisions.begin();
+        let mut duplicate = false;
+        if let Some(checks) = &mut self.label_checks {
+            checks.begin();
+        }
+        let mut repeated: Option<usize> = None;
         for (ordinal, series_row) in roster.iter().enumerate() {
             run.control.check()?;
             let series = &series_row.value;
@@ -309,7 +325,10 @@ where
             let Some(value) = value else {
                 continue;
             };
-            let Some(value) = Self::map_value(
+            if check {
+                duplicate |= self.collisions.duplicate(ordinal, run.control)?;
+            }
+            let (value, reached) = Self::map_value(
                 &mut run.map_effects,
                 value,
                 window.value_time_ms,
@@ -318,17 +337,34 @@ where
                 run.control,
                 run.account,
                 row,
-            )?
-            else {
+            )?;
+            if let Some(checks) = &mut self.label_checks
+                && let Some(depth) = checks.duplicate(ordinal, reached, run.control)?
+            {
+                repeated = Some(repeated.map_or(depth, |first| first.min(depth)));
+            }
+            let Some(value) = value else {
                 continue;
             };
             let mut sample =
                 super::graph::TickSample::computed_value(ordinal, value, window.value_time_ms);
-            sample.drop_name = spec.plan.operator.labels() != LabelProjection::All;
+            sample.drop_name = spec.plan.marks_name_drop();
             output.samples.push(sample);
         }
         if window.invariant {
             row.samples_read(run.progress.units());
+        }
+        if duplicate {
+            return Err(
+                EvaluationError::Invalid(crate::histogram::call::DUPLICATE_LABELSET).into(),
+            );
+        }
+        if let Some(depth) = repeated {
+            return Err(super::group::LabelChecks::failure(
+                depth,
+                window.value_time_ms,
+                run,
+            ));
         }
         Ok(output)
     }
@@ -353,6 +389,13 @@ where
         };
         let mut output = self.output.take().expect("stored output");
         output.samples.clear();
+        let check = !self.defer_duplicates && self.collisions.has_collisions();
+        self.collisions.begin();
+        let mut duplicate = false;
+        if let Some(checks) = &mut self.label_checks {
+            checks.begin();
+        }
+        let mut repeated: Option<usize> = None;
         for member in &mut *self.members {
             if !run.visit_range_member(member.ordinal) {
                 break;
@@ -377,7 +420,10 @@ where
             let Some(value) = run.stored_output(window, series, result, units)? else {
                 continue;
             };
-            let Some(value) = Self::map_value(
+            if check {
+                duplicate |= self.collisions.duplicate(member.ordinal, run.control)?;
+            }
+            let (value, reached) = Self::map_value(
                 &mut run.map_effects,
                 value,
                 time,
@@ -386,19 +432,31 @@ where
                 run.control,
                 run.account,
                 row,
-            )?
-            else {
+            )?;
+            if let Some(checks) = &mut self.label_checks
+                && let Some(depth) = checks.duplicate(member.ordinal, reached, run.control)?
+            {
+                repeated = Some(repeated.map_or(depth, |first| first.min(depth)));
+            }
+            let Some(value) = value else {
                 continue;
             };
             let mut sample = super::graph::TickSample::computed_value(member.ordinal, value, time);
-            sample.drop_name = spec.plan.operator.labels() != LabelProjection::All;
+            sample.drop_name = spec.plan.marks_name_drop();
             output.samples.push(sample);
         }
         run.credit_smoothing_prefix();
         self.first = false;
         output.set_computed_time(time);
-        if !self.defer_duplicates {
-            self.collisions.check(&output, run.control)?;
+        if duplicate {
+            return Err(
+                EvaluationError::Invalid(crate::histogram::call::DUPLICATE_LABELSET).into(),
+            );
+        }
+        if let Some(depth) = repeated
+            && run.range_failure.is_none()
+        {
+            return Err(super::group::LabelChecks::failure(depth, time, run));
         }
         self.output = Some(output);
         Ok(())
@@ -422,9 +480,6 @@ where
         }
         let output = self.output.as_mut().expect("stored output");
         output.set_computed_time(time);
-        if !self.defer_duplicates {
-            self.collisions.check(output, run.control)?;
-        }
         Ok(())
     }
 

@@ -16,10 +16,6 @@
    "description": "The case injects storage faults keyed to Prometheus's Seek and Next calls. The two engines seek and read at different points, so the fault does not fire at the same point in both, and often fires in only one; without the faults both answers are equal.",
    "example": null
   },
-  "N2": {
-   "description": "A function drops the metric name of several series whose other labels are equal, and a filter follows: Prometheus fails with 'vector cannot contain metrics with the same labelset' before it filters. The engine filters first and returns the rows that pass.",
-   "example": "rate({job=\"worker\"}[4s]) > 1.5 as an instant query, where two series match job=\"worker\""
-  },
   "N3": {
    "description": "topk or bottomk among equal values: Prometheus keeps the series that comes first in its aggregation group order. The engine orders its groups differently and keeps another series.",
    "example": "topk(1, quantile by(job)(0.5, m)) as an instant query, where two groups have the same quantile"
@@ -114,40 +110,6 @@
     "mixed-upstream-tests-7-range",
     "mixed-upstream-tests-8-range",
     "mixed-upstream-tests-9-range"
-   ]
-  },
-  "fold_join": {
-   "N2": [
-    "fold-avg_over_time-mapped-rate-collision-server-default-1",
-    "fold-avg_over_time-mapped-rate-collision-server-default-2",
-    "fold-changes-mapped-rate-collision-server-default-1",
-    "fold-changes-mapped-rate-collision-server-default-2",
-    "fold-count_over_time-mapped-rate-collision-server-default-1",
-    "fold-count_over_time-mapped-rate-collision-server-default-2",
-    "fold-first_over_time-mapped-rate-collision-server-default-1",
-    "fold-last_over_time-mapped-rate-collision-server-default-1",
-    "fold-max_over_time-mapped-rate-collision-server-default-1",
-    "fold-max_over_time-mapped-rate-collision-server-default-2",
-    "fold-min_over_time-mapped-rate-collision-server-default-1",
-    "fold-min_over_time-mapped-rate-collision-server-default-2",
-    "fold-present_over_time-mapped-rate-collision-server-default-1",
-    "fold-present_over_time-mapped-rate-collision-server-default-2",
-    "fold-resets-mapped-rate-collision-server-default-1",
-    "fold-resets-mapped-rate-collision-server-default-2",
-    "fold-stddev_over_time-mapped-rate-collision-server-default-1",
-    "fold-stddev_over_time-mapped-rate-collision-server-default-2",
-    "fold-stdvar_over_time-mapped-rate-collision-server-default-1",
-    "fold-stdvar_over_time-mapped-rate-collision-server-default-2",
-    "fold-sum_over_time-mapped-rate-collision-server-default-1",
-    "fold-sum_over_time-mapped-rate-collision-server-default-2",
-    "fold-ts_of_first_over_time-mapped-rate-collision-server-default-1",
-    "fold-ts_of_first_over_time-mapped-rate-collision-server-default-2",
-    "fold-ts_of_last_over_time-mapped-rate-collision-server-default-1",
-    "fold-ts_of_last_over_time-mapped-rate-collision-server-default-2",
-    "fold-ts_of_max_over_time-mapped-rate-collision-server-default-1",
-    "fold-ts_of_max_over_time-mapped-rate-collision-server-default-2",
-    "fold-ts_of_min_over_time-mapped-rate-collision-server-default-1",
-    "fold-ts_of_min_over_time-mapped-rate-collision-server-default-2"
    ]
   },
   "group_contributor": {
@@ -485,13 +447,6 @@
     "limits:limitk:topk:parents-topk:upstream-tests:5:1"
    ]
   },
-  "literal_filter": {
-   "N2": [
-    "filter-collision-increase-server-default-Inf",
-    "filter-collision-rate-server-default-1.5",
-    "filter-collision-rate-server-default-Inf"
-   ]
-  },
   "mapped_fold_label": {
    "R": [
     "mapped-fold-rate-metadata:raw-empty:avg_over_time: by(job):0:range-div-right-aggregate",
@@ -502,12 +457,6 @@
     "mapped-fold-rate-metadata:raw-empty:sum_over_time: by(job):0:range-gt-right-aggregate",
     "mapped-fold-rate-metadata:raw-empty:sum_over_time: without(id):0:range-div-right-aggregate",
     "mapped-fold-rate-metadata:raw-empty:sum_over_time: without(id):0:range-gt-right-aggregate"
-   ]
-  },
-  "mapped_rate": {
-   "N2": [
-    "mapped-rate-collision-server-default-1",
-    "mapped-rate-collision-server-default-2"
    ]
   },
   "mapped_reducer_label": {
@@ -1001,21 +950,6 @@
     "unvisited-supplement-0303-warning-transport-smoothing-second-empty-third-fault-third-selection-upstream-tests-range"
    ]
   },
-  "observed_filter": {
-   "N2": [
-    "filter-collision-increase-server-default-Inf",
-    "filter-collision-rate-server-default-1.5",
-    "filter-collision-rate-server-default-Inf"
-   ]
-  },
-  "owned_label": {
-   "N2": [
-    "binary-labels:rate:mapped-rate-collision-server-default-1:server-default:d0",
-    "binary-labels:rate:mapped-rate-collision-server-default-2:server-default:d0",
-    "binary-labels:rate:mapped-rate-collision-upstream-tests-1:upstream-tests:d0",
-    "binary-labels:rate:mapped-rate-collision-upstream-tests-2:upstream-tests:d0"
-   ]
-  },
   "plural_histogram": {
    "E4": [
     "plural:1:19:one-step-range",
@@ -1153,20 +1087,6 @@
     "aggregate-quantile:native-flags-float-float_histogram-0:upstream-tests:2:3",
     "aggregate-quantile:native-flags-float-float_histogram-1:upstream-tests:0:3",
     "aggregate-quantile:native-flags-float-float_histogram-1:upstream-tests:2:3"
-   ]
-  },
-  "range_rate": {
-   "N2": [
-    "range-delta-mapped-rate-collision-server-default-1",
-    "range-delta-mapped-rate-collision-server-default-2",
-    "range-idelta-mapped-rate-collision-server-default-1",
-    "range-idelta-mapped-rate-collision-server-default-2",
-    "range-increase-mapped-rate-collision-server-default-1",
-    "range-increase-mapped-rate-collision-server-default-2",
-    "range-irate-mapped-rate-collision-server-default-1",
-    "range-irate-mapped-rate-collision-server-default-2",
-    "range-rate-mapped-rate-collision-server-default-1",
-    "range-rate-mapped-rate-collision-server-default-2"
    ]
   },
   "rate_root_label": {
@@ -1962,12 +1882,6 @@
     "selection-group:topk:raw-empty-aliases:upstream-tests:False:range:26",
     "selection-group:topk:raw-empty-aliases:upstream-tests:True:range:25",
     "selection-group:topk:raw-empty-aliases:upstream-tests:True:range:26"
-   ]
-  },
-  "wrapped_group": {
-   "N2": [
-    "wrapped-leaf-mapped-rate-collision-server-default-1",
-    "wrapped-leaf-mapped-rate-collision-server-default-2"
    ]
   }
  }

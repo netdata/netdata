@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Runtime state for an operand chain on the root evaluation clock.
 use super::*;
+use crate::eval::execution::query::group::LabelChecks;
 pub(crate) mod binary;
 pub(crate) use binary::BinaryState;
 mod arguments;
@@ -114,10 +115,19 @@ impl ClassSeries {
         let owner = self.chain.map_or(owner, |id| {
             runs[id].as_ref().expect("bare subquery producer")
         });
-        let RuntimeState::Map(state) = &owner.states[self.node] else {
-            return Err(ExecutionError::Internal);
+        let classes = match &owner.states[self.node] {
+            RuntimeState::Map(state) => {
+                state.labels.as_ref().and_then(MapLabels::collision_classes)
+            }
+            RuntimeState::Window(state) => {
+                state.label_checks.as_ref().map(LabelChecks::output_classes)
+            }
+            RuntimeState::Stored(state) => {
+                state.label_checks.as_ref().map(LabelChecks::output_classes)
+            }
+            _ => return Err(ExecutionError::Internal),
         };
-        let Some(classes) = state.labels.as_ref().and_then(MapLabels::collision_classes) else {
+        let Some(classes) = classes else {
             return Ok(ordinal);
         };
         let Some(class) = classes.class_of(ordinal) else {
@@ -1658,7 +1668,7 @@ where
     }
 
     /// The map whose own label table gives the root's final labels, through nodes that pass
-    /// their input's ordinals and labels on unchanged.
+    /// their input's ordinals and labels on unchanged; or a window leaf whose fused maps do.
     fn identity_map(&self, runs: &Runs<'r, 'q, Q>) -> Option<(Option<usize>, usize)> {
         let (mut owner, mut chain, mut index) = (self, None, self.root);
         loop {
@@ -1667,6 +1677,12 @@ where
                     MapLabels::Forward => {}
                     labels => return labels.collision_classes().map(|_| (chain, index)),
                 },
+                RuntimeState::Window(state) => {
+                    return state.label_checks.as_ref().map(|_| (chain, index));
+                }
+                RuntimeState::Stored(state) => {
+                    return state.label_checks.as_ref().map(|_| (chain, index));
+                }
                 RuntimeState::Rule(state) if state.forwards_ordinals() => {}
                 RuntimeState::Subquery(state) => {
                     let id = state.bare_child()?;
@@ -1903,7 +1919,6 @@ where
             && !ordinal_major
             && publication.is_none()
             && provisional.is_none()
-            && source_labels.is_none()
             && !computed_window;
         let mut class_series: Option<ClassSeries> = None;
         let mut delivered = 0;
@@ -2024,14 +2039,6 @@ where
                             }
                             owned_labels = labels;
                             (id, &owned_labels)
-                        } else if let Some((projection, labels)) = &mut source_labels {
-                            if sample.ordinal < delivered {
-                                (sample.ordinal, &[])
-                            } else {
-                                let series = &roster[sample.ordinal].value;
-                                collect_projected_labels(series, *projection, labels, control)?;
-                                (sample.ordinal, labels)
-                            }
                         } else {
                             if merge_classes {
                                 // Labels exist once a sample does, also in a bare subquery.
@@ -2049,8 +2056,19 @@ where
                                 }
                                 None => sample.ordinal,
                             };
-                            owned_labels = self.labels(runs, sample.ordinal, control, account)?;
-                            (id, &owned_labels)
+                            if let Some((projection, labels)) = &mut source_labels {
+                                if id < delivered {
+                                    (id, &[])
+                                } else {
+                                    let series = &roster[sample.ordinal].value;
+                                    collect_projected_labels(series, *projection, labels, control)?;
+                                    (id, labels)
+                                }
+                            } else {
+                                owned_labels =
+                                    self.labels(runs, sample.ordinal, control, account)?;
+                                (id, &owned_labels)
+                            }
                         };
                         emit_series_point(
                             sink,

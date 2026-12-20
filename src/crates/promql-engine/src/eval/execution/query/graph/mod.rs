@@ -1293,7 +1293,7 @@ impl CollisionState {
             .filter(|class| *class != usize::MAX)
     }
 
-    fn begin(&mut self) {
+    pub(super) fn begin(&mut self) {
         if self.stamps.is_empty() {
             return;
         }
@@ -1306,7 +1306,11 @@ impl CollisionState {
         };
     }
 
-    fn duplicate(&mut self, ordinal: usize, control: &Control) -> Result<bool, ExecutionError> {
+    pub(super) fn duplicate(
+        &mut self,
+        ordinal: usize,
+        control: &Control,
+    ) -> Result<bool, ExecutionError> {
         if self.stamps.is_empty() {
             return Ok(false);
         }
@@ -1333,22 +1337,21 @@ impl CollisionState {
 
     /// Raw matrix functions append one output series per productive input series.
     /// The same ordinal can contribute at many ticks, including disjoint windows.
+    /// Go checks the function's matrix before any map above it can filter a value.
     pub(super) fn conflicting_series(
         &mut self,
-        vector: &TickVector,
+        ordinal: usize,
         control: &Control,
     ) -> Result<bool, ExecutionError> {
         if self.has_collisions() {
-            for sample in &vector.samples {
-                control.check()?;
-                let class = self.by_ordinal[sample.ordinal];
-                if let Some(first) = self.stamps.get_mut(class) {
-                    let owner = sample.ordinal as u64 + 1;
-                    if *first != 0 && *first != owner {
-                        return Ok(true);
-                    }
-                    *first = owner;
+            control.check()?;
+            let class = self.by_ordinal[ordinal];
+            if let Some(first) = self.stamps.get_mut(class) {
+                let owner = ordinal as u64 + 1;
+                if *first != 0 && *first != owner {
+                    return Ok(true);
                 }
+                *first = owner;
             }
         }
         Ok(false)
@@ -2340,36 +2343,24 @@ impl<'q> Graph<'q> {
                 .map_or(Keep, |child| self.nodes[*child].name_policy);
             let node = &mut self.nodes[index];
             let public = !nested && index == self.root;
-            let source_policy = |plan: &Plan| {
-                if plan.operator.labels() == LabelProjection::All {
-                    Keep
-                } else {
-                    Drop
+            // A nested leaf keeps every label; its function's or fused maps' removal becomes its mark.
+            let source_policy = |plan: &mut Plan| {
+                if !public {
+                    plan.projection = LabelProjection::All;
                 }
+                if plan.marks_name_drop() { Drop } else { Keep }
             };
             node.name_policy = match &mut node.operation {
                 Operation::Window(spec) => {
-                    let policy = if spec.smooth.is_some() {
-                        Keep
-                    } else {
-                        source_policy(&spec.plan)
-                    };
-                    if !public {
-                        spec.plan.projection = LabelProjection::All;
-                    }
+                    let policy = source_policy(&mut spec.plan);
+                    let policy = if spec.smooth.is_some() { Keep } else { policy };
                     if spec.computed && policy == Keep {
                         child
                     } else {
                         policy
                     }
                 }
-                Operation::Stored(spec) => {
-                    let policy = source_policy(&spec.plan);
-                    if !public {
-                        spec.plan.projection = LabelProjection::All;
-                    }
-                    policy
-                }
+                Operation::Stored(spec) => source_policy(&mut spec.plan),
                 Operation::Binary => binary.expect("binary operands"),
                 Operation::Subquery => subquery.expect("subquery input"),
                 Operation::Aggregate => child.grouped(),

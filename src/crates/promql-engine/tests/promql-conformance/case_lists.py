@@ -100,8 +100,9 @@ def mad_order(request):
 
 
 def scheduled_order(request):
-    # Prometheus assembles these eight results from a Go map, so their row order changes from run to run.
-    return not request["id"].startswith("scheduled:projection:") or not request["id"].endswith(":fold")
+    # Prometheus assembles these results from a Go map, so their row order changes from run to run.
+    unordered = ("scheduled:projection:", "scheduled:window-merge:")
+    return not request["id"].startswith(unordered) or not request["id"].endswith(":fold")
 
 
 # Lists that a dedicated script ran before this table keep its strictness: exact numbers, paired bits and row order.
@@ -130,7 +131,7 @@ ROWS = [
     Row("temporal_quantile", "temporal_quantile_cases", ("cases",), **SCRIPTED, cases=2152),
     Row("temporary_quantile", "temporary_quantile_cases", ("cases",), **SCRIPTED, cases=84),
     Row("scheduled_selector", "scheduled_selector_cases", ("cases",), **SCRIPTED | {"ordered": scheduled_order},
-        cases=304),
+        cases=360),
     Row("logical_bucket", "logical_bucket_cases", ("cases",), **SCRIPTED, construction_errors=False, cases=96),
     Row("output_label", "output_label_cases", ("cases",), **SCRIPTED, construction_errors=False, cases=200),
     Row("scalar_trim", "scalar_trim_cases", ("cases",), **SCRIPTED, cases=32),

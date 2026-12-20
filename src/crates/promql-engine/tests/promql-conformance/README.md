@@ -366,7 +366,6 @@ The classes, in short. The description in the file is the full text.
 | `E2` | A `__name__` label written by `label_join` or `label_replace`, followed by arithmetic. |
 | `E3` | Label sets built to share one 64-bit hash. |
 | `E4` | An error after annotations: Prometheus also returns the annotations. |
-| `N2` | A function that makes series with equal labels, followed by a filter. |
 | `N3` | `topk` or `bottomk` among equal values. |
 | `N4` | An input label with an empty value. |
 | `N5` | The position in the expression that a warning names. |
@@ -378,7 +377,7 @@ The classes, in short. The description in the file is the full text.
 | `R` | Prometheus's own answer changes from run to run. These cases are not part of the verdict. |
 
 The `E` and `N` classes are engine differences of one kind: the letter and the number only identify a class, and
-there is no `E1`, `E5`, `N1` or `N6`. They wait for a fix in the engine. Class `F` is a limit of the harness: its faults
+there is no `E1`, `E5`, `N1`, `N2` or `N6`. They wait for a fix in the engine. Class `F` is a limit of the harness: its faults
 are keyed to the storage calls of Prometheus. Class `R` comes from Prometheus.
 
 When a case starts or stops failing, the replay asks the oracle again for that case, up to 24 times
