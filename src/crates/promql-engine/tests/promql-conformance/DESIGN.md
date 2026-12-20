@@ -144,7 +144,7 @@ The implementation summary (old guide, section "Standalone expression core") cov
   fused arithmetic. Runtime CPU features must not select different semantics. Semantic integer behavior stays
   canonical while physical slice/allocation indexes remain checked, target-sized indexes.
 - **Evidence:** canonical numerical behavior (old guide, section "Canonical numerical operations and semantic integer
-  widths"), [numerical source](../../src/numerical.rs).
+  widths"), [numerical source](../../src/support/numerical/mod.rs).
 
 ### 9. Define deterministic order only where upstream leaves it unspecified
 
@@ -185,8 +185,8 @@ and the nesting panel (old guide, section "Netdata nesting panel").
 - **Consequence:** histogram values pay an additional accounted allocation/indirection. Metadata and histogram
   payloads can still grow; compact float storage is not a total-memory bound. Rust value layout is separate from
   the public typed C layout.
-- **Evidence:** [value model](../../src/value.rs),
-  [owned values and output](../../src/result.rs).
+- **Evidence:** [value model](../../src/model/value.rs),
+  [owned values and output](../../src/model/result.rs).
 
 ### 11. Record two narrow upstream compatibility exceptions
 
@@ -212,7 +212,7 @@ label encoding (old guide, section "Label encoding compatibility exception") rec
 - **Cache policy:** the live adapter will reuse dbengine's existing shared LRU. The core introduces no second
   raw-history cache. Its completed-fold cache replaces earlier clocks and retains scalar progress certificates,
   rather than raw timelines.
-- **Evidence:** [typed storage](../../src/storage.rs),
+- **Evidence:** [typed storage](../../src/storage/mod.rs),
   fold cache (`src/range_cache.rs`, removed with the legacy evaluators), [memory contract](contract.json).
 
 ### Shared streaming API for stored and computed series
@@ -275,14 +275,14 @@ operations for stored samples and completed float outputs. Its ABI4 adapter open
 It can seek that cursor again to replay an interval or resume inside a previously borrowed page.
 The computed source serves replays from its fixed-capacity accounted ring. Qualification fixtures drive the same
 operations against a provider that pins pages and one that reloads them.
-[Series reader](../../src/streaming.rs) · [ABI4 adapter](../../src/streaming/cursor.rs) · [Computed floats](../../src/streaming/memory.rs)
+[Series reader](../../src/eval/streaming/mod.rs) · [ABI4 adapter](../../src/eval/streaming/cursor/mod.rs) · [Computed floats](../../src/eval/streaming/memory.rs)
 
 The query fixture selects the new evaluator per request with `"evaluator": "streaming"` in a qualification
 build. The first parsed chains take `rate` or `avg_over_time` of a named float series on contiguous or
 overlapping windows and apply any outer `abs` calls as each value becomes available. One stored cursor
 scans the source continuously, finishing evaluation times within each borrowed page. A late read or sink
 error aborts the transaction. Concurrent requests can select their own evaluator on the same compiled query.
-[Parsed execution](../../src/streaming/query.rs) · [Pinned Prometheus comparison](cases/streaming_chain_cases.py)
+[Parsed execution](../../src/eval/execution/query/mod.rs) · [Pinned Prometheus comparison](cases/streaming_chain_cases.py)
 
 Across two release profiles and three page sizes, seven queries matched the pinned Prometheus reference in
 all 42 comparisons (1,980 output values). On the same release binary with one-sample fixture pages,
@@ -301,7 +301,7 @@ late or ends early reports the corresponding empty prefix or tail. A group with 
 The fixture's ABI4 provider opens one cursor per input and advances through complete borrowed pages. The
 private Netdata range endpoint can submit the same roster to the synchronized DBengine reader on a dense,
 single-span schedule. It releases each page on the next delivery and reports the time each member has
-examined. Both routes use the same rolling fold and group reduction. [Grouped reduction](../../src/streaming/group.rs)
+examined. Both routes use the same rolling fold and group reduction. [Grouped reduction](../../src/eval/execution/query/group.rs)
 
 Direct ordinary-clock raw-selector `sum` and `avg` now use that same grouped scheduler. Each member resumes the shared
 instant selector with one compact typed predecessor and its physical pause state; the cursor retains any unread page suffix.
@@ -320,7 +320,7 @@ computed-series reader. When a child tick completes, the outer average consumes 
 that tick. Missing child values advance the reader without contributing a sample. In the two-second
 subquery fixture, the successive group values are 2, 6, absent, 10 and 14. Four-second windows ending
 at seconds 5, 8 and 11 return 4, 10 and 12. Starting at second 8 returns the same last two values.
-[Subquery consumer](../../src/streaming/subquery.rs)
+[Subquery consumer](../../src/eval/execution/query/subquery.rs)
 
 The 16-query panel matched the pinned Prometheus reference on all 2,544 values across both release profiles
 and three page sizes. With 20 DBengine counters and a 97-second dashboard step, the nested query matched
@@ -372,7 +372,7 @@ Single-argument float functions can consume each fold or rate output immediately
 with its default quantum of one and calendar functions with an explicit input vector. Each additional map
 uses one function slot per query. Mapping does not open a cursor or retain another copy of the input series.
 The private coverage here is for exact-name float inputs and the existing window and name-removal conditions.
-[Planner](../../src/streaming/query.rs) · [Numeric folds](../../src/range_reduce.rs) · [Float functions](../../src/float_functions.rs)
+[Planner](../../src/eval/execution/query/mod.rs) · [Numeric folds](../../src/functions/range/reduce.rs) · [Float functions](../../src/functions/float_functions.rs)
 
 A six-hour query summed one stored gauge in 60-second windows. Native Netdata and both PromQL evaluators
 each read 21,600 tier-0 positions and returned all 360 generated integer sums exactly. The repeat medians
@@ -392,7 +392,7 @@ needed by open windows. Gauge delta keeps its signed change. Plain `last_over_ti
 metric metadata, including through an explicit grouping key. A subsequent float map or outer
 `avg_over_time` removes it. Two subquery groups that would then have the same output labels are
 currently declined before reading samples.
-[Shared window state](../../src/range_windows.rs) · [Extrapolated change](../../src/range_rolling.rs)
+[Shared window state](../../src/functions/range/windows.rs) · [Extrapolated change](../../src/functions/range/rolling.rs)
 
 For 80 queries on three page sizes and two optimized profiles, the streaming evaluator matched all
 5,142 Prometheus float bit patterns, labels and annotations. The previous private build declined all
@@ -3374,7 +3374,7 @@ before cutover.
 
 Exposing the two anchors to external providers requires a compatible extension or a versioned
 interface. The migration ends with the retirement of the general and forward evaluation drivers.
-[Current storage interface](../../src/storage.rs) · [Public provider contract](../../include/netdata-promql.h)
+[Current storage interface](../../src/storage/mod.rs) · [Public provider contract](../../include/netdata-promql.h)
 
 #### Query initialization
 
@@ -3559,8 +3559,8 @@ five-day working weeks. Re-estimate from those two checkpoints. The first workin
   reached. Diskless providers need another suitable backend or return that error.
 - **Accounting:** logical extent and read/write traffic are separate from RAM, RSS and allocated filesystem blocks.
   Netdata supplies the concrete backend through its containing provider.
-- **Evidence:** [temporary interface](../../src/storage.rs),
-  [paged float-bit owner](../../src/temporary_float_bits.rs).
+- **Evidence:** [temporary interface](../../src/storage/mod.rs),
+  [paged float-bit owner](../../src/support/temporary_float_bits.rs).
 
 The C page adapter retains a validated immutable pointer/count rather than an owned sample-descriptor array.
 It checks the entire foreign shape and union footprint before cancellable publication, then decodes each requested
@@ -3609,7 +3609,7 @@ single-clock Plain selectors (old guide, section "Single-clock Plain selectors")
   to 7.3 million / 16.49 seconds, with flat accounted workspace. These are original fixture-cohort measurements,
   not dbengine/device throughput guarantees or total-RAM measurements.
 - **Evidence:** shared cursor replay (old guide, section "Shared instantaneous cursor replay"),
-  [paging driver](../../src/storage.rs).
+  [paging driver](../../src/storage/mod.rs).
 
 ## Runtime, ownership and accounting
 
@@ -3626,7 +3626,7 @@ single-clock Plain selectors (old guide, section "Single-clock Plain selectors")
   whole logical scope. Aggregation releases its lookup before reversing or removing groups.
 - **Tradeoff:** indexes reduce repeated searches and add metadata RAM. The measured AMD64 Frame remains 240 B and
   Active 16 B; the boxed binary Step grows 384→672 B. This does not remove computed-child replay or bound all metadata.
-- **Evidence:** [lookup owner](../../src/position_index.rs),
+- **Evidence:** [lookup owner](../../src/support/position_index.rs),
   measured grouping and joins (old guide, section "Compact group and join lookups"),
   [source-bound cohorts](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/core-qualification.json).
 
@@ -3706,7 +3706,7 @@ output identity procedure (old guide, section "Final output identity lookup").
 - **Consequence:** observations support later adaptive policy, but no adaptive formula, admission queue or fixed
   defaults are selected. Actual allocator OOM may remain process-fatal. Caller-requested cancellation/deadlines
   remain independent controls; representation/provider validity checks still apply.
-- **Evidence:** [accounting](../../src/accounting.rs), [runtime contract](contract.json).
+- **Evidence:** [accounting](../../src/base/accounting/mod.rs), [runtime contract](contract.json).
 
 ### 17. Precise observable accounting; explicit regex dependency estimates
 
@@ -3731,8 +3731,8 @@ output identity procedure (old guide, section "Final output identity lookup").
   or copy-on-write support. Engine-created cancellation allocations remain charged to their creator, including
   cross-engine use; caller/default tokens remain external and query-held references are observed separately.
   Cycle-free accounting roots avoid leases retaining their own account indefinitely.
-- **Evidence:** [shared owner](../../src/shared.rs),
-  [control ownership](../../src/storage.rs), [accounting roots](../../src/accounting.rs).
+- **Evidence:** [shared owner](../../src/base/shared.rs),
+  [control ownership](../../src/storage/mod.rs), [accounting roots](../../src/base/accounting/mod.rs).
 
 ### 19. Query-owned allocation handles cover temporary C memory and cleanup
 
@@ -3790,7 +3790,7 @@ output identity procedure (old guide, section "Final output identity lookup").
   both point-work/control phases and transactional publication remain unchanged. No persistent buffer, batching or
   additional retained point is introduced. See singleton output qualification (old guide, section "Borrowed singleton
   float output") for allocation, timing and footprint costs.
-- **Evidence:** [output model](../../src/result.rs),
+- **Evidence:** [output model](../../src/model/result.rs),
   [C output bridge](../../src/c_abi/output.rs).
 
 #### Dense owned-result identity lookup
@@ -3834,7 +3834,7 @@ consumer has its own indexed row lookup; this change does not accelerate that lo
 - **Consequence:** formatting uses accounted candidate storage before publishing a complete message; successful
   output commit has no later fallible setup. Controls do not preempt a blocking foreign callback.
 - **Evidence:** control/work observations (old guide, section "Cooperative control and work observations"),
-  [annotation owner](../../src/annotations.rs).
+  [annotation owner](../../src/model/annotations/mod.rs).
 
 ## Netdata data policies
 
@@ -3965,7 +3965,7 @@ integration, and Alertmanager remains excluded.
   errors and unwinding release owners. A convenience collector retains its output samples until that result is
   released; the execution-time peak includes those outputs. These statistics are neither RAM-byte measurements
   nor enabled query limits. No raw history is materialized to imitate upstream's memory use.
-- **Evidence:** `src/statistics.rs`, `src/accounting.rs` and focused tests in the scalar/window, histogram,
+- **Evidence:** `src/base/statistics.rs`, `src/base/accounting/mod.rs` and focused tests in the scalar/window, histogram,
   numeric, temporal, classic and temporary-backing owners. Fresh cohort receipts bind the tested sources and callers.
 
 ## One coherent interface version
@@ -3988,7 +3988,7 @@ integration, and Alertmanager remains excluded.
 - **Consequence:** comparisons return fallible statuses; errors own their bytes in a child report and win over
   cancellation raised by that callback. Failed sorting may leave a partial permutation, discarded by the enclosing
   output transaction. The helper observes borrowed exposure and actual sort work without copying the index array.
-- **Evidence:** `src/c_abi/sort.rs`, `src/go_sort.rs`, the empty-group-label execution/collector fixtures and the
+- **Evidence:** `src/c_abi/sort.rs`, `src/support/go_sort.rs`, the empty-group-label execution/collector fixtures and the
   six actual C controls. The new callback is additive; existing ABI4 table layouts remain unchanged.
 - **Contract:** the sorter keeps the pinned Go controller's sequence of comparisons and swaps, so equal keys keep
   their provenance. A comparator must not access the index array, which Rust borrows exclusively during the sort.
@@ -4077,7 +4077,7 @@ integration, and Alertmanager remains excluded.
 - **Grouped evidence:** [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/grouped-pair-replay-qualification.json) records all comparisons and costs.
   Large-case reads/allocation traffic decrease with unchanged peaks; one mapped case adds 81 B peak and rejected
   native/mixed/history proofs add up to 39 work units and 112 cumulative bytes. Timings retain slower tiny controls.
-- **Evidence:** `src/vector_matching.rs`, `src/evaluator_roster.rs`, `src/evaluator.rs`, `src/execution.rs`, the
+- **Evidence:** `src/functions/binary/vector_matching.rs`, `src/plan/evaluator_roster.rs`, `src/plan/evaluator.rs`, `src/eval/execution/mod.rs`, the
   changing-membership/history fixtures and actual C caller's first-output and selected-pair failure cases.
 
 ## Completed instant numeric folds
@@ -4091,7 +4091,7 @@ integration, and Alertmanager remains excluded.
 - **Compatibility:** final initialization, scalar parameters, labels and diagnostic/statistics handling remain
   unchanged. Exact-key misses recompute normally. Parameterless functions have no separate outer initialization;
   omitted internal fold reads follow the existing physical-operation policy. Completed backing closes before reuse.
-- **Evidence:** `src/execution.rs`, `src/range_cache.rs` (removed with the legacy evaluators), exact
+- **Evidence:** `src/eval/execution/mod.rs`, `src/range_cache.rs` (removed with the legacy evaluators), exact
   quantile/absent/history controls and the actual C caller's error armed after first output. The public instant
   step0 is distinct from effective evaluator step1.
 

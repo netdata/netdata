@@ -103,7 +103,7 @@ the engine work between two control checks. The rule is a latency bound and a co
 
 - **Cancellation at every item.** The cancellation flag is checked at every item. On a streaming row an item is a
   point the row delivers or replays (`Row::tick`), a lookup that delivers no point and re-uses the member's held
-  one (`RowScheduledInput::walk` in `streaming/scheduled.rs`), or a step of the in-memory quantile sort. Elsewhere
+  one (`RowScheduledInput::walk` in `src/eval/streaming/scheduled.rs`), or a step of the in-memory quantile sort. Elsewhere
   it is a `Control::check`, `check_cancelled` or `ControlStride::tick` per item.
 - **The clock once per `CONTROL_STRIDE` items.** The deadline clock is read once per `CONTROL_STRIDE` (1,024) items of
   a streaming row or of a `ControlStride`: not more often (the cost cap) and not less often (the latency bound). The
@@ -113,7 +113,7 @@ the engine work between two control checks. The rule is a latency bound and a co
 - **Constant-size work** (one point's arithmetic, a fixed header) needs no check of its own.
 - **Provider polls do not count.** A provider can poll the control inside its cursor (the Agent does at each page
   acquisition), but resident and computed data replay without a provider call, so the engine does not rely on it.
-- **Test.** The cancellation tests in `streaming/query_tests.rs` cancel at the moment a work unit is charged
+- **Test.** The cancellation tests in `src/eval/execution/query/tests/mod.rs` cancel at the moment a work unit is charged
   (`test_storage::interrupt_after_units`) and bound the work charged after it by `CANCELLATION_OVERSHOOT_BOUND`
   (1,024 units).
 
@@ -127,4 +127,4 @@ The rule is not met everywhere yet. Known exceptions, as the longest engine-only
 | `label_replace` bookkeeping: one charge for the literal | 200,000 (200 KB literal) | literal length; the expansion itself checks |
 | Histogram `emit` tail | 8 | constant |
 | Stretches that charge no work: a 50-term `g + g + …` over 2,000 series, `g or n` planning, collecting `p[1h]` | 0 units for 102 ms, 14.5 ms and 11 ms | terms × series; not located |
-| Rows made without `Row::begin` (`streaming/cursor.rs`, window replays and traversals) start a fresh stride: a row with fewer than 1,024 points never reads the clock from `Row::tick` | deadline only; per-member full checks elsewhere read the clock on the measured routes | — |
+| Rows made without `Row::begin` (`src/eval/streaming/cursor/mod.rs`, window replays and traversals) start a fresh stride: a row with fewer than 1,024 points never reads the clock from `Row::tick` | deadline only; per-member full checks elsewhere read the clock on the measured routes | — |

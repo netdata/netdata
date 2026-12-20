@@ -26,7 +26,7 @@ Paths below are relative to the repository root. Run Cargo and conformance comma
 | topic notes in `src/crates/promql-engine/tests/promql-conformance/` | one engine change each; `src/crates/promql-engine/tests/promql-conformance/README.md#files` lists them |
 | `src/crates/promql-engine/tests/promql-conformance/known_differences.json` | recorded differences from Prometheus and their classes |
 | `src/crates/promql-engine/include/netdata-promql.h` | the C ABI (`NETDATA_PROMQL_ABI_VERSION`) |
-| `src/crates/promql-engine/src/storage.rs`, `src/crates/promql-engine/src/c_abi/` | provider, ownership, control and accounting contracts |
+| `src/crates/promql-engine/src/storage/mod.rs`, `src/crates/promql-engine/src/c_abi/` | provider, ownership, control and accounting contracts |
 
 ## Task router
 
