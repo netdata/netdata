@@ -335,6 +335,25 @@ class AnswerStreamTests(unittest.TestCase):
             with self.subTest(name), self.assertRaises(ValueError):
                 self.read(changed)
 
+    def test_the_header_row_is_the_header(self):
+        answers = [answer(self.inputs[index]) for index in self.order]
+        rows = output_text(answers).splitlines(keepends=True)
+        for op in ("end", "xyz", None):
+            header = CASES_PROFILE | {"op": op}
+            with self.subTest(op=op), self.assertRaisesRegex(ValueError, "profile"):
+                self.read(json.dumps(header) + "\n" + "".join(rows[1:]))
+
+    def test_nothing_follows_the_end_row_and_every_row_is_an_object(self):
+        answers = [answer(self.inputs[index]) for index in self.order]
+        rows = output_text(answers).splitlines(keepends=True)
+        for value in ("null", "0", '"end"', "[]"):
+            for name, changed in (("after the end row", [*rows, value + "\n"]),
+                                  ("as the header", [value + "\n", *rows[1:]]),
+                                  ("as an answer", [*rows[:2], value + "\n", *rows[3:]]),
+                                  ("as the end row", [*rows[:-1], value + "\n"])):
+                with self.subTest(value=value, where=name), self.assertRaises(ValueError):
+                    self.read("".join(changed))
+
     def test_zero_cases(self):
         self.inputs, self.order = [], write_input(self.task / "empty.jsonl", [])
         self.assertEqual((self.task / "empty.jsonl").read_bytes(), b"")

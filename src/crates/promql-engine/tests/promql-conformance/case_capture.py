@@ -105,11 +105,17 @@ def write_input(path, rows):
 
 
 def _lines(stream):
-    """The JSON rows of a JSON Lines stream, one at a time; a last line without its newline was cut off."""
+    """The JSON rows of a JSON Lines stream, one at a time; a last line without its newline was cut off.
+
+    Every row is a JSON object, so a reader's None means the end of the stream and nothing else.
+    """
     for line in stream:
         if not line.endswith(b"\n"):
             raise ValueError("the oracle's answers end in the middle of a line")
-        yield json.loads(line)
+        row = json.loads(line)
+        if type(row) is not dict:
+            raise ValueError("a row of the oracle's JSON Lines is not a JSON object")
+        yield row
 
 
 def checked_answer(row, source, construction_errors=False):
@@ -178,14 +184,14 @@ def read_answers(path, rows, order, *, construction_errors=False, result_validat
     results = [None] * len(rows)
     with Path(path).open("rb") as stream:
         lines = _lines(stream)
-        _checked_profile(next(lines, None), CASES_PROFILE, {"op"})
+        _checked_profile(next(lines, None), CASES_PROFILE | {"op": "header"}, set())
         for index in order:
             row = next(lines, None)
-            if row is None or type(row) is dict and row.get("op") == "end":
+            if row is None or row.get("op") == "end":
                 raise ValueError("the oracle's answers end before the last case: the output is incomplete")
             results[index] = checked_answer(row, rows[index], construction_errors)
         end = next(lines, None)
-        if (type(end) is not dict or end.keys() != {"op", "cases"} or end["op"] != "end"
+        if (end is None or end.keys() != {"op", "cases"} or end["op"] != "end"
                 or type(end["cases"]) is not int or end["cases"] != len(order)):
             raise ValueError("the oracle's answers have no end row for this many cases: the output is incomplete")
         if next(lines, None) is not None:
