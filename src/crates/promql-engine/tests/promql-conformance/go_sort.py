@@ -1,4 +1,5 @@
 """Qualify exact metadata permutations and comparator calls against original Go."""
+from itertools import zip_longest
 import json
 import os
 import re
@@ -7,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 from build import directory, scratch_root
-from float_literals import COMMIT, decode, digest, invoke
+from float_literals import COMMIT, decode, digest, invoke, invoke_files, write_lines
 from verdict import Verdict
 from go_sort_cases import generate
 import layout
@@ -21,7 +22,8 @@ SOURCES = {
     "VERSION": "25eb74b09036e1ad894fb63b86cb0f0ee53342df8d2e2e860da4ff5079607758",
     "LICENSE": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad",
 }
-FILES = {"go_sort.go", "sort-go", "requests.json", "reference.jsonl",
+# The requests and the answers are JSON Lines, written and read one case at a time.
+FILES = {"go_sort.go", "sort-go", "requests.jsonl", "reference.jsonl",
          "original-tests.stdout", "original-tests.stderr"}
 
 
@@ -48,9 +50,8 @@ def capture(*, output):
     invoke(["go", "test", "-count=1", "-p", "4", "-timeout=10m", "slices"], task, env, "original-tests")
     invoke(["go", "build", "-p", "4", "-o", task / "sort-go", task / "go_sort.go"], task, env, "build")
     requests, counts = generate()
-    payload = json.dumps(requests, separators=(",", ":")).encode() + b"\n"
-    (task / "requests.json").write_bytes(payload)
-    (task / "reference.jsonl").write_bytes(invoke([task / "sort-go"], task, env, "reference", payload))
+    write_lines(task / "requests.jsonl", requests)
+    invoke_files([task / "sort-go"], task, env, "reference", task / "requests.jsonl", task / "reference.jsonl")
     if any(digest(runtime / relative) != expected for relative, expected in SOURCES.items()):
         raise ValueError("original sort owners changed during capture")
     manifest = {"schema_version": 1, "runtime_commit": COMMIT, "profile": profile,
@@ -63,10 +64,15 @@ def capture(*, output):
 
 
 def outcomes(raw, requests):
-    results = [decode(line) for line in raw.splitlines()]
-    if len(results) != len(requests):
-        raise ValueError("incomplete sort outcomes")
-    for case, request in zip(results, requests, strict=True):
+    return list(checked_outcomes(raw.splitlines(), requests))
+
+
+def checked_outcomes(lines, requests):
+    """The outcomes of the JSON lines `lines`, each checked against its request as it is read."""
+    for line, request in zip_longest(lines, requests):
+        if line is None or request is None:
+            raise ValueError("incomplete sort outcomes")
+        case = decode(line)
         if set(case) != {"id", "actual"} or case["id"] != request["id"]:
             raise ValueError("unbound sort identity")
         result = case["actual"]
@@ -85,7 +91,14 @@ def outcomes(raw, requests):
                     or item["bound"] != bounds[ordinal]):
                 raise ValueError("sort changed a bound/ordinal or duplicated an item")
             seen.add(ordinal)
-    return results
+        yield case
+
+
+def same_lines(path, rows):
+    """Whether the JSON lines of the file `path` are `rows`, compared one line at a time."""
+    with path.open("rb") as stream:
+        return all(line is not None and row is not None and decode(line) == row
+                   for line, row in zip_longest(stream, rows))
 
 
 def load(task):
@@ -101,39 +114,40 @@ def load(task):
             or digest(task / "go_sort.go") != digest(layout.GO_CAPTURE / "go_sort.go")):
         raise ValueError("sort source capture changed")
     requests, counts = generate()
-    if (decode((task / "requests.json").read_bytes()) != requests or manifest["counts"] != counts
+    if (not same_lines(task / "requests.jsonl", requests) or manifest["counts"] != counts
             or manifest["required"] != len(requests)):
         raise ValueError("sort input identities changed")
-    return requests, outcomes((task / "reference.jsonl").read_bytes(), requests)
+    with (task / "reference.jsonl").open("rb") as stream:
+        for _ in checked_outcomes(stream, requests):
+            pass
+    return requests
 
 
 def compare_outcomes(reference, actual):
-    if [case["id"] for case in reference] != [case["id"] for case in actual]:
-        raise ValueError("candidate sort identities changed")
-    return [{"id": expected["id"], "path": "actual." + key}
-            for expected, candidate in zip(reference, actual, strict=True)
-            for key in ("items", "comparisons", "trace") if expected["actual"][key] != candidate["actual"][key]]
+    """The differing fields of two sequences of outcomes, compared case by case."""
+    failures = []
+    for expected, candidate in zip_longest(reference, actual):
+        if expected is None or candidate is None or expected["id"] != candidate["id"]:
+            raise ValueError("candidate sort identities changed")
+        failures += [{"id": expected["id"], "path": "actual." + key} for key in ("items", "comparisons", "trace")
+                     if expected["actual"][key] != candidate["actual"][key]]
+    return failures
 
 
 def check(capture, binary, *, output):
-    """Replay a sort capture through the kernel helper."""
-    requests, reference = load(capture)
+    """Replay a sort capture through the kernel helper, reading both answer files one case at a time."""
+    requests = load(capture)
     binary = Path(binary).expanduser().resolve(strict=True)
     binary_hash = digest(binary)
     task = directory(tempfile.mkdtemp(prefix="go-sort-compare-", dir=output))
-    payload = b"".join(
-        json.dumps(
-            {"id": case["id"], "mode": "sort-metadata", "borrowed": True, "request": {"bounds": case["bounds"]}},
-            separators=(",", ":"),
-        ).encode()
-        + b"\n"
-        for case in requests
-    )
-    (task / "requests.jsonl").write_bytes(payload)
-    actual = outcomes(invoke([binary], task, os.environ.copy(), "candidate", payload), requests)
+    write_lines(task / "requests.jsonl", (
+        {"id": case["id"], "mode": "sort-metadata", "borrowed": True, "request": {"bounds": case["bounds"]}}
+        for case in requests))
+    invoke_files([binary], task, os.environ.copy(), "candidate", task / "requests.jsonl", task / "candidate.jsonl")
     if digest(binary) != binary_hash:
         raise ValueError("sort candidate changed during comparison")
-    failures = compare_outcomes(reference, actual)
+    with (Path(capture) / "reference.jsonl").open("rb") as reference, (task / "candidate.jsonl").open("rb") as actual:
+        failures = compare_outcomes(checked_outcomes(reference, requests), checked_outcomes(actual, requests))
     report = {"required": len(requests), "pass": not failures, "failures": failures,
               "binary_sha256": binary_hash, "reference_sha256": digest(Path(capture) / "reference.jsonl")}
     (task / "report.json").write_text(json.dumps(report, sort_keys=True, indent=2) + "\n")

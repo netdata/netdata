@@ -347,11 +347,11 @@ def _plain(value):
 def cases(row, inputs):
     """The row's cases in producer order, as plain JSON values.
 
-    An id may repeat only for an identical case, which is kept once. Cases that share a dataset object keep
-    sharing one copy, so grouping them by dataset encodes that dataset once.
+    An id may repeat only for an identical case, which is kept once. Cases with equal datasets share one copy,
+    even when the producer made a copy for each case, so the list holds each dataset once.
     """
     module = import_module(row.module)
-    out, seen, datasets, seed = [], {}, {}, None
+    out, seen, datasets, copies, seed = [], {}, {}, {}, None
     for producer in row.producers:
         # The producers read their seed and copy what they change, so one list serves them all.
         extra = {"seed": seed} if seed is not None else {}
@@ -361,8 +361,11 @@ def cases(row, inputs):
         for case in adapt(produced):
             if id(case["dataset"]) not in datasets:
                 text = json.dumps(case["dataset"], sort_keys=True)
+                digest = hashlib.sha256(text.encode())
+                if digest.digest() not in copies:
+                    copies[digest.digest()] = json.loads(text)
                 # The producer's object stays referenced, so its id is not reused while this runs.
-                datasets[id(case["dataset"])] = (case["dataset"], json.loads(text), hashlib.sha256(text.encode()))
+                datasets[id(case["dataset"])] = (case["dataset"], copies[digest.digest()], digest)
             _, dataset, digest = datasets[id(case["dataset"])]
             request, faults = _plain(case["request"]), _plain(case["faults"])
             identity = (digest.hexdigest(), json.dumps(request, sort_keys=True), json.dumps(faults, sort_keys=True))

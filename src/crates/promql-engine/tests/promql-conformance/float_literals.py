@@ -33,7 +33,8 @@ SOURCES = {
 
 
 def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def invoke(command, task, env, name, data=None):
@@ -45,6 +46,23 @@ def invoke(command, task, env, name, data=None):
     if result.returncode:
         raise RuntimeError(f"command failed ({result.returncode}); evidence: {task}")
     return result.stdout
+
+
+def write_lines(path, rows):
+    """Write each row as one line of JSON to a new file, one row at a time."""
+    with path.open("x") as stream:
+        for row in rows:
+            stream.write(json.dumps(row, separators=(",", ":")) + "\n")
+
+
+def invoke_files(command, task, env, name, source, target):
+    """Run a command that reads the file `source` and writes the file `target`; its errors go to name.stderr."""
+    print(f"{task} > {shlex.join(map(str, command))} < {source.name} > {target.name}", flush=True)
+    with source.open("rb") as stdin, target.open("xb") as stdout, (task / (name + ".stderr")).open("xb") as stderr:
+        result = subprocess.run(list(map(str, command)), stdin=stdin, stdout=stdout, stderr=stderr, cwd=task, env=env,
+                                timeout=600, check=False)
+    if result.returncode:
+        raise RuntimeError(f"command failed ({result.returncode}); evidence: {task}")
 
 
 def strict_object(items):

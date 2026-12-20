@@ -3,8 +3,10 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"slices"
@@ -22,12 +24,16 @@ type item struct {
 }
 
 func main() {
-	var requests []request
-	if err := json.NewDecoder(os.Stdin).Decode(&requests); err != nil {
-		panic(err)
-	}
+	// The requests are JSON Lines: one request is read, answered and written at a time.
+	input := json.NewDecoder(bufio.NewReader(os.Stdin))
 	output := json.NewEncoder(os.Stdout)
-	for _, request := range requests {
+	for {
+		var request request
+		if err := input.Decode(&request); err == io.EOF {
+			break
+		} else if err != nil {
+			panic(err)
+		}
 		data := make([]item, len(request.Bounds))
 		for i, bound := range request.Bounds {
 			data[i] = item{bound, i}

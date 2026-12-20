@@ -53,6 +53,13 @@ class CaseRuleTests(unittest.TestCase):
         self.assertEqual([case["request"]["id"] for case in cases], ["a", "b"])
         self.assertIs(cases[0]["dataset"], cases[1]["dataset"])
 
+    def test_equal_datasets_of_different_cases_share_one_copy(self):
+        row, mocked = self.row([{"request": request("a"), "dataset": DATASET},
+                                {"request": request("b"), "dataset": dict(DATASET)}])
+        with mocked:
+            cases = case_lists.cases(row, {})
+        self.assertIs(cases[0]["dataset"], cases[1]["dataset"])
+
     def test_one_id_for_two_different_cases_is_refused(self):
         row, mocked = self.row([{"request": request("a"), "dataset": DATASET}],
                                [{"request": request("a", "n"), "dataset": DATASET}])

@@ -1,4 +1,5 @@
 """Capture original boolean sorting/heap operations with immutable source bindings."""
+from itertools import zip_longest
 import json
 import os
 import re
@@ -7,7 +8,8 @@ import tempfile
 from pathlib import Path
 
 from build import directory, scratch_root
-from float_literals import COMMIT, decode, digest, invoke
+from float_literals import COMMIT, decode, digest, invoke, invoke_files, write_lines
+from go_sort import same_lines
 from verdict import Verdict
 from histogram_reference import COMMIT as PROMETHEUS_COMMIT
 import layout
@@ -22,7 +24,8 @@ SOURCES = {
     "LICENSE": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad",
 }
 PROMETHEUS_SOURCE = "07e4c19d39b7112b24b55e999c16981bff9e719b9fd7a05f488d8b582821bbbc"
-FILES = {"selection_order.go", "original_helpers.go", "order-go", "requests.json", "reference.jsonl",
+# The requests and the answers are JSON Lines, written and read one case at a time.
+FILES = {"selection_order.go", "original_helpers.go", "order-go", "requests.jsonl", "reference.jsonl",
          "original-tests.stdout", "original-tests.stderr", "prometheus-functions.go"}
 
 
@@ -71,9 +74,8 @@ def capture(upstream, *, output):
     invoke(["go", "build", "-p", "4", "-o", task / "order-go", task / "selection_order.go",
             task / "original_helpers.go"], task, env, "build")
     requests = generate()
-    payload = json.dumps(requests, separators=(",", ":")).encode() + b"\n"
-    (task / "requests.json").write_bytes(payload)
-    (task / "reference.jsonl").write_bytes(invoke([task / "order-go"], task, env, "reference", payload))
+    write_lines(task / "requests.jsonl", requests)
+    invoke_files([task / "order-go"], task, env, "reference", task / "requests.jsonl", task / "reference.jsonl")
     if (
         any(digest(runtime / name) != expected for name, expected in SOURCES.items())
         or digest(owner) != PROMETHEUS_SOURCE
@@ -89,10 +91,15 @@ def capture(upstream, *, output):
 
 
 def outcomes(raw, requests):
-    results = [decode(line) for line in raw.splitlines()]
-    if len(results) != len(requests):
-        raise ValueError("incomplete selection ordering outcomes")
-    for case, request in zip(results, requests, strict=True):
+    return list(checked_outcomes(raw.splitlines(), requests))
+
+
+def checked_outcomes(lines, requests):
+    """The outcomes of the JSON lines `lines`, each checked against its request as it is read."""
+    for line, request in zip_longest(lines, requests):
+        if line is None or request is None:
+            raise ValueError("incomplete selection ordering outcomes")
+        case = decode(line)
         if set(case) != {"id", "actual"} or case["id"] != request["id"]:
             raise ValueError("unbound selection ordering identity")
         actual = case["actual"]
@@ -141,7 +148,7 @@ def outcomes(raw, requests):
                 raise ValueError("invalid original helper return value")
         elif result is not None:
             raise ValueError("unexpected original helper return value")
-    return results
+        yield case
 
 
 def load(task):
@@ -164,31 +171,37 @@ def load(task):
                 (task / "prometheus-functions.go").read_text())):
         raise ValueError("selection ordering source or helper binding changed")
     requests = generate()
-    if decode((task / "requests.json").read_bytes()) != requests or manifest["required"] != len(requests):
+    if not same_lines(task / "requests.jsonl", requests) or manifest["required"] != len(requests):
         raise ValueError("selection ordering input roster changed")
-    return requests, outcomes((task / "reference.jsonl").read_bytes(), requests)
+    with (task / "reference.jsonl").open("rb") as stream:
+        for _ in checked_outcomes(stream, requests):
+            pass
+    return requests
 
 
 def check(reference, binary, *, output):
-    """Replay a selection-order capture through the kernel helper."""
-    requests, expected = load(reference)
+    """Replay a selection-order capture through the kernel helper, reading both answer files one case at a time."""
+    requests = load(reference)
     binary = Path(binary).expanduser().resolve(strict=True)
     binary_hash = digest(binary)
     task = directory(tempfile.mkdtemp(prefix="selection-order-compare-", dir=output))
-    packets = [{"id": row["id"], "mode": "selection-order", "borrowed": True,
-                "request": {key: value for key, value in row.items() if key != "id"}} for row in requests]
-    payload = b"".join(json.dumps(row, separators=(",", ":")).encode() + b"\n" for row in packets)
-    (task / "requests.jsonl").write_bytes(payload)
-    actual = outcomes(invoke([binary], task, os.environ.copy(), "candidate", payload), requests)
+    write_lines(task / "requests.jsonl", ({"id": row["id"], "mode": "selection-order", "borrowed": True,
+                                           "request": {key: value for key, value in row.items() if key != "id"}}
+                                          for row in requests))
+    invoke_files([binary], task, os.environ.copy(), "candidate", task / "requests.jsonl", task / "candidate.jsonl")
     if digest(binary) != binary_hash:
         raise ValueError("candidate ordering binary changed during comparison")
-    failures = [{"id": source["id"], "path": "actual." + key}
-                for source, candidate in zip(expected, actual, strict=True)
-                for key in ("items", "comparisons", "swaps", "trace", "result")
-                if source["actual"][key] != candidate["actual"][key]]
+    failures = []
+    with ((Path(reference) / "reference.jsonl").open("rb") as expected,
+          (task / "candidate.jsonl").open("rb") as actual):
+        for source, candidate in zip(checked_outcomes(expected, requests), checked_outcomes(actual, requests),
+                                     strict=True):
+            failures += [{"id": source["id"], "path": "actual." + key}
+                         for key in ("items", "comparisons", "swaps", "trace", "result")
+                         if source["actual"][key] != candidate["actual"][key]]
     report = {"required": len(requests), "pass": not failures, "failures": failures,
               "binary_sha256": binary_hash, "reference_sha256": digest(Path(reference) / "reference.jsonl"),
-              "input_sha256": digest(task / "requests.jsonl"), "output_sha256": digest(task / "candidate.stdout")}
+              "input_sha256": digest(task / "requests.jsonl"), "output_sha256": digest(task / "candidate.jsonl")}
     (task / "report.json").write_text(json.dumps(report, sort_keys=True, indent=2) + "\n")
     return Verdict(cases=len(requests), failing=tuple(dict.fromkeys(failure["id"] for failure in failures)),
                    evidence=task)
