@@ -191,6 +191,21 @@ def cases():
         faults={"m": {"next_times": [4000], "message": "late fault"}})
     add("window-fault-eof", typed, window_bodies,
         faults={"m": {"next_eof": True, "seek_eof": True, "message": "eof fault"}})
+    # A name-dropping function over a subquery window checks its matrix at any steps (engine.go:2512), also below a
+    # map, an aggregation or another subquery.
+    add(
+        "subquery-window",
+        [
+            series({"__name__": "a", "instance": "one"}, [(1000, 1.5, "float"), (3000, 3.5, "float")]),
+            series({"__name__": "b", "instance": "one"}, [(2000, -2.5, "float"), (4000, -4.5, "float")]),
+        ],
+        (
+            f"max_over_time({merged}[1s:1s])",
+            f"max_over_time({merged}[1s:1s])>0",
+            f"sum by(instance)(count_over_time({merged}[2s:1s]))",
+            f"abs(rate({merged}[2s:500ms]))",
+        ),
+    )
     # A float and a histogram with the same final labels at one step: delayed removal keeps them in their
     # lanes at the end of the range (engine.go:4345-4398); rangeEval fails on the step (1599-1601).
     add(

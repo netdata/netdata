@@ -787,7 +787,10 @@ where
                         Operation::Window(spec) => {
                             if spec.computed {
                                 RuntimeState::ComputedWindow(subquery::ComputedWindowState::new(
-                                    spec, account,
+                                    spec,
+                                    !compiled.options.delayed_name_removal
+                                        && (nested || index != *root),
+                                    account,
                                 ))
                             } else if let Some(smooth) = &spec.smooth {
                                 RuntimeState::Smooth(group::SmoothState::new(
@@ -1327,6 +1330,12 @@ where
         if let Some(state) = self.states.get_mut(index) {
             match state {
                 RuntimeState::Window(state) if state.duplicate => {
+                    return Err(EvaluationError::Invalid(
+                        crate::histogram::call::DUPLICATE_LABELSET,
+                    )
+                    .into());
+                }
+                RuntimeState::ComputedWindow(state) if state.duplicate => {
                     return Err(EvaluationError::Invalid(
                         crate::histogram::call::DUPLICATE_LABELSET,
                     )

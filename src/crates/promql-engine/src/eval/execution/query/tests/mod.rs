@@ -7802,7 +7802,7 @@ fn fused_maps_over_a_label_keeping_window_check_and_merge_like_their_own_steps()
         }
         // Go reads the window's whole range (engine.go:1450-1480) before abs checks its steps
         // (1597-1601): a storage error after the duplicate's step wins.
-        let rows: Vec<(
+        let mut rows: Vec<(
             String,
             bool,
             fn(usize) -> Sample,
@@ -7827,6 +7827,66 @@ fn fused_maps_over_a_label_keeping_window_check_and_merge_like_their_own_steps()
                 Err("late fault"),
             ),
         ];
+        // A name-dropping function over a subquery window checks its whole matrix (2512) at any
+        // steps, below a map, an aggregation or another subquery too.
+        let subquery = r#"max_over_time({__name__=~"a|b"}[1s:1s])"#;
+        rows.extend([
+            (
+                format!("{subquery} > 0"),
+                false,
+                alternate_a as fn(usize) -> Sample,
+                range(0, 6000, 1000),
+                true,
+                Err("late fault"),
+            ),
+            (
+                format!("{subquery} > 0"),
+                false,
+                alternate_a,
+                range(0, 6000, 1000),
+                false,
+                Err("vector cannot contain metrics with the same labelset"),
+            ),
+            (
+                format!("({subquery})[6s:1s]"),
+                false,
+                alternate_a,
+                QueryRequest::Instant { time_ms: 6000 },
+                false,
+                Err("vector cannot contain metrics with the same labelset"),
+            ),
+            (
+                format!("sum by (job) ({subquery})"),
+                false,
+                alternate_a,
+                range(0, 6000, 1000),
+                false,
+                Err("vector cannot contain metrics with the same labelset"),
+            ),
+            (
+                format!("({subquery})[6s:1s]"),
+                true,
+                alternate_a,
+                QueryRequest::Instant { time_ms: 6000 },
+                false,
+                Ok(&[
+                    (1000, -3.0),
+                    (2000, 3.0),
+                    (3000, -5.0),
+                    (4000, 5.0),
+                    (5000, -7.0),
+                    (6000, 7.0),
+                ][..]),
+            ),
+            (
+                format!("{subquery} > 0"),
+                true,
+                alternate_a,
+                range(0, 6000, 1000),
+                false,
+                Ok(&[(0, 1.0), (2000, 3.0), (4000, 5.0), (6000, 7.0)][..]),
+            ),
+        ]);
         for (expression, delayed, a, request, fault, expected) in rows {
             let query = engine
                 .compile(expression.as_bytes(), options(delayed), &control)

@@ -386,6 +386,8 @@ pub(super) struct TypedRow {
     metric_index: usize,
     representative: usize,
     drop_name: bool,
+    // The window function produced a value for this row at some tick.
+    produced: bool,
     window: WindowState,
 }
 
@@ -605,6 +607,7 @@ impl SubqueryState {
                 metric_index,
                 representative: ordinal,
                 drop_name,
+                produced: false,
                 window,
             });
             self.values.push(None);
@@ -882,18 +885,151 @@ impl SubqueryState {
     }
 }
 
+// Go checks a name-dropping function's matrix once it has evaluated the whole range
+// (engine.go:2512): two productive rows with equal labels without the reserved ones fail, at any
+// ticks. Rows that share their reserved labels stay distinct, so the index exists only once two
+// productive rows differ in them.
+struct SeriesCheck {
+    first: Option<usize>,
+    index: Option<AccountedBox<ProjectedRows>>,
+}
+
+struct ProjectedRows {
+    positions: crate::support::position_index::PositionIndex,
+    rows: AccountedVec<(u64, usize)>,
+}
+
+impl SeriesCheck {
+    fn kept(label: &crate::model::result::OwnedLabel) -> bool {
+        LabelProjection::DropReserved.keeps(&label.name)
+    }
+
+    fn same(
+        left: &OwnedLabels,
+        right: &OwnedLabels,
+        keep: impl Fn(&crate::model::result::OwnedLabel) -> bool,
+    ) -> bool {
+        left.0
+            .iter()
+            .filter(|label| keep(label))
+            .map(|label| (&label.name[..], &label.value[..]))
+            .eq(right
+                .0
+                .iter()
+                .filter(|label| keep(label))
+                .map(|label| (&label.name[..], &label.value[..])))
+    }
+
+    /// Whether `ring`, productive now, repeats the projected labels of another productive row.
+    fn duplicate(
+        &mut self,
+        rows: &mut [TypedRow],
+        ring: usize,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<bool, ExecutionError> {
+        if std::mem::replace(&mut rows[ring].produced, true) {
+            return Ok(false);
+        }
+        let Some(first) = self.first else {
+            self.first = Some(ring);
+            return Ok(false);
+        };
+        if self.index.is_none() {
+            control.check()?;
+            if Self::same(&rows[first].labels, &rows[ring].labels, |label| {
+                !Self::kept(label)
+            }) {
+                return Ok(false);
+            }
+            let mut index = ProjectedRows {
+                positions: crate::support::position_index::PositionIndex::new(account),
+                rows: AccountedVec::new(account, MemoryKind::Workspace),
+            };
+            for prior in 0..rows.len() {
+                if prior != ring && rows[prior].produced {
+                    index.insert(rows, prior, control, account)?;
+                }
+            }
+            self.index = Some(AccountedBox::new(
+                index,
+                &AllocationContext::new(account, MemoryKind::Workspace),
+            ));
+        }
+        let index = self.index.as_deref_mut().expect("projected rows");
+        index.insert(rows, ring, control, account)
+    }
+}
+
+impl ProjectedRows {
+    /// Adds `ring` unless a row with the same projected labels is present.
+    fn insert(
+        &mut self,
+        rows: &[TypedRow],
+        ring: usize,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<bool, ExecutionError> {
+        let labels = &rows[ring].labels;
+        let hash = crate::support::label_hash::full_filtered(labels, control, account, |label| {
+            Ok(SeriesCheck::kept(label))
+        })?;
+        if self
+            .positions
+            .find(
+                hash,
+                |position| {
+                    let (other, prior) = self.rows[position];
+                    Ok(other == hash
+                        && SeriesCheck::same(&rows[prior].labels, labels, SeriesCheck::kept))
+                },
+                control,
+                account,
+            )?
+            .is_some()
+        {
+            return Ok(true);
+        }
+        let position = self.rows.len();
+        self.rows.push((hash, ring));
+        self.positions.insert_new(
+            hash,
+            position,
+            |position| Ok(self.rows[position].0),
+            control,
+            account,
+        )?;
+        Ok(false)
+    }
+}
+
 pub(super) struct ComputedWindowState {
     fixed_complete: bool,
     pub(super) operands: RangeOperands,
     output: Option<super::graph::TickVector>,
+    check: Option<SeriesCheck>,
+    pub(super) duplicate: bool,
 }
 
 impl ComputedWindowState {
-    pub(super) fn new(spec: &super::graph::WindowSpec, account: &QueryAccounting) -> Self {
+    /// `check`: whether this window owns Go's matrix check. A top-level root leaves it to the
+    /// publication, and delayed name removal has none.
+    pub(super) fn new(
+        spec: &super::graph::WindowSpec,
+        check: bool,
+        account: &QueryAccounting,
+    ) -> Self {
         Self {
             fixed_complete: false,
             operands: spec.operands.clone(),
             output: Some(super::graph::TickVector::with_capacity(0, 0, account)),
+            check: (check && spec.plan.operator.labels() != LabelProjection::All).then_some(
+                SeriesCheck {
+                    first: None,
+                    index: None,
+                },
+            ),
+            duplicate: false,
         }
     }
 
@@ -939,7 +1075,9 @@ impl ComputedWindowState {
         let mut output = self.output.take().expect("computed window output");
         output.samples.clear();
         let final_tick = fixed || time == plan.last;
-        for (ordinal, typed) in source.rows().iter_mut().enumerate() {
+        let rows = source.rows();
+        for ordinal in 0..rows.len() {
+            let typed = &mut rows[ordinal];
             let (mut result, units, released, release_from) = match &mut typed.window {
                 WindowState::Fold(fold) => {
                     let (result, units) = fold.settle_computed(operator, final_tick, row)?;
@@ -1039,6 +1177,12 @@ impl ComputedWindowState {
                 }
             };
             run.window_notes(&result.annotations, typed.metric())?;
+            if result.value.is_some()
+                && let Some(check) = &mut self.check
+            {
+                self.duplicate |= check.duplicate(rows, ordinal, run.control, run.account)?;
+            }
+            let typed = &mut rows[ordinal];
             let produced = run.value(
                 ordinal,
                 time,
@@ -1095,6 +1239,9 @@ impl ComputedWindowState {
                 sample.ordinal = names.by_ring[sample.ordinal][usize::from(sample.drop_name)];
             }
         }
+        if self.duplicate {
+            output.samples.clear();
+        }
         output.set_computed_time(time);
         self.output = Some(output);
         self.fixed_complete = fixed;
@@ -1119,7 +1266,8 @@ impl ComputedWindowState {
         let physical = clock.end(time);
         let mut output = self.output.take().expect("computed numeric output");
         output.samples.clear();
-        for (ordinal, typed) in source.rows.iter_mut().enumerate() {
+        for ordinal in 0..source.rows.len() {
+            let typed = &mut source.rows[ordinal];
             let order = runs[source.child]
                 .as_ref()
                 .expect("subquery producer")
@@ -1171,6 +1319,13 @@ impl ComputedWindowState {
             };
             run.smoothing_units(order, units);
             run.annotations(&result, Some(window.parameters[0]), typed.metric())?;
+            if result.value.is_some()
+                && let Some(check) = &mut self.check
+            {
+                self.duplicate |=
+                    check.duplicate(&mut source.rows, ordinal, run.control, run.account)?;
+            }
+            let typed = &mut source.rows[ordinal];
             let produced = run.value(
                 ordinal,
                 time,
@@ -1222,6 +1377,9 @@ impl ComputedWindowState {
             }
         }
         run.credit_smoothing_prefix();
+        if self.duplicate {
+            output.samples.clear();
+        }
         output.set_computed_time(time);
         self.output = Some(output);
         self.fixed_complete = plan.fixed.is_some();
