@@ -1,0 +1,2 @@
+lab.cache: 0 131072 cache 8 9/1024 256 85/128 1305 635 468 282 0 85 0 1 writethrough 2 migration_threshold 2048 smq 0 rw - 
+vg_lab-cached: 0 524288 cache 8 11/2048 128 510/1024 1930 30 550 0 0 510 300 1 writeback 2 migration_threshold 2048 smq 0 rw - 
