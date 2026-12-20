@@ -35,6 +35,43 @@ func TestCollector_TargetIdentity(t *testing.T) {
 			config: "uri: mongodb://192.0.2.10\n",
 			want:   map[string]string{"host": "192.0.2.10", "port": "27017"},
 		},
+		// A reference is one value: the '/' of its path is not the
+		// unescaped slash the driver rejects in user information.
+		"password a file reference": {
+			config: "uri: 'mongodb://netdata:${file+urienc:/run/secrets/mongodb}@192.0.2.10:27018/admin'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "27018"},
+		},
+		"password a command reference with '@'": {
+			config: "uri: 'mongodb://netdata:${cmd:/usr/bin/get-secret db@vault}@192.0.2.10/admin'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "27017"},
+		},
+		"password a file reference, localhost": {
+			config:    "uri: 'mongodb://netdata:${file+urienc:/run/secrets/mongodb}@localhost/admin'\n",
+			wantLocal: true,
+		},
+		// A reference in an option is one value: its ';', '&' and '=' split
+		// nothing, and its '%' is not unescaped.
+		"option a command reference with ';', '&' and '='": {
+			config: "uri: 'mongodb://192.0.2.10:27018/admin?authSource=${cmd:/usr/bin/get-db a;b&c=d}&tls=true'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "27018"},
+		},
+		"option a file reference with '%'": {
+			config: "uri: 'mongodb://192.0.2.10/admin?tlsCAFile=${file:/run/ca%1.pem}'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "27017"},
+		},
+		// Only an SRV URI accepts srvServiceName, and no other option moves the hosts.
+		"option key a reference": {
+			config: "uri: 'mongodb://192.0.2.10:27017/admin?${env:MONGO_OPTION}=x'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "27017"},
+		},
+		"option key a reference, localhost": {
+			config:    "uri: 'mongodb://localhost:27017/admin?${env:MONGO_OPTION}=x'\n",
+			wantLocal: true,
+		},
+		"database a file reference with '?'": {
+			config: "uri: 'mongodb://192.0.2.10/${file:/run/db?name}'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "27017"},
+		},
 		"seed list": {
 			config: "uri: mongodb://netdata:sentinel-a@192.0.2.11:27017,192.0.2.10/admin?replicaSet=rs0\n",
 			want:   map[string]string{"hosts": "192.0.2.10:27017,192.0.2.11:27017"},
@@ -71,6 +108,18 @@ func TestCollector_TargetIdentity(t *testing.T) {
 		"srv, custom service name": {
 			config: "uri: mongodb+srv://Cluster0.Target.Example/?tls=true&SRVSERVICENAME=Custom\n",
 			want:   map[string]string{"srv": "cluster0.target.example", "srv_service": "custom"},
+		},
+		// A referenced name is kept as written: its length and case are
+		// known only once it resolves.
+		"srv, service name a reference": {
+			config: "uri: 'mongodb+srv://cluster0.target.example/?srvServiceName=${cmd:/usr/bin/get-mongodb-service-name --cluster cluster0 --region eu}'\n",
+			want: map[string]string{
+				"srv":         "cluster0.target.example",
+				"srv_service": "${cmd:/usr/bin/get-mongodb-service-name --cluster cluster0 --region eu}",
+			},
+		},
+		"srv, option key a reference": {
+			config: "uri: 'mongodb+srv://cluster0.target.example/?${env:MONGO_OPTION}=custom'\n",
 		},
 		"srv, the last service name wins": {
 			config: "uri: mongodb+srv://cluster0.target.example/db?srvServiceName=a;srvServiceName=b\n",
