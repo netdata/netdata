@@ -140,7 +140,7 @@ mod tests {
     use crate::{accounting::EngineAccounting, storage::LabelRef};
 
     #[test]
-    fn resolved_group_labels_keep_layout_and_one_consumer_ownership() {
+    fn sample_labels_keep_the_two_variant_layout() {
         #[allow(dead_code)]
         enum PreviousLabels<'a> {
             Borrowed(&'a OwnedLabels),

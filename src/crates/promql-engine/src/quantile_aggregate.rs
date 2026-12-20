@@ -877,7 +877,7 @@ mod tests {
     }
 
     #[test]
-    fn quantile_emission_borrows_frozen_groups_and_materializes_retained_labels() {
+    fn quantile_emission_borrows_group_descriptor_labels_and_materializes_retained_labels() {
         for shape in 0..3 {
             for whole_drop_name in [None, Some(false), Some(true)] {
                 for drop_name in [false, true] {
