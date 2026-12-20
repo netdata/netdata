@@ -2566,7 +2566,7 @@ impl<'q> Graph<'q> {
                         if !map.dynamic()
                             && !matches!(
                                 map,
-                                maps::Map::Function(crate::functions::pointwise::PointwiseFunction::Timestamp)
+                                maps::Map::Function(crate::functions::pointwise::PointwiseFunction::Timestamp { .. })
                             )
                 ));
         nodes.push(Node {

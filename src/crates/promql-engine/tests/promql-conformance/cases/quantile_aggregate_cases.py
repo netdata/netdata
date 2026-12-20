@@ -236,6 +236,21 @@ def cases():
         ),
         windows=WINDOWS + (("range", 0, 1000, 2000, 1000),),
     )
+    # timestamp() reads a sample's own time only for a selector argument; inside a parameter, which
+    # Go does not preprocess, a parenthesized selector keeps its parentheses and has the step time.
+    shifted = series({"__name__": "q"}, [(-500, 1, "float"), (500, 2, "float"), (1500, 3, "float")])
+    add(
+        "parameter-timestamp",
+        ordinary + [shifted],
+        (
+            "quantile(scalar(timestamp((q offset 500ms)))/4,m)",
+            "quantile(scalar(timestamp(((q offset 500ms))))/4,m)",
+            "quantile(scalar(sum(timestamp((q offset 500ms))))/4,m)",
+            "quantile(0.5,timestamp(+(q offset 500ms)))",
+            "quantile(scalar(last_over_time(timestamp((q offset 500ms))[2s:1s]))/4,m)",
+        ),
+        windows=WINDOWS + (("range", 0, 1000, 2000, 1000),),
+    )
     # Prometheus reads an @ matrix in a parameter once and moves rate ranges with each step.
     add(
         "parameter-windows",

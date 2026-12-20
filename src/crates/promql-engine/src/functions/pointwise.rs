@@ -14,8 +14,14 @@ use crate::{
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum PointwiseFunction {
-    Timestamp,
-    StartTimestamp { propagate: bool },
+    /// `source`: the argument is a selector, whose sample keeps its own time (Go's
+    /// `rangeEvalTimestampFunctionOverVectorSelector`); any other argument has the step time.
+    Timestamp {
+        source: bool,
+    },
+    StartTimestamp {
+        propagate: bool,
+    },
     HistogramCount,
     HistogramSum,
     HistogramAvg,
@@ -26,7 +32,7 @@ pub(crate) enum PointwiseFunction {
 impl PointwiseFunction {
     pub(crate) fn parse(name: &str) -> Option<Self> {
         Some(match name {
-            "timestamp" => Self::Timestamp,
+            "timestamp" => Self::Timestamp { source: true },
             "start_timestamp" => Self::StartTimestamp { propagate: false },
             "histogram_count" => Self::HistogramCount,
             "histogram_sum" => Self::HistogramSum,
@@ -48,7 +54,7 @@ impl PointwiseFunction {
         control: &Control,
     ) -> Result<Option<f64>, EvaluationError> {
         match self {
-            Self::Timestamp => return Ok(Some(sample.time_ms as f64 / 1000.0)),
+            Self::Timestamp { .. } => return Ok(Some(sample.time_ms as f64 / 1000.0)),
             Self::StartTimestamp { propagate } => {
                 return Ok(propagate.then_some(sample.start_time_ms as f64 / 1000.0));
             }
@@ -112,14 +118,16 @@ impl PointwiseFunction {
                     variance
                 }
             }
-            Self::Timestamp | Self::StartTimestamp { .. } | Self::Float(..) => unreachable!(),
+            Self::Timestamp { .. } | Self::StartTimestamp { .. } | Self::Float(..) => {
+                unreachable!()
+            }
         }))
     }
 
     pub(crate) fn drops_metadata(self) -> bool {
         matches!(
             self,
-            Self::Timestamp | Self::StartTimestamp { .. } | Self::Float(..)
+            Self::Timestamp { .. } | Self::StartTimestamp { .. } | Self::Float(..)
         )
     }
 }
@@ -150,7 +158,11 @@ mod tests {
         let native = sample(SampleValueRef::IntegerHistogram(histogram.as_ref()));
         let float = sample(SampleValueRef::Float(3.0));
         for (function, source, expected) in [
-            (PointwiseFunction::Timestamp, native, Some(-1.234)),
+            (
+                PointwiseFunction::Timestamp { source: true },
+                native,
+                Some(-1.234),
+            ),
             (
                 PointwiseFunction::StartTimestamp { propagate: true },
                 native,

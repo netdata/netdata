@@ -492,7 +492,7 @@ pub(super) fn request_map_depth(
             || matches!(
                 outer.last(),
                 Some(Map::Function(
-                    PointwiseFunction::Timestamp
+                    PointwiseFunction::Timestamp { .. }
                         | PointwiseFunction::Float(
                             crate::functions::float_functions::FloatFunction::Calendar(_),
                             _
@@ -633,6 +633,11 @@ fn pointwise_call(
     let mut dynamic = false;
     let mut operand_parameters = [ScalarParameter::Literal(0.0); 2];
     match &mut map {
+        PointwiseFunction::Timestamp { source } => {
+            // Go reads a sample's own time only for a selector argument (engine.go 2167-2174);
+            // a parenthesized selector in an unvisited parameter, or `+X`, has the step time.
+            *source = matches!(expression.arena[child].expression, Expr::Selector(_));
+        }
         PointwiseFunction::StartTimestamp { propagate } => {
             *propagate = query.options.start_timestamps
                 && matches!(expression.arena[child].expression, Expr::Selector(_));
@@ -942,6 +947,11 @@ impl Map {
                     .map(|number| SelectorValue::float(number, account)))
             }
             Self::Function(function) => {
+                let time_ms = match function {
+                    // rangeEval gives every input sample the evaluation time (engine.go 4916, 4922).
+                    PointwiseFunction::Timestamp { source: false } => request_time_ms,
+                    _ => time_ms,
+                };
                 let argument = SampleRef {
                     time_ms,
                     start_time_ms,

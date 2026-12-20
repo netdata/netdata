@@ -32,10 +32,6 @@
    "description": "With storage faults injected into two selectors, both fail, but with different errors: Prometheus reports the fault it meets first in its evaluation order (arguments left to right, a subquery argument first). The engine reports another selector's fault. Without the faults both answers are equal.",
    "example": null
   },
-  "N9": {
-   "description": "Prometheus does not preprocess an aggregation's parameter, so timestamp() of a parenthesized selector fixed in time with @ returns the step time there, as if the @ were absent; outside a parameter it returns the sample's time. The engine returns the sample's time in both places.",
-   "example": "topk(scalar(timestamp((p @ 0))) + 2, m) as a range query"
-  },
   "R": {
    "description": "Prometheus's own answer changes from one run to the next, because it follows Go's random map iteration order, and the verdict of the engine's answer changes with it. These cases are left out of the verdict.",
    "example": null
@@ -404,14 +400,6 @@
     "limits:limitk:topk:iterator-fault-topk-Inf:upstream-tests:0:3",
     "limits:limitk:topk:iterator-fault-topk-NaN:upstream-tests:0:3",
     "limits:limitk:topk:iterator-fault-topk-scalar(p):upstream-tests:0:3"
-   ],
-   "N9": [
-    "limits:limit_ratio:topk:fixed-topk:upstream-tests:6:1",
-    "limits:limit_ratio:topk:parameter-clock-topk:upstream-tests:1:1",
-    "limits:limit_ratio:topk:parameter-clock-topk:upstream-tests:1:4",
-    "limits:limitk:topk:fixed-topk:upstream-tests:6:1",
-    "limits:limitk:topk:parameter-clock-topk:upstream-tests:1:1",
-    "limits:limitk:topk:parameter-clock-topk:upstream-tests:1:4"
    ],
    "R": [
     "limits:limit_ratio:topk:body-producers-topk:upstream-tests:3:0",
@@ -1024,12 +1012,6 @@
     "aggregate-quantile:empty-group-label:upstream-tests:2:2",
     "aggregate-quantile:empty-group-label:upstream-tests:2:3"
    ],
-   "N9": [
-    "aggregate-quantile:clocks:server-default:6:1",
-    "aggregate-quantile:clocks:server-default:6:4",
-    "aggregate-quantile:clocks:upstream-tests:6:1",
-    "aggregate-quantile:clocks:upstream-tests:6:4"
-   ],
    "R": [
     "aggregate-quantile:native-flags-float-float_histogram-0:upstream-tests:0:3",
     "aggregate-quantile:native-flags-float-float_histogram-0:upstream-tests:2:3",
@@ -1452,20 +1434,6 @@
     "topk:iterator-fault-topk-NaN:upstream-tests:0:3",
     "topk:iterator-fault-topk-scalar(p):server-default:0:3",
     "topk:iterator-fault-topk-scalar(p):upstream-tests:0:3"
-   ],
-   "N9": [
-    "topk:fixed-bottomk:server-default:6:1",
-    "topk:fixed-bottomk:upstream-tests:6:1",
-    "topk:fixed-topk:server-default:6:1",
-    "topk:fixed-topk:upstream-tests:6:1",
-    "topk:parameter-clock-bottomk:server-default:1:1",
-    "topk:parameter-clock-bottomk:server-default:1:4",
-    "topk:parameter-clock-bottomk:upstream-tests:1:1",
-    "topk:parameter-clock-bottomk:upstream-tests:1:4",
-    "topk:parameter-clock-topk:server-default:1:1",
-    "topk:parameter-clock-topk:server-default:1:4",
-    "topk:parameter-clock-topk:upstream-tests:1:1",
-    "topk:parameter-clock-topk:upstream-tests:1:4"
    ],
    "R": [
     "topk:body-producers-bottomk:server-default:3:0",

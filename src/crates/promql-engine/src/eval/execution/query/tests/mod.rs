@@ -15448,6 +15448,86 @@ fn aggregate_parameter_windows_ignore_an_unresolved_start_or_end() {
     engine.accounting.snapshot().assert_memory_released();
 }
 
+#[test]
+fn timestamp_reads_the_step_time_unless_its_argument_is_a_selector() {
+    // Go takes a sample's own time only when timestamp()'s argument is a selector (engine.go
+    // 2167-2174); otherwise rangeEval gives it the step time (4916). Preprocessing strips the
+    // parentheses of call arguments but never visits an aggregation parameter (4610-4613), and
+    // it keeps a unary plus. m{instance=i} is i at 0s to 2s; p is at 0.5s and 1.5s, so the
+    // quantile of m is timestamp/2. Expected values: Prometheus v0.315.0 through the oracle.
+    fn m0(index: usize) -> Sample {
+        m(index, 0.0)
+    }
+    fn m1(index: usize) -> Sample {
+        m(index, 1.0)
+    }
+    fn m2(index: usize) -> Sample {
+        m(index, 2.0)
+    }
+    fn m(index: usize, value: f64) -> Sample {
+        Sample {
+            time_ms: index as i64 * 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(value),
+        }
+    }
+    fn p(index: usize) -> Sample {
+        Sample {
+            time_ms: 500 + index as i64 * 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(index as f64 + 1.0),
+        }
+    }
+    let instant = QueryRequest::Instant { time_ms: 2000 };
+    let (half, three_quarters, one) = (0.5f64.to_bits(), 0.75f64.to_bits(), 1f64.to_bits());
+    let cases: [(&str, QueryRequest, &[(i64, u64)]); 6] = [
+        (
+            "quantile(scalar(timestamp((p)))/4, m)",
+            instant,
+            &[(2000, one)],
+        ),
+        (
+            "quantile(scalar(timestamp((p)))/4, m)",
+            range(1000, 2000, 1000),
+            &[(1000, half), (2000, one)],
+        ),
+        (
+            "quantile(scalar(timestamp((p @ 0.5)))/4, m)",
+            range(1000, 2000, 1000),
+            &[(1000, half), (2000, one)],
+        ),
+        (
+            "quantile(scalar(timestamp(p))/4, m)",
+            instant,
+            &[(2000, three_quarters)],
+        ),
+        ("timestamp(+p)", instant, &[(2000, 2f64.to_bits())]),
+        ("timestamp((p))", instant, &[(2000, 1.5f64.to_bits())]),
+    ];
+    let control = Control::default();
+    let engine = Engine::default();
+    for page in [1, 17, 1024] {
+        for (source, request, expected) in cases {
+            let query = engine
+                .compile(source.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
+            let mut provider = FixtureProvider::new(3, page, 4);
+            let samples: [fn(usize) -> Sample; 4] = [m0, m1, m2, p];
+            for (index, member) in provider.series.iter_mut().enumerate() {
+                member.labels[0].1 = if index == 3 { b"p" } else { b"m" }.to_vec();
+                member.source.sample = samples[index];
+            }
+            provider.series[3].source.count = 2;
+            let (answer, _, account) = collect_with_account(&query, &provider, request);
+            let series: Vec<_> = answer.series.iter().map(floats).collect();
+            assert_eq!(series, [expected], "{source}/{page}");
+            drop(answer);
+            account.snapshot().assert_memory_released();
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
 // Expected bits and messages: the pinned Prometheus oracle (`oracle --cases`) on the same series.
 #[test]
 fn step_invariant_aggregates_evaluate_their_parameter_once_at_the_first_tick() {
