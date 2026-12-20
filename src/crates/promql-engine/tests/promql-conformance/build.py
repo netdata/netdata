@@ -116,9 +116,10 @@ def oracle_environment(mod_cache):
     """
     env = os.environ.copy()
     # GOAMD64=v1 keeps the compiler from fusing x*y+z, which changes results in the last bit; every reference
-    # was captured that way.
+    # was captured that way. -trimpath keeps the directory out of the build cache's keys: the captures build and
+    # test a copy of Prometheus in a new directory each run, and without it each run adds its packages again.
     env.update(GOMODCACHE=str(directory(mod_cache)), GOCACHE=str(scratch_root("go-build")), GOAMD64="v1",
-               GOPROXY="off", GOSUMDB="off", GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="-mod=readonly")
+               GOPROXY="off", GOSUMDB="off", GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="-mod=readonly -trimpath")
     oracle = layout.ORACLE
     found = json.loads(subprocess.check_output(
         [tool_path("go", env), "env", "-json", "GOVERSION", "GOOS", "GOARCH", "GOAMD64", "GOEXPERIMENT"],

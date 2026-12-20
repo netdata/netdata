@@ -18,7 +18,8 @@ from info_cases import bits, series
 import layout
 from verdict import Verdict
 
-COMMAND = ["go", "build", "-p", "4", "-o", "../sampler-oracle", "."]
+# -trimpath: the helper module is a copy in a new directory each run; the build cache must not key on that.
+COMMAND = ["go", "build", "-p", "4", "-trimpath", "-o", "../sampler-oracle", "."]
 HEX64 = re.compile(r"[0-9a-f]{16}\Z")
 FIXED_RATIOS = (
     "0000000000000000",

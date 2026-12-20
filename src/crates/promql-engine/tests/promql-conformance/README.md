@@ -456,6 +456,8 @@ The harness writes all scratch data below `src/crates/target/promql-conformance`
   delete it when no run is active.
 - These stay between runs: the oracle and its build stamp, the Go build cache (`go-build`), the copy of the Go
   root (`goroot-*`), the lock file of the inputs and the target directory of the `panic=abort` check.
+- Some captures copy the Prometheus sources into the run's directory and build them there. These builds use
+  `-trimpath`, so the Go build cache does not keep a new copy of the same packages for each run.
 
 A failing test prints what failed, the counts and a command to run it again with `--promql-keep`. The command
 repeats the options of the run that change what runs (`--promql-helpers`, `--promql-library`,
