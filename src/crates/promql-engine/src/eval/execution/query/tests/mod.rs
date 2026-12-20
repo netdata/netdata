@@ -7800,6 +7800,78 @@ fn fused_maps_over_a_label_keeping_window_check_and_merge_like_their_own_steps()
             report.observations.assert_memory_released();
             members.assert_closed();
         }
+        // Go reads the window's whole range (engine.go:1450-1480) before abs checks its steps
+        // (1597-1601): a storage error after the duplicate's step wins.
+        let rows: Vec<(
+            String,
+            bool,
+            fn(usize) -> Sample,
+            QueryRequest,
+            bool,
+            Result<&[(i64, f64)], &str>,
+        )> = vec![
+            (
+                window.to_string(),
+                false,
+                every_a,
+                range(0, 6000, 1000),
+                true,
+                Err("late fault"),
+            ),
+            (
+                format!("({window})[6s:1s]"),
+                false,
+                every_a,
+                QueryRequest::Instant { time_ms: 6000 },
+                true,
+                Err("late fault"),
+            ),
+        ];
+        for (expression, delayed, a, request, fault, expected) in rows {
+            let query = engine
+                .compile(expression.as_bytes(), options(delayed), &control)
+                .unwrap();
+            let mut members = provider(page, a);
+            if fault {
+                // The page that holds a's sample at 6s.
+                members.series[0].source.fail_position = Some(6 / page);
+                members.series[0].source.failure_message = Some(b"late fault");
+            }
+            let report = query.collect_reported(&members, request, &control);
+            match (&report.result, expected) {
+                (Ok(answer), Ok(points)) => {
+                    let [series] = &answer.series[..] else {
+                        panic!(
+                            "{expression}/{page}: one series, got {}",
+                            answer.series.len()
+                        )
+                    };
+                    let expected: Vec<_> = points
+                        .iter()
+                        .map(|&(time, value): &(i64, f64)| (time, value.to_bits()))
+                        .collect();
+                    assert_eq!(floats(series), expected, "{expression}/{page}");
+                }
+                (
+                    Err(ExecutionError::Evaluation(EvaluationError::Storage(
+                        StorageError::Provider(error),
+                    ))),
+                    Err(message),
+                ) if &error[..] == message.as_bytes() => {}
+                (
+                    Err(ExecutionError::Evaluation(EvaluationError::Invalid(error))),
+                    Err(message),
+                ) if *error == message => {}
+                (result, _) => panic!("{expression}/{page}/{delayed}: {result:?}"),
+            }
+            // An answer holds its output, and a provider's message its bytes, until dropped;
+            // the engine's final snapshot checks both.
+            if report.result.is_err() {
+                report.assert_retained_callback_error_memory();
+            }
+            drop(report);
+            members.assert_closed();
+        }
     }
     engine.accounting.snapshot().assert_memory_released();
 }

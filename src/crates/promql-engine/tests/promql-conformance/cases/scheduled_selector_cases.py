@@ -8,7 +8,7 @@ from info_cases import series
 def cases():
     output = []
 
-    def add(ident, records, bodies, lookback=1500):
+    def add(ident, records, bodies, lookback=1500, faults=None):
         for profile in ("server-default", "upstream-tests"):
             for index, body in enumerate(bodies):
                 for route, query, mode, start in (
@@ -35,7 +35,7 @@ def cases():
                                 "schema_version": 1,
                                 "series": deepcopy(records),
                             },
-                            "faults": {},
+                            "faults": deepcopy(faults or {}),
                         }
                     )
 
@@ -177,6 +177,20 @@ def cases():
             f"abs(last_over_time({merged}[1s]))>3.5",
         ),
     )
+    # Go reads the window's whole range (engine.go:1450-1480) before a map checks its steps (1597-1601): a storage
+    # error after the duplicate's step (3s) wins. Without the name the series differ only in __type__, which the
+    # immediate maps drop too.
+    typed = [
+        series({"__name__": "m", "__type__": "gauge", "instance": "one"},
+               [(1000, 1.0, "float"), (2000, 2.0, "float"), (3000, 3.0, "float")]),
+        series({"__name__": "m", "__type__": "counter", "instance": "one"},
+               [(3000, -4.0, "float"), (4000, -5.0, "float")]),
+    ]
+    window_bodies = ("abs(last_over_time(m[1s]))", "last_over_time(m[1s])*2", "abs(last_over_time(m[1s]))>3.5")
+    add("window-fault-late", typed, window_bodies,
+        faults={"m": {"next_times": [4000], "message": "late fault"}})
+    add("window-fault-eof", typed, window_bodies,
+        faults={"m": {"next_eof": True, "seek_eof": True, "message": "eof fault"}})
     # A float and a histogram with the same final labels at one step: delayed removal keeps them in their
     # lanes at the end of the range (engine.go:4345-4398); rangeEval fails on the step (1599-1601).
     add(

@@ -590,6 +590,8 @@ pub(super) struct LabelCheck {
 pub(super) struct LabelChecks {
     first: Option<AccountedBox<LabelCheck>>,
     last: LabelCheck,
+    // The first duplicate of a range, by (depth, tick): Go evaluates the whole window first.
+    failed: Option<(usize, i64)>,
 }
 
 impl LabelChecks {
@@ -634,6 +636,41 @@ impl LabelChecks {
             .unwrap_or_else(|| {
                 EvaluationError::Invalid(crate::histogram::call::DUPLICATE_LABELSET).into()
             })
+    }
+
+    /// Fails at once on one tick. In a range, Go reads the window's whole range before a map
+    /// checks its steps, so a later storage error wins: keep the duplicate for `finish_node`.
+    pub(super) fn settle(
+        &mut self,
+        depth: Option<usize>,
+        time: i64,
+        run: &mut FoldRun<'_>,
+    ) -> Result<(), ExecutionError> {
+        let Some(depth) = depth else {
+            return Ok(());
+        };
+        if run.plan.map_grid.start_ms != run.plan.map_grid.end_ms {
+            self.failed = Some(
+                self.failed
+                    .map_or((depth, time), |first| first.min((depth, time))),
+            );
+            Ok(())
+        } else if run.range_failure.is_none() {
+            // A function failure of the range precedes any map's check.
+            Err(Self::failure(depth, time, run))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(super) fn failed(&self) -> bool {
+        self.failed.is_some()
+    }
+
+    /// The kept duplicate, after the window's own failures.
+    pub(super) fn deferred_failure(&self, run: &mut FoldRun<'_>) -> Option<ExecutionError> {
+        self.failed
+            .map(|(depth, time)| Self::failure(depth, time, run))
     }
 }
 
@@ -681,6 +718,7 @@ pub(super) fn window_collisions<Q: QueryProvider>(
                 depth: first.0,
                 classes: output,
             },
+            failed: None,
         },
         Some(second) => {
             let classes = collisions_at::<Q>(roster, first.1, run.control, run.account)?;
@@ -698,6 +736,7 @@ pub(super) fn window_collisions<Q: QueryProvider>(
                     depth: second.0,
                     classes: output,
                 },
+                failed: None,
             }
         }
     };
@@ -2358,17 +2397,14 @@ where
             }
             run.progress.fail(credits);
         }
-        // A function failure of the range precedes any map's check.
-        if let Some(depth) = repeated
-            && run.range_failure.is_none()
-        {
-            return Err(LabelChecks::failure(depth, request_time, run));
+        if let Some(checks) = &mut self.label_checks {
+            checks.settle(repeated, request_time, run)?;
         }
         if repeat {
             self.readers.clear();
         }
         output.set_request_time(request_time);
-        if self.duplicate {
+        if self.duplicate || self.label_checks.as_ref().is_some_and(LabelChecks::failed) {
             output.samples.clear();
         }
         self.fixed_complete = repeat;

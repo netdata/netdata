@@ -1332,6 +1332,15 @@ where
                     )
                     .into());
                 }
+                // A map's duplicate in a range waits until the window has read the whole range.
+                RuntimeState::Window(group::WindowState {
+                    label_checks: Some(checks),
+                    ..
+                }) if checks.failed() => {
+                    return Err(checks
+                        .deferred_failure(&mut self.run)
+                        .expect("kept duplicate"));
+                }
                 RuntimeState::Rule(state) => state.finish(&mut self.run)?,
                 RuntimeState::Binary(state) => state.finish(runs, &mut self.run)?,
                 RuntimeState::Map(state) => {
