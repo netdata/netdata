@@ -8,8 +8,8 @@ The engine is a member of the main Cargo workspace in `src/crates` and keeps its
 Run the commands below from `src/crates/promql-engine` in the Netdata checkout. The
 [Agent installation guide](../../../tests/promql-integration/GETTING_STARTED.md) covers the live DBengine API.
 
-- Build: `cargo build --locked --release`.
-- Test: `cargo test --locked --features fixtures --release`.
+- Build: `cargo build --locked`.
+- Test: `cargo test --locked --features fixtures`.
 - C interface: [include/netdata-promql.h](include/netdata-promql.h), ABI 5.
 - Design: [approved decisions](tests/promql-conformance/DESIGN.md).
 - Qualification: [conformance guide](tests/promql-conformance/README.md).

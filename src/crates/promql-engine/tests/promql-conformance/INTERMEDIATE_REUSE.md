@@ -32,12 +32,11 @@ choices are in [DESIGN.md](DESIGN.md#completed-intermediate-values-and-reader-pr
 Run the fixture suites from `src/crates/promql-engine`, using the installed toolchain:
 
 ```sh
-cargo test --locked --features fixtures --release
-cargo test --locked --features fixtures --profile release-min
+cargo test --locked --features fixtures
 ```
 
-The relevant tests live in `instant_select`, `storage_observed`, `c_abi::tests::temporary` and
-`execution::computed_group_tests`. The earlier `computed_groups`, `derived_progress` and `derived_matrix` modules
+The relevant tests live in `eval::instant_select`, `storage::observed`, `c_abi::tests::temporary` and
+`eval::execution::computed_group_tests`. The earlier `computed_groups`, `derived_progress` and `derived_matrix` modules
 no longer exist.
 
 Check exact Float bits, labels, source clocks, stale barriers, native/mixed fallback, sparse series and windows,
