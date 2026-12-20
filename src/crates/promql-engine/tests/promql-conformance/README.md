@@ -272,13 +272,40 @@ A case list is a set of query cases with their data. Its module makes the cases:
 Some cases inject storage faults, to test how the engine handles a failing storage callback. The oracle injects
 the same faults into Prometheus.
 
-The oracle reads the cases from a file in the JSON Lines format: one JSON object on each line. Each dataset is on
-one line, with its storage faults, and the lines of the requests that use that dataset come after it. Thus the file
-holds each dataset only once. The oracle writes its answers in the same format: first a header line, then one line
-for each request, and last an end line with the number of answers. If the end line is not there, the answers are
-not complete and the capture fails. The harness writes and reads these files one line at a time, so a long case
-list does not use much memory. A capture directory holds the input (`inputs.jsonl`), the request ids in the order
-of the list (`order.json`) and the answers (`original.jsonl`).
+The oracle reads the cases from a file in the JSON Lines format: one JSON object on each line. Each line ends with
+a newline, the last line too. The input has two kinds of lines:
+
+- A dataset line: `{"op":"dataset","dataset_id":ID,"dataset":{...},"faults":{...}}`. It gives a dataset and its
+  storage faults, and it makes this dataset the current dataset. `ID` is a string. It must not be empty, and the
+  file must not use it again for another dataset line.
+- A request line: `{"op":"request","dataset_id":ID,"request":{...}}`. `ID` must be the id of the current dataset,
+  that is, of the last dataset line before this line.
+
+Each line has exactly these keys. The oracle stops with an error for an unknown key, an unknown `op`, a request
+for another dataset than the current one, or a last line without its newline. An empty file has no cases.
+
+The harness writes one dataset line for each different pair of dataset and faults. The requests that use this
+pair come after it. So a dataset with two different sets of faults is on two lines.
+
+The oracle writes its answers in the same format, one line at a time:
+
+1. A header line: `{"op":"header","schema_version":3,...}`. The other keys tell where the answers come from: the
+   Prometheus module and commit, the Go version, OS and architecture, and the Unicode version.
+2. One answer line for each request, in the order of the input: `{"request":{...},"result":{...}}`. `request` is
+   the request as the oracle read it, with its default values. `result` is the answer of Prometheus.
+3. An end line: `{"op":"end","cases":N}`. `N` is the number of answer lines.
+
+The answers are not complete when the end line is not there, when `N` is not the number of requests, when the
+last line has no newline, or when a line comes after the end line. The oracle writes no end line when it stops
+with an error. The capture then fails. The comments in `oracle/cases.go` give the details.
+
+Before version 3, each answer line also had the syntax trees of the query and an evaluation header. Nothing
+compared them, and they were a large part of the file. The stored file `data/public-hour-originals.json` still
+has them. It uses the earlier format, with all answers in one JSON document.
+
+The harness writes and reads these files one line at a time, so a long case list does not use much memory. A
+capture directory holds the input (`inputs.jsonl`), the request ids in the order of the list (`order.json`) and
+the answers (`original.jsonl`).
 
 ### C programs
 
