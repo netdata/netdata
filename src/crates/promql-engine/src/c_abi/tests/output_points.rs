@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use crate::{
-    accounting::{EngineAccounting, MemoryObservation},
+    base::accounting::{EngineAccounting, MemoryObservation},
     histogram::{FloatHistogram, IntegerHistogram, Span},
-    result::{OutputChunk, OutputError, OutputSink},
+    model::result::{OutputChunk, OutputError, OutputSink},
+    model::value::{SampleRef, SampleValueRef},
     storage::{Control, LabelRef},
-    value::{SampleRef, SampleValueRef},
 };
 
 struct Points<'a> {
@@ -319,7 +319,7 @@ fn series_descriptors_preserve_complete_payloads_and_release_temporary_owners() 
         0x7ff0_0000_0000_0000,
         0xfff0_0000_0000_0000,
         0x7ff8_1234_5678_9abc,
-        crate::value::STALE_NAN_BITS,
+        crate::model::value::STALE_NAN_BITS,
     ] {
         let values = [
             float(i64::MIN, i64::MAX, bits),
@@ -414,8 +414,11 @@ fn singleton_float_delivery_preserves_work_interruption_boundaries() {
         let table = fixture.table();
         let mut sink = unsafe { output::Sink::new(&table) }.unwrap();
         sink.bind(&account);
-        let result =
-            crate::test_storage::interrupt_after_work(&account, &control, threshold, || {
+        let result = crate::testing::test_storage::interrupt_after_work(
+            &account,
+            &control,
+            threshold,
+            || {
                 sink.chunk_checked(
                     OutputChunk::Series {
                         series_id: usize::MAX,
@@ -425,7 +428,8 @@ fn singleton_float_delivery_preserves_work_interruption_boundaries() {
                     &control,
                     &account,
                 )
-            });
+            },
+        );
         assert!(matches!(
             result,
             Err(OutputError::Interrupted(

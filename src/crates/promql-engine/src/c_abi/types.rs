@@ -588,7 +588,7 @@ pub struct Statistics {
 #[derive(Clone, Copy, Default)]
 pub struct QueryObservations {
     pub statistics: Statistics,
-    pub memory: [MemoryObservation; crate::accounting::MEMORY_KINDS],
+    pub memory: [MemoryObservation; crate::base::accounting::MEMORY_KINDS],
     pub cancellation_references: CancellationReferences,
     pub temporary_storage: TemporaryStorageObservations,
     pub provider_calls: u64,
@@ -602,7 +602,7 @@ pub struct QueryObservations {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct EngineObservations {
-    pub memory: [MemoryObservation; crate::accounting::MEMORY_KINDS],
+    pub memory: [MemoryObservation; crate::base::accounting::MEMORY_KINDS],
     pub cancellation_references: CancellationReferences,
     pub temporary_storage: TemporaryStorageObservations,
     pub active_executions: u64,

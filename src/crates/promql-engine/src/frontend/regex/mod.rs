@@ -521,12 +521,12 @@ pub fn inspect_syntax(
 #[cfg(test)]
 mod tests {
     use super::{GoRegex, Selector};
-    use crate::accounting::{AllocationContext, EngineAccounting, MemoryKind};
+    use crate::base::accounting::{AllocationContext, EngineAccounting, MemoryKind};
 
     #[test]
     fn singleton_literal_reuse_retains_every_syntax_buffer_owner() {
         use super::{Buffer, Work, syntax};
-        use crate::accounting::QueryAccounting;
+        use crate::base::accounting::QueryAccounting;
 
         fn bytes<T>(buffer: &Buffer<T>, account: &QueryAccounting) -> u64 {
             if buffer.capacity() > 0 {
@@ -624,7 +624,7 @@ mod tests {
         use super::{Failure, Work, nfa, program, syntax};
         use crate::{
             storage::{Control, Interrupted},
-            test_storage::interrupt_after_work,
+            testing::test_storage::interrupt_after_work,
         };
         let mut tree =
             syntax::parse_standard_in(b"(?P<x>([a-c]+|d?))*", syntax::PERL, Work::default())
@@ -774,7 +774,7 @@ mod tests {
         use super::{Buffer, Failure, Work, nfa, program, runes, string, syntax};
         use crate::{
             storage::{Control, Interrupted},
-            test_storage::interrupt_during,
+            testing::test_storage::interrupt_during,
         };
         let input = vec![b'a'; 400_000];
         for stage in ["literal", "syntax", "canonical", "program", "nfa", "class"] {
@@ -853,7 +853,7 @@ mod tests {
         use super::Work;
         use crate::{
             storage::{Control, Interrupted},
-            test_storage::interrupt_during,
+            testing::test_storage::interrupt_during,
         };
         let original = vec![b'a'; 400_000];
         let regex = GoRegex::compile(b"(.*)").unwrap();

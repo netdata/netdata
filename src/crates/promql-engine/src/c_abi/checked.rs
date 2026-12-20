@@ -2,7 +2,7 @@
 //! Shape checks precede raw views; pointer liveness remains the embedding caller's contract.
 use super::types::{self, Bytes};
 use crate::{
-    accounting::{AccountedVec, MemoryKind, QueryAccounting},
+    base::accounting::{AccountedVec, MemoryKind, QueryAccounting},
     storage::Control,
 };
 use std::ptr::NonNull;

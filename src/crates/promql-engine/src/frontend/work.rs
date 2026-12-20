@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{
-    accounting::{AccountedVec, AllocationContext, QueryAccounting},
+    base::accounting::{AccountedVec, AllocationContext, QueryAccounting},
     storage::{Control, Interrupted},
 };
 use std::fmt::{self, Write};
@@ -47,7 +47,7 @@ impl Work<'_> {
         bytes: &[u8],
     ) -> Result<(), Interrupted> {
         if let (Some(account), Some(control)) = (self.account, self.control) {
-            return crate::result::append_bytes_checked(target, bytes, account, control);
+            return crate::model::result::append_bytes_checked(target, bytes, account, control);
         }
         for chunk in bytes.chunks(1024) {
             self.step(chunk.len())?;
@@ -217,7 +217,7 @@ impl Work<'_> {
         Ok(result)
     }
     pub(super) fn sort<T: Ord>(self, values: &mut [T]) -> Result<(), Interrupted> {
-        crate::evaluator_order::sort_with(values, self.control, self.account, Ord::cmp)
+        crate::plan::evaluator_order::sort_with(values, self.control, self.account, Ord::cmp)
     }
     pub(super) fn any<T>(
         self,
@@ -270,9 +270,9 @@ impl Write for Writer<'_> {
 mod tests {
     use super::*;
     use crate::{
-        accounting::{EngineAccounting, MemoryKind},
+        base::accounting::{EngineAccounting, MemoryKind},
         frontend::{float, lexer::Lexer, literal, number, quote},
-        test_storage::interrupt_during,
+        testing::test_storage::interrupt_during,
     };
 
     fn check_utf8(work: Work<'_>, bytes: &[u8]) {
@@ -390,7 +390,7 @@ mod tests {
 
     #[test]
     fn utf8_validation_keeps_bounded_polls_and_the_existing_terminal_phase() {
-        use crate::test_storage::interrupt_after_work;
+        use crate::testing::test_storage::interrupt_after_work;
         for threshold in [1, 1024, 1025, 8192] {
             let engine = EngineAccounting::default();
             let account = engine.query();

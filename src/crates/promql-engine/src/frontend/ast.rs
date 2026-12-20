@@ -3,7 +3,7 @@
 use super::{Span, functions::Function, token as token_types};
 use crate::{
     Strong,
-    accounting::{AccountedVec, AllocationContext, QueryAccounting},
+    base::accounting::{AccountedVec, AllocationContext, QueryAccounting},
 };
 use token_types::TokenKind;
 
@@ -110,7 +110,7 @@ impl Matcher {
     pub(crate) fn copy_for(
         &self,
         account: Option<&QueryAccounting>,
-        kind: crate::accounting::MemoryKind,
+        kind: crate::base::accounting::MemoryKind,
         control: &crate::storage::Control,
     ) -> Result<Self, crate::storage::Interrupted> {
         let context = account.map(|account| AllocationContext::new(account, kind));
@@ -402,8 +402,8 @@ mod checked_matcher_tests {
     #[test]
     fn legacy_callback_interruption_is_not_negated_into_a_match() {
         let control = Control::default();
-        let allocation: Box<crate::shared::Allocation<dyn CompiledMatcher>> = Box::new(
-            crate::shared::Allocation::new(Legacy(control.cancellation.clone())),
+        let allocation: Box<crate::base::shared::Allocation<dyn CompiledMatcher>> = Box::new(
+            crate::base::shared::Allocation::new(Legacy(control.cancellation.clone())),
         );
         let compiled = Strong::finish(allocation, None);
         let matcher = Matcher {

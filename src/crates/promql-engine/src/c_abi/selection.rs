@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use crate::{
-    accounting::{AccountedVec, EngineAccounting},
+    base::accounting::{AccountedVec, EngineAccounting},
     frontend::{
         ast::{Expr, Matcher, ParsedExpression},
         parser,
@@ -47,7 +47,7 @@ export! {
                 .map_err(CompileError::Interrupted)?;
             if !parsed.errors.is_empty() { return Err(CompileError::Parse(parsed.errors)); }
             let mut owned = AccountedVec::with_capacity_in(source.len(), Some(&context));
-            crate::result::append_bytes_checked(&mut owned, source, &account, &control).map_err(CompileError::Interrupted)?;
+            crate::model::result::append_bytes_checked(&mut owned, source, &account, &control).map_err(CompileError::Interrupted)?;
             Ok(Strong::new_in(Selector { expression: ParsedExpression { source: owned, arena: parsed.arena, root: parsed.root.expect("valid selector root") }, account: account.clone(), engine: engine.core.accounting.clone() }, Some(&context)))
         })();
         drop(observation);

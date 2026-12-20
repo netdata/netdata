@@ -5,7 +5,7 @@ mod fixture_codec;
 use fixture_codec::{Error, decoded_bytes, encoded_bytes};
 use netdata_promql_engine::{
     c_abi::{self as c, types},
-    query_time::Timestamp,
+    plan::query_time::Timestamp,
 };
 use serde_json::{Value, json};
 use std::{

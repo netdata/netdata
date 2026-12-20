@@ -169,7 +169,7 @@ def layouts(crate):
     constants = {
         name: "types::" + name for name in re.findall(r"pub const (\w+): u32", rust)
     }
-    constants["MEMORY_KINDS"] = "netdata_promql_engine::accounting::MEMORY_KINDS"
+    constants["MEMORY_KINDS"] = "netdata_promql_engine::base::accounting::MEMORY_KINDS"
     if not all("#define NETDATA_PROMQL_" + name + " " in header for name in constants):
         raise ValueError("missing shared C constant")
     return shapes, callbacks, constants, header

@@ -29,7 +29,7 @@ crate-type = ["rlib", "staticlib"]
 
 [[bin]]
 name = "promql-frontend-fixture"
-path = "src/bin/frontend_fixture.rs"
+path = "src/bin/frontend_fixture/main.rs"
 required-features = ["fixtures"]
 
 [[bin]]

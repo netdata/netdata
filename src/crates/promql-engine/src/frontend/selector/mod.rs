@@ -2,8 +2,10 @@
 // Prometheus label-selector matching over the Go-compatible regex; see NOTICE.
 use super::regex::{Failure, GoRegex, runes, separate, string, syntax, syntax_result};
 use super::{ast::CompiledMatcher, work::Work};
-use crate::accounting::{AccountedVec as Buffer, AllocationContext, MemoryKind, QueryAccounting};
-use crate::shared::{Allocation, Strong};
+use crate::base::accounting::{
+    AccountedVec as Buffer, AllocationContext, MemoryKind, QueryAccounting,
+};
+use crate::base::shared::{Allocation, Strong};
 use crate::storage::{Control, Interrupted};
 
 pub(super) mod normalization;
@@ -88,7 +90,7 @@ impl CompiledMatcher for Selector {
 #[cfg(test)]
 mod tests {
     use super::Selector;
-    use crate::accounting::{AllocationContext, EngineAccounting, MemoryKind};
+    use crate::base::accounting::{AllocationContext, EngineAccounting, MemoryKind};
     use crate::frontend::regex::GoRegex;
 
     #[test]

@@ -2,7 +2,7 @@
 // Pinned Prometheus generated_parser.y and parse.go construction semantics; see NOTICE.
 use crate::{
     Strong,
-    accounting::{AccountedVec, AllocationContext, MemoryKind, QueryAccounting},
+    base::accounting::{AccountedVec, AllocationContext, MemoryKind, QueryAccounting},
     storage::{Control, Interrupted},
 };
 use std::fmt;
@@ -88,7 +88,7 @@ pub struct ParseOutput {
 pub fn parse<C, E>(input: &[u8], options: ParserOptions, mut compile: C) -> ParseOutput
 where
     C: FnMut(&[u8]) -> Result<Strong<dyn CompiledMatcher>, E>,
-    E: Into<crate::accounting::AccountedVec<u8>>,
+    E: Into<crate::base::accounting::AccountedVec<u8>>,
 {
     parse_in(input, options, |pattern| Ok(compile(pattern)), None, None).expect("inert parser")
 }
@@ -102,7 +102,7 @@ pub(crate) fn parse_in<C, E>(
 ) -> Result<ParseOutput, Interrupted>
 where
     C: FnMut(&[u8]) -> Result<Result<Strong<dyn CompiledMatcher>, E>, Interrupted>,
-    E: Into<crate::accounting::AccountedVec<u8>>,
+    E: Into<crate::base::accounting::AccountedVec<u8>>,
 {
     let context = accounting.map(|account| AllocationContext::new(account, MemoryKind::Compiled));
     let work = Work {
@@ -121,7 +121,7 @@ where
 pub fn parse_syntax<C, E>(input: &[u8], options: ParserOptions, mut compile: C) -> ParseOutput
 where
     C: FnMut(&[u8]) -> Result<Strong<dyn CompiledMatcher>, E>,
-    E: Into<crate::accounting::AccountedVec<u8>>,
+    E: Into<crate::base::accounting::AccountedVec<u8>>,
 {
     parse_syntax_in(
         input,
@@ -227,7 +227,7 @@ struct Parser<'a, 'w, C> {
 impl<'a, 'w, C, E> Parser<'a, 'w, C>
 where
     C: FnMut(&[u8]) -> Result<Result<Strong<dyn CompiledMatcher>, E>, Interrupted>,
-    E: Into<crate::accounting::AccountedVec<u8>>,
+    E: Into<crate::base::accounting::AccountedVec<u8>>,
 {
     fn run_selector(mut self) -> Result<ParseOutput, Interrupted> {
         let item = self.peek()?;
@@ -500,7 +500,7 @@ where
         }
         if let Expr::Number { value, .. } = &mut self.arena[id].expression {
             if operator.kind == SUB {
-                *value = crate::numerical::source_neg(*value);
+                *value = crate::support::numerical::source_neg(*value);
             }
             if mode != Mode::Normal && number::duration_out_of_range(*value) {
                 self.error(operator.span, "duration out of range")?;
@@ -781,7 +781,7 @@ where
             unreachable!()
         };
         if sign == Some(SUB) {
-            value = crate::numerical::source_neg(value);
+            value = crate::support::numerical::source_neg(value);
         }
         Ok(Some(value))
     }
@@ -1026,7 +1026,7 @@ where
                 unreachable!()
             };
             if sign == Some(SUB) {
-                value = crate::numerical::source_neg(value);
+                value = crate::support::numerical::source_neg(value);
             }
             if !value.is_finite() || value >= i64::MAX as f64 || value <= i64::MIN as f64 {
                 let text = Timestamp(value);
@@ -1760,9 +1760,9 @@ impl fmt::Display for Timestamp {
 mod tests {
     use super::*;
     use crate::{
-        accounting::EngineAccounting,
+        base::accounting::EngineAccounting,
         frontend::{ast::ValueType, selector::Selector},
-        test_storage::interrupt_during,
+        testing::test_storage::interrupt_during,
     };
 
     fn expression(query: &str) -> ParseOutput {

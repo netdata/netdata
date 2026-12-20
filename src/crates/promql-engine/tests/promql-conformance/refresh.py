@@ -218,7 +218,7 @@ REFRESHES = [
     ledger_refresh("numerical-ledger", "numerical_capture", "numerical-original-inputs.json.gz",
                    histogram_first=True),
     ledger_refresh("classic-ledger", "classic_capture", "classic-original-inputs.json.gz"),
-    Refresh("histogram-bounds", generated(histogram_bounds_tables), ("src/histogram_bounds_table.rs",)),
+    Refresh("histogram-bounds", generated(histogram_bounds_tables), ("src/histogram/bounds_table.rs",)),
     Refresh("regex-tables", generated(regex_tables),
             ("src/frontend/regex/unicode.rs", "src/frontend/selector/normalization_data.rs")),
     Refresh("api-limits", api_limits, (data_file("api-limit-original.json"),)),

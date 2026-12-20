@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use crate::{
-    fixture_temporary_storage::FileStore,
+    storage::observed::ObservedQuery,
     storage::{self, TemporaryFloatBits, TemporaryFloatBitsRequest},
-    storage_observed::ObservedQuery,
+    testing::fixture_temporary_storage::FileStore,
 };
 
 struct Token {
@@ -248,7 +248,7 @@ unsafe extern "C" fn close(
 
 #[test]
 fn abi4_rejects_legacy_short_and_every_partial_temporary_callback_group() {
-    let engine = crate::accounting::EngineAccounting::default();
+    let engine = crate::base::accounting::EngineAccounting::default();
     let account = engine.query();
     #[repr(align(16))]
     struct Prefix(types::Header);

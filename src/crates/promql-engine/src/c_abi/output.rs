@@ -5,10 +5,10 @@ use super::{
     types,
 };
 use crate::{
-    accounting::{AccountedVec, MemoryKind, QueryAccounting, QueryObservations},
-    result::{OutputChunk, OutputError, OutputHeader, OutputSink},
+    base::accounting::{AccountedVec, MemoryKind, QueryAccounting, QueryObservations},
+    model::result::{OutputChunk, OutputError, OutputHeader, OutputSink},
+    model::value::SampleValueRef,
     storage::{Control, ControlStride, Interrupted},
-    value::SampleValueRef,
 };
 
 pub(crate) fn value_type(value: crate::frontend::ast::ValueType) -> u32 {
@@ -94,11 +94,11 @@ fn integer_histogram(value: crate::histogram::IntegerHistogramRef<'_>) -> types:
         custom_values: floats(value.custom_values),
     }
 }
-pub(crate) fn annotation(value: crate::annotations::AnnotationRef<'_>) -> types::Annotation {
+pub(crate) fn annotation(value: crate::model::annotations::AnnotationRef<'_>) -> types::Annotation {
     types::Annotation {
         severity: match value.severity {
-            crate::annotations::Severity::Info => 0,
-            crate::annotations::Severity::Warning => 1,
+            crate::model::annotations::Severity::Info => 0,
+            crate::model::annotations::Severity::Warning => 1,
         },
         position_present: u32::from(value.span.is_some()),
         position: value

@@ -131,7 +131,7 @@ unsafe extern "C" fn abort(context: *mut c_void, _: *const types::AccountingCont
 
 #[test]
 fn final_identity_requires_the_complete_optional_output_field() {
-    use crate::result::{OutputError, OutputSink};
+    use crate::model::result::{OutputError, OutputSink};
     use crate::storage::LabelRef;
 
     unsafe extern "C" fn identity(
@@ -160,7 +160,7 @@ fn final_identity_requires_the_complete_optional_output_field() {
         delivery.failed as u32
     }
 
-    let engine = crate::accounting::EngineAccounting::default();
+    let engine = crate::base::accounting::EngineAccounting::default();
     let account = engine.query();
     let control = CoreControl::default();
     let mut delivery = Delivery::default();
@@ -397,7 +397,7 @@ fn wide_projected_rows_check_deadlines_by_stride_and_preserve_every_label() {
             *delivery.values.borrow(),
             [1, 2, 3, 4].map(|i| (1000 * i, types::VALUE_FLOAT, (i as f64).to_bits()))
         );
-        for owner in ["streaming/query.rs", "c_abi/output.rs"] {
+        for owner in ["eval/execution/query/mod.rs", "c_abi/output.rs"] {
             let reads: u64 = clocks
                 .iter()
                 .filter(|((file, _), _)| file.ends_with(owner))

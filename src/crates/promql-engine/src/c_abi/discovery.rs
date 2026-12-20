@@ -2,14 +2,14 @@
 //! Metadata delivery owns one provisional series at a time and never opens sample cursors.
 use super::*;
 use crate::{
-    annotations::AnnotationBuilder,
     frontend::ast::ValueType,
-    result::{OutputChunk, OutputHeader, OutputSink},
+    model::annotations::AnnotationBuilder,
+    model::result::{OutputChunk, OutputHeader, OutputSink},
+    storage::observed::ObservedQuery,
     storage::{
         Provider, QueryProvider, SelectionHints, SelectionRequest, Series, SeriesSelection,
         TimeBounds, matches_checked, validate_labels_checked,
     },
-    storage_observed::ObservedQuery,
 };
 
 fn enumerate(
@@ -130,7 +130,7 @@ export! {
         let account = engine.core.accounting.query();
         sink.bind(&account);
         let raw = unsafe { checked::slice(raw_selectors, selector_count) }?;
-        let mut selectors = crate::accounting::AccountedVec::new(&account, MemoryKind::Workspace);
+        let mut selectors = crate::base::accounting::AccountedVec::new(&account, MemoryKind::Workspace);
         let control = unsafe { control(raw_control, &engine.core.accounting) }?;
         let provider = unsafe { provider::Provider::new(raw_provider, &account) }?;
         let mut report = Report::new(&account, false);
@@ -138,7 +138,7 @@ export! {
         let control_observation = control.observe(&account);
         let mut annotations = Annotations::default();
         let result = catch_unwind(AssertUnwindSafe(|| -> Result<Result<(), ExecutionError>, Invalid> {
-            let phase = account.phase(crate::statistics::Phase::Execution);
+            let phase = account.phase(crate::base::statistics::Phase::Execution);
             for value in raw {
                 if let Err(error) = control.check() { return Ok(Err(error.into())); }
                 account.work(1);

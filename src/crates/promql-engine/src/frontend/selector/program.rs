@@ -6,7 +6,7 @@ use super::{
     AllocationContext, Buffer, Failure, GoRegex, Work, normalization, runes, string,
     syntax::{self, FOLD_CASE, Id, Op, Tree},
 };
-use crate::accounting::{MemoryKind, MemoryLease};
+use crate::base::accounting::{MemoryKind, MemoryLease};
 use crate::frontend::quote::decode_rune;
 use crate::frontend::regex::buffer;
 use crate::storage::Interrupted;
@@ -1191,7 +1191,7 @@ impl Program {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounting::EngineAccounting;
+    use crate::base::accounting::EngineAccounting;
 
     #[test]
     fn selector_backend_keeps_only_implicit_capture_storage() {
@@ -1288,7 +1288,7 @@ mod tests {
     fn folded_and_contains_matcher_walks_are_cooperative() {
         use crate::{
             storage::{Control, Interrupted},
-            test_storage::interrupt_during,
+            testing::test_storage::interrupt_during,
         };
         let input = vec![b'a'; 400_000];
         for stage in ["prefix", "suffix", "equal", "contains", "newline"] {

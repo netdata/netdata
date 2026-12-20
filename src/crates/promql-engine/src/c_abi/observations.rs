@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Wire snapshots keep duration and counter representations independent of Rust layouts.
 use super::types;
-use crate::accounting;
+use crate::base::accounting;
 
 pub(crate) fn duration(value: std::time::Duration) -> types::Duration {
     types::Duration {

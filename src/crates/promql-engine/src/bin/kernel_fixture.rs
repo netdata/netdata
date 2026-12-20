@@ -8,11 +8,11 @@ use netdata_promql_engine::histogram::{
     histogram_count, histogram_fraction, histogram_quantile, histogram_stddev, histogram_stdvar,
     histogram_sum,
 };
-use netdata_promql_engine::numerical::{
+use netdata_promql_engine::support::numerical::{
     almost_equal, compensated_add, compensated_sub, exp, exp_dispatch, exp2, frexp, ldexp, log,
     log2, max, min, modulo, pow, pow_dispatch, sqrt,
 };
-use netdata_promql_engine::numerical::{
+use netdata_promql_engine::support::numerical::{
     atan2, calendar_fixture, float_function_fixture, float_function_time_fixture,
     hyperbolic_dispatch, log1p,
 };

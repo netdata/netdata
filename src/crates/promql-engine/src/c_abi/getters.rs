@@ -88,7 +88,10 @@ unsafe fn result<'a>(value: *const types::ResultHandle) -> Result<&'a CollectedR
         .as_ref()
         .ok_or(Invalid("unpublished result"))
 }
-fn series(value: &CollectedResult, offset: u64) -> Result<&crate::result::ResultSeries, Invalid> {
+fn series(
+    value: &CollectedResult,
+    offset: u64,
+) -> Result<&crate::model::result::ResultSeries, Invalid> {
     value
         .series
         .get(index(offset)?)
@@ -98,7 +101,7 @@ fn point(
     value: &CollectedResult,
     series_index: u64,
     point_index: u64,
-) -> Result<&crate::result::OutputPoint, Invalid> {
+) -> Result<&crate::model::result::OutputPoint, Invalid> {
     series(value, series_index)?
         .points
         .get(index(point_index)?)
@@ -212,14 +215,14 @@ export! {
     fn netdata_promql_result_point(value: *const types::ResultHandle, offset: u64, point_index: u64, out: *mut types::PointInfo) {
         let out = checked::object(out)?;
         let value = point(unsafe { result(value) }?, offset, point_index)?;
-        let (value_kind, value_bits) = match &value.value { crate::result::OwnedValue::Float(value) => (types::VALUE_FLOAT, value.to_bits()), crate::result::OwnedValue::Histogram(_) => (types::VALUE_FLOAT_HISTOGRAM, 0) };
+        let (value_kind, value_bits) = match &value.value { crate::model::result::OwnedValue::Float(value) => (types::VALUE_FLOAT, value.to_bits()), crate::model::result::OwnedValue::Histogram(_) => (types::VALUE_FLOAT_HISTOGRAM, 0) };
         unsafe { out.write(types::PointInfo { time_ms: value.time_ms, value_kind, reserved: 0, value_bits }) };
         Ok(types::OK)
     }
     fn netdata_promql_result_histogram(value: *const types::ResultHandle, offset: u64, point_index: u64, out: *mut types::FloatHistogram) {
         let out = checked::object(out)?;
         let value = point(unsafe { result(value) }?, offset, point_index)?;
-        let crate::result::OwnedValue::Histogram(value) = &value.value else { return Err(Invalid("point has no histogram")); };
+        let crate::model::result::OwnedValue::Histogram(value) = &value.value else { return Err(Invalid("point has no histogram")); };
         unsafe { out.write(output::float_histogram(value.as_ref())) };
         Ok(types::OK)
     }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use crate::{accounting::AccountedVec, frontend::http, query_time::Timestamp};
+use crate::{base::accounting::AccountedVec, frontend::http, plan::query_time::Timestamp};
 use std::fmt::Write;
 
 pub(super) enum Error {
@@ -87,7 +87,7 @@ export! {
     }
     fn netdata_promql_api_float_text(value_bits: u64, out: *mut types::NumericText) {
         let out = checked::object(out)?;
-        let text = crate::float_text::float_text(f64::from_bits(value_bits), crate::float_text::FloatTextStyle::PrometheusApi);
+        let text = crate::support::float_text::float_text(f64::from_bits(value_bits), crate::support::float_text::FloatTextStyle::PrometheusApi);
         let mut value = types::NumericText::default();
         value.bytes[..text.as_bytes().len()].copy_from_slice(text.as_bytes());
         value.len = text.as_bytes().len() as u32;
@@ -97,13 +97,13 @@ export! {
     fn netdata_promql_api_scalar_float_text(value_bits: u64, out: *mut types::NumericText) {
         let out = checked::object(out)?;
         let mut value = types::NumericText::default();
-        value.len = crate::float_text::fixed_text_into(f64::from_bits(value_bits), &mut value.bytes).expect("fixed float capacity") as u32;
+        value.len = crate::support::float_text::fixed_text_into(f64::from_bits(value_bits), &mut value.bytes).expect("fixed float capacity") as u32;
         unsafe { out.write(value) };
         Ok(types::OK)
     }
     fn netdata_promql_api_scalar_timestamp_text(time_ms: i64, out: *mut types::NumericText) {
         let out = checked::object(out)?;
-        let text = crate::float_text::float_text(time_ms as f64 / 1000.0, crate::float_text::FloatTextStyle::PrometheusApi);
+        let text = crate::support::float_text::float_text(time_ms as f64 / 1000.0, crate::support::float_text::FloatTextStyle::PrometheusApi);
         let mut value = types::NumericText::default();
         value.bytes[..text.as_bytes().len()].copy_from_slice(text.as_bytes());
         value.len = text.as_bytes().len() as u32;

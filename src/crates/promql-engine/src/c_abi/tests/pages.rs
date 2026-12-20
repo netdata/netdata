@@ -144,7 +144,7 @@ fn returned_c_points_are_counted_before_conversion_cancellation() {
 fn foreign_page_borrows_end_before_mutation_end_failure_and_unwind_close() {
     use crate::storage::{Provider, QueryProvider, SampleCursor, Series, SeriesSelection};
     for mode in 0..3 {
-        let accounting = crate::accounting::EngineAccounting::default();
+        let accounting = crate::base::accounting::EngineAccounting::default();
         let account = accounting.query();
         let control = CoreControl::default();
         let mut fixture = Fixture::new(1);
@@ -279,7 +279,7 @@ fn adapted_label_descriptors_keep_no_growth_slack() {
     let mut observed = Vec::new();
     let mut checks = 0;
     for count in [0, 1, 3, 4, 5, 8, 9, 16, 17] {
-        let engine = crate::accounting::EngineAccounting::default();
+        let engine = crate::base::accounting::EngineAccounting::default();
         let account = engine.query();
         let control = CoreControl::default();
         let mut fixture = label_fixture(count);
@@ -372,7 +372,7 @@ fn adapted_label_descriptor_failures_preserve_growth_and_close_phases() {
     }
     assert_eq!(cases.len(), 17);
     for (case, (count, bad, budget, prior)) in cases.into_iter().enumerate() {
-        let engine = crate::accounting::EngineAccounting::default();
+        let engine = crate::base::accounting::EngineAccounting::default();
         let account = engine.query();
         let control = CoreControl::default();
         let mut fixture = label_fixture(count);
@@ -410,7 +410,7 @@ fn adapted_label_descriptor_failures_preserve_growth_and_close_phases() {
         }
         let before = account.snapshot();
         let result = if let Some(budget) = budget {
-            crate::test_storage::interrupt_after_work(&account, &control, budget, || {
+            crate::testing::test_storage::interrupt_after_work(&account, &control, budget, || {
                 selection.next(&control)
             })
         } else {

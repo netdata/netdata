@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use crate::{accounting::AccountedVec, storage::Interrupted};
+use crate::{base::accounting::AccountedVec, storage::Interrupted};
 use std::ops::Deref;
 
 use super::work::Work;

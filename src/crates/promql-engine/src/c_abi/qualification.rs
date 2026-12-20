@@ -3,7 +3,7 @@
 use super::{
     CoreEngine, Engine, ForeignAllocation, Strong, borrow, checked, contain, export, types,
 };
-use crate::accounting::footprint::{Footprint, SeriesTrace};
+use crate::base::accounting::footprint::{Footprint, SeriesTrace};
 use std::sync::Arc;
 
 export! {

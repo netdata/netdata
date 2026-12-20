@@ -8,7 +8,7 @@ use super::{
     token::{TokenKind, TokenKind::*},
     work::Work,
 };
-use crate::{accounting::AccountedVec, storage::Interrupted};
+use crate::{base::accounting::AccountedVec, storage::Interrupted};
 use std::fmt;
 
 #[derive(Clone, Copy)]

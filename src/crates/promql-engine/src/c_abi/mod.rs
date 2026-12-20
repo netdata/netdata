@@ -30,16 +30,18 @@ mod tests;
 pub mod types;
 
 use crate::{
-    accounting::{AllocationContext, MemoryKind, MemoryLease, QueryAccounting, QueryObservations},
-    annotations::Annotations,
-    evaluator::EvaluationError,
-    execution::{
+    base::accounting::{
+        AllocationContext, MemoryKind, MemoryLease, QueryAccounting, QueryObservations,
+    },
+    base::shared::{Allocation, Strong},
+    eval::execution::{
         CompileError, CompiledQuery, Engine as CoreEngine, EngineOptions, ExecutionError,
         PreciseQueryRequest, QueryRequest, Timestamp,
     },
     frontend::ast::ParserOptions,
-    result::CollectedResult,
-    shared::{Allocation, Strong},
+    model::annotations::Annotations,
+    model::result::CollectedResult,
+    plan::evaluator::EvaluationError,
     storage::{Control as CoreControl, Interrupted, StorageError},
 };
 use checked::Invalid;
@@ -173,7 +175,7 @@ impl std::ops::Deref for CallControl<'_> {
 }
 unsafe fn control<'a>(
     value: *const types::Control,
-    engine: &crate::accounting::EngineAccounting,
+    engine: &crate::base::accounting::EngineAccounting,
 ) -> Result<CallControl<'a>, Invalid> {
     if value.is_null() {
         Ok(CallControl::Private(CoreControl {
@@ -246,7 +248,7 @@ enum RawRequest {
     Precise(*const types::PreciseRequest),
 }
 impl RawRequest {
-    unsafe fn read(self) -> Result<crate::query_time::Request, Invalid> {
+    unsafe fn read(self) -> Result<crate::plan::query_time::Request, Invalid> {
         match self {
             Self::Milliseconds(value) => Ok(request(unsafe { checked::versioned(value) }?)?.into()),
             Self::Precise(value) => {
@@ -370,10 +372,10 @@ unsafe fn collect(
     let report_slot = report.get_mut().expect("unpublished collection report");
     let result_slot = result.get_mut().expect("unpublished collection result");
     let completed = match request {
-        crate::query_time::Request::Milliseconds(request) => {
+        crate::plan::query_time::Request::Milliseconds(request) => {
             query.collect_reported_in(&provider, request, &control, &account)
         }
-        crate::query_time::Request::Precise(request) => {
+        crate::plan::query_time::Request::Precise(request) => {
             query.collect_precise_reported_in(&provider, request, &control, &account)
         }
     };

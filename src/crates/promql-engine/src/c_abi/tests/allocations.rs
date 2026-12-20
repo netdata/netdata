@@ -186,8 +186,8 @@ pub(super) unsafe fn acquire(
 
 #[test]
 fn foreign_overlap_resize_and_wrapper_bytes_are_precise_and_keep_the_creator() {
-    let creator = crate::accounting::EngineAccounting::default();
-    let other = crate::accounting::EngineAccounting::default();
+    let creator = crate::base::accounting::EngineAccounting::default();
+    let other = crate::base::accounting::EngineAccounting::default();
     let account = creator.query();
     let other_before = other.snapshot();
     let before = account.snapshot();
@@ -221,7 +221,7 @@ fn foreign_overlap_resize_and_wrapper_bytes_are_precise_and_keep_the_creator() {
         assert_eq!(creator.snapshot().memory[kind].current, 0);
         assert_eq!(
             creator.snapshot().memory[accounting].current,
-            crate::accounting::EngineAccounting::allocation_bytes()
+            crate::base::accounting::EngineAccounting::allocation_bytes()
                 + QueryAccounting::allocation_bytes()
                 + wrapper
         );
@@ -233,7 +233,7 @@ fn foreign_overlap_resize_and_wrapper_bytes_are_precise_and_keep_the_creator() {
 
 #[test]
 fn foreign_shared_exposure_is_separate_from_owned_storage() {
-    let engine = crate::accounting::EngineAccounting::default();
+    let engine = crate::base::accounting::EngineAccounting::default();
     let account = engine.query();
     unsafe {
         let first = acquire(&account, MemoryKind::BorrowedView, 1024);
@@ -253,7 +253,7 @@ fn foreign_shared_exposure_is_separate_from_owned_storage() {
 
 #[test]
 fn allocation_shape_and_category_failures_do_not_acquire_a_lease() {
-    let engine = crate::accounting::EngineAccounting::default();
+    let engine = crate::base::accounting::EngineAccounting::default();
     let account = engine.query();
     let before = account.snapshot();
     unsafe {

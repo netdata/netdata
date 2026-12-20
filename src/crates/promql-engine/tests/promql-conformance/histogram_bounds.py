@@ -24,7 +24,7 @@ def tables(capture):
         lines.append("    ],")
     lines.append("];\n")
     root = directory(layout.CRATE)
-    return {directory(root / "src") / "histogram_bounds_table.rs": "\n".join(lines)}
+    return {directory(root / "src/histogram") / "bounds_table.rs": "\n".join(lines)}
 
 
 def check(capture, *, output):

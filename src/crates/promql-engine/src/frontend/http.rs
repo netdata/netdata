@@ -2,8 +2,8 @@
 // Prometheus web/api/v1 and Go RFC3339 fallback semantics; see NOTICE.
 use super::{float, number, quote, work::Work};
 use crate::{
-    accounting::{AccountedVec, AllocationContext, QueryAccounting},
-    query_time::Timestamp,
+    base::accounting::{AccountedVec, AllocationContext, QueryAccounting},
+    plan::query_time::Timestamp,
     storage::{Control, Interrupted},
 };
 
@@ -21,7 +21,7 @@ pub fn parse_time(
     account: &QueryAccounting,
     control: &Control,
 ) -> Result<Result<Timestamp, AccountedVec<u8>>, Interrupted> {
-    let context = AllocationContext::new(account, crate::accounting::MemoryKind::Workspace);
+    let context = AllocationContext::new(account, crate::base::accounting::MemoryKind::Workspace);
     let parsed = float::parse_checked(input, Some(&context), Some(account), Some(control))?;
     if parsed.error.is_none() {
         let seconds = parsed.value.trunc();
@@ -51,7 +51,7 @@ pub fn parse_duration(
     account: &QueryAccounting,
     control: &Control,
 ) -> Result<Result<i64, AccountedVec<u8>>, Interrupted> {
-    let context = AllocationContext::new(account, crate::accounting::MemoryKind::Workspace);
+    let context = AllocationContext::new(account, crate::base::accounting::MemoryKind::Workspace);
     let work = Work::new(Some(&context), Some(control));
     let parsed = float::parse_checked(input, Some(&context), Some(account), Some(control))?;
     if parsed.error.is_none() {
@@ -78,7 +78,7 @@ pub fn parse_limit(
     account: &QueryAccounting,
     control: &Control,
 ) -> Result<Result<i64, AccountedVec<u8>>, Interrupted> {
-    let context = AllocationContext::new(account, crate::accounting::MemoryKind::Workspace);
+    let context = AllocationContext::new(account, crate::base::accounting::MemoryKind::Workspace);
     let work = Work::new(Some(&context), Some(control));
     work.step(0)?;
     if input.is_empty() {

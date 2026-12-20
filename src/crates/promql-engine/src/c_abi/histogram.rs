@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use crate::{histogram_iterator::AllFloatBucketIterator, histogram_work::HistogramWork};
+use crate::{histogram::iterator::AllFloatBucketIterator, histogram::work::HistogramWork};
 
 unsafe fn visit(
     raw_histogram: *const types::FloatHistogram,
@@ -62,7 +62,7 @@ export! {
 mod tests {
     use super::*;
     use crate::{
-        accounting::EngineAccounting,
+        base::accounting::EngineAccounting,
         histogram::{FloatHistogram, Span},
     };
 
@@ -303,7 +303,7 @@ mod tests {
             let control = CoreControl::default();
             let mut receiver = Receiver::default();
             let (status, report) =
-                crate::test_storage::interrupt_during(&account, &control, || {
+                crate::testing::test_storage::interrupt_during(&account, &control, || {
                     call(
                         &output::float_histogram(histogram.as_ref()),
                         &control,

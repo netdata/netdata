@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pinned Prometheus parse.go and common/model/time.go literal algorithms; see NOTICE.
 use super::{float, float::digit, quote, work::Work};
-use crate::{accounting::AccountedVec, storage::Interrupted};
+use crate::{base::accounting::AccountedVec, storage::Interrupted};
 
 #[derive(Debug)]
 pub struct Number<E = Vec<u8>> {

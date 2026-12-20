@@ -35,7 +35,7 @@ unsafe fn sort(
             // The caller grants exclusive access, including absence of access from comparator aliases.
             unsafe { std::slice::from_raw_parts_mut(indices, count as usize) }
         };
-        crate::go_sort::try_sort_by_with(
+        crate::support::go_sort::try_sort_by_with(
             data,
             |left, right| {
                 let mut ordering = 0;
@@ -80,7 +80,7 @@ export! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounting::EngineAccounting;
+    use crate::base::accounting::EngineAccounting;
     use std::cmp::Ordering;
 
     struct Comparator {
@@ -153,7 +153,7 @@ mod tests {
         let keys: Vec<_> = (0..193).map(|i| ((i * 37) % 13) as u64).collect();
         let mut expected: Vec<_> = (0..keys.len() as u64).collect();
         let trace = std::cell::RefCell::new(Vec::new());
-        crate::go_sort::sort_by(&mut expected, |left, right| {
+        crate::support::go_sort::sort_by(&mut expected, |left, right| {
             trace.borrow_mut().push((*left, *right));
             keys[*left as usize].cmp(&keys[*right as usize])
         });

@@ -5,13 +5,13 @@ use super::{
     types,
 };
 use crate::{
-    accounting::{AccountedVec, MemoryKind, MemoryLease, QueryAccounting},
+    base::accounting::{AccountedVec, MemoryKind, MemoryLease, QueryAccounting},
     histogram::{FloatHistogramRef, IntegerHistogramRef},
+    model::value::{SampleRef, SampleValueRef},
     storage::{
         self, AdaptedPage, Control, Interrupted, LabelRef, PageSamples, ProviderDiagnosticRef,
         ProviderResources, SampleAccess, SamplePage, StorageError, TimeBounds,
     },
-    value::{SampleRef, SampleValueRef},
 };
 use std::ffi::c_void;
 
@@ -591,8 +591,8 @@ impl<'a> storage::SeriesSelection for Selection<'a> {
             }
             provider.account.work(1);
             let severity = match note.severity {
-                0 => crate::annotations::Severity::Info,
-                1 => crate::annotations::Severity::Warning,
+                0 => crate::model::annotations::Severity::Info,
+                1 => crate::model::annotations::Severity::Warning,
                 _ => return Err(StorageError::Invalid("invalid diagnostic severity")),
             };
             let position = if checked::present(note.position_present)? {
@@ -729,7 +729,7 @@ impl Cursor<'_> {
     }
 
     #[inline(always)]
-    fn credit_point(callback: &checked::Callback<'_>, row: Option<&crate::point::Row<'_>>) {
+    fn credit_point(callback: &checked::Callback<'_>, row: Option<&crate::model::point::Row<'_>>) {
         if let Some(row) = row {
             row.work(1);
             row.sample_fetched();
@@ -743,7 +743,7 @@ impl Cursor<'_> {
     fn validated_point(
         &mut self,
         callback: &checked::Callback<'_>,
-        row: Option<&crate::point::Row<'_>>,
+        row: Option<&crate::model::point::Row<'_>>,
     ) -> Result<storage::CursorNext<'_>, StorageError> {
         let point = &self.point.point;
         let sample = &point.sample;
@@ -763,7 +763,7 @@ impl Cursor<'_> {
     fn validated_histogram(
         &mut self,
         callback: &checked::Callback<'_>,
-        row: Option<&crate::point::Row<'_>>,
+        row: Option<&crate::model::point::Row<'_>>,
     ) -> Result<storage::CursorNext<'_>, StorageError> {
         let mut footprint = Footprint::new(callback.account);
         let value =
@@ -776,7 +776,7 @@ impl Cursor<'_> {
     fn finish_point<'a>(
         &'a mut self,
         callback: &checked::Callback<'_>,
-        row: Option<&crate::point::Row<'_>>,
+        row: Option<&crate::model::point::Row<'_>>,
         value: SampleValueRef<'a>,
     ) -> Result<storage::CursorNext<'a>, StorageError> {
         if row.is_none() {
@@ -784,7 +784,7 @@ impl Cursor<'_> {
         }
         self.point.valid = true;
         let point = &self.point.point;
-        Ok(storage::CursorNext::Point(crate::point::Point {
+        Ok(storage::CursorNext::Point(crate::model::point::Point {
             sample: SampleRef {
                 time_ms: point.sample.time_ms,
                 start_time_ms: point.sample.start_time_ms,
@@ -799,7 +799,7 @@ impl Cursor<'_> {
     fn next_typed_with(
         &mut self,
         until_ms: i64,
-        row: &crate::point::Row,
+        row: &crate::model::point::Row,
     ) -> Result<storage::CursorNext<'_>, StorageError> {
         self.next_impl::<false>(until_ms, &row.callback, Some(row))
     }
@@ -809,7 +809,7 @@ impl Cursor<'_> {
         &mut self,
         until_ms: i64,
         callback: &checked::Callback<'_>,
-        row: Option<&crate::point::Row<'_>>,
+        row: Option<&crate::model::point::Row<'_>>,
     ) -> Result<storage::CursorNext<'_>, StorageError> {
         self.invalidate();
         let provider = self.owner.provider;
@@ -902,7 +902,7 @@ impl Cursor<'_> {
         &mut self,
         callback: &checked::Callback<'_>,
         snapshot: &mut ProviderResources,
-        row: Option<&crate::point::Row<'_>>,
+        row: Option<&crate::model::point::Row<'_>>,
     ) -> Result<Option<SamplePage<'_>>, StorageError> {
         let result = if self.replay {
             let until = self.to.unwrap_or(self.bounds.end_ms);
@@ -1001,7 +1001,7 @@ impl storage::SampleCursor for Cursor<'_> {
     #[cfg(any(test, feature = "qualification"))]
     fn next_with(
         &mut self,
-        row: &mut crate::point::Row,
+        row: &mut crate::model::point::Row,
         snapshot: &mut ProviderResources,
     ) -> Result<Option<SamplePage<'_>>, StorageError> {
         self.frozen_next(&row.callback, snapshot, Some(row))
@@ -1026,7 +1026,7 @@ impl storage::VectorCursor for Cursor<'_> {
     fn next_with(
         &mut self,
         until_ms: i64,
-        row: &mut crate::point::Row,
+        row: &mut crate::model::point::Row,
     ) -> Result<storage::CursorNext<'_>, StorageError> {
         #[cfg(feature = "netdata-provider")]
         if let Some(next) = self.owner.provider.next_scalar {
@@ -1048,7 +1048,7 @@ impl storage::VectorCursor for Cursor<'_> {
                 return self.point_status::<false>(status, error);
             }
             Self::credit_point(&row.callback, Some(row));
-            return Ok(storage::CursorNext::Point(crate::point::Point {
+            return Ok(storage::CursorNext::Point(crate::model::point::Point {
                 sample: SampleRef {
                     time_ms: scalar.time_ms,
                     start_time_ms: 0,
@@ -1066,7 +1066,7 @@ impl storage::VectorCursor for Cursor<'_> {
     fn release_with(
         &mut self,
         from_ms: i64,
-        row: &mut crate::point::Row,
+        row: &mut crate::model::point::Row,
     ) -> Result<(), StorageError> {
         self.release_impl(from_ms, &row.callback)
     }
@@ -1084,7 +1084,7 @@ impl storage::VectorCursor for Cursor<'_> {
     fn window_next_with(
         &mut self,
         until_ms: i64,
-        row: &mut crate::point::Row,
+        row: &mut crate::model::point::Row,
     ) -> Result<storage::CursorNext<'_>, StorageError> {
         self.next_impl::<true>(until_ms, &row.callback, Some(row))
     }
