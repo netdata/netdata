@@ -10109,7 +10109,7 @@ fn a_parameter_lookup_past_the_stored_end_selects_nothing() {
         provider
     };
     for page in [1, 17, 1024] {
-        // At 1s the lookup is 2.5s, past the 2s end: quantile's parameter is NaN there.
+        // At 2s the lookup is 2.5s, past the 2s end: quantile's parameter is NaN there.
         let query = engine
             .compile(
                 b"quantile(scalar(q @ 1.5) / 10, counter_total)",
