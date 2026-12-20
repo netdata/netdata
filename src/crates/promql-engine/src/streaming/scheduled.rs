@@ -132,47 +132,75 @@ impl<S: SeriesSource> crate::instant_select::ScheduledInput<ExecutionError>
         seek: Option<i64>,
         _control: &Control,
         _account: &QueryAccounting,
-        visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, ExecutionError>,
+        mut visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, ExecutionError>,
     ) -> Result<ControlFlow<()>, ExecutionError> {
         let Self {
             reader,
             row,
             retention,
         } = self;
-        if bounds.start_ms < reader.bounds.start_ms {
-            return Err(StorageError::Invalid("selector reader bounds changed").into());
+        let mut delivered = false;
+        let flow = walk_row(
+            reader,
+            row,
+            retention,
+            bounds,
+            seek,
+            |sample, interval_ms| {
+                delivered = true;
+                visit(sample, interval_ms)
+            },
+        )?;
+        // Each delivered point checked as it was read. A lookup that re-uses its held point
+        // delivers none; without this a step over many such members would never check.
+        if !delivered {
+            row.tick()?;
         }
-        let bounds = TimeBounds {
-            start_ms: bounds.start_ms,
-            end_ms: bounds.end_ms.min(reader.bounds.end_ms),
-        };
-        if let Some(last) = reader.scanned_to() {
-            if last > bounds.end_ms {
-                return Err(StorageError::Invalid("selector reader moved backwards").into());
-            }
-            if last == bounds.end_ms {
-                reader.check_stream()?;
-                return Ok(ControlFlow::Continue(()));
-            }
-        }
-        if bounds.start_ms > bounds.end_ms {
-            reader.check_stream()?;
-            return Ok(ControlFlow::Continue(()));
-        }
-        if reader
-            .source
-            .as_ref()
-            .expect("checked stream")
-            .value
-            .exhausted()
-        {
-            reader.check_stream()?;
-            reader.set_scanned_to(Some(bounds.end_ms));
-            reader.release(retention.from(bounds.end_ms.saturating_add(1)), row)?;
-            return Ok(ControlFlow::Continue(()));
-        }
-        reader.consume_schedule(bounds, seek, true, retention, row, visit)
+        Ok(flow)
     }
+}
+
+fn walk_row<S: SeriesSource>(
+    reader: &mut SeriesReader<S>,
+    row: &mut Row,
+    retention: Retention<'_>,
+    bounds: TimeBounds,
+    seek: Option<i64>,
+    visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, ExecutionError>,
+) -> Result<ControlFlow<()>, ExecutionError> {
+    if bounds.start_ms < reader.bounds.start_ms {
+        return Err(StorageError::Invalid("selector reader bounds changed").into());
+    }
+    let bounds = TimeBounds {
+        start_ms: bounds.start_ms,
+        end_ms: bounds.end_ms.min(reader.bounds.end_ms),
+    };
+    if let Some(last) = reader.scanned_to() {
+        if last > bounds.end_ms {
+            return Err(StorageError::Invalid("selector reader moved backwards").into());
+        }
+        if last == bounds.end_ms {
+            reader.check_stream()?;
+            return Ok(ControlFlow::Continue(()));
+        }
+    }
+    if bounds.start_ms > bounds.end_ms {
+        reader.check_stream()?;
+        return Ok(ControlFlow::Continue(()));
+    }
+    if reader
+        .source
+        .as_ref()
+        .expect("checked stream")
+        .value
+        .exhausted()
+    {
+        reader.check_stream()?;
+        reader.set_scanned_to(Some(bounds.end_ms));
+        reader.release(retention.from(bounds.end_ms.saturating_add(1)), row)?;
+        return Ok(ControlFlow::Continue(()));
+    }
+    reader.consume_schedule(bounds, seek, true, retention, row, visit)
 }
 
 pub(crate) fn visit_once_row<

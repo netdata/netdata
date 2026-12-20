@@ -403,6 +403,9 @@ impl ScheduleRow for CheckedScheduleRow {
 }
 
 impl ScheduleRow for crate::streaming::Row<'_> {
+    // The walk owns the checks: each delivered point checks as it is read, and a lookup
+    // that re-uses its held point checks once (`streaming/scheduled.rs`). A check here
+    // would repeat them.
     fn check(&self, _control: &Control, _cancellation_only: bool) -> Result<(), Interrupted> {
         Ok(())
     }

@@ -15527,7 +15527,19 @@ fn cancellation_overshoot(
     request: QueryRequest,
     landings: u64,
 ) -> u64 {
-    let complete = query.collect_reported(provider, request, &Control::default());
+    cancellation_overshoot_with(engine, provider, landings, |control, account| {
+        query.collect_reported_in(provider, request, control, account)
+    })
+}
+
+/// The same measure for any way of running the query, such as through a particular sink.
+fn cancellation_overshoot_with<T>(
+    engine: &Engine,
+    provider: &FixtureProvider,
+    landings: u64,
+    run: impl Fn(&Control, &QueryAccounting) -> ExecutionReport<T>,
+) -> u64 {
+    let complete = run(&Control::default(), &engine.accounting.query());
     assert!(complete.result.is_ok(), "{:?}", complete.result.err());
     let total = complete.observations.work;
     drop(complete);
@@ -15539,7 +15551,7 @@ fn cancellation_overshoot(
         let account = engine.accounting.query();
         let (report, after) =
             crate::test_storage::interrupt_after_units(&control, remaining, || {
-                query.collect_reported_in(provider, request, &control, &account)
+                run(&control, &account)
             });
         assert!(
             matches!(
@@ -15656,6 +15668,35 @@ fn range_steps_over_many_members_observe_cancellation_inside_a_step() {
             .unwrap();
         let worst = cancellation_overshoot(&engine, &query, &provider, range(1000, 8000, 1000), 64);
         eprintln!("{{\"test\":\"range steps\",\"source\":{source:?},\"overshoot\":{worst}}}");
+        assert!(worst <= CANCELLATION_OVERSHOOT_BOUND, "{source}: {worst}");
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn half_interval_range_steps_observe_cancellation_inside_a_step_without_points() {
+    let engine = Engine::default();
+    // Samples every second and steps every half second: at every other step no member delivers
+    // a point, and each member re-uses the point it holds.
+    let provider = FixtureProvider::new(8, 8, 4000);
+    let request = range(1000, 8000, 500);
+    for source in ["counter_total", "sum(counter_total)"] {
+        let query = engine
+            .compile(
+                source.as_bytes(),
+                EngineOptions::default(),
+                &Control::default(),
+            )
+            .unwrap();
+        // The collecting sink checks at each point it stores, which would hide the gap; this
+        // sink does no work per point, as a streaming C consumer.
+        let worst = cancellation_overshoot_with(&engine, &provider, 64, |control, account| {
+            let mut sink = Transaction::default();
+            query.execute_reported_in(&provider, request, control, &mut sink, account)
+        });
+        eprintln!(
+            "{{\"test\":\"half-interval steps\",\"source\":{source:?},\"overshoot\":{worst}}}"
+        );
         assert!(worst <= CANCELLATION_OVERSHOOT_BOUND, "{source}: {worst}");
     }
     engine.accounting.snapshot().assert_memory_released();
