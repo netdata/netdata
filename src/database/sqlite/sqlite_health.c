@@ -1431,7 +1431,7 @@ uint32_t sql_get_alarm_id(RRDHOST *host, STRING *chart, STRING *name, uint32_t *
     uint32_t alarm_id = 0;
     uint64_t health_log_id = 0;
 
-    void (*test_hook)(RRDHOST *host) = __atomic_load_n(&sql_get_alarm_id_test_hook, __ATOMIC_ACQUIRE);
+    void (*test_hook)(RRDHOST *) = __atomic_load_n(&sql_get_alarm_id_test_hook, __ATOMIC_ACQUIRE);
     if (unlikely(test_hook))
         test_hook(host);
 
