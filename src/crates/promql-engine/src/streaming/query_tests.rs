@@ -14358,7 +14358,7 @@ fn aggregations_of_windows_fixed_with_at_but_not_wrapped_call_their_function_on_
 
 // Expected bits: the pinned Prometheus oracle (`oracle --cases`) on the same series.
 #[test]
-fn step_invariant_aggregates_refuse_parameter_windows_on_several_ticks() {
+fn step_invariant_aggregates_evaluate_parameter_windows_once() {
     fn p_sample(index: usize) -> Sample {
         let value = [1.0, 3.0, 4.0, 8.0][index];
         Sample {
@@ -14372,112 +14372,103 @@ fn step_invariant_aggregates_refuse_parameter_windows_on_several_ticks() {
     // k stays 2 there; on later ticks this rate parameter would move its range and give k 1.25.
     let k = "scalar(rate(p[2s] @ 3)) + 1";
     let body = r#"(counter_total{instance="0"} * 0 or counter_total{instance="1"} * 0 + 10)"#;
-    let refused: Option<&[&[(i64, u64)]]> = None;
+    let ones: &[&[(i64, u64)]] = &[&[
+        (3000, 0x3ff0_0000_0000_0000),
+        (4000, 0x3ff0_0000_0000_0000),
+        (5000, 0x3ff0_0000_0000_0000),
+    ]];
+    let fours = [
+        (3000, 0x4010_0000_0000_0000),
+        (4000, 0x4010_0000_0000_0000),
+        (5000, 0x4010_0000_0000_0000),
+    ];
     for (source, request, expected) in [
-        (
-            format!("topk({k}, vector(1))"),
-            range(3000, 5000, 1000),
-            refused,
-        ),
+        (format!("topk({k}, vector(1))"), range(3000, 5000, 1000), ones),
         (
             format!("topk({k}, counter_total @ 4)"),
             range(3000, 5000, 1000),
-            refused,
+            &[&fours[..], &fours[..]][..],
         ),
         // The outer quantile owns the nested parameter.
         (
             format!("quantile(scalar(topk({k}, p)) / 10, vector(1))"),
             range(3000, 5000, 1000),
-            refused,
+            ones,
         ),
-        // A subquery between the aggregation and the window has its own grid, so the window
-        // is refused there whatever the request; Go answers 1 and 4 at each tick.
+        // A subquery between the aggregation and the window runs on the grid of that one tick.
         (
             "topk(scalar(last_over_time(rate(p[2s] @ 3)[1s:1s])) + 1, vector(1))".to_owned(),
             range(3000, 5000, 1000),
-            refused,
+            ones,
         ),
         (
             "quantile(scalar(max_over_time(rate(p[2s] @ 3)[2s:1s])) / 10, counter_total @ 4)"
                 .to_owned(),
             range(3000, 5000, 1000),
-            refused,
+            &[&fours[..]][..],
         ),
-        // An aggregation over the window below a subquery would call its function on every
-        // tick of the subquery's own clock, where Go calls it once: refused, also on one request
-        // tick and for predict_linear.
+        // An aggregation over the window below that subquery calls its function on every tick
+        // of the subquery's clock, also on one request tick and for predict_linear.
         (
             "topk(scalar(max_over_time(sum(rate(p[2s] @ 3))[2s:1s])) + 1, vector(1))".to_owned(),
             range(3000, 5000, 1000),
-            refused,
+            ones,
         ),
         (
             "topk(scalar(max_over_time(sum(rate(p[2s] @ 3))[2s:1s])) + 1, vector(1))".to_owned(),
             QueryRequest::Instant { time_ms: 4000 },
-            refused,
+            &[&[(4000, 0x3ff0_0000_0000_0000)][..]][..],
         ),
         (
             "topk(scalar(max_over_time(sum(predict_linear(p[2s] @ 3, 1))[2s:1s])), counter_total @ 4)"
                 .to_owned(),
             range(3000, 5000, 1000),
-            refused,
+            &[&fours[..], &fours[..]][..],
         ),
         // One tick evaluates the parameter once, as Go does.
         (
             format!("topk({k}, vector(1))"),
             QueryRequest::Instant { time_ms: 4000 },
-            Some(&[&[(4000, 0x3ff0_0000_0000_0000)][..]][..]),
+            &[&[(4000, 0x3ff0_0000_0000_0000)][..]][..],
         ),
         // Without a subquery the aggregation over the window shares its owner's single tick:
         // it is evaluated once and repeated, as Go does.
         (
             "topk(scalar(sum(rate(p[2s] @ 3))) + 1, vector(1))".to_owned(),
             range(3000, 5000, 1000),
-            Some(
-                &[&[
-                    (3000, 0x3ff0_0000_0000_0000),
-                    (4000, 0x3ff0_0000_0000_0000),
-                    (5000, 0x3ff0_0000_0000_0000),
-                ][..]][..],
-            ),
+            ones,
         ),
         // The same subquery in a parameter of an aggregation that is not step-invariant.
         (
             format!("quantile(scalar(max_over_time(rate(p[2s] @ 3)[2s:1s])) / 10, {body})"),
             range(3000, 5000, 1000),
-            Some(
-                &[&[
-                    (3000, 0x3ff0_0000_0000_0000),
-                    (4000, 0x3ff0_0000_0000_0000),
-                    (5000, 0x3fd0_0000_0000_0000),
-                ][..]][..],
-            ),
+            &[&[
+                (3000, 0x3ff0_0000_0000_0000),
+                (4000, 0x3ff0_0000_0000_0000),
+                (5000, 0x3fd0_0000_0000_0000),
+            ][..]][..],
         ),
         // Go evaluates the parameter of an aggregation that is not step-invariant at each tick.
         (
             format!("topk({k}, {body})"),
             range(3000, 5000, 1000),
-            Some(
+            &[
+                &[(3000, 0), (4000, 0)][..],
                 &[
-                    &[(3000, 0), (4000, 0)][..],
-                    &[
-                        (3000, 0x4024_0000_0000_0000),
-                        (4000, 0x4024_0000_0000_0000),
-                        (5000, 0x4024_0000_0000_0000),
-                    ][..],
+                    (3000, 0x4024_0000_0000_0000),
+                    (4000, 0x4024_0000_0000_0000),
+                    (5000, 0x4024_0000_0000_0000),
                 ][..],
-            ),
+            ][..],
         ),
         (
             format!("quantile(scalar(topk({k}, p)) / 10, {body})"),
             range(3000, 5000, 1000),
-            Some(
-                &[&[
-                    (3000, 0x4010_0000_0000_0000),
-                    (4000, 0x4020_0000_0000_0000),
-                    (5000, 0x4020_0000_0000_0000),
-                ][..]][..],
-            ),
+            &[&[
+                (3000, 0x4010_0000_0000_0000),
+                (4000, 0x4020_0000_0000_0000),
+                (5000, 0x4020_0000_0000_0000),
+            ][..]][..],
         ),
     ] {
         let query = engine
@@ -14486,25 +14477,17 @@ fn step_invariant_aggregates_refuse_parameter_windows_on_several_ticks() {
         let mut provider = FixtureProvider::new(4, 1, 3);
         provider.series[2].labels[0].1 = b"p".to_vec();
         provider.series[2].source.sample = p_sample;
-        let Some(expected) = expected else {
-            let report = query.collect_reported(&provider, request, &control);
-            assert!(
-                matches!(
-                    report.result,
-                    Err(ExecutionError::Evaluation(EvaluationError::Unsupported(
-                        "streaming evaluator does not cover this expression"
-                    )))
-                ),
-                "{source}"
-            );
-            provider.assert_closed();
-            continue;
-        };
         let (answer, _) = collect(&query, &provider, request);
         let series: Vec<_> = answer.series.iter().map(floats).collect();
         assert_eq!(series, expected, "{source}");
+        // predict_linear needs no counter.
         let notes: Vec<_> = answer.annotations.iter().map(|note| note.kind).collect();
-        assert_eq!(notes, [AnnotationKind::PossibleNonCounter], "{source}");
+        let counter = !source.contains("predict_linear");
+        assert_eq!(notes.len(), usize::from(counter), "{source}");
+        assert!(
+            notes.iter().all(|kind| *kind == AnnotationKind::PossibleNonCounter),
+            "{source}"
+        );
     }
     engine.accounting.snapshot().assert_memory_released();
 }
@@ -14603,23 +14586,25 @@ fn aggregate_parameter_windows_ignore_an_unresolved_start_or_end() {
             account.snapshot().assert_memory_released();
         }
     }
-    // A step-invariant aggregation evaluates its parameter once (class N1): on several ticks,
-    // or through a subquery, the moving window stays refused; Go answers 1 and 4 at each tick.
+    // A step-invariant aggregation evaluates its parameter once, also through a subquery: Go
+    // answers 1 and 4 at each tick.
+    let ones = [2000, 3000, 4000].map(|time| (time, 0x3ff0_0000_0000_0000));
+    let fours = [2000, 3000, 4000].map(|time| (time, 0x4010_0000_0000_0000));
     for (source, request, expected) in [
         (
             "topk(scalar(rate(p[2s] @ end())) + 1, vector(1))",
             range(2000, 4000, 1000),
-            None,
+            &ones[..],
         ),
         (
             "quantile(scalar(max_over_time(rate(p[2s] @ start())[2s:1s])) / 10, counter_total @ 4)",
             range(2000, 4000, 1000),
-            None,
+            &fours[..],
         ),
         (
             "topk(scalar(rate(p[2s] @ end())) + 1, vector(1))",
             QueryRequest::Instant { time_ms: 4000 },
-            Some(0x3ff0_0000_0000_0000),
+            &[(4000, 0x3ff0_0000_0000_0000)][..],
         ),
     ] {
         let query = engine
@@ -14628,27 +14613,263 @@ fn aggregate_parameter_windows_ignore_an_unresolved_start_or_end() {
         let mut provider = FixtureProvider::new(4, 1, 3);
         provider.series[2].labels[0].1 = b"p".to_vec();
         provider.series[2].source.sample = p_sample;
-        let Some(expected) = expected else {
-            let report = query.collect_reported(&provider, request, &control);
-            assert!(
-                matches!(
-                    report.result,
-                    Err(ExecutionError::Evaluation(EvaluationError::Unsupported(
-                        "streaming evaluator does not cover this expression"
-                    )))
-                ),
-                "{source}"
-            );
-            provider.assert_closed();
-            continue;
-        };
         let (answer, _) = collect(&query, &provider, request);
         let series: Vec<_> = answer.series.iter().map(floats).collect();
-        assert_eq!(series, [[(4000, expected)]], "{source}");
+        assert_eq!(series, [expected], "{source}");
         let notes: Vec<_> = answer.annotations.iter().map(|note| note.kind).collect();
         assert_eq!(notes, [AnnotationKind::PossibleNonCounter], "{source}");
     }
     engine.accounting.snapshot().assert_memory_released();
+}
+
+// Expected bits and messages: the pinned Prometheus oracle (`oracle --cases`) on the same series.
+#[test]
+fn step_invariant_aggregates_evaluate_their_parameter_once_at_the_first_tick() {
+    fn p_sample(index: usize) -> Sample {
+        let value = [1.0, 3.0, 4.0, 8.0][index];
+        Sample {
+            value: SampleValue::Float(value),
+            ..crate::test_storage::counter(index)
+        }
+    }
+    enum Expect {
+        Series(
+            &'static [&'static [(i64, u64)]],
+            Option<(AnnotationKind, &'static str)>,
+        ),
+        Error(bool, &'static str),
+    }
+    const INF: u64 = 0x7ff0_0000_0000_0000;
+    const FOUR: u64 = 0x4010_0000_0000_0000;
+    let control = Control::default();
+    let engine = Engine::default();
+    let mut options = EngineOptions::default();
+    options.parser.experimental_functions = true;
+    // p is 1, 3, 4 and 8 at 1s to 4s. `p < 4` has no sample from 3s on, so its scalar is NaN.
+    for (source, request, expected) in [
+        // Go warns with the first tick's quantile, 3, and not the largest one, 8.
+        (
+            "quantile(scalar(p), vector(1))",
+            range(2000, 4000, 1000),
+            Expect::Series(
+                &[&[(2000, INF), (3000, INF), (4000, INF)]],
+                Some((AnnotationKind::InvalidQuantile, "got 3 ")),
+            ),
+        ),
+        // Inside a subquery the first tick is the subquery's first tick, 2s.
+        (
+            "max_over_time(quantile(scalar(p), vector(1))[2s:1s])",
+            range(3000, 5000, 1000),
+            Expect::Series(
+                &[&[(3000, INF), (4000, INF), (5000, INF)]],
+                Some((AnnotationKind::InvalidQuantile, "got 3 ")),
+            ),
+        ),
+        // The NaN of later ticks is never evaluated.
+        (
+            "topk(scalar(p < 4), counter_total @ 4)",
+            range(2000, 4000, 1000),
+            Expect::Series(
+                &[
+                    &[(2000, FOUR), (3000, FOUR), (4000, FOUR)],
+                    &[(2000, FOUR), (3000, FOUR), (4000, FOUR)],
+                ],
+                None,
+            ),
+        ),
+        (
+            "max_over_time(topk(scalar(p < 4), vector(1))[2s:1s])",
+            range(3000, 5000, 1000),
+            Expect::Series(
+                &[&[
+                    (3000, 0x3ff0_0000_0000_0000),
+                    (4000, 0x3ff0_0000_0000_0000),
+                    (5000, 0x3ff0_0000_0000_0000),
+                ]],
+                None,
+            ),
+        ),
+        // time() is read at the first tick too: -0.5 keeps one series and needs no warning.
+        (
+            "limit_ratio(time() - 2.5, counter_total @ 4)",
+            range(2000, 4000, 1000),
+            Expect::Series(&[&[(2000, FOUR), (3000, FOUR), (4000, FOUR)]], None),
+        ),
+        // A parenthesized matrix is evaluated on one tick, where Go's rate fails its conversion.
+        (
+            "quantile(scalar(rate((p[2s]))), vector(1))",
+            range(3000, 5000, 1000),
+            Expect::Error(
+                true,
+                "unexpected error: interface conversion: parser.Expr is *parser.ParenExpr, not *parser.MatrixSelector",
+            ),
+        ),
+        // Aggregations that are not step-invariant, and one tick, see every tick's parameter.
+        (
+            "topk(scalar(p < 4), counter_total)",
+            range(2000, 4000, 1000),
+            Expect::Error(false, "Parameter value is NaN"),
+        ),
+        (
+            "quantile(scalar(p), counter_total)",
+            range(2000, 4000, 1000),
+            Expect::Series(
+                &[&[(2000, INF), (3000, INF), (4000, INF)]],
+                Some((AnnotationKind::InvalidQuantile, "got 8 ")),
+            ),
+        ),
+        (
+            "topk(scalar(p < 4), counter_total @ 4)",
+            QueryRequest::Instant { time_ms: 3000 },
+            Expect::Error(false, "Parameter value is NaN"),
+        ),
+    ] {
+        let query = engine
+            .compile(source.as_bytes(), options, &control)
+            .unwrap();
+        for page in [1, 17, 1024] {
+            let mut provider = FixtureProvider::new(4, page, 3);
+            provider.series[2].labels[0].1 = b"p".to_vec();
+            provider.series[2].source.sample = p_sample;
+            match &expected {
+                Expect::Series(series, note) => {
+                    let (answer, _) = collect(&query, &provider, request);
+                    let actual: Vec<_> = answer.series.iter().map(floats).collect();
+                    assert_eq!(actual, *series, "{source}");
+                    let notes: Vec<_> = answer
+                        .annotations
+                        .iter()
+                        .map(|note| (note.kind, std::str::from_utf8(note.message).unwrap()))
+                        .collect();
+                    match note {
+                        Some((kind, text)) => {
+                            assert_eq!(notes.len(), 1, "{source}");
+                            assert_eq!(notes[0].0, *kind, "{source}");
+                            assert!(notes[0].1.contains(text), "{source}: {}", notes[0].1);
+                        }
+                        None => assert!(notes.is_empty(), "{source}"),
+                    }
+                }
+                Expect::Error(wrapped, text) => {
+                    let report = query.collect_reported(&provider, request, &control);
+                    let message = match (&report.result, wrapped) {
+                        (
+                            Err(ExecutionError::Evaluation(EvaluationError::WrappedRuntime(
+                                message,
+                            ))),
+                            true,
+                        ) => &message[..],
+                        (
+                            Err(ExecutionError::Evaluation(EvaluationError::Runtime(message))),
+                            false,
+                        ) => &message[..],
+                        (result, _) => panic!("{source}: unexpected result {result:?}"),
+                    };
+                    assert_eq!(message, text.as_bytes(), "{source}");
+                    provider.assert_closed();
+                }
+            }
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+// The parameter of a step-invariant aggregation is read once, whatever the number of ticks.
+#[test]
+fn step_invariant_aggregate_parameters_are_read_once_and_stop_when_cancelled() {
+    fn p_sample(index: usize) -> Sample {
+        Sample {
+            value: SampleValue::Float((index * index) as f64),
+            ..crate::test_storage::counter(index)
+        }
+    }
+    let body = r#"(counter_total{instance="0"} * 0 or counter_total{instance="1"} * 0 + 10)"#;
+    for (source, short, long) in [
+        // Step-invariant: the parameter's window is read and counted once, also on 200 ticks.
+        // Go reads it once too, but counts the samples of the single evaluation at every step.
+        (
+            "topk(scalar(rate(p[2s] @ 3)) + 1, vector(1))".to_owned(),
+            (2, 2),
+            (2, 2),
+        ),
+        // The fixed vector argument still counts its two samples at every tick.
+        (
+            "quantile(scalar(sum_over_time(p[5s] @ 50)) / 1e6, counter_total @ 100)".to_owned(),
+            (11, 205),
+            (405, 205),
+        ),
+        (
+            "max_over_time(topk(scalar(p) + 1, vector(1))[2s:1s])".to_owned(),
+            (6, 2),
+            (400, 2),
+        ),
+        // Not step-invariant: the window is read again on every tick.
+        (
+            format!("topk(scalar(rate(p[2s] @ 3)) + 1, {body})"),
+            (12, 12),
+            (800, 406),
+        ),
+    ] {
+        for page in [1, 17, 1024] {
+            let engine = Engine::default();
+            let query = engine
+                .compile(
+                    source.as_bytes(),
+                    EngineOptions::default(),
+                    &Control::default(),
+                )
+                .unwrap();
+            let mut provider = FixtureProvider::new(400, page, 3);
+            provider.series[2].labels[0].1 = b"p".to_vec();
+            provider.series[2].source.sample = p_sample;
+            for (request, expected) in [
+                (range(3000, 5000, 1000), short),
+                (range(3000, 202_000, 1000), long),
+            ] {
+                let (answer, work, account) = collect_with_account(&query, &provider, request);
+                let samples = work.statistics.samples;
+                assert_eq!(
+                    (samples.total_queryable_samples, samples.samples_read),
+                    expected,
+                    "{source}, page {page}"
+                );
+                drop(answer);
+                account.snapshot().assert_memory_released();
+            }
+            let request = range(3000, 202_000, 1000);
+            let complete = query.collect_reported(&provider, request, &Control::default());
+            assert!(complete.result.is_ok(), "{source}");
+            let work = complete.observations.work;
+            drop(complete);
+            for remaining in [work / 4, work / 2, work * 3 / 4] {
+                let control = Control::default();
+                let account = engine.accounting.query();
+                let report = crate::test_storage::interrupt_after_work(
+                    &account,
+                    &control,
+                    remaining,
+                    || query.collect_reported_in(&provider, request, &control, &account),
+                );
+                assert!(
+                    matches!(
+                        &report.result,
+                        Err(ExecutionError::Evaluation(
+                            EvaluationError::Interrupted(crate::storage::Interrupted::Cancelled)
+                                | EvaluationError::Storage(StorageError::Interrupted(
+                                    crate::storage::Interrupted::Cancelled
+                                ))
+                        ))
+                    ),
+                    "{source}, page {page}"
+                );
+                provider.assert_closed();
+                drop(report);
+                account.snapshot().assert_memory_released();
+            }
+            drop(query);
+            engine.accounting.snapshot().assert_memory_released();
+        }
+    }
 }
 
 // Expected bits: the pinned Prometheus oracle (`oracle --cases`) on the same series.

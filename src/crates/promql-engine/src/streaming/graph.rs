@@ -3326,6 +3326,10 @@ impl<'q> Graph<'q> {
             } else {
                 Operation::Aggregate
             };
+            // Go evaluates a step-invariant aggregation once, parameter included, at the first
+            // tick of its clock, and repeats that answer.
+            let parameter_time = (children.len() > 1 && prepared.flags().invariants[aggregate.0])
+                .then_some(map_grid.start_ms);
             nodes.push(Node {
                 name_policy: NamePolicy::Keep,
                 first_seen: None,
@@ -3340,7 +3344,7 @@ impl<'q> Graph<'q> {
                 histogram: None,
                 rule,
                 dynamic: false,
-                evaluation_time_ms: None,
+                evaluation_time_ms: parameter_time,
             });
             parent = nodes.len() - 1;
         }

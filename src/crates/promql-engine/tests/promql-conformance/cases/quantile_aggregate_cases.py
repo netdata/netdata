@@ -276,6 +276,40 @@ def cases():
         windows=windows,
         profiles=("server-default",),
     )
+    doubling = series(
+        {"__name__": "p"},
+        [(time, value, "float") for time, value in ((-2000, 1), (-1000, 2), (0, 4), (1000, 8), (2000, 16))],
+    )
+    add(
+        "step-invariant-owner",
+        ordinary + [doubling],
+        (
+            # Go evaluates a step-invariant aggregation once, parameter included, at its first step.
+            "quantile(scalar(rate(p[2s] @0))/4,sum by(job)(m @0))",
+            "quantile(scalar(increase(p[2s] @0 offset 1s))/8,vector(1))",
+            "quantile(scalar(rate(p[2s] anchored @0))/4,m{z=~\"[4-6]\"} @0)",
+            # A subquery between the aggregation and the parameter's window runs on that one step.
+            "quantile(scalar(sum_over_time(rate(p[2s] @0)[3s:1s]))/16,m{z=~\"[4-6]\"} @0)",
+            "quantile(scalar(last_over_time(rate(p[2s] @1)[1s:1s]))/8,vector(1))",
+            "quantile(scalar(rate(p[2s] @start()))/4,m{z=~\"[4-6]\"} @0)",
+            "quantile(scalar(increase(p[2s] @end()))/8,vector(1))",
+            "quantile(scalar(max_over_time(sum(rate(p[2s] @1))[2s:1s]))/8,vector(1))",
+            "quantile(scalar(max_over_time(sum(predict_linear(p[2s] @1,1))[2s:1s]))/16,m{z=~\"[4-6]\"} @0)",
+            # Parameters that change on later steps.
+            "quantile(scalar(max_over_time(p[2s:500ms] @start()))/4,vector(1) or vector(2))",
+            "quantile(scalar(p)/4,sum by(job)(m @0))",
+            "quantile(scalar(p)/8,max_over_time(m{z=~\"[4-6]\"}[2s:1s] @1))",
+            "quantile(time()-0.5,m{z=~\"[4-6]\"} @end())",
+            "quantile(scalar(rate((p[2s])))/4,m{z=~\"[4-6]\"} @0)",
+            # Nested aggregations, aggregations in subqueries and under a map.
+            "quantile(scalar(quantile(scalar(rate(p[2s] @0))/4,p))/16,m{z=~\"[4-6]\"} @0)",
+            "max_over_time(quantile(scalar(p)/4,m{z=~\"[4-6]\"} @0)[2s:1s])",
+            "max_over_time(quantile(scalar(rate(p[2s] @0))/4,vector(1))[2s:1s] @2)",
+            "-quantile(scalar(rate(p[2s] @0))/4,vector(1))",
+        ),
+        windows=windows,
+        profiles=("upstream-tests",),
+    )
     add(
         "context-parameter",
         ordinary,

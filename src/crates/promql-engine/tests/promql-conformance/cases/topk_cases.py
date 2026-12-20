@@ -147,6 +147,32 @@ def cases():
                  f"{operator}(scalar(sum(histogram_sum(rate(h[2s] @0))))+1,m)",
                  f"{operator}(scalar(max(increase(p[3s] @1 offset 1s)))+2,m)"),
                 windows=windows, profiles=("upstream-tests",))
+            add("step-invariant-owner-" + operator, ordinary + clock + counter,
+                # Go evaluates a step-invariant aggregation once, parameter included, at its first step.
+                (f"{operator}(scalar(rate(p[2s] @0))+1,sum by(job)(m @0))",
+                 f"{operator}(scalar(increase(p[2s] @0 offset 1s))+1,vector(1))",
+                 f"{operator}(scalar(rate(p[2s] anchored @0)),m{{z=~\"[4-6]\"}} @0)",
+                 # A subquery between the aggregation and the parameter's window runs on that one step.
+                 f"{operator}(scalar(sum_over_time(rate(p[2s] @0)[3s:1s]))/4,m{{z=~\"[4-6]\"}} @0)",
+                 f"{operator}(scalar(last_over_time(rate(p[2s] @1)[1s:1s]))-1,vector(1))",
+                 f"{operator}(scalar(rate(p[2s] @start())),m{{z=~\"[4-6]\"}} @0)",
+                 f"{operator}(scalar(increase(p[2s] @end()))-2,vector(1))",
+                 f"{operator}(scalar(max_over_time(sum(rate(p[2s] @1))[2s:1s]))-2,vector(1))",
+                 f"{operator}(scalar(max_over_time(sum(predict_linear(p[2s] @1,1))[2s:1s]))/8,m{{z=~\"[4-6]\"}} @0)",
+                 # Parameters that change, or fail, on later steps.
+                 f"{operator}(scalar(rate(p[2s:500ms] @0))-1,vector(1))",
+                 f"{operator}(scalar(p < 5),sum by(job)(m @0))",
+                 f"{operator}(scalar(p < 5),max_over_time(m{{z=~\"[4-6]\"}}[2s:1s] @1))",
+                 f"{operator}(scalar(predict_linear(p[2s] @0,1) < 9),m{{z=~\"[4-6]\"}} @end())",
+                 f"{operator}(scalar(rate((p[2s]))),m{{z=~\"[4-6]\"}} @0)",
+                 f"{operator}(time()-1,vector(1))",
+                 # Nested aggregations, aggregations in subqueries and under a map.
+                 f"{operator}(scalar({operator}(scalar(rate(p[2s] @0)),p))/4,m{{z=~\"[4-6]\"}} @0)",
+                 f"max_over_time({operator}(scalar(p < 5),m{{z=~\"[4-6]\"}} @0)[2s:1s])",
+                 f"max_over_time({operator}(scalar(rate(p[2s] @0))-1,vector(1))[2s:1s] @2)",
+                 f"-{operator}(scalar(rate(p[2s] @0))-1,vector(1))",
+                 f"sum({operator}(scalar(p)-4,vector(1) or vector(2)))"),
+                windows=windows, profiles=("upstream-tests",))
         else:
             add("parameter-window-" + operator, ordinary + clock,
                 (f"{operator}(scalar(increase(p[2s] @0))+2,m)",
