@@ -170,7 +170,7 @@ enum Pending {
 }
 pub(crate) enum Action<'a> {
     Continue,
-    Child { ordinal: Option<&'a usize> },
+    Child { ordinal: &'a usize },
     Sample(EvaluatedSample<'a>),
     Done(Option<AnnotationKind>),
 }
@@ -235,7 +235,7 @@ impl<'a> Step<'a> {
         self.pending = Pending::Empty;
         self.pending_samples = None;
         Action::Child {
-            ordinal: Some(&self.plan.inputs[input].ordinal),
+            ordinal: &self.plan.inputs[input].ordinal,
         }
     }
     pub(crate) fn receive(

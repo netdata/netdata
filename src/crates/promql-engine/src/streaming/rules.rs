@@ -300,7 +300,7 @@ impl State {
     fn feed<'a>(
         positions: &[usize],
         input: &TickVector,
-        ordinal: Option<&usize>,
+        ordinal: &usize,
         labels: impl Fn(usize) -> Result<&'a OwnedLabels, ExecutionError>,
         mut receive: impl FnMut(crate::evaluator::EvaluatedSample<'a>) -> Result<(), ExecutionError>,
         control: &Control,
@@ -328,15 +328,9 @@ impl State {
                 drop_name: sample.drop_name,
             })
         };
-        if let Some(ordinal) = ordinal {
-            let position = positions[*ordinal];
-            if position != usize::MAX {
-                feed_one(position, &mut receive)?;
-            }
-        } else {
-            for position in 0..input.samples.len() {
-                feed_one(position, &mut receive)?;
-            }
+        let position = positions[*ordinal];
+        if position != usize::MAX {
+            feed_one(position, &mut receive)?;
         }
         Ok(())
     }
