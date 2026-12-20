@@ -14650,3 +14650,125 @@ fn aggregate_parameter_windows_ignore_an_unresolved_start_or_end() {
     }
     engine.accounting.snapshot().assert_memory_released();
 }
+
+// Expected bits: the pinned Prometheus oracle (`oracle --cases`) on the same series.
+#[test]
+fn maps_above_a_recomputed_step_invariant_input_apply_at_every_tick() {
+    fn p_sample(index: usize) -> Sample {
+        let value = [1.0, 3.0, 4.0, 8.0][index];
+        Sample {
+            value: SampleValue::Float(value),
+            ..crate::test_storage::counter(index)
+        }
+    }
+    let control = Control::default();
+    let engine = Engine::default();
+    let at = |value: u64| [1000, 2000, 3000].map(|time| (time, value));
+    let two = at(0x4000_0000_0000_0000);
+    let four = at(0x4010_0000_0000_0000);
+    let six = at(0x4018_0000_0000_0000);
+    let zero = at(0);
+    let minus_one = at(0xbff0_0000_0000_0000);
+    // Go evaluates each step-invariant expression once and repeats it. The engine recomputes an
+    // aggregation over a number-literal input at every tick, so the map above it must too.
+    for (source, expected) in [
+        ("sum(vector(1)) * 2", &[&two[..]][..]),
+        ("topk(2, vector(1)) * 2", &[&two[..]][..]),
+        (
+            "quantile(0.5, vector(1) or vector(2)) - 1",
+            &[&zero[..]][..],
+        ),
+        ("-topk(2, vector(1))", &[&minus_one[..]][..]),
+        ("sum(vector(1)) > 1", &[][..]),
+        ("abs(sum(vector(1)) * 2) - 3", &[&minus_one[..]][..]),
+        (
+            r#"clamp_max(sum(vector(3)), scalar(counter_total{instance="0"} @ 2))"#,
+            &[&two[..]][..],
+        ),
+        (r#"count_values("v", vector(1)) * 2"#, &[&two[..]][..]),
+        (
+            r#"label_replace(sum(vector(1)), "x", "y", "", "") * 2"#,
+            &[&two[..]][..],
+        ),
+        // An aggregation over a binary operation, and a binary operation of aggregations.
+        ("max(vector(1) + vector(2)) * 2", &[&six[..]][..]),
+        ("(sum(vector(1)) + sum(vector(2))) * 2", &[&six[..]][..]),
+        // The map inside a subquery, an aggregation and a binary operation.
+        (
+            "max_over_time((sum(vector(1)) * 2)[3s:1s])",
+            &[&two[..]][..],
+        ),
+        ("sum(sum(vector(1)) * 2)", &[&two[..]][..]),
+        (
+            "sum(vector(1)) * 2 + on() group_left sum(counter_total)",
+            &[&[
+                (1000, 0x4010_0000_0000_0000),
+                (2000, 0x4018_0000_0000_0000),
+                (3000, 0x4020_0000_0000_0000),
+            ][..]][..],
+        ),
+        // A binary operation keeps its output while both operands are fixed, so a map above it
+        // repeats as well; a recomputed operand makes both recompute.
+        ("(vector(1) or vector(2)) * 2", &[&two[..]][..]),
+        (
+            r#"(counter_total{instance="0"} @ 2 or vector(1)) * 2"#,
+            &[&two[..], &four[..]][..],
+        ),
+    ] {
+        let query = engine
+            .compile(source.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        for page in [1, 17, 1024] {
+            let mut provider = FixtureProvider::new(4, page, 3);
+            provider.series[2].labels[0].1 = b"p".to_vec();
+            provider.series[2].source.sample = p_sample;
+            let (answer, _, account) =
+                collect_with_account(&query, &provider, range(1000, 3000, 1000));
+            let series: Vec<_> = answer.series.iter().map(floats).collect();
+            assert_eq!(series, expected, "{source}, page {page}");
+            assert!(answer.annotations.is_empty(), "{source}");
+            drop(answer);
+            account.snapshot().assert_memory_released();
+        }
+    }
+    // The map's operand is recomputed at every tick of a long request, and so is the map:
+    // cancellation stops it on a later tick.
+    let source = "sum(vector(1)) * 2 + on() group_left sum(counter_total)";
+    let request = range(3000, 202_000, 1000);
+    for page in [1, 17, 1024] {
+        let query = engine
+            .compile(source.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let provider = FixtureProvider::new(400, page, 2);
+        let complete = query.collect_reported(&provider, request, &Control::default());
+        assert!(complete.result.is_ok(), "page {page}");
+        let work = complete.observations.work;
+        drop(complete);
+        for remaining in [work / 2, work * 3 / 4] {
+            let control = Control::default();
+            let account = engine.accounting.query();
+            let report =
+                crate::test_storage::interrupt_after_work(&account, &control, remaining, || {
+                    query.collect_reported_in(&provider, request, &control, &account)
+                });
+            assert!(
+                matches!(
+                    &report.result,
+                    Err(ExecutionError::Evaluation(
+                        EvaluationError::Interrupted(crate::storage::Interrupted::Cancelled)
+                            | EvaluationError::Storage(StorageError::Interrupted(
+                                crate::storage::Interrupted::Cancelled
+                            ))
+                    ))
+                ),
+                "page {page}"
+            );
+            provider.assert_closed();
+            drop(report);
+            account.snapshot().assert_memory_released();
+        }
+        drop(query);
+        engine.accounting.snapshot().assert_memory_released();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}

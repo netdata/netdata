@@ -116,7 +116,7 @@ ROWS = [
         construction_errors=False, cases=796),
     Row("topk", "topk_cases", ("cases",), **SCRIPTED, construction_errors=False, cases=3634),
     Row("quantile_aggregate", "quantile_aggregate_cases", ("cases",), **SCRIPTED, construction_errors=False,
-        cases=3597),
+        cases=3609),
     Row("limit", "limit_cases", ("cases",), arguments=sampler, inputs=("ratio_sampler",),
         **SCRIPTED, construction_errors=False, cases=2378),
     *(Row(f"matrix_reader[{roster}]", "matrix_reader_cases", ("cases",), arguments=lambda _, r=roster: (r,),

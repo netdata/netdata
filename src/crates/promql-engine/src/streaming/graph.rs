@@ -2534,7 +2534,9 @@ impl<'q> Graph<'q> {
         };
         let mut children = child_nodes(&[parent], account);
         children.extend_from_slice(&parameter_nodes);
-        let fixed_node = prepared.flags().invariants[ast.0]
+        // A fixed map repeats its first output and skips later ticks, so its input must repeat as
+        // well: over a recomputed input it would show the input's fresh, untransformed values.
+        let fixed_node = (prepared.flags().invariants[ast.0] && nodes[parent].fixed)
             || (fixed
                 && nodes[parent].fixed
                 && matches!(

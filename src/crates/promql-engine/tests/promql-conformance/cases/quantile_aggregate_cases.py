@@ -261,6 +261,21 @@ def cases():
         windows=(("instant", 2000, 0, 0, 0), ("range", 0, 0, 2000, 1000), ("range", 0, 1000, 2000, 1000)),
         profiles=("server-default",),
     )
+    windows = (("instant", 2000, 0, 0, 0), ("range", 0, 0, 2000, 1000), ("range", 0, 1000, 2000, 1000))
+    # Go evaluates each step-invariant expression once; a map above an aggregation of a literal input
+    # applies at every step.
+    add(
+        "literal-input",
+        [],
+        (
+            "quantile(0.5,vector(1) or vector(2)) - 1",
+            "-quantile(0.5,vector(3))",
+            "quantile(0.5,vector(1) + vector(2)) > bool 2",
+            "max_over_time((quantile(0.5,vector(1)) * 2)[2s:1s])",
+        ),
+        windows=windows,
+        profiles=("server-default",),
+    )
     add(
         "context-parameter",
         ordinary,
