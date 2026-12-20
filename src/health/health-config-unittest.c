@@ -2233,7 +2233,8 @@ cleanup:
 static struct {
     RRDHOST *host;
     ND_THREAD *walker;
-    bool hook_ran;
+    size_t lookups;
+    bool walker_started;
     bool walk_done;
     bool walk_done_during_lookup;
 } alarm_id_probe;
@@ -2249,16 +2250,18 @@ static void alarm_id_probe_walker(void *arg __maybe_unused) {
 }
 
 static void alarm_id_probe_hook(RRDHOST *host) {
-    if(host != alarm_id_probe.host || alarm_id_probe.hook_ran)
+    if(host != alarm_id_probe.host || alarm_id_probe.lookups++)
         return;
 
-    alarm_id_probe.hook_ran = true;
     alarm_id_probe.walker = nd_thread_create("HLTEST_WALK", NETDATA_THREAD_OPTION_DONT_LOG, alarm_id_probe_walker, NULL);
+    if(!alarm_id_probe.walker)
+        return;
+    alarm_id_probe.walker_started = true;
 
-    // a walker that is not blocked finishes at once; give it plenty of time
+    // a walker that is not blocked finishes at once; the limit only bounds a blocked one
     usec_t started = now_monotonic_usec();
     while(!__atomic_load_n(&alarm_id_probe.walk_done, __ATOMIC_ACQUIRE) &&
-          now_monotonic_usec() - started < 2 * USEC_PER_SEC)
+          now_monotonic_usec() - started < 10 * USEC_PER_SEC)
         sleep_usec(USEC_PER_MS);
 
     alarm_id_probe.walk_done_during_lookup = __atomic_load_n(&alarm_id_probe.walk_done, __ATOMIC_ACQUIRE);
@@ -2303,9 +2306,9 @@ static int test_alarm_id_lookup_does_not_block_alert_walkers(int *passed) {
 
     memset(&alarm_id_probe, 0, sizeof(alarm_id_probe));
     alarm_id_probe.host = localhost;
-    sql_get_alarm_id_test_hook = alarm_id_probe_hook;
+    __atomic_store_n(&sql_get_alarm_id_test_hook, alarm_id_probe_hook, __ATOMIC_RELEASE);
     health_prototype_alerts_for_rrdset_incrementally(st);
-    sql_get_alarm_id_test_hook = NULL;
+    __atomic_store_n(&sql_get_alarm_id_test_hook, NULL, __ATOMIC_RELEASE);
 
     // the alert is linked by now, so the walker is no longer blocked either way
     if(alarm_id_probe.walker)
@@ -2319,8 +2322,13 @@ static int test_alarm_id_lookup_does_not_block_alert_walkers(int *passed) {
     }
     foreach_rrdcalc_in_rrdhost_done(rc);
 
-    if(!alarm_id_probe.hook_ran) {
-        fprintf(stderr, "FAILED [alarm id lookup]: the alert did not look up its id in the database\n");
+    if(alarm_id_probe.lookups != 1) {
+        fprintf(stderr, "FAILED [alarm id lookup]: the alert looked up its id in the database %zu times, expected 1\n",
+                alarm_id_probe.lookups);
+        failed++;
+    }
+    else if(!alarm_id_probe.walker_started) {
+        fprintf(stderr, "FAILED [alarm id lookup]: cannot start the walker thread\n");
         failed++;
     }
     else if(!alarm_id_probe.walk_done_during_lookup) {

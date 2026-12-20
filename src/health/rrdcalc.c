@@ -133,6 +133,7 @@ static ALARM_ENTRY *rrdcalc_find_alarm_entry(RRDHOST *host, STRING *chart, STRIN
 // lock (it allocates ids); prepare may run before that lock is taken.
 struct rrdcalc_alarm_id_prep {
     bool ready;                 // prepare ran for this insert
+    bool from_log;              // alarm_id was copied from the in-memory health log
     uint32_t alarm_id;          // found in the health log or the database; 0 = none
     uint32_t next_event_id;
 };
@@ -140,6 +141,7 @@ struct rrdcalc_alarm_id_prep {
 static void rrdcalc_alarm_id_prepare(RRDHOST *host, STRING *chart, STRING *name, nd_uuid_t *config_hash_id,
                                      struct rrdcalc_alarm_id_prep *prep) {
     prep->ready = true;
+    prep->from_log = false;
     prep->alarm_id = 0;
     prep->next_event_id = 1;
 
@@ -147,6 +149,7 @@ static void rrdcalc_alarm_id_prepare(RRDHOST *host, STRING *chart, STRING *name,
     ALARM_ENTRY *ae = rrdcalc_find_alarm_entry(host, chart, name, config_hash_id);
     if(ae) {
         // copied: the entry can be pruned from the log before commit
+        prep->from_log = true;
         prep->alarm_id = ae->alarm_id;
         prep->next_event_id = ae->alarm_event_id + 1;
     }
@@ -163,8 +166,11 @@ static void rrdcalc_alarm_id_prepare(RRDHOST *host, STRING *chart, STRING *name,
     }
 }
 
-static uint32_t rrdcalc_alarm_id_commit(RRDHOST *host, STRING *chart, STRING *name, nd_uuid_t *config_hash_id,
-                                        const struct rrdcalc_alarm_id_prep *prep, uint32_t *next_event_id) {
+// Returns false, picking nothing, when prepare copied a log entry that has been pruned since: the database may
+// hold newer events for that alarm id (from another config of the same alert), so prepare must look again.
+static bool rrdcalc_alarm_id_commit(RRDHOST *host, STRING *chart, STRING *name, nd_uuid_t *config_hash_id,
+                                    const struct rrdcalc_alarm_id_prep *prep, uint32_t *alarm_id_out,
+                                    uint32_t *next_event_id) {
     rw_spinlock_write_lock(&host->health_log.spinlock);
 
     // the log may have gained an entry for this alert since prepare: it is the newest
@@ -174,6 +180,10 @@ static uint32_t rrdcalc_alarm_id_commit(RRDHOST *host, STRING *chart, STRING *na
     if(ae) {
         alarm_id = ae->alarm_id;
         *next_event_id = ae->alarm_event_id + 1;
+    }
+    else if(prep->from_log) {
+        rw_spinlock_write_unlock(&host->health_log.spinlock);
+        return false;
     }
     else if(prep->alarm_id) {
         alarm_id = prep->alarm_id;
@@ -186,7 +196,8 @@ static uint32_t rrdcalc_alarm_id_commit(RRDHOST *host, STRING *chart, STRING *na
     }
 
     rw_spinlock_write_unlock(&host->health_log.spinlock);
-    return alarm_id;
+    *alarm_id_out = alarm_id;
+    return true;
 }
 
 // ----------------------------------------------------------------------------
@@ -448,8 +459,9 @@ static void rrdcalc_rrdhost_insert_callback(const DICTIONARY_ITEM *item, void *r
 
     if(!ctr->id_prep.ready)
         rrdcalc_alarm_id_prepare(host, rc->chart, rc->config.name, &rc->config.hash_id, &ctr->id_prep);
-    rc->id = rrdcalc_alarm_id_commit(host, rc->chart, rc->config.name, &rc->config.hash_id, &ctr->id_prep,
-                                     &rc->next_event_id);
+    while(!rrdcalc_alarm_id_commit(host, rc->chart, rc->config.name, &rc->config.hash_id, &ctr->id_prep,
+                                   &rc->id, &rc->next_event_id))
+        rrdcalc_alarm_id_prepare(host, rc->chart, rc->config.name, &rc->config.hash_id, &ctr->id_prep);
 
     expression_set_variable_lookup_callback(rc->config.calculation, alert_variable_lookup, rc);
     expression_set_variable_lookup_callback(rc->config.warning, alert_variable_lookup, rc);
@@ -769,6 +781,19 @@ bool rrdcalc_add_from_prototype(RRDHOST *host, RRDSET *st, RRD_ALERT_PROTOTYPE *
     // hold the write lock across the whole set, so that no walker can find and unlink the alert half-linked
     if(!locked)
         dictionary_write_lock(dict);
+
+    // a child that went offline while the health thread was looking up the id has had its alerts deleted
+    // already (rrdcalc_child_disconnected() takes this lock after clearing the online flag): do not add one back.
+    // Only the atomic flag: the full eligibility check takes the receiver lock, which can wait on network I/O.
+    // This pass may already have consumed the pending flags that cleanup raised for the reconnect: raise them
+    // again (chart first, host last, as cleanup does), or a child that re-sends identical charts gets no alerts.
+    if(is_health_thread && !rrdhost_flag_check(host, RRDHOST_FLAG_COLLECTOR_ONLINE)) {
+        dictionary_write_unlock(dict);
+        rrdset_flag_set(st, RRDSET_FLAG_PENDING_HEALTH_INITIALIZATION);
+        rrdhost_flag_set(host, RRDHOST_FLAG_PENDING_HEALTH_INITIALIZATION);
+        return false;
+    }
+
     dictionary_set_advanced(dict, key, (ssize_t)key_len, NULL, sizeof(RRDCALC), &tmp);
     dictionary_write_unlock(dict);
 
