@@ -3,14 +3,19 @@
 package oracledb
 
 import (
-	"errors"
+	"database/sql"
+	"fmt"
+	"time"
 
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/oracledsn"
+	_ "github.com/sijms/go-ora/v2" // registers the "oracle" driver that openDB opens
 )
 
-func (c *Collector) validateDSN() error {
-	if c.DSN == "" {
-		return errors.New("invalid oracle DSN: dsn required but not set")
+// openDB creates the job's connection pool. It does not connect: the first ping or query does.
+func openDB(dsn string) (*sql.DB, error) {
+	db, err := sql.Open("oracle", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open Oracle connection pool: %w", err)
 	}
-	return oracledsn.Validate(c.DSN)
+	db.SetConnMaxLifetime(10 * time.Minute)
+	return db, nil
 }

@@ -5,12 +5,10 @@ package supervisord
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
-	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/confopt"
-	"github.com/netdata/netdata/go/plugins/pkg/web"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
@@ -20,92 +18,73 @@ var configSchema string
 func init() {
 	collectorapi.Register("supervisord", collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
+	// Each successful poll returns every process. A process or group missing from it is gone: its series and
+	// descriptors are retired at once, together with the charts of a missing group.
+	store := metrix.NewCollectorStore(metrix.WithExpireAfterSuccessCycles(1), metrix.WithDescriptorGraceCycles(0))
+	meter := store.Write().SnapshotMeter("")
 	return &Collector{
-		Config: Config{
-			URL: "http://127.0.0.1:9001/RPC2",
-			ClientConfig: web.ClientConfig{
-				Timeout: confopt.Duration(time.Second),
-			},
-		},
-
-		charts: summaryCharts.Copy(),
-		cache:  make(map[string]map[string]bool),
+		Config:  defaultConfig(),
+		store:   store,
+		meter:   meter,
+		summary: newProcessCountsGauge(meter, summaryMetricPrefix),
 	}
-}
-
-type Config struct {
-	Vnode              string `yaml:"vnode,omitempty"               json:"vnode"`
-	UpdateEvery        int    `yaml:"update_every,omitempty"        json:"update_every"`
-	AutoDetectionRetry int    `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	URL                string `yaml:"url"                           json:"url"`
-	web.ClientConfig   `       yaml:",inline"                       json:""`
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts *collectorapi.Charts
-
 	client supervisorClient
 
-	cache map[string]map[string]bool // map[group][procName]collected
+	store     metrix.CollectorStore
+	meter     metrix.SnapshotMeter
+	summary   metrix.SnapshotMeasureSetGauge
+	groups    map[string]groupMetrics // by process group name
+	templates *chartengine.TemplateSet
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
-	err := c.verifyConfig()
-	if err != nil {
-		return fmt.Errorf("verify config: %v", err)
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("check configuration: %w", err)
 	}
 
-	client, err := c.initSupervisorClient(ctx)
+	client, err := c.initClient(ctx)
 	if err != nil {
-		return fmt.Errorf("init supervisord client: %v", err)
+		return fmt.Errorf("init Supervisor client: %w", err)
 	}
 	c.client = client
 
-	return nil
+	// The summary chart exists before the first poll; group charts follow the polls.
+	return c.setGroups(nil)
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	mx, err := c.collect()
+	_, err := c.client.getAllProcessInfo(ctx)
+	return err
+}
+
+func (c *Collector) Collect(ctx context.Context) error {
+	processes, err := c.client.getAllProcessInfo(ctx)
 	if err != nil {
 		return err
 	}
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-	}
-	return nil
+	return c.collectProcesses(processes)
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
-
-func (c *Collector) Collect(ctx context.Context) map[string]int64 {
-	ms, err := c.collect()
-	if err != nil {
-		c.Error(err)
-	}
-
-	if len(ms) == 0 {
-		return nil
-	}
-	return ms
-}
-
-func (c *Collector) Cleanup(ctx context.Context) {
+func (c *Collector) Cleanup(context.Context) {
 	if c.client != nil {
 		c.client.closeIdleConnections()
 	}
 }
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateSet() *chartengine.TemplateSet { return c.templates }

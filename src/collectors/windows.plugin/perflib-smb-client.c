@@ -2,257 +2,169 @@
 
 #include "windows_plugin.h"
 #include "windows-internals.h"
+#include "perflib-rrd.h"
 
 #define SMB_CLIENT_OBJECT_NAME "SMB Client Shares"
 #define SMB_CLIENT_NAME_PART_MAX 512
-#define SMB_CLIENT_MAX_DIMENSIONS 3
 
 // A successful query may omit the object for a cycle; remove shares only after this many consecutive misses,
 // matching perflib-iis-extra.c, so a transient omission does not obsolete and recreate every chart.
 #define SMB_CLIENT_OBJECT_MISSING_CYCLES 12
 
-enum smb_client_counter {
-    SMBC_READ_BYTES,
-    SMBC_WRITE_BYTES,
-    SMBC_READ_REQUESTS,
-    SMBC_WRITE_REQUESTS,
-    SMBC_METADATA_REQUESTS,
-    SMBC_SMBDIRECT_READ_BYTES,
-    SMBC_SMBDIRECT_WRITE_BYTES,
-    SMBC_SMBDIRECT_READ_REQUESTS,
-    SMBC_SMBDIRECT_WRITE_REQUESTS,
-    SMBC_TURBO_IO_READS,
-    SMBC_TURBO_IO_WRITES,
-    SMBC_CREDIT_STALLS,
-    SMBC_CURRENT_DATA_QUEUE_LENGTH,
-    SMBC_AVG_READ_QUEUE_LENGTH,
-    SMBC_AVG_WRITE_QUEUE_LENGTH,
-    SMBC_AVG_SEC_PER_READ,
-    SMBC_AVG_SEC_PER_WRITE,
-    SMBC_AVG_SEC_PER_DATA_REQUEST,
+// Average latency: PERF_AVERAGE_TIMER counters, collected in microseconds (the divisor charts milliseconds). All or
+// nothing: false (a sample that cannot form an interval, or an out-of-range value) skips the chart this collection.
+static bool smb_client_latency_values(
+    const struct perflib_chart *chart,
+    const struct perflib_instance *inst __maybe_unused,
+    COUNTER_DATA *counters,
+    collected_number *values)
+{
+    for (size_t d = 0; d < chart->dim_count; d++) {
+        double ms;
+        if (!perflib_average_timer_ms(&counters[d], &ms))
+            return false;
 
-    SMBC_COUNTERS,
-};
+        // (double)INT64_MAX rounds up to 2^63, which does not fit: reject it too
+        double usec = ms * (double)USEC_PER_MS;
+        if (usec >= (double)INT64_MAX)
+            return false;
 
-static const char *smb_client_counter_keys[SMBC_COUNTERS] = {
-    [SMBC_READ_BYTES] = "Read Bytes/sec",
-    [SMBC_WRITE_BYTES] = "Write Bytes/sec",
-    [SMBC_READ_REQUESTS] = "Read Requests/sec",
-    [SMBC_WRITE_REQUESTS] = "Write Requests/sec",
-    [SMBC_METADATA_REQUESTS] = "Metadata Requests/sec",
-    [SMBC_SMBDIRECT_READ_BYTES] = "Read Bytes transmitted via SMB Direct/sec",
-    [SMBC_SMBDIRECT_WRITE_BYTES] = "Write Bytes transmitted via SMB Direct/sec",
-    [SMBC_SMBDIRECT_READ_REQUESTS] = "Read Requests transmitted via SMB Direct/sec",
-    [SMBC_SMBDIRECT_WRITE_REQUESTS] = "Write Requests transmitted via SMB Direct/sec",
-    [SMBC_TURBO_IO_READS] = "Turbo I/O Reads/sec",
-    [SMBC_TURBO_IO_WRITES] = "Turbo I/O Writes/sec",
-    [SMBC_CREDIT_STALLS] = "Credit Stalls/sec",
-    [SMBC_CURRENT_DATA_QUEUE_LENGTH] = "Current Data Queue Length",
-    [SMBC_AVG_READ_QUEUE_LENGTH] = "Avg. Read Queue Length",
-    [SMBC_AVG_WRITE_QUEUE_LENGTH] = "Avg. Write Queue Length",
-    [SMBC_AVG_SEC_PER_READ] = "Avg. sec/Read",
-    [SMBC_AVG_SEC_PER_WRITE] = "Avg. sec/Write",
-    [SMBC_AVG_SEC_PER_DATA_REQUEST] = "Avg. sec/Data Request",
-};
+        values[d] = (collected_number)usec;
+    }
+    return true;
+}
 
-enum smb_client_value_kind {
-    // PERF_COUNTER_COUNTER / PERF_COUNTER_BULK_COUNT: cumulative count, charted as a rate.
-    SMBC_KIND_RATE,
-    // PERF_COUNTER_RAWCOUNT: instantaneous value.
-    SMBC_KIND_GAUGE,
-    // PERF_COUNTER_100NS_QUEUELEN_TYPE: accumulated queue time in 100 ns ticks; its rate is the average queue length.
-    SMBC_KIND_QUEUE,
-    // PERF_AVERAGE_TIMER: interval mean latency per operation, in microseconds.
-    SMBC_KIND_LATENCY,
-};
-
-struct smb_client_dimension {
-    enum smb_client_counter counter;
-    const char *id;
-    collected_number multiplier;
-};
-
-struct smb_client_chart_definition {
-    const char *suffix;
-    const char *context;
-    const char *title;
-    const char *units;
-    int priority;
-    RRDSET_TYPE type;
-    enum smb_client_value_kind kind;
-    size_t dimensions_count;
-    struct smb_client_dimension dimensions[SMB_CLIENT_MAX_DIMENSIONS];
-};
-
-enum smb_client_chart {
-    SMBC_CHART_TRAFFIC,
-    SMBC_CHART_REQUESTS,
-    SMBC_CHART_SMBDIRECT_TRAFFIC,
-    SMBC_CHART_SMBDIRECT_REQUESTS,
-    SMBC_CHART_TURBO_IO,
-    SMBC_CHART_CREDIT_STALLS,
-    SMBC_CHART_OUTSTANDING_REQUESTS,
-    SMBC_CHART_AVG_QUEUE_LENGTH,
-    SMBC_CHART_LATENCY,
-
-    SMBC_CHARTS,
-};
-
-static const struct smb_client_chart_definition smb_client_charts[SMBC_CHARTS] = {
-    [SMBC_CHART_TRAFFIC] = {
-        .suffix = "traffic",
+// Chart ids are built by smb_client_charts_update(): smb_client_<server>_<share>_<hash>_<.id>.
+static const struct perflib_chart smb_client_charts[] = {
+    {
+        .id = "traffic",
+        .family = "client shares",
         .context = "smb.client_share_traffic",
         .title = "SMB client share traffic",
         .units = "bytes/s",
         .priority = PRIO_SMB_CLIENT_SHARE_TRAFFIC,
-        .type = RRDSET_TYPE_AREA,
-        .kind = SMBC_KIND_RATE,
-        .dimensions_count = 2,
-        .dimensions = {
-            {SMBC_READ_BYTES, "read", 1},
-            {SMBC_WRITE_BYTES, "write", -1},
-        },
+        .chart_type = RRDSET_TYPE_AREA,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Read Bytes/sec", "read", 1, 1, RRD_ALGORITHM_INCREMENTAL),
+            PERFLIB_DIM("Write Bytes/sec", "write", -1, 1, RRD_ALGORITHM_INCREMENTAL)),
     },
-    [SMBC_CHART_REQUESTS] = {
-        .suffix = "requests",
+    {
+        .id = "requests",
+        .family = "client shares",
         .context = "smb.client_share_requests",
         .title = "SMB client share requests",
         .units = "requests/s",
         .priority = PRIO_SMB_CLIENT_SHARE_REQUESTS,
-        .type = RRDSET_TYPE_LINE,
-        .kind = SMBC_KIND_RATE,
-        .dimensions_count = 3,
-        .dimensions = {
-            {SMBC_READ_REQUESTS, "read", 1},
-            {SMBC_WRITE_REQUESTS, "write", 1},
-            {SMBC_METADATA_REQUESTS, "metadata", 1},
-        },
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Read Requests/sec", "read", 1, 1, RRD_ALGORITHM_INCREMENTAL),
+            PERFLIB_DIM("Write Requests/sec", "write", 1, 1, RRD_ALGORITHM_INCREMENTAL),
+            PERFLIB_DIM("Metadata Requests/sec", "metadata", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
     },
-    [SMBC_CHART_SMBDIRECT_TRAFFIC] = {
-        .suffix = "smbdirect_traffic",
+    {
+        .id = "smbdirect_traffic",
+        .family = "client shares",
         .context = "smb.client_share_smbdirect_traffic",
         .title = "SMB client share traffic via SMB Direct",
         .units = "bytes/s",
         .priority = PRIO_SMB_CLIENT_SHARE_SMBDIRECT_TRAFFIC,
-        .type = RRDSET_TYPE_AREA,
-        .kind = SMBC_KIND_RATE,
-        .dimensions_count = 2,
-        .dimensions = {
-            {SMBC_SMBDIRECT_READ_BYTES, "read", 1},
-            {SMBC_SMBDIRECT_WRITE_BYTES, "write", -1},
-        },
+        .chart_type = RRDSET_TYPE_AREA,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Read Bytes transmitted via SMB Direct/sec", "read", 1, 1, RRD_ALGORITHM_INCREMENTAL),
+            PERFLIB_DIM("Write Bytes transmitted via SMB Direct/sec", "write", -1, 1, RRD_ALGORITHM_INCREMENTAL)),
     },
-    [SMBC_CHART_SMBDIRECT_REQUESTS] = {
-        .suffix = "smbdirect_requests",
+    {
+        .id = "smbdirect_requests",
+        .family = "client shares",
         .context = "smb.client_share_smbdirect_requests",
         .title = "SMB client share requests via SMB Direct",
         .units = "requests/s",
         .priority = PRIO_SMB_CLIENT_SHARE_SMBDIRECT_REQUESTS,
-        .type = RRDSET_TYPE_LINE,
-        .kind = SMBC_KIND_RATE,
-        .dimensions_count = 2,
-        .dimensions = {
-            {SMBC_SMBDIRECT_READ_REQUESTS, "read", 1},
-            {SMBC_SMBDIRECT_WRITE_REQUESTS, "write", 1},
-        },
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Read Requests transmitted via SMB Direct/sec", "read", 1, 1, RRD_ALGORITHM_INCREMENTAL),
+            PERFLIB_DIM("Write Requests transmitted via SMB Direct/sec", "write", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
     },
-    [SMBC_CHART_TURBO_IO] = {
-        .suffix = "turbo_io",
+    {
+        .id = "turbo_io",
+        .family = "client shares",
         .context = "smb.client_share_turbo_io",
         .title = "SMB client share Turbo I/O requests",
         .units = "requests/s",
         .priority = PRIO_SMB_CLIENT_SHARE_TURBO_IO,
-        .type = RRDSET_TYPE_LINE,
-        .kind = SMBC_KIND_RATE,
-        .dimensions_count = 2,
-        .dimensions = {
-            {SMBC_TURBO_IO_READS, "read", 1},
-            {SMBC_TURBO_IO_WRITES, "write", 1},
-        },
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Turbo I/O Reads/sec", "read", 1, 1, RRD_ALGORITHM_INCREMENTAL),
+            PERFLIB_DIM("Turbo I/O Writes/sec", "write", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
     },
-    [SMBC_CHART_CREDIT_STALLS] = {
-        .suffix = "credit_stalls",
+    {
+        .id = "credit_stalls",
+        .family = "client shares",
         .context = "smb.client_share_credit_stalls",
         .title = "SMB client share requests delayed by insufficient credits",
         .units = "stalls/s",
         .priority = PRIO_SMB_CLIENT_SHARE_CREDIT_STALLS,
-        .type = RRDSET_TYPE_LINE,
-        .kind = SMBC_KIND_RATE,
-        .dimensions_count = 1,
-        .dimensions = {
-            {SMBC_CREDIT_STALLS, "stalls", 1},
-        },
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(PERFLIB_DIM("Credit Stalls/sec", "stalls", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
     },
-    [SMBC_CHART_OUTSTANDING_REQUESTS] = {
-        .suffix = "outstanding_requests",
+    {
+        .id = "outstanding_requests",
+        .family = "client shares",
         .context = "smb.client_share_outstanding_requests",
         .title = "SMB client share outstanding requests",
         .units = "requests",
         .priority = PRIO_SMB_CLIENT_SHARE_OUTSTANDING_REQUESTS,
-        .type = RRDSET_TYPE_LINE,
-        .kind = SMBC_KIND_GAUGE,
-        .dimensions_count = 1,
-        .dimensions = {
-            {SMBC_CURRENT_DATA_QUEUE_LENGTH, "outstanding", 1},
-        },
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(PERFLIB_DIM("Current Data Queue Length", "outstanding", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
     },
-    [SMBC_CHART_AVG_QUEUE_LENGTH] = {
-        .suffix = "avg_queue_length",
+    {
+        // PERF_COUNTER_100NS_QUEUELEN_TYPE: accumulated queue time in 100 ns ticks; its rate is the average queue length.
+        .id = "avg_queue_length",
+        .family = "client shares",
         .context = "smb.client_share_avg_queue_length",
         .title = "SMB client share average queue length",
         .units = "requests",
         .priority = PRIO_SMB_CLIENT_SHARE_AVG_QUEUE_LENGTH,
-        .type = RRDSET_TYPE_LINE,
-        .kind = SMBC_KIND_QUEUE,
-        .dimensions_count = 2,
-        .dimensions = {
-            {SMBC_AVG_READ_QUEUE_LENGTH, "read", 1},
-            {SMBC_AVG_WRITE_QUEUE_LENGTH, "write", 1},
-        },
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM(
+                "Avg. Read Queue Length", "read", 1, (collected_number)(NS100_PER_MS * MSEC_PER_SEC),
+                RRD_ALGORITHM_INCREMENTAL),
+            PERFLIB_DIM(
+                "Avg. Write Queue Length", "write", 1, (collected_number)(NS100_PER_MS * MSEC_PER_SEC),
+                RRD_ALGORITHM_INCREMENTAL)),
     },
-    [SMBC_CHART_LATENCY] = {
-        .suffix = "latency",
+    {
+        .id = "latency",
+        .family = "client shares",
         .context = "smb.client_share_latency",
         .title = "SMB client share average request latency",
         .units = "milliseconds",
         .priority = PRIO_SMB_CLIENT_SHARE_LATENCY,
-        .type = RRDSET_TYPE_LINE,
-        .kind = SMBC_KIND_LATENCY,
-        .dimensions_count = 3,
-        .dimensions = {
-            {SMBC_AVG_SEC_PER_READ, "read", 1},
-            {SMBC_AVG_SEC_PER_WRITE, "write", 1},
+        .chart_type = RRDSET_TYPE_LINE,
+        .instance_values = smb_client_latency_values,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Avg. sec/Read", "read", 1, (collected_number)USEC_PER_MS, RRD_ALGORITHM_ABSOLUTE),
+            PERFLIB_DIM("Avg. sec/Write", "write", 1, (collected_number)USEC_PER_MS, RRD_ALGORITHM_ABSOLUTE),
             // Count-weighted mean over reads and writes; not derivable from the read and write lines.
-            {SMBC_AVG_SEC_PER_DATA_REQUEST, "data", 1},
-        },
+            PERFLIB_DIM("Avg. sec/Data Request", "data", 1, (collected_number)USEC_PER_MS, RRD_ALGORITHM_ABSOLUTE)),
     },
 };
 
+static const struct perflib_instance_chart_set smb_client_set = PERFLIB_INSTANCE_CHART_SET(
+    smb_client_charts, .type = "smb", .module = "PerflibSMBClient", .label_key = "server");
+
 struct smb_client_share {
     usec_t last_collected;
-
-    COUNTER_DATA counters[SMBC_COUNTERS];
-
-    RRDSET *st[SMBC_CHARTS];
-    RRDDIM *rd[SMBC_CHARTS][SMB_CLIENT_MAX_DIMENSIONS];
+    struct perflib_instance_charts charts;
 };
 
 static DICTIONARY *smb_client_shares = NULL;
 
-static void smb_client_share_insert_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
-{
-    struct smb_client_share *share = value;
-
-    for (size_t i = 0; i < SMBC_COUNTERS; i++)
-        share->counters[i].key = smb_client_counter_keys[i];
-}
-
 static void smb_client_share_delete_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
 {
     struct smb_client_share *share = value;
-
-    for (size_t i = 0; i < SMBC_CHARTS; i++)
-        rrdset_is_obsolete___safe_from_collector_thread(share->st[i]);
+    perflib_instance_charts_release(&share->charts);
 }
 
 static void initialize(void)
@@ -260,7 +172,6 @@ static void initialize(void)
     smb_client_shares = dictionary_create_advanced(
         DICT_OPTION_DONT_OVERWRITE_VALUE | DICT_OPTION_FIXED_SIZE, NULL, sizeof(struct smb_client_share));
 
-    dictionary_register_insert_callback(smb_client_shares, smb_client_share_insert_cb, NULL);
     dictionary_register_delete_callback(smb_client_shares, smb_client_share_delete_cb, NULL);
 }
 
@@ -300,99 +211,55 @@ static bool smb_client_parse_instance(const char *name, char *server, char *shar
     return true;
 }
 
-static void smb_client_charts_create(
+static void smb_client_charts_update(
     struct smb_client_share *share,
     const char *instance,
     const char *server,
     const char *share_name,
+    const struct perflib_instance *inst,
     int update_every)
 {
-    // Sanitizing merges the server/share boundary and maps symbols such as '$' to '_', so distinct shares
-    // (e.g. "C$" and "C_") could share chart IDs. A hash of the raw instance name keeps them apart across restarts.
-    uint32_t instance_hash = (uint32_t)XXH3_64bits(instance, strlen(instance));
+    bool hashed = false;
+    uint32_t instance_hash = 0;
 
-    for (size_t c = 0; c < SMBC_CHARTS; c++) {
-        const struct smb_client_chart_definition *def = &smb_client_charts[c];
+    for (size_t c = 0; c < _countof(smb_client_charts); c++) {
+        // the id is used only to create the chart: build it only while the chart does not exist
+        char id[RRD_ID_LENGTH_MAX + 1] = "";
+        if (!share->charts.st || !share->charts.st[c]) {
+            // Sanitizing merges the server/share boundary and maps symbols such as '$' to '_', so distinct shares
+            // (e.g. "C$" and "C_") could share chart IDs. A hash of the raw instance name keeps them apart across
+            // restarts.
+            if (!hashed) {
+                instance_hash = (uint32_t)XXH3_64bits(instance, strlen(instance));
+                hashed = true;
+            }
 
-        char id[RRD_ID_LENGTH_MAX + 1];
-        snprintfz(
-            id, sizeof(id), "smb_client_%s_%s_%08x_%s", server, share_name, (unsigned)instance_hash, def->suffix);
-        netdata_fix_chart_name(id);
-
-        RRDSET *st = rrdset_create_localhost(
-            "smb",
-            id,
-            NULL,
-            "client shares",
-            def->context,
-            def->title,
-            def->units,
-            PLUGIN_WINDOWS_NAME,
-            "PerflibSMBClient",
-            def->priority,
-            update_every,
-            def->type);
-
-        rrdlabels_add(st->rrdlabels, "server", server, RRDLABEL_SRC_AUTO);
-        rrdlabels_add(st->rrdlabels, "share", share_name, RRDLABEL_SRC_AUTO);
-
-        RRD_ALGORITHM algorithm = RRD_ALGORITHM_INCREMENTAL;
-        collected_number divider = 1;
-        switch (def->kind) {
-            case SMBC_KIND_RATE:
-                break;
-            case SMBC_KIND_GAUGE:
-                algorithm = RRD_ALGORITHM_ABSOLUTE;
-                break;
-            case SMBC_KIND_QUEUE:
-                divider = (collected_number)(NS100_PER_MS * MSEC_PER_SEC);
-                break;
-            case SMBC_KIND_LATENCY:
-                algorithm = RRD_ALGORITHM_ABSOLUTE;
-                divider = (collected_number)USEC_PER_MS;
-                break;
+            snprintfz(
+                id,
+                sizeof(id),
+                "smb_client_%s_%s_%08x_%s",
+                server,
+                share_name,
+                (unsigned)instance_hash,
+                smb_client_charts[c].id);
+            netdata_fix_chart_name(id);
         }
 
-        for (size_t d = 0; d < def->dimensions_count; d++)
-            share->rd[c][d] =
-                rrddim_add(st, def->dimensions[d].id, NULL, def->dimensions[d].multiplier, divider, algorithm);
+        bool created;
+        RRDSET *st = perflib_instance_chart_update(
+            &smb_client_set, &share->charts, c, id, server, inst, update_every, &created);
+        if (!st) {
+            // Nothing written this collection: complete the existing chart with its dimensions unset, so any due
+            // storage slots are recorded as gaps instead of being interpolated from the next sample.
+            if (share->charts.st && share->charts.st[c])
+                rrdset_done(share->charts.st[c]);
+            continue;
+        }
 
-        share->st[c] = st;
-    }
-}
+        if (created)
+            rrdlabels_add(st->rrdlabels, "share", share_name, RRDLABEL_SRC_AUTO);
 
-// Leaves the dimension unset (a gap) when this cycle's sample cannot produce a value.
-static void smb_client_dimension_set(RRDSET *st, RRDDIM *rd, const COUNTER_DATA *cd, enum smb_client_value_kind kind)
-{
-    if (!cd->updated)
-        return;
-
-    if (kind == SMBC_KIND_LATENCY) {
-        double ms;
-        if (!perflib_average_timer_ms(cd, &ms))
-            return;
-
-        double usec = ms * (double)USEC_PER_MS;
-        if (usec > (double)INT64_MAX)
-            return;
-
-        rrddim_set_by_pointer(st, rd, (collected_number)usec);
-        return;
-    }
-
-    rrddim_set_by_pointer(st, rd, (collected_number)cd->current.Data);
-}
-
-static void smb_client_charts_update(struct smb_client_share *share)
-{
-    for (size_t c = 0; c < SMBC_CHARTS; c++) {
-        const struct smb_client_chart_definition *def = &smb_client_charts[c];
-
-        for (size_t d = 0; d < def->dimensions_count; d++)
-            smb_client_dimension_set(
-                share->st[c], share->rd[c][d], &share->counters[def->dimensions[d].counter], def->kind);
-
-        rrdset_done(share->st[c]);
+        rrdset_done(st);
     }
 }
 
@@ -461,13 +328,13 @@ static void do_smb_client_shares(PERF_DATA_BLOCK *pDataBlock, int update_every)
 
         share->last_collected = now_ut;
 
-        for (size_t c = 0; c < SMBC_COUNTERS; c++)
-            perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &share->counters[c]);
-
-        if (unlikely(!share->st[0]))
-            smb_client_charts_create(share, windows_shared_buffer, server, share_name, update_every);
-
-        smb_client_charts_update(share);
+        struct perflib_instance inst = {
+            .pDataBlock = pDataBlock,
+            .pObjectType = pObjectType,
+            .pi = pi,
+            .data = share,
+        };
+        smb_client_charts_update(share, windows_shared_buffer, server, share_name, &inst, update_every);
     }
 
     if (complete)

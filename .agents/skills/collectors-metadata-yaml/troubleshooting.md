@@ -55,7 +55,9 @@ Entries are written before users hit them, from the code, then extended from rep
   option that raises it, or how to split the job). Each collector has its own subset; the walk is against its code
   paths, not this list.
 - Take every message from the code or from a reproduction, never from memory. A paraphrased message is not findable.
-  For messages produced by a library (TLS, HTTP, SQL drivers), reproduce once and copy the text.
+  For messages produced by a library (TLS, HTTP, SQL drivers), reproduce once and copy the text. Reproduce Go
+  collector messages with a Linux build, as shipped (`CGO_ENABLED=0`): on macOS the DNS failure lacks the resolver,
+  ``lookup `host`: no such host`` instead of ``lookup `host` on `resolver`: no such host``.
 - Collectors that create, delete, or write remote objects write the entry for the state operators fear most: objects
   left behind, cleanup not happening, the job refusing to start because of a changed identity.
 - Collectors with a metered API write the entry for cost higher than expected, pointing at the cost drivers in the

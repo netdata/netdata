@@ -19,7 +19,7 @@ func (c *Collector) scrape(ctx context.Context) (*scrapeResult, error) {
 
 	wg.Go(func() { res.stats, statsErr = c.fetchNodeStats(ctx) })
 	wg.Go(func() { res.system, systemErr = c.fetchNodeSystem(ctx) })
-	wg.Go(func() { res.tasks, tasksErr = c.fetchActiveTasks(ctx) })
+	wg.Go(func() { res.tasks, tasksErr = c.fetchNodeTasks(ctx) })
 	if len(c.databases) > 0 {
 		wg.Go(func() { res.dbs, dbsErr = c.fetchDBsInfo(ctx) })
 	}

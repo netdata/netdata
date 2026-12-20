@@ -58,7 +58,13 @@ type nodeSystem struct {
 
 // https://docs.couchdb.org/en/stable/api/server/common.html#active-tasks
 type activeTask struct {
+	Node string `json:"node"`
 	Type string `json:"type"`
+}
+
+// The answer of GET /_node/_local, CouchDB 3.0 and later.
+type nodeInfo struct {
+	Name string `json:"name"`
 }
 
 // One entry of the database info response: Info for an existing database, Error for a missing one.

@@ -20,6 +20,9 @@ type Config struct {
 	Databases          string `yaml:"databases,omitempty"           json:"databases"`
 }
 
+// localNode names the node that answers a request.
+const localNode = "_local"
+
 func defaultConfig() Config {
 	return Config{
 		HTTPConfig: web.HTTPConfig{
@@ -30,7 +33,7 @@ func defaultConfig() Config {
 				Timeout: confopt.Duration(2 * time.Second),
 			},
 		},
-		Node: "_local",
+		Node: localNode,
 	}
 }
 

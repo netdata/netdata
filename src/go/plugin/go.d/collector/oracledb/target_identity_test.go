@@ -62,6 +62,58 @@ func TestCollector_TargetIdentity(t *testing.T) {
 			wantLocal: true,
 		},
 		"localhost": {config: "dsn: oracle://netdata@localhost:1521/xe\n", wantLocal: true},
+		"password a reference": {
+			config: "dsn: 'oracle://netdata:${env+urienc:ORACLE_PASSWORD}@192.0.2.10:1521/XE'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "1521", "service": "xe"},
+		},
+		"password a store reference, sid": {
+			config: "dsn: 'oracle://netdata:${store+urienc:vault:prod:secret/ora#pw}@192.0.2.10:1521/?SID=ORCL'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "1521", "sid": "ORCL"},
+		},
+		"password a reference, localhost": {
+			config:    "dsn: 'oracle://netdata:${env+urienc:ORACLE_PASSWORD}@localhost:1521/xe'\n",
+			wantLocal: true,
+		},
+		"unix socket and a connect descriptor": {
+			config:    "dsn: 'oracle://netdata@192.0.2.10:1521/xe?connStr=(DESCRIPTION=(ADDRESS=(HOST=192.0.2.11)))&unix socket=/run/oracle/listener.sock'\n",
+			wantLocal: true,
+		},
+		"unix socket and a query key a reference": {
+			config:    "dsn: 'oracle://netdata@192.0.2.10:1521/xe?${env:ORACLE_KEY}=x&unix socket=/run/oracle/listener.sock'\n",
+			wantLocal: true,
+		},
+		"query a store reference, then a sid": {
+			config: "dsn: 'oracle://netdata@192.0.2.10:1521/xe?wallet password=${store:vault:prod:secret/ora#wallet}&SID=ORCL'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "1521", "sid": "ORCL"},
+		},
+		"query key a reference": {
+			config: "dsn: 'oracle://netdata@192.0.2.10:1521/xe?${env:ORACLE_KEY}=x'\n",
+		},
+		// A port written as a reference does not parse: only a local host is known.
+		"port a reference, localhost": {
+			config:    "dsn: 'oracle://netdata@localhost:${env:ORACLE_PORT}/xe'\n",
+			wantLocal: true,
+		},
+		"port a reference": {
+			config: "dsn: 'oracle://netdata@192.0.2.10:${env:ORACLE_PORT}/xe'\n",
+		},
+		"port a reference, localhost, a connect descriptor": {
+			config: "dsn: 'oracle://netdata@localhost:${env:ORACLE_PORT}/xe?connStr=(DESCRIPTION=(ADDRESS=(HOST=192.0.2.10)))'\n",
+		},
+		"port a reference, localhost, a query key a reference": {
+			config: "dsn: 'oracle://netdata@localhost:${env:ORACLE_PORT}/xe?${env:ORACLE_KEY}=x'\n",
+		},
+		"port a reference, unix socket": {
+			config:    "dsn: 'oracle://netdata@192.0.2.10:${env:ORACLE_PORT}/xe?unix socket=/run/oracle/listener.sock'\n",
+			wantLocal: true,
+		},
+		"port a reference, unix socket in the fragment": {
+			config: "dsn: 'oracle://netdata@192.0.2.10:${env:ORACLE_PORT}/xe#?unix socket=/run/oracle/listener.sock'\n",
+		},
+		"service a reference": {
+			config: "dsn: 'oracle://netdata@192.0.2.10:1521/${env:ORACLE_SERVICE}'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "1521", "service": "${env:ORACLE_SERVICE}"},
+		},
 		"connect descriptor": {
 			config: "dsn: 'oracle://netdata@:0/?connStr=(DESCRIPTION=(ADDRESS=(HOST=192.0.2.10)(PORT=1521)))'\n",
 		},
@@ -144,7 +196,9 @@ func TestCollector_TargetIdentityUnit(t *testing.T) {
 		Plugin: "go.d",
 		Module: "oracledb",
 		Name:   "job",
-		Option: &ownershipunit.Option{Enabled: new(true)},
+		Option: &ownershipunit.Option{
+			Enabled: new(true),
+		},
 	}, func() (ownershipunit.TargetIdentity, error) { return identity, nil })
 	require.NoError(t, err)
 	require.True(t, shared)

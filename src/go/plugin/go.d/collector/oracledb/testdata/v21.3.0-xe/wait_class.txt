@@ -1,12 +1,11 @@
-WAIT_CLASS				|			  WAIT_TIME
----------------------------------------------------------------- ----------
-Other					|				  0
-Application				|				  0
-Configuration			|					  0
-Administrative			|					  0
-Concurrency				|				  0
-Commit					|				  0
-Network 				|				  0
-User I/O				|				  0
-System I/O				|			       .004
-Scheduler				|				  0
+WAIT_CLASS			|	TIME_WAITED
+--------------------|-----------
+Other			|	899
+Configuration			|	101
+Administrative			|	0
+Concurrency			|	87
+Commit			|	0
+Network			|	0
+User I/O			|	43
+System I/O			|	2
+Scheduler			|	923

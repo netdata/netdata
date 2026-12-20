@@ -1,0 +1,291 @@
+version: v1
+context_namespace: oracledb
+
+# Keep the existing chart order. The Agent computes rates from the cumulative fields.
+groups:
+  - chart_defaults:
+      # The measure field names are internal.
+      label_promotion: []
+    groups:
+      - family: sessions
+        metrics:
+          - sysmetric_sessions
+          - sysmetric_active_sessions
+          - sysmetric_session_limit
+        charts:
+          - context: sessions
+            id: sessions
+            title: Sessions
+            units: sessions
+            dimensions:
+              - selector: sysmetric_sessions
+                name: sessions
+                options:
+                  divisor: 1000
+          - context: average_active_sessions
+            id: average_active_sessions
+            title: Average Active Sessions
+            units: sessions
+            priority: 70001
+            dimensions:
+              - selector: sysmetric_active_sessions
+                name: active
+                options:
+                  divisor: 1000
+          - context: sessions_utilization
+            id: sessions_utilization
+            title: Sessions Limit %
+            units: percent
+            type: area
+            priority: 70002
+            dimensions:
+              - selector: sysmetric_session_limit
+                name: session_limit
+                options:
+                  divisor: 1000
+
+      - family: logons
+        metrics:
+          - sysstat_current_logons
+          - sysstat_logons
+        charts:
+          - context: current_logons
+            id: current_logons
+            title: Current Logons
+            units: logons
+            priority: 70003
+            dimensions:
+              - selector: sysstat_current_logons
+                name: logons
+          - context: logons
+            id: logons_rate
+            title: Logons
+            units: logons/s
+            priority: 70004
+            algorithm: incremental
+            dimensions:
+              - selector: sysstat_logons
+                name: logons
+
+      - family: tablespace
+        chart_defaults:
+          instances:
+            by_labels: [tablespace]
+          label_promotion: [autoextend_status]
+        metrics:
+          - tablespace_utilization
+          - tablespace_avail
+          - tablespace_used
+        charts:
+          - context: tablespace_utilization
+            title: Tablespace Utilization
+            units: percent
+            type: area
+            priority: 70005
+            lifecycle:
+              expire_after_cycles: 0
+            dimensions:
+              - selector: tablespace_utilization
+                name: utilization
+                options:
+                  divisor: 1000
+          - context: tablespace_usage
+            title: Tablespace Usage
+            units: bytes
+            type: stacked
+            priority: 70006
+            lifecycle:
+              expire_after_cycles: 0
+            dimensions:
+              - selector: tablespace_avail
+                name: avail
+              - selector: tablespace_used
+                name: used
+
+      - family: performance
+        metrics:
+          - sysmetric_wait_time_ratio
+          - sysmetric_sql_response_time
+          - wait_class_wait_time
+          - sysstat_enqueue_timeouts
+        charts:
+          - context: database_wait_time_ratio
+            id: database_wait_time_ratio
+            title: Database Wait Time Ratio
+            units: percent
+            type: area
+            priority: 70007
+            dimensions:
+              - selector: sysmetric_wait_time_ratio
+                name: db_wait_time
+                options:
+                  divisor: 1000
+          - context: sql_service_response_time
+            id: sql_service_response_time
+            title: SQL Service Response Time
+            units: seconds
+            priority: 70008
+            dimensions:
+              - selector: sysmetric_sql_response_time
+                name: sql_resp_time
+                options:
+                  divisor: 100000
+          # The rate of the time waited, in centiseconds, divided by 100 is the average number of sessions waiting.
+          - context: wait_class_wait_time
+            title: Average Waiting Sessions
+            units: sessions
+            priority: 70009
+            algorithm: incremental
+            instances:
+              by_labels: [wait_class]
+            lifecycle:
+              expire_after_cycles: 0
+            dimensions:
+              - selector: wait_class_wait_time
+                name: wait_time
+                options:
+                  divisor: 100
+          - context: enqueue_timeouts
+            id: enqueue_timeouts
+            title: Enqueue Timeouts
+            units: timeouts/s
+            priority: 70010
+            algorithm: incremental
+            dimensions:
+              - selector: sysstat_enqueue_timeouts
+                name: enqueue
+
+      - family: activity
+        metrics:
+          - sysstat_parses
+          - sysstat_executes
+          - sysstat_commits
+          - sysstat_rollbacks
+        charts:
+          - context: activity
+            id: activity
+            title: Activities
+            units: events/s
+            priority: 70011
+            algorithm: incremental
+            dimensions:
+              - selector: sysstat_parses
+                name: parse
+              - selector: sysstat_executes
+                name: execute
+              - selector: sysstat_commits
+                name: user_commits
+              - selector: sysstat_rollbacks
+                name: user_rollbacks
+
+      - family: disk
+        metrics:
+          - sysstat_read_bytes
+          - sysstat_write_bytes
+          - sysstat_reads
+          - sysstat_writes
+        charts:
+          - context: disk_io
+            id: disk_io
+            title: Disk IO
+            units: bytes/s
+            type: area
+            priority: 70012
+            algorithm: incremental
+            dimensions:
+              - selector: sysstat_read_bytes
+                name: read
+              - selector: sysstat_write_bytes
+                name: written
+                options:
+                  multiplier: -1
+          - context: disk_iops
+            id: disk_physical_iops
+            title: Disk IOPS
+            units: operations/s
+            priority: 70013
+            algorithm: incremental
+            dimensions:
+              - selector: sysstat_reads
+                name: read
+              - selector: sysstat_writes
+                name: write
+                options:
+                  multiplier: -1
+
+      - family: sorts
+        metrics:
+          - sysstat_memory_sorts
+          - sysstat_disk_sorts
+        charts:
+          - context: sorts
+            id: sorts
+            title: Sorts
+            units: sorts/s
+            priority: 70014
+            algorithm: incremental
+            dimensions:
+              - selector: sysstat_memory_sorts
+                name: memory
+              - selector: sysstat_disk_sorts
+                name: disk
+
+      - family: table scans
+        metrics:
+          - sysstat_short_scans
+          - sysstat_long_scans
+        charts:
+          - context: table_scans
+            id: table_scans
+            title: Table Scans
+            units: scans/s
+            priority: 70015
+            algorithm: incremental
+            dimensions:
+              - selector: sysstat_short_scans
+                name: short_table
+              - selector: sysstat_long_scans
+                name: long_table
+
+      - family: cache
+        metrics:
+          - sysmetric_buffer_hit_ratio
+          - sysmetric_cursor_hit_ratio
+          - sysmetric_library_hit_ratio
+          - sysmetric_row_hit_ratio
+          - sysstat_gc_blocks_corrupted
+          - sysstat_gc_blocks_lost
+        charts:
+          - context: cache_hit_ratio
+            id: cache_hit_ratio
+            title: Cache Hit Ratio
+            units: percent
+            priority: 70016
+            dimensions:
+              - selector: sysmetric_buffer_hit_ratio
+                name: buffer
+                options:
+                  divisor: 1000
+              - selector: sysmetric_cursor_hit_ratio
+                name: cursor
+                options:
+                  divisor: 1000
+              - selector: sysmetric_library_hit_ratio
+                name: library
+                options:
+                  divisor: 1000
+              - selector: sysmetric_row_hit_ratio
+                name: row
+                options:
+                  divisor: 1000
+          - context: global_cache_blocks
+            id: global_cache_blocks
+            title: Global Cache Blocks
+            units: blocks/s
+            priority: 70017
+            algorithm: incremental
+            dimensions:
+              - selector: sysstat_gc_blocks_corrupted
+                name: corrupted
+              - selector: sysstat_gc_blocks_lost
+                name: lost
