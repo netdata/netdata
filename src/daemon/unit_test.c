@@ -2312,7 +2312,15 @@ static int test_rrdinstance_rrdset_cached_follows_the_instance(void) {
     // the chart is freed while held: once it is deleted it is not reused, even though its instance (whose unlink
     // waits for the last reference) still points to it
     ria = rrdinstance_acquired_dup(st->rrdcontexts.rrdinstance);
-    CHART_CACHE_CHECK(rrdinstance_rrdset_cached(ria, &cache) == st && cache, "the moved chart was not found");
+    if(rrdinstance_rrdset_cached(ria, &cache) != st || !cache) {
+        // without that reference rrdset_free() would free the chart, and the checks below would read freed memory
+        fprintf(stderr, "%s: the moved chart was not found\n", __FUNCTION__);
+        rrdset_acquired_release(cache);
+        rrdinstance_release(ria);
+        rrdset_free(st);
+        default_rrd_memory_mode = old_default_rrd_memory_mode;
+        return 1;
+    }
     rrdset_free(st);
     lref = rrdinstance_labels_acquire_held(ria, cache, NULL);
     CHART_CACHE_CHECK(lref.labels == st->rrdlabels && lref.rsa == cache,

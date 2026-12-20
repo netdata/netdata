@@ -186,6 +186,10 @@ ssize_t query_scope_foreach_host_pinned(SIMPLE_PATTERN *scope_hosts_sp, SIMPLE_P
                                         foreach_host_pinned_cb_t cb, void *data,
                                         struct query_versions *versions,
                                         char *host_node_id_str) {
+    char uuid[UUID_STR_LEN];
+    if(!host_node_id_str) host_node_id_str = uuid;
+    host_node_id_str[0] = '\0';
+
     size_t entries = dictionary_entries(rrdhost_root_index);
     QUERY_SCOPE_HOSTS_FILTER scope_hosts, hosts;
     query_scope_hosts_filter_init(&scope_hosts, scope_hosts_sp, entries);
