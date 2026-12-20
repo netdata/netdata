@@ -115,6 +115,39 @@ def cases():
         ),
         lookback=1,
     )
+    # Two series that end with the same labels at different steps are one series (engine.go rangeEval).
+    merged = '{__name__=~"a|b"}'
+    add(
+        "disjoint-merge",
+        [
+            series({"__name__": "a", "instance": "one"}, [(1000, -1.5, "float")]),
+            series({"__name__": "b", "instance": "one"}, [(3000, 2.5, "float")]),
+            series({"__name__": "c", "instance": "two"}, [(i * 1000, 0.5 * i, "float") for i in range(1, 5)]),
+        ],
+        (
+            f"ceil({merged})",
+            f"{merged}+0",
+            f"{merged}>bool 0",
+            f"topk(1,abs({merged}))",
+            f"sort(-{merged})",
+            f"abs(sum by(__name__)({merged}))",
+        ),
+    )
+    stale = "7ff0000000000002"
+    add(
+        "stale-merge",
+        [
+            series({"__name__": "a", "instance": "one"},
+                   [(1000, 1.0, "float"), (2000, stale, "float"), (3000, 3.0, "float"), (4000, stale, "float")]),
+            series({"__name__": "b", "instance": "one"},
+                   [(2000, -2.0, "float"), (3000, stale, "float"), (4000, -4.0, "float")]),
+        ],
+        (
+            f"ceil({merged})",
+            f"topk(1,abs({merged}))",
+            f"abs(sum by(__name__)({merged}))",
+        ),
+    )
     selector = '{__name__=~"a|b"}'
     duplicate = [
         series(

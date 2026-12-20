@@ -1,9 +1,5 @@
 {
  "classes": {
-  "E1": {
-   "description": "In a range query, Prometheus returns one series when two input series end with the same label set at different steps. The engine returns them as two series with the same labels.",
-   "example": "abs({__name__=~\"a|b\"}) as a range query, where a and b have the same other labels and no common step"
-  },
   "E2": {
    "description": "Prometheus drops a __name__ label written by label_join or label_replace at the next arithmetic operation, as it drops any metric name. The engine keeps it.",
    "example": "topk(5, label_join(abs(m), \"__name__\", \"-\", \"instance\") * 1)"
@@ -13,8 +9,8 @@
    "example": null
   },
   "E4": {
-   "description": "Both fail with the same error, but Prometheus also returns the annotations (warnings and infos) it collected before the error. The engine returns the error without them. Seen with histogram_quantiles and an empty destination label name, and with limit_ratio above 1 whose output series then collide.",
-   "example": "-limit_ratio(1.1, {tag=\"x\"}) as a range query, where two series differ only in __name__"
+   "description": "Both fail with the same error, but Prometheus also returns the annotations (warnings and infos) it collected before the error. The engine returns the error without them. Seen with histogram_quantiles and an empty destination label name.",
+   "example": "histogram_quantiles(m, \"\", 0.25, 0.75) as a range query with delayed name removal"
   },
   "F": {
    "description": "The case injects storage faults keyed to Prometheus's Seek and Next calls. The two engines seek and read at different points, so the fault does not fire at the same point in both, and often fires in only one; without the faults both answers are equal.",
@@ -155,13 +151,6 @@
    ]
   },
   "group_contributor": {
-   "E1": [
-    "map-identity:alias-mixed:upstream-tests:False:2",
-    "map-identity:disjoint:server-default:False:1",
-    "map-identity:disjoint:server-default:False:2",
-    "map-identity:disjoint:server-default:False:4",
-    "map-identity:disjoint:server-default:False:6"
-   ],
    "N5": [
     "single-value:mixed:4:25:False:range",
     "single-value:mixed:4:25:True:range"
@@ -451,16 +440,6 @@
     "limits:native-alias-mixed-limitk:6:2",
     "limits:native-alias-mixed-limitk:6:3",
     "limits:native-alias-mixed-limitk:7:3"
-   ],
-   "E4": [
-    "limits:native-cleanup-limit_ratio-float_histogram:1:3",
-    "limits:native-cleanup-limit_ratio-float_histogram:2:3",
-    "limits:native-cleanup-limit_ratio-float_histogram:3:3",
-    "limits:native-cleanup-limit_ratio-float_histogram:4:3",
-    "limits:native-cleanup-limit_ratio-histogram:1:3",
-    "limits:native-cleanup-limit_ratio-histogram:2:3",
-    "limits:native-cleanup-limit_ratio-histogram:3:3",
-    "limits:native-cleanup-limit_ratio-histogram:4:3"
    ],
    "F": [
     "limits:limit_ratio:topk:iterator-fault-topk-0:upstream-tests:0:3",
@@ -1046,16 +1025,6 @@
    ]
   },
   "quantile_aggregate": {
-   "E1": [
-    "aggregate-quantile:native-flags-float-float_histogram-0:server-default:3:3",
-    "aggregate-quantile:native-flags-float-float_histogram-0:server-default:4:3",
-    "aggregate-quantile:native-flags-float-float_histogram-1:server-default:3:3",
-    "aggregate-quantile:native-flags-float-float_histogram-1:server-default:4:3",
-    "aggregate-quantile:native-flags-float_histogram-float-0:server-default:3:3",
-    "aggregate-quantile:native-flags-float_histogram-float-0:server-default:4:3",
-    "aggregate-quantile:native-flags-float_histogram-float-1:server-default:3:3",
-    "aggregate-quantile:native-flags-float_histogram-float-1:server-default:4:3"
-   ],
    "E3": [
     "aggregate-quantile:mixed-heads-0-limit_ratio:upstream-tests:0:3",
     "aggregate-quantile:mixed-heads-0-limit_ratio:upstream-tests:1:3",
@@ -1212,19 +1181,7 @@
     "mapped-fold-rate-metadata:raw-empty:sum_over_time: without(id):0:range-gt-right-aggregate"
    ]
   },
-  "scheduled_label": {
-   "E1": [
-    "scheduled-label-collision-False-server-default-0",
-    "scheduled-label-collision-False-server-default-1"
-   ]
-  },
   "scheduled_selector": {
-   "E1": [
-    "scheduled:disjoint-projection:server-default:0:matrix",
-    "scheduled:disjoint-projection:server-default:1:matrix",
-    "scheduled:disjoint-projection:server-default:1:range",
-    "scheduled:disjoint-projection:server-default:2:matrix"
-   ],
    "E2": [
     "scheduled:projection:server-default:2:matrix"
    ]
