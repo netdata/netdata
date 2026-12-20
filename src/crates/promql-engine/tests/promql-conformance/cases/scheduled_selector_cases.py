@@ -148,6 +148,18 @@ def cases():
             f"abs(sum by(__name__)({merged}))",
         ),
     )
+    # A float and a histogram with the same final labels at one step: delayed removal keeps them in their
+    # lanes at the end of the range (engine.go:4345-4398); rangeEval fails on the step (1599-1601).
+    add(
+        "lane-merge",
+        [
+            series({"__name__": "a", "instance": "one"},
+                   [(1000, 1.0, "float"), (2000, 2.0, "float"), (3000, 3.0, "float")]),
+            series({"__name__": "b", "instance": "one"},
+                   [(3000, -5.0, "float_histogram"), (4000, -6.0, "float_histogram")]),
+        ],
+        (f"{merged}*2", f"{merged}/2", f"2*{merged}"),
+    )
     selector = '{__name__=~"a|b"}'
     duplicate = [
         series(

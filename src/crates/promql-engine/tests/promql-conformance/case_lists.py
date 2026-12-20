@@ -130,7 +130,7 @@ ROWS = [
     Row("temporal_quantile", "temporal_quantile_cases", ("cases",), **SCRIPTED, cases=2152),
     Row("temporary_quantile", "temporary_quantile_cases", ("cases",), **SCRIPTED, cases=84),
     Row("scheduled_selector", "scheduled_selector_cases", ("cases",), **SCRIPTED | {"ordered": scheduled_order},
-        cases=280),
+        cases=304),
     Row("logical_bucket", "logical_bucket_cases", ("cases",), **SCRIPTED, construction_errors=False, cases=96),
     Row("output_label", "output_label_cases", ("cases",), **SCRIPTED, construction_errors=False, cases=200),
     Row("scalar_trim", "scalar_trim_cases", ("cases",), **SCRIPTED, cases=32),
