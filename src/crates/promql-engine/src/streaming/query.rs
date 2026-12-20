@@ -784,9 +784,11 @@ impl Plan {
         let mut window_maps =
             AccountedVec::<(NodeId, graph::MapOperator)>::new(account, MemoryKind::Workspace);
         let mut invariant_depth = None;
+        let mut invariant_graph_depth = 0;
         let (function, parameters, parameter_nodes, argument) = loop {
             if invariant_depth.is_none() && prepared.flags().invariants[node.0] {
                 invariant_depth = Some(maps.len());
+                invariant_graph_depth = window_maps.len();
             }
             let ast = node;
             let previous_maps = maps.len();
@@ -1075,6 +1077,13 @@ impl Plan {
             } else {
                 0
             };
+            // The same request maps among the graph maps, which also hold sorts and the other
+            // operators that take a whole vector.
+            let request_graph_maps = if request_maps == 0 {
+                0
+            } else {
+                invariant_graph_depth
+            };
             let invariant = fixed && !dynamic_range && (root_invariant || request_maps != 0);
             if aggregate.is_some() || range_ns <= 0 || !grid.steps().is_ok_and(|steps| steps > 0) {
                 return Err(unsupported().into());
@@ -1111,6 +1120,7 @@ impl Plan {
                 output: grid,
                 invariant,
                 request_maps,
+                request_graph_maps,
                 value_time_ms: prepared.scope_header(node, header).start_ms,
                 source_end_ms,
                 matrix,

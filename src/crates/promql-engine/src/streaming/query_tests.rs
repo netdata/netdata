@@ -15308,3 +15308,200 @@ fn maps_above_a_step_invariant_absence_apply_at_every_tick() {
     }
     engine.accounting.snapshot().assert_memory_released();
 }
+
+// Expected bits: the pinned Prometheus oracle (`oracle --cases`) on the same series.
+#[test]
+fn maps_between_a_sort_and_a_window_fixed_with_at_apply_at_every_tick() {
+    fn p_sample(index: usize) -> Sample {
+        let value = [1.0, 3.0, 4.0, 8.0][index];
+        Sample {
+            value: SampleValue::Float(value),
+            ..crate::test_storage::counter(index)
+        }
+    }
+    fn bucket<const RATE: usize>(index: usize) -> Sample {
+        Sample {
+            value: SampleValue::Float(((index + 1) * RATE) as f64),
+            ..crate::test_storage::counter(index)
+        }
+    }
+    let control = Control::default();
+    let engine = Engine::default();
+    let ticks = range(1000, 3000, 1000);
+    let points = |values: [u64; 3]| {
+        [1000, 2000, 3000]
+            .into_iter()
+            .zip(values)
+            .collect::<Vec<_>>()
+    };
+    let product = points([
+        0x4008_0000_0000_0000,
+        0x4022_0000_0000_0000,
+        0x4028_0000_0000_0000,
+    ]);
+    let clamped = points([
+        0x3ff0_0000_0000_0000,
+        0x4008_0000_0000_0000,
+        0x4008_0000_0000_0000,
+    ]);
+    // A window fixed with @ is evaluated once. The maps above it up to the first moving one are
+    // fixed too; a sort or another whole-vector operator above them must not shift that boundary
+    // onto the moving map, which would then repeat its first answer.
+    let floats_rows: [(&str, Vec<Vec<(i64, u64)>>); 10] = [
+        (
+            r#"sort(last_over_time(counter_total{instance="0"}[2s] @ 3) * scalar(p))"#,
+            vec![product.clone()],
+        ),
+        (
+            "sort_desc(clamp(last_over_time(counter_total[2s] @ 3), 0, scalar(p)))",
+            vec![clamped.clone(), clamped.clone()],
+        ),
+        (
+            r#"sort(sort_desc(round(last_over_time(counter_total{instance="0"}[2s] @ 3), scalar(p))))"#,
+            vec![points([
+                0x4008_0000_0000_0000,
+                0x4008_0000_0000_0000,
+                0x4010_0000_0000_0000,
+            ])],
+        ),
+        (
+            r#"label_replace(sort(last_over_time(counter_total{instance="0"}[2s] @ 3) * scalar(p)), "a", "b", "", "")"#,
+            vec![product.clone()],
+        ),
+        (
+            r#"sort(last_over_time(counter_total{instance="0"}[2s] @ 3) * scalar(p)) * 2"#,
+            vec![points([
+                0x4018_0000_0000_0000,
+                0x4032_0000_0000_0000,
+                0x4038_0000_0000_0000,
+            ])],
+        ),
+        (
+            r#"sort(clamp(label_replace(last_over_time(counter_total{instance="0"}[2s] @ 3), "a", "b", "", ""), 0, scalar(p)))"#,
+            vec![clamped.clone()],
+        ),
+        // A sort below the moving map is step-invariant and stays fixed.
+        (
+            r#"sort(clamp(sort_desc(last_over_time(counter_total{instance="0"}[2s] @ end())), 0, scalar(p)))"#,
+            vec![clamped.clone()],
+        ),
+        // Controls: a map by time(), an instant selector with @, and a moving window.
+        (
+            r#"sort(last_over_time(counter_total{instance="0"}[2s] @ 4 offset 1s) - time())"#,
+            vec![points([0x4000_0000_0000_0000, 0x3ff0_0000_0000_0000, 0])],
+        ),
+        (
+            r#"sort(counter_total{instance="0"} @ 3 * scalar(p))"#,
+            vec![product.clone()],
+        ),
+        (
+            r#"sort(last_over_time(counter_total{instance="0"}[2s]) * scalar(p))"#,
+            vec![points([
+                0x3ff0_0000_0000_0000,
+                0x4018_0000_0000_0000,
+                0x4028_0000_0000_0000,
+            ])],
+        ),
+    ];
+    // Classic buckets 1, 2, +Inf whose rates have the ratio 1:3:4, and the quantile p / 10.
+    let bucket_rows: [(&str, Vec<Vec<(i64, u64)>>); 2] = [
+        (
+            "sort(histogram_quantile(scalar(p) / 10, rate(counter_total[2s] @ 3)))",
+            vec![points([
+                0x3fd9_9999_9999_999a,
+                0x3ff1_9999_9999_999a,
+                0x3ff4_cccc_cccc_cccd,
+            ])],
+        ),
+        (
+            "sort(histogram_quantile(scalar(p) / 10, rate(counter_total[2s] @ 3)) * 2)",
+            vec![points([
+                0x3fe9_9999_9999_999a,
+                0x4001_9999_9999_999a,
+                0x4004_cccc_cccc_cccd,
+            ])],
+        ),
+    ];
+    for (rows, buckets) in [(&floats_rows[..], false), (&bucket_rows[..], true)] {
+        for (source, expected) in rows {
+            let query = engine
+                .compile(source.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
+            for page in [1, 17, 1024] {
+                let mut provider = FixtureProvider::new(4, page, if buckets { 4 } else { 3 });
+                if buckets {
+                    let bounds: [(&[u8], fn(usize) -> Sample); 3] = [
+                        (b"1", bucket::<1>),
+                        (b"2", bucket::<3>),
+                        (b"+Inf", bucket::<4>),
+                    ];
+                    for (series, (bound, sample)) in provider.series.iter_mut().zip(bounds) {
+                        series.labels[1] = (b"le".to_vec(), bound.to_vec());
+                        series.labels.sort_by(|a, b| a.0.cmp(&b.0));
+                        series.source.sample = sample;
+                    }
+                }
+                let p = provider.series.len() - 1;
+                provider.series[p].labels[0].1 = b"p".to_vec();
+                provider.series[p].source.sample = p_sample;
+                let (answer, _, account) = collect_with_account(&query, &provider, ticks);
+                let series: Vec<_> = answer.series.iter().map(floats).collect();
+                assert_eq!(&series, expected, "{source}, page {page}");
+                assert_eq!(
+                    answer
+                        .annotations
+                        .iter()
+                        .map(|annotation| annotation.kind)
+                        .collect::<Vec<_>>(),
+                    [AnnotationKind::SortInRangeQuery],
+                    "{source}"
+                );
+                drop(answer);
+                account.snapshot().assert_memory_released();
+            }
+            drop(query);
+            engine.accounting.snapshot().assert_memory_released();
+        }
+    }
+    // The moving map recomputes at every tick of a long request: cancellation stops it on a
+    // later tick.
+    let source = r#"sort(last_over_time(counter_total{instance="0"}[2s] @ 3) * scalar(p))"#;
+    let request = range(3000, 202_000, 1000);
+    for page in [1, 17, 1024] {
+        let query = engine
+            .compile(source.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(400, page, 2);
+        provider.series[1].labels[0].1 = b"p".to_vec();
+        let complete = query.collect_reported(&provider, request, &Control::default());
+        assert!(complete.result.is_ok(), "page {page}");
+        let work = complete.observations.work;
+        drop(complete);
+        for remaining in [work / 2, work * 3 / 4] {
+            let control = Control::default();
+            let account = engine.accounting.query();
+            let report =
+                crate::test_storage::interrupt_after_work(&account, &control, remaining, || {
+                    query.collect_reported_in(&provider, request, &control, &account)
+                });
+            assert!(
+                matches!(
+                    &report.result,
+                    Err(ExecutionError::Evaluation(
+                        EvaluationError::Interrupted(crate::storage::Interrupted::Cancelled)
+                            | EvaluationError::Storage(StorageError::Interrupted(
+                                crate::storage::Interrupted::Cancelled
+                            ))
+                    ))
+                ),
+                "page {page}"
+            );
+            provider.assert_closed();
+            drop(report);
+            account.snapshot().assert_memory_released();
+        }
+        drop(query);
+        engine.accounting.snapshot().assert_memory_released();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}

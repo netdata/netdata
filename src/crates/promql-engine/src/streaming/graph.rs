@@ -3076,8 +3076,10 @@ impl<'q> Graph<'q> {
             None
         };
         let stored_clock = match plan.operator {
+            // The graph maps above a stored window also hold sorts and the other operators that
+            // take a whole vector, which the plan's value maps do not count.
             Operator::Single(window) if plan.fixed.is_some() => {
-                Some((window.request_maps, window.value_time_ms))
+                Some((window.request_graph_maps, window.value_time_ms))
             }
             _ => None,
         };

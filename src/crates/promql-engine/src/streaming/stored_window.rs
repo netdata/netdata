@@ -21,6 +21,7 @@ pub(super) struct StoredWindow {
     pub(super) output: Grid,
     pub(super) invariant: bool,
     pub(super) request_maps: usize,
+    pub(super) request_graph_maps: usize,
     pub(super) value_time_ms: i64,
     pub(super) source_end_ms: i64,
     pub(super) matrix: MatrixInterval,
