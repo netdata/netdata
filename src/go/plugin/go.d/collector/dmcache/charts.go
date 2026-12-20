@@ -5,147 +5,41 @@
 package dmcache
 
 import (
-	"fmt"
-	"strings"
+	_ "embed"
+	"net/url"
 
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 )
 
-const (
-	prioDeviceCacheSpaceUsage = collectorapi.Priority + iota
-	prioDeviceMetaSpaceUsage
-	prioDeviceReadEfficiency
-	prioDeviceWriteEfficiency
-	prioDeviceActivity
-	prioDeviceDirty
-)
+// charts.yaml holds the charts of one device. Each device gets its own copy as a native template entry: a static
+// template would put the device name into chart IDs with dots replaced by underscores, so vg.cache and vg_cache would
+// share charts and mix their counters.
+//
+//go:embed "charts.yaml"
+var chartTemplateYAML string
 
-var deviceChartsTmpl = collectorapi.Charts{
-	chartDeviceCacheSpaceUsageTmpl.Copy(),
-	chartDeviceMetadataSpaceUsageTmpl.Copy(),
-
-	chartDeviceReadEfficiencyTmpl.Copy(),
-	chartDeviceWriteEfficiencyTmpl.Copy(),
-
-	chartDeviceActivityTmpl.Copy(),
-
-	chartDeviceDirtySizeTmpl.Copy(),
-}
-
-var (
-	chartDeviceCacheSpaceUsageTmpl = collectorapi.Chart{
-		ID:       "dmcache_device_%s_cache_space_usage",
-		Title:    "DMCache space usage",
-		Units:    "bytes",
-		Fam:      "space usage",
-		Ctx:      "dmcache.device_cache_space_usage",
-		Type:     collectorapi.Stacked,
-		Priority: prioDeviceCacheSpaceUsage,
-		Dims: collectorapi.Dims{
-			{ID: "dmcache_device_%s_cache_free_bytes", Name: "free"},
-			{ID: "dmcache_device_%s_cache_used_bytes", Name: "used"},
-		},
+// deviceTemplate returns the charts of one device: the groups of spec with every metric under metricPrefix and every
+// chart ID ending with the escaped device name.
+func deviceTemplate(spec *charttpl.Spec, name, metricPrefix string) chartengine.TemplateEntry {
+	entry := chartengine.TemplateEntry{
+		ID:               metricPrefix,
+		ContextNamespace: spec.ContextNamespace,
 	}
-	chartDeviceMetadataSpaceUsageTmpl = collectorapi.Chart{
-		ID:       "dmcache_device_%s_metadata_space_usage",
-		Title:    "DMCache metadata space usage",
-		Units:    "bytes",
-		Fam:      "space usage",
-		Ctx:      "dmcache.device_metadata_space_usage",
-		Type:     collectorapi.Stacked,
-		Priority: prioDeviceMetaSpaceUsage,
-		Dims: collectorapi.Dims{
-			{ID: "dmcache_device_%s_metadata_free_bytes", Name: "free"},
-			{ID: "dmcache_device_%s_metadata_used_bytes", Name: "used"},
-		},
-	}
-)
-
-var (
-	chartDeviceReadEfficiencyTmpl = collectorapi.Chart{
-		ID:       "dmcache_device_%s_read_efficiency",
-		Title:    "DMCache read efficiency",
-		Units:    "requests/s",
-		Fam:      "efficiency",
-		Ctx:      "dmcache.device_cache_read_efficiency",
-		Type:     collectorapi.Stacked,
-		Priority: prioDeviceReadEfficiency,
-		Dims: collectorapi.Dims{
-			{ID: "dmcache_device_%s_read_hits", Name: "hits", Algo: collectorapi.Incremental},
-			{ID: "dmcache_device_%s_read_misses", Name: "misses", Algo: collectorapi.Incremental},
-		},
-	}
-	chartDeviceWriteEfficiencyTmpl = collectorapi.Chart{
-		ID:       "dmcache_device_%s_write_efficiency",
-		Title:    "DMCache write efficiency",
-		Units:    "requests/s",
-		Fam:      "efficiency",
-		Ctx:      "dmcache.device_cache_write_efficiency",
-		Type:     collectorapi.Stacked,
-		Priority: prioDeviceWriteEfficiency,
-		Dims: collectorapi.Dims{
-			{ID: "dmcache_device_%s_write_hits", Name: "hits", Algo: collectorapi.Incremental},
-			{ID: "dmcache_device_%s_write_misses", Name: "misses", Algo: collectorapi.Incremental},
-		},
-	}
-)
-
-var chartDeviceActivityTmpl = collectorapi.Chart{
-	ID:       "dmcache_device_%s_activity",
-	Title:    "DMCache activity",
-	Units:    "bytes/s",
-	Fam:      "activity",
-	Ctx:      "dmcache.device_cache_activity",
-	Type:     collectorapi.Area,
-	Priority: prioDeviceActivity,
-	Dims: collectorapi.Dims{
-		{ID: "dmcache_device_%s_promotions_bytes", Name: "promotions", Algo: collectorapi.Incremental},
-		{ID: "dmcache_device_%s_demotions_bytes", Name: "demotions", Mul: -1, Algo: collectorapi.Incremental},
-	},
-}
-
-var chartDeviceDirtySizeTmpl = collectorapi.Chart{
-	ID:       "dmcache_device_%s_dirty_size",
-	Title:    "DMCache dirty data size",
-	Units:    "bytes",
-	Fam:      "dirty size",
-	Ctx:      "dmcache.device_cache_dirty_size",
-	Type:     collectorapi.Area,
-	Priority: prioDeviceDirty,
-	Dims: collectorapi.Dims{
-		{ID: "dmcache_device_%s_dirty_bytes", Name: "dirty"},
-	},
-}
-
-func (c *Collector) addDeviceCharts(device string) {
-	charts := deviceChartsTmpl.Copy()
-
-	for _, chart := range *charts {
-		chart.ID = fmt.Sprintf(chart.ID, cleanDeviceName(device))
-		chart.Labels = []collectorapi.Label{
-			{Key: "device", Value: device},
+	chartIDSuffix := url.PathEscape(name)
+	for _, group := range spec.Groups {
+		g := group.Clone()
+		for i, metric := range g.Metrics {
+			g.Metrics[i] = metricPrefix + "." + metric
 		}
-		for _, dim := range chart.Dims {
-			dim.ID = fmt.Sprintf(dim.ID, device)
+		for i := range g.Charts {
+			chart := &g.Charts[i]
+			chart.ID = spec.ContextNamespace + "_" + chart.Context + "_" + chartIDSuffix
+			for j, dim := range chart.Dimensions {
+				chart.Dimensions[j].Selector = metricPrefix + "." + dim.Selector
+			}
 		}
+		entry.Groups = append(entry.Groups, g)
 	}
-
-	if err := c.Charts().Add(*charts...); err != nil {
-		c.Warning(err)
-	}
-}
-
-func (c *Collector) removeDeviceCharts(device string) {
-	px := fmt.Sprintf("dmcache_device_%s_", cleanDeviceName(device))
-
-	for _, chart := range *c.Charts() {
-		if strings.HasPrefix(chart.ID, px) {
-			chart.MarkRemove()
-			chart.MarkNotCreated()
-		}
-	}
-}
-
-func cleanDeviceName(device string) string {
-	return strings.ReplaceAll(device, ".", "_")
+	return entry
 }

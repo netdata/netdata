@@ -12,6 +12,9 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
@@ -24,79 +27,70 @@ func init() {
 		Defaults: collectorapi.Defaults{
 			UpdateEvery: 10,
 		},
-		Create: func() collectorapi.CollectorV1 { return New() },
-		Config: func() any { return &Config{} },
+		CreateV2: func() collectorapi.CollectorV2 { return New() },
+		Config:   func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
 	return &Collector{
 		Config: Config{
-			Timeout: confopt.Duration(time.Second * 2),
+			Timeout: confopt.Duration(2 * time.Second),
 		},
-		charts:  &collectorapi.Charts{},
-		devices: make(map[string]bool),
+		// Each successful poll reports every cache device. A device missing from it is gone: its series and
+		// descriptors are retired at once, together with its charts. A failed cache reports no counters: their
+		// series are retired too, but its charts stay while the poll still reports the device.
+		store: metrix.NewCollectorStore(metrix.WithExpireAfterSuccessCycles(1), metrix.WithDescriptorGraceCycles(0)),
 	}
-}
-
-type Config struct {
-	UpdateEvery int              `yaml:"update_every,omitempty" json:"update_every"`
-	Timeout     confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts *collectorapi.Charts
+	dmsetup dmsetupCLI
 
-	exec dmsetupCli
-
-	devices map[string]bool
+	store        metrix.CollectorStore
+	deviceCharts *charttpl.Spec            // charts.yaml: the charts of one device
+	metrics      map[string]*deviceMetrics // instruments of the charted devices, by name
+	templates    *chartengine.TemplateSet
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateSet() *chartengine.TemplateSet { return c.templates }
 
 func (c *Collector) Init(context.Context) error {
-	dmsetup, err := c.initDmsetupCLI()
+	spec, err := charttpl.DecodeYAML([]byte(chartTemplateYAML))
 	if err != nil {
-		return fmt.Errorf("dmsetup exec initialization: %v", err)
+		return fmt.Errorf("decode device charts: %w", err)
 	}
-	c.exec = dmsetup
+	c.deviceCharts = spec
+	c.dmsetup = c.initDmsetup()
 
-	return nil
+	// No charts until the first poll reports a device.
+	return c.setDevices(nil)
 }
 
-func (c *Collector) Check(context.Context) error {
-	mx, err := c.collect()
+func (c *Collector) Check(ctx context.Context) error {
+	devices, err := c.queryDevices(ctx)
 	if err != nil {
 		return err
 	}
-
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
+	if len(devices) == 0 {
+		return errors.New("no dm-cache devices found")
 	}
-
 	return nil
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
-
-func (c *Collector) Collect(context.Context) map[string]int64 {
-	mx, err := c.collect()
+func (c *Collector) Collect(ctx context.Context) error {
+	devices, err := c.queryDevices(ctx)
 	if err != nil {
-		c.Error(err)
+		return err
 	}
-
-	if len(mx) == 0 {
-		return nil
-	}
-
-	return mx
+	return c.collectDevices(devices)
 }
 
 func (c *Collector) Cleanup(context.Context) {}
