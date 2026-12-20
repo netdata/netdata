@@ -2070,7 +2070,6 @@ impl HistogramState {
     fn evaluate(
         &mut self,
         spec: &HistogramSpec<'_>,
-        node: NodeId,
         input: &TickVector,
         time: i64,
         compiled: &CompiledQuery,
@@ -2103,14 +2102,10 @@ impl HistogramState {
         let plan = self.plan.as_ref().expect("initialized histogram plan");
         let mut step = crate::histogram_call::Step::new_current(plan, spec.arguments, account);
         loop {
-            let preparation = crate::histogram_call::Preparation {
-                node,
-                cache: &self.cache,
-            };
+            let preparation = crate::histogram_call::Preparation { cache: &self.cache };
             let action = match step.advance(
-                node,
                 options,
-                Some(preparation),
+                preparation,
                 &compiled.expression.source,
                 control,
                 account,
@@ -3801,7 +3796,6 @@ impl<'q> Graph<'q> {
                         .histogram
                         .as_ref()
                         .expect("histogram specification"),
-                    nodes[index].ast,
                     inputs[owner].output(),
                     time,
                     run.compiled,
@@ -4338,9 +4332,7 @@ impl<'q> Graph<'q> {
                 hash,
                 drop_name: row_drop_name,
                 first_order: ordinal,
-                sources: 0..0,
                 kinds: 3,
-                heads: Default::default(),
             });
         }
         Ok(rows)

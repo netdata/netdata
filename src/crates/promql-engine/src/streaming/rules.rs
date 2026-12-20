@@ -164,19 +164,12 @@ impl State {
         let count = rows.len();
         let kind = match spec.operator {
             Operator::Selection(operator) => {
-                let mut plan = crate::topk::Plan::new(
-                    operator,
-                    crate::topk::Parameters::new(spec.literal.is_some()),
-                    account,
-                );
+                let mut plan = crate::topk::Plan::new(operator, account);
                 plan.prepare_current_rows(rows, expression, node, control, account)?;
                 Kind::Selection(plan)
             }
             Operator::Quantile => {
-                let mut plan = crate::quantile_aggregate::Plan::new(
-                    crate::topk::Parameters::new(spec.literal.is_some()),
-                    account,
-                );
+                let mut plan = crate::quantile_aggregate::Plan::new(account);
                 let mut descriptors =
                     plan.prepare_rows(rows, expression, node, control, account)?;
                 // Raw empty values participate in grouping, but not in the published labelset.
@@ -304,10 +297,6 @@ impl State {
         }
     }
 
-    fn step_index(time: i64, run: &FoldRun<'_>) -> i64 {
-        (time - run.plan.first) / run.plan.schedule.step_ms
-    }
-
     fn feed<'a>(
         positions: &[usize],
         input: &TickVector,
@@ -389,31 +378,26 @@ impl State {
             }
         }
         let options = self.options(time, run);
-        let step_index = Self::step_index(time, run);
         let parameter = self.parameter.unwrap_or(0.0);
         let output = self.output.as_mut().expect("rule output");
         output.samples.clear();
         match &mut self.kind {
             Kind::Selection(plan) => {
-                let mut step =
-                    crate::topk::Step::new_current(plan, options, step_index, parameter, account);
+                let mut step = crate::topk::Step::new_current(plan, options, parameter, account);
                 loop {
                     let action = if let Some(vector) = input {
                         step.advance_in_order(
-                            None,
-                            None,
                             vector.samples.len(),
                             |index| vector.samples[index].ordinal,
                             control,
                             account,
                         )?
                     } else {
-                        step.advance(None, None, control, account)?
+                        step.advance(control, account)?
                     };
                     match action {
                         crate::topk::Action::Continue => {}
-                        crate::topk::Action::Child { parameter, ordinal } => {
-                            assert!(!parameter, "current selection parameter is prepared");
+                        crate::topk::Action::Child { ordinal } => {
                             if let Some(input) = input {
                                 Self::feed(
                                     &self.positions,
@@ -458,15 +442,13 @@ impl State {
                     plan,
                     descriptors,
                     options,
-                    step_index,
                     parameter,
                     account,
                 );
                 loop {
                     match step.advance(control, account)? {
                         crate::quantile_aggregate::Action::Continue => {}
-                        crate::quantile_aggregate::Action::Child { parameter, ordinal } => {
-                            assert!(!parameter, "current quantile parameter is prepared");
+                        crate::quantile_aggregate::Action::Child { ordinal } => {
                             if let Some(input) = input {
                                 Self::feed(
                                     &self.positions,
@@ -504,7 +486,7 @@ impl State {
                 cache,
                 inputs,
             } => {
-                let mut step = crate::count_values::Step::new(plan, false, account);
+                let mut step = crate::count_values::Step::new(plan, account);
                 if let Some(input) = input {
                     for sample in &input.samples {
                         let value = OwnedValue::from_sample_checked(
@@ -535,7 +517,7 @@ impl State {
                 }
                 step.finish_in_order(
                     options,
-                    Some(crate::count_values::Preparation { cache }),
+                    crate::count_values::Preparation { cache },
                     control,
                     account,
                 )?;

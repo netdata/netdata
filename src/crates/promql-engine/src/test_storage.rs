@@ -27,7 +27,7 @@ pub(crate) const FULL_LABEL_HASH_COLLISION_VALUES: [&[u8]; 2] = [
 pub(crate) mod group_preparation {
     use super::*;
     use crate::{
-        evaluator_roster::{Descriptor, HeadSummary},
+        evaluator_roster::Descriptor,
         frontend::{
             ast::{ParsedExpression, ParserOptions},
             parser,
@@ -53,7 +53,6 @@ pub(crate) mod group_preparation {
         hash: u64,
         drop_name: bool,
         first_order: usize,
-        sources: std::ops::Range<usize>,
         kinds: u8,
     }
 
@@ -79,7 +78,6 @@ pub(crate) mod group_preparation {
                 hash: row.hash,
                 drop_name: row.drop_name,
                 first_order: row.first_order,
-                sources: row.sources.clone(),
                 kinds: row.kinds,
             })
             .collect()
@@ -131,9 +129,7 @@ pub(crate) mod group_preparation {
                 hash,
                 drop_name: position % 2 == 1,
                 first_order: position + 11,
-                sources: 2 * position..2 * position + 2,
                 kinds: (position % 3 + 1) as u8,
-                heads: HeadSummary::default(),
             });
         }
         result

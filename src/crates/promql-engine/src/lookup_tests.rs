@@ -555,13 +555,9 @@ fn quantile_group_keys_do_not_retain_discarded_label_capacity() {
             hash,
             drop_name: false,
             first_order: 0,
-            sources: 0..1,
             kinds: 1,
-            heads: Default::default(),
         });
-        let mut parameters = crate::topk::Parameters::new(true);
-        parameters.push(0.5, &account);
-        let mut plan = crate::quantile_aggregate::Plan::new(parameters, &account);
+        let mut plan = crate::quantile_aggregate::Plan::new(&account);
         let mut expected = crate::result::OwnedLabels::new(&account, MemoryKind::Workspace);
         for (name, value) in [(b"group".as_slice(), b"g".as_slice()), (b"job", b"worker")] {
             expected.push(name, value, &account, MemoryKind::Workspace);

@@ -31,13 +31,11 @@ pub(crate) fn is_count(expression: &Expr) -> bool {
 }
 struct Binding {
     labels: OwnedLabels,
-    canonical: Option<(usize, usize)>,
 }
 pub(crate) struct Plan {
     destination: AccountedVec<u8>,
     grouping: AccountedVec<AccountedVec<u8>>,
     without: bool,
-    bindings: Cache,
 }
 impl Plan {
     pub(crate) fn prepare(
@@ -94,7 +92,6 @@ impl Plan {
             destination,
             grouping: names,
             without: *without,
-            bindings: Cache::new(account),
         })
     }
     fn hash(
@@ -164,10 +161,7 @@ impl Cache {
     ) -> Result<usize, EvaluationError> {
         let labels = labels.copy_checked(account, MemoryKind::Workspace, control)?;
         let ordinal = self.entries.len();
-        let binding = Binding {
-            labels,
-            canonical: None,
-        };
+        let binding = Binding { labels };
         if ordinal < LINEAR_ENTRIES {
             self.entries.push(binding);
             return Ok(ordinal);
@@ -206,16 +200,14 @@ pub(crate) struct Step<'a> {
     groups: AccountedVec<Group>,
     lookup: Option<AccountedBox<PositionIndex>>,
     position: usize,
-    project: bool,
 }
 impl<'a> Step<'a> {
-    pub(crate) fn new(plan: &'a Plan, project: bool, account: &QueryAccounting) -> Self {
+    pub(crate) fn new(plan: &'a Plan, account: &QueryAccounting) -> Self {
         Self {
             plan,
             groups: AccountedVec::new(account, MemoryKind::Workspace),
             lookup: None,
             position: 0,
-            project,
         }
     }
     pub(crate) fn receive(
@@ -377,7 +369,7 @@ impl<'a> Step<'a> {
     pub(crate) fn finish_in_order(
         &mut self,
         options: EvaluationOptions,
-        preparation: Option<Preparation<'_>>,
+        preparation: Preparation<'_>,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
@@ -406,46 +398,13 @@ impl<'a> Step<'a> {
             })?;
         }
         for group in &mut *self.groups {
-            if let Some(preparation) = preparation {
-                let mut cache = preparation.cache.borrow_mut();
-                group.ordinal = match cache.find(group.hash, &group.labels, control, account)? {
-                    Some(ordinal) => ordinal,
-                    None => cache.insert(group.hash, &group.labels, self.plan, control, account)?,
-                };
-            } else {
-                let raw = self
-                    .plan
-                    .bindings
-                    .find(group.hash, &group.labels, control, account)?
-                    .ok_or(EvaluationError::Invalid(
-                        "frozen count_values label binding is missing",
-                    ))?;
-                group.ordinal = raw;
-                if self.project
-                    && let Some((ordinal, representative)) =
-                        self.plan.bindings.entries[raw].canonical
-                {
-                    group.ordinal = ordinal;
-                    let labels = &self.plan.bindings.entries[representative].labels;
-                    if !binary_labels::same(&group.labels, labels, control, account)? {
-                        group.labels =
-                            labels.copy_checked(account, MemoryKind::Workspace, control)?;
-                    }
-                }
-            }
-        }
-        if self.project && preparation.is_none() {
-            self.sort(control, account)?;
+            let mut cache = preparation.cache.borrow_mut();
+            group.ordinal = match cache.find(group.hash, &group.labels, control, account)? {
+                Some(ordinal) => ordinal,
+                None => cache.insert(group.hash, &group.labels, self.plan, control, account)?,
+            };
         }
         Ok(())
-    }
-    fn sort(&mut self, control: &Control, account: &QueryAccounting) -> Result<(), Interrupted> {
-        evaluator_order::sort_by_with(
-            &mut self.groups,
-            Some(control),
-            Some(account),
-            |left, right| left.labels.compare_checked(&right.labels, account, control),
-        )
     }
     pub(crate) fn next(
         &mut self,
@@ -540,7 +499,6 @@ mod tests {
             destination,
             grouping,
             without: true,
-            bindings: Cache::new(account),
         }
     }
 
@@ -588,7 +546,7 @@ mod tests {
             let second = labels(&[(b"a", b"b"), (b"x", b"y")], &account);
             let hash = plan.hash(&first, &control, &account).unwrap();
             assert_eq!(hash, plan.hash(&second, &control, &account).unwrap());
-            let mut step = Step::new(&plan, false, &account);
+            let mut step = Step::new(&plan, &account);
             for index in 0..16 {
                 step.receive(
                     sample(
@@ -617,16 +575,11 @@ mod tests {
             let collided = step.groups.iter().find(|group| group.hash == hash).unwrap();
             assert_eq!(collided.count, 2);
             assert!(binary_labels::same(&collided.labels, &first, &control, &account).unwrap());
-            step.finish_in_order(
-                options(),
-                Some(Preparation { cache: &cache }),
-                &control,
-                &account,
-            )
-            .unwrap();
+            step.finish_in_order(options(), Preparation { cache: &cache }, &control, &account)
+                .unwrap();
             assert!(step.lookup.is_none());
             drop(step);
-            let mut step = Step::new(&plan, false, &account);
+            let mut step = Step::new(&plan, &account);
             step.receive(
                 sample(
                     second
@@ -638,13 +591,8 @@ mod tests {
                 &account,
             )
             .unwrap();
-            step.finish_in_order(
-                options(),
-                Some(Preparation { cache: &cache }),
-                &control,
-                &account,
-            )
-            .unwrap();
+            step.finish_in_order(options(), Preparation { cache: &cache }, &control, &account)
+                .unwrap();
             drop(step);
             let mut cache = cache.into_inner();
             assert_eq!(cache.entries.len(), 18);
@@ -839,7 +787,7 @@ mod tests {
         let control = Control::default();
         {
             let plan = plan(&account);
-            let mut step = Step::new(&plan, false, &account);
+            let mut step = Step::new(&plan, &account);
             for index in 0..9 {
                 let key = index.to_string();
                 step.receive(
@@ -929,7 +877,7 @@ mod tests {
             let original = group_preparation::raw(&source);
             let cache = RefCell::new(Cache::new(&account));
             let before = account.snapshot().memory[MemoryKind::Workspace as usize].acquired;
-            let mut step = Step::new(&plan, false, &account);
+            let mut step = Step::new(&plan, &account);
             for _ in 0..2 {
                 step.receive(
                     EvaluatedSample {
@@ -947,13 +895,8 @@ mod tests {
                 .unwrap();
                 assert_eq!(group_preparation::raw(&source), original);
             }
-            step.finish_in_order(
-                options(),
-                Some(Preparation { cache: &cache }),
-                &control,
-                &account,
-            )
-            .unwrap();
+            step.finish_in_order(options(), Preparation { cache: &cache }, &control, &account)
+                .unwrap();
             let result = step.next(1000, &account).unwrap();
             assert_eq!(result.ordinal, 0);
             assert_eq!(result.source_time_ms, 1000);
@@ -1048,8 +991,8 @@ mod tests {
                             let source = labels(fields, &account);
                             let original = group_preparation::raw(&source);
                             let pointer = source.0.as_ptr();
-                            let mut owned = Step::new(&plan, false, &account);
-                            let mut borrowed = Step::new(&plan, false, &account);
+                            let mut owned = Step::new(&plan, &account);
+                            let mut borrowed = Step::new(&plan, &account);
                             for index in 0..9 {
                                 let id = index.to_string();
                                 let filler = labels(
@@ -1140,7 +1083,7 @@ mod tests {
                             {
                                 step.finish_in_order(
                                     options(),
-                                    Some(Preparation { cache }),
+                                    Preparation { cache },
                                     &control,
                                     &account,
                                 )
@@ -1183,7 +1126,6 @@ mod tests {
                             let right = borrowed_cache.borrow();
                             assert_eq!(left.entries.len(), right.entries.len());
                             for (left, right) in left.entries.iter().zip(right.entries.iter()) {
-                                assert_eq!(left.canonical, right.canonical);
                                 assert_eq!(
                                     group_preparation::raw(&left.labels),
                                     group_preparation::raw(&right.labels)
@@ -1203,7 +1145,7 @@ mod tests {
             let plan = plan(&account);
             let first = labels(&[(b"a", b"b\xffx\xffy")], &account);
             let second = labels(&[(b"a", b"b"), (b"x", b"y")], &account);
-            let mut step = Step::new(&plan, false, &account);
+            let mut step = Step::new(&plan, &account);
             for source in [&first, &second] {
                 step.receive(
                     borrowed_sample(source, OwnedValue::Float(7.0)),
@@ -1239,7 +1181,7 @@ mod tests {
                     },
                     &account,
                 );
-                let step = Step::new(&plan, false, &account);
+                let step = Step::new(&plan, &account);
                 let before = account.snapshot().work;
                 step.borrowed_group_labels(&source, b"7", &control, &account)
                     .map(drop)
@@ -1264,7 +1206,7 @@ mod tests {
                     );
                     let original = group_preparation::raw(&source);
                     let held = account.snapshot().memory[MemoryKind::Workspace as usize].current;
-                    let step = Step::new(&plan, false, &account);
+                    let step = Step::new(&plan, &account);
                     let outcome = crate::test_storage::interrupt_after_work(
                         &account,
                         &control,
@@ -1299,7 +1241,7 @@ mod tests {
         {
             let plan = plan(&account);
             let source = labels(&[], &account);
-            let mut complete = Step::new(&plan, false, &account);
+            let mut complete = Step::new(&plan, &account);
             let before = account.snapshot().work;
             complete
                 .receive(
@@ -1312,7 +1254,7 @@ mod tests {
             assert_eq!(complete.groups.len(), 1);
             assert!(complete.groups[0].labels.0.is_empty());
             drop(complete);
-            let mut step = Step::new(&plan, false, &account);
+            let mut step = Step::new(&plan, &account);
             let outcome =
                 crate::test_storage::interrupt_after_work(&account, &control, work, || {
                     step.receive(
@@ -1348,7 +1290,7 @@ mod tests {
                 };
                 let original = group_preparation::raw(&source);
                 let held = account.snapshot().memory[MemoryKind::Workspace as usize];
-                let mut step = Step::new(&plan, false, &account);
+                let mut step = Step::new(&plan, &account);
                 let before = account.snapshot().work;
                 let outcome =
                     crate::test_storage::interrupt_after_work(&account, &control, 4096, || {
@@ -1402,7 +1344,7 @@ mod tests {
         {
             let mut plan = plan(&account);
             plan.without = false;
-            let mut step = Step::new(&plan, false, &account);
+            let mut step = Step::new(&plan, &account);
             for index in 0..9 {
                 let id = index.to_string();
                 let source = labels(&[(b"id", id.as_bytes())], &account);
@@ -1490,7 +1432,7 @@ mod tests {
             // Removing the destination through without must not suppress its formatter error.
             drop(step);
             plan.without = true;
-            let mut step = Step::new(&plan, false, &account);
+            let mut step = Step::new(&plan, &account);
             let source = labels(&[(b"id", b"0")], &account);
             let value = OwnedValue::from_sample_checked(
                 SampleValueRef::FloatHistogram(histogram.as_ref()),

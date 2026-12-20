@@ -969,9 +969,7 @@ mod tests {
                                         ordinal: position * 2 + 42,
                                         drop_name: false,
                                         first_order: physical,
-                                        sources: 0..0,
                                         kinds: 1,
-                                        heads: Default::default(),
                                     });
                                 }
                                 rows
@@ -1052,9 +1050,7 @@ mod tests {
                         ordinal: 9 - position,
                         drop_name: false,
                         first_order: position,
-                        sources: 0..0,
                         kinds: 1,
-                        heads: Default::default(),
                     });
                 }
                 rows
@@ -1108,9 +1104,7 @@ mod tests {
                     ordinal: position,
                     drop_name: false,
                     first_order: position,
-                    sources: 0..0,
                     kinds: 1,
-                    heads: Default::default(),
                 });
             }
             rows

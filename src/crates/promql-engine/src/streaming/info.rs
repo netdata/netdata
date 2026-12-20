@@ -170,9 +170,7 @@ fn instant<Q: QueryProvider>(
             ordinal: sample.ordinal,
             drop_name: sample.drop_name,
             first_order: descriptors.len(),
-            sources: 0..0,
             kinds: sample.value.as_ref().kind_bit(),
-            heads: Default::default(),
         });
     }
     let prepared = run.scope.prepared;

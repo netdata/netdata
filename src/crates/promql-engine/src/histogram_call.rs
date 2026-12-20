@@ -185,14 +185,10 @@ pub(crate) struct Plan {
     rows: AccountedVec<Descriptor>,
     metadata: AccountedVec<Row>,
     groups: AccountedVec<Group>,
-    bindings: AccountedVec<Binding>,
     keys: AccountedVec<AccountedVec<u8>>,
     key_index: PositionIndex,
     native_pending: AccountedVec<NativePending>,
     native_pending_index: PositionIndex,
-    previous: Option<usize>,
-    ordered_streaming: bool,
-    classic_inputs: bool,
 }
 
 fn lookup_group(
@@ -231,19 +227,14 @@ impl Plan {
             rows: AccountedVec::new(account, MemoryKind::Workspace),
             metadata: AccountedVec::new(account, MemoryKind::Workspace),
             groups: AccountedVec::new(account, MemoryKind::Workspace),
-            bindings: AccountedVec::new(account, MemoryKind::Workspace),
             keys: AccountedVec::new(account, MemoryKind::Workspace),
             key_index: PositionIndex::new(account),
             native_pending: AccountedVec::new(account, MemoryKind::Workspace),
             native_pending_index: PositionIndex::new(account),
-            previous: None,
-            ordered_streaming: false,
-            classic_inputs: false,
         };
         if rows.is_empty() {
             control.check()?;
         } else {
-            result.classic_inputs = true;
             result.append_rows(rows, control, account)?;
         }
         Ok(result)
@@ -388,12 +379,6 @@ impl Plan {
                     }
                 }
             }
-            self.classic_inputs &= row.kinds == 1
-                && !row.heads.multiple()
-                && self.previous.is_none_or(|ordinal| ordinal < row.ordinal)
-                && bound.is_some()
-                && group.is_some();
-            self.previous = Some(row.ordinal);
             self.metadata.push(Row {
                 bound,
                 group,
@@ -414,9 +399,6 @@ impl Plan {
         Ok(())
     }
 
-    pub(crate) fn streams_ordered(&self) -> bool {
-        self.ordered_streaming
-    }
     fn ordinal_position(
         &self,
         ordinal: usize,
@@ -511,7 +493,6 @@ impl Cache {
 }
 #[derive(Clone, Copy)]
 pub(crate) struct Preparation<'a> {
-    pub(crate) node: NodeId,
     pub(crate) cache: &'a RefCell<Cache>,
 }
 #[derive(Clone, Copy)]
@@ -593,15 +574,11 @@ pub(crate) struct Step<'a> {
     notes: Option<AnnotationBuilder>,
     seen: AccountedVec<u64>,
     duplicate: bool,
-    selected: Option<&'a [usize]>,
-    emit_labels: bool,
 }
 impl<'a> Step<'a> {
-    pub(crate) fn new(
+    pub(crate) fn new_current(
         plan: &'a Plan,
         arguments: Arguments<'a>,
-        logical: bool,
-        selected: Option<&'a [usize]>,
         account: &QueryAccounting,
     ) -> Self {
         let phase = if matches!(arguments.function, Function::Quantiles) {
@@ -627,22 +604,10 @@ impl<'a> Step<'a> {
             pending: None,
             pending_samples: None,
             parameter_samples: std::array::from_fn(|_| None),
-            notes: logical.then(|| AnnotationBuilder::new(account)),
+            notes: Some(AnnotationBuilder::new(account)),
             seen: AccountedVec::new(account, MemoryKind::Workspace),
             duplicate: false,
-            selected,
-            emit_labels: true,
         }
-    }
-
-    pub(crate) fn new_current(
-        plan: &'a Plan,
-        arguments: Arguments<'a>,
-        account: &QueryAccounting,
-    ) -> Self {
-        let mut step = Self::new(plan, arguments, true, None, account);
-        step.emit_labels = false;
-        step
     }
 
     pub(crate) fn receive(
@@ -688,7 +653,7 @@ impl<'a> Step<'a> {
     fn begin(
         &mut self,
         options: EvaluationOptions,
-        preparation: Option<Preparation<'a>>,
+        preparation: Preparation<'a>,
         query: &[u8],
         control: &Control,
         account: &QueryAccounting,
@@ -752,7 +717,7 @@ impl<'a> Step<'a> {
                 continue;
             }
             let mut dropped = false;
-            if let Some(preparation) = preparation {
+            {
                 let mut cache = preparation.cache.borrow_mut();
                 let mut found = None;
                 for (index, entry) in cache.live.iter().enumerate() {
@@ -818,7 +783,7 @@ impl<'a> Step<'a> {
                 self.groups[position].skip = true;
                 skipped += 1;
                 active.skip = true;
-                if let Some(preparation) = preparation {
+                {
                     let mut cache = preparation.cache.borrow_mut();
                     for index in 0..cache.live.len() {
                         control.check()?;
@@ -982,79 +947,36 @@ impl<'a> Step<'a> {
     }
     fn choose(
         &mut self,
-        logical: bool,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<bool, Interrupted> {
-        if logical || matches!(self.arguments.function, Function::Quantiles) {
-            loop {
-                while self.position < self.active.len() + self.groups.len() {
-                    control.check()?;
-                    account.work(1);
-                    let position = self.position;
-                    self.position += 1;
-                    if let Some(active) = self.active.get(position) {
-                        if active.kind == 2 && !active.skip {
-                            self.choice = Some(BindingKey::Native(active.row));
-                            return Ok(true);
-                        }
-                    } else {
-                        let group = &self.groups[position - self.active.len()];
-                        if !group.skip {
-                            self.choice = Some(BindingKey::Classic(group.group));
-                            return Ok(true);
-                        }
-                    }
-                }
-                if !matches!(self.arguments.function, Function::Quantiles)
-                    || self.quantile + 1 == self.arguments.scalar_count
-                {
-                    break;
-                }
-                self.quantile += 1;
-                self.position = 0;
-                self.enumerate_groups(control, account)?;
-            }
-        } else {
-            // Unwrapped single-step calls expose this frozen native-first order to parents.
-            while let Some(binding) = self.plan.bindings.get(self.position) {
+        loop {
+            while self.position < self.active.len() + self.groups.len() {
                 control.check()?;
                 account.work(1);
-                let ordinal = self.position;
+                let position = self.position;
                 self.position += 1;
-                if let Some(selected) = self.selected {
-                    let mut accepted = false;
-                    for selected in selected {
-                        control.check()?;
-                        account.work(1);
-                        accepted |= *selected == ordinal;
+                if let Some(active) = self.active.get(position) {
+                    if active.kind == 2 && !active.skip {
+                        self.choice = Some(BindingKey::Native(active.row));
+                        return Ok(true);
                     }
-                    if !accepted {
-                        continue;
+                } else {
+                    let group = &self.groups[position - self.active.len()];
+                    if !group.skip {
+                        self.choice = Some(BindingKey::Classic(group.group));
+                        return Ok(true);
                     }
-                }
-                let mut present = false;
-                match binding.key {
-                    BindingKey::Native(row) => {
-                        for active in &*self.active {
-                            control.check()?;
-                            account.work(1);
-                            present |= active.kind == 2 && active.row == row && !active.skip;
-                        }
-                    }
-                    BindingKey::Classic(group) => {
-                        for active in &*self.groups {
-                            control.check()?;
-                            account.work(1);
-                            present |= active.group == group && !active.skip;
-                        }
-                    }
-                }
-                if present {
-                    self.choice = Some(binding.key);
-                    return Ok(true);
                 }
             }
+            if !matches!(self.arguments.function, Function::Quantiles)
+                || self.quantile + 1 == self.arguments.scalar_count
+            {
+                break;
+            }
+            self.quantile += 1;
+            self.position = 0;
+            self.enumerate_groups(control, account)?;
         }
         Ok(false)
     }
@@ -1143,14 +1065,14 @@ impl<'a> Step<'a> {
         value: f64,
         samples: Option<crate::statistics::OwnedSamples>,
         options: EvaluationOptions,
-        preparation: Option<Preparation<'a>>,
+        preparation: Preparation<'a>,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<EvaluatedSample<'a>, EvaluationError> {
         let key = self.choice.expect("chosen histogram");
         // Delayed instant parents may consume repeated labels before final cleanup.
         let occurrence = self.occurrence(control, account)?;
-        let (ordinal, labels) = if let Some(preparation) = preparation {
+        let (ordinal, labels) = {
             let mut cache = preparation.cache.borrow_mut();
             let mut found = None;
             for (position, entry) in cache.bindings.iter().enumerate() {
@@ -1173,78 +1095,24 @@ impl<'a> Step<'a> {
                 });
                 ordinal
             };
-            let labels = if self.emit_labels {
-                cache.bindings[ordinal].labels.copy_checked(
-                    account,
-                    MemoryKind::Workspace,
-                    control,
-                )?
-            } else {
-                OwnedLabels::new(account, MemoryKind::Workspace)
-            };
-            (ordinal, labels)
-        } else {
-            let mut found = None;
-            if matches!(self.arguments.function, Function::Quantiles) {
-                for (position, entry) in self.plan.bindings.iter().enumerate() {
-                    control.check()?;
-                    account.work(1);
-                    if self.binding_matches(entry, key, occurrence, control, account)? {
-                        found = Some(position);
-                        break;
-                    }
-                }
-            } else {
-                // Single-quantile selection already advanced past this frozen binding.
-                control.check()?;
-                account.work(1);
-                if let Some(ordinal) = self.position.checked_sub(1)
-                    && let Some(entry) = self.plan.bindings.get(ordinal)
-                    && self.binding_matches(entry, key, occurrence, control, account)?
-                {
-                    found = Some(ordinal);
-                }
-            }
-            let ordinal = found.ok_or(EvaluationError::Invalid(
-                "frozen histogram label binding is missing",
-            ))?;
-            let labels = if self.emit_labels {
-                self.plan.bindings[ordinal].labels.copy_checked(
-                    account,
-                    MemoryKind::Workspace,
-                    control,
-                )?
-            } else {
-                OwnedLabels::new(account, MemoryKind::Workspace)
-            };
-            (ordinal, labels)
+            (ordinal, OwnedLabels::new(account, MemoryKind::Workspace))
         };
-        if preparation.is_none() && self.plan.streams_ordered() {
-            // Hash-merged output certification proves distinct frozen binding hashes.
+        let hash = {
+            let cache = preparation.cache.borrow();
+            label_hash::full(
+                cache
+                    .binding_labels(ordinal)
+                    .expect("current histogram binding"),
+                control,
+                account,
+            )?
+        };
+        for previous in &*self.seen {
             control.check()?;
-        } else {
-            let hash = if self.emit_labels {
-                label_hash::full(&labels, control, account)?
-            } else {
-                let cache = preparation
-                    .expect("current histogram preparation")
-                    .cache
-                    .borrow();
-                label_hash::full(
-                    cache
-                        .binding_labels(ordinal)
-                        .expect("current histogram binding"),
-                    control,
-                    account,
-                )?
-            };
-            for previous in &*self.seen {
-                control.check()?;
-                account.work(1);
-                self.duplicate |= *previous == hash;
-            }
-            self.seen.push(hash);
+            account.work(1);
+            self.duplicate |= *previous == hash;
         }
+        self.seen.push(hash);
         self.phase = Phase::Choose;
         Ok(EvaluatedSample {
             ordinal,
@@ -1260,7 +1128,7 @@ impl<'a> Step<'a> {
     }
     fn drop_live(
         &mut self,
-        preparation: Option<Preparation<'a>>,
+        preparation: Preparation<'a>,
         options: EvaluationOptions,
         control: &Control,
         account: &QueryAccounting,
@@ -1276,14 +1144,12 @@ impl<'a> Step<'a> {
                     break;
                 }
             }
-            if let Some(preparation) = preparation {
-                for entry in &mut *preparation.cache.borrow_mut().live {
-                    control.check()?;
-                    account.work(1);
-                    if entry.group == group {
-                        entry.dropped = true;
-                        break;
-                    }
+            for entry in &mut *preparation.cache.borrow_mut().live {
+                control.check()?;
+                account.work(1);
+                if entry.group == group {
+                    entry.dropped = true;
+                    break;
                 }
             }
         }
@@ -1291,14 +1157,12 @@ impl<'a> Step<'a> {
     }
     pub(crate) fn advance(
         &mut self,
-        node: NodeId,
         options: EvaluationOptions,
-        preparation: Option<Preparation<'a>>,
+        preparation: Preparation<'a>,
         query: &[u8],
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Action<'a>, EvaluationError> {
-        let preparation = preparation.filter(|value| value.node == node);
         loop {
             control.check()?;
             account.work(1);
@@ -1337,7 +1201,7 @@ impl<'a> Step<'a> {
                 }
                 Phase::Begin => self.begin(options, preparation, query, control, account)?,
                 Phase::Choose => {
-                    if !self.choose(preparation.is_some(), control, account)? {
+                    if !self.choose(control, account)? {
                         self.phase = Phase::Finished;
                         continue;
                     }
@@ -1648,7 +1512,7 @@ fn compare_stored(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{accounting::EngineAccounting, evaluator_roster::HeadSummary};
+    use crate::accounting::EngineAccounting;
 
     type Labels<'a> = &'a [(&'a [u8], &'a [u8])];
     type Spec<'a> = (u8, Labels<'a>, Option<usize>, Option<usize>);
@@ -1672,9 +1536,7 @@ mod tests {
             hash: 0,
             drop_name: false,
             first_order: position,
-            sources: position..position + 1,
             kinds,
-            heads: HeadSummary::default(),
         });
     }
 
@@ -2024,11 +1886,8 @@ mod tests {
                 kind: 2,
                 skip: false,
             });
-            assert!(step.choose(true, &control, &query).unwrap());
-            let preparation = Some(Preparation {
-                node: NodeId(0),
-                cache: &cache,
-            });
+            assert!(step.choose(&control, &query).unwrap());
+            let preparation = Preparation { cache: &cache };
             let before = query.snapshot().work;
             if budget == 0 {
                 let sample = step
@@ -2104,10 +1963,7 @@ mod tests {
             let before = account.snapshot().work;
             step.begin(
                 distribution_options(),
-                Some(Preparation {
-                    node: NodeId(0),
-                    cache: &cache,
-                }),
+                Preparation { cache: &cache },
                 b"",
                 &control,
                 &account,
@@ -2224,10 +2080,7 @@ mod tests {
         }
         step.begin(
             distribution_options(),
-            Some(Preparation {
-                node: NodeId(0),
-                cache: &cache,
-            }),
+            Preparation { cache: &cache },
             b"",
             &control,
             &account,
@@ -2323,10 +2176,7 @@ mod tests {
             let before = account.snapshot().work;
             step.begin(
                 distribution_options(),
-                Some(Preparation {
-                    node: NodeId(0),
-                    cache: &cache,
-                }),
+                Preparation { cache: &cache },
                 b"",
                 &control,
                 &account,
@@ -2370,10 +2220,7 @@ mod tests {
                     crate::test_storage::interrupt_after_work(&account, &control, budget, || {
                         step.begin(
                             distribution_options(),
-                            Some(Preparation {
-                                node: NodeId(0),
-                                cache: &cache,
-                            }),
+                            Preparation { cache: &cache },
                             b"",
                             &control,
                             &account,
@@ -2410,10 +2257,7 @@ mod tests {
         assert!(matches!(
             step.begin(
                 distribution_options(),
-                Some(Preparation {
-                    node: NodeId(0),
-                    cache: &cache,
-                }),
+                Preparation { cache: &cache },
                 b"",
                 &control,
                 &account,

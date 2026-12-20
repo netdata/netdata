@@ -210,9 +210,7 @@ impl<C: VectorCursor> Range<C> {
             hash,
             drop_name,
             first_order: position,
-            sources: 0..0,
             kinds: 0,
-            heads: Default::default(),
         });
         self.plan.base_owners.push(owner);
         for (i, row) in self.plan.rows.iter().enumerate() {

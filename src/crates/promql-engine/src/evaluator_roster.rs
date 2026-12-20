@@ -19,9 +19,7 @@ pub(crate) struct Descriptor {
     pub(crate) hash: u64,
     pub(crate) drop_name: bool,
     pub(crate) first_order: usize,
-    pub(crate) sources: std::ops::Range<usize>,
     pub(crate) kinds: u8,
-    pub(crate) heads: HeadSummary,
 }
 
 impl Descriptor {
@@ -34,9 +32,7 @@ impl Descriptor {
             hash: 0,
             drop_name: false,
             first_order: ordinal,
-            sources: 0..0,
             kinds: Self::UNAVAILABLE,
-            heads: HeadSummary::default(),
         }
     }
 
@@ -44,10 +40,6 @@ impl Descriptor {
         self.kinds != Self::UNAVAILABLE
     }
 }
-
-#[cfg(test)]
-#[derive(Clone, Copy, Default)]
-pub(crate) struct PointCounts([u8; 2]);
 
 pub(crate) struct MergeGuard {
     hashes: AccountedVec<u64>,
@@ -97,46 +89,6 @@ impl MergeGuard {
             }
         }
         Ok(false)
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-pub(crate) struct HeadSummary {
-    times: [i64; 3],
-    present: u8,
-}
-impl HeadSummary {
-    fn time(self, index: usize) -> Option<i64> {
-        (self.present & (1 << index) != 0).then_some(self.times[index])
-    }
-    #[cfg(test)]
-    fn record(&mut self, index: usize, time_ms: i64) {
-        self.times[index] = self.time(index).map_or(time_ms, |prior| prior.min(time_ms));
-        self.present |= 1 << index;
-    }
-    #[cfg(test)]
-    pub(crate) fn note(&mut self, counts: PointCounts, time_ms: i64) {
-        if counts.0[0] == 2 {
-            self.record(0, time_ms);
-        }
-        if counts.0[1] == 2 {
-            self.record(1, time_ms);
-        }
-        if counts.0[0] != 0 && counts.0[1] != 0 {
-            self.record(2, time_ms);
-        }
-    }
-    pub(crate) fn multiple(self) -> bool {
-        self.present != 0
-    }
-    pub(crate) fn accepts(self, kind: u8, time_ms: i64) -> bool {
-        if kind == 1 {
-            return self.time(0).is_none_or(|duplicate| time_ms <= duplicate);
-        }
-        self.time(1).is_none_or(|duplicate| time_ms <= duplicate)
-            && self.time(2).is_none_or(|collision| {
-                self.time(0).is_some_and(|duplicate| duplicate < collision) || time_ms < collision
-            })
     }
 }
 
@@ -342,7 +294,6 @@ pub(crate) fn group_position<T>(
 mod tests {
     use super::*;
     use crate::accounting::EngineAccounting;
-    use std::collections::VecDeque;
     #[test]
     fn grouping_keeps_raw_empty_keys_and_first_hash_match() {
         let account = EngineAccounting::default().query();
@@ -817,47 +768,6 @@ mod tests {
             account.snapshot().assert_memory_released();
             drop(account);
             engine.snapshot().assert_memory_released();
-        }
-    }
-
-    #[test]
-    fn compact_heads_match_source_destructive_heads_for_every_four_step_multiplicity() {
-        // Pinned engine.go nextValues keeps an unmatched old head rather than skipping it.
-        for mut encoding in 0..9usize.pow(4) {
-            let mut counts = [PointCounts::default(); 4];
-            let mut floats = VecDeque::new();
-            let mut histograms = VecDeque::new();
-            let mut summary = HeadSummary::default();
-            for (time, count) in counts.iter_mut().enumerate() {
-                *count = PointCounts([(encoding % 3) as u8, ((encoding / 3) % 3) as u8]);
-                encoding /= 9;
-                for _ in 0..count.0[0] {
-                    floats.push_back(time);
-                }
-                for _ in 0..count.0[1] {
-                    histograms.push_back(time);
-                }
-                summary.note(*count, time as i64);
-            }
-            for (time, count) in counts.into_iter().enumerate() {
-                let expected = if floats.front() == Some(&time) {
-                    floats.pop_front();
-                    Some(1)
-                } else if histograms.front() == Some(&time) {
-                    histograms.pop_front();
-                    Some(2)
-                } else {
-                    None
-                };
-                let actual = if count.0[0] > 0 && summary.accepts(1, time as i64) {
-                    Some(1)
-                } else if count.0[1] > 0 && summary.accepts(2, time as i64) {
-                    Some(2)
-                } else {
-                    None
-                };
-                assert_eq!(actual, expected);
-            }
         }
     }
 

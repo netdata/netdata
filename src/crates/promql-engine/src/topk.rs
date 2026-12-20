@@ -16,13 +16,8 @@ use crate::{
     label_hash, numerical,
     position_index::PositionIndex,
     result::OwnedValue,
-    sample_labels::SampleLabels,
     shared::Strong,
     storage::{Control, Interrupted},
-};
-use std::{
-    cell::RefCell,
-    sync::atomic::{AtomicBool, Ordering},
 };
 
 fn sample_offset(hash: u64) -> f64 {
@@ -52,7 +47,6 @@ pub(crate) fn is_selection(expression: &Expr) -> bool {
 
 pub(crate) struct Parameters {
     constant: bool,
-    value: f64,
     minimum: f64,
     maximum: f64,
     nan: bool,
@@ -97,7 +91,6 @@ impl Parameters {
     pub(crate) fn new(constant: bool) -> Self {
         Self {
             constant,
-            value: 0.0,
             minimum: f64::MAX,
             maximum: -f64::MAX,
             nan: false,
@@ -110,7 +103,6 @@ impl Parameters {
             crate::statistics::OwnedSamples::new(account, if self.constant { 3 } else { 2 })
         });
         if self.constant {
-            self.value = value;
             self.minimum = value;
             self.maximum = value;
         } else {
@@ -119,9 +111,6 @@ impl Parameters {
         }
         self.nan |= value.is_nan();
         self.present = true;
-    }
-    pub(crate) fn fixed_value(&self) -> Option<f64> {
-        self.constant.then_some(self.value)
     }
     pub(crate) fn add_quantile_annotations(
         &self,
@@ -215,46 +204,26 @@ impl Parameters {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Canonical {
-    ordinal: usize,
-    representative: usize,
-}
 struct Binding {
     group: usize,
-    canonical: Option<Canonical>,
 }
 pub(crate) struct Plan {
     operator: TokenKind,
-    parameters: Parameters,
-    productive: bool,
     inputs: AccountedVec<Descriptor>,
     bindings: AccountedVec<Binding>,
     groups: usize,
     hashes: AccountedVec<u64>,
     index: PositionIndex,
-    projected_rows: Option<usize>,
-    emit_certified: bool,
-    cache: RefCell<Option<Strong<Snapshot>>>,
 }
 impl Plan {
-    pub(crate) fn new(
-        operator: TokenKind,
-        parameters: Parameters,
-        account: &QueryAccounting,
-    ) -> Self {
+    pub(crate) fn new(operator: TokenKind, account: &QueryAccounting) -> Self {
         Self {
             operator,
-            parameters,
-            productive: false,
             inputs: AccountedVec::new(account, MemoryKind::Workspace),
             bindings: AccountedVec::new(account, MemoryKind::Workspace),
             groups: 0,
             hashes: AccountedVec::new(account, MemoryKind::Workspace),
             index: PositionIndex::new(account),
-            projected_rows: None,
-            emit_certified: false,
-            cache: RefCell::new(None),
         }
     }
     pub(crate) fn input_count(&self) -> usize {
@@ -274,13 +243,7 @@ impl Plan {
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
         self.clear_prepared(account);
-        let result = (|| {
-            self.append_rows(rows, expression, node, control, account)?;
-            // Current-tick callers validate after the body has completed, preserving the source's
-            // late-body error priority.
-            self.productive = true;
-            Ok(())
-        })();
+        let result = self.append_rows(rows, expression, node, control, account);
         if result.is_err() {
             self.clear_prepared(account);
         }
@@ -306,10 +269,7 @@ impl Plan {
             account.work(1);
             if !row.available() {
                 self.inputs.push(row);
-                self.bindings.push(Binding {
-                    group: usize::MAX,
-                    canonical: None,
-                });
+                self.bindings.push(Binding { group: usize::MAX });
                 continue;
             }
             let hash = group_hash(&row.labels, grouping.as_deref(), *without, control, account)?;
@@ -333,10 +293,7 @@ impl Plan {
                 position
             };
             self.inputs.push(row);
-            self.bindings.push(Binding {
-                group,
-                canonical: None,
-            });
+            self.bindings.push(Binding { group });
         }
         self.groups = self.hashes.len();
         Ok(())
@@ -348,10 +305,6 @@ impl Plan {
         self.hashes = AccountedVec::new(account, MemoryKind::Workspace);
         self.groups = 0;
         self.index = PositionIndex::new(account);
-        self.productive = false;
-        self.projected_rows = None;
-        self.emit_certified = false;
-        *self.cache.get_mut() = None;
     }
 
     pub(crate) fn append_current_rows(
@@ -366,40 +319,16 @@ impl Plan {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Key {
-    time: i64,
-    start: i64,
-    end: i64,
-    step: i64,
-    position: i64,
-}
-impl From<(EvaluationOptions, i64)> for Key {
-    fn from((options, position): (EvaluationOptions, i64)) -> Self {
-        Self {
-            time: options.time_ms,
-            start: options.start_ms,
-            end: options.end_ms,
-            step: options.step_ms,
-            position,
-        }
-    }
-}
 struct Heap {
     indices: AccountedVec<usize>,
 }
 struct Snapshot {
     _parameter_samples: Option<crate::statistics::OwnedSamples>,
-    key: Key,
-    k: usize,
-    parameter: f64,
     heaps: AccountedVec<Heap>,
     ignored: bool,
-    emitted: AtomicBool,
 }
 #[derive(Clone, Copy)]
 enum Stage {
-    Parameter,
     Scan,
     Root,
     Program,
@@ -425,24 +354,16 @@ enum Pending {
 }
 pub(crate) enum Action<'a> {
     Continue,
-    Child {
-        parameter: bool,
-        ordinal: Option<&'a usize>,
-    },
+    Child { ordinal: Option<&'a usize> },
     Sample(EvaluatedSample<'a>),
     Done(Option<AnnotationKind>),
 }
 pub(crate) struct Step<'a> {
     plan: &'a Plan,
     options: EvaluationOptions,
-    step_index: i64,
     stage: Stage,
-    project: bool,
-    vector: bool,
-    canonical_rows: Option<&'a [Descriptor]>,
     heaps: AccountedVec<Heap>,
     snapshot: Option<Strong<Snapshot>>,
-    retain_snapshot: bool,
     k: usize,
     parameter: f64,
     input: usize,
@@ -459,51 +380,24 @@ pub(crate) struct Step<'a> {
     comparison: Option<Comparison>,
     reply: Option<bool>,
     ignored: bool,
-    emit_row: usize,
     emit_group: usize,
     emit_position: usize,
     emitted: Option<EvaluatedSample<'a>>,
 }
 impl<'a> Step<'a> {
-    pub(crate) fn new(
+    pub(crate) fn new_current(
         plan: &'a Plan,
         options: EvaluationOptions,
-        step_index: i64,
-        project: bool,
-        vector: bool,
-        canonical_rows: Option<&'a [Descriptor]>,
+        parameter: f64,
         account: &QueryAccounting,
     ) -> Self {
-        let snapshot = {
-            let cache = plan.cache.borrow();
-            cache
-                .as_ref()
-                .filter(|snapshot| snapshot.key == Key::from((options, step_index)))
-                .cloned()
-        };
-        let (stage, parameter) = if !plan.productive {
-            (Stage::Done, 0.0)
-        } else if let Some(snapshot) = &snapshot {
-            (Stage::Emit, snapshot.parameter)
-        } else if plan.parameters.constant {
-            (Stage::Scan, plan.parameters.value)
-        } else {
-            (Stage::Parameter, 0.0)
-        };
-        let k = snapshot
-            .as_ref()
-            .map_or_else(|| Self::capacity(plan, parameter), |snapshot| snapshot.k);
+        // The caller supplies this tick's already validated parameter and owns all current values.
         Self {
             plan,
             options,
-            step_index,
-            stage,
-            project,
-            vector,
-            canonical_rows,
-            snapshot,
-            retain_snapshot: true,
-            k,
+            stage: Stage::Scan,
+            snapshot: None,
+            k: Self::capacity(plan, parameter),
             parameter,
             heaps: AccountedVec::new(account, MemoryKind::Workspace),
             input: 0,
@@ -512,8 +406,7 @@ impl<'a> Step<'a> {
             expected: None,
             pending: Pending::Empty,
             pending_samples: None,
-            parameter_samples: (!matches!(stage, Stage::Parameter | Stage::Done))
-                .then(|| crate::statistics::OwnedSamples::new(account, 1)),
+            parameter_samples: Some(crate::statistics::OwnedSamples::new(account, 1)),
             candidate: 0.0,
             candidate_samples: None,
             program: None,
@@ -521,28 +414,10 @@ impl<'a> Step<'a> {
             comparison: None,
             reply: None,
             ignored: false,
-            emit_row: 0,
             emit_group: 0,
             emit_position: 0,
             emitted: None,
         }
-    }
-    pub(crate) fn new_current(
-        plan: &'a Plan,
-        options: EvaluationOptions,
-        step_index: i64,
-        parameter: f64,
-        account: &QueryAccounting,
-    ) -> Self {
-        let mut step = Self::new(plan, options, step_index, false, false, None, account);
-        // The caller supplies this tick's already validated parameter and owns all current values.
-        step.snapshot = None;
-        step.retain_snapshot = false;
-        step.stage = Stage::Scan;
-        step.parameter = parameter;
-        step.k = Self::capacity(plan, parameter);
-        step.parameter_samples = Some(crate::statistics::OwnedSamples::new(account, 1));
-        step
     }
 
     fn capacity(plan: &Plan, parameter: f64) -> usize {
@@ -568,7 +443,6 @@ impl<'a> Step<'a> {
         self.pending = Pending::Empty;
         self.pending_samples = None;
         Action::Child {
-            parameter: false,
             ordinal: Some(&self.plan.inputs[input].ordinal),
         }
     }
@@ -636,26 +510,17 @@ impl<'a> Step<'a> {
                     .parameter_samples
                     .as_ref()
                     .map(|_| crate::statistics::OwnedSamples::new(account, 1)),
-                key: (self.options, self.step_index).into(),
-                k: self.k,
-                parameter: self.parameter,
                 heaps,
                 ignored: self.ignored,
-                emitted: AtomicBool::new(false),
             },
             Some(&AllocationContext::new(account, MemoryKind::Workspace)),
         );
-        if self.retain_snapshot {
-            *self.plan.cache.borrow_mut() = Some(snapshot.clone());
-        }
         self.snapshot = Some(snapshot);
         self.stage = Stage::Emit;
         Ok(())
     }
     fn next_winner(
         &mut self,
-        target: Option<usize>,
-        sources: Option<&[usize]>,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Option<usize>, Interrupted> {
@@ -663,59 +528,10 @@ impl<'a> Step<'a> {
             .snapshot
             .as_ref()
             .expect("completed selection snapshot");
-        let target = target.filter(|_| {
-            self.plan.emit_certified
-                && self.project
-                && self.vector
-                && snapshot.emitted.load(Ordering::Relaxed)
-        });
-        if let Some(target) = target
-            && self.emit_row < target
-        {
-            self.emit_row = target;
-            self.emit_group = 0;
-            self.emit_position = 0;
-        }
-        let target_group = if target == Some(self.emit_row) {
-            sources.and_then(|sources| {
-                account.work(1);
-                self.canonical_rows
-                    .and_then(|rows| rows.get(self.emit_row))
-                    .and_then(|row| sources.get(row.sources.start))
-                    .and_then(|&input| self.plan.bindings.get(input))
-                    .map(|binding| binding.group)
-            })
-        } else {
-            None
-        };
-        if let Some(group) = target_group
-            && self.emit_group < group
-        {
-            self.emit_group = group;
-            self.emit_position = 0;
-        }
         loop {
             control.check()?;
             account.work(1);
-            if target_group.is_some_and(|group| self.emit_group > group) {
-                return Ok(None);
-            }
-            if target.is_some_and(|target| self.emit_row > target) {
-                return Ok(None);
-            }
-            if self.project
-                && let Some(rows) = self.plan.projected_rows
-                && self.emit_row >= rows
-            {
-                return Ok(None);
-            }
             let Some(heap) = snapshot.heaps.get(self.emit_group) else {
-                if self.project && self.plan.projected_rows.is_some() {
-                    self.emit_row += 1;
-                    self.emit_group = 0;
-                    self.emit_position = 0;
-                    continue;
-                }
                 return Ok(None);
             };
             let Some(&input) = heap.indices.get(self.emit_position) else {
@@ -724,39 +540,20 @@ impl<'a> Step<'a> {
                 continue;
             };
             self.emit_position += 1;
-            if self.project && self.plan.projected_rows.is_some() {
-                let canonical = self.plan.bindings[input]
-                    .canonical
-                    .expect("productive canonical binding");
-                if canonical.ordinal != self.emit_row {
-                    continue;
-                }
-            }
             return Ok(Some(input));
         }
     }
     pub(crate) fn advance(
         &mut self,
-        target: Option<usize>,
-        sources: Option<&[usize]>,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Action<'a>, EvaluationError> {
         let count = self.plan.inputs.len();
-        self.advance_in_order(
-            target,
-            sources,
-            count,
-            |position| position,
-            control,
-            account,
-        )
+        self.advance_in_order(count, |position| position, control, account)
     }
 
     pub(crate) fn advance_in_order(
         &mut self,
-        target: Option<usize>,
-        sources: Option<&[usize]>,
         count: usize,
         ordinal: impl Fn(usize) -> usize,
         control: &Control,
@@ -765,21 +562,6 @@ impl<'a> Step<'a> {
         control.check()?;
         account.work(1);
         match self.stage {
-            Stage::Parameter => {
-                if !self.waiting {
-                    self.waiting = true;
-                    self.expected = None;
-                    return Ok(Action::Child {
-                        parameter: true,
-                        ordinal: None,
-                    });
-                }
-                self.waiting = false;
-                self.parameter = self.float()?;
-                self.parameter_samples = self.pending_samples.take();
-                self.k = Self::capacity(self.plan, self.parameter);
-                self.stage = Stage::Scan;
-            }
             Stage::Scan => {
                 if self.k == 0 {
                     self.publish(control, account)?;
@@ -976,51 +758,17 @@ impl<'a> Step<'a> {
                         ));
                     }
                     sample.ordinal = input;
-                    if self.project
-                        && let Some(canonical) = self.plan.bindings[input].canonical
-                    {
-                        if self.vector {
-                            let kind = if matches!(sample.value, OwnedValue::Float(_)) {
-                                1
-                            } else {
-                                2
-                            };
-                            if !self
-                                .canonical_rows
-                                .expect("frozen canonical selection rows")[canonical.ordinal]
-                                .heads
-                                .accepts(kind, self.options.time_ms)
-                            {
-                                return Ok(Action::Continue);
-                            }
-                            self.emit_row += 1;
-                            self.emit_group = 0;
-                            self.emit_position = 0;
-                        }
-                        let representative = &self.plan.inputs[canonical.representative];
-                        sample.ordinal = canonical.ordinal;
-                        control.check()?;
-                        sample.labels = SampleLabels::Borrowed(&representative.labels);
-                        sample.drop_name = representative.drop_name;
-                    }
                     sample.source_time_ms = self.options.time_ms;
                     sample.source_start_time_ms = 0;
                     return Ok(Action::Sample(sample));
                 }
-                let Some(input) = self.next_winner(target, sources, control, account)? else {
+                let Some(input) = self.next_winner(control, account)? else {
                     self.stage = Stage::Done;
                     return Ok(Action::Continue);
                 };
                 return Ok(self.request(input));
             }
             Stage::Done => {
-                if self.plan.emit_certified && self.project && self.vector {
-                    control.check()?;
-                    if let Some(snapshot) = &self.snapshot {
-                        // A cached selection alone does not validate its full delivery.
-                        snapshot.emitted.store(true, Ordering::Relaxed);
-                    }
-                }
                 let ignored = self
                     .snapshot
                     .as_ref()
@@ -1109,7 +857,7 @@ mod emission_tests {
                 assert_ne!(fixture::raw(&rows[0].labels), fixture::raw(&rows[1].labels));
                 assert_eq!(rows[0].hash, 0x9c71_0b2e_3747_e3bd);
             }
-            let mut plan = Plan::new(operator, Parameters::new(true), account);
+            let mut plan = Plan::new(operator, account);
             plan.prepare_current_rows(rows, &expression, expression.root, &control, account)
                 .unwrap();
             Self { plan, parameter }
@@ -1195,7 +943,7 @@ mod emission_tests {
             row.ordinal = 1 + 3 * input;
             row.kinds = 1;
         }
-        let mut plan = Plan::new(operator, Parameters::new(true), account);
+        let mut plan = Plan::new(operator, account);
         plan.prepare_current_rows(rows, &expression, expression.root, &control, account)
             .unwrap();
         plan
@@ -1221,10 +969,9 @@ mod emission_tests {
         let mut output = Vec::new();
         let mut requests = Vec::new();
         for _ in 0..100_000 {
-            match step.advance(None, None, &control, account).unwrap() {
+            match step.advance(&control, account).unwrap() {
                 Action::Continue => (),
-                Action::Child { parameter, ordinal } => {
-                    assert!(!parameter);
+                Action::Child { ordinal } => {
                     let input = step
                         .plan
                         .inputs
@@ -1307,13 +1054,7 @@ mod emission_tests {
                         [(0, 10.0), (0, 20.0), (1000, 30.0)].into_iter().enumerate()
                     {
                         let before = account.snapshot().work;
-                        let mut step = Step::new_current(
-                            &plan,
-                            options(clock),
-                            clock / 1000,
-                            k as f64,
-                            &account,
-                        );
+                        let mut step = Step::new_current(&plan, options(clock), k as f64, &account);
                         let delivery = grouped_delivery(&mut step, offset, &account);
                         drop(step);
                         work.push(account.snapshot().work - before);
@@ -1395,13 +1136,7 @@ mod emission_tests {
     ) -> Collected<'a> {
         let control = Control::default();
         let plan = &fixture.plan;
-        let mut step = Step::new_current(
-            plan,
-            options(clock),
-            clock / 1000,
-            fixture.parameter,
-            account,
-        );
+        let mut step = Step::new_current(plan, options(clock), fixture.parameter, account);
         let mut collected = Collected {
             samples: vec![],
             acquired: 0,
@@ -1411,10 +1146,9 @@ mod emission_tests {
         loop {
             let input = step.expected;
             let before = account.snapshot();
-            match step.advance(None, None, &control, account).unwrap() {
+            match step.advance(&control, account).unwrap() {
                 Action::Continue => (),
-                Action::Child { parameter, ordinal } => {
-                    assert!(!parameter);
+                Action::Child { ordinal } => {
                     let index = plan
                         .inputs
                         .iter()
@@ -1560,12 +1294,11 @@ mod emission_tests {
     fn ready_emit<'a>(fixture: &'a Fixture, account: &QueryAccounting) -> Step<'a> {
         let plan = &fixture.plan;
         let control = Control::default();
-        let mut step = Step::new_current(plan, options(0), 0, fixture.parameter, account);
+        let mut step = Step::new_current(plan, options(0), fixture.parameter, account);
         loop {
-            match step.advance(None, None, &control, account).unwrap() {
+            match step.advance(&control, account).unwrap() {
                 Action::Continue => (),
-                Action::Child { parameter, ordinal } => {
-                    assert!(!parameter);
+                Action::Child { ordinal } => {
                     let index = plan
                         .inputs
                         .iter()
@@ -1602,7 +1335,7 @@ mod emission_tests {
             let control = Control::default();
             let before = account.snapshot();
             let result = crate::test_storage::interrupt_after_work(&account, &control, 1, || {
-                step.advance(None, None, &control, &account)
+                step.advance(&control, &account)
             });
             assert_eq!(account.snapshot().work - before.work, 1);
             match (scenario, result) {
@@ -1660,9 +1393,7 @@ mod preparation_tests {
                                     count, width, fields, unique, &account, &control,
                                 );
                                 let expected = fixture::identities(&rows);
-                                let mut parameters = Parameters::new(true);
-                                parameters.push(2.0, &account);
-                                let mut plan = Plan::new(operator, parameters, &account);
+                                let mut plan = Plan::new(operator, &account);
                                 let before = account.snapshot();
                                 plan.prepare_current_rows(
                                     rows,
@@ -1725,9 +1456,7 @@ mod preparation_tests {
                 let expected = fixture::identities(&rows);
                 let expression =
                     fixture::expression(&format!("topk {grouping}(2,m)"), &account, &control);
-                let mut parameters = Parameters::new(true);
-                parameters.push(2.0, &account);
-                let mut plan = Plan::new(TokenKind::TOPK, parameters, &account);
+                let mut plan = Plan::new(TokenKind::TOPK, &account);
                 plan.prepare_current_rows(rows, &expression, expression.root, &control, &account)
                     .unwrap();
                 assert_eq!(fixture::identities(&plan.inputs), expected);
@@ -1756,7 +1485,7 @@ mod preparation_tests {
                 let expression = fixture::expression("topk by(job)(2,m)", &account, &control);
                 let mut parameters = Parameters::new(true);
                 parameters.push(parameter, &account);
-                let mut plan = Plan::new(TokenKind::TOPK, Parameters::new(true), &account);
+                let mut plan = Plan::new(TokenKind::TOPK, &account);
                 let inputless = account.snapshot().memory[MemoryKind::Workspace as usize].current;
                 let rows = fixture::population(8, 65_536, 4, false, &account, &control);
                 let Expr::Aggregate {
@@ -1855,9 +1584,7 @@ mod preparation_tests {
                 let control = Control::default();
                 let expression = fixture::expression("topk by(missing)(2,m)", &account, &control);
                 let rows = fixture::rows(vec![vec![]; count], &account, &control);
-                let mut parameters = Parameters::new(true);
-                parameters.push(2.0, &account);
-                let mut plan = Plan::new(TokenKind::TOPK, parameters, &account);
+                let mut plan = Plan::new(TokenKind::TOPK, &account);
                 if cancelled {
                     control.cancellation.cancel();
                 }

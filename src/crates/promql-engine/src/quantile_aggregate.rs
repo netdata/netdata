@@ -13,27 +13,21 @@ use crate::{
     result::OwnedValue,
     shared::Strong,
     storage::{Control, Interrupted},
-    topk::Parameters,
 };
-use std::cell::RefCell;
 
 const NAN: f64 = f64::from_bits(0x7ff8_0000_0000_0001);
 
 pub(crate) struct Plan {
-    pub(crate) parameters: Parameters,
     inputs: AccountedVec<Descriptor>,
     bindings: AccountedVec<usize>,
     index: PositionIndex,
-    cache: RefCell<Option<Strong<Snapshot>>>,
 }
 impl Plan {
-    pub(crate) fn new(parameters: Parameters, account: &QueryAccounting) -> Self {
+    pub(crate) fn new(account: &QueryAccounting) -> Self {
         Self {
-            parameters,
             inputs: AccountedVec::new(account, MemoryKind::Workspace),
             bindings: AccountedVec::new(account, MemoryKind::Workspace),
             index: PositionIndex::new(account),
-            cache: RefCell::new(None),
         }
     }
     pub(crate) fn input_group(&self, ordinal: usize) -> usize {
@@ -113,7 +107,6 @@ impl Plan {
         self.inputs = AccountedVec::new(account, MemoryKind::Workspace);
         self.bindings = AccountedVec::new(account, MemoryKind::Workspace);
         self.index = PositionIndex::new(account);
-        *self.cache.get_mut() = None;
     }
 
     pub(crate) fn prepare_rows(
@@ -147,39 +140,17 @@ impl Plan {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Key {
-    time: i64,
-    start: i64,
-    end: i64,
-    step: i64,
-    position: i64,
-}
-impl From<(EvaluationOptions, i64)> for Key {
-    fn from((options, position): (EvaluationOptions, i64)) -> Self {
-        Self {
-            time: options.time_ms,
-            start: options.start_ms,
-            end: options.end_ms,
-            step: options.step_ms,
-            position,
-        }
-    }
-}
 struct Group {
     indices: AccountedVec<usize>,
     drop_name: bool,
 }
 struct Snapshot {
     _parameter_samples: Option<crate::statistics::OwnedSamples>,
-    key: Key,
-    parameter: f64,
     groups: AccountedVec<Group>,
     ignored: bool,
 }
 #[derive(Clone, Copy)]
 enum Stage {
-    Parameter,
     Scan,
     Sort,
     Program,
@@ -199,10 +170,7 @@ enum Pending {
 }
 pub(crate) enum Action<'a> {
     Continue,
-    Child {
-        parameter: bool,
-        ordinal: Option<&'a usize>,
-    },
+    Child { ordinal: Option<&'a usize> },
     Sample(EvaluatedSample<'a>),
     Done(Option<AnnotationKind>),
 }
@@ -210,11 +178,9 @@ pub(crate) struct Step<'a> {
     plan: &'a Plan,
     descriptors: &'a [GroupDescriptor],
     options: EvaluationOptions,
-    step_index: i64,
     stage: Stage,
     groups: AccountedVec<Group>,
     snapshot: Option<Strong<Snapshot>>,
-    retain_snapshot: bool,
     parameter: f64,
     input: usize,
     group: usize,
@@ -231,39 +197,21 @@ pub(crate) struct Step<'a> {
     ignored: bool,
 }
 impl<'a> Step<'a> {
-    pub(crate) fn new(
+    pub(crate) fn new_current(
         plan: &'a Plan,
         descriptors: &'a [GroupDescriptor],
         options: EvaluationOptions,
-        step_index: i64,
+        parameter: f64,
         account: &QueryAccounting,
     ) -> Self {
-        let snapshot = {
-            let mut cache = plan.cache.borrow_mut();
-            if cache
-                .as_ref()
-                .is_some_and(|snapshot| snapshot.key != Key::from((options, step_index)))
-            {
-                *cache = None;
-            }
-            cache.as_ref().cloned()
-        };
-        let (stage, parameter) = if let Some(snapshot) = &snapshot {
-            (Stage::Emit, snapshot.parameter)
-        } else if let Some(value) = plan.parameters.fixed_value() {
-            (Stage::Scan, value)
-        } else {
-            (Stage::Parameter, 0.0)
-        };
+        // The caller supplies this tick's already validated parameter and owns all current values.
         Self {
             plan,
             descriptors,
             options,
-            step_index,
-            stage,
+            stage: Stage::Scan,
             groups: AccountedVec::new(account, MemoryKind::Workspace),
-            snapshot,
-            retain_snapshot: true,
+            snapshot: None,
             parameter,
             input: 0,
             group: 0,
@@ -272,31 +220,13 @@ impl<'a> Step<'a> {
             pending: Pending::Empty,
             pending_drop_name: false,
             pending_samples: None,
-            parameter_samples: (!matches!(stage, Stage::Parameter | Stage::Done))
-                .then(|| crate::statistics::OwnedSamples::new(account, 1)),
+            parameter_samples: Some(crate::statistics::OwnedSamples::new(account, 1)),
             program: None,
             comparison: None,
             reply: None,
             weight: 0.0,
             ignored: false,
         }
-    }
-    pub(crate) fn new_current(
-        plan: &'a Plan,
-        descriptors: &'a [GroupDescriptor],
-        options: EvaluationOptions,
-        step_index: i64,
-        parameter: f64,
-        account: &QueryAccounting,
-    ) -> Self {
-        let mut step = Self::new(plan, descriptors, options, step_index, account);
-        // Current-tick evaluation never reuses the frozen replay scheduler or its snapshots.
-        step.snapshot = None;
-        step.retain_snapshot = false;
-        step.stage = Stage::Scan;
-        step.parameter = parameter;
-        step.parameter_samples = Some(crate::statistics::OwnedSamples::new(account, 1));
-        step
     }
 
     fn request(&mut self, input: usize) -> Action<'a> {
@@ -305,7 +235,6 @@ impl<'a> Step<'a> {
         self.pending = Pending::Empty;
         self.pending_samples = None;
         Action::Child {
-            parameter: false,
             ordinal: Some(&self.plan.inputs[input].ordinal),
         }
     }
@@ -355,16 +284,11 @@ impl<'a> Step<'a> {
                     .parameter_samples
                     .as_ref()
                     .map(|_| crate::statistics::OwnedSamples::new(account, 1)),
-                key: (self.options, self.step_index).into(),
-                parameter: self.parameter,
                 groups,
                 ignored: self.ignored,
             },
             Some(&AllocationContext::new(account, MemoryKind::Workspace)),
         );
-        if self.retain_snapshot {
-            *self.plan.cache.borrow_mut() = Some(snapshot.clone());
-        }
         self.snapshot = Some(snapshot);
         self.group = 0;
         self.stage = Stage::Emit;
@@ -402,20 +326,6 @@ impl<'a> Step<'a> {
         control.check()?;
         account.work(1);
         match self.stage {
-            Stage::Parameter => {
-                if !self.waiting {
-                    self.waiting = true;
-                    self.expected = None;
-                    return Ok(Action::Child {
-                        parameter: true,
-                        ordinal: None,
-                    });
-                }
-                self.waiting = false;
-                self.parameter = self.float()?;
-                self.parameter_samples = self.pending_samples.take();
-                self.stage = Stage::Scan;
-            }
             Stage::Scan => {
                 if self.groups.is_empty() {
                     for _ in self.descriptors {
@@ -444,11 +354,7 @@ impl<'a> Step<'a> {
                 match std::mem::replace(&mut self.pending, Pending::Empty) {
                     Pending::Empty => (),
                     value => {
-                        let flag = if self.retain_snapshot {
-                            self.plan.inputs[self.input].drop_name
-                        } else {
-                            self.pending_drop_name
-                        };
+                        let flag = self.pending_drop_name;
                         if group.indices.is_empty() {
                             group.drop_name = flag;
                         } else {
@@ -635,9 +541,7 @@ mod tests {
                                 .iter()
                                 .map(|row| vec![(b"job".to_vec(), row.labels.0[2].value.to_vec())])
                                 .collect();
-                            let mut parameters = Parameters::new(true);
-                            parameters.push(0.5, &account);
-                            let mut plan = Plan::new(parameters, &account);
+                            let mut plan = Plan::new(&account);
                             let before = account.snapshot();
                             let groups = plan
                                 .prepare_rows(
@@ -666,7 +570,6 @@ mod tests {
                                 );
                                 assert_eq!(group.whole_drop_name, None);
                             }
-                            assert!(plan.cache.borrow().is_none());
                             let acquired = after.memory[MemoryKind::Workspace as usize].acquired
                                 - before.memory[MemoryKind::Workspace as usize].acquired;
                             assert!(after.memory.iter().all(|memory| !memory.overflowed));
@@ -709,7 +612,7 @@ mod tests {
                 let expected = fixture::identities(&rows);
                 let expression =
                     fixture::expression(&format!("quantile {grouping}(0.5,m)"), &account, &control);
-                let mut plan = Plan::new(Parameters::new(true), &account);
+                let mut plan = Plan::new(&account);
                 let groups = plan
                     .prepare_rows(rows, &expression, expression.root, &control, &account)
                     .unwrap();
@@ -741,7 +644,7 @@ mod tests {
                     &account,
                     &control,
                 );
-                let mut plan = Plan::new(Parameters::new(true), &account);
+                let mut plan = Plan::new(&account);
                 let inputless = account.snapshot().memory[MemoryKind::Workspace as usize].current;
                 let mut raw: Vec<_> = {
                     let rows = fixture::population(2, 65_536, fields, true, &account, &control);
@@ -753,7 +656,7 @@ mod tests {
                     .unwrap()
                     .1 = b"first".to_vec();
                 let prefix_rows = fixture::rows(vec![raw[0].clone()], &account, &control);
-                let mut prefix = Plan::new(Parameters::new(true), &account);
+                let mut prefix = Plan::new(&account);
                 let start = account.snapshot();
                 let prefix_groups = prefix
                     .prepare_rows(
@@ -823,11 +726,7 @@ mod tests {
                     result,
                     Err(EvaluationError::Interrupted(Interrupted::Cancelled))
                 ));
-                assert!(
-                    plan.inputs.is_empty()
-                        && plan.bindings.is_empty()
-                        && plan.cache.borrow().is_none()
-                );
+                assert!(plan.inputs.is_empty() && plan.bindings.is_empty());
                 assert_eq!(
                     account.snapshot().memory[MemoryKind::Workspace as usize].current,
                     inputless
@@ -881,9 +780,7 @@ mod tests {
                 }
                 let rows = fixture::rows(raw, &account, &control);
                 let expected = fixture::identities(&rows);
-                let mut parameters = Parameters::new(true);
-                parameters.push(f64::NAN, &account);
-                let mut plan = Plan::new(parameters, &account);
+                let mut plan = Plan::new(&account);
                 let groups = plan
                     .prepare_rows(rows, &expression, expression.root, &control, &account)
                     .unwrap();
@@ -933,7 +830,7 @@ mod tests {
         let account = engine.query();
         let control = Control::default();
         let expression = fixture::expression("quantile by()(NaN,m)", &account, &control);
-        let mut plan = Plan::new(Parameters::new(true), &account);
+        let mut plan = Plan::new(&account);
         control.cancellation.cancel();
         let groups = plan
             .prepare_rows(
@@ -969,7 +866,6 @@ mod tests {
                 start_timestamps: false,
                 delayed_name_removal: false,
             },
-            2,
             -1.0,
             account,
         );
@@ -1014,9 +910,7 @@ mod tests {
                         labels: OwnedLabels::copy_from(&refs, &account, MemoryKind::Workspace),
                         whole_drop_name,
                     }];
-                    let mut parameters = Parameters::new(true);
-                    parameters.push(-1.0, &account);
-                    let plan = Plan::new(parameters, &account);
+                    let plan = Plan::new(&account);
                     let mut step = published(&plan, &descriptors, drop_name, &account);
                     let before = account.snapshot().memory;
                     let Action::Sample(sample) = step.advance(&control, &account).unwrap() else {
@@ -1093,9 +987,7 @@ mod tests {
                 labels,
                 whole_drop_name: None,
             }];
-            let mut parameters = Parameters::new(true);
-            parameters.push(-1.0, &account);
-            let plan = Plan::new(parameters, &account);
+            let plan = Plan::new(&account);
             let mut step = published(&plan, &descriptors, false, &account);
             let before = account.snapshot().work;
             let sample = step.advance(&Control::default(), &account).unwrap();
