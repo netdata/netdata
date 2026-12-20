@@ -534,6 +534,11 @@ def cases():
                 ),
                 windows=WINDOWS + (("range", 0, 1000, 2000, 1000),),
             )
+    # Groups follow the first series present at one step: z0 of job "two" is stale at 2s.
+    add("group-order", ordinary,
+        ("quantile by(job)(0.5,m @ 2)", "last_over_time(quantile by(job)(0.5,m)[1s:1s])",
+         "quantile by(job)(0.5,sum by(job,z)(m))", "quantile by(job)(0.5,abs(m))",
+         "topk(1,quantile by(job)(0.5,m @ 2))", "quantile by(job)(0.5,sum by(job)(m))"))
 
     if len(inputs) != len({row["request"]["id"] for row in inputs}):
         raise ValueError("duplicate independent QUANTILE query identity")

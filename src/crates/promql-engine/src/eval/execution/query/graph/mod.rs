@@ -2246,6 +2246,12 @@ pub(super) fn scope_end(run: &FoldRun<'_>) -> i64 {
     run.scope.prepared.evaluator_header().end_ms
 }
 
+/// Whether a node evaluates on one step: Go's evaluator for it has one timestamp.
+fn one_step(prepared: &Prepared<'_>, map_grid: &Grid, node: &Node<'_>) -> bool {
+    let header = prepared.scope_header(node.ast, map_grid.header(prepared.evaluator_header()));
+    header.start_ms == header.end_ms || node.fixed
+}
+
 impl<'q> Graph<'q> {
     fn bind_matrix_order(
         &mut self,
@@ -2260,9 +2266,7 @@ impl<'q> Graph<'q> {
             if index == self.root && !nested {
                 continue;
             }
-            let header =
-                prepared.scope_header(node.ast, self.map_grid.header(prepared.evaluator_header()));
-            if header.start_ms == header.end_ms || node.fixed {
+            if one_step(prepared, &self.map_grid, node) {
                 continue;
             }
             let assembled = match &node.operation {

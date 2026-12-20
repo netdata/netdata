@@ -8,6 +8,7 @@ use crate::{
         ast::{Expr, NodeId, ParsedExpression},
         token::TokenKind,
     },
+    functions::aggregate::FirstPresent,
     functions::binary::labels as binary_labels,
     model::annotations::{AnnotationBuilder, AnnotationKind},
     model::result::OwnedValue,
@@ -387,6 +388,7 @@ pub(crate) struct Step<'a> {
     emit_group: usize,
     emit_position: usize,
     emitted: Option<EvaluatedSample<'a>>,
+    presence: Option<FirstPresent>,
 }
 impl<'a> Step<'a> {
     pub(crate) fn new_current(
@@ -421,7 +423,13 @@ impl<'a> Step<'a> {
             emit_group: 0,
             emit_position: 0,
             emitted: None,
+            presence: None,
         }
+    }
+
+    /// Publish groups in the order present inputs reach them, as a one-step evaluation must.
+    pub(crate) fn follow_presence(&mut self, account: &QueryAccounting) {
+        self.presence = Some(FirstPresent::new(account));
     }
 
     fn capacity(plan: &Plan, parameter: f64) -> usize {
@@ -538,6 +546,18 @@ impl<'a> Step<'a> {
             let Some(heap) = snapshot.heaps.get(self.emit_group) else {
                 return Ok(None);
             };
+            // Reached groups come first; the visit count, and so the work, stays one per heap.
+            let heap = match &self.presence {
+                Some(presence) => match presence.order().get(self.emit_group) {
+                    Some(&group) => &snapshot.heaps[group],
+                    None => {
+                        self.emit_group += 1;
+                        self.emit_position = 0;
+                        continue;
+                    }
+                },
+                None => heap,
+            };
             let Some(&input) = heap.indices.get(self.emit_position) else {
                 self.emit_group += 1;
                 self.emit_position = 0;
@@ -596,6 +616,11 @@ impl<'a> Step<'a> {
                 self.waiting = false;
                 let group = self.plan.bindings[candidate].group;
                 let pending_samples = self.pending_samples.take();
+                if let Some(presence) = &mut self.presence
+                    && !matches!(self.pending, Pending::Empty)
+                {
+                    presence.reach(group);
+                }
                 match std::mem::replace(&mut self.pending, Pending::Empty) {
                     Pending::Empty => self.input += 1,
                     Pending::Histogram if !self.native() => {

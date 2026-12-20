@@ -6492,6 +6492,156 @@ fn general_aggregate_selection_quantile_and_generated_labels() {
 }
 
 #[test]
+fn one_step_aggregations_order_groups_by_their_first_present_series() {
+    // engine.go:1651-1667 numbers groups by their first series in the input matrix; on one
+    // step (instant, a StepInvariantExpr, a one-step subquery) that matrix holds only the
+    // series with a sample (1950-1953), and the result keeps group order (3946-4038,
+    // 4232-4266, 854-866). z0, the first stored series of job="two", is stale at 1s, so
+    // job="one" comes first, and wins the tie of topk over the averages. A range keeps the
+    // first series with a point anywhere on its grid: z0 at 0s.
+    // Expected values: Prometheus v0.315.0 through the conformance oracle.
+    fn point(time_ms: i64, value: f64) -> Sample {
+        Sample {
+            time_ms,
+            start_time_ms: 0,
+            value: SampleValue::Float(value),
+        }
+    }
+    fn z0(index: usize) -> Sample {
+        point(
+            index as i64 * 1000,
+            [4.0, f64::from_bits(STALE_NAN_BITS)][index],
+        )
+    }
+    fn z1(index: usize) -> Sample {
+        point(index as i64 * 1000, [1.0, 1.0][index])
+    }
+    fn z2(index: usize) -> Sample {
+        point(index as i64 * 1000, [2.0, 1.0][index])
+    }
+    fn z3(index: usize) -> Sample {
+        point(index as i64 * 1000, [3.0, 2.0][index])
+    }
+    fn z4(index: usize) -> Sample {
+        point(index as i64 * 1000, [5.0, 2.0][index])
+    }
+    let provider = |page| {
+        let mut provider = FixtureProvider::new(2, page, 5);
+        let samples: [fn(usize) -> Sample; 5] = [z0, z1, z2, z3, z4];
+        for (index, member) in provider.series.iter_mut().enumerate() {
+            member.labels = vec![
+                (b"__name__".to_vec(), b"m".to_vec()),
+                (
+                    b"job".to_vec(),
+                    if index % 2 == 0 {
+                        b"two".to_vec()
+                    } else {
+                        b"one".to_vec()
+                    },
+                ),
+                (b"z".to_vec(), index.to_string().into_bytes()),
+            ];
+            member.source.sample = samples[index];
+        }
+        provider
+    };
+    let options = EngineOptions {
+        parser: crate::frontend::ast::ParserOptions {
+            experimental_functions: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let instant = QueryRequest::Instant { time_ms: 1000 };
+    let (one, two, three) = (1f64.to_bits(), 1.5f64.to_bits(), 3f64.to_bits());
+    let cases: [(&str, QueryRequest, &[(&str, Option<&str>, &[(i64, u64)])]); 8] = [
+        (
+            "sum by(job)(m)",
+            instant,
+            &[
+                ("one", None, &[(1000, three)]),
+                ("two", None, &[(1000, three)]),
+            ],
+        ),
+        (
+            "topk by(job)(1, m)",
+            instant,
+            &[
+                ("one", Some("3"), &[(1000, 2f64.to_bits())]),
+                ("two", Some("4"), &[(1000, 2f64.to_bits())]),
+            ],
+        ),
+        (
+            "quantile by(job)(0.5, m)",
+            instant,
+            &[("one", None, &[(1000, two)]), ("two", None, &[(1000, two)])],
+        ),
+        (
+            "topk(1, avg by(job)(m))",
+            instant,
+            &[("one", None, &[(1000, two)])],
+        ),
+        (
+            "limitk by(job)(1, m)",
+            instant,
+            &[
+                ("one", Some("1"), &[(1000, one)]),
+                ("two", Some("2"), &[(1000, one)]),
+            ],
+        ),
+        (
+            "last_over_time(topk(1, avg by(job)(m))[1s:1s])",
+            instant,
+            &[("one", None, &[(1000, two)])],
+        ),
+        (
+            "topk(1, avg by(job)(m @ 1))",
+            range(0, 1000, 1000),
+            &[("one", None, &[(0, two), (1000, two)])],
+        ),
+        (
+            "topk(1, avg by(job)(m))",
+            range(0, 1000, 1000),
+            &[("two", None, &[(0, 0x400d_5555_5555_5555), (1000, two)])],
+        ),
+    ];
+    let control = Control::default();
+    let engine = Engine::default();
+    for page in [1, 17, 1024] {
+        for (expression, request, expected) in cases {
+            let query = engine
+                .compile(expression.as_bytes(), options, &control)
+                .unwrap();
+            let members = provider(page);
+            let (answer, _, account) = collect_with_account(&query, &members, request);
+            let rows: Vec<_> = answer
+                .series
+                .iter()
+                .map(|series| {
+                    let label = |name: &[u8]| {
+                        series
+                            .labels
+                            .0
+                            .iter()
+                            .find(|label| &*label.name == name)
+                            .map(|label| String::from_utf8(label.value.to_vec()).unwrap())
+                    };
+                    (label(b"job").unwrap(), label(b"z"), floats(series))
+                })
+                .collect();
+            let expected: Vec<_> = expected
+                .iter()
+                .map(|(job, z, points)| (job.to_string(), z.map(str::to_string), points.to_vec()))
+                .collect();
+            assert_eq!(rows, expected, "{expression}/{page}");
+            drop(answer);
+            account.snapshot().assert_memory_released();
+            members.assert_closed();
+        }
+    }
+}
+
+#[test]
 fn ranking_validates_the_complete_parameter_series_after_required_body_reads() {
     let control = Control::default();
     let engine = Engine::default();

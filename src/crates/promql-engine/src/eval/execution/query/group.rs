@@ -5,7 +5,7 @@ use crate::{
     base::statistics::ValueParts,
     eval::instant_select::ProjectedSeed,
     eval::streaming::{CursorSource, Row, SeriesReader, SeriesSource, Vector},
-    functions::aggregate::aggregation::Group,
+    functions::aggregate::{FirstPresent, aggregation::Group},
     model::result::{OwnedLabels, OwnedValue},
     plan::evaluator_roster::{GroupDescriptor, group_hash_refs},
     storage::{LabelRef, SelectorSpan},
@@ -459,9 +459,11 @@ impl Member<'_, RawSelector> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_groups<'a>(
     descriptors: &'a [GroupDescriptor],
     groups: &mut [Group<'a>],
+    presence: Option<&[usize]>,
     operator: TokenKind,
     root: NodeId,
     time: i64,
@@ -471,17 +473,25 @@ fn finish_groups<'a>(
         Option<crate::plan::evaluator::EvaluatedSample<'a>>,
     ) -> Result<(), ExecutionError>,
 ) -> Result<(), ExecutionError> {
-    for (i, group) in groups.iter_mut().enumerate() {
-        if !group.seen {
-            publish(i, None)?;
-            continue;
-        }
+    let mut finish = |i: usize, group: &mut Group<'a>, run: &mut FoldRun<'_>| {
         let done = std::mem::replace(group, Group::new(&descriptors[i], i));
         let (sample, annotation) = done.finish(operator, time, run.control, run.account)?;
         if let Some(kind) = annotation {
             run.group_annotation(root, kind, b"")?;
         }
-        publish(i, sample)?;
+        publish(i, sample)
+    };
+    // A one-step evaluation publishes its groups in the order present samples reached them;
+    // finishing a group resets it, so the loop below passes over it.
+    for &i in presence.unwrap_or_default() {
+        if groups[i].seen {
+            finish(i, &mut groups[i], run)?;
+        }
+    }
+    for (i, group) in groups.iter_mut().enumerate() {
+        if group.seen {
+            finish(i, group, run)?;
+        }
     }
     Ok(())
 }
@@ -1070,6 +1080,11 @@ impl<'r, 'q: 'r, Q: QueryProvider + 'q> SelectorState<'r, 'q, Q, FoldSeed> {
                 }
             }
             row.absorb(&work_row);
+            if effect.is_some()
+                && let Some(presence) = &mut aggregate.presence
+            {
+                presence.reach(membership.group);
+            }
             // The complete selector and its duplicate check precede a reduction diagnostic.
             if let Some(result) = effect {
                 match result {
@@ -2452,6 +2467,7 @@ pub(super) struct AggregateState<'d, 'r> {
     operator: TokenKind,
     root: NodeId,
     fixed: bool,
+    presence: Option<FirstPresent>,
     pub(super) collisions: Option<super::graph::CollisionState>,
     pub(super) output: Option<super::graph::TickVector>,
 }
@@ -2464,6 +2480,7 @@ impl<'d, 'r> AggregateState<'d, 'r> {
     pub(super) fn new(
         root: NodeId,
         fixed: bool,
+        one_step: bool,
         cleanup: bool,
         descriptors: &'d [GroupDescriptor],
         membership: &'d Memberships<'r>,
@@ -2503,6 +2520,7 @@ impl<'d, 'r> AggregateState<'d, 'r> {
             operator,
             root,
             fixed,
+            presence: one_step.then(|| FirstPresent::new(run.account)),
             collisions,
             output: None,
         })
@@ -2510,6 +2528,12 @@ impl<'d, 'r> AggregateState<'d, 'r> {
 
     pub(super) fn len(&self) -> usize {
         self.descriptors.len()
+    }
+
+    fn reach(&mut self, group: usize) {
+        if let Some(presence) = &mut self.presence {
+            presence.reach(group);
+        }
     }
 
     fn add(
@@ -2521,6 +2545,7 @@ impl<'d, 'r> AggregateState<'d, 'r> {
         row: &Row,
     ) -> Result<(), ExecutionError> {
         let member = self.membership.at(ordinal);
+        self.reach(member.group);
         let annotation = self.groups[member.group].add_with(
             self.operator,
             value,
@@ -2591,6 +2616,7 @@ impl<'d, 'r> AggregateState<'d, 'r> {
             finish_groups(
                 self.descriptors,
                 &mut self.groups,
+                self.presence.as_ref().map(FirstPresent::order),
                 self.operator,
                 self.root,
                 time,
@@ -2604,6 +2630,9 @@ impl<'d, 'r> AggregateState<'d, 'r> {
                     Ok(())
                 },
             )?;
+            if let Some(presence) = &mut self.presence {
+                presence.clear();
+            }
             self.output = Some(output);
         }
         let output = self.output.as_mut().expect("evaluated aggregate");
@@ -2672,6 +2701,7 @@ pub(super) struct ComputedAggregateState {
     pub(super) output: Option<super::graph::TickVector>,
     root: NodeId,
     fixed: bool,
+    one_step: bool,
     fixed_complete: bool,
 }
 
@@ -2680,7 +2710,12 @@ impl ComputedAggregateState {
         self.membership.at(ordinal).group
     }
 
-    pub(super) fn new(root: NodeId, fixed: bool, account: &QueryAccounting) -> Self {
+    pub(super) fn new(
+        root: NodeId,
+        fixed: bool,
+        one_step: bool,
+        account: &QueryAccounting,
+    ) -> Self {
         Self {
             descriptors: AccountedVec::new(account, MemoryKind::Workspace),
             membership: Memberships::Owned(AccountedVec::new(account, MemoryKind::Workspace)),
@@ -2688,6 +2723,7 @@ impl ComputedAggregateState {
             output: None,
             root,
             fixed,
+            one_step,
             fixed_complete: false,
         }
     }
@@ -2745,6 +2781,7 @@ impl ComputedAggregateState {
         let mut tick = AggregateState::new(
             self.root,
             false,
+            self.one_step,
             false,
             &self.descriptors,
             &self.membership,

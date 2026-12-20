@@ -127,6 +127,8 @@ pub(super) struct State {
     positions: AccountedVec<usize>,
     pub(super) output: Option<TickVector>,
     fixed: bool,
+    // Go's evaluator for this node has one timestamp: groups follow the present inputs.
+    one_step: bool,
     fixed_complete: bool,
 }
 
@@ -147,10 +149,12 @@ impl State {
             .filter_map(|&position| input.samples.get(position))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         spec: Spec,
         rows: AccountedVec<crate::plan::evaluator_roster::Descriptor>,
         fixed: bool,
+        one_step: bool,
         control: &Control,
         account: &QueryAccounting,
         expression: &ParsedExpression,
@@ -207,6 +211,7 @@ impl State {
             positions,
             output: Some(TickVector::with_capacity(0, count, account)),
             fixed,
+            one_step,
             fixed_complete: false,
         })
     }
@@ -387,6 +392,9 @@ impl State {
                 let mut step = crate::functions::aggregate::topk::Step::new_current(
                     plan, options, parameter, account,
                 );
+                if self.one_step {
+                    step.follow_presence(account);
+                }
                 loop {
                     let action = if let Some(vector) = input {
                         step.advance_in_order(
@@ -448,8 +456,20 @@ impl State {
                     parameter,
                     account,
                 );
+                if self.one_step {
+                    step.follow_presence(account);
+                }
                 loop {
-                    match step.advance(control, account)? {
+                    let action = match input {
+                        Some(vector) if self.one_step => step.advance_in_order(
+                            vector.samples.len(),
+                            |index| vector.samples[index].ordinal,
+                            control,
+                            account,
+                        )?,
+                        _ => step.advance(control, account)?,
+                    };
+                    match action {
                         crate::functions::aggregate::quantile_aggregate::Action::Continue => {}
                         crate::functions::aggregate::quantile_aggregate::Action::Child {
                             ordinal,

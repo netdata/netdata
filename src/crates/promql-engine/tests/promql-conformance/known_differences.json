@@ -16,10 +16,6 @@
    "description": "The case injects storage faults keyed to Prometheus's Seek and Next calls. The two engines seek and read at different points, so the fault does not fire at the same point in both, and often fires in only one; without the faults both answers are equal.",
    "example": null
   },
-  "N3": {
-   "description": "topk or bottomk among equal values: Prometheus keeps the series that comes first in its aggregation group order. The engine orders its groups differently and keeps another series.",
-   "example": "topk(1, quantile by(job)(0.5, m)) as an instant query, where two groups have the same quantile"
-  },
   "N4": {
    "description": "An input series has a label with an empty value, which Prometheus's storage never holds. Output groups then end with identical labels, and Prometheus and the engine group or keep them differently.",
    "example": null
@@ -39,10 +35,6 @@
   "N9": {
    "description": "Prometheus does not preprocess an aggregation's parameter, so timestamp() of a parenthesized selector fixed in time with @ returns the step time there, as if the @ were absent; outside a parameter it returns the sample's time. The engine returns the sample's time in both places.",
    "example": "topk(scalar(timestamp((p @ 0))) + 2, m) as a range query"
-  },
-  "N10": {
-   "description": "In an instant query, Prometheus orders the groups of an aggregation by the first series of each group that has a sample at the evaluation time. The engine orders them by the first series of each group in storage, also when that series is stale at the evaluation time, so the groups come out in another order. The rows and values are the same.",
-   "example": "topk by(job)(2,m) as an instant query at 2000, where the first stored series has job=\"two\" and a stale marker at 2000, and the second has job=\"one\""
   },
   "R": {
    "description": "Prometheus's own answer changes from one run to the next, because it follows Go's random map iteration order, and the verdict of the engine's answer changes with it. These cases are left out of the verdict.",
@@ -420,20 +412,6 @@
     "limits:limitk:topk:fixed-topk:upstream-tests:6:1",
     "limits:limitk:topk:parameter-clock-topk:upstream-tests:1:1",
     "limits:limitk:topk:parameter-clock-topk:upstream-tests:1:4"
-   ],
-   "N10": [
-    "limits:limit_ratio:topk:body-producers-topk:upstream-tests:1:1",
-    "limits:limit_ratio:topk:groups-topk:upstream-tests:0:1",
-    "limits:limit_ratio:topk:groups-topk:upstream-tests:1:1",
-    "limits:limit_ratio:topk:groups-topk:upstream-tests:2:1",
-    "limits:limit_ratio:topk:native-topk-float_histogram:upstream-tests:1:1",
-    "limits:limit_ratio:topk:native-topk-histogram:upstream-tests:1:1",
-    "limits:limitk:topk:body-producers-topk:upstream-tests:1:1",
-    "limits:limitk:topk:groups-topk:upstream-tests:0:1",
-    "limits:limitk:topk:groups-topk:upstream-tests:1:1",
-    "limits:limitk:topk:groups-topk:upstream-tests:2:1",
-    "limits:limitk:topk:native-topk-float_histogram:upstream-tests:1:1",
-    "limits:limitk:topk:native-topk-histogram:upstream-tests:1:1"
    ],
    "R": [
     "limits:limit_ratio:topk:body-producers-topk:upstream-tests:3:0",
@@ -1043,10 +1021,6 @@
     "aggregate-quantile:iterator-fault-scalar(p)-p:server-default:0:3",
     "aggregate-quantile:iterator-fault-scalar(p)-p:upstream-tests:0:3"
    ],
-   "N3": [
-    "aggregate-quantile:parents:server-default:5:1",
-    "aggregate-quantile:parents:upstream-tests:5:1"
-   ],
    "N4": [
     "aggregate-quantile:empty-group-label:upstream-tests:0:0",
     "aggregate-quantile:empty-group-label:upstream-tests:0:2",
@@ -1063,24 +1037,6 @@
     "aggregate-quantile:clocks:server-default:6:4",
     "aggregate-quantile:clocks:upstream-tests:6:1",
     "aggregate-quantile:clocks:upstream-tests:6:4"
-   ],
-   "N10": [
-    "aggregate-quantile:groups:server-default:0:1",
-    "aggregate-quantile:groups:server-default:1:1",
-    "aggregate-quantile:groups:server-default:2:1",
-    "aggregate-quantile:groups:upstream-tests:0:1",
-    "aggregate-quantile:groups:upstream-tests:1:1",
-    "aggregate-quantile:groups:upstream-tests:2:1",
-    "aggregate-quantile:native-float_histogram-mixed:server-default:1:1",
-    "aggregate-quantile:native-float_histogram-mixed:upstream-tests:1:1",
-    "aggregate-quantile:native-histogram-mixed:server-default:1:1",
-    "aggregate-quantile:native-histogram-mixed:upstream-tests:1:1",
-    "aggregate-quantile:parents:server-default:2:1",
-    "aggregate-quantile:parents:server-default:3:1",
-    "aggregate-quantile:parents:server-default:6:1",
-    "aggregate-quantile:parents:upstream-tests:2:1",
-    "aggregate-quantile:parents:upstream-tests:3:1",
-    "aggregate-quantile:parents:upstream-tests:6:1"
    ],
    "R": [
     "aggregate-quantile:native-flags-float-float_histogram-0:upstream-tests:0:3",
@@ -1508,32 +1464,6 @@
     "topk:parameter-clock-topk:server-default:1:4",
     "topk:parameter-clock-topk:upstream-tests:1:1",
     "topk:parameter-clock-topk:upstream-tests:1:4"
-   ],
-   "N10": [
-    "topk:body-producers-bottomk:server-default:1:1",
-    "topk:body-producers-bottomk:upstream-tests:1:1",
-    "topk:body-producers-topk:server-default:1:1",
-    "topk:body-producers-topk:upstream-tests:1:1",
-    "topk:groups-bottomk:server-default:0:1",
-    "topk:groups-bottomk:server-default:1:1",
-    "topk:groups-bottomk:server-default:2:1",
-    "topk:groups-bottomk:upstream-tests:0:1",
-    "topk:groups-bottomk:upstream-tests:1:1",
-    "topk:groups-bottomk:upstream-tests:2:1",
-    "topk:groups-topk:server-default:0:1",
-    "topk:groups-topk:server-default:1:1",
-    "topk:groups-topk:server-default:2:1",
-    "topk:groups-topk:upstream-tests:0:1",
-    "topk:groups-topk:upstream-tests:1:1",
-    "topk:groups-topk:upstream-tests:2:1",
-    "topk:native-bottomk-float_histogram:server-default:1:1",
-    "topk:native-bottomk-float_histogram:upstream-tests:1:1",
-    "topk:native-bottomk-histogram:server-default:1:1",
-    "topk:native-bottomk-histogram:upstream-tests:1:1",
-    "topk:native-topk-float_histogram:server-default:1:1",
-    "topk:native-topk-float_histogram:upstream-tests:1:1",
-    "topk:native-topk-histogram:server-default:1:1",
-    "topk:native-topk-histogram:upstream-tests:1:1"
    ],
    "R": [
     "topk:body-producers-bottomk:server-default:3:0",

@@ -249,6 +249,18 @@ def cases():
                  f"abs({inner})", f"timestamp({inner})", f"{operator}(1,{inner})",
                  f'label_join({inner},"new","","a")',
                  f'label_replace({inner},"new","ok","a",".*")'))
+    # Go numbers aggregation groups by their first series in the input matrix, which at one step
+    # (instant, `@`, a one-step subquery) holds only the series with a sample. z0, the first
+    # series of job "two", is stale at 2s: job "one" leads the rows and wins a parent's ties.
+    for operator in ("topk", "bottomk"):
+        add("group-order-" + operator, ordinary,
+            (f"{operator}(1,avg by(job)(m))", f"{operator}(1,avg by(job)(m @ 2))",
+             f"last_over_time({operator}(1,avg by(job)(m))[1s:1s])", f"{operator} by(job)(1,m @ 2)",
+             f"sum by(job)({operator} by(job)(2,m))"))
+    add("group-order-bodies", ordinary,
+        tuple(f"{reducer} by(job)(m)" for reducer in ("sum", "avg", "count", "min", "max", "group", "stddev",
+                                                      "stdvar"))
+        + ("sum by(job)(abs(m))", "sum by(job)(rate(m[2s]))", "sum by(job)(m) + 0"))
     if len(inputs) != len({row["request"]["id"] for row in inputs}):
         raise ValueError("duplicate independently declared selection identity")
     return inputs

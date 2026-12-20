@@ -837,10 +837,12 @@ where
                         Operation::Aggregate => {
                             let cleanup =
                                 !nested && index == *root && compiled.options.delayed_name_removal;
+                            let one_step = one_step(scope.prepared, map_grid, node);
                             if let Some(descriptors) = descriptor_nodes[index].as_deref() {
                                 RuntimeState::Aggregate(group::AggregateState::new(
                                     node.ast,
                                     node.fixed,
+                                    one_step,
                                     cleanup,
                                     descriptors,
                                     membership_nodes[index]
@@ -850,7 +852,7 @@ where
                                 )?)
                             } else {
                                 RuntimeState::ComputedAggregate(group::ComputedAggregateState::new(
-                                    node.ast, node.fixed, account,
+                                    node.ast, node.fixed, one_step, account,
                                 ))
                             }
                         }
@@ -870,6 +872,7 @@ where
                                 rule_specs[index].take().expect("rule specification"),
                                 rows,
                                 node.fixed,
+                                one_step(scope.prepared, map_grid, node),
                                 control,
                                 account,
                                 &compiled.expression,

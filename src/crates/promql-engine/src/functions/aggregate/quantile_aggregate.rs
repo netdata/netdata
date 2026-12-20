@@ -4,6 +4,7 @@ use crate::{
     base::accounting::{AccountedVec, AllocationContext, MemoryKind, QueryAccounting},
     base::shared::Strong,
     frontend::ast::{Expr, NodeId, ParsedExpression},
+    functions::aggregate::FirstPresent,
     functions::binary::labels as binary_labels,
     model::annotations::AnnotationKind,
     model::result::OwnedValue,
@@ -198,6 +199,7 @@ pub(crate) struct Step<'a> {
     reply: Option<bool>,
     weight: f64,
     ignored: bool,
+    presence: Option<FirstPresent>,
 }
 impl<'a> Step<'a> {
     pub(crate) fn new_current(
@@ -229,6 +231,21 @@ impl<'a> Step<'a> {
             reply: None,
             weight: 0.0,
             ignored: false,
+            presence: None,
+        }
+    }
+
+    /// Publish groups in the order present inputs reach them, as a one-step evaluation must.
+    pub(crate) fn follow_presence(&mut self, account: &QueryAccounting) {
+        self.presence = Some(FirstPresent::new(account));
+    }
+
+    /// The group the Emit stage visits at position `self.group`. Reached groups come first; the
+    /// positions after them stand for the unreached groups, which hold no input.
+    fn emitted_group(&self) -> Option<usize> {
+        match &self.presence {
+            Some(presence) => presence.order().get(self.group).copied(),
+            None => Some(self.group),
         }
     }
 
@@ -303,7 +320,7 @@ impl<'a> Step<'a> {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Action<'a>, EvaluationError> {
-        let ordinal = self.group;
+        let ordinal = self.emitted_group().expect("emitted quantile group");
         self.group += 1;
         let descriptor = &self.descriptors[ordinal];
         let step_flag =
@@ -329,6 +346,18 @@ impl<'a> Step<'a> {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Action<'a>, EvaluationError> {
+        let count = self.plan.inputs.len();
+        self.advance_in_order(count, |position| position, control, account)
+    }
+
+    /// Scan `count` inputs in the order `ordinal` gives them (an input vector's order).
+    pub(crate) fn advance_in_order(
+        &mut self,
+        count: usize,
+        ordinal: impl Fn(usize) -> usize,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Action<'a>, EvaluationError> {
         control.check()?;
         account.work(1);
         match self.stage {
@@ -343,23 +372,28 @@ impl<'a> Step<'a> {
                         });
                     }
                 }
-                if self.input == self.plan.inputs.len() {
+                if self.input == count {
                     self.stage = Stage::Sort;
                     return Ok(Action::Continue);
                 }
-                if !self.plan.inputs[self.input].available() {
+                let candidate = ordinal(self.input);
+                if !self.plan.inputs[candidate].available() {
                     self.input += 1;
                     return Ok(Action::Continue);
                 }
                 if !self.waiting {
-                    return Ok(self.request(self.input));
+                    return Ok(self.request(candidate));
                 }
                 self.waiting = false;
-                let group = &mut self.groups[self.plan.bindings[self.input]];
+                let binding = self.plan.bindings[candidate];
+                let group = &mut self.groups[binding];
                 let _pending_samples = self.pending_samples.take();
                 match std::mem::replace(&mut self.pending, Pending::Empty) {
                     Pending::Empty => (),
                     value => {
+                        if let Some(presence) = &mut self.presence {
+                            presence.reach(binding);
+                        }
                         let flag = self.pending_drop_name;
                         if group.indices.is_empty() {
                             group.drop_name = flag;
@@ -367,7 +401,7 @@ impl<'a> Step<'a> {
                             group.drop_name |= flag;
                         }
                         match value {
-                            Pending::Float(_) => group.indices.push(self.input),
+                            Pending::Float(_) => group.indices.push(candidate),
                             Pending::Histogram => self.ignored = true,
                             Pending::Empty => unreachable!(),
                         }
@@ -445,14 +479,14 @@ impl<'a> Step<'a> {
                 }
             }
             Stage::Emit => {
-                let Some(group) = self
-                    .snapshot
-                    .as_ref()
-                    .expect("quantile snapshot")
-                    .groups
-                    .get(self.group)
-                else {
+                let snapshot = self.snapshot.as_ref().expect("quantile snapshot");
+                if self.group >= snapshot.groups.len() {
                     self.stage = Stage::Done;
+                    return Ok(Action::Continue);
+                }
+                let Some(group) = self.emitted_group().map(|group| &snapshot.groups[group]) else {
+                    // One visit per group keeps the work of the scan in group order.
+                    self.group += 1;
                     return Ok(Action::Continue);
                 };
                 if group.indices.is_empty() {
