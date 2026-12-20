@@ -42,7 +42,10 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            The stock configuration, `go.d/dnsmasq_dhcp.conf`, has a job named `dnsmasq_dhcp` with two alternatives: the lease file of the Debian and Ubuntu packages, `/var/lib/misc/dnsmasq.leases`, and the lease file of Pi-hole, `/etc/pihole/dhcp.leases`. Netdata starts the job with an alternative whose lease file exists. Both read the configuration from `/etc/dnsmasq.conf` and `/etc/dnsmasq.d`, which Pi-hole v6 does not use by default: on Pi-hole v6, replace the stock jobs with the Pi-hole v6 example.
+            The stock configuration, `go.d/dnsmasq_dhcp.conf`, has a job named `dnsmasq_dhcp` with two alternatives. Netdata starts the job with an alternative whose lease file exists:
+
+            - Dnsmasq from the Debian and Ubuntu packages: the lease file `/var/lib/misc/dnsmasq.leases`, with the configuration in `/etc/dnsmasq.conf` and `/etc/dnsmasq.d`.
+            - Pi-hole: the lease file `/etc/pihole/dhcp.leases`, with the configuration that Pi-hole v6 writes to `/etc/pihole/dnsmasq.conf` and the `.conf` files in `/etc/dnsmasq.d`, where Pi-hole v5 kept it. Pi-hole v6 loads `/etc/dnsmasq.d` only when its `misc.etc_dnsmasq_d` setting is on, but the job reads it either way. On Pi-hole v6, the `netdata` user needs access to `/etc/pihole/dnsmasq.conf`, as Prerequisites shows.
 
             No service discovery rule covers this collector. Add a job yourself for a lease file at another path.
         limits:
@@ -74,9 +77,7 @@ modules:
 
               2. Restart Netdata, for example with `sudo systemctl restart netdata`.
 
-              3. Add a job with `conf_path: /etc/pihole/dnsmasq.conf`, as the Pi-hole v6 example shows.
-
-              These steps are for Pi-hole installed on the Netdata host. For Pi-hole in a container, use the host paths of the directory mounted at `/etc/pihole`. Its files belong to the group ID of the `pihole` group in the container, 1000 in the official image, which can be another group on the host.
+              These steps are for Pi-hole installed on the Netdata host. For Pi-hole in a container, add a job with the host paths of `dhcp.leases` and `dnsmasq.conf` in the directory mounted at `/etc/pihole`. Its files belong to the group ID of the `pihole` group in the container, 1000 in the official image, which can be another group on the host.
       configuration:
         file:
           name: go.d/dnsmasq_dhcp.conf
@@ -133,14 +134,6 @@ modules:
                     leases_path: /var/lib/misc/dnsmasq.leases
                     conf_path: /etc/dnsmasq.conf
                     conf_dir: /etc/dnsmasq.d,.dpkg-dist,.dpkg-old,.dpkg-new
-            - name: Pi-hole v6
-              description: Pi-hole v6 writes its Dnsmasq configuration to `/etc/pihole/dnsmasq.conf`. The `netdata` user must be in the `pihole` group, as Prerequisites shows. Replace the stock jobs with this one, or the stock Pi-hole job also runs and charts no ranges.
-              config: |
-                jobs:
-                  - name: pihole
-                    leases_path: /etc/pihole/dhcp.leases
-                    conf_path: /etc/pihole/dnsmasq.conf
-                    conf_dir: ""
             - name: Multi-instance
               description: Two Dnsmasq instances on the same host, each with its own lease file and configuration. Job names must be unique.
               config: |
