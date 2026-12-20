@@ -28,12 +28,25 @@ func TestTarget(t *testing.T) {
 			address: "redis://netdata:sentinel@192.0.2.10:6380",
 			want:    endpoint("192.0.2.10", "6380"),
 		},
-		"reference falls back":        {address: "${env:REDIS_URL}"},
-		"no host":                     {address: "redis:///0", wantLocal: true},
-		"no host, credentials":        {address: "redis://:sentinel@/0", wantLocal: true},
-		"localhost":                   {address: "redis://localhost:6379", wantLocal: true},
-		"unix socket":                 {address: "unix:///run/redis/redis.sock", wantLocal: true},
-		"surrounding spaces, no host": {address: " redis:///0 ", wantLocal: true},
+		"password a reference": {
+			address: "redis://:${env+urienc:REDIS_PASSWORD}@192.0.2.10:6380/0",
+			want:    endpoint("192.0.2.10", "6380"),
+		},
+		"password a file reference": {
+			address: "rediss://netdata:${file+urienc:/run/secrets/redis}@192.0.2.10",
+			want:    endpoint("192.0.2.10", "6379"),
+		},
+		"password a reference, localhost": {
+			address:   "redis://:${file+urienc:/run/secrets/redis}@localhost:6379",
+			wantLocal: true,
+		},
+		"no host, password a reference": {address: "redis://:${env+urienc:REDIS_PASSWORD}@/0", wantLocal: true},
+		"reference falls back":          {address: "${env:REDIS_URL}"},
+		"no host":                       {address: "redis:///0", wantLocal: true},
+		"no host, credentials":          {address: "redis://:sentinel@/0", wantLocal: true},
+		"localhost":                     {address: "redis://localhost:6379", wantLocal: true},
+		"unix socket":                   {address: "unix:///run/redis/redis.sock", wantLocal: true},
+		"surrounding spaces, no host":   {address: " redis:///0 ", wantLocal: true},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {

@@ -1,0 +1,323 @@
+version: v1
+context_namespace: beanstalk
+
+# Keep server IDs and chart ordering. Only tube_name identifies a tube.
+groups:
+  - chart_defaults:
+      label_promotion: []
+    groups:
+      - family: jobs
+        metrics:
+          - current_jobs_ready
+          - current_jobs_buried
+          - current_jobs_urgent
+          - current_jobs_delayed
+          - current_jobs_reserved
+          - total_jobs
+          - job_timeouts
+        charts:
+          - id: current_jobs
+            context: current_jobs
+            title: Current Jobs
+            units: jobs
+            type: stacked
+            dimensions:
+              - selector: current_jobs_ready
+                name: ready
+              - selector: current_jobs_buried
+                name: buried
+              - selector: current_jobs_urgent
+                name: urgent
+              - selector: current_jobs_delayed
+                name: delayed
+              - selector: current_jobs_reserved
+                name: reserved
+          - id: jobs_rate
+            context: jobs_rate
+            title: Jobs Rate
+            units: jobs/s
+            priority: 70001
+            dimensions:
+              - selector: total_jobs
+                name: created
+          - id: jobs_timeouts
+            context: jobs_timeouts
+            title: Timed Out Jobs
+            units: jobs/s
+            priority: 70002
+            dimensions:
+              - selector: job_timeouts
+                name: timeouts
+
+      - family: tubes
+        metrics:
+          - current_tubes
+        charts:
+          - id: current_tubes
+            context: current_tubes
+            title: Current Tubes
+            units: tubes
+            priority: 70003
+            dimensions:
+              - selector: current_tubes
+                name: tubes
+
+      - family: commands
+        metrics:
+          - cmd_put
+          - cmd_peek
+          - cmd_peek_ready
+          - cmd_peek_delayed
+          - cmd_peek_buried
+          - cmd_reserve
+          - cmd_reserve_with_timeout
+          - cmd_touch
+          - cmd_use
+          - cmd_watch
+          - cmd_ignore
+          - cmd_delete
+          - cmd_release
+          - cmd_bury
+          - cmd_kick
+          - cmd_stats
+          - cmd_stats_job
+          - cmd_stats_tube
+          - cmd_list_tubes
+          - cmd_list_tube_used
+          - cmd_list_tubes_watched
+          - cmd_pause_tube
+        charts:
+          - id: commands_rate
+            context: commands_rate
+            title: Commands Rate
+            units: commands/s
+            type: stacked
+            priority: 70004
+            dimensions:
+              - selector: cmd_put
+                name: put
+              - selector: cmd_peek
+                name: peek
+              - selector: cmd_peek_ready
+                name: peek-ready
+              - selector: cmd_peek_delayed
+                name: peek-delayed
+              - selector: cmd_peek_buried
+                name: peek-buried
+              - selector: cmd_reserve
+                name: reserve
+              - selector: cmd_reserve_with_timeout
+                name: reserve-with-timeout
+              - selector: cmd_touch
+                name: touch
+              - selector: cmd_use
+                name: use
+              - selector: cmd_watch
+                name: watch
+              - selector: cmd_ignore
+                name: ignore
+              - selector: cmd_delete
+                name: delete
+              - selector: cmd_release
+                name: release
+              - selector: cmd_bury
+                name: bury
+              - selector: cmd_kick
+                name: kick
+              - selector: cmd_stats
+                name: stats
+              - selector: cmd_stats_job
+                name: stats-job
+              - selector: cmd_stats_tube
+                name: stats-tube
+              - selector: cmd_list_tubes
+                name: list-tubes
+              - selector: cmd_list_tube_used
+                name: list-tube-used
+              - selector: cmd_list_tubes_watched
+                name: list-tubes-watched
+              - selector: cmd_pause_tube
+                name: pause-tube
+
+      - family: connections
+        metrics:
+          - current_connections
+          - current_producers
+          - current_workers
+          - current_waiting
+          - total_connections
+        charts:
+          - id: current_connections
+            context: current_connections
+            title: Current Connections
+            units: connections
+            priority: 70005
+            dimensions:
+              - selector: current_connections
+                name: open
+              - selector: current_producers
+                name: producers
+              - selector: current_workers
+                name: workers
+              - selector: current_waiting
+                name: waiting
+          - id: connections_rate
+            context: connections_rate
+            title: Connections Rate
+            units: connections/s
+            priority: 70006
+            dimensions:
+              - selector: total_connections
+                name: created
+
+      - family: binlog
+        metrics:
+          - binlog_records_written
+          - binlog_records_migrated
+        charts:
+          - id: binlog_records
+            context: binlog_records
+            title: Binlog Records
+            units: records/s
+            priority: 70007
+            dimensions:
+              - selector: binlog_records_written
+                name: written
+              - selector: binlog_records_migrated
+                name: migrated
+
+      - family: cpu usage
+        metrics:
+          - rusage_utime
+          - rusage_stime
+        charts:
+          - id: cpu_usage
+            context: cpu_usage
+            title: CPU Usage
+            units: percent
+            type: stacked
+            priority: 70008
+            dimensions:
+              - selector: rusage_utime
+                name: user
+                options:
+                  multiplier: 100
+                  divisor: 1000
+              - selector: rusage_stime
+                name: system
+                options:
+                  multiplier: 100
+                  divisor: 1000
+
+      - family: uptime
+        metrics:
+          - uptime
+        charts:
+          - id: uptime
+            context: uptime
+            title: Uptime
+            units: seconds
+            priority: 70009
+            dimensions:
+              - selector: uptime
+                name: uptime
+
+  - chart_defaults:
+      instances:
+        by_labels: [tube_name]
+      label_promotion: []
+    groups:
+      - family: tube jobs
+        metrics:
+          - tube_current_jobs_ready
+          - tube_current_jobs_buried
+          - tube_current_jobs_urgent
+          - tube_current_jobs_delayed
+          - tube_current_jobs_reserved
+          - tube_total_jobs
+        charts:
+          - context: tube_current_jobs
+            title: Tube Current Jobs
+            units: jobs
+            type: stacked
+            priority: 70010
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: tube_current_jobs_ready
+                name: ready
+              - selector: tube_current_jobs_buried
+                name: buried
+              - selector: tube_current_jobs_urgent
+                name: urgent
+              - selector: tube_current_jobs_delayed
+                name: delayed
+              - selector: tube_current_jobs_reserved
+                name: reserved
+          - context: tube_jobs_rate
+            title: Tube Jobs Rate
+            units: jobs/s
+            priority: 70011
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: tube_total_jobs
+                name: created
+
+      - family: tube commands
+        metrics:
+          - tube_cmd_delete
+          - tube_cmd_pause_tube
+        charts:
+          - context: tube_commands_rate
+            title: Tube Commands
+            units: commands/s
+            type: stacked
+            priority: 70012
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: tube_cmd_delete
+                name: delete
+              - selector: tube_cmd_pause_tube
+                name: pause-tube
+
+      - family: tube connections
+        metrics:
+          - tube_current_using
+          - tube_current_waiting
+          - tube_current_watching
+        charts:
+          - context: tube_current_connections
+            title: Tube Current Connections
+            units: connections
+            type: stacked
+            priority: 70013
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: tube_current_using
+                name: using
+              - selector: tube_current_waiting
+                name: waiting
+              - selector: tube_current_watching
+                name: watching
+
+      - family: tube pause
+        metrics:
+          - tube_pause
+          - tube_pause_time_left
+        charts:
+          - context: tube_pause
+            title: Tube Pause Time
+            units: seconds
+            priority: 70014
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: tube_pause
+                name: since
+              - selector: tube_pause_time_left
+                name: left

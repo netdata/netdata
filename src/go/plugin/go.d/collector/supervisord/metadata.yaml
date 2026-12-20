@@ -208,7 +208,7 @@ modules:
               required: false
               group: Virtual Node
               detailed_description: |
-                A job is identified by the host and port of `url`. If `url` holds a secret reference, such as `${env+urienc:SUPERVISOR_PASSWORD}`, a job for a remote Supervisor is identified by its name instead.
+                A job is identified by the host and port of `url`.
         examples:
           folding:
             title: Config

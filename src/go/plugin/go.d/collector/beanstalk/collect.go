@@ -3,116 +3,153 @@
 package beanstalk
 
 import (
+	"cmp"
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"time"
-
-	"github.com/netdata/netdata/go/plugins/pkg/stm"
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
-	if c.conn == nil {
-		conn, err := c.establishConn()
-		if err != nil {
-			return nil, err
-		}
-		c.conn = conn
+// tubeDiscoveryInterval is how often list-tubes refreshes the selected tubes.
+const tubeDiscoveryInterval = time.Minute
+
+// check succeeds when every query of a collection succeeds. It writes no metrics, but tracks the tubes it reads, so
+// the first collection gives a tube it cannot read gaps instead of no charts.
+func (c *Collector) check(ctx context.Context) error {
+	if _, err := c.readServerStats(ctx); err != nil {
+		return err
 	}
 
-	mx := make(map[string]int64)
-
-	if err := c.collectStats(mx); err != nil {
-		c.Cleanup(context.Background())
-		return nil, err
-	}
-	if err := c.collectTubesStats(mx); err != nil {
-		return mx, err
-	}
-
-	return mx, nil
-}
-
-func (c *Collector) collectStats(mx map[string]int64) error {
-	stats, err := c.conn.queryStats()
+	tubes, err := c.readTubeStats(ctx)
 	if err != nil {
 		return err
 	}
-	maps.Copy(mx, stm.ToMap(stats))
-	return nil
-}
-
-func (c *Collector) collectTubesStats(mx map[string]int64) error {
-	now := time.Now()
-
-	if now.Sub(c.lastDiscoverTubesTime) > c.discoverTubesEvery {
-		tubes, err := c.conn.queryListTubes()
-		if err != nil {
-			return err
-		}
-
-		c.Debugf("discovered tubes (%d): %v", len(tubes), tubes)
-		v := slices.DeleteFunc(tubes, func(s string) bool { return !c.tubeSr.MatchString(s) })
-		if len(tubes) != len(v) {
-			c.Debugf("discovered tubes after filtering (%d): %v", len(v), v)
-		}
-
-		c.discoveredTubes = v
-		c.lastDiscoverTubesTime = now
-	}
-
-	seen := make(map[string]bool)
-
-	for i, tube := range c.discoveredTubes {
-		if tube == "" {
-			continue
-		}
-
-		stats, err := c.conn.queryStatsTube(tube)
-		if err != nil {
-			return err
-		}
-
-		if stats == nil {
-			c.Infof("tube '%s' stats object not found (tube does not exist)", tube)
-			c.discoveredTubes[i] = ""
-			continue
-		}
-		if stats.Name == "" {
-			c.Debugf("tube '%s' stats object has an empty name, ignoring it", tube)
-			c.discoveredTubes[i] = ""
-			continue
-		}
-
-		seen[stats.Name] = true
-		if !c.seenTubes[stats.Name] {
-			c.seenTubes[stats.Name] = true
-			c.addTubeCharts(stats.Name)
-		}
-
-		px := fmt.Sprintf("tube_%s_", stats.Name)
-		for k, v := range stm.ToMap(stats) {
-			mx[px+k] = v
-		}
-	}
-
-	for tube := range c.seenTubes {
-		if !seen[tube] {
-			delete(c.seenTubes, tube)
-			c.removeTubeCharts(tube)
-		}
+	for _, stats := range tubes {
+		c.trackTube(stats.Name)
 	}
 
 	return nil
 }
 
-func (c *Collector) establishConn() (beanstalkConn, error) {
-	conn := c.newConn(c.Config, c.Logger)
+// collect fails when it cannot read the server statistics or the context ends. A failed tube query ends the
+// collection: the tubes read before it are written, and the others get gaps.
+func (c *Collector) collect(ctx context.Context) error {
+	server, err := c.readServerStats(ctx)
+	if err != nil {
+		// When the job stops during the collection, report the cancellation, not the failure it caused.
+		return cmp.Or(ctx.Err(), err)
+	}
 
-	if err := conn.connect(); err != nil {
+	tubes, tubesErr := c.readTubeStats(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if tubesErr != nil {
+		c.Limit("beanstalk:tubes", 1, time.Hour).Warningf("incomplete tube statistics: %v", tubesErr)
+	}
+
+	c.writeMetrics(server, tubes, tubesErr == nil)
+
+	return nil
+}
+
+// readServerStats connects when needed and reads the server statistics.
+func (c *Collector) readServerStats(ctx context.Context) (*serverStats, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := c.connect(); err != nil {
 		return nil, err
 	}
 
-	return conn, nil
+	stats, err := c.conn.queryStats()
+	if err != nil {
+		c.disconnect()
+		return nil, err
+	}
+
+	return stats, nil
+}
+
+// readTubeStats reads the statistics of the selected tubes. It stops at the first failed query and returns the
+// statistics read before it with the error.
+func (c *Collector) readTubeStats(ctx context.Context) ([]*tubeStats, error) {
+	if err := c.discoverTubes(ctx); err != nil {
+		return nil, err
+	}
+
+	tubes := make([]*tubeStats, 0, len(c.selectedTubes))
+	for i, name := range c.selectedTubes {
+		if name == "" {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		stats, err := c.conn.queryStatsTube(name)
+		if err != nil {
+			c.disconnect()
+			return tubes, err
+		}
+		if stats == nil || stats.Name == "" {
+			// The tube is gone. Don't query it again until the next list-tubes.
+			c.selectedTubes[i] = ""
+			continue
+		}
+		tubes = append(tubes, stats)
+	}
+
+	return tubes, ctx.Err()
+}
+
+// discoverTubes runs list-tubes when the last successful run is older than tubeDiscoveryInterval, and keeps the
+// names that tube_selector matches.
+func (c *Collector) discoverTubes(ctx context.Context) error {
+	now := c.now()
+	if now.Sub(c.lastDiscovery) <= tubeDiscoveryInterval {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	names, err := c.conn.queryListTubes()
+	if err != nil {
+		c.disconnect()
+		return err
+	}
+
+	c.selectedTubes = slices.DeleteFunc(names, func(name string) bool { return !c.tubeMatcher.MatchString(name) })
+	c.lastDiscovery = now
+	c.Debugf("discovered %d matching tubes", len(c.selectedTubes))
+
+	return nil
+}
+
+// connect opens the connection when there is none. Each query that fails calls disconnect: a reply that arrives
+// after the timeout would otherwise be read as the reply to the next command.
+func (c *Collector) connect() error {
+	if c.conn != nil {
+		return nil
+	}
+
+	conn := c.newConn(c.Config, c.Logger)
+	if err := conn.connect(); err != nil {
+		return fmt.Errorf("connect to beanstalkd: %w", err)
+	}
+	c.conn = conn
+
+	return nil
+}
+
+func (c *Collector) disconnect() {
+	if c.conn == nil {
+		return
+	}
+
+	if err := c.conn.disconnect(); err != nil {
+		c.Warningf("disconnect from beanstalkd: %v", err)
+	}
+	c.conn = nil
 }

@@ -11,23 +11,18 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 )
 
-type dmsetupCli interface {
+// dmsetupCLI returns the output of `dmsetup status --target cache --noflush`.
+type dmsetupCLI interface {
 	cacheStatus() ([]byte, error)
 }
 
-func newDmsetupExec(timeout time.Duration, log *logger.Logger) *dmsetupExec {
-	return &dmsetupExec{
-		Logger:  log,
-		timeout: timeout,
-	}
-}
-
-type dmsetupExec struct {
+// ndsudoDmsetup runs dmsetup through ndsudo: only root can read the status of device-mapper devices.
+type ndsudoDmsetup struct {
 	*logger.Logger
 
 	timeout time.Duration
 }
 
-func (e *dmsetupExec) cacheStatus() ([]byte, error) {
-	return ndexec.RunNDSudo(e.Logger, e.timeout, "dmsetup-status-cache")
+func (d *ndsudoDmsetup) cacheStatus() ([]byte, error) {
+	return ndexec.RunNDSudo(d.Logger, d.timeout, "dmsetup-status-cache")
 }
