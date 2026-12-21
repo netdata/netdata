@@ -123,8 +123,6 @@ mod tests {
         assert_eq!(actual.to_bits(), 0.0f64.to_bits());
         drop((row, scratch));
         let snapshot = account.snapshot();
-        assert_eq!(snapshot.temporary_storage.stores.peak, 0);
-        assert_eq!(snapshot.temporary_storage.extent.peak, 0);
         assert!(snapshot.memory[MemoryKind::Workspace as usize].peak >= bits.len() as u64 * 8);
         snapshot.assert_memory_released();
     }

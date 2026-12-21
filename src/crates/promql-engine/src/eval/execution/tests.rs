@@ -8936,7 +8936,6 @@ fn completed_selector_pages_preserve_results_and_required_failure_boundaries() {
                             8
                         }
                     );
-                    assert_eq!(after.temporary_storage.extent.current, 0);
                     provider.assert_closed();
                     drop(actual);
                     for position in 0..4 {
@@ -22297,11 +22296,10 @@ fn reported_figures(
         .collect();
     let observed = &report.observations;
     let figures = format!(
-        "{:?} {:?} {:?} {:?} {} {} {} {} {}",
+        "{:?} {:?} {:?} {} {} {} {} {}",
         observed.statistics.samples,
         observed.memory,
         observed.cancellation_references,
-        observed.temporary_storage,
         observed.provider_calls,
         observed.samples_fetched,
         observed.work,

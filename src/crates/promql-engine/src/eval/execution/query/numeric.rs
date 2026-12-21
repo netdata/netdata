@@ -1099,8 +1099,6 @@ mod tests {
         assert_eq!(input.counters.opened.load(Ordering::Relaxed), 1);
         assert_eq!(input.counters.active.load(Ordering::Relaxed), 0);
         let snapshot = account.snapshot();
-        assert_eq!(snapshot.temporary_storage.stores.peak, 0);
-        assert_eq!(snapshot.temporary_storage.extent.peak, 0);
         assert!(
             snapshot.memory[MemoryKind::Workspace as usize].peak >= 13 * 8,
             "the active-window bit scratch is accounted"
@@ -1166,7 +1164,6 @@ mod tests {
             snapshot.memory[MemoryKind::Workspace as usize].current,
             13 * size_of::<u64>() as u64
         );
-        assert_eq!(snapshot.temporary_storage, Default::default());
         drop(scratch);
         account.snapshot().assert_memory_released();
         drop(account);
@@ -1222,8 +1219,6 @@ mod tests {
         drop(reader);
         assert_eq!(input.counters.active.load(Ordering::Relaxed), 0);
         let snapshot = account.snapshot();
-        assert_eq!(snapshot.temporary_storage.stores.peak, 0);
-        assert_eq!(snapshot.temporary_storage.extent.peak, 0);
         snapshot.assert_memory_released();
     }
 }

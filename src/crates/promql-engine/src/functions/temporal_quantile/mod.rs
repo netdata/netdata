@@ -592,9 +592,6 @@ mod tests {
                     assert!(
                         snapshot.memory[MemoryKind::Workspace as usize].peak >= count as u64 * 8
                     );
-                    assert_eq!(snapshot.temporary_storage.extent.peak, 0);
-                    assert_eq!(snapshot.temporary_storage.stores.peak, 0);
-                    assert_eq!(snapshot.temporary_storage.written_bytes, 0);
                     let counters = &provider.series[0].source.counters;
                     if computed {
                         assert_eq!(
@@ -703,7 +700,6 @@ mod tests {
                             metrics.statistics.samples.total_queryable_samples,
                             count as u64
                         );
-                        assert_eq!(metrics.temporary_storage.stores.peak, 0);
                         // Only the active rank counters and one source page are needed.
                         let peaks = [
                             MemoryKind::Workspace,

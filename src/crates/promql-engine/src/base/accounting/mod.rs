@@ -89,17 +89,6 @@ pub struct CancellationReferences {
     pub external: ReferenceObservation,
 }
 
-/// Logical provider backing is separate from RAM and raw source pages.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct TemporaryStorageObservations {
-    pub extent: MemoryObservation,
-    pub stores: ReferenceObservation,
-    pub read_calls: u64,
-    pub write_calls: u64,
-    pub read_bytes: u64,
-    pub written_bytes: u64,
-    pub counter_overflowed: bool,
-}
 impl CancellationReferences {
     fn entry(&mut self, engine_owned: bool) -> &mut ReferenceObservation {
         if engine_owned {
@@ -115,7 +104,6 @@ pub struct QueryObservations {
     pub statistics: Statistics,
     pub memory: [MemoryObservation; MEMORY_KINDS],
     pub cancellation_references: CancellationReferences,
-    pub temporary_storage: TemporaryStorageObservations,
     pub provider_calls: u64,
     /// Samples delivered by accepted provider operations, including replayed points.
     pub samples_fetched: u64,
@@ -128,7 +116,6 @@ pub struct QueryObservations {
 pub struct EngineObservations {
     pub memory: [MemoryObservation; MEMORY_KINDS],
     pub cancellation_references: CancellationReferences,
-    pub temporary_storage: TemporaryStorageObservations,
     pub active_executions: u64,
     pub peak_executions: u64,
     pub completed_executions: u64,
@@ -686,7 +673,6 @@ fn assert_released_memory(
 #[cfg(test)]
 impl QueryObservations {
     pub(crate) fn assert_memory_released(&self) {
-        assert_temporary_released(self.temporary_storage);
         assert_released_memory(
             &self.memory,
             self.cancellation_references,
@@ -695,7 +681,6 @@ impl QueryObservations {
         );
     }
     pub(crate) fn assert_retained_error_memory(&self, bytes: u64) {
-        assert_temporary_released(self.temporary_storage);
         assert_released_memory(
             &self.memory,
             self.cancellation_references,
@@ -710,7 +695,6 @@ impl EngineObservations {
         self.assert_memory_released_with_queries(0);
     }
     pub(crate) fn assert_memory_released_with_queries(&self, queries: u64) {
-        assert_temporary_released(self.temporary_storage);
         assert_released_memory(
             &self.memory,
             self.cancellation_references,
@@ -718,14 +702,6 @@ impl EngineObservations {
             0,
         );
     }
-}
-
-#[cfg(test)]
-fn assert_temporary_released(observation: TemporaryStorageObservations) {
-    assert_eq!(observation.extent.current, 0);
-    assert_eq!(observation.extent.acquired, observation.extent.released);
-    assert_eq!(observation.stores.current, 0);
-    assert_eq!(observation.stores.acquired, observation.stores.released);
 }
 
 #[derive(Debug)]
