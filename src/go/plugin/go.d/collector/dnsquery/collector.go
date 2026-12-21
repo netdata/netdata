@@ -33,18 +33,20 @@ func init() {
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
 		Config: Config{
 			Timeout:     confopt.Duration(time.Second * 2),
-			Network:     "udp",
+			Network:     networkUDP,
 			RecordTypes: []string{"A"},
 			Port:        53,
 		},
-		store: metrix.NewCollectorStore(),
+		store:   store,
+		metrics: newQueryMetrics(store),
 		newDNSClient: func(network string, timeout time.Duration) dnsClient {
 			return &dns.Client{
-				Net:         network,
-				ReadTimeout: timeout,
+				Net:     network,
+				Timeout: timeout,
 			}
 		},
 	}
@@ -56,13 +58,18 @@ type (
 		Config `yaml:",inline" json:""`
 
 		store   metrix.CollectorStore
+		metrics queryMetrics
 		queries []query
 
 		dnsClient    dnsClient
-		newDNSClient func(network string, duration time.Duration) dnsClient
+		newDNSClient func(network string, timeout time.Duration) dnsClient
 	}
 	dnsClient interface {
-		ExchangeContext(ctx context.Context, msg *dns.Msg, address string) (response *dns.Msg, rtt time.Duration, err error)
+		ExchangeContext(
+			ctx context.Context,
+			msg *dns.Msg,
+			address string,
+		) (response *dns.Msg, rtt time.Duration, err error)
 	}
 )
 
@@ -71,19 +78,16 @@ func (c *Collector) Configuration() any {
 }
 
 func (c *Collector) Init(context.Context) error {
-	if err := c.verifyConfig(); err != nil {
+	if err := c.validateConfig(); err != nil {
 		return fmt.Errorf("config validation: %w", err)
 	}
 
-	if err := c.initServers(); err != nil {
-		return fmt.Errorf("failed to initialize servers: %w", err)
-	}
-
-	rt, err := c.initRecordTypes()
+	servers, err := c.initServers()
 	if err != nil {
-		return fmt.Errorf("init record type: %w", err)
+		return fmt.Errorf("init servers: %w", err)
 	}
-	c.queries = c.initQueries(rt)
+	c.queries = c.initQueries(servers)
+	c.dnsClient = c.newDNSClient(string(c.Network.Normalized()), c.Timeout.Duration())
 
 	return nil
 }

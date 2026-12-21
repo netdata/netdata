@@ -18,21 +18,19 @@ func TestArtifacts(t *testing.T) {
 	health, err := os.ReadFile("../../../../../health/health.d/dns_query.conf")
 	require.NoError(t, err)
 
-	template := New().ChartTemplateYAML()
-	collecttest.AssertChartTemplateSchema(t, template)
+	collecttest.AssertChartTemplateSchema(t, chartTemplateYAML)
 	collecttest.NewChartEngine(t, New())
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, template, nil)
-	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, template)
+	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, chartTemplateYAML, map[string][]string{
+		"query_status": queryStatuses,
+	})
+	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, chartTemplateYAML)
 	collecttest.AssertHealthAlertsMatchMetadata(t, health, metadata)
+	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
+		collecttest.ConfigSchemaCheck{
+			Defaults: true,
+		})
 }
 
 func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
-	// The form pre-fills example targets. File jobs require domains and default to system resolvers.
-	collecttest.AssertConfigSchemaDefaults(
-		t,
-		collectorapi.DefaultRegistry["dns_query"],
-		New().Config,
-		"servers",
-		"domains",
-	)
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["dns_query"], New().Config)
 }

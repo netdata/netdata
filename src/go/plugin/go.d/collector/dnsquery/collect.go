@@ -6,38 +6,37 @@ import (
 	"context"
 	"math/rand/v2"
 	"sync"
+	"time"
 
 	"github.com/miekg/dns"
 )
 
+// collect picks one configured domain at random and sends every query for it at once.
 func (c *Collector) collect(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if c.dnsClient == nil {
-		c.dnsClient = c.newDNSClient(c.Network, c.Timeout.Duration())
-	}
-
 	domain := dns.Fqdn(c.Domains[rand.IntN(len(c.Domains))])
-	c.Debugf("current domain: %s", domain)
 
 	var wg sync.WaitGroup
 	for _, q := range c.queries {
-		wg.Go(func() {
-			msg := new(dns.Msg).SetQuestion(domain, q.qtype)
-			resp, rtt, err := c.dnsClient.ExchangeContext(ctx, msg, q.address)
-			status := statusSuccess
-			switch {
-			case err != nil:
-				c.Debugf("querying %s for %s %s: %v", q.address, domain, q.recordType, err)
-				status = statusNetworkError
-			case resp != nil && resp.Rcode != dns.RcodeSuccess:
-				c.Debugf("invalid answer from %s for %s %s (rcode %d)", q.address, domain, q.recordType, resp.Rcode)
-				status = statusDNSError
-			}
-			q.write(status, rtt)
-		})
+		wg.Go(func() { q.observe(c.exchange(ctx, q, domain)) })
 	}
 	wg.Wait()
+
 	return ctx.Err()
+}
+
+// exchange sends one query and classifies the outcome. The time of an answer with an error code is still measured.
+func (c *Collector) exchange(ctx context.Context, q query, domain string) (string, time.Duration) {
+	msg := new(dns.Msg).SetQuestion(domain, q.qtype)
+	resp, rtt, err := c.dnsClient.ExchangeContext(ctx, msg, q.address)
+	switch {
+	case err != nil:
+		c.Debugf("query %s %s at %s: %v", domain, q.recordType, q.address, err)
+		return statusNetworkError, 0
+	case resp.Rcode != dns.RcodeSuccess:
+		c.Debugf("query %s %s at %s: response code %s (%d)",
+			domain, q.recordType, q.address, dns.RcodeToString[resp.Rcode], resp.Rcode)
+		return statusDNSError, rtt
+	default:
+		return statusSuccess, rtt
+	}
 }

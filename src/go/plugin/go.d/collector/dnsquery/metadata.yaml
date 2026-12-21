@@ -12,6 +12,13 @@ modules:
           - data-collection.synthetic-testing
       keywords:
         - dns
+        - dns query
+        - dns resolver
+        - dns server
+        - name resolution
+        - dns over tls
+        - nxdomain
+        - dig
       related_resources:
         integrations:
           list: []
@@ -20,8 +27,13 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This module monitors DNS query round-trip time (RTT).
-        method_description: ""
+          Check that DNS servers answer queries for your domains, and how long they take.
+
+          For every server and record type, you get the outcome of each query (an answer, an answer with an error code such as `NXDOMAIN`, or no answer at all) and its round-trip time. A stock alert warns when queries to a server stop succeeding. Watch the resolvers of the Netdata host, public resolvers, or the authoritative servers of your own domains.
+        method_description: |
+          On every collection, every 5 seconds by default, Netdata picks one name from `domains` at random and sends one query for it to every server, once per record type, all at the same time. The queries go over UDP to port 53 by default; TCP and DNS over TLS are options. They ask for recursion, like `dig` does, and need no credentials.
+
+          Without `servers`, the job queries the nameservers in `/etc/resolv.conf` of the Netdata host, read when the job starts. When that file lists only the local systemd-resolved stub, `127.0.0.53`, the job queries the upstream servers of systemd-resolved instead, from `/run/systemd/resolve/resolv.conf`.
       supported_platforms:
         include: []
         exclude: []
@@ -32,7 +44,8 @@ modules:
         auto_detection:
           description: ""
         limits:
-          description: ""
+          description: |
+            - The charts are per server and record type, not per domain. Every collection queries one domain, picked at random, so a problem with one domain shows only on the collections that pick it. To watch a domain on every collection, give it a job of its own.
         performance_impact:
           description: ""
     setup:
@@ -43,56 +56,56 @@ modules:
           name: go.d/dns_query.conf
         options:
           description: |
-            The following options can be defined globally: update_every, autodetection_retry.
+            The following options can be defined globally: update_every.
           folding:
-            title: All options
+            title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
-            - name: domains
-              description: One or more domains/subdomains to query. A random domain from the list is selected on each iteration.
-              default_value: "[]"
-              required: true
-              group: Target
             - name: servers
-              description: DNS servers to query. If empty, servers from `/etc/resolv.conf` are used automatically.
-              default_value: "[]"
+              description: DNS servers to query, as IP addresses or host names. Leave empty to query the nameservers in `/etc/resolv.conf`.
+              default_value: ""
               required: false
-              group: Target
-            - name: timeout
-              description: Query timeout (seconds).
-              default_value: 2
-              required: false
-              group: Target
+              group: Servers
+              detailed_description: |
+                - When `/etc/resolv.conf` lists only `127.0.0.53`, the local systemd-resolved stub, the job queries the upstream servers of systemd-resolved, from `/run/systemd/resolve/resolv.conf`. The file is read when the job starts. On Windows there is no such file: list the servers.
+                - A host name is looked up before every query; a failed lookup counts as a network error.
+                - Two servers whose names differ only in `.` and `_`, such as `ns.example` and `ns_example`, cannot be in one job: they would share the same charts.
             - name: port
-              description: DNS server port.
+              description: "Port of the DNS servers: usually 53, or 853 for DNS over TLS."
               default_value: 53
               required: false
-              group: Target
+              group: Servers
             - name: network
-              description: "DNS query transport protocol. Options: `udp`, `tcp`, `tcp-tls`."
+              description: "Transport of the queries: `udp`, `tcp`, or `tcp-tls` for DNS over TLS."
               default_value: udp
               required: false
-              group: Target
-
-            - name: record_types
-              description: "DNS record types to query. Options: A, AAAA, CNAME, MX, NS, PTR, TXT, SOA, SPF, SRV."
-              default_value: A
+              group: Servers
+              detailed_description: |
+                With `tcp-tls`, also set `port`, usually to 853. The certificate of each server must be valid for its IP address or host name as written in `servers`, and signed by an authority in the system trust store of the Netdata host. The job has no TLS options.
+            - name: timeout
+              description: Connection and read/write timeout, in seconds.
+              default_value: 2
               required: false
-              group: DNS Query
-
+              group: Servers
+            - name: domains
+              description: Domain names to query. Every collection queries one of them, picked at random.
+              default_value: ""
+              required: true
+              group: Queries
+            - name: record_types
+              description: DNS record types to query from every server, one query per type.
+              default_value: '["A"]'
+              required: false
+              group: Queries
+              detailed_description: |
+                Supported types: `A`, `AAAA`, `ANY`, `CNAME`, `MX`, `NS`, `PTR`, `SOA`, `SPF`, `SRV` and `TXT`, written in uppercase. Each type adds one query per server to every collection, and its own charts.
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 5
+              required: false
+              group: Collection
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
               default_value: ""
               required: false
               group: Virtual Node
@@ -108,52 +121,171 @@ modules:
             title: Config
             enabled: true
           list:
-            - name: Specific DNS servers
-              description: An example configuration using Google's public DNS servers.
+            - name: Basic
+              description: Query the nameservers of the Netdata host, from `/etc/resolv.conf`.
               config: |
                 jobs:
-                  - name: job1
+                  - name: system_resolvers
+                    domains:
+                      - example.com
+                      - example.org
+            - name: Specific DNS servers
+              description: Query two public resolvers for IPv4 and IPv6 addresses.
+              config: |
+                jobs:
+                  - name: public_resolvers
                     record_types:
                       - A
                       - AAAA
                     domains:
-                      - google.com
-                      - github.com
-                      - reddit.com
+                      - example.com
+                      - example.org
                     servers:
                       - 8.8.8.8
-                      - 8.8.4.4
-            - name: System DNS
-              description: An example configuration using DNS servers from `/etc/resolv.conf`.
+                      - 1.1.1.1
+            - name: DNS over TLS
+              description: Query resolvers over TLS, on port 853. Each certificate must be valid for the address or name in `servers`.
               config: |
                 jobs:
-                  - name: job1
-                    record_types:
-                      - A
-                      - AAAA
+                  - name: dot_resolvers
+                    network: tcp-tls
+                    port: 853
                     domains:
-                      - google.com
-                      - github.com
-                      - reddit.com
+                      - example.com
+                    servers:
+                      - 1.1.1.1
+                      - dns.google
+            - name: Multi-instance
+              description: The nameservers of the Netdata host and a public resolver, each in its own job. Job names must be unique.
+              config: |
+                jobs:
+                  - name: system_resolvers
+                    domains:
+                      - example.com
+
+                  - name: google_dns
+                    domains:
+                      - example.com
+                    servers:
+                      - 8.8.8.8
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "config validation: no domains specified"
+            cause: The job has no `domains`.
+            fix: Add at least one domain name to `domains`.
+          - error: "config validation: network: must be \"udp\", \"tcp\" or \"tcp-tls\", got \"`value`\""
+            cause: The `network` option has another value.
+            fix: Set `network` to `udp`, `tcp` or `tcp-tls`, or remove it to use `udp`.
+          - error: "config validation: unknown record type \"`type`\""
+            cause: "`record_types` lists a type that the job does not support, or one written in lowercase."
+            fix: "Use the supported types, in uppercase: `A`, `AAAA`, `ANY`, `CNAME`, `MX`, `NS`, `PTR`, `SOA`, `SPF`, `SRV` and `TXT`."
+          - error: "config validation: record type \"`type`\" is listed twice"
+            cause: "`record_types` lists the same type more than once."
+            fix: Remove the repeated type.
+          - error: "config validation: no record types specified"
+            cause: "`record_types` is an empty list."
+            fix: List at least one record type, or remove `record_types` to query `A` records.
+          - error: "config validation: server \"`server`\" contains whitespace"
+            cause: A name in `servers` contains a space or another whitespace character.
+            fix: Correct the server address. Write each server as its own list item.
+          - error: "config validation: server \"`server`\" is listed twice"
+            cause: "`servers` lists the same server more than once."
+            fix: Remove the repeated server.
+          - error: "config validation: servers \"`server`\" and \"`server`\" would share the same charts"
+            cause: Two servers differ only in `.` and `_`, such as `ns.example` and `ns_example`, which give the same chart names.
+            fix: Put one of them in another job.
+          - error: "init servers: open /etc/resolv.conf: no such file or directory"
+            when: The job has no `servers`.
+            cause: The Netdata host has no `/etc/resolv.conf`, or Netdata runs in a container without one.
+            fix: List the DNS servers in `servers`.
+          - error: "init servers: no nameservers in `file`"
+            when: The job has no `servers`.
+            cause: The file, `/etc/resolv.conf` or `/run/systemd/resolve/resolv.conf`, has no `nameserver` line with a valid IP address. systemd-resolved lists no upstream servers when it has none for any link.
+            fix: List the DNS servers in `servers`, or configure the nameservers of the host.
+          - error: The status chart shows `network_error`
+            cause: No answer arrived for the queries to that server.
+            fix: "Run the collector in debug mode (see Diagnostics). It logs a line for each failed query, such as `query example.com. A at 192.0.2.1:53: read udp 10.0.0.2:55493->192.0.2.1:53: i/o timeout`. The errors below are listed by the end of that line."
+          - error: "query `domain` `type` at `server:port`: read udp `local address`->`server:port`: i/o timeout"
+            when: In debug mode, for a job that uses UDP.
+            cause: No answer arrived within `timeout`. A firewall drops UDP port 53, the server is down, or it ignores queries from the Netdata host.
+            fix: "Check from the Netdata host that the server answers, for example with `dig @192.0.2.1 example.com`, and that the firewall allows the port."
+          - error: "query `domain` `type` at `server:port`: dial tcp `server:port`: i/o timeout"
+            when: In debug mode, for a job that uses `tcp` or `tcp-tls`.
+            cause: No TCP connection was established within `timeout`. A firewall drops the port, or the server is down.
+            fix: Check that the server is up and that the firewall allows the TCP port from the Netdata host.
+          - error: "query `domain` `type` at `server:port`: read udp `local address`->`server:port`: read: connection refused"
+            when: In debug mode, for a job that uses UDP.
+            cause: Nothing listens on that UDP port of the server.
+            fix: Correct `servers` or `port`, or start the DNS server.
+          - error: "query `domain` `type` at `server:port`: dial tcp `server:port`: connect: connection refused"
+            when: In debug mode, for a job that uses `tcp` or `tcp-tls`.
+            cause: Nothing listens on that TCP port of the server. For `tcp-tls`, the server may not serve DNS over TLS.
+            fix: Correct `servers` or `port`, usually 853 for DNS over TLS.
+          - error: "query `domain` `type` at `server:port`: read tcp `local address`->`server:port`: read: connection reset by peer"
+            when: In debug mode, for a job that uses `tcp-tls`.
+            cause: The server closed the connection during the TLS handshake. It does not serve TLS on that port, as with `tcp-tls` on port 53.
+            fix: Set `port` to the DNS over TLS port of the server, usually 853.
+          - error: "query `domain` `type` at `server:port`: tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            when: In debug mode, for a job that uses `tcp-tls`.
+            cause: The certificate of the server is self-signed or signed by a private authority that the Netdata host does not trust.
+            fix: |
+              Add the certificate of that authority to the system trust store of the Netdata host, then restart Netdata. On Debian and Ubuntu, for example:
+
+              ```bash
+              sudo cp dns-ca.crt /usr/local/share/ca-certificates/
+              sudo update-ca-certificates
+              ```
+          - error: "query `domain` `type` at `server:port`: tls: failed to verify certificate: x509: cannot validate certificate for `address` because it doesn't contain any IP SANs"
+            when: In debug mode, for a job that uses `tcp-tls` with a server written as an IP address.
+            cause: The certificate of the server names only host names, so it cannot match an IP address.
+            fix: Write the server in `servers` as a host name that its certificate names.
+          - error: "query `domain` `type` at `server:port`: tls: failed to verify certificate: x509: certificate is valid for `names`, not `server`"
+            when: In debug mode, for a job that uses `tcp-tls`.
+            cause: The certificate of the server does not name the address or host name written in `servers`.
+            fix: Write the server in `servers` as one of the names that its certificate lists.
+          - error: "query `domain` `type` at `host:port`: dial udp: lookup `host` on `resolver`: no such host"
+            when: In debug mode, for a server written as a host name.
+            cause: The Netdata host cannot look up the host name in `servers`.
+            fix: Correct the host name, or use the IP address of the server.
+          - error: The status chart shows `dns_error`
+            cause: The server answered with an error code.
+            fix: "Run the collector in debug mode (see Diagnostics). It logs the code for each such query, such as `query example.com. A at 192.0.2.1:53: response code REFUSED (5)`."
+          - error: "query `domain` `type` at `server:port`: response code NXDOMAIN (3)"
+            when: In debug mode.
+            cause: The domain does not exist, according to that server.
+            fix: Correct the name in `domains`, or check the registration and delegation of the domain.
+          - error: "query `domain` `type` at `server:port`: response code REFUSED (5)"
+            when: In debug mode.
+            cause: The server refuses the query. It does not resolve names for the Netdata host, or it is an authoritative server that does not serve that domain.
+            fix: Allow recursion for the Netdata host on the server, for example with `allow-recursion` in BIND or `access-control` in Unbound, or query a server that serves the domain.
+          - error: "query `domain` `type` at `server:port`: response code SERVFAIL (2)"
+            when: In debug mode.
+            cause: The server could not resolve the name. Its upstream servers or the authoritative servers of the domain did not answer, or DNSSEC validation failed.
+            fix: Check the logs of the server. `dig @192.0.2.1 example.com +cd` succeeds when only DNSSEC validation fails.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        In the status chart, one dimension is 1 on every collection: the outcome of the last query.
+
+        - `success`: the server answered with `NOERROR`, also when the answer has no records of that type.
+        - `dns_error`: the server answered with an error code, such as `NXDOMAIN`, `SERVFAIL` or `REFUSED`.
+        - `network_error`: no answer arrived: a timeout, a refused or reset connection, a failed TLS handshake, or a server host name that could not be looked up.
+
+        The query time runs from sending the query to receiving the answer; over TCP and TLS it does not include connecting. An answer with an error code has a query time; a query without an answer leaves a gap.
       availability: []
       scopes:
-        - name: server
-          description: These metrics refer to the DNS server.
+        - name: server and record type
+          description: One DNS server queried for one record type.
           labels:
             - name: server
-              description: DNS server address.
-            - name: network
-              description: Network protocol name (tcp, udp, tcp-tls).
+              description: DNS server as written in `servers`, or a nameserver read from `/etc/resolv.conf`.
             - name: record_type
-              description: DNS record type (e.g. A, AAAA, CNAME).
+              description: DNS record type, such as `A` or `AAAA`.
+            - name: network
+              description: "Transport of the queries: `udp`, `tcp` or `tcp-tls`."
           metrics:
             - name: dns_query.query_status
               description: DNS Query Status
