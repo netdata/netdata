@@ -20,8 +20,15 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector keeps track of DockerHub repositories statistics such as the number of stars, pulls, current status, and more.
-        method_description: ""
+          Monitor pulls, pull rates, stars, status, and time since the last update for each Docker Hub repository.
+          Use the `repository` label to compare repositories. A separate chart shows total pulls across the job.
+        method_description: |
+          The collector queries the Docker Hub API for each configured repository in parallel. It uses the cumulative
+          pull count for both the total and the rate of pulls per second.
+
+          Each repository gets charts after its first successful poll. The total appears after the first poll
+          that succeeds for every repository. A failed request leaves a gap for that repository and the total.
+          Other repositories continue to report.
       supported_platforms:
         include: []
         exclude: []
@@ -32,9 +39,12 @@ modules:
         auto_detection:
           description: ""
         limits:
-          description: ""
+          description: |
+            Chart IDs treat dots and underscores alike. Put repositories such as `org/app.one` and `org/app_one`
+            in separate jobs. The collector rejects a job if two repositories produce the same chart ID.
         performance_impact:
-          description: ""
+          description: |
+            Each poll sends one request per repository. Increase `update_every` to reduce the request rate.
     setup:
       prerequisites:
         list: []
@@ -71,7 +81,7 @@ modules:
               group: Target
             - name: timeout
               description: HTTP request timeout (seconds).
-              default_value: 5
+              default_value: 2
               required: false
               group: Target
 
@@ -193,7 +203,7 @@ modules:
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: The total covers all repositories in the job.
           labels: []
           metrics:
             - name: dockerhub.pulls_sum
@@ -202,33 +212,40 @@ modules:
               chart_type: line
               dimensions:
                 - name: sum
+
+        - name: repository
+          description: Each configured Docker Hub repository has its own charts.
+          labels:
+            - name: repository
+              description: Full repository name, including the namespace, for example `netdata/netdata`.
+          metrics:
             - name: dockerhub.pulls
               description: Pulls
               unit: pulls
               chart_type: stacked
               dimensions:
-                - name: a dimension per repository
+                - name: pulls
             - name: dockerhub.pulls_rate
               description: Pulls Rate
               unit: pulls/s
               chart_type: stacked
               dimensions:
-                - name: a dimension per repository
+                - name: pulls
             - name: dockerhub.stars
               description: Stars
               unit: stars
               chart_type: stacked
               dimensions:
-                - name: a dimension per repository
+                - name: stars
             - name: dockerhub.status
               description: Current Status
               unit: status
               chart_type: line
               dimensions:
-                - name: a dimension per repository
+                - name: status
             - name: dockerhub.last_updated
               description: Time Since Last Updated
               unit: seconds
               chart_type: line
               dimensions:
-                - name: a dimension per repository
+                - name: last_updated

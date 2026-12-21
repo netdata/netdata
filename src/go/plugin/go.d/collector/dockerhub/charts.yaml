@@ -1,0 +1,88 @@
+version: v1
+context_namespace: dockerhub
+
+# Repositories are configured. Missing samples, including an incomplete sum, must not retire their charts.
+groups:
+  - family: pulls
+    metrics: [pull_sum]
+    charts:
+      - id: pulls_sum
+        context: pulls_sum
+        title: Pulls Summary
+        units: pulls
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: pull_sum
+            name: sum
+
+  - chart_defaults:
+      instances:
+        by_labels: [repository]
+    groups:
+      - family: pulls
+        metrics: [pull_count]
+        charts:
+          - context: pulls
+            title: Pulls
+            units: pulls
+            type: stacked
+            priority: 70001
+            algorithm: absolute
+            lifecycle:
+              expire_after_cycles: 0
+            dimensions:
+              - selector: pull_count
+                name: pulls
+          # Keep the rate ID distinct from the pulls chart for a repository starting with "rate_".
+          - id: dockerhub_pull_rate
+            context: pulls_rate
+            title: Pulls Rate
+            units: pulls/s
+            type: stacked
+            priority: 70002
+            lifecycle:
+              expire_after_cycles: 0
+            dimensions:
+              - selector: pull_count
+                name: pulls
+
+      - family: stars
+        metrics: [star_count]
+        charts:
+          - context: stars
+            title: Stars
+            units: stars
+            type: stacked
+            priority: 70003
+            lifecycle:
+              expire_after_cycles: 0
+            dimensions:
+              - selector: star_count
+                name: stars
+
+      - family: status
+        metrics: [status]
+        charts:
+          - context: status
+            title: Current Status
+            units: status
+            priority: 70004
+            lifecycle:
+              expire_after_cycles: 0
+            dimensions:
+              - selector: status
+                name: status
+
+      - family: last updated
+        metrics: [last_updated]
+        charts:
+          - context: last_updated
+            title: Time Since Last Updated
+            units: seconds
+            priority: 70005
+            lifecycle:
+              expire_after_cycles: 0
+            dimensions:
+              - selector: last_updated
+                name: last_updated

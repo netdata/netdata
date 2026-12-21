@@ -7,154 +7,255 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strings"
+	"sync/atomic"
 	"testing"
-
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-
-	dataRepo1, _ = os.ReadFile("testdata/repo1.txt")
-	dataRepo2, _ = os.ReadFile("testdata/repo2.txt")
-	dataRepo3, _ = os.ReadFile("testdata/repo3.txt")
-)
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON": dataConfigJSON,
-		"dataConfigYAML": dataConfigYAML,
-		"dataRepo1":      dataRepo1,
-		"dataRepo2":      dataRepo2,
-		"dataRepo3":      dataRepo3,
-	} {
-		require.NotNil(t, data, name)
-	}
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NotEmpty(t, data)
+	return data
 }
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+	collecttest.TestConfigurationSerialize(t, &Collector{},
+		readFile(t, "testdata/config.json"), readFile(t, "testdata/config.yaml"),
+	)
 }
 
-func TestCollector_Charts(t *testing.T) { assert.NotNil(t, New().Charts()) }
-
-func TestCollector_Cleanup(t *testing.T) { New().Cleanup(context.Background()) }
+func TestArtifacts(t *testing.T) {
+	creator := collectorapi.DefaultRegistry["dockerhub"]
+	require.NotNil(t, creator.CreateV2)
+	require.Nil(t, creator.Create)
+	c := New()
+	collecttest.AssertConfigSchemaDefaults(t, creator, c.Config, "autodetection_retry")
+	template := c.ChartTemplateYAML()
+	collecttest.AssertChartTemplateSchema(t, template)
+	collecttest.AssertMetadataDocumentsChartTemplate(t, readFile(t, "metadata.yaml"), template, nil)
+}
 
 func TestCollector_Init(t *testing.T) {
-	collr := New()
-	collr.Repositories = []string{"name/repo"}
-	assert.NoError(t, collr.Init(context.Background()))
-	assert.NotNil(t, collr.client)
+	for name, tc := range map[string]struct {
+		url     string
+		repos   []string
+		wantErr []string
+	}{
+		"invalid URL":        {"http://%", []string{"org/app"}, []string{"URL"}},
+		"valid":              {"http://localhost", []string{"org/app.one", "org/app.two"}, nil},
+		"empty URL":          {"", []string{"org/app"}, []string{"url not set"}},
+		"no repositories":    {"http://localhost", nil, []string{"repositories not set"}},
+		"blank repository":   {"http://localhost", []string{"org/app", "  "}, []string{"empty"}},
+		"duplicate":          {"http://localhost", []string{"org/app", "org/app"}, []string{"duplicate"}},
+		"chart ID collision": {"http://localhost", []string{"org/app.one", "org/app_one"}, []string{"org/app.one", "org/app_one", "separate jobs"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := New()
+			c.Cleanup(t.Context())
+			c.URL, c.Repositories = tc.url, tc.repos
+			err := c.Init(t.Context())
+			if tc.wantErr == nil {
+				require.NoError(t, err)
+			}
+			for _, msg := range tc.wantErr {
+				assert.ErrorContains(t, err, msg)
+			}
+			c.Cleanup(t.Context())
+			c.Cleanup(t.Context())
+		})
+	}
 }
 
-func TestCollector_InitNG(t *testing.T) {
-	assert.Error(t, New().Init(context.Background()))
-}
-
-func TestCollector_Check(t *testing.T) {
-	ts := httptest.NewServer(
-		http.HandlerFunc(
-			func(w http.ResponseWriter, r *http.Request) {
-				switch {
-				case strings.HasSuffix(r.URL.Path, "name1/repo1"):
-					_, _ = w.Write(dataRepo1)
-				case strings.HasSuffix(r.URL.Path, "name2/repo2"):
-					_, _ = w.Write(dataRepo2)
-				case strings.HasSuffix(r.URL.Path, "name3/repo3"):
-					_, _ = w.Write(dataRepo3)
-				}
-			}))
-	defer ts.Close()
-
-	collr := New()
-	collr.URL = ts.URL
-	collr.Repositories = []string{"name1/repo1", "name2/repo2", "name3/repo3"}
-	require.NoError(t, collr.Init(context.Background()))
-	assert.NoError(t, collr.Check(context.Background()))
-}
-
-func TestCollector_CheckNG(t *testing.T) {
-	collr := New()
-	collr.URL = "http://127.0.0.1:38001/metrics"
-	collr.Repositories = []string{"name1/repo1", "name2/repo2", "name3/repo3"}
-	require.NoError(t, collr.Init(context.Background()))
-	assert.Error(t, collr.Check(context.Background()))
+func testCollector(t *testing.T, handler http.HandlerFunc, repos ...string) *Collector {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	c := New()
+	c.URL = srv.URL + "/v2/repositories/"
+	c.Repositories = repos
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c
 }
 
 func TestCollector_Collect(t *testing.T) {
-	ts := httptest.NewServer(
-		http.HandlerFunc(
-			func(w http.ResponseWriter, r *http.Request) {
-				switch {
-				case strings.HasSuffix(r.URL.Path, "name1/repo1"):
-					_, _ = w.Write(dataRepo1)
-				case strings.HasSuffix(r.URL.Path, "name2/repo2"):
-					_, _ = w.Write(dataRepo2)
-				case strings.HasSuffix(r.URL.Path, "name3/repo3"):
-					_, _ = w.Write(dataRepo3)
-				}
-			}))
-	defer ts.Close()
-
-	collr := New()
-	collr.URL = ts.URL
-	collr.Repositories = []string{"name1/repo1", "name2/repo2", "name3/repo3"}
-	require.NoError(t, collr.Init(context.Background()))
-	require.NoError(t, collr.Check(context.Background()))
-
-	expected := map[string]int64{
-		"star_count_user1/name1": 45,
-		"pull_count_user1/name1": 18540191,
-		"status_user1/name1":     1,
-		"star_count_user2/name2": 45,
-		"pull_count_user2/name2": 18540192,
-		"status_user2/name2":     1,
-		"star_count_user3/name3": 45,
-		"pull_count_user3/name3": 18540193,
-		"status_user3/name3":     1,
-		"pull_sum":               55620576,
+	// The paths deliberately differ from the response names. The first two also exercise
+	// the ID boundary between the total and rate views of a repository's pulls.
+	responses := map[string][]byte{
+		"/v2/repositories/org/app":      readFile(t, "testdata/repo1.txt"),
+		"/v2/repositories/rate_org/app": readFile(t, "testdata/repo2.txt"),
+		"/v2/repositories/team/app.one": readFile(t, "testdata/repo3.txt"),
 	}
+	c := testCollector(t, func(w http.ResponseWriter, r *http.Request) {
+		data, ok := responses[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(data)
+	}, "org/app", "rate_org/app", "team/app.one")
+	require.NoError(t, c.Check(t.Context()))
+	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
 
-	collected := collr.Collect(context.Background())
+	updated := time.Date(2019, 3, 28, 21, 26, 5, 527650000, time.UTC)
+	earliest := time.Since(updated) / time.Second
+	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+	latest := time.Since(updated) / time.Second
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+	reader := c.MetricStore().Read()
+	check := func(metric string, labels metrix.Labels, want float64) {
+		t.Helper()
+		got, ok := reader.Value(metric, labels)
+		require.True(t, ok, "%s %v", metric, labels)
+		assert.Equal(t, want, got, "%s %v", metric, labels)
+	}
+	check("pull_sum", nil, 55620576)
+	charts := createdCharts(plan)
+	require.NotEmpty(t, charts[""])
+	require.NotEmpty(t, charts["org/app"])
+	for repo, pulls := range map[string]float64{"org/app": 18540191, "rate_org/app": 18540192, "team/app.one": 18540193} {
+		labels := metrix.Labels{"repository": repo}
+		check("pull_count", labels, pulls)
+		check("star_count", labels, 45)
+		check("status", labels, 1)
+		age, ok := reader.Value("last_updated", labels)
+		require.True(t, ok)
+		assert.GreaterOrEqual(t, age, float64(earliest))
+		assert.LessOrEqual(t, age, float64(latest))
+		assert.ElementsMatch(t, charts["org/app"], charts[repo])
+	}
+}
 
-	for k := range collected {
-		if strings.HasPrefix(k, "last") {
-			delete(collected, k)
+func createdCharts(plan chartengine.Plan) map[string][]string {
+	byRepo := make(map[string][]string)
+	for _, action := range plan.Actions {
+		if a, ok := action.(chartengine.CreateChartAction); ok {
+			repo := a.Labels["repository"]
+			byRepo[repo] = append(byRepo[repo], a.Meta.Context)
 		}
 	}
-	assert.Equal(t, expected, collected)
+	return byRepo
 }
 
-func TestCollector_InvalidData(t *testing.T) {
-	ts := httptest.NewServer(
-		http.HandlerFunc(
-			func(w http.ResponseWriter, r *http.Request) {
-				_, _ = w.Write([]byte("hello and goodbye"))
-			}))
-	defer ts.Close()
+func TestCollector_RepositoryLifecycle(t *testing.T) {
+	var missing atomic.Bool
+	missing.Store(true)
+	data := readFile(t, "testdata/repo1.txt")
+	c := testCollector(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/repositories/org/b" && missing.Load() {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(data)
+	}, "org/a", "org/b")
+	require.NoError(t, c.Check(t.Context()))
+	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+	engine := collecttest.NewChartEngine(t, c)
+	poll := func() chartengine.Plan {
+		t.Helper()
+		return collecttest.CollectPlan(t, c, engine)
+	}
+	partial := poll()
+	first := createdCharts(partial)
+	require.NotEmpty(t, first["org/a"])
+	assert.NotContains(t, first, "org/b")
+	assert.NotContains(t, first, "")
+	missing.Store(false)
+	full := poll()
+	added := createdCharts(full)
+	assert.ElementsMatch(t, first["org/a"], added["org/b"])
+	require.NotEmpty(t, added[""])
+	assert.NotContains(t, added, "org/a")
 
-	collr := New()
-	collr.URL = ts.URL
-	collr.Repositories = []string{"name1/repo1", "name2/repo2", "name3/repo3"}
-	require.NoError(t, collr.Init(context.Background()))
-	assert.Error(t, collr.Check(context.Background()))
+	// Keep the new repository and the summary through an outage longer than store retention.
+	healthy := updatedCharts(t, partial)
+	all := updatedCharts(t, full)
+	require.NotEmpty(t, healthy)
+	require.Greater(t, len(all), len(healthy))
+	missing.Store(true)
+	for range 12 {
+		plan := poll()
+		assert.Empty(t, createdCharts(plan))
+		assert.ElementsMatch(t, healthy, updatedCharts(t, plan))
+	}
+	missing.Store(false)
+	recovered := poll()
+	assert.Empty(t, createdCharts(recovered))
+	assert.ElementsMatch(t, all, updatedCharts(t, recovered))
 }
 
-func TestCollector_404(t *testing.T) {
-	ts := httptest.NewServer(
-		http.HandlerFunc(
-			func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(http.StatusNotFound)
-			}))
-	defer ts.Close()
+// A chart with no observed series can have no update action at all.
+func updatedCharts(t *testing.T, plan chartengine.Plan) []string {
+	t.Helper()
+	var ids []string
+	for _, action := range plan.Actions {
+		switch a := action.(type) {
+		case chartengine.RemoveChartAction, chartengine.RemoveDimensionAction:
+			t.Fatalf("unexpected removal: %v", a)
+		case chartengine.UpdateChartAction:
+			for _, value := range a.Values {
+				if !value.IsEmpty {
+					ids = append(ids, a.ChartID)
+				}
+			}
+		}
+	}
+	return ids
+}
 
-	collr := New()
-	collr.Repositories = []string{"name1/repo1", "name2/repo2", "name3/repo3"}
-	require.NoError(t, collr.Init(context.Background()))
-	assert.Error(t, collr.Check(context.Background()))
+func TestCollector_FailedCycle(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+	}{
+		"not found":         {http.StatusNotFound, "not found"},
+		"invalid JSON":      {http.StatusOK, "bad response"},
+		"invalid timestamp": {http.StatusOK, `{"last_updated":"invalid"}`},
+		"missing timestamp": {http.StatusOK, `{"pull_count":42}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := testCollector(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}, "org/app")
+			require.Error(t, c.Check(t.Context()))
+			require.Error(t, failedCycle(t, c, t.Context()))
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+		})
+	}
+}
+
+func TestCollector_CanceledDuringCollection(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	data := readFile(t, "testdata/repo1.txt")
+	c := testCollector(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/repositories/org/b" {
+			cancel()
+			return
+		}
+		_, _ = w.Write(data)
+	}, "org/a", "org/b")
+	require.ErrorIs(t, failedCycle(t, c, ctx), context.Canceled)
+	require.ErrorIs(t, c.Check(ctx), context.Canceled)
+}
+
+func failedCycle(t *testing.T, c *Collector, ctx context.Context) error {
+	t.Helper()
+	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
+	require.True(t, ok)
+	cycle := store.CycleController()
+	cycle.BeginCycle()
+	defer cycle.AbortCycle()
+	return c.Collect(ctx)
 }

@@ -5,62 +5,49 @@ package dockerhub
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 )
 
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
-	var (
-		reposNum = len(c.Repositories)
-		ch       = make(chan *repository, reposNum)
-		mx       = make(map[string]int64)
-	)
-
-	for _, name := range c.Repositories {
-		go c.collectRepo(ctx, name, ch)
-	}
-
-	var (
-		parsed  int
-		pullSum int
-	)
-
-	for range reposNum {
-		repo := <-ch
-		if repo == nil {
-			continue
-		}
-		if err := parseRepoTo(repo, mx); err != nil {
-			c.Errorf("error on parsing %s/%s : %v", repo.User, repo.Name, err)
-			continue
-		}
-		pullSum += repo.PullCount
-		parsed++
-	}
-	close(ch)
-
-	if parsed == reposNum {
-		mx["pull_sum"] = int64(pullSum)
-	}
-
-	return mx, nil
+type repositoryResult struct {
+	repo *repository
+	err  error
 }
 
-func (c *Collector) collectRepo(ctx context.Context, repoName string, ch chan *repository) {
-	repo, err := c.client.getRepository(ctx, repoName)
-	if err != nil {
-		c.Error(err)
+func (c *Collector) fetchRepositories(ctx context.Context) ([]repositoryResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	ch <- repo
-}
 
-func parseRepoTo(repo *repository, mx map[string]int64) error {
-	t, err := time.Parse(time.RFC3339Nano, repo.LastUpdated)
-	if err != nil {
-		return err
+	// Keep responses in target order regardless of request completion order or API aliases.
+	results := make([]repositoryResult, len(c.targets))
+	var wg sync.WaitGroup
+	for i := range c.targets {
+		wg.Go(func() {
+			results[i].repo, results[i].err = c.fetchRepository(ctx, c.targets[i].url)
+		})
 	}
-	mx[fmt.Sprintf("last_updated_%s/%s", repo.User, repo.Name)] = int64(time.Since(t).Seconds())
-	mx[fmt.Sprintf("star_count_%s/%s", repo.User, repo.Name)] = int64(repo.StarCount)
-	mx[fmt.Sprintf("pull_count_%s/%s", repo.User, repo.Name)] = int64(repo.PullCount)
-	mx[fmt.Sprintf("status_%s/%s", repo.User, repo.Name)] = int64(repo.Status)
-	return nil
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	var failed int
+	var firstErr error
+	for i, r := range results {
+		if r.err != nil {
+			failed++
+			if firstErr == nil {
+				firstErr = fmt.Errorf("fetch repository %q: %w", c.targets[i].name, r.err)
+			}
+		}
+	}
+	if failed == len(results) {
+		return nil, firstErr
+	}
+	if failed > 0 {
+		c.Limit("dockerhub:fetch-repositories", 1, time.Hour).
+			Warningf("%d of %d repositories failed: %v", failed, len(results), firstErr)
+	}
+	return results, nil
 }
