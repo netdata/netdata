@@ -4,15 +4,26 @@
 #include "c_embedding.c"
 #undef main
 
-static uint32_t predecessor_next(void *context, void *handle, int64_t until_ms,
-                                  const netdata_promql_callback_control_t *control,
-                                  netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
-    uint32_t status = cursor_next(context, handle, until_ms, control, out, error);
+/* The series falls: 4, 3, 2, 1. The provider contract requires the replay of a window (window_next) to return the
+ * bits that next returned, so both callbacks serve the same values. */
+static uint32_t predecessor_point(uint32_t status, netdata_promql_point_t *out) {
     if (status != NETDATA_PROMQL_OK) return status;
     int64_t tick = out->sample.time_ms / 1000;
     assert(tick >= 1 && tick <= 4);
     out->sample.value.payload.float_bits = netdata_promql_double_bits((double)(5 - tick));
     return status;
+}
+
+static uint32_t predecessor_next(void *context, void *handle, int64_t until_ms,
+                                  const netdata_promql_callback_control_t *control,
+                                  netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
+    return predecessor_point(cursor_next(context, handle, until_ms, control, out, error), out);
+}
+
+static uint32_t predecessor_window_next(void *context, void *handle, int64_t until_ms,
+                                         const netdata_promql_callback_control_t *control,
+                                         netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
+    return predecessor_point(cursor_window_next(context, handle, until_ms, control, out, error), out);
 }
 
 int main(void) {
@@ -206,7 +217,10 @@ int main(void) {
                         }
                         netdata_promql_provider_t input = provider(&source);
                         if (strstr(expressions[expression].text, "changes(") ||
-                            strstr(expressions[expression].text, "resets(")) input.cursor_next = predecessor_next;
+                            strstr(expressions[expression].text, "resets(")) {
+                            input.cursor_next = predecessor_next;
+                            input.cursor_window_next = predecessor_window_next;
+                        }
                         netdata_promql_query_t *query = compile(engine, expressions[expression].text);
                         netdata_promql_request_t request = instant(4000);
                         netdata_promql_result_t *result = NULL;

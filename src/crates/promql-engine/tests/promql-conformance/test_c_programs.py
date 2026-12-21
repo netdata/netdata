@@ -57,11 +57,7 @@ PROGRAMS = [
             broken="its provider-failure arm arms the fault on a cursor the engine no longer opens, so the query "
                    "succeeds instead of failing",
             symptom=assertion("status == expected[arm]")),
-    Program("literal_rate", summary="literal_rate",
-            broken="for changes() and resets() it replaces the values only in cursor_next; the engine also reads a "
-                   "point through cursor_window_next, which serves the fixture's own value, so resets(m_total[4s]) + 2 "
-                   "gives 4 where the table (and Prometheus on the replaced values) gives 5",
-            symptom=assertion("point.value_bits == netdata_promql_double_bits(expressions[expression].expected)")),
+    Program("literal_rate", summary="literal_rate"),
     Program("native_endpoints", summary="native_endpoints",
             broken="it serves its histograms only through cursor_next; the engine also reads a point through "
                    "cursor_window_next, which serves the fixture's float, so it counts 37 where Prometheus counts 48 "
