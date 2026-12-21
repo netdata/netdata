@@ -201,7 +201,7 @@ ROWS = [
         "float_map_label_borrow_cases": (("cases",), 904),
         "fold_endpoint_key_cases": (("endpoint_cases", "endpoint_key_cases", "endpoint_key_performance_cases"), 1069),
         "fold_geometry_cases": (("aggregated_extended_cases", "geometry_cases", "geometry_performance_cases",
-                                "aggregated_extended_at_cases", "fixed_prediction_cases"), 887),
+                                "aggregated_extended_at_cases", "fixed_prediction_cases", "reset_hint_cases"), 935),
         "fold_group_label_cases": (("fold_group_label_cases",), 584),
         "fold_join_cases": (("cases", "performance_cases"), 2266),
         "fold_position_cases": (("functional_cases", "performance_cases"), 160),

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Snapshot-memory targets and complete range-function geometry controls."""
 from fold_position_cases import performance_cases
-from info_cases import series
+from info_cases import bits, series
 from single_reset_cases import _records, _request
 from native_endpoint_cases import _records as native_records
 
@@ -264,4 +264,60 @@ def fixed_prediction_cases():
                                           'end_ms': 0 if mode == 'instant' else 9000, 'step_ms': 1000,
                                           'lookback_ms': 300000, 'subquery_step_ms': 1000}})
     assert len({c['request']['id'] for c in cases}) == len(cases)
+    return cases
+
+
+def reset_hint_cases():
+    """Unknown reset hints under histogram_count, histogram_sum: Go derives them from the previous histogram it read,
+    and forgets that histogram when its buffered iterator seeks past the sample the previous step stopped at."""
+    stale = '7ff0000000000002'
+
+    def h(time, count, hint):
+        return (time, count, hint)
+
+    def data(points):
+        record = series({'__name__': 'h'}, [(t, v if hint is None else float(v), 'float' if hint is None
+                                             else 'float_histogram') for t, v, hint in points])
+        for point, (_, count, hint) in zip(record['points'], points):
+            if hint is not None:
+                point['float_histogram'].update(reset_hint=hint, count=bits(float(count)),
+                                                zero_count=bits(float(count)))
+        return {'schema_version': 1, 'series': [record]}
+
+    window = [h(4100, 4, 0), h(5000, 5, 2)]
+    # (name, points, step, range, offset, end): P is the predecessor of the window (4000, 5000] at the last tick.
+    geometries = [
+        ('lookahead', [h(2600, 8, 2)] + window, 2000, '1s', '', 5000),
+        ('endpoint', [h(3000, 8, 2)] + window, 2000, '1s', '', 5000),
+        ('gap', [h(3500, 8, 2)] + window, 2000, '1s', '', 5000),
+        ('seek-to-lower', [(3500, 1.0, None), h(4000, 8, 2)] + window, 2000, '1s', '', 5000),
+        ('gap-stale', [h(2600, 8, 2), (3500, stale, None)] + window, 2000, '1s', '', 5000),
+        ('gap-float', [h(2600, 8, 2), (3500, 1.0, None)] + window, 2000, '1s', '', 5000),
+        ('gap-histogram', [h(2600, 8, 2), h(3500, 7, 0)] + window, 2000, '1s', '', 5000),
+        ('touching', [h(4000, 8, 2)] + window, 1000, '1s', '', 5000),
+        ('endpoint-rise', [h(3000, 8, 2), h(4100, 9, 0), h(5000, 10, 1)], 2000, '1s', '', 5000),
+        ('wide-endpoint', [h(1000, 8, 2), h(4600, 4, 0), h(5000, 5, 2)], 4000, '500ms', '', 5000),
+        ('wide-moving', [h(900, 8, 2), h(2000, 7, 0), h(4600, 4, 0), h(5000, 5, 2)], 4000, '500ms', '', 5000),
+        ('offset-endpoint', [h(3000, 8, 2), h(4100, 4, 0), h(5000, 5, 2)], 2000, '1s', ' offset 1s', 6000),
+    ]
+    queries = [
+        ('count-sum', 'histogram_count(sum_over_time({m}))'),
+        ('sum-avg', 'histogram_sum(avg_over_time({m}))'),
+        # A conflict drops the sum of two histograms, so the derived hint changes the result.
+        ('count-last-pair', 'histogram_count(last_over_time({m}) + last_over_time({m2}))'),
+        ('count-rate', 'histogram_count(rate({m}))'),
+    ]
+    cases = []
+    for name, points, step, width, offset, end in geometries:
+        dataset = data(points)
+        matrix = f'h[{width}]{offset}'
+        shifted = f'h[{width}] offset {100 + (1000 if offset else 0)}ms'
+        for shape, template in queries:
+            cases.append({'shape': 'control', 'dataset': dataset,
+                          'request': {'id': f'geometry-reset-hint-{name}-{shape}',
+                                      'query': template.format(m=matrix, m2=shifted),
+                                      'profile': 'server-default', 'mode': 'range', 'time_ms': 0,
+                                      'start_ms': end - 4000, 'end_ms': end, 'step_ms': step,
+                                      'lookback_ms': 300000, 'subquery_step_ms': 1000}})
+    assert len({c['request']['id'] for c in cases}) == len(cases) == 48
     return cases
