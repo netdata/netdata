@@ -30,9 +30,10 @@ func TestCollector_Init(t *testing.T) {
 		configure func(*Collector)
 		wantErr   bool
 	}{
-		"defaults":       {},
-		"missing URL":    {configure: func(c *Collector) { c.URL = "" }, wantErr: true},
-		"invalid TLS CA": {configure: func(c *Collector) { c.TLSCA = "testdata/missing-ca" }, wantErr: true},
+		"defaults":           {},
+		"missing URL":        {configure: func(c *Collector) { c.URL = "" }, wantErr: true},
+		"URL without scheme": {configure: func(c *Collector) { c.URL = "127.0.0.1:9870/jmx" }, wantErr: true},
+		"invalid TLS CA":     {configure: func(c *Collector) { c.TLSCA = "testdata/missing-ca" }, wantErr: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := New()
@@ -52,23 +53,35 @@ func TestCollector_Init(t *testing.T) {
 }
 
 func TestCollector_Check(t *testing.T) {
-	for name, body := range map[string]string{
-		"unsupported process": string(readFile(t, "testdata/unknownnode.json")),
-		"no JVM":              `{"beans":[{"modelerType":"FSNamesystem","CapacityTotal":1}]}`,
-		"no process name":     `{"beans":[{"modelerType":"JvmMetrics"}]}`,
-		"malformed first JVM process": `{"beans":[
+	for name, tc := range map[string]struct {
+		body    string
+		wantErr string // optional part of the error; the operator needs it to fix the job
+	}{
+		"unsupported process": {
+			body:    string(readFile(t, "testdata/unknownnode.json")),
+			wantErr: "UnknownNode",
+		},
+		"no JVM":          {body: `{"beans":[{"modelerType":"FSNamesystem","CapacityTotal":1}]}`},
+		"no process name": {body: `{"beans":[{"modelerType":"JvmMetrics"}]}`},
+		"malformed first JVM process": {body: `{"beans":[
             {"modelerType":"JvmMetrics","tag.ProcessName":5},
             {"modelerType":"JvmMetrics","tag.ProcessName":"DataNode"}
-        ]}`,
-		"no usable metrics": `{"beans":[{"modelerType":"JvmMetrics","tag.ProcessName":"DataNode","GcCount":"bad"}]}`,
-		"empty":             `{"beans":[]}`,
-		"invalid JSON":      "error",
-		"HTTP error":        "",
+        ]}`},
+		"no usable metrics": {
+			body: `{"beans":[{"modelerType":"JvmMetrics","tag.ProcessName":"DataNode","GcCount":"bad"}]}`,
+		},
+		"empty":        {body: `{"beans":[]}`},
+		"invalid JSON": {body: "error"},
+		"HTTP error":   {body: ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c, _ := newTestCollector(t, body)
-			require.Error(t, c.Check(t.Context()))
-			_, err := collecttest.CollectScalarSeries(c)
+			c, _ := newTestCollector(t, tc.body)
+			err := c.Check(t.Context())
+			require.Error(t, err)
+			if tc.wantErr != "" {
+				assert.ErrorContains(t, err, tc.wantErr)
+			}
+			_, err = collecttest.CollectScalarSeries(c)
 			require.Error(t, err)
 		})
 	}

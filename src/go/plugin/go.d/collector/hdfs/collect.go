@@ -8,45 +8,69 @@ import (
 	"errors"
 	"fmt"
 	"time"
-
-	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
-const (
-	dataNodeType = "DataNode"
-	nameNodeType = "NameNode"
-)
-
-func (c *Collector) fetchJMX(ctx context.Context) (jmxBeans, error) {
-	req, err := web.NewHTTPRequest(ctx, c.RequestConfig)
+// detectRole reads the node role from one JMX response and requires at least one usable bean group in it.
+func (c *Collector) detectRole(ctx context.Context) (nodeRole, error) {
+	beans, err := c.fetchJMX(ctx)
 	if err != nil {
-		return jmxBeans{}, fmt.Errorf("create JMX request: %w", err)
+		return "", err
 	}
-	var resp struct {
-		Beans []json.RawMessage
+	role, err := beans.role()
+	if err != nil {
+		return "", err
 	}
-	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &resp); err != nil {
-		return jmxBeans{}, fmt.Errorf("fetch JMX metrics: %w", err)
+	if _, err := c.decodeSample(beans, role); err != nil {
+		return "", err
 	}
-	if len(resp.Beans) == 0 {
-		return jmxBeans{}, errors.New("empty JMX response")
-	}
-	return selectBeans(resp.Beans), nil
+	return role, nil
 }
 
-func (c *Collector) decodeMetrics(beans jmxBeans, nodeType string) (sample, error) {
-	var s sample
-	s.jvm = decodeBean[jvmMetrics](c, "JvmMetrics", beans.jvm)
-	s.rpc = decodeBean[rpcActivityMetrics](c, "RpcActivity", beans.rpc)
-	switch nodeType {
-	case nameNodeType:
-		s.fs = decodeBean[fsNameSystemMetrics](c, "FSNamesystem", beans.fsNameSystem)
-	case dataNodeType:
-		s.dataset = decodeBean[fsDatasetStateMetrics](c, "FSDatasetState", beans.fsDatasetState)
-		s.activity = decodeBean[dataNodeActivityMetrics](c, "DataNodeActivity", beans.dataNodeActivity)
+func (c *Collector) collect(ctx context.Context) error {
+	beans, err := c.fetchJMX(ctx)
+	if err != nil {
+		return err
 	}
-	if s == (sample{}) {
-		return sample{}, errors.New("no usable HDFS metrics in JMX response")
+	sample, err := c.decodeSample(beans, c.role)
+	if err != nil {
+		return err
+	}
+	return c.metrics.write(sample)
+}
+
+// role reads the node role from the JvmMetrics bean. Only that bean carries a meaningful tag.ProcessName.
+func (b jmxBeans) role() (nodeRole, error) {
+	if b.jvm == nil {
+		return "", errors.New("the JMX response has no JvmMetrics bean")
+	}
+	var jvm struct {
+		ProcessName string `json:"tag.ProcessName"`
+	}
+	if err := json.Unmarshal(b.jvm, &jvm); err != nil || jvm.ProcessName == "" {
+		return "", errors.New("the JvmMetrics bean has no process name (tag.ProcessName)")
+	}
+	role := nodeRole(jvm.ProcessName)
+	if role != roleNameNode && role != roleDataNode {
+		return "", fmt.Errorf("the JMX endpoint belongs to a '%s' process, not a NameNode or DataNode", role)
+	}
+	return role, nil
+}
+
+// decodeSample decodes the bean groups of the role. A malformed bean is skipped with a warning; the sample fails
+// only when no group is usable.
+func (c *Collector) decodeSample(beans jmxBeans, role nodeRole) (jmxSample, error) {
+	var s jmxSample
+	s.jvm = decodeBean[jvmBean](c, "JvmMetrics", beans.jvm)
+	s.rpcActivity = decodeBean[rpcActivityBean](c, "RpcActivity", beans.rpcActivity)
+	switch role {
+	case roleNameNode:
+		s.fsNamesystem = decodeBean[fsNamesystemBean](c, "FSNamesystem", beans.fsNamesystem)
+	case roleDataNode:
+		s.fsDatasetState = decodeBean[fsDatasetStateBean](c, "FSDatasetState", beans.fsDatasetState)
+		s.dataNodeActivity = decodeBean[dataNodeActivityBean](c, "DataNodeActivity", beans.dataNodeActivity)
+	}
+	if s == (jmxSample{}) {
+		return jmxSample{}, fmt.Errorf("the JMX response has no usable %s metrics", role)
 	}
 	return s, nil
 }
@@ -57,7 +81,7 @@ func decodeBean[T any](c *Collector, name string, data json.RawMessage) *T {
 	}
 	var bean T
 	if err := json.Unmarshal(data, &bean); err != nil {
-		c.Limit("hdfs:"+name, 1, time.Hour).Warningf("skipping malformed %s bean: %v", name, err)
+		c.Limit("hdfs:decode:"+name, 1, time.Hour).Warningf("skipping malformed %s bean: %v", name, err)
 		return nil
 	}
 	return &bean

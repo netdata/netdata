@@ -2,16 +2,35 @@
 
 package hdfs
 
-// A missing or malformed bean leaves its group absent for this scrape.
-type sample struct {
-	jvm      *jvmMetrics
-	rpc      *rpcActivityMetrics
-	fs       *fsNameSystemMetrics
-	dataset  *fsDatasetStateMetrics
-	activity *dataNodeActivityMetrics
+import "encoding/json"
+
+// nodeRole is the HDFS daemon behind the JMX endpoint, as its JvmMetrics bean names it in tag.ProcessName.
+type nodeRole string
+
+const (
+	roleNameNode nodeRole = "NameNode"
+	roleDataNode nodeRole = "DataNode"
+)
+
+// jmxBeans holds the raw JSON of the first bean of each kind in a JMX response; nil when the response has none.
+type jmxBeans struct {
+	jvm              json.RawMessage
+	rpcActivity      json.RawMessage
+	fsNamesystem     json.RawMessage
+	fsDatasetState   json.RawMessage
+	dataNodeActivity json.RawMessage
 }
 
-type jvmMetrics struct {
+// jmxSample holds the decoded beans of one scrape. A missing or malformed bean leaves its group nil.
+type jmxSample struct {
+	jvm              *jvmBean
+	rpcActivity      *rpcActivityBean
+	fsNamesystem     *fsNamesystemBean
+	fsDatasetState   *fsDatasetStateBean
+	dataNodeActivity *dataNodeActivityBean
+}
+
+type jvmBean struct {
 	MemHeapUsedM               float64
 	MemHeapCommittedM          float64
 	MemHeapMaxM                float64
@@ -31,7 +50,7 @@ type jvmMetrics struct {
 	LogInfo                    float64
 }
 
-type rpcActivityMetrics struct {
+type rpcActivityBean struct {
 	ReceivedBytes            float64
 	SentBytes                float64
 	RpcQueueTimeNumOps       float64
@@ -41,7 +60,7 @@ type rpcActivityMetrics struct {
 	CallQueueLength          float64
 }
 
-type fsNameSystemMetrics struct {
+type fsNamesystemBean struct {
 	CapacityTotal         float64
 	CapacityUsed          float64
 	CapacityRemaining     float64
@@ -58,14 +77,14 @@ type fsNameSystemMetrics struct {
 	StaleDataNodes        float64
 }
 
-type fsDatasetStateMetrics struct {
+type fsDatasetStateBean struct {
 	Capacity         float64
 	DfsUsed          float64
 	Remaining        float64
 	NumFailedVolumes float64
 }
 
-type dataNodeActivityMetrics struct {
+type dataNodeActivityBean struct {
 	BytesWritten float64
 	BytesRead    float64
 }

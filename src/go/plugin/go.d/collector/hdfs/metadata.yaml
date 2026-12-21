@@ -7,13 +7,18 @@ modules:
       monitored_instance:
         name: Hadoop Distributed File System (HDFS)
         description: "Monitor HDFS NameNode and DataNode capacity, activity, RPC, and JVM metrics through JMX web endpoints."
-        link: https://hadoop.apache.org/docs/r1.2.1/hdfs_design.html
+        link: https://hadoop.apache.org/
         icon_filename: hadoop.svg
         categories:
           - data-collection.storage
       keywords:
         - hdfs
         - hadoop
+        - apache hadoop
+        - namenode
+        - datanode
+        - distributed file system
+        - jmx
       related_resources:
         integrations:
           list: []
@@ -22,23 +27,43 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors HDFS nodes.
+          Monitor Hadoop Distributed File System (HDFS) NameNodes and DataNodes: storage capacity, block health, DataNode status, read and write throughput, RPC load, and the JVM of each daemon.
 
-          Netdata accesses HDFS metrics over `Java Management Extensions` (JMX) through the web interface of an HDFS daemon.
-        method_description: ""
+          From the NameNode you see the whole cluster: total, used, and remaining capacity, files and blocks, corrupt, missing, and under-replicated blocks, live, dead, and stale DataNodes, and volume failures. From a DataNode you see its own capacity, failed volumes, and the bytes it reads and writes. Both report their RPC traffic, call rate, queue length, and average queue and processing times, and their JVM heap, garbage collection, threads, and log events. Stock alerts watch cluster capacity, missing blocks, dead and stale DataNodes, and failed volumes.
+        method_description: |
+          Every time Netdata collects data, it sends one `GET` request to the JMX servlet of the HDFS daemon, `/jmx` on its web port: 9870 on the NameNode and 9864 on a DataNode by default. The servlet answers with all the metric beans of the daemon in JSON. When the job starts, Netdata reads the process name in the `JvmMetrics` bean to tell a NameNode from a DataNode. Netdata only reads; it changes nothing in HDFS.
+
+          Each daemon reports about itself, and the NameNode also about the cluster, so a job monitors one daemon. Hadoop serves the servlet without authentication by default. Netdata also works with the `simple` and `ldap` HTTP authentication of Hadoop, and with HTTPS, but not with Kerberos (SPNEGO).
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          | Permission | Needed when |
+          |---|---|
+          | A Hadoop user name in the `user.name` query parameter of `url` | Hadoop uses `simple` HTTP authentication without anonymous access. |
+          | An LDAP user for `username` and `password` | Hadoop uses `ldap` HTTP authentication. |
+          | That user listed in `dfs.cluster.administrators` | Both `hadoop.security.instrumentation.requires.admin` and `hadoop.security.authorization` are `true`. |
+          | Read access of the `netdata` user to the files in `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
+
+          Hadoop reads `user.name`, `username`, and `password` only when its authentication filter is on: `hadoop.http.filter.initializers` lists `org.apache.hadoop.security.AuthenticationFilterInitializer`. By default it does not, and every request acts as the static web user (`hadoop.http.staticuser.user`, `dr.who` by default).
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) has two `net_listeners` rules in `go.d/sd/net_listeners.conf`: one creates a job named `namenode_local` for a process named `hadoop` that listens on port 9870, the other a job named `datanode_local` for one that listens on port 9864.
+
+            HDFS daemons usually run as `java` processes, which these rules do not match. Add the jobs to `go.d/hdfs.conf` as the examples show.
         limits:
-          description: ""
+          description: |
+            - When a daemon listens for RPC on several ports, for example a NameNode with separate client and service RPC ports, the RPC charts show only the port that the JMX response lists first.
         performance_impact:
-          description: ""
+          description: |
+            The daemon builds a JSON document with all its metric beans for every request, once per second by default. On a NameNode the document grows with the number of DataNodes, because the `NameNodeInfo` bean lists them.
+
+            To reduce the work, raise `update_every`, or add `?qry=Hadoop:*` to `url`: the daemon then leaves out the beans of the Java runtime, which Netdata does not use.
+
+            With `ldap` authentication, the daemon checks the credentials against the LDAP server on every request, because Netdata does not keep the authentication cookie of Hadoop. Raise `update_every` to reduce the load on the LDAP server.
     setup:
       prerequisites:
         list: []
@@ -52,109 +77,111 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
+              description: URL of the JMX endpoint of an HDFS NameNode or DataNode.
               default_value: http://127.0.0.1:9870/jmx
               required: true
               group: Target
+              detailed_description: |
+                The NameNode serves JMX on port 9870 and a DataNode on port 9864, at the `/jmx` path. When Hadoop serves HTTPS (`dfs.http.policy` set to `HTTPS_ONLY`), start the URL with `https://` and use port 9871 for the NameNode and 9865 for a DataNode. Netdata detects whether the endpoint belongs to a NameNode or a DataNode.
+
+                Query parameters go to Hadoop unchanged:
+
+                - `user.name=netdata`: the user to act as, when Hadoop uses `simple` HTTP authentication without anonymous access.
+                - `qry=Hadoop:*`: a smaller response without the beans of the Java runtime.
+
+                Join both with `&`: `http://127.0.0.1:9870/jmx?qry=Hadoop:*&user.name=netdata`.
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds.
               default_value: 1
               required: false
               group: Target
 
             - name: username
-              description: Username for Basic HTTP authentication.
+              description: Username for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                Set `username` and `password` when the daemon uses LDAP HTTP authentication (`hadoop.http.authentication.type` set to `ldap`), or when a reverse proxy in front of it asks for a login. Kerberos (SPNEGO) authentication is not supported.
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: Password for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
-            - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
-              default_value: ""
-              required: false
-              group: HTTP Auth
+              group: Auth
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
+              detailed_description: |
+                If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
-            - name: method
-              description: HTTP method to use.
-              default_value: "GET"
-              required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
-              required: false
-              group: Request
             - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
+              description: HTTP headers to add to every request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.
               default_value: ""
               required: false
               group: Request
+              detailed_description: |
+                A map of header names and values, for example a header that a reverse proxy in front of the daemon expects:
+
+                ```yaml
+                headers:
+                  X-Proxy-Token: ${env:HDFS_PROXY_TOKEN}
+                ```
             - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
-              default_value: no
-              required: false
-              group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
+              description: Treat a redirect as an error instead of following it.
               default_value: no
               required: false
               group: Request
 
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set a retry if Netdata can start before the HDFS daemon serves its web port. Without retries, a job that fails to start stays failed until you restart it.
+
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -171,57 +198,210 @@ modules:
             enabled: true
           list:
             - name: Basic
-              folding:
-                enabled: false
-              description: A basic example configuration.
+              description: A NameNode on the same host.
               config: |
                 jobs:
-                  - name: local
+                  - name: namenode
                     url: http://127.0.0.1:9870/jmx
-            - name: HTTP authentication
-              description: Basic HTTP authentication.
+            - name: DataNode
+              description: A DataNode on the same host.
               config: |
                 jobs:
-                  - name: local
+                  - name: datanode
+                    url: http://127.0.0.1:9864/jmx
+            - name: Cluster
+              description: The NameNode for the cluster-wide charts, and one job for each DataNode for its own capacity and throughput.
+              config: |
+                jobs:
+                  - name: namenode
+                    url: http://namenode.example.com:9870/jmx
+
+                  - name: datanode1
+                    url: http://datanode1.example.com:9864/jmx
+
+                  - name: datanode2
+                    url: http://datanode2.example.com:9864/jmx
+            - name: Simple authentication without anonymous access
+              description: Hadoop accepts only requests that name a user.
+              config: |
+                jobs:
+                  - name: namenode
+                    url: http://127.0.0.1:9870/jmx?user.name=netdata
+            - name: LDAP authentication
+              description: Hadoop authenticates web requests against LDAP. The password comes from the environment of the Netdata service.
+              config: |
+                jobs:
+                  - name: namenode
                     url: http://127.0.0.1:9870/jmx
-                    username: username
-                    password: password
+                    username: netdata
+                    password: ${env:HDFS_LDAP_PASSWORD}
+            - name: HTTPS with a private CA
+              description: Hadoop serves HTTPS with a certificate that your own certificate authority signed.
+              config: |
+                jobs:
+                  - name: namenode
+                    url: https://namenode.example.com:9871/jmx
+                    tls_ca: /etc/ssl/certs/internal-ca.pem
             - name: HTTPS with self-signed certificate
-              description: |
-                Do not validate server certificate chain and hostname.
+              description: A local NameNode with a self-signed certificate. Netdata does not check the certificate, so use this only for connections that you trust.
               config: |
                 jobs:
-                  - name: local
-                    url: https://127.0.0.1:9870/jmx
+                  - name: namenode
+                    url: https://127.0.0.1:9871/jmx
                     tls_skip_verify: yes
-            - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
-
-                Collecting metrics from local and remote instances.
-              config: |
-                jobs:
-                  - name: local
-                    url: http://127.0.0.1:9870/jmx
-
-                  - name: remote
-                    url: http://192.0.2.1:9870/jmx
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "request JMX: error on HTTP request to '`url`': Get \"`url`\": dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at the address and port in `url`: the daemon is down, its web server listens on another port (`dfs.namenode.http-address` or `dfs.datanode.http.address`), or Netdata runs in a container, where `127.0.0.1` is the container itself.
+            fix: |
+              Find the port that the daemon listens on, and set it in `url`:
+
+              ```bash
+              sudo ss -ltnp | grep java
+              ```
+
+              If the daemon starts later than Netdata, also set `autodetection_retry`.
+          - error: "request JMX: error on HTTP request to '`url`': Get \"`url`\": net/http: request canceled (Client.Timeout exceeded while awaiting headers)"
+            cause: |
+              The daemon did not answer within `timeout`: the address is wrong, a firewall drops the requests, or the daemon is too busy to build its JMX response in time. A NameNode of a large cluster needs longer for it. The end of the message can also read `context deadline exceeded (Client.Timeout exceeded while awaiting headers)` or `context deadline exceeded`.
+            fix: |
+              Send the request from the Netdata host, and see how long it takes:
+
+              ```bash
+              curl -o /dev/null -w '%{time_total}\n' http://127.0.0.1:9870/jmx
+              ```
+
+              If it succeeds but slowly, increase `timeout`, or add `?qry=Hadoop:*` to `url` for a smaller response. If it never finishes, check the address and the firewall.
+          - error: "request JMX: error on parsing response from '`url`': context deadline exceeded (Client.Timeout or context cancellation while reading body)"
+            cause: |
+              The daemon started to answer, but the whole JMX response did not arrive within `timeout`. The response of a NameNode grows with the number of DataNodes.
+            fix: |
+              Increase `timeout`, or add `?qry=Hadoop:*` to `url` for a smaller response.
+          - error: "request JMX: error on HTTP request to '`url`': Get \"`url`\": dial tcp: lookup `host` on `resolver`: no such host"
+            cause: |
+              The host name in `url` does not resolve on the Netdata host: it is mistyped, or it exists only in another DNS zone or in the `/etc/hosts` file of another machine or container.
+            fix: |
+              Check the name on the Netdata host, and correct `url` or the DNS configuration:
+
+              ```bash
+              getent hosts namenode.example.com
+              ```
+          - error: "request JMX: error on parsing response from '`url`': `invalid character '<' looking for beginning of value`"
+            cause: |
+              The server at `url` answers with an HTML page instead of JSON: `url` points at the web interface of the daemon, often because it lacks the `/jmx` path, or at another web server.
+            fix: |
+              End the path of `url` with `/jmx`, for example `http://127.0.0.1:9870/jmx`.
+          - error: "request JMX: GET '`url`' returned HTTP status code: 404"
+            cause: |
+              The server at `url` does not serve the path in it: the path is not `/jmx`, or the address belongs to another web server.
+            fix: |
+              Set `url` to the JMX endpoint of the daemon, for example `http://127.0.0.1:9870/jmx`.
+          - error: "request JMX: GET '`url`' returned HTTP status code: 400"
+            cause: |
+              The `qry` parameter of `url` is not a valid JMX object name pattern, for example `qry=Hadoop` without `:*`.
+            fix: |
+              Use `qry=Hadoop:*`, or remove the parameter.
+          - error: "request JMX: GET '`url`' returned HTTP status code: 401"
+            cause: |
+              Hadoop requires HTTP authentication, and the request carries none or a wrong one. With `simple` authentication, anonymous access is disabled (`hadoop.http.authentication.simple.anonymous.allowed` is `false`). With `ldap` authentication, `username` or `password` is missing or wrong. With `kerberos` authentication, Netdata cannot authenticate.
+            fix: |
+              For `simple` authentication, add a user to `url`, for example `http://127.0.0.1:9870/jmx?user.name=netdata`. For `ldap` authentication, set `username` and `password`. Kerberos (SPNEGO) is not supported.
+          - error: "request JMX: GET '`url`' returned HTTP status code: 403"
+            cause: |
+              Hadoop lets only administrators read the JMX servlet (`hadoop.security.instrumentation.requires.admin` and `hadoop.security.authorization` are `true`), and the request has no user or one outside `dfs.cluster.administrators`. When the authentication filter of Hadoop is off, which is the default, every request acts as the static web user (`hadoop.http.staticuser.user`), and Hadoop ignores `user.name`, `username`, and `password`.
+            fix: |
+              Name a user that `dfs.cluster.administrators` lists: in `url` (`?user.name=netdata`) with `simple` authentication, or in `username` and `password` with `ldap` authentication. This needs the authentication filter: add `org.apache.hadoop.security.AuthenticationFilterInitializer` to `hadoop.http.filter.initializers` on the daemon. Alternatively, set `hadoop.security.instrumentation.requires.admin` to `false`. Do not add the static web user to the administrators: everyone who opens the web interface of the daemon would become one.
+          - error: "'`url`' returned no JMX beans"
+            cause: |
+              The server at `url` answers with JSON that has no JMX beans: `url` points at another service, or its `qry` parameter matches no bean.
+            fix: |
+              Set `url` to the JMX endpoint of the daemon, for example `http://127.0.0.1:9870/jmx`. If it has a `qry` parameter, use `qry=Hadoop:*` or remove it.
+          - error: "the JMX response has no JvmMetrics bean"
+            cause: |
+              The JMX response lacks the bean that names the daemon: the `qry` parameter of `url` leaves it out, or `url` points at the JMX servlet of a program other than Hadoop.
+            fix: |
+              Use `qry=Hadoop:*` or remove the `qry` parameter, and check that `url` points at an HDFS daemon.
+          - error: "the JvmMetrics bean has no process name (tag.ProcessName)"
+            cause: |
+              The `JvmMetrics` bean in the response does not name the daemon, so Netdata cannot tell a NameNode from a DataNode: the program at `url` is not an HDFS daemon.
+            fix: |
+              Set `url` to the JMX endpoint of a NameNode or DataNode.
+          - error: "the JMX endpoint belongs to a '`process`' process, not a NameNode or DataNode"
+            cause: |
+              `url` points at another Hadoop daemon, for example the SecondaryNameNode (port 9868), a JournalNode (port 8480), or a YARN daemon. Netdata monitors only NameNodes and DataNodes.
+            fix: |
+              Set `url` to the NameNode (port 9870) or a DataNode (port 9864).
+          - error: "skipping malformed `bean` bean: `reason`"
+            cause: |
+              A metric in this bean of the JMX response has a value that is not a number. Netdata skips the bean, so its charts show gaps, and collects the other beans.
+            fix: |
+              Check the bean in the response, and report the Hadoop version and the bean to Netdata:
+
+              ```bash
+              curl 'http://127.0.0.1:9870/jmx?qry=Hadoop:*'
+              ```
+          - error: "the JMX response has no usable `role` metrics"
+            cause: |
+              Every bean that Netdata reads is missing from the response or malformed, so there is nothing to collect. A `skipping malformed` warning names each malformed bean.
+            fix: |
+              Follow the fix for the `skipping malformed` warning. If no bean is malformed, check that `url` points at the same daemon as when the job started.
+          - error: "request JMX: error on HTTP request to '`url`': Get \"`url`\": http: server gave HTTP response to HTTPS client"
+            cause: |
+              `url` starts with `https://`, but the daemon serves plain HTTP on that port. Hadoop serves HTTP only by default (`dfs.http.policy` is `HTTP_ONLY`).
+            fix: |
+              Start `url` with `http://`, or use the HTTPS port: 9871 for the NameNode, 9865 for a DataNode.
+          - error: "request JMX: error on HTTP request to '`url`': Get \"`url`\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              The daemon serves HTTPS with a certificate that the Netdata host does not trust: a self-signed certificate, or one signed by a private certificate authority.
+            fix: |
+              Set `tls_ca` to the certificate of that authority, or to the certificate itself if it is self-signed.
+
+              :::caution
+
+              `tls_skip_verify: yes` also removes the error, but then Netdata accepts any server at that address, and sends it the credentials of the job.
+
+              :::
+          - error: "check configuration: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `127.0.0.1:9870/jmx`, its port is not a number, or the user name or password in it contains a special character such as `#` or `%`. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://` or `https://`. If it contains a user name and password, remove them and set `username` and `password` instead.
+          - error: "request JMX: error on HTTP request to '`address`': Get \"`address`\": unsupported protocol scheme \"`scheme`\""
+            cause: |
+              The value of `url` does not start with `http://` or `https://`, for example `localhost:9870/jmx`.
+            fix: |
+              Start `url` with `http://` or `https://`: `http://localhost:9870/jmx`.
+          - error: "check configuration: the URL must start with 'http://' or 'https://', written once and followed by the host or 'user:password@host'"
+            cause: |
+              The value of `url` contains a user name and password but no scheme, for example `user:password@127.0.0.1:9870/jmx`, or the scheme is written twice. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://` or `https://`, once. Better, remove the user name and password from `url` and set `username` and `password` instead.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata: the job does not try again by itself.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed or logged a problem, and it uses a secret reference such as `${env:HDFS_LDAP_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret.
+            fix: |
+              To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). A made-up password makes the copy fail with HTTP status 401 if Hadoop checks it, which is expected. Remove the copy when you have the reason.
     metrics:
       folding:
         title: Metrics
         enabled: false
       description: |
-        Charts appear when the node first reports the corresponding JMX metrics. If a group of metrics is missing
-        from a later response, its charts show a gap until the node reports those metrics again.
+        A NameNode job has the NameNode charts and a DataNode job the DataNode charts (the availability columns below); both have the RPC and JVM charts of their daemon. The NameNode charts cover the whole cluster, as the DataNodes report it to the NameNode; the DataNode charts cover that DataNode only.
+
+        A chart appears when the daemon first reports its metrics. If a later response lacks them, the chart shows a gap until they return. A metric that is missing from a bean the daemon reports shows as zero.
       availability:
         - DataNode
         - NameNode
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: These metrics refer to the HDFS daemon at `url`.
           labels: []
           metrics:
             - name: hdfs.heap_memory

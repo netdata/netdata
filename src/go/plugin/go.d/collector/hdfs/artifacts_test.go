@@ -10,16 +10,21 @@ import (
 )
 
 func TestArtifacts(t *testing.T) {
-	c := New()
-	template := c.ChartTemplateYAML()
-	collecttest.AssertChartTemplateSchema(t, template)
-	collecttest.NewChartEngine(t, c)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, readFile(t, "metadata.yaml"), template, nil)
+	collecttest.AssertChartTemplateSchema(t, chartTemplateYAML)
+	collecttest.NewChartEngine(t, New())
+	collecttest.AssertMetadataDocumentsChartTemplate(t, readFile(t, "metadata.yaml"), chartTemplateYAML, nil)
 	// Alert units are derived percentages or descriptive counts, unlike the chart units.
-	collecttest.AssertHealthAlertsTargetChartTemplate(t, readFile(t, "../../../../../health/health.d/hdfs.conf"), template)
+	collecttest.AssertHealthAlertsTargetChartTemplate(
+		t,
+		readFile(t, "../../../../../health/health.d/hdfs.conf"),
+		chartTemplateYAML,
+	)
+	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
+		collecttest.ConfigSchemaCheck{
+			Defaults: true,
+		})
 }
 
 func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
-	// DynCfg offers a retry interval while file jobs default to no retries.
-	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["hdfs"], New().Config, "autodetection_retry")
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["hdfs"], New().Config)
 }

@@ -8,9 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -31,30 +29,12 @@ func init() {
 }
 
 func New() *Collector {
-	config := Config{
-		HTTPConfig: web.HTTPConfig{
-			RequestConfig: web.RequestConfig{
-				URL: "http://127.0.0.1:9870/jmx",
-			},
-			ClientConfig: web.ClientConfig{
-				Timeout: confopt.Duration(time.Second),
-			},
-		},
-	}
-
 	store := metrix.NewCollectorStore()
 	return &Collector{
-		Config:  config,
+		Config:  defaultConfig(),
 		store:   store,
 		metrics: newMetrics(store),
 	}
-}
-
-type Config struct {
-	Vnode              string `yaml:"vnode,omitempty"               json:"vnode"`
-	UpdateEvery        int    `yaml:"update_every"                  json:"update_every"`
-	AutoDetectionRetry int    `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	web.HTTPConfig     `       yaml:",inline"                       json:""`
 }
 
 type Collector struct {
@@ -65,21 +45,21 @@ type Collector struct {
 	metrics metrics
 
 	httpClient *http.Client
-	nodeType   string
+
+	// role is detected by Check and selects the bean groups that Collect reads.
+	role nodeRole
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
-	if c.URL == "" {
-		return errors.New("URL is required but not set")
+	if err := c.validateConfig(ctx); err != nil {
+		return fmt.Errorf("check configuration: %w", err)
 	}
 
 	httpClient, err := web.NewHTTPClient(ctx, c.ClientConfig)
 	if err != nil {
-		return fmt.Errorf("failed to create HTTP client: %w", err)
+		return fmt.Errorf("init HTTP client: %w", err)
 	}
 	c.httpClient = httpClient
 
@@ -87,45 +67,27 @@ func (c *Collector) Init(ctx context.Context) error {
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	beans, err := c.fetchJMX(ctx)
+	role, err := c.detectRole(ctx)
 	if err != nil {
 		return err
 	}
-	nodeType := beans.processName()
-	if nodeType != nameNodeType && nodeType != dataNodeType {
-		return errors.New("expected a NameNode or DataNode in JvmMetrics")
-	}
-	if _, err := c.decodeMetrics(beans, nodeType); err != nil {
-		return err
-	}
-	c.nodeType = nodeType
+	c.role = role
 	return nil
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	if c.nodeType == "" {
-		return errors.New("HDFS node type has not been detected")
+	if c.role == "" {
+		return errors.New("the HDFS node role has not been detected")
 	}
-	beans, err := c.fetchJMX(ctx)
-	if err != nil {
-		return err
+	return c.collect(ctx)
+}
+
+func (c *Collector) Cleanup(context.Context) {
+	if c.httpClient != nil {
+		c.httpClient.CloseIdleConnections()
 	}
-	sample, err := c.decodeMetrics(beans, c.nodeType)
-	if err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return c.metrics.write(sample)
 }
 
 func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 
 func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
-
-func (c *Collector) Cleanup(ctx context.Context) {
-	if c.httpClient != nil {
-		c.httpClient.CloseIdleConnections()
-	}
-}
