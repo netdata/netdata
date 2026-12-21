@@ -1,9 +1,11 @@
 version: v1
 context_namespace: ethtool
-# IDs are prefixed with iface_<interface>_. Keep the original display order and integer thousandths.
+# The charts of one module. charts.go prefixes every chart ID with iface_<interface>_. Chart IDs and priorities are
+# those of the original charts. Readings are written in integer thousandths, hence the divisor.
 groups:
   - family: optical module
     chart_defaults:
+      # Promote only iface: automatic promotion would also add the internal MeasureSet field label.
       label_promotion: [iface]
     metrics:
       - module_rx_power

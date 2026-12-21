@@ -9,23 +9,18 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 )
 
-type ethtoolCli interface {
-	moduleEeprom(iface string) ([]byte, error)
+// ethtoolCLI returns the output of `ethtool -m <iface>`: the decoded EEPROM of the interface's transceiver module.
+type ethtoolCLI interface {
+	moduleEEPROM(iface string) ([]byte, error)
 }
 
-func newEthtoolExec(timeout time.Duration, logger *logger.Logger) *ethtoolCLIExec {
-	return &ethtoolCLIExec{
-		Logger:  logger,
-		timeout: timeout,
-	}
-}
-
-type ethtoolCLIExec struct {
+// ndsudoEthtool runs ethtool through ndsudo: reading a module EEPROM requires the CAP_NET_ADMIN capability.
+type ndsudoEthtool struct {
 	*logger.Logger
 
 	timeout time.Duration
 }
 
-func (e *ethtoolCLIExec) moduleEeprom(iface string) ([]byte, error) {
+func (e *ndsudoEthtool) moduleEEPROM(iface string) ([]byte, error) {
 	return ndexec.RunNDSudo(e.Logger, e.timeout, "ethtool-module-info", "--devname", iface)
 }

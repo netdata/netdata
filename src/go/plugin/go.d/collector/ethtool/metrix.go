@@ -2,19 +2,17 @@
 
 package ethtool
 
-import (
-	"math"
+import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-)
-
-// The first report determines which readings the module supports. Keep just the
-// field selection, never the values from Check.
+// moduleMetrics holds the instrument of one module: a MeasureSet gauge with one field per reading of the module's
+// first report.
 type moduleMetrics struct {
 	gauge  metrix.SnapshotMeasureSetGauge
-	fields []int
+	fields []int // moduleDDM indices of the gauge fields
 }
 
+// newModuleMetrics selects the gauge fields from the first readings of a module. It does not write their values: a
+// module first reports during Check, which publishes nothing.
 func newModuleMetrics(meter metrix.SnapshotMeter, first moduleDDM) *moduleMetrics {
 	var fields []metrix.MeasureFieldSpec
 	var indices []int
@@ -30,21 +28,4 @@ func newModuleMetrics(meter metrix.SnapshotMeter, first moduleDDM) *moduleMetric
 		gauge:  meter.MeasureSetGauge("module", metrix.WithMeasureSetFields(fields...)),
 		fields: indices,
 	}
-}
-
-func (m *moduleMetrics) write(ddm moduleDDM) {
-	// MeasureSet gaps preserve detected charts even if the first poll lacks a reading.
-	values := make([]float64, len(m.fields))
-	for i, field := range m.fields {
-		values[i] = math.NaN()
-		if v := ddm[field]; v != nil {
-			scaled := *v * 1000
-			if !math.IsInf(scaled, 0) {
-				values[i] = math.Trunc(scaled)
-			}
-		}
-	}
-	m.gauge.ObservePoint(metrix.MeasureSetPoint{
-		Values: values,
-	})
 }

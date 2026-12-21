@@ -10,27 +10,31 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 )
 
+// charts.yaml holds the charts of one module. Each configured interface gets its own copy as a native template entry:
+// a static template would put the interface name into chart IDs with dots replaced by underscores, so eth.1 and eth_1
+// would share charts and mix their readings.
+//
 //go:embed "charts.yaml"
 var chartTemplateYAML string
 
-// Bind the template once per configured interface. An instance suffix derived from
-// the iface label would merge names such as eth.1 and eth_1 into the same charts.
-func moduleTemplate(spec *charttpl.Spec, iface, prefix string) chartengine.TemplateEntry {
+// moduleTemplate returns the charts of one interface's module: the groups of spec with every metric under
+// metricPrefix and every chart ID starting with iface_<escaped interface name>_.
+func moduleTemplate(spec *charttpl.Spec, iface, metricPrefix string) chartengine.TemplateEntry {
 	entry := chartengine.TemplateEntry{
-		ID:               prefix,
+		ID:               metricPrefix,
 		ContextNamespace: spec.ContextNamespace,
 	}
-	idPrefix := "iface_" + url.PathEscape(iface) + "_"
+	chartIDPrefix := "iface_" + url.PathEscape(iface) + "_"
 	for _, group := range spec.Groups {
 		g := group.Clone()
 		for i, metric := range g.Metrics {
-			g.Metrics[i] = prefix + "." + metric
+			g.Metrics[i] = metricPrefix + "." + metric
 		}
 		for i := range g.Charts {
 			chart := &g.Charts[i]
-			chart.ID = idPrefix + chart.ID
+			chart.ID = chartIDPrefix + chart.ID
 			for j, dim := range chart.Dimensions {
-				chart.Dimensions[j].Selector = prefix + "." + dim.Selector
+				chart.Dimensions[j].Selector = metricPrefix + "." + dim.Selector
 			}
 		}
 		entry.Groups = append(entry.Groups, g)

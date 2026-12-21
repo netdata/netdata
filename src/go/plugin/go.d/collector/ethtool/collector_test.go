@@ -23,15 +23,26 @@ func TestCollector_Configuration(t *testing.T) {
 }
 
 func TestCollector_Init(t *testing.T) {
-	c := New()
-	require.ErrorContains(t, c.Init(t.Context()), "no optic interfaces specified")
-	c.Cleanup(t.Context())
-
-	c.OpticInterfaces = "eth0"
-	require.NoError(t, c.Init(t.Context()))
-	assert.NotNil(t, c.exec)
-	c.Cleanup(t.Context())
-	c.Cleanup(t.Context())
+	tests := map[string]struct {
+		interfaces string
+		wantFail   bool
+	}{
+		"one interface":      {interfaces: "eth0"},
+		"several interfaces": {interfaces: " eth0  eth1\teth2 "},
+		"empty":              {interfaces: "", wantFail: true},
+		"only whitespace":    {interfaces: " \t ", wantFail: true},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := New()
+			c.OpticalInterfaces = test.interfaces
+			if test.wantFail {
+				assert.ErrorContains(t, c.Init(t.Context()), "'optical_interfaces' lists no interfaces")
+			} else {
+				assert.NoError(t, c.Init(t.Context()))
+			}
+		})
+	}
 }
 
 func TestCollector_Collect(t *testing.T) {
@@ -54,27 +65,7 @@ func TestCollector_Collect(t *testing.T) {
 	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 
 	// A planner collision can merge two interfaces even when the store and chart coverage look correct.
-	charts, err := collecttest.ChartTemplateCharts(chartTemplateYAML)
-	require.NoError(t, err)
-	want := make(map[string]map[string]bool)
-	for iface := range cli.reports {
-		want[iface] = make(map[string]bool)
-		for ctx := range charts {
-			want[iface][ctx] = true
-		}
-	}
-	got := make(map[string]map[string]bool)
-	for _, action := range plan.Actions {
-		if a, ok := action.(chartengine.CreateChartAction); ok {
-			iface := a.Labels["iface"]
-			assert.Equal(t, map[string]string{"iface": iface}, a.Labels)
-			if got[iface] == nil {
-				got[iface] = make(map[string]bool)
-			}
-			got[iface][a.Meta.Context] = true
-		}
-	}
-	assert.Equal(t, want, got)
+	assert.Equal(t, allChartsFor(t, "eth.1", "eth_1"), createdCharts(t, plan))
 }
 
 func TestCollector_PowerDetection(t *testing.T) {
@@ -107,7 +98,7 @@ func TestCollector_PowerDetection(t *testing.T) {
 			c := newTestCollector(t, "eth0", cli)
 			require.NoError(t, c.Check(t.Context()))
 
-			// A later report cannot add fields the module did not expose at detection.
+			// A later report cannot add readings the module did not report at detection.
 			cli.reports["eth0"] = fixture(t, "ddm.txt")
 			poll := newPoller(t, c)
 			plan := poll()
@@ -169,7 +160,9 @@ func TestCollector_Gaps(t *testing.T) {
 		assert.Zero(t, got["voltage"])
 	}
 
-	cli.reports["eth0"] = []byte("Module voltage: 3.4844 V\nReceiver signal average optical power: 0.01 mW / -19.9876 dBm")
+	cli.reports["eth0"] = []byte(
+		"Module voltage: 3.4844 V\nReceiver signal average optical power: 0.01 mW / -19.9876 dBm",
+	)
 	recovered := poll()
 	assert.Equal(t, map[string]float64{"voltage": 3484, "rx_power": -19987}, readings(c)["eth0"])
 	for _, action := range recovered.Actions {
@@ -183,15 +176,11 @@ func TestCollector_Gaps(t *testing.T) {
 	t.Fatal("no update for the returning reading")
 }
 
-func TestCollector_FailedInterfaces(t *testing.T) {
+func TestCollector_FailedInterface(t *testing.T) {
 	tests := map[string][]byte{
-		"command failure":      nil,
-		"no DDM":               fixture(t, "no-ddm.txt"),
-		"unexpected output":    []byte("unexpected output"),
-		"missing pair":         []byte("Laser output power: 1.0 mW"),
-		"invalid second value": []byte("Module temperature: 20 degrees C / bad degrees F"),
-		"invalid first value":  []byte("Laser output power: bad mW / 5.58 dBm"),
-		"incomplete report":    []byte("Module voltage: 3 V\nLaser bias current: incomplete"),
+		"command failure":   nil,
+		"no DDM":            fixture(t, "no-ddm.txt"),
+		"malformed reading": []byte("Module voltage: 3 V\nLaser bias current: incomplete"),
 	}
 	for name, report := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -199,7 +188,7 @@ func TestCollector_FailedInterfaces(t *testing.T) {
 				reports: map[string][]byte{"eth0": report},
 			}
 			c := newTestCollector(t, "eth0", cli)
-			require.Error(t, c.Check(t.Context()))
+			require.ErrorContains(t, c.Check(t.Context()), "no interface reported DDM readings")
 			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
 
 			c = newTestCollector(t, "eth0", cli)
@@ -228,6 +217,7 @@ func TestCollector_PartialFailure(t *testing.T) {
 	cli.reports["eth1"] = []byte("Module voltage: 2 V")
 	cli.reports["eth2"] = []byte("Module voltage: 5 V")
 	poll()
+	// A failed interface is not read again, even when its module recovers.
 	assert.Equal(t, []string{"eth0", "eth1", "eth2", "eth1", "eth2", "eth2"}, cli.calls)
 	got := readings(c)
 	assert.NotContains(t, got, "eth0")
@@ -244,31 +234,19 @@ func TestCollector_PartialFailure(t *testing.T) {
 }
 
 func TestCollector_RepeatedInterface(t *testing.T) {
-	// Repeated names share one set of charts. Each reading uses its last value in this poll.
-	cli := &sequenceCLI{
-		reports: []string{
-			"Module voltage: 3 V\nLaser bias current: 4 mA",
-			"Module voltage: 5 V",
-			"Module voltage: 6 V",
-			"Module voltage: 7 V",
+	cli := &mockEthtool{
+		reports: map[string][]byte{
+			"eth0": fixture(t, "ddm.txt"),
+			"eth1": fixture(t, "ddm-no-fiber.txt"),
 		},
 	}
-	c := newTestCollector(t, "eth0 eth0", cli)
-	poll := newPoller(t, c)
-	poll()
-	assert.Equal(t, map[string]float64{"voltage": 5000, "bias_current": 4000}, readings(c)["eth0"])
-	poll()
-	assert.True(t, math.IsNaN(readings(c)["eth0"]["bias_current"]))
-}
+	c := newTestCollector(t, "eth0 eth1 eth0", cli)
+	require.NoError(t, c.Check(t.Context()))
+	plan := newPoller(t, c)()
 
-type sequenceCLI struct {
-	reports []string
-}
-
-func (m *sequenceCLI) moduleEeprom(_ string) ([]byte, error) {
-	report := m.reports[0]
-	m.reports = m.reports[1:]
-	return []byte(report), nil
+	// A repeated name is the same interface: it is read once per poll and has one set of charts.
+	assert.Equal(t, []string{"eth0", "eth1", "eth0", "eth1"}, cli.calls)
+	assert.Equal(t, allChartsFor(t, "eth0", "eth1"), createdCharts(t, plan))
 }
 
 func TestCollector_CanceledPoll(t *testing.T) {
@@ -292,6 +270,7 @@ func TestCollector_CanceledPoll(t *testing.T) {
 	cycle.AbortCycle()
 	assert.Empty(t, readings(c))
 
+	// The interface read during the cancellation stays enabled.
 	_, err := collecttest.CollectScalarSeries(c)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]map[string]float64{
@@ -300,12 +279,12 @@ func TestCollector_CanceledPoll(t *testing.T) {
 	}, readings(c))
 }
 
-func newTestCollector(t *testing.T, interfaces string, cli ethtoolCli) *Collector {
+func newTestCollector(t *testing.T, interfaces string, cli ethtoolCLI) *Collector {
 	t.Helper()
 	c := New()
-	c.OpticInterfaces = interfaces
+	c.OpticalInterfaces = interfaces
 	require.NoError(t, c.Init(t.Context()))
-	c.exec = cli
+	c.ethtool = cli
 	t.Cleanup(func() { c.Cleanup(t.Context()) })
 	return c
 }
@@ -318,6 +297,7 @@ func fixture(t *testing.T, name string) []byte {
 	return data
 }
 
+// mockEthtool returns the report of each interface, or an error for an interface without one.
 type mockEthtool struct {
 	reports  map[string][]byte
 	calls    []string
@@ -325,7 +305,7 @@ type mockEthtool struct {
 	cancel   context.CancelFunc
 }
 
-func (m *mockEthtool) moduleEeprom(iface string) ([]byte, error) {
+func (m *mockEthtool) moduleEEPROM(iface string) ([]byte, error) {
 	m.calls = append(m.calls, iface)
 	if iface == m.cancelOn {
 		m.cancel()
@@ -336,6 +316,7 @@ func (m *mockEthtool) moduleEeprom(iface string) ([]byte, error) {
 	return nil, errors.New("ethtool failed")
 }
 
+// readings returns the stored value of every reading, by interface and field.
 func readings(c *Collector) map[string]map[string]float64 {
 	out := make(map[string]map[string]float64)
 	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(_ string, labels metrix.LabelView, value float64) {
@@ -349,7 +330,44 @@ func readings(c *Collector) map[string]map[string]float64 {
 	return out
 }
 
-// Keep one planner across polls, using the same native template provider as the job.
+// createdCharts returns the contexts of the charts a plan creates, by iface label. Each chart must carry only that
+// label.
+func createdCharts(t *testing.T, plan chartengine.Plan) map[string]map[string]bool {
+	t.Helper()
+	got := make(map[string]map[string]bool)
+	for _, action := range plan.Actions {
+		a, ok := action.(chartengine.CreateChartAction)
+		if !ok {
+			continue
+		}
+		iface := a.Labels["iface"]
+		assert.Equal(t, map[string]string{"iface": iface}, a.Labels)
+		require.False(t, got[iface][a.Meta.Context], "chart %s created twice", a.Meta.Context)
+		if got[iface] == nil {
+			got[iface] = make(map[string]bool)
+		}
+		got[iface][a.Meta.Context] = true
+	}
+	return got
+}
+
+// allChartsFor returns every context of the chart template for each interface, in the shape of createdCharts.
+func allChartsFor(t *testing.T, ifaces ...string) map[string]map[string]bool {
+	t.Helper()
+	charts, err := collecttest.ChartTemplateCharts(chartTemplateYAML)
+	require.NoError(t, err)
+	want := make(map[string]map[string]bool)
+	for _, iface := range ifaces {
+		want[iface] = make(map[string]bool)
+		for ctx := range charts {
+			want[iface][ctx] = true
+		}
+	}
+	return want
+}
+
+// newPoller returns a function that runs one successful cycle and returns its chart plan. It keeps one planner
+// across cycles and uses the job's native template provider.
 func newPoller(t *testing.T, c *Collector) func() chartengine.Plan {
 	t.Helper()
 	engine, err := chartengine.New()

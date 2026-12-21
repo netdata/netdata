@@ -17,5 +17,9 @@ func TestArtifacts(t *testing.T) {
 
 	collecttest.AssertChartTemplateSchema(t, chartTemplateYAML)
 	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, chartTemplateYAML, nil)
+	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
+		collecttest.ConfigSchemaCheck{
+			Defaults: true,
+		})
 	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["ethtool"], New().Config)
 }

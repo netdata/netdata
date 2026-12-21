@@ -9,6 +9,7 @@ import (
 	"strings"
 )
 
+// Indices of the readings in moduleDDM.
 const (
 	rxPowerDBM = iota
 	txPowerDBM
@@ -17,6 +18,7 @@ const (
 	voltageV
 )
 
+// ddmFieldNames are the MeasureSet field names of the readings, by index.
 var ddmFieldNames = [...]string{
 	rxPowerDBM:   "rx_power",
 	txPowerDBM:   "tx_power",
@@ -25,19 +27,22 @@ var ddmFieldNames = [...]string{
 	voltageV:     "voltage",
 }
 
-// A nil reading means the report did not include that field.
+// moduleDDM holds the DDM readings of one module report. A nil reading means the report did not include it.
 type moduleDDM [len(ddmFieldNames)]*float64
 
-func parseEEPROM(bs []byte) (moduleDDM, error) {
+// parseModuleEEPROM reads the DDM readings from `ethtool -m` output. The lines are those of SFP modules (SFF-8472).
+// QSFP and CMIS modules report laser bias and power per lane under other names, so only their temperature and
+// voltage match. A receive power reported as OMA ("Receiver signal OMA") does not match either.
+func parseModuleEEPROM(output []byte) (moduleDDM, error) {
 	var ddm moduleDDM
-	for line := range strings.Lines(string(bs)) {
-		metric, value, ok := cutTrimSpace(line, ":")
+	for line := range strings.Lines(string(output)) {
+		name, value, ok := cutTrimSpace(line, ":")
 		if !ok {
 			continue
 		}
 
 		var err error
-		switch metric {
+		switch name {
 		case "Laser bias current":
 			ddm[laserBiasMA], err = parseDDMValue(value)
 		case "Laser output power":
@@ -52,7 +57,7 @@ func parseEEPROM(bs []byte) (moduleDDM, error) {
 			continue
 		}
 		if err != nil {
-			return moduleDDM{}, fmt.Errorf("parse %s: %w", metric, err)
+			return moduleDDM{}, fmt.Errorf("parse %s: %w", name, err)
 		}
 	}
 	if ddm == (moduleDDM{}) {
@@ -61,6 +66,7 @@ func parseEEPROM(bs []byte) (moduleDDM, error) {
 	return ddm, nil
 }
 
+// parseDDMValue parses a number followed by its unit, such as "13.088 mA".
 func parseDDMValue(s string) (*float64, error) {
 	val, _, ok := cutTrimSpace(s, " ")
 	if !ok {
@@ -73,7 +79,8 @@ func parseDDMValue(s string) (*float64, error) {
 	return &f, nil
 }
 
-// Validate both reported units even though each chart uses only one of them.
+// parseDDMPair parses a reading given in two units, such as "3.6119 mW / 5.58 dBm". Both values are validated even
+// though each chart uses only one of them.
 func parseDDMPair(s string) (*float64, *float64, error) {
 	first, second, ok := cutTrimSpace(s, "/")
 	if !ok {
@@ -88,6 +95,6 @@ func parseDDMPair(s string) (*float64, *float64, error) {
 }
 
 func cutTrimSpace(s, sep string) (string, string, bool) {
-	b, a, ok := strings.Cut(s, sep)
-	return strings.TrimSpace(b), strings.TrimSpace(a), ok
+	before, after, ok := strings.Cut(s, sep)
+	return strings.TrimSpace(before), strings.TrimSpace(after), ok
 }

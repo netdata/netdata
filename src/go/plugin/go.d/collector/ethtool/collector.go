@@ -37,26 +37,23 @@ func New() *Collector {
 	}
 }
 
-type Config struct {
-	UpdateEvery     int              `yaml:"update_every,omitempty"       json:"update_every"`
-	Timeout         confopt.Duration `yaml:"timeout,omitempty"            json:"timeout"`
-	OpticInterfaces string           `yaml:"optical_interfaces,omitempty" json:"optical_interfaces"`
-}
-
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	exec      ethtoolCli
+	ethtool ethtoolCLI
+
 	store     metrix.CollectorStore
 	templates *chartengine.TemplateSet
-	modules   map[string]*opticalModule
+	modules   []*opticalModule // one per configured interface, in configuration order
 }
 
+// opticalModule is the transceiver module of one configured interface.
 type opticalModule struct {
-	meter   metrix.SnapshotMeter
-	metrics *moduleMetrics
-	ignored bool
+	iface    string
+	meter    metrix.SnapshotMeter
+	metrics  *moduleMetrics // nil until the module first reports DDM readings
+	disabled bool           // set by the first failed read: the module is not read again
 }
 
 func (c *Collector) Configuration() any { return c.Config }
@@ -66,13 +63,14 @@ func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 func (c *Collector) ChartTemplateSet() *chartengine.TemplateSet { return c.templates }
 
 func (c *Collector) Init(context.Context) error {
-	if c.OpticInterfaces == "" {
-		return errors.New("config validation: no optic interfaces specified")
+	names := c.interfaceNames()
+	if len(names) == 0 {
+		return errors.New("config validation: 'optical_interfaces' lists no interfaces")
 	}
-	if err := c.initModules(); err != nil {
+	if err := c.initModules(names); err != nil {
 		return err
 	}
-	c.exec = newEthtoolExec(c.Timeout.Duration(), c.Logger)
+	c.ethtool = c.initEthtool()
 	return nil
 }
 
@@ -82,17 +80,17 @@ func (c *Collector) Check(ctx context.Context) error {
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	reports, err := c.pollModules(ctx)
+	readings, err := c.pollModules(ctx)
 	if err != nil {
 		return err
 	}
-	// A failed module stays disabled for the job but its charts still receive gaps.
-	for iface, mod := range c.modules {
+	// A disabled module has no readings: its charts get gaps.
+	for _, mod := range c.modules {
 		if mod.metrics != nil {
-			mod.metrics.write(reports[iface])
+			mod.metrics.write(readings[mod.iface])
 		}
 	}
-	return ctx.Err()
+	return nil
 }
 
 func (c *Collector) Cleanup(context.Context) {}
