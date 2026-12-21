@@ -328,7 +328,6 @@ struct Heap {
     indices: AccountedVec<usize>,
 }
 struct Snapshot {
-    _parameter_samples: Option<crate::base::statistics::OwnedSamples>,
     heaps: AccountedVec<Heap>,
     ignored: bool,
 }
@@ -377,7 +376,8 @@ pub(crate) struct Step<'a> {
     expected: Option<usize>,
     pending: Pending,
     pending_samples: Option<crate::base::statistics::OwnedSamples>,
-    parameter_samples: Option<crate::base::statistics::OwnedSamples>,
+    // Held for its lease: the step's parameter counts as one sample while the step lives.
+    _parameter_samples: crate::base::statistics::OwnedSamples,
     candidate: f64,
     candidate_samples: Option<crate::base::statistics::OwnedSamples>,
     program: Option<Program>,
@@ -412,7 +412,7 @@ impl<'a> Step<'a> {
             expected: None,
             pending: Pending::Empty,
             pending_samples: None,
-            parameter_samples: Some(crate::base::statistics::OwnedSamples::new(account, 1)),
+            _parameter_samples: crate::base::statistics::OwnedSamples::new(account, 1),
             candidate: 0.0,
             candidate_samples: None,
             program: None,
@@ -517,10 +517,6 @@ impl<'a> Step<'a> {
         );
         let snapshot = Strong::new_in(
             Snapshot {
-                _parameter_samples: self
-                    .parameter_samples
-                    .as_ref()
-                    .map(|_| crate::base::statistics::OwnedSamples::new(account, 1)),
                 heaps,
                 ignored: self.ignored,
             },

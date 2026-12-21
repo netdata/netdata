@@ -149,7 +149,6 @@ struct Group {
     drop_name: bool,
 }
 struct Snapshot {
-    _parameter_samples: Option<crate::base::statistics::OwnedSamples>,
     groups: AccountedVec<Group>,
     ignored: bool,
 }
@@ -193,7 +192,8 @@ pub(crate) struct Step<'a> {
     pending: Pending,
     pending_drop_name: bool,
     pending_samples: Option<crate::base::statistics::OwnedSamples>,
-    parameter_samples: Option<crate::base::statistics::OwnedSamples>,
+    // Held for its lease: the step's parameter counts as one sample while the step lives.
+    _parameter_samples: crate::base::statistics::OwnedSamples,
     program: Option<Program>,
     comparison: Option<Comparison>,
     reply: Option<bool>,
@@ -225,7 +225,7 @@ impl<'a> Step<'a> {
             pending: Pending::Empty,
             pending_drop_name: false,
             pending_samples: None,
-            parameter_samples: Some(crate::base::statistics::OwnedSamples::new(account, 1)),
+            _parameter_samples: crate::base::statistics::OwnedSamples::new(account, 1),
             program: None,
             comparison: None,
             reply: None,
@@ -299,10 +299,6 @@ impl<'a> Step<'a> {
         );
         let snapshot = Strong::new_in(
             Snapshot {
-                _parameter_samples: self
-                    .parameter_samples
-                    .as_ref()
-                    .map(|_| crate::base::statistics::OwnedSamples::new(account, 1)),
                 groups,
                 ignored: self.ignored,
             },
