@@ -599,7 +599,8 @@ pub enum CursorNext<'a> {
 #[doc(hidden)]
 pub trait VectorCursor {
     type Owner: ResourcePolicy;
-    /// Legacy page providers lend allocations whose peak would be missed at row end.
+    /// A cursor that frees a returned allocation inside `release` sets this, so that the reader
+    /// snapshots the allocation's peak before the release. No cursor in this crate sets it.
     const SNAPSHOT_BEFORE_RELEASE: bool = false;
     fn resources(&self) -> ProviderResources;
     fn next(&mut self, until_ms: i64, control: &Control) -> Result<CursorNext<'_>, StorageError>;

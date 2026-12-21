@@ -27,11 +27,11 @@ Use the Netdata root's review and approval rules; source moves do not requalify 
   `series/` (series readers and cursors), instant selection and its histogram statistics, matrix reading.
 - `functions/`: kernels by kind: `aggregate/`, `binary/`, `range/`, `info/`, `temporal_quantile/`.
 - `histogram/`: native and classic histogram values and kernels.
-- `storage/`: the provider interface, control, paging, observed ownership.
+- `storage/`: the provider interface and its point cursor, control, observed ownership.
 - `base/`: accounting, shared ownership, statistics. `support/`: Go-compatible sorting and text, numerics, position
   index.
-- `c_abi/`: the C boundary. `testing/`: test storage, fixtures and the helper programs' JSON codec. `bin/`: the
-  harness helper programs.
+- `c_abi/`: the C boundary. `testing/`: test storage, owned samples, fixtures and the helper programs' JSON codec.
+  `bin/`: the harness helper programs.
 - A test file sits beside the module whose private items it uses; crate-level tests are in `testing/`.
 - Visibility: modules are private; `fixtures` (the helper programs) makes them public; `testing` is public in
   tests. A dev-profile build of the plain library fails on code that no C function reaches, on unused imports or

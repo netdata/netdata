@@ -32,7 +32,7 @@ A passing run tells you this:
 | test group | One entry in the table `GROUPS` of `test_conformance.py`: a check, and often a capture. |
 | case list | One row of the table `ROWS` of `case_lists.py`: query cases made by a Python module (most are in `cases/`), captured with the oracle and replayed with the query helper. |
 | producer | A function of that module that returns cases. The row names its producers. |
-| page size | The number of samples that the test storage gives the engine in one page. The default page sizes are 1, 17 and 1024. |
+| page size | The number of samples in one page of the test storage. The engine reads one sample at a time. The page size changes when the test storage loads and keeps pages, and the memory figures. The default page sizes are 1, 17 and 1024. |
 | profile | The Prometheus language options of a query: `server-default` (the options of a Prometheus server) or `upstream-tests` (the options of the Prometheus test files). Every case names its profile. |
 | known difference | A case where the engine and Prometheus give different answers, recorded in `known_differences.json`. |
 | tolerance | The largest difference between two numbers that the comparison accepts: the relative epsilon `1e-6` of Prometheus's own tests (see [How answers are compared](#how-answers-are-compared)). |

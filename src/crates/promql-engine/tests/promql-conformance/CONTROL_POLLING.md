@@ -36,9 +36,6 @@ these rules are in the git history of this file and in the commit messages of th
   and no poll (`provider.c:804-862`). For the next page, `project_next` gives dbengine the read operation whose
   `poll` is `promql_read_poll` (`provider.c:555`); dbengine polls it when it opens, positions or advances a reader
   window and when it loads a page (`rrdeng_read_operation_poll` in `src/database/engine/demand.c`).
-- **Page walks.** `walk_scheduled_pages` (`storage/mod.rs`), compiled only for tests and the helper programs,
-  keeps the same cadence: a per-page `ControlStride` makes a full check every 1,024 samples, and the walk reads
-  the clock at its entry and before each page and seek.
 - **Accepted consequences.** An expired deadline can be noticed up to 1,024 samples later; C cancellation, up to one
   page later. An invalid sample after a mid-page expiry can report its storage error instead of `Deadline`.
 - **Tests.** Test builds count deadline clock reads by call site (`clock_reads` in `storage/mod.rs`).
@@ -61,9 +58,8 @@ the engine work between two control checks. The rule is a latency bound and a co
   stride: the cost cap. A per-item `Control::check` reads it once per `CLOCK_CHECKS` (64) full checks (the clock
   budget below); the member loops of `info()` (`functions/info/range.rs`) do. The rows that drain a group
   (`eval/execution/operators/group.rs`) start each drained step with `Row::begin`, which reads the clock at every
-  call. The full checks at walk entry, before each page and seek, and before the other provider calls of the budget
-  section read it at every call; per output step checks read it within the budget. The bound counts items, not work
-  units.
+  call. The full checks before the provider calls of the budget section read it at every call; per output step
+  checks read it within the budget. The bound counts items, not work units.
 - **Constant-size work** (one point's arithmetic, a fixed header) needs no check of its own.
 - **Provider polls do not count.** A provider can poll the control inside its cursor (the Agent's does through
   dbengine's read operation), but resident and computed data replay without a provider call, so the engine does
@@ -97,15 +93,14 @@ reads a large share of query time; the budget removes most of them with the same
 - **Unconditional reads (`Control::check_now`).** Where the work until the next check can block or is long, a check
   reads the clock at every call:
   - `ControlStride` and `Row::tick` boundaries (every 1,024 items) and `Row::begin`;
-  - a page walk: entry (cursor open), before each `seek` and each page `next`;
   - before each provider `select` and `SeriesSelection::next` (`plan/catalog.rs`, `c_abi/discovery.rs` with its
     `open`), and before each streaming, matrix and window cursor open (`eval/series/cursor/mod.rs`);
   - in the C adapter (`c_abi/provider.rs`), before `selection_open`.
-- **Scope entry.** `Control::observe` (at every query and C call entry, and at the start of a page walk) makes the
+- **Scope entry.** `Control::observe` (at every query and C call entry) makes the
   next full check read the clock, so a deadline that expired before the call, or between compile and execute, is
   noticed at the first check. A streaming row starts with `Row::begin` instead.
 - **The bound.** An expired deadline is noticed within 64 full checks, within 1,024 items on a stride, and before the
-  next page, seek, selection or cursor open of the list above. So at most one such provider call runs after the
+  next selection or cursor open of the list above. So at most one such provider call runs after the
   expiry; the point reads of a streaming row stay bounded by its stride. In work, the latency is at most 64 times the
   longest stretch between two checks. The known exceptions above are stretches between checks: a repeated one is
   multiplied by up to 64 (for example 64 label-hash chunks of 32 KiB); a single long stretch is followed by at most
@@ -149,8 +144,7 @@ reads a large share of query time; the budget removes most of them with the same
   Checks without a deadline read only the flag. No work, sample or memory figure changes.
 - **Tests.** `clock_budget_reads_once_per_budget_and_cancellation_at_every_check` and
   `clock_budget_notices_expiry_within_the_budget_and_then_at_every_check` pin the budget;
-  `deadline_expiring_in_a_page_load_stops_the_walk_at_the_next_page` (the walk stops after 4 page reads),
-  `deadline_expiring_in_a_long_page_stops_the_walk_at_the_stride` and
+  `deadline_expiring_before_a_cursor_open_is_noticed_at_the_open` and
   `deadline_expiring_in_a_row_is_noticed_at_its_stride` pin the unconditional sites;
   `deadline_expiring_in_label_comparisons_is_noticed_within_the_clock_budget` expires a `quantile by` at seven points;
   `deadline_clock_budget_keeps_figures_and_bounds_reads_per_check` bounds the budgeted reads of ten query shapes by

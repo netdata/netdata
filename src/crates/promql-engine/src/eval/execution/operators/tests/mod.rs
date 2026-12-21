@@ -694,8 +694,8 @@ fn histogram_replay_keeps_the_forward_cursor_after_an_exact_stale_endpoint() {
         .unwrap();
     let mut provider = FixtureProvider::new(TIMES.len(), 1, 1);
     provider.series[0].source.sample = sample;
-    // The point contract carries this through forward delivery; the temporary page bridge may
-    // still position its shared decoder, so the assertion lives in the delivered values below.
+    // The point contract carries this through forward delivery: the assertion lives in the
+    // delivered values below.
     let (answer, work) = collect(&query, &provider, range(9000, 10000, 1000));
     assert_eq!(
         floats(&answer.series[0]),
