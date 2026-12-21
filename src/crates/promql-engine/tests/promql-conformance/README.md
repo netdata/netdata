@@ -328,8 +328,9 @@ library, and runs it. `abi3-rejection.c` is the exception: only `c_embedding.py`
 - `test_panic_abort_does_not_compile` checks that the crate does not build with `panic=abort`.
 
 A program with `broken` set in `PROGRAMS` is an expected failure ("xfail"). Its failure must match its `symptom`.
-These programs test engine details that changed. They wait for an update. When such a program passes, the test
-fails, so that you remove its `broken` mark.
+These programs test engine details that changed, or they replace the values of their fixture in one callback
+only while the engine also reads points through another one. They wait for an update. When such a program passes,
+the test fails, so that you remove its `broken` mark.
 
 ## How answers are compared
 

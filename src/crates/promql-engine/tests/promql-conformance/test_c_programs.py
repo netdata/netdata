@@ -35,8 +35,6 @@ EMBEDDING = ("c_embedding", "abi3-rejection")
 ROWS = re.findall(r'^    \{"(\w+)", (?:RATE_MEMBERS|JOIN|GROUP_VALUES),',
                   (layout.C_SOURCES / "embedding_rows.c").read_text(), re.MULTILINE)
 
-STALE_ACCOUNTING = "it pins a read counter that the engine's accounting no longer produces; its results still match"
-
 
 def assertion(text):
     """The failing assert, as the C library prints it."""
@@ -59,18 +57,22 @@ PROGRAMS = [
             broken="its provider-failure arm arms the fault on a cursor the engine no longer opens, so the query "
                    "succeeds instead of failing",
             symptom=assertion("status == expected[arm]")),
-    Program("literal_rate", summary="literal_rate", broken=STALE_ACCOUNTING + " (samples_read 4, expected 8)",
-            symptom=assertion("observed.statistics.samples.samples_read == 8u")),
+    Program("literal_rate", summary="literal_rate",
+            broken="for changes() and resets() it replaces the values only in cursor_next; the engine also reads a "
+                   "point through cursor_window_next, which serves the fixture's own value, so resets(m_total[4s]) + 2 "
+                   "gives 4 where the table (and Prometheus on the replaced values) gives 5",
+            symptom=assertion("point.value_bits == netdata_promql_double_bits(expressions[expression].expected)")),
     Program("native_endpoints", summary="native_endpoints",
-            broken=STALE_ACCOUNTING + " (total_queryable_samples 37, expected 48)",
+            broken="it serves its histograms only through cursor_next; the engine also reads a point through "
+                   "cursor_window_next, which serves the fixture's float, so it counts 37 where Prometheus counts 48 "
+                   "for four histograms (the query helper gives 48 with the same histograms)",
             symptom=assertion("observed.statistics.samples.total_queryable_samples == 4 * ((176 + 8 + 8 * "
                               "source.width) / 16)")),
     Program("rank_completion", summary="rank_completion_embedding",
             broken="it expects the same workspace peak for 2048 and 4096 rows; the engine now keeps each ambiguous "
                    "rank as one float in the window, so the peak grows with the rows (c_embedding.c asserts that)",
             symptom=assertion("first == second && first_samples == second_samples")),
-    Program("single_reset", summary="single_reset", broken=STALE_ACCOUNTING + " (samples_read 4, expected 8 or 16)",
-            symptom=assertion("observed.statistics.samples.samples_read == (two ? 16u : 8u)")),
+    Program("single_reset", summary="single_reset"),
     # Measurements: one run with small arguments checks their assertions. Nothing judges the numbers they print.
     Program("label_comparison", ("8", "16", "0", "0", "1", "17")),
     Program("matrix_page_reuse", ("1025", "17", "1", "0", "1", "0")),
