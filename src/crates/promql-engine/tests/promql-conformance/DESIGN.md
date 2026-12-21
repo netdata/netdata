@@ -4177,8 +4177,11 @@ integration, and Alertmanager remains excluded.
   remain checked.
 - **Boundaries:** contexts/catalog/provider metadata ownership and raw paging are unchanged. This targets retained
   projection capacity; input metadata, cache keys and collected output remain separate cardinality-dependent costs.
-- **Evidence:** projection memory/error/cancellation controls, complete matching/include cases, actual derived
-  empty-name expressions, discard-output statistics and source-bound whole-query comparisons.
+- **Evidence:** projection memory/cancellation controls, an empty-first-name control and actual derived empty-name
+  expressions that pin Prometheus's answer, not an error
+  (`one_to_one_projection_removes_reserved_and_empty_labels_without_failing`,
+  `projected_derived_empty_name_is_no_failure_when_on_removes_it`), complete matching/include cases, discard-output
+  statistics and source-bound whole-query comparisons.
 
 ## Range preparation label uniqueness
 

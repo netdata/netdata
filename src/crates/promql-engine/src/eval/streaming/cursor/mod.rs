@@ -519,7 +519,6 @@ pub(crate) fn visit_extended_once<'a, S: Series>(
     Ok(Some(reader))
 }
 
-/// A generic call acquires its matrix argument for effects and discards every point.
 /// Reads a matrix window and counts its samples without keeping it. `histograms`, a wider interval
 /// that holds `interval`, is read as well and reports whether it holds a histogram sample.
 pub(crate) fn discard_matrix<S: Series>(
