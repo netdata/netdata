@@ -1,0 +1,36 @@
+version: v1
+context_namespace: dns_query
+groups:
+  - chart_defaults:
+      instances:
+        by_labels: [server, record_type]
+      label_promotion: [network]
+    groups:
+      - family: query status
+        metrics: [query_status]
+        charts:
+          - context: query_status
+            title: DNS Query Status
+            units: status
+            dimensions:
+              # Keep the existing success-first legend order.
+              - selector: 'query_status{query_status="success"}'
+                name: success
+              - selector: 'query_status{query_status="network_error"}'
+                name: network_error
+              - selector: 'query_status{query_status="dns_error"}'
+                name: dns_error
+
+      - family: query time
+        chart_defaults:
+          priority: 70001
+        metrics: [query_time_nanoseconds]
+        charts:
+          - context: query_time
+            title: DNS Query Time
+            units: seconds
+            dimensions:
+              - selector: query_time_nanoseconds
+                name: query_time
+                options:
+                  divisor: 1000000000
