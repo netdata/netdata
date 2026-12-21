@@ -3,8 +3,8 @@
 use crate::{
     base::accounting::{AccountedVec, MemoryKind, QueryAccounting},
     frontend::ast::{Expr, MatchType, NodeId, ParsedExpression},
-    plan::evaluator::EvaluationOptions,
-    plan::query_preparation::{Prepared, SelectorReference},
+    plan::preparation::{Prepared, SelectorReference},
+    plan::rules::EvaluationOptions,
     storage::{Control, Interrupted, SelectionHints, TimeBounds},
 };
 
@@ -447,7 +447,7 @@ mod tests {
             };
             let account = EngineAccounting::default().query();
             let control = Control::default();
-            let prep = crate::plan::evaluator_order::preprocess(
+            let prep = crate::plan::preprocess::preprocess(
                 &expression,
                 MemoryKind::Workspace,
                 &control,
@@ -527,7 +527,7 @@ mod tests {
             };
             let account = EngineAccounting::default().query();
             let control = Control::default();
-            let preprocessing = crate::plan::evaluator_order::preprocess(
+            let preprocessing = crate::plan::preprocess::preprocess(
                 &expression,
                 MemoryKind::Workspace,
                 &Control::default(),
@@ -612,7 +612,7 @@ mod tests {
                 root: parsed.root.unwrap(),
             };
             let account = EngineAccounting::default().query();
-            let preprocessing = crate::plan::evaluator_order::preprocess(
+            let preprocessing = crate::plan::preprocess::preprocess(
                 &expression,
                 MemoryKind::Workspace,
                 &Control::default(),

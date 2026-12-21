@@ -2,7 +2,7 @@
 //! Runtime state for an operand chain on the root evaluation clock.
 use super::*;
 use crate::eval::execution::operators::group::LabelChecks;
-use crate::plan::evaluator::is_reserved_name_failure;
+use crate::plan::rules::is_reserved_name_failure;
 pub(crate) mod binary;
 pub(crate) use binary::BinaryState;
 mod arguments;
@@ -165,8 +165,7 @@ pub(in crate::eval::execution) struct ChainResources {
 
 pub(in crate::eval::execution) struct ChainTables<'r> {
     progress: PrimaryProgress<'r>,
-    descriptor_nodes:
-        AccountedVec<Option<AccountedVec<crate::plan::evaluator_roster::GroupDescriptor>>>,
+    descriptor_nodes: AccountedVec<Option<AccountedVec<crate::plan::descriptors::GroupDescriptor>>>,
     membership_nodes: AccountedVec<Option<group::Memberships<'r>>>,
 }
 
@@ -262,12 +261,12 @@ pub(in crate::eval::execution) fn child_run<'a, 'r, 'q, Q: QueryProvider>(
 pub(in crate::eval::execution) struct GraphRun<'r, 'q, Q>
 where
     Q: QueryProvider + 'q,
-    crate::plan::query_catalog::SelectedSeries<'q, Q>: 'r,
+    crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
     run: FoldRun<'r>,
     catalog: &'r Catalog<'q, Q>,
-    roster: &'r [crate::plan::query_catalog::OwnedSeries<'q, Q>],
+    roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
     membership_nodes: &'r AccountedVec<Option<group::Memberships<'r>>>,
     nodes: &'r [Node<'q>],
     selection: Option<&'r SelectionLabels<'q>>,
@@ -288,7 +287,7 @@ where
 impl<'r, 'q, Q> GraphRun<'r, 'q, Q>
 where
     Q: QueryProvider + 'q,
-    crate::plan::query_catalog::SelectedSeries<'q, Q>: 'r,
+    crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
     pub(super) fn execute<S: OutputSink>(
@@ -410,7 +409,7 @@ where
         }
         let generic_raw = matches!(plan.matrix_call, MatrixCall::Generic(_)) && storage.is_some();
         if !blocked_before_input && plan.matrix_call == MatrixCall::RejectedModifier {
-            let error = crate::plan::evaluator::matrix_modifier_error(
+            let error = crate::plan::rules::matrix_modifier_error(
                 &compiled.expression,
                 scope.prepared,
                 plan.fold,
@@ -1167,7 +1166,7 @@ where
         &mut self,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<AccountedVec<crate::plan::evaluator_roster::Descriptor>, ExecutionError> {
+    ) -> Result<AccountedVec<crate::plan::descriptors::Descriptor>, ExecutionError> {
         if self.blocked_before_input() {
             return Ok(AccountedVec::new(account, MemoryKind::Workspace));
         }

@@ -10,11 +10,7 @@ pub(super) fn publication_views<'a>(
     account: &QueryAccounting,
 ) -> Result<AccountedVec<LabelRef<'a>>, ExecutionError> {
     if drop_reserved {
-        crate::plan::evaluator::check_reserved_name(
-            views.first().map(|l| l.name),
-            account,
-            control,
-        )?;
+        crate::plan::rules::check_reserved_name(views.first().map(|l| l.name), account, control)?;
         views.retain(|label| LabelProjection::DropReserved.keeps(label.name));
     }
     Ok(views)
@@ -104,7 +100,7 @@ pub(super) fn rewrite_prepared<'a>(
     drop(labels);
     let mut drop_name = child != LabelProjection::All;
     if drop_name && !delayed {
-        crate::plan::evaluator::drop_reserved(
+        crate::plan::rules::drop_reserved(
             &mut row,
             child == LabelProjection::DropName,
             account,
@@ -129,7 +125,7 @@ pub(super) fn rewrite_prepared<'a>(
         if projection != LabelProjection::All {
             drop_name = true;
             if !delayed {
-                crate::plan::evaluator::drop_reserved(
+                crate::plan::rules::drop_reserved(
                     &mut row,
                     projection == LabelProjection::DropName,
                     account,
@@ -141,7 +137,7 @@ pub(super) fn rewrite_prepared<'a>(
     }
     if root_cleanup {
         if drop_name {
-            crate::plan::evaluator::drop_reserved(&mut row, false, account, control)?;
+            crate::plan::rules::drop_reserved(&mut row, false, account, control)?;
         }
         // Members whose last name write cleared DropName still share this output roster.
         identity(&row)?;

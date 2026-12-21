@@ -12,9 +12,9 @@ use crate::{
     functions::float_functions::FloatFunction,
     model::result::{OutputChunk, OutputSink, OwnedValue},
     model::value::{SampleRef, SampleValueRef},
-    plan::evaluator::scalar_binary,
-    plan::query_preparation::Prepared,
-    plan::query_scopes::{Grid, Traversal},
+    plan::preparation::Prepared,
+    plan::rules::scalar_binary,
+    plan::scopes::{Grid, Traversal},
     storage::Control,
 };
 
@@ -761,7 +761,7 @@ mod tests {
         eval::execution::{Engine, EngineOptions, PreciseQueryRequest, QueryRequest, Timestamp},
         frontend::ast::ParserOptions,
         model::result::{CollectedResult, ResultSeries},
-        plan::query_time::Request,
+        plan::time::Request,
         testing::test_storage::FixtureProvider,
     };
     use std::sync::atomic::Ordering;
@@ -977,8 +977,8 @@ mod tests {
             let error = report.result.unwrap_err();
             assert!(matches!(
                 &error,
-                ExecutionError::Evaluation(crate::plan::evaluator::EvaluationError::Runtime(message)
-                    | crate::plan::evaluator::EvaluationError::WrappedRuntime(message))
+                ExecutionError::Evaluation(crate::plan::rules::EvaluationError::Runtime(message)
+                    | crate::plan::rules::EvaluationError::WrappedRuntime(message))
                 if &message[..] == expected
             ));
             provider.assert_closed();

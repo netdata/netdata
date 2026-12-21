@@ -328,7 +328,7 @@ mod tests {
         eval::execution::{Engine, EngineOptions, ExecutionError, QueryRequest},
         histogram::FloatHistogram,
         model::value::{STALE_NAN_BITS, Sample, SampleValue},
-        plan::evaluator::EvaluationError,
+        plan::rules::EvaluationError,
         storage::Interrupted,
         testing::test_storage::{FixtureProvider, counter},
     };

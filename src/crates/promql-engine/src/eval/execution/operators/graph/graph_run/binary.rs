@@ -235,7 +235,7 @@ impl BinaryState {
         }
         let left_output = runs[self.left].as_ref().unwrap().output(left_owner);
         let right_output = runs[self.right].as_ref().unwrap().output(right_owner);
-        let options = crate::plan::evaluator::EvaluationOptions {
+        let options = crate::plan::rules::EvaluationOptions {
             time_ms: time,
             start_ms: scope_start(run),
             end_ms: scope_end(run),

@@ -108,7 +108,7 @@ enum Kind {
     Selection(crate::functions::aggregate::topk::Plan),
     Quantile {
         plan: crate::functions::aggregate::quantile_aggregate::Plan,
-        descriptors: AccountedVec<crate::plan::evaluator_roster::GroupDescriptor>,
+        descriptors: AccountedVec<crate::plan::descriptors::GroupDescriptor>,
     },
     CountValues {
         plan: crate::functions::aggregate::count_values::Plan,
@@ -152,7 +152,7 @@ impl State {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         spec: Spec,
-        rows: AccountedVec<crate::plan::evaluator_roster::Descriptor>,
+        rows: AccountedVec<crate::plan::descriptors::Descriptor>,
         fixed: bool,
         one_step: bool,
         control: &Control,
@@ -218,7 +218,7 @@ impl State {
 
     pub(super) fn rebind(
         &mut self,
-        rows: AccountedVec<crate::plan::evaluator_roster::Descriptor>,
+        rows: AccountedVec<crate::plan::descriptors::Descriptor>,
         control: &Control,
         account: &QueryAccounting,
         expression: &ParsedExpression,
@@ -293,8 +293,8 @@ impl State {
         labels.views_checked(account, control).map_err(Into::into)
     }
 
-    fn options(&self, time: i64, run: &FoldRun<'_>) -> crate::plan::evaluator::EvaluationOptions {
-        crate::plan::evaluator::EvaluationOptions {
+    fn options(&self, time: i64, run: &FoldRun<'_>) -> crate::plan::rules::EvaluationOptions {
+        crate::plan::rules::EvaluationOptions {
             time_ms: time,
             start_ms: scope_start(run),
             end_ms: scope_end(run),
@@ -309,15 +309,13 @@ impl State {
         input: &TickVector,
         ordinal: &usize,
         labels: impl Fn(usize) -> Result<&'a OwnedLabels, ExecutionError>,
-        mut receive: impl FnMut(
-            crate::plan::evaluator::EvaluatedSample<'a>,
-        ) -> Result<(), ExecutionError>,
+        mut receive: impl FnMut(crate::plan::rules::EvaluatedSample<'a>) -> Result<(), ExecutionError>,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
         let feed_one = |position: usize,
                         receive: &mut dyn FnMut(
-            crate::plan::evaluator::EvaluatedSample<'a>,
+            crate::plan::rules::EvaluatedSample<'a>,
         ) -> Result<(), ExecutionError>|
          -> Result<(), ExecutionError> {
             let sample = &input.samples[position];
@@ -327,7 +325,7 @@ impl State {
                 account,
                 MemoryKind::Workspace,
             )?;
-            receive(crate::plan::evaluator::EvaluatedSample {
+            receive(crate::plan::rules::EvaluatedSample {
                 ordinal: sample.ordinal,
                 labels: crate::model::sample_labels::SampleLabels::Borrowed(labels(
                     sample.ordinal,
@@ -522,7 +520,7 @@ impl State {
                             MemoryKind::Workspace,
                         )?;
                         step.receive(
-                            crate::plan::evaluator::EvaluatedSample {
+                            crate::plan::rules::EvaluatedSample {
                                 ordinal: sample.ordinal,
                                 labels: crate::model::sample_labels::SampleLabels::Borrowed(
                                     &inputs[sample.ordinal],

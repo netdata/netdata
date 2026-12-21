@@ -10,8 +10,8 @@ use crate::{
     model::result::{OwnedHistogram, OwnedLabels, OwnedValue},
     model::sample_labels::SampleLabels,
     model::value::SampleValueRef,
-    plan::evaluator::EvaluatedSample,
-    plan::evaluator_roster::GroupDescriptor,
+    plan::descriptors::GroupDescriptor,
+    plan::rules::EvaluatedSample,
     storage::{Control, Interrupted, StorageError},
     support::numerical::{compensated_add, source_add, source_div, source_mul, source_sub, sqrt},
 };

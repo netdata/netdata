@@ -5,8 +5,8 @@ use crate::{
     frontend::ast::{Expr, NodeId, ParsedExpression},
     model::label_sets,
     model::result::{LabelSet, label_position},
-    plan::evaluator::EvaluationError,
-    plan::query_preparation::Prepared,
+    plan::preparation::Prepared,
+    plan::rules::EvaluationError,
     storage::{Control, Interrupted},
 };
 use std::cmp::Ordering;

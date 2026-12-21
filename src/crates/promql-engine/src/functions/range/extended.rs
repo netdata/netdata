@@ -918,11 +918,11 @@ impl MatrixOutput {
     pub(crate) fn checked(
         &self,
         smoothed: bool,
-        prepared: &crate::plan::query_preparation::Prepared<'_>,
+        prepared: &crate::plan::preparation::Prepared<'_>,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<Option<&MatrixPoints>, crate::plan::evaluator::EvaluationError> {
-        use crate::plan::evaluator::EvaluationError;
+    ) -> Result<Option<&MatrixPoints>, crate::plan::rules::EvaluationError> {
+        use crate::plan::rules::EvaluationError;
         let points = match self {
             Self::Empty => return Ok(None),
             Self::Histograms => {

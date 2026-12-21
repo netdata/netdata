@@ -4,9 +4,9 @@ use crate::{
     base::accounting::{AccountedVec, MemoryKind, QueryAccounting},
     frontend::ast::{Expr, Matcher, NodeId, ParsedExpression},
     model::annotations::AnnotationBuilder,
-    plan::evaluator::{EvaluationError, EvaluationOptions},
-    plan::query_bounds,
-    plan::query_preparation::Prepared,
+    plan::bounds,
+    plan::preparation::Prepared,
+    plan::rules::{EvaluationError, EvaluationOptions},
     storage::{
         Control, QueryProvider, ResourceOwner, ResourcePolicy, SelectionRequest, Series,
         SeriesSelection, StorageError, matches_checked, validate_labels_checked,
@@ -80,7 +80,7 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, EvaluationError> {
-        let requests = query_bounds::selection_sites(
+        let requests = bounds::selection_sites(
             expression,
             options,
             prepared,
@@ -90,7 +90,7 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         )?;
         let native_lookback = query.can_use_tier_lookback();
         if query.requests_tier_plan()
-            && let Some(plan) = query_bounds::tier_resolution(
+            && let Some(plan) = bounds::tier_resolution(
                 expression,
                 &requests,
                 options,
@@ -470,7 +470,7 @@ mod tests {
         base::accounting::MemoryKind,
         eval::execution::{Engine, EngineOptions, ExecutionError, QueryRequest},
         model::result::OwnedValue,
-        plan::evaluator::EvaluationError,
+        plan::rules::EvaluationError,
         storage::{Control, Interrupted, StorageError},
         testing::test_storage::{FixtureProvider, observe_label_reads},
     };

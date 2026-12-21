@@ -441,7 +441,7 @@ mod tests {
         eval::series::computed_floats,
         histogram::{IntegerHistogram, Span},
         model::value::{STALE_NAN_BITS, Sample, SampleValue, SampleValueRef},
-        plan::evaluator::EvaluationError,
+        plan::rules::EvaluationError,
         storage::{CursorNext, Interrupted, ProviderResources},
         testing::test_storage::{GeneratedSeries, counter},
     };

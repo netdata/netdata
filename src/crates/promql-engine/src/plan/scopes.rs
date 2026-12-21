@@ -4,7 +4,7 @@ use crate::{
     base::accounting::{AccountedVec, MemoryKind, QueryAccounting},
     frontend::ast::{Expr, NodeId, ParsedExpression, SelectorModifiers},
     model::result::OutputHeader,
-    plan::query_preparation::Prepared,
+    plan::preparation::Prepared,
     storage::{Control, Interrupted},
 };
 
@@ -369,7 +369,7 @@ mod tests {
     }
     use crate::{
         base::accounting::EngineAccounting, frontend::ast::ParserOptions,
-        plan::evaluator_order::preprocess,
+        plan::preprocess::preprocess,
     };
 
     fn inspect(
@@ -446,7 +446,7 @@ mod tests {
                 header(4500, 4500, 0),
                 60_000,
                 |expression, prepared, account| {
-                    let (actual, argument) = crate::plan::evaluator::matrix_argument(
+                    let (actual, argument) = crate::plan::rules::matrix_argument(
                         expression,
                         prepared,
                         expression.root,

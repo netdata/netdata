@@ -16,7 +16,7 @@ use netdata_promql_engine::{
     model::point::Point,
     model::result::{CollectedResult, OwnedValue},
     model::value::{Sample, SampleValue},
-    plan::evaluator::EvaluationError,
+    plan::rules::EvaluationError,
     storage::{
         Control, CursorNext, LabelRef, PageSamples, Provider, ProviderDiagnosticRef,
         ProviderResources, QueryProvider, SampleCursor, SamplePage, SelectionRequest, Series,

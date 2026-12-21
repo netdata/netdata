@@ -9,7 +9,7 @@ use crate::{
     functions::pointwise::PointwiseFunction,
     histogram::functions::Distribution,
     model::result::OwnedValue,
-    plan::query_scopes::Traversal,
+    plan::scopes::Traversal,
 };
 
 struct MapFailure {

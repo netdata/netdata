@@ -21,7 +21,8 @@ Use the Netdata root's review and approval rules; source moves do not requalify 
 - `frontend/`: lexer, parser, AST, validation, float literals, regex and selector programs.
 - `model/`: values, points, owned results and output, sample labels, label sets with their hashing and encoding,
   annotations.
-- `plan/`: query time, bounds, catalog, preparation and scopes; evaluation rules, roster and order.
+- `plan/`: query time, bounds, catalog, preparation and scopes; evaluation rules, preprocessing, series and group
+  descriptors.
 - `eval/`: `execution/` (the `Engine`, the planner and operator graph under `operators/`, scalar operators),
   `series/` (series readers and cursors), instant selection and its histogram statistics, matrix reading.
 - `functions/`: kernels by kind: `aggregate/`, `binary/`, `range/`, `info/`, `temporal_quantile/`.

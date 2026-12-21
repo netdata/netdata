@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     base::accounting::EngineAccounting,
     model::value::{Sample, SampleValue},
-    plan::evaluator::EvaluationError,
+    plan::rules::EvaluationError,
 };
 use std::cell::Cell;
 

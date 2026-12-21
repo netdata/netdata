@@ -17,7 +17,7 @@ use tokens::TokenKind;
 
 pub(crate) fn timestamp_selectors(
     expression: &ParsedExpression,
-    preprocessing: &crate::plan::evaluator_order::Preprocessing,
+    preprocessing: &crate::plan::preprocess::Preprocessing,
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<AccountedVec<bool>, Interrupted> {

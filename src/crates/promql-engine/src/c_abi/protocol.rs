@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use crate::{base::accounting::AccountedVec, frontend::http, plan::query_time::Timestamp};
+use crate::{base::accounting::AccountedVec, frontend::http, plan::time::Timestamp};
 use std::fmt::Write;
 
 pub(super) enum Error {

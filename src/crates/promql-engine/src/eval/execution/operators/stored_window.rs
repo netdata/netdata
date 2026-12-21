@@ -78,14 +78,13 @@ fn at_time(
     Ok(window)
 }
 
-type StoredReader<'r, 'q, Q> = MatrixStream<
-    CursorSource<<crate::plan::query_catalog::SelectedSeries<'q, Q> as Series>::Vector<'r>>,
->;
+type StoredReader<'r, 'q, Q> =
+    MatrixStream<CursorSource<<crate::plan::catalog::SelectedSeries<'q, Q> as Series>::Vector<'r>>>;
 
 struct StoredMember<'r, 'q, Q>
 where
     Q: QueryProvider + 'q,
-    crate::plan::query_catalog::SelectedSeries<'q, Q>: 'r,
+    crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
     ordinal: usize,
@@ -95,7 +94,7 @@ where
 pub(super) struct StoredState<'r, 'q, Q>
 where
     Q: QueryProvider + 'q,
-    crate::plan::query_catalog::SelectedSeries<'q, Q>: 'r,
+    crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
     members: AccountedVec<StoredMember<'r, 'q, Q>>,
@@ -113,11 +112,11 @@ where
 impl<'r, 'q, Q> StoredState<'r, 'q, Q>
 where
     Q: QueryProvider + 'q,
-    crate::plan::query_catalog::SelectedSeries<'q, Q>: 'r,
+    crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
     pub(super) fn new(
-        roster: &'r [crate::plan::query_catalog::OwnedSeries<'q, Q>],
+        roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
         spec: &super::graph::StoredSpec,
         defer_duplicates: bool,
         run: &mut FoldRun<'r>,
@@ -231,7 +230,7 @@ where
     fn evaluate_once(
         &mut self,
         spec: &super::graph::StoredSpec,
-        roster: &[crate::plan::query_catalog::OwnedSeries<'_, Q>],
+        roster: &[crate::plan::catalog::OwnedSeries<'_, Q>],
         run: &mut FoldRun<'_>,
         row: &mut crate::eval::series::Row,
     ) -> Result<super::graph::TickVector, ExecutionError> {
@@ -372,7 +371,7 @@ where
     fn evaluate_changing(
         &mut self,
         spec: &super::graph::StoredSpec,
-        roster: &[crate::plan::query_catalog::OwnedSeries<'_, Q>],
+        roster: &[crate::plan::catalog::OwnedSeries<'_, Q>],
         time: i64,
         run: &mut FoldRun<'_>,
         row: &mut crate::eval::series::Row,
@@ -465,7 +464,7 @@ where
     pub(super) fn evaluate(
         &mut self,
         spec: &super::graph::StoredSpec,
-        roster: &[crate::plan::query_catalog::OwnedSeries<'_, Q>],
+        roster: &[crate::plan::catalog::OwnedSeries<'_, Q>],
         time: i64,
         run: &mut FoldRun<'_>,
         row: &mut crate::eval::series::Row,
@@ -818,7 +817,7 @@ impl FoldRun<'_> {
         if let Some(value) = result.value {
             if window.labels() != LabelProjection::All {
                 let first = (series.label_count() != 0).then(|| series.label(0).name);
-                crate::plan::evaluator::check_reserved_name(first, account, control)?;
+                crate::plan::rules::check_reserved_name(first, account, control)?;
             }
             return Ok(Some(ValueParts {
                 value,

@@ -24,7 +24,7 @@ use crate::{
     base::accounting::QueryAccounting,
     eval::{execution::ExecutionError, matrix_reader::window_value, series::open_cursor},
     model::value::{SampleRef, SampleValueRef},
-    plan::evaluator::EvaluationError,
+    plan::rules::EvaluationError,
     storage::{Control, Series, StorageError, TimeBounds},
 };
 

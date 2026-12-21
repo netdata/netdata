@@ -9,7 +9,7 @@ use crate::{
     functions::range::numeric::NumericRangeError,
     model::result::{OwnedLabels, OwnedValue},
     model::sample_labels::SampleLabels,
-    plan::query_preparation::Prepared,
+    plan::preparation::Prepared,
     storage::{Control, Interrupted, StorageError},
 };
 
@@ -19,7 +19,7 @@ pub(crate) fn supports_selector_clock(
     prepared: &Prepared,
     timestamp_selector: bool,
     lookback_ms: i64,
-    grid: crate::plan::query_scopes::Grid,
+    grid: crate::plan::scopes::Grid,
 ) -> bool {
     if grid.start_ms != grid.end_ms || !grid.forward_without_wrap() {
         return false;

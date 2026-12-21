@@ -4079,7 +4079,7 @@ integration, and Alertmanager remains excluded.
 - **Grouped evidence:** [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/grouped-pair-replay-qualification.json) records all comparisons and costs.
   Large-case reads/allocation traffic decrease with unchanged peaks; one mapped case adds 81 B peak and rejected
   native/mixed/history proofs add up to 39 work units and 112 cumulative bytes. Timings retain slower tiny controls.
-- **Evidence:** `src/functions/binary/vector_matching.rs`, `src/plan/evaluator_roster.rs`, `src/plan/evaluator.rs`, `src/eval/execution/mod.rs`, the
+- **Evidence:** `src/functions/binary/vector_matching.rs`, `src/plan/descriptors.rs`, `src/plan/rules.rs`, `src/eval/execution/mod.rs`, the
   changing-membership/history fixtures and actual C caller's first-output and selected-pair failure cases.
 
 ## Completed instant numeric folds

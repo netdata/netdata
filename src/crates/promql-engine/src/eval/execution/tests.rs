@@ -21914,7 +21914,7 @@ fn info_reference_cancellation_discards_partial_request_flags() {
         .unwrap();
     let control = Control::default();
     let account = query.execution_accounting();
-    let flags = crate::plan::evaluator_order::evaluation_flags(
+    let flags = crate::plan::preprocess::evaluation_flags(
         &query.expression,
         MemoryKind::Workspace,
         &control,

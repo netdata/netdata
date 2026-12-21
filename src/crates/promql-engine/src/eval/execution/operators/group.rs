@@ -7,7 +7,7 @@ use crate::{
     eval::series::{CursorSource, Row, SeriesReader, SeriesSource, Vector},
     functions::aggregate::{FirstPresent, aggregation::Group},
     model::result::{OwnedLabels, OwnedValue},
-    plan::evaluator_roster::{GroupDescriptor, group_hash_refs},
+    plan::descriptors::{GroupDescriptor, group_hash_refs},
     storage::{LabelRef, SelectorSpan},
 };
 
@@ -470,7 +470,7 @@ fn finish_groups<'a>(
     run: &mut FoldRun<'_>,
     mut publish: impl FnMut(
         usize,
-        Option<crate::plan::evaluator::EvaluatedSample<'a>>,
+        Option<crate::plan::rules::EvaluatedSample<'a>>,
     ) -> Result<(), ExecutionError>,
 ) -> Result<(), ExecutionError> {
     let mut finish = |i: usize, group: &mut Group<'a>, run: &mut FoldRun<'_>| {
@@ -496,12 +496,11 @@ fn finish_groups<'a>(
     Ok(())
 }
 
-type RawReader<'r, 'q, Q> = SeriesReader<
-    CursorSource<<crate::plan::query_catalog::SelectedSeries<'q, Q> as Series>::Vector<'r>>,
->;
+type RawReader<'r, 'q, Q> =
+    SeriesReader<CursorSource<<crate::plan::catalog::SelectedSeries<'q, Q> as Series>::Vector<'r>>>;
 
 fn selector_collisions<'r, 'q, Q: QueryProvider + 'q>(
-    roster: &'r [crate::plan::query_catalog::OwnedSeries<'q, Q>],
+    roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
     run: &mut FoldRun<'_>,
 ) -> Result<super::graph::CollisionState, ExecutionError> {
     super::graph::CollisionState::new(
@@ -538,7 +537,7 @@ fn selector_collisions<'r, 'q, Q: QueryProvider + 'q>(
 }
 
 pub(super) fn projected_collisions<Q: QueryProvider>(
-    roster: &[crate::plan::query_catalog::OwnedSeries<'_, Q>],
+    roster: &[crate::plan::catalog::OwnedSeries<'_, Q>],
     plan: &Plan,
     run: &mut FoldRun<'_>,
 ) -> Result<super::graph::CollisionState, ExecutionError> {
@@ -554,7 +553,7 @@ pub(super) fn projected_collisions<Q: QueryProvider>(
 }
 
 fn collisions_at<Q: QueryProvider>(
-    roster: &[crate::plan::query_catalog::OwnedSeries<'_, Q>],
+    roster: &[crate::plan::catalog::OwnedSeries<'_, Q>],
     projection: LabelProjection,
     control: &Control,
     account: &QueryAccounting,
@@ -686,14 +685,14 @@ impl LabelChecks {
 
 /// Whether a member has a metadata label besides the name.
 fn other_metadata<Q: QueryProvider>(
-    roster: &[crate::plan::query_catalog::OwnedSeries<'_, Q>],
+    roster: &[crate::plan::catalog::OwnedSeries<'_, Q>],
     control: &Control,
 ) -> Result<bool, ExecutionError> {
     for row in roster {
         for index in 0..row.value.label_count() {
             control.check()?;
             let name = row.value.label(index).name;
-            if name != b"__name__" && crate::plan::evaluator::metadata(name) {
+            if name != b"__name__" && crate::plan::rules::metadata(name) {
                 return Ok(true);
             }
         }
@@ -704,7 +703,7 @@ fn other_metadata<Q: QueryProvider>(
 /// Classes of a window's own output labels. With a label-keeping function and fused maps that
 /// change the labels, the maps' checks instead.
 pub(super) fn window_collisions<Q: QueryProvider>(
-    roster: &[crate::plan::query_catalog::OwnedSeries<'_, Q>],
+    roster: &[crate::plan::catalog::OwnedSeries<'_, Q>],
     plan: &Plan,
     run: &mut FoldRun<'_>,
 ) -> Result<(super::graph::CollisionState, Option<LabelChecks>), ExecutionError> {
@@ -786,7 +785,7 @@ pub(super) fn window_collisions<Q: QueryProvider>(
 pub(super) struct SelectorState<'r, 'q, Q, T: RawSelection = ValueParts>
 where
     Q: QueryProvider + 'q,
-    crate::plan::query_catalog::SelectedSeries<'q, Q>: 'r,
+    crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
     members: AccountedVec<Member<'r, RawSelector<T>>>,
@@ -799,11 +798,11 @@ where
 impl<'r, 'q, Q, T: RawSelection> SelectorState<'r, 'q, Q, T>
 where
     Q: QueryProvider + 'q,
-    crate::plan::query_catalog::SelectedSeries<'q, Q>: 'r,
+    crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
     pub(super) fn new(
-        roster: &'r [crate::plan::query_catalog::OwnedSeries<'q, Q>],
+        roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
         run: &mut FoldRun<'_>,
         members: AccountedVec<Member<'r, RawSelector<T>>>,
         check_collisions: bool,
@@ -830,7 +829,7 @@ where
     pub(super) fn open_readers(
         &mut self,
         plan: &Plan,
-        roster: &'r [crate::plan::query_catalog::OwnedSeries<'q, Q>],
+        roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
         bounds: TimeBounds,
         account: &'r QueryAccounting,
         membership: &Memberships<'_>,
@@ -1172,7 +1171,7 @@ impl SelectionValue for crate::eval::instant_statistics::OwnedProjection {
 struct ProjectedMember<'r, 'q, Q, P>
 where
     Q: QueryProvider + 'q,
-    crate::plan::query_catalog::SelectedSeries<'q, Q>: 'r,
+    crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
     P: crate::eval::instant_select::Projector,
 {
@@ -1187,7 +1186,7 @@ where
 pub(super) struct ProjectedState<'r, 'q, Q, P>
 where
     Q: QueryProvider + 'q,
-    crate::plan::query_catalog::SelectedSeries<'q, Q>: 'r,
+    crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
     P: crate::eval::instant_select::Projector,
 {
@@ -1206,13 +1205,13 @@ where
 impl<'r, 'q, Q, P> ProjectedState<'r, 'q, Q, P>
 where
     Q: QueryProvider + 'q,
-    crate::plan::query_catalog::SelectedSeries<'q, Q>: 'r,
+    crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
     P: crate::eval::instant_select::Projector<Error = ExecutionError> + Default,
     P::Value: SelectionValue,
 {
     fn new(
-        roster: &'r [crate::plan::query_catalog::OwnedSeries<'q, Q>],
+        roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
         direct: &super::graph::DirectSpec,
         plan: &Plan,
         run: &mut FoldRun<'r>,
@@ -1236,7 +1235,7 @@ where
 
     fn open_readers(
         &mut self,
-        roster: &'r [crate::plan::query_catalog::OwnedSeries<'q, Q>],
+        roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
         catalog: &Catalog<'q, Q>,
         run: &mut FoldRun<'r>,
     ) -> Result<(), ExecutionError> {
@@ -1460,7 +1459,7 @@ impl<'r, 'q: 'r, Q: QueryProvider + 'q>
 pub(super) enum DirectState<'r, 'q, Q>
 where
     Q: QueryProvider + 'q,
-    crate::plan::query_catalog::SelectedSeries<'q, Q>: 'r,
+    crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
     Full(ProjectedState<'r, 'q, Q, crate::eval::series::selector::FullValue>),
@@ -1477,11 +1476,11 @@ where
 impl<'r, 'q, Q> DirectState<'r, 'q, Q>
 where
     Q: QueryProvider + 'q,
-    crate::plan::query_catalog::SelectedSeries<'q, Q>: 'r,
+    crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
     pub(super) fn new(
-        roster: &'r [crate::plan::query_catalog::OwnedSeries<'q, Q>],
+        roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
         direct: &super::graph::DirectSpec,
         plan: &Plan,
         run: &mut FoldRun<'r>,
@@ -1504,7 +1503,7 @@ where
 
     pub(super) fn open_readers(
         &mut self,
-        roster: &'r [crate::plan::query_catalog::OwnedSeries<'q, Q>],
+        roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
         catalog: &Catalog<'q, Q>,
         run: &mut FoldRun<'r>,
     ) -> Result<(), ExecutionError> {
@@ -1579,13 +1578,13 @@ where
 }
 
 type DirectClock<'r, 'q, Q> = crate::eval::series::selector::ClockMember<
-    CursorSource<<crate::plan::query_catalog::SelectedSeries<'q, Q> as Series>::Vector<'r>>,
+    CursorSource<<crate::plan::catalog::SelectedSeries<'q, Q> as Series>::Vector<'r>>,
 >;
 
 pub(super) struct ClockState<'r, 'q, Q>
 where
     Q: QueryProvider + 'q,
-    crate::plan::query_catalog::SelectedSeries<'q, Q>: 'r,
+    crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
     len: usize,
@@ -1603,11 +1602,11 @@ where
 impl<'r, 'q, Q> ClockState<'r, 'q, Q>
 where
     Q: QueryProvider + 'q,
-    crate::plan::query_catalog::SelectedSeries<'q, Q>: 'r,
+    crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
     pub(super) fn new(
-        roster: &'r [crate::plan::query_catalog::OwnedSeries<'q, Q>],
+        roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
         direct: &super::graph::DirectSpec,
         plan: &Plan,
         publish_partial: bool,
@@ -1636,7 +1635,7 @@ where
 
     pub(super) fn open_readers(
         &mut self,
-        roster: &'r [crate::plan::query_catalog::OwnedSeries<'q, Q>],
+        roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
         catalog: &Catalog<'q, Q>,
         run: &mut FoldRun<'r>,
     ) -> Result<(), ExecutionError> {
@@ -1771,7 +1770,7 @@ where
 struct SmoothMember<'r, 'q, Q>
 where
     Q: QueryProvider + 'q,
-    crate::plan::query_catalog::SelectedSeries<'q, Q>: 'r,
+    crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
     ordinal: usize,
@@ -1783,10 +1782,10 @@ where
 pub(super) struct SmoothState<'r, 'q, Q>
 where
     Q: QueryProvider + 'q,
-    crate::plan::query_catalog::SelectedSeries<'q, Q>: 'r,
+    crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
-    roster: &'r [crate::plan::query_catalog::OwnedSeries<'q, Q>],
+    roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
     members: AccountedVec<SmoothMember<'r, 'q, Q>>,
     schedule: crate::eval::series::selector::SelectorSchedule,
     offset_ms: i64,
@@ -1803,11 +1802,11 @@ where
 impl<'r, 'q, Q> SmoothState<'r, 'q, Q>
 where
     Q: QueryProvider + 'q,
-    crate::plan::query_catalog::SelectedSeries<'q, Q>: 'r,
+    crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
     pub(super) fn new(
-        roster: &'r [crate::plan::query_catalog::OwnedSeries<'q, Q>],
+        roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
         smooth: &super::graph::SmoothSpec,
         plan: &Plan,
         run: &mut FoldRun<'r>,
@@ -2050,7 +2049,7 @@ where
 pub(super) struct WindowState<'r, 'q, Q>
 where
     Q: QueryProvider + 'q,
-    crate::plan::query_catalog::SelectedSeries<'q, Q>: 'r,
+    crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
     members: AccountedVec<Member<'r, WindowInput>>,
@@ -2069,11 +2068,11 @@ where
 impl<'r, 'q, Q> WindowState<'r, 'q, Q>
 where
     Q: QueryProvider + 'q,
-    crate::plan::query_catalog::SelectedSeries<'q, Q>: 'r,
+    crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
     pub(super) fn new(
-        roster: &[crate::plan::query_catalog::OwnedSeries<'q, Q>],
+        roster: &[crate::plan::catalog::OwnedSeries<'q, Q>],
         members: AccountedVec<Member<'r, WindowInput>>,
         spec: &super::graph::WindowSpec,
         fold: bool,
@@ -2118,7 +2117,7 @@ where
     pub(super) fn open_readers(
         &mut self,
         spec: &super::graph::WindowSpec,
-        roster: &'r [crate::plan::query_catalog::OwnedSeries<'q, Q>],
+        roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
         bounds: TimeBounds,
         account: &'r QueryAccounting,
         membership: &Memberships<'_>,
@@ -2727,7 +2726,7 @@ impl ComputedAggregateState {
 
     pub(super) fn rebind(
         &mut self,
-        children: AccountedVec<crate::plan::evaluator_roster::Descriptor>,
+        children: AccountedVec<crate::plan::descriptors::Descriptor>,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
         let Memberships::Owned(membership) = &mut self.membership else {
@@ -3222,14 +3221,14 @@ impl Plan {
             unreachable!("computed aggregate")
         };
         run.control.check()?;
-        let hash = crate::plan::evaluator_roster::group_hash(
+        let hash = crate::plan::descriptors::group_hash(
             &child.labels,
             grouping.as_deref(),
             *without,
             run.control,
             run.account,
         )?;
-        let mut labels = crate::plan::evaluator_roster::copy_group_key(
+        let mut labels = crate::plan::descriptors::copy_group_key(
             &child.labels,
             grouping.as_deref(),
             *without,
@@ -3309,7 +3308,7 @@ impl Plan {
 
     pub(super) fn prepare_selector_members<'a, 'q, Q: QueryProvider + 'q>(
         &self,
-        roster: &'a [crate::plan::query_catalog::OwnedSeries<'q, Q>],
+        roster: &'a [crate::plan::catalog::OwnedSeries<'q, Q>],
         run: &mut FoldRun<'_>,
     ) -> Result<(AccountedVec<Member<'a, RawSelector>>, Memberships<'a>), ExecutionError> {
         let workspace = AllocationContext::new(run.account, MemoryKind::Workspace);
@@ -3336,7 +3335,7 @@ impl Plan {
 
     pub(super) fn prepare_window_members<'a, 'q, Q: QueryProvider + 'q>(
         &self,
-        roster: &'a [crate::plan::query_catalog::OwnedSeries<'q, Q>],
+        roster: &'a [crate::plan::catalog::OwnedSeries<'q, Q>],
         run: &mut FoldRun<'_>,
         operator: WindowOperator,
     ) -> Result<(AccountedVec<Member<'a, WindowInput>>, Memberships<'a>), ExecutionError> {
@@ -3365,7 +3364,7 @@ impl Plan {
     pub(super) fn prepare_group_members<'a, 'q, I: MemberInput, Q: QueryProvider + 'q>(
         &self,
         root: NodeId,
-        roster: &'a [crate::plan::query_catalog::OwnedSeries<'q, Q>],
+        roster: &'a [crate::plan::catalog::OwnedSeries<'q, Q>],
         run: &mut FoldRun<'_>,
         config: I::Config,
     ) -> Result<

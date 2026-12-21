@@ -9,8 +9,8 @@ use crate::{
         regex::GoRegex,
     },
     model::result::{OwnedLabels, append_bytes_checked},
-    plan::evaluator::EvaluationError,
-    plan::query_preparation::Prepared,
+    plan::preparation::Prepared,
+    plan::rules::EvaluationError,
     storage::Control,
 };
 
@@ -81,7 +81,7 @@ impl<'a> LabelOperation<'a> {
     pub(crate) fn targets_metadata(&self) -> bool {
         match self {
             Self::Join { destination, .. } | Self::Replace { destination, .. } => {
-                crate::plan::evaluator::metadata(destination)
+                crate::plan::rules::metadata(destination)
             }
         }
     }

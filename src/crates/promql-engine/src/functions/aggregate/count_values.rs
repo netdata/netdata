@@ -13,9 +13,9 @@ use crate::{
     model::label_sets,
     model::result::{OwnedLabels, OwnedValue, append_bytes_checked},
     model::sample_labels::SampleLabels,
-    plan::evaluator::{EvaluatedSample, EvaluationError, EvaluationOptions},
-    plan::evaluator_order,
-    plan::query_preparation::Prepared,
+    plan::preparation::Prepared,
+    plan::preprocess,
+    plan::rules::{EvaluatedSample, EvaluationError, EvaluationOptions},
     storage::{Control, Interrupted},
     support::position_index::PositionIndex,
 };
@@ -88,7 +88,7 @@ impl Plan {
             append_bytes_checked(&mut copy, &destination, account, control)?;
             names.push(copy);
         }
-        evaluator_order::sort_by_with(&mut names, Some(control), Some(account), |left, right| {
+        preprocess::sort_by_with(&mut names, Some(control), Some(account), |left, right| {
             label_sets::compare(left, right, control, account)
         })?;
         Ok(Self {
@@ -385,7 +385,7 @@ impl<'a> Step<'a> {
             for group in &mut *self.groups {
                 group.full_hash = label_hash::full(&group.labels, control, account)?;
             }
-            evaluator_order::sort(&mut self.groups, control, account, |left, right| {
+            preprocess::sort(&mut self.groups, control, account, |left, right| {
                 left.full_hash.cmp(&right.full_hash)
             })?;
             for pair in self.groups.windows(2) {
@@ -399,7 +399,7 @@ impl<'a> Step<'a> {
             }
         }
         if !options.delayed_name_removal || options.start_ms != options.end_ms {
-            evaluator_order::sort(&mut self.groups, control, account, |a, b| {
+            preprocess::sort(&mut self.groups, control, account, |a, b| {
                 a.ordinal.cmp(&b.ordinal)
             })?;
         }

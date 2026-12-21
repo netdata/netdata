@@ -11,7 +11,7 @@ use crate::{
     model::annotations::AnnotationKind,
     model::result::OwnedValue,
     model::value::SampleRef,
-    plan::evaluator::EvaluationError,
+    plan::rules::EvaluationError,
     storage::Control,
 };
 
@@ -189,7 +189,7 @@ impl Kernel {
                     .take()
                     .expect("numeric pass")
                     .finish(account)
-                    .map_err(|error| crate::plan::evaluator::numeric_range_error(error, account))?;
+                    .map_err(|error| crate::plan::rules::numeric_range_error(error, account))?;
                 result.into()
             }
             Self::Mad(step) => {

@@ -76,7 +76,7 @@ impl EvaluationFrame {
 impl<'r, 'q, Q> GraphRun<'r, 'q, Q>
 where
     Q: QueryProvider + 'q,
-    crate::plan::query_catalog::SelectedSeries<'q, Q>: 'r,
+    crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
     fn reduce_node(

@@ -12,7 +12,7 @@ use crate::{
     functions::range::windows::WindowOperator,
     model::annotations::AnnotationKind,
     model::value::SampleValueRef,
-    plan::query_scopes::Grid,
+    plan::scopes::Grid,
 };
 use std::ops::ControlFlow;
 
@@ -421,7 +421,7 @@ impl FoldRun<'_> {
             self.account,
         )?;
         if present && self.plan.projection != LabelProjection::All {
-            crate::plan::evaluator::check_reserved_name(first_label, self.account, self.control)?;
+            crate::plan::rules::check_reserved_name(first_label, self.account, self.control)?;
         }
         Ok(())
     }
@@ -875,7 +875,7 @@ impl Plan {
                 arena.unparenthesized(*matrix, control, account)?,
             );
         };
-        let (_, prepared_argument) = crate::plan::evaluator::matrix_argument(
+        let (_, prepared_argument) = crate::plan::rules::matrix_argument(
             &query.expression,
             prepared,
             node,
@@ -943,7 +943,7 @@ impl Plan {
         } else if generic {
             MatrixCall::Generic(function)
         } else if (s.anchored || s.smoothed)
-            && crate::plan::evaluator::matrix_modifier_error(
+            && crate::plan::rules::matrix_modifier_error(
                 &query.expression,
                 prepared,
                 node,
@@ -1040,7 +1040,7 @@ impl Plan {
             if per_tick || dynamic_range {
                 source.end_ms = source.start_ms;
             }
-            if !crate::plan::evaluator::supports_selector_clock(
+            if !crate::plan::rules::supports_selector_clock(
                 selector,
                 &s.modifiers,
                 prepared,
@@ -1099,7 +1099,7 @@ impl Plan {
                 inner_grid.end_ms = inner_grid.start_ms;
             }
             if inner_grid.start_ms != inner_grid.end_ms
-                || !crate::plan::evaluator::supports_selector_clock(
+                || !crate::plan::rules::supports_selector_clock(
                     selector,
                     &s.modifiers,
                     prepared,
@@ -1540,7 +1540,7 @@ impl LabelProjection {
         match self {
             Self::All => true,
             Self::DropName => name != b"__name__",
-            Self::DropReserved => !crate::plan::evaluator::metadata(name),
+            Self::DropReserved => !crate::plan::rules::metadata(name),
         }
     }
 }

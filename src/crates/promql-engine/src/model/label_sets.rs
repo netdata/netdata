@@ -8,7 +8,7 @@ use crate::{
         token::TokenKind,
     },
     model::result::{OwnedLabel, OwnedLabels, append_bytes_checked},
-    plan::evaluator::EvaluationError,
+    plan::rules::EvaluationError,
     storage::{Control, Interrupted},
 };
 use std::fmt::{self, Write};
@@ -392,7 +392,7 @@ pub(crate) fn projected(
     drop_name: bool,
     control: &Control,
     account: &QueryAccounting,
-) -> Result<OwnedLabels, crate::plan::evaluator::EvaluationError> {
+) -> Result<OwnedLabels, crate::plan::rules::EvaluationError> {
     if matching.cardinality == Cardinality::OneToOne
         && matching
             .include
@@ -406,7 +406,7 @@ pub(crate) fn projected(
         return left
             .copy_filtered_checked(account, MemoryKind::Workspace, control, |label| {
                 if label.value.is_empty()
-                    || remove_reserved && crate::plan::evaluator::metadata(&label.name)
+                    || remove_reserved && crate::plan::rules::metadata(&label.name)
                 {
                     return Ok(false);
                 }
@@ -424,7 +424,7 @@ pub(crate) fn projected(
     result.reset_checked(account, control)?;
     if drop_name || crate::functions::binary::value::changes_metadata(operator) {
         result.retain_labels_checked(account, control, |label| {
-            Ok::<_, Interrupted>(!crate::plan::evaluator::metadata(&label.name))
+            Ok::<_, Interrupted>(!crate::plan::rules::metadata(&label.name))
         })?;
     }
     if matching.cardinality == Cardinality::OneToOne {

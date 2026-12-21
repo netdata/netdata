@@ -3,7 +3,7 @@
 use super::{float, number, quote, work::Work};
 use crate::{
     base::accounting::{AccountedVec, AllocationContext, QueryAccounting},
-    plan::query_time::Timestamp,
+    plan::time::Timestamp,
     storage::{Control, Interrupted},
 };
 

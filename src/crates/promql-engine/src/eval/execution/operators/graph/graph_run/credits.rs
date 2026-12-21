@@ -14,7 +14,7 @@ pub(super) enum Credit {
 impl<'r, 'q, Q> GraphRun<'r, 'q, Q>
 where
     Q: QueryProvider + 'q,
-    crate::plan::query_catalog::SelectedSeries<'q, Q>: 'r,
+    crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
     pub(super) fn own_units(&self, time: i64) -> u64 {

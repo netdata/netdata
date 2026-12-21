@@ -7,7 +7,7 @@ use crate::{
     histogram::{GAUGE, HistogramError},
     model::annotations::{AnnotationKind, HistogramOperation},
     model::result::OwnedValue,
-    plan::evaluator::{EvaluationError, scalar_binary},
+    plan::rules::{EvaluationError, scalar_binary},
     storage::Control,
 };
 

@@ -2,7 +2,7 @@
 use crate::{
     eval::execution::{Engine, EngineOptions, ExecutionError, QueryRequest},
     model::result::CollectedResult,
-    plan::evaluator::EvaluationError,
+    plan::rules::EvaluationError,
     storage::{Control, LabelRef, StorageError, validate_labels},
     testing::test_storage::FixtureProvider,
 };

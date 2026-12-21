@@ -34,7 +34,7 @@ pub(crate) mod group_preparation {
         },
         model::label_hash,
         model::result::OwnedLabels,
-        plan::evaluator_roster::Descriptor,
+        plan::descriptors::Descriptor,
     };
 
     pub(crate) type RawLabels = Vec<(Vec<u8>, Vec<u8>)>;

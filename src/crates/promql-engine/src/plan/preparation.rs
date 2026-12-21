@@ -7,8 +7,8 @@ use crate::{
         number, token as tokens,
     },
     model::result::OutputHeader,
-    plan::evaluator::EvaluationError,
-    plan::query_time::Timing,
+    plan::rules::EvaluationError,
+    plan::time::Timing,
     storage::{Control, Interrupted},
     support::numerical,
 };
@@ -93,20 +93,20 @@ impl SelectorReference {
 }
 
 pub(crate) struct Prepared<'p> {
-    pub(crate) preprocessing: &'p crate::plan::evaluator_order::Preprocessing,
+    pub(crate) preprocessing: &'p crate::plan::preprocess::Preprocessing,
     pub(crate) context: QueryContext,
     pub(crate) header: OutputHeader,
     clock: RootClock,
     lookback_ns: Option<i64>,
     durations: Option<AccountedVec<[i64; 3]>>,
-    request_flags: Option<crate::plan::evaluator_order::EvaluationFlags>,
-    pub(crate) scopes: Option<crate::plan::query_scopes::Scopes>,
+    request_flags: Option<crate::plan::preprocess::EvaluationFlags>,
+    pub(crate) scopes: Option<crate::plan::scopes::Scopes>,
 }
 impl<'p> Prepared<'p> {
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) fn new(
         expression: &ParsedExpression,
-        preprocessing: &'p crate::plan::evaluator_order::Preprocessing,
+        preprocessing: &'p crate::plan::preprocess::Preprocessing,
         header: OutputHeader,
         no_step_interval_ms: i64,
         control: &Control,
@@ -131,7 +131,7 @@ impl<'p> Prepared<'p> {
     }
     pub(crate) fn with_timing(
         expression: &ParsedExpression,
-        preprocessing: &'p crate::plan::evaluator_order::Preprocessing,
+        preprocessing: &'p crate::plan::preprocess::Preprocessing,
         header: OutputHeader,
         timing: Timing,
         no_step_interval_ms: i64,
@@ -256,7 +256,7 @@ impl<'p> Prepared<'p> {
             scopes: None,
         };
         if has_info {
-            result.request_flags = Some(crate::plan::evaluator_order::evaluation_flags(
+            result.request_flags = Some(crate::plan::preprocess::evaluation_flags(
                 expression,
                 MemoryKind::Workspace,
                 control,
@@ -269,7 +269,7 @@ impl<'p> Prepared<'p> {
                 },
             )?);
         }
-        result.scopes = Some(crate::plan::query_scopes::Scopes::new(
+        result.scopes = Some(crate::plan::scopes::Scopes::new(
             expression,
             &result,
             no_step_interval_ms,
@@ -301,7 +301,7 @@ impl<'p> Prepared<'p> {
         if header.end_ms < header.start_ms {
             return Ok(None);
         }
-        crate::plan::query_scopes::Grid::from(header)
+        crate::plan::scopes::Grid::from(header)
             .steps()
             .map(Some)
             .map_err(|fault| self.grid_error(fault, control, account))
@@ -309,7 +309,7 @@ impl<'p> Prepared<'p> {
 
     fn grid_error(
         &self,
-        fault: crate::plan::query_scopes::GridFault,
+        fault: crate::plan::scopes::GridFault,
         control: &Control,
         account: &QueryAccounting,
     ) -> EvaluationError {
@@ -324,7 +324,7 @@ impl<'p> Prepared<'p> {
             Err(error) => error.into(),
         }
     }
-    pub(crate) fn flags(&self) -> &crate::plan::evaluator_order::EvaluationFlags {
+    pub(crate) fn flags(&self) -> &crate::plan::preprocess::EvaluationFlags {
         self.request_flags
             .as_ref()
             .unwrap_or(&self.preprocessing.flags)
@@ -488,11 +488,9 @@ impl<'p> Prepared<'p> {
             .as_ref()
             .expect("prepared statistics scope")
             .value(node);
-        let index = crate::plan::query_scopes::quotient(
-            time_ms.wrapping_sub(grid.start_ms),
-            grid.interval_ms,
-        )
-        .map_err(|fault| self.grid_error(fault, control, account))?;
+        let index =
+            crate::plan::scopes::quotient(time_ms.wrapping_sub(grid.start_ms), grid.interval_ms)
+                .map_err(|fault| self.grid_error(fault, control, account))?;
         self.statistics_index(node, index, control, account)
     }
 
@@ -504,7 +502,7 @@ impl<'p> Prepared<'p> {
     ) -> Result<(), EvaluationError> {
         if capacity < 0 {
             return Err(self.grid_error(
-                crate::plan::query_scopes::GridFault::NegativeCapacity,
+                crate::plan::scopes::GridFault::NegativeCapacity,
                 control,
                 account,
             ));
@@ -517,7 +515,7 @@ impl<'p> Prepared<'p> {
         node: NodeId,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<crate::plan::query_scopes::Grid, EvaluationError> {
+    ) -> Result<crate::plan::scopes::Grid, EvaluationError> {
         match self
             .scopes
             .as_ref()

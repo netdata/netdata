@@ -302,7 +302,7 @@ mod tests {
     use crate::{
         histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram, IntegerHistogram, Span},
         model::value::{STALE_NAN_BITS, Sample, SampleValue},
-        plan::query_time::{PreciseQueryRequest, Timestamp},
+        plan::time::{PreciseQueryRequest, Timestamp},
         testing::test_storage::FixtureProvider,
     };
     use std::sync::atomic::Ordering;

@@ -8,8 +8,8 @@ use crate::{
     model::annotations::AnnotationKind,
     model::label_sets,
     model::result::OwnedValue,
-    plan::evaluator::{EvaluatedSample, EvaluationError, EvaluationOptions},
-    plan::evaluator_roster::{Descriptor, GroupDescriptor, PreparedGroupKey},
+    plan::descriptors::{Descriptor, GroupDescriptor, PreparedGroupKey},
+    plan::rules::{EvaluatedSample, EvaluationError, EvaluationOptions},
     storage::{Control, Interrupted},
     support::go_sort_program::{Operation, Program, physical_index},
     support::numerical::{floor, source_add, source_mul},
@@ -715,7 +715,7 @@ mod tests {
                     unreachable!()
                 };
                 let start = account.snapshot().work;
-                crate::plan::evaluator_roster::group_hash(
+                crate::plan::descriptors::group_hash(
                     &rows[1].labels,
                     grouping.as_deref(),
                     *without,
@@ -726,7 +726,7 @@ mod tests {
                 let hash_work = account.snapshot().work - start;
                 let copy_work = if fields > 64 {
                     let start = account.snapshot().work;
-                    let copied = crate::plan::evaluator_roster::copy_group_key(
+                    let copied = crate::plan::descriptors::copy_group_key(
                         &rows[1].labels,
                         grouping.as_deref(),
                         *without,

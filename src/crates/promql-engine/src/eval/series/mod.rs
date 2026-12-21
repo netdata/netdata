@@ -718,7 +718,7 @@ impl<S: SeriesSource> SeriesReader<S> {
             self.set_previous(None);
         }
         result.map_err(|error| match error {
-            ExecutionError::Evaluation(crate::plan::evaluator::EvaluationError::Storage(error)) => {
+            ExecutionError::Evaluation(crate::plan::rules::EvaluationError::Storage(error)) => {
                 error.accounted(account).into()
             }
             other => other,

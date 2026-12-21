@@ -6,7 +6,7 @@ use crate::{
     eval::execution::ExecutionError,
     eval::instant_select::{Plain, ProjectedSeed},
     eval::series::{CursorSource, Row, SeriesReader, open_cursor, visit_once_row},
-    plan::query_catalog::SelectedSeries,
+    plan::catalog::SelectedSeries,
     storage::VectorCursor,
 };
 
@@ -154,7 +154,7 @@ pub(crate) fn open<'r, 'q: 'r, Q: QueryProvider + 'q>(
             members.push(candidate);
         }
     }
-    let aliases = crate::plan::evaluator_roster::MergeGuard::new(hashes, control, account)?;
+    let aliases = crate::plan::descriptors::MergeGuard::new(hashes, control, account)?;
     for (row, member) in plan.info.iter().zip(&mut members) {
         member.alias = aliases.checks(row.hash, control, account)?;
     }

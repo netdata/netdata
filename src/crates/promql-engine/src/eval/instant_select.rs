@@ -478,7 +478,7 @@ pub(crate) fn select_scheduled<S: Series, P: Projector>(
 #[cfg(test)]
 pub(crate) fn visit_future_floats(
     page: PageSamples<'_>,
-    grid: crate::plan::query_scopes::Grid,
+    grid: crate::plan::scopes::Grid,
     mut index: i64,
     window: InstantWindow,
     control: &Control,
@@ -926,7 +926,7 @@ mod tests {
         for offset in [-9000, 0, 9000] {
             for lookback in [500, 501, 1000, 5000] {
                 for index in 0..18 {
-                    let grid = crate::plan::query_scopes::Grid {
+                    let grid = crate::plan::scopes::Grid {
                         start_ms: -offset,
                         end_ms: 9000 - offset,
                         interval_ms: 500,
@@ -973,7 +973,7 @@ mod tests {
         native[3].value = SampleValue::FloatHistogram(FloatHistogram::default());
         visit_future_floats(
             PageSamples::Samples(&native),
-            crate::plan::query_scopes::Grid {
+            crate::plan::scopes::Grid {
                 start_ms: 0,
                 end_ms: 9000,
                 interval_ms: 500,
@@ -996,7 +996,7 @@ mod tests {
         let mut visited = 0;
         visit_future_floats(
             PageSamples::Samples(&sparse_gap),
-            crate::plan::query_scopes::Grid {
+            crate::plan::scopes::Grid {
                 start_ms: 0,
                 end_ms: 1_000_000,
                 interval_ms: 1,

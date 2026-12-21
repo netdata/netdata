@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // UTC wall-clock operations follow pinned Go time.Time; see NOTICE.
-use crate::{model::result::OutputHeader, plan::evaluator::EvaluationError};
+use crate::{model::result::OutputHeader, plan::rules::EvaluationError};
 
 const SECOND: i64 = 1_000_000_000;
 const UNIX_TO_INTERNAL: i64 = 62_135_596_800;

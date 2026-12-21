@@ -644,7 +644,7 @@ impl SubqueryState {
                 .labels
                 .0
                 .iter()
-                .any(|label| crate::plan::evaluator::metadata(&label.name))
+                .any(|label| crate::plan::rules::metadata(&label.name))
         {
             self.window_names = Some(AccountedBox::new(
                 WindowNames::new(&self.rows, account),

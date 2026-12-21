@@ -3,7 +3,7 @@
 use crate::{
     base::accounting::QueryAccounting,
     model::result::{OwnedLabel, OwnedLabels},
-    plan::evaluator::EvaluationError,
+    plan::rules::EvaluationError,
     storage::{Control, Interrupted, LabelRef},
 };
 

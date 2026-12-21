@@ -6,7 +6,7 @@ use crate::{
     histogram::classic::{
         BucketQuantileResult, CountCorrection, NAN, bound_order, coalesced_count, count_correction,
     },
-    plan::evaluator::EvaluationError,
+    plan::rules::EvaluationError,
     support::go_sort::sort_by_with,
 };
 

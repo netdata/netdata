@@ -151,7 +151,7 @@ a median 26% and up to 66%, with identical answers and work.
   check reads the clock at every call:
   - `ControlStride` and `Row::tick` boundaries (every 1,024 items) and `Row::begin`;
   - the walk: entry (cursor open), before each `seek` and each page `next`;
-  - before each provider `select` and `SeriesSelection::next` (`src/plan/query_catalog.rs`, `src/c_abi/discovery.rs`
+  - before each provider `select` and `SeriesSelection::next` (`src/plan/catalog.rs`, `src/c_abi/discovery.rs`
     with its `open`), and before each streaming, matrix and window cursor open (`src/eval/series/cursor/mod.rs`);
   - in the C adapter (`src/c_abi/provider.rs`), before `selection_open`.
 - **Scope entry.** `Control::observe` (every query and C call entry, and every walk) makes the next full check read

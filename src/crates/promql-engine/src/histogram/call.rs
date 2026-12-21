@@ -14,12 +14,10 @@ use crate::{
     model::label_hash,
     model::label_sets,
     model::result::{OwnedLabels, OwnedValue},
-    plan::evaluator::{
-        EvaluatedSample, EvaluationError, EvaluationOptions, drop_reserved, metadata,
-    },
-    plan::evaluator_order,
-    plan::evaluator_roster::Descriptor,
-    plan::query_preparation::Prepared,
+    plan::descriptors::Descriptor,
+    plan::preparation::Prepared,
+    plan::preprocess,
+    plan::rules::{EvaluatedSample, EvaluationError, EvaluationOptions, drop_reserved, metadata},
     storage::{Control, Interrupted},
     support::float_text::{FloatTextStyle, float_text},
     support::position_index::{PositionIndex, SignatureIndex},
@@ -930,7 +928,7 @@ impl<'a> Step<'a> {
         account: &QueryAccounting,
     ) -> Result<(), Interrupted> {
         // Freeze each source enumeration before its emitted groups drop metadata.
-        evaluator_order::sort_by_with(
+        preprocess::sort_by_with(
             &mut self.groups,
             Some(control),
             Some(account),

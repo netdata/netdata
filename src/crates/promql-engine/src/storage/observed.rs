@@ -616,7 +616,7 @@ mod tests {
     use crate::{
         base::accounting::{EngineAccounting, MemoryKind},
         model::value::{Sample, SampleValue},
-        plan::evaluator::EvaluationError,
+        plan::rules::EvaluationError,
         storage::Provider,
     };
     use std::{cell::Cell, rc::Rc, sync::OnceLock};

@@ -5,7 +5,7 @@ use crate::{
     histogram::work::HistogramWork,
     histogram::{Bucket, FloatHistogramRef},
     model::result::append_bytes_checked,
-    plan::evaluator::EvaluationError,
+    plan::rules::EvaluationError,
     storage::{Control, Interrupted},
     support::float_text::{FloatTextStyle, float_text},
 };

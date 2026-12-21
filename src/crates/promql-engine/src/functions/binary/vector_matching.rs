@@ -13,8 +13,8 @@ use crate::{
     model::label_sets,
     model::result::{OwnedLabels, OwnedValue, append_bytes_checked},
     model::sample_labels::SampleLabels,
-    plan::evaluator::{EvaluationError, EvaluationOptions},
-    plan::evaluator_roster::Descriptor,
+    plan::descriptors::Descriptor,
+    plan::rules::{EvaluationError, EvaluationOptions},
     storage::{Control, Interrupted},
     support::position_index::{PositionIndex, SignatureIndex},
 };

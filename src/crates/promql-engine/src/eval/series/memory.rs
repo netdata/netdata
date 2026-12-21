@@ -291,7 +291,7 @@ impl TickLanes {
                     histogram,
                 },
             )),
-            _ => Err(crate::plan::evaluator::EvaluationError::Invalid(
+            _ => Err(crate::plan::rules::EvaluationError::Invalid(
                 crate::histogram::call::DUPLICATE_LABELSET,
             )
             .into()),

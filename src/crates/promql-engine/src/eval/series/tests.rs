@@ -4,7 +4,7 @@ use crate::{
     base::accounting::EngineAccounting,
     histogram::IntegerHistogram,
     model::value::{STALE_NAN_BITS, Sample, SampleValue, SampleValueRef},
-    plan::evaluator::EvaluationError,
+    plan::rules::EvaluationError,
 };
 use std::{cell::Cell, rc::Rc};
 

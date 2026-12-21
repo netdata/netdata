@@ -4,7 +4,7 @@ use crate::{
     base::accounting::MemoryKind,
     eval::execution::{Engine, EngineOptions, ExecutionError, QueryRequest},
     model::annotations::Severity,
-    plan::evaluator::EvaluationError,
+    plan::rules::EvaluationError,
     storage::{
         Control, LabelRef, Provider, ProviderDiagnosticRef, ProviderResources, QueryProvider,
         SelectionRequest, Series, SeriesSelection, StorageError, TimeBounds,

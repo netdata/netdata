@@ -207,14 +207,9 @@ fn expanded_operand_roster_survives_expansion_of_another_selector() {
         )
         .unwrap();
         let options = compiled.evaluation_options(prepared.evaluator_header(), 1000, &prepared);
-        let bounds = crate::plan::query_bounds::find(
-            &compiled.expression,
-            options,
-            &prepared,
-            &control,
-            &account,
-        )
-        .unwrap();
+        let bounds =
+            crate::plan::bounds::find(&compiled.expression, options, &prepared, &control, &account)
+                .unwrap();
         let query = provider.open(bounds, &control).unwrap();
         let catalog = Catalog::new(
             &query,

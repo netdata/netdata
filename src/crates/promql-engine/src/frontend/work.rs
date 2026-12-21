@@ -217,7 +217,7 @@ impl Work<'_> {
         Ok(result)
     }
     pub(super) fn sort<T: Ord>(self, values: &mut [T]) -> Result<(), Interrupted> {
-        crate::plan::evaluator_order::sort_with(values, self.control, self.account, Ord::cmp)
+        crate::plan::preprocess::sort_with(values, self.control, self.account, Ord::cmp)
     }
     pub(super) fn any<T>(
         self,

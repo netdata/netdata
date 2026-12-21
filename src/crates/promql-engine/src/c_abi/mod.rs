@@ -49,7 +49,7 @@ use crate::{
     frontend::ast::ParserOptions,
     model::annotations::Annotations,
     model::result::CollectedResult,
-    plan::evaluator::EvaluationError,
+    plan::rules::EvaluationError,
     storage::{Control as CoreControl, Interrupted, StorageError},
 };
 use checked::Invalid;
@@ -256,7 +256,7 @@ enum RawRequest {
     Precise(*const types::PreciseRequest),
 }
 impl RawRequest {
-    unsafe fn read(self) -> Result<crate::plan::query_time::Request, Invalid> {
+    unsafe fn read(self) -> Result<crate::plan::time::Request, Invalid> {
         match self {
             Self::Milliseconds(value) => Ok(request(unsafe { checked::versioned(value) }?)?.into()),
             Self::Precise(value) => {
@@ -380,10 +380,10 @@ unsafe fn collect(
     let report_slot = report.get_mut().expect("unpublished collection report");
     let result_slot = result.get_mut().expect("unpublished collection result");
     let completed = match request {
-        crate::plan::query_time::Request::Milliseconds(request) => {
+        crate::plan::time::Request::Milliseconds(request) => {
             query.collect_reported_in(&provider, request, &control, &account)
         }
-        crate::plan::query_time::Request::Precise(request) => {
+        crate::plan::time::Request::Precise(request) => {
             query.collect_precise_reported_in(&provider, request, &control, &account)
         }
     };

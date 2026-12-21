@@ -8,7 +8,7 @@ use crate::{
     histogram::work::HistogramWork,
     model::result::OwnedValue,
     model::value::{SampleRef, SampleValueRef},
-    plan::evaluator::EvaluationError,
+    plan::rules::EvaluationError,
     storage::Control,
 };
 

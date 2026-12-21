@@ -13,11 +13,11 @@ use crate::{
     model::label_sets,
     model::result::{OwnedLabels, append_bytes_checked},
     model::value::SampleValueRef,
-    plan::evaluator::{EvaluationError, EvaluationOptions},
-    plan::evaluator_order,
-    plan::evaluator_roster::Descriptor,
-    plan::query_catalog::Catalog,
-    plan::query_preparation::{Prepared, SelectorReference},
+    plan::catalog::Catalog,
+    plan::descriptors::Descriptor,
+    plan::preparation::{Prepared, SelectorReference},
+    plan::preprocess,
+    plan::rules::{EvaluationError, EvaluationOptions},
     storage::{
         Control, Interrupted, QueryProvider, SelectionHints, SelectionRequest, Series,
         StorageError, TimeBounds,
@@ -165,7 +165,7 @@ impl Plan {
         control: &Control,
         account: &QueryAccounting,
         mut read: impl FnMut(
-            &crate::plan::query_catalog::SelectedSeries<'q, Q>,
+            &crate::plan::catalog::SelectedSeries<'q, Q>,
             instant_select::InstantWindow,
         ) -> Result<Option<(i64, bool)>, E>,
     ) -> Result<(Self, AnnotationBuilder), E>
@@ -311,7 +311,7 @@ impl Plan {
         }
         let mut matchers = AccountedVec::new(account, MemoryKind::Workspace);
         for (name, values) in IDS.into_iter().zip(&mut values) {
-            evaluator_order::sort_by_with(values, Some(control), Some(account), |a, b| {
+            preprocess::sort_by_with(values, Some(control), Some(account), |a, b| {
                 label_sets::compare(a, b, control, account)
             })?;
             let mut pattern = AccountedVec::new(account, MemoryKind::Workspace);
@@ -716,7 +716,7 @@ impl<'a> Step<'a> {
                 }
             }
         }
-        evaluator_order::sort_by_with(&mut self.matches, Some(control), Some(account), |a, b| {
+        preprocess::sort_by_with(&mut self.matches, Some(control), Some(account), |a, b| {
             self.plan.info[*a]
                 .labels
                 .compare_checked(&self.plan.info[*b].labels, account, control)

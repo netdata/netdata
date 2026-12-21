@@ -127,7 +127,7 @@ impl TickSample {
         }
     }
 
-    pub(super) fn computed(sample: crate::plan::evaluator::EvaluatedSample<'_>) -> Self {
+    pub(super) fn computed(sample: crate::plan::rules::EvaluatedSample<'_>) -> Self {
         Self {
             ordinal: sample.ordinal,
             value: TickValue::Computed {
@@ -378,7 +378,7 @@ impl FirstSeen {
             previous = Some(rank);
         }
         if !sorted {
-            crate::plan::evaluator_order::sort(&mut row.samples, control, account, |a, b| {
+            crate::plan::preprocess::sort(&mut row.samples, control, account, |a, b| {
                 if self.ranks.is_empty() {
                     a.ordinal.cmp(&b.ordinal)
                 } else {
@@ -905,7 +905,7 @@ struct ArgumentGraph {
 enum RuntimeState<'d, 'r, 'q, Q>
 where
     Q: QueryProvider + 'q,
-    crate::plan::query_catalog::SelectedSeries<'q, Q>: 'r,
+    crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
     Selector(group::SelectorState<'r, 'q, Q>),
@@ -919,7 +919,7 @@ where
     ComputedAggregate(group::ComputedAggregateState),
     Rule(rules::State),
     Map(MapState),
-    Info(info::State<<crate::plan::query_catalog::SelectedSeries<'q, Q> as Series>::Vector<'r>>),
+    Info(info::State<<crate::plan::catalog::SelectedSeries<'q, Q> as Series>::Vector<'r>>),
     Binary(graph_run::BinaryState),
     Subquery(subquery::SubqueryState),
     ComputedWindow(subquery::ComputedWindowState),
@@ -2066,7 +2066,7 @@ impl HistogramState {
 
     fn rebind(
         &mut self,
-        rows: AccountedVec<crate::plan::evaluator_roster::Descriptor>,
+        rows: AccountedVec<crate::plan::descriptors::Descriptor>,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
@@ -2118,7 +2118,7 @@ impl HistogramState {
         }
         let output = self.output.as_mut().expect("histogram vector");
         output.samples.clear();
-        let options = crate::plan::evaluator::EvaluationOptions {
+        let options = crate::plan::rules::EvaluationOptions {
             time_ms: time,
             start_ms: scope_start(run),
             end_ms: scope_end(run),
@@ -2152,7 +2152,7 @@ impl HistogramState {
                     if let Some(scalar) = spec.arguments.scalar_index(argument) {
                         let value = self.scalars[scalar].expect("evaluated histogram scalar");
                         step.receive(
-                            crate::plan::evaluator::EvaluatedSample {
+                            crate::plan::rules::EvaluatedSample {
                                 ordinal: 0,
                                 labels: crate::model::sample_labels::SampleLabels::Borrowed(
                                     &self.empty_labels,
@@ -2182,7 +2182,7 @@ impl HistogramState {
                             MemoryKind::Workspace,
                         )?;
                         step.receive(
-                            crate::plan::evaluator::EvaluatedSample {
+                            crate::plan::rules::EvaluatedSample {
                                 ordinal: sample.ordinal,
                                 labels: crate::model::sample_labels::SampleLabels::Borrowed(labels),
                                 float_samples: crate::base::statistics::hold_float(
@@ -2668,7 +2668,7 @@ impl<'q> Graph<'q> {
                     let source = Grid::from(prepared.scope_header(node, header));
                     if source.start_ms != source.end_ms
                         || !grid.steps().is_ok_and(|steps| steps > 0)
-                        || !crate::plan::evaluator::supports_selector_clock(
+                        || !crate::plan::rules::supports_selector_clock(
                             node,
                             &selector.modifiers,
                             prepared,
@@ -3713,7 +3713,7 @@ impl<'q> Graph<'q> {
         runs: &mut graph_run::Runs<'r, 'q, Q>,
         nodes: &[Node<'_>],
         states: &mut [RuntimeState<'_, 'r, 'q, Q>],
-        roster: &[crate::plan::query_catalog::OwnedSeries<'_, Q>],
+        roster: &[crate::plan::catalog::OwnedSeries<'_, Q>],
         selection: Option<&SelectionLabels<'_>>,
         memberships: &[Option<group::Memberships<'_>>],
         effects: &mut [Option<MapEffects<'_>>],
@@ -4202,7 +4202,7 @@ impl<'q> Graph<'q> {
         order: &crate::functions::aggregate::vector_sort::Order,
         nodes: &[Node<'_>],
         inputs: &mut [RuntimeState<'_, '_, '_, Q>],
-        roster: &[crate::plan::query_catalog::OwnedSeries<'_, Q>],
+        roster: &[crate::plan::catalog::OwnedSeries<'_, Q>],
         selection: Option<&SelectionLabels<'_>>,
         child: usize,
         left: usize,
@@ -4231,7 +4231,7 @@ impl<'q> Graph<'q> {
     fn labels<'a, Q>(
         nodes: &[Node<'_>],
         states: &'a mut [RuntimeState<'_, '_, '_, Q>],
-        roster: &'a [crate::plan::query_catalog::OwnedSeries<'_, Q>],
+        roster: &'a [crate::plan::catalog::OwnedSeries<'_, Q>],
         selection: Option<&SelectionLabels<'_>>,
         index: usize,
         ordinal: usize,
@@ -4341,14 +4341,14 @@ impl<'q> Graph<'q> {
     fn current_descriptors<Q>(
         nodes: &[Node<'_>],
         states: &mut [RuntimeState<'_, '_, '_, Q>],
-        roster: &[crate::plan::query_catalog::OwnedSeries<'_, Q>],
+        roster: &[crate::plan::catalog::OwnedSeries<'_, Q>],
         selection: Option<&SelectionLabels<'_>>,
         input: usize,
         start: usize,
         drop_name: bool,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<AccountedVec<crate::plan::evaluator_roster::Descriptor>, ExecutionError>
+    ) -> Result<AccountedVec<crate::plan::descriptors::Descriptor>, ExecutionError>
     where
         Q: QueryProvider,
     {
@@ -4357,7 +4357,7 @@ impl<'q> Graph<'q> {
         let mut rows = AccountedVec::with_capacity_in(count - start, Some(&workspace));
         for ordinal in start..count {
             if !Self::available(nodes, states, input, ordinal) {
-                rows.push(crate::plan::evaluator_roster::Descriptor::unavailable(
+                rows.push(crate::plan::descriptors::Descriptor::unavailable(
                     ordinal, account,
                 ));
                 continue;
@@ -4370,7 +4370,7 @@ impl<'q> Graph<'q> {
             let owned =
                 OwnedLabels::copy_from_checked(&labels, account, MemoryKind::Workspace, control)?;
             let hash = crate::model::label_hash::full(&owned, control, account)?;
-            rows.push(crate::plan::evaluator_roster::Descriptor {
+            rows.push(crate::plan::descriptors::Descriptor {
                 labels: owned,
                 ordinal,
                 hash,
@@ -4453,7 +4453,7 @@ impl<'q> Graph<'q> {
         nodes: &[Node<'_>],
         inputs: &mut [RuntimeState<'_, '_, '_, Q>],
         current: &mut RuntimeState<'_, '_, '_, Q>,
-        roster: &[crate::plan::query_catalog::OwnedSeries<'_, Q>],
+        roster: &[crate::plan::catalog::OwnedSeries<'_, Q>],
         selection: Option<&SelectionLabels<'_>>,
         index: usize,
         compiled: &CompiledQuery,
@@ -4620,17 +4620,18 @@ impl<'q> Graph<'q> {
             });
         // Delayed removal drops reserved labels in Go's final cleanup: its failure is the
         // publication check's, after the last step, so these labels stay as they are.
-        let drop_reserved = |output: &mut OwnedLabels, name_only: bool| {
-            match crate::plan::evaluator::drop_reserved(output, name_only, account, control) {
+        let drop_reserved =
+            |output: &mut OwnedLabels, name_only: bool| match crate::plan::rules::drop_reserved(
+                output, name_only, account, control,
+            ) {
                 Err(error)
                     if compiled.options.delayed_name_removal
-                        && crate::plan::evaluator::is_reserved_name_failure(&error) =>
+                        && crate::plan::rules::is_reserved_name_failure(&error) =>
                 {
                     Ok(())
                 }
                 result => result,
-            }
-        };
+            };
         for ordinal in start..count {
             if !Self::available(nodes, inputs, input, ordinal) {
                 labels.push(OwnedLabels::new(account, MemoryKind::Workspace));
@@ -4659,7 +4660,7 @@ impl<'q> Graph<'q> {
                         output.retain_labels_checked(account, control, |label| {
                             Ok::<_, Interrupted>(
                                 &*label.name == b"__name__"
-                                    || !crate::plan::evaluator::metadata(&label.name),
+                                    || !crate::plan::rules::metadata(&label.name),
                             )
                         })?;
                     }
@@ -4720,7 +4721,7 @@ impl<'q> Graph<'q> {
         index: usize,
         nodes: &[Node<'_>],
         states: &mut [RuntimeState<'_, '_, '_, Q>],
-        roster: &[crate::plan::query_catalog::OwnedSeries<'_, Q>],
+        roster: &[crate::plan::catalog::OwnedSeries<'_, Q>],
         selection: Option<&SelectionLabels<'_>>,
         compiled: &CompiledQuery,
         control: &Control,
@@ -4767,7 +4768,7 @@ impl<'q> Graph<'q> {
         index: usize,
         input: usize,
         bound: &mut usize,
-        roster: &[crate::plan::query_catalog::OwnedSeries<'_, Q>],
+        roster: &[crate::plan::catalog::OwnedSeries<'_, Q>],
         selection: Option<&SelectionLabels<'_>>,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError>

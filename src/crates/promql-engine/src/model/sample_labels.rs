@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Temporary values may borrow frozen labels until mutation or retained ownership.
 #[cfg(test)]
-use crate::plan::evaluator::{EvaluationError, check_reserved_name, drop_reserved, metadata};
+use crate::plan::rules::{EvaluationError, check_reserved_name, drop_reserved, metadata};
 use crate::{
     base::accounting::{MemoryKind, QueryAccounting},
     model::result::OwnedLabels,
@@ -166,18 +166,18 @@ mod tests {
             align_of::<PreviousLabels<'_>>()
         );
         assert_eq!(
-            size_of::<crate::plan::evaluator::EvaluatedSample<'_>>(),
+            size_of::<crate::plan::rules::EvaluatedSample<'_>>(),
             size_of::<PreviousSample<'_>>()
         );
         assert_eq!(
-            size_of::<Option<crate::plan::evaluator::EvaluatedSample<'_>>>(),
+            size_of::<Option<crate::plan::rules::EvaluatedSample<'_>>>(),
             size_of::<Option<PreviousSample<'_>>>()
         );
         println!(
             "resolved group layouts: labels={} sample={} optional_sample={}",
             size_of::<SampleLabels<'_>>(),
-            size_of::<crate::plan::evaluator::EvaluatedSample<'_>>(),
-            size_of::<Option<crate::plan::evaluator::EvaluatedSample<'_>>>()
+            size_of::<crate::plan::rules::EvaluatedSample<'_>>(),
+            size_of::<Option<crate::plan::rules::EvaluatedSample<'_>>>()
         );
     }
 

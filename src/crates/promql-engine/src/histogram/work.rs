@@ -179,7 +179,7 @@ impl From<HistogramEvaluationError> for StorageError {
         }
     }
 }
-impl From<HistogramEvaluationError> for crate::plan::evaluator::EvaluationError {
+impl From<HistogramEvaluationError> for crate::plan::rules::EvaluationError {
     fn from(error: HistogramEvaluationError) -> Self {
         match error {
             HistogramEvaluationError::Interrupted(error) => error.into(),

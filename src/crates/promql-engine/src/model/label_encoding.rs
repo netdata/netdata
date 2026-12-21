@@ -4,7 +4,7 @@ use crate::{
     base::accounting::QueryAccounting,
     model::label_sets,
     model::result::OwnedLabels,
-    plan::evaluator::EvaluationError,
+    plan::rules::EvaluationError,
     storage::{Control, Interrupted},
 };
 

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Synchronous query ownership, incremental output and ordinary-panic containment.
 #[cfg(test)]
-use crate::plan::evaluator::metadata;
-pub use crate::plan::query_time::{PreciseQueryRequest, Timestamp};
+use crate::plan::rules::metadata;
+pub use crate::plan::time::{PreciseQueryRequest, Timestamp};
 use crate::{
     base::accounting::{
         AccountedBox, AccountedVec, AllocationContext, EngineAccounting, MemoryKind,
@@ -21,11 +21,11 @@ use crate::{
         CollectedResult, Collector, OutputChunk, OutputError, OutputHeader, OutputSink,
     },
     model::value::SampleRef,
-    plan::evaluator::{EvaluationError, EvaluationOptions},
-    plan::evaluator_roster::MergeGuard,
-    plan::query_catalog::Catalog,
-    plan::query_preparation::Prepared,
-    plan::query_time::{Request as TimedRequest, Timing},
+    plan::catalog::Catalog,
+    plan::descriptors::MergeGuard,
+    plan::preparation::Prepared,
+    plan::rules::{EvaluationError, EvaluationOptions},
+    plan::time::{Request as TimedRequest, Timing},
     storage::observed::ObservedQuery,
     storage::{Control, Interrupted, Provider, QueryProvider, Series, StorageError, TimeBounds},
 };
@@ -182,7 +182,7 @@ pub enum QueryRequest {
 
 pub struct CompiledQuery {
     expression: ParsedExpression,
-    preprocessing: crate::plan::evaluator_order::Preprocessing,
+    preprocessing: crate::plan::preprocess::Preprocessing,
     timestamp_selectors: AccountedVec<bool>,
     options: EngineOptions,
     engine: EngineAccounting,
@@ -238,7 +238,7 @@ impl Engine {
             };
             crate::histogram::stats::configure(&mut expression, control, account)
                 .map_err(CompileError::Interrupted)?;
-            let preprocessing = crate::plan::evaluator_order::preprocess(
+            let preprocessing = crate::plan::preprocess::preprocess(
                 &expression,
                 MemoryKind::Compiled,
                 control,
@@ -316,7 +316,7 @@ impl CompiledQuery {
             control,
             &account,
         )?;
-        let bounds = crate::plan::query_bounds::find(
+        let bounds = crate::plan::bounds::find(
             &self.expression,
             self.evaluation_options(header, header.start_ms, &prepared),
             &prepared,
@@ -347,14 +347,9 @@ impl CompiledQuery {
             &account,
         )?;
         let options = self.evaluation_options(header, header.start_ms, &prepared);
-        let bounds = crate::plan::query_bounds::find(
-            &self.expression,
-            options,
-            &prepared,
-            control,
-            &account,
-        )?;
-        let sites = crate::plan::query_bounds::selection_sites(
+        let bounds =
+            crate::plan::bounds::find(&self.expression, options, &prepared, control, &account)?;
+        let sites = crate::plan::bounds::selection_sites(
             &self.expression,
             options,
             &prepared,
@@ -528,7 +523,7 @@ impl CompiledQuery {
                 control,
                 account,
             )?;
-            let data_bounds = crate::plan::query_bounds::find(
+            let data_bounds = crate::plan::bounds::find(
                 &self.expression,
                 self.evaluation_options(prepared.header, prepared.header.start_ms, &prepared),
                 &prepared,

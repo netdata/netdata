@@ -65,7 +65,7 @@ impl<C: VectorCursor> State<C> {
 pub(super) fn bindings<'r, 'q: 'r, Q: QueryProvider + 'q>(
     node: NodeId,
     base: &TickVector,
-    state: &mut State<<crate::plan::query_catalog::SelectedSeries<'q, Q> as Series>::Vector<'r>>,
+    state: &mut State<<crate::plan::catalog::SelectedSeries<'q, Q> as Series>::Vector<'r>>,
     catalog: &'r Catalog<'q, Q>,
     time: i64,
     run: &mut FoldRun<'r>,
@@ -164,7 +164,7 @@ fn instant<Q: QueryProvider>(
     let mut descriptors = AccountedVec::new(account, MemoryKind::Workspace);
     for sample in &base.samples {
         let labels = base_labels(sample.ordinal, control, account)?;
-        descriptors.push(crate::plan::evaluator_roster::Descriptor {
+        descriptors.push(crate::plan::descriptors::Descriptor {
             hash: crate::model::label_hash::full(&labels, control, account)?,
             labels,
             ordinal: sample.ordinal,
