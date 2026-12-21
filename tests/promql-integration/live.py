@@ -325,13 +325,13 @@ def qualify(binary, codec, run, observe=None, runtime=None):
                   inspect=lambda value: selection_result(value, True))
             gauge_leaf = 'fixture_http{netdata_dimension_id="gauge"}'
             counter_leaf = 'fixture_http{netdata_dimension_id="counter"}'
-            for name, expr, forward, count in [
-                ("direct", gauge_leaf, 1, 2), ("average", f"avg_over_time({gauge_leaf}[3s])", 1, 2),
-                ("rate", f"rate({counter_leaf}[3s])", 1, 2), ("offset", gauge_leaf + " offset 1s", 0, 2),
-                ("timestamp", f"{gauge_leaf} @ {base + 3}", 0, 2), ("aggregation", f"sum({gauge_leaf})", 0, 1),
+            for name, expr, count in [
+                ("direct", gauge_leaf, 2), ("average", f"avg_over_time({gauge_leaf}[3s])", 2),
+                ("rate", f"rate({counter_leaf}[3s])", 2), ("offset", gauge_leaf + " offset 1s", 2),
+                ("timestamp", f"{gauge_leaf} @ {base + 3}", 2), ("aggregation", f"sum({gauge_leaf})", 1),
             ]:
                 # A sort of two series can take less than the microsecond the Agent measures in, so 0 is valid.
-                check("range-path-" + name, "query_range",
+                check("range-shape-" + name, "query_range",
                       {"query": expr, "start": base + 3, "end": base + 5, "step": 1, "stats": "all"},
                       inspect=lambda doc, expected=count: len(doc["data"]["result"]) == expected and
                       type(doc["data"]["stats"]["timings"]["resultSortTime"]) in (int, float) and
@@ -347,13 +347,13 @@ def qualify(binary, codec, run, observe=None, runtime=None):
                     reply = check(f"range-equivalent-{name}-{shift}", "query_range",
                                   {"query": expression.format(leaf), "start": base + 3 + shift,
                                    "end": base + 7 + shift, "step": 1, "stats": "all"},
-                                  inspect=lambda doc, path=1 - shift: len(doc["data"]["result"]) == 2)
+                                  inspect=lambda doc: len(doc["data"]["result"]) == 2)
                     rows = [(row["metric"], [(t - shift, value) for t, value in row["values"]])
                             for row in reply["data"]["result"]]
                     packets.append((rows, reply.get("infos"), reply.get("warnings"),
                                     reply["data"]["stats"]["samples"]["totalQueryableSamples"]))
                 if not packets[0][0] or packets[0] != packets[1]:
-                    raise RuntimeError(f"{name}: forward rows, annotations or logical sample count differ: {packets!r}")
+                    raise RuntimeError(f"{name}: shifted rows, annotations or logical sample count differ: {packets!r}")
             check("statistics-postfilter-empty", "query",
                   {"query": 'fixture_http{fixture_role="absent"}', "time": base + 4, "stats": "all"},
                   inspect=lambda value: selection_result(value, False))
