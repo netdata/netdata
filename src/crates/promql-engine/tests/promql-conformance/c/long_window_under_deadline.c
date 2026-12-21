@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* A long range window (sum_over_time, count_over_time or rate over all rows) under a control that has a deadline, the
- * only C query that runs under one. Checks the answer, the label, the statistics and the memory balance; prints the
- * cost of each repeat. */
+/* A long range window (sum_over_time, count_over_time or rate over all rows) under a control with a one-hour deadline
+ * (argument 4), then once under a deadline that has already passed. counter_range_query.c and many_label_series.c also
+ * take a deadline flag, but the harness passes 0 to both: of the harness's runs, only this program runs a query under
+ * a deadline. Each repeat checks the answer, the label, the statistics and the memory balance, and prints its cost.
+ * The passed deadline must end the query with NETDATA_PROMQL_DEADLINE, and the query must still close every handle it
+ * opened and return its memory. */
 #define main retained_embedding_main
 #include "c_embedding.c"
 #undef main
@@ -11,6 +14,39 @@ static uint64_t monotonic_ns(void) {
     struct timespec now;
     assert(clock_gettime(CLOCK_MONOTONIC, &now) == 0);
     return (uint64_t)now.tv_sec * UINT64_C(1000000000) + (uint64_t)now.tv_nsec;
+}
+
+/* A deadline of zero seconds has passed when the control is created (deadlines activate at creation). */
+static void expired_deadline(netdata_promql_engine_t *engine, const netdata_promql_query_t *query, uint64_t rows,
+                             uint64_t maximum, const netdata_promql_engine_observations_t *compiled) {
+    fixture f;
+    init_fixture(&f, rows, maximum);
+    netdata_promql_provider_t input = provider(&f);
+    netdata_promql_control_options_t options;
+    assert(netdata_promql_control_options_default(&options) == NETDATA_PROMQL_OK);
+    options.deadline_present = 1;
+    options.seconds = 0;
+    assert(netdata_promql_control_create(engine, &options, &f.control) == NETDATA_PROMQL_OK);
+    netdata_promql_request_t request = instant((int64_t)rows * 1000);
+    netdata_promql_result_t *result = NULL;
+    netdata_promql_report_t *report = NULL;
+    uint32_t status = netdata_promql_collect(query, &input, &request, f.control, &result, &report);
+    assert(status == NETDATA_PROMQL_DEADLINE && result == NULL && report);
+    released(&f);
+    uint64_t errors = 0;
+    netdata_promql_error_t error;
+    assert(netdata_promql_report_error_count(report, &errors) == NETDATA_PROMQL_OK && errors == 1);
+    assert(netdata_promql_report_error(report, 0, &error) == NETDATA_PROMQL_OK);
+    assert(error.kind == NETDATA_PROMQL_ERROR_DEADLINE);
+    netdata_promql_query_observations_t observed;
+    assert(netdata_promql_report_observations(report, &observed) == NETDATA_PROMQL_OK);
+    assert(observed.samples_fetched == f.samples_returned);
+    assert(observed.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].current == 0);
+    assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
+    assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
+    assert(netdata_promql_control_release(f.control) == NETDATA_PROMQL_OK);
+    balanced(engine, compiled);
+    printf("{\"expired_deadline\":\"pass\",\"fetched\":%" PRIu64 "}\n", observed.samples_fetched);
 }
 
 int main(int argc, char **argv) {
@@ -94,6 +130,7 @@ int main(int argc, char **argv) {
         assert(netdata_promql_control_release(f.control) == NETDATA_PROMQL_OK);
         balanced(engine, &compiled);
     }
+    expired_deadline(engine, query, rows, maximum, &compiled);
     assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
     error_phases(engine);
     balanced(engine, &idle);
