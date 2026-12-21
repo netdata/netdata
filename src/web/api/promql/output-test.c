@@ -3,7 +3,6 @@
 #include "output.h"
 #include "provider.h"
 #include "database/rrd.h"
-#include "daemon/config/netdata-conf-directories.h"
 #include "web/server/web_client.h"
 #include <zlib.h>
 
@@ -413,8 +412,7 @@ static int output_case(netdata_promql_engine_t *engine, const char *name, const 
     if(!errors) errors += netdata_promql_report_accounted(report, prepare_output, &preparation, NULL) != NETDATA_PROMQL_OK;
     if(report) { netdata_promql_report_release(report); report = NULL; }
     errors += !preparation.output;
-    PROMQL_PROVIDER_CONTEXT context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid,
-        .backing_directory = netdata_configured_cache_dir};
+    PROMQL_PROVIDER_CONTEXT context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid};
     netdata_promql_provider_t provider = promql_provider(&context);
     netdata_promql_precise_request_t request = {.header = {NETDATA_PROMQL_ABI_VERSION, sizeof(request)},
         .kind = points ? NETDATA_PROMQL_REQUEST_RANGE : NETDATA_PROMQL_REQUEST_INSTANT,

@@ -48,15 +48,14 @@ path as the tests to run, and then stops at the unknown option.
 |---|---|---|
 | `test_agent.py::test_storage[CODEC-PHASE]` | `agent` | DBengine storage, the provider, the API and delivery, in five phases per codec |
 | `test_agent.py::test_live[CODEC]` | `agent` | The ordinary HTTP server over collected DBengine data |
-| `test_c_probes.py::test_backing` | `cc` | The backing I/O of `src/web/api/promql/backing.c`, sparse offsets above 2 GiB |
-| `test_c_probes.py::test_checkpoints` | `cc` | The checkpoint and backing owners, with controlled allocation and I/O failures |
 | `test_c_probes.py::test_journal_lookup` | `cc` | [Journal metric lookup](JOURNAL_METRIC_LOOKUP.md) in `src/database/engine/demand.c` |
 | `test_c_probes.py::test_journal_pages` | `cc` | [Journal page search](JOURNAL_PAGE_SEARCH.md) in `src/database/engine/demand.c` |
 | `grafana/test_workloads.py` | `helpers` for two tests | [The Grafana dashboards](grafana/README.md), their catalogue and generator |
 | `test_live.py`, `test_live_lifecycle.py`, `test_performance.py` | nothing | The Python code that starts an Agent |
 | `test_driver_rules.py`, `test_python_files.py` | nothing | The rules of the driver and of the Python files |
 
-`storage.py`, `live.py` and the four C probe files are modules. They do not have a command line.
+`storage.py`, `live.py`, the two C probe files and their shared helpers in `c_probes.py` are modules. They do not
+have a command line.
 
 To select tests, use `-k` or a test ID. Examples:
 
@@ -151,13 +150,6 @@ For `qualification.py`, also configure with `-DENABLE_PROMQL_QUALIFICATION=On` (
 The self-tests check the Python code that starts an Agent (launch environment, the identity check before `/exit`) and
 the statistics envelope of `performance.py`.
 
-`test_backing` compiles the production I/O owner with a small allocation and control shim. It checks sparse 3 GiB
-sizing, bounded reads and writes across the 2 GiB boundary, and offset overflow.
-
-`test_checkpoints` compiles the checkpoint and backing owners with allocation, control and I/O wrappers. Its cases
-cover exact NaN, zero and integer bits, interleaved metrics, 65,537 checkpoints, the fast paths, failed allocation,
-reservation, copy and write, interrupted publication, short I/O and sparse offsets above 3 GiB.
-
 `test_journal_lookup` and `test_journal_pages` extract functions from the production sources, compile them with a
 fixture and run it. When the extracted code calls a static function of `demand.c` that the extraction does not copy,
 the test fails with the name of that function. Their documents describe the cases.
@@ -180,6 +172,10 @@ limit of the product.
 - The read process also checks the reader cases: warm and cold success, cancellation before opening and while
   decoding, refused workspace, page and view accounting, worker cancellation, and a pinned failed-cache collision.
   Every case waits for its libuv work to retire and requires zero remaining allocation handles.
+- The provider cases read counters across many forced page boundaries, up to 2,049 pages, as native and legacy
+  series, with resets, gaps and negative legacy values. Each sum must be exact. The memory that the provider holds
+  for the longest history must stay within 12 KiB of the memory for 129 pages: a cursor keeps one counter position,
+  not one for each page.
 - The collection checks use real chart and dimension owners, the live contexts bridge, tier seams and replay,
   discovery bounds, form parsing, native handlers and ordinary API dispatch. Output checks cover plain and gzip
   bodies, allocation failures, partial writes, retries and pooled-client release. Controlled MQTT and ACLK sources
@@ -192,8 +188,7 @@ limit of the product.
   and `[100,300]`. Ordinary and checked journal lookup must find the second journal for time 100, and the demand
   reader must decode its stored value after cache eviction.
 
-The fixture's own documents describe two parts in more detail: [context prefilters](CONTEXT_PREFILTERS.md) and the
-[recent counter prefix](RECENT_COUNTER_PREFIX.md).
+The fixture's own document describes one part in more detail: [context prefilters](CONTEXT_PREFILTERS.md).
 
 #### Stored page formats
 

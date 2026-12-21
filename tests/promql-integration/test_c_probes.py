@@ -3,8 +3,6 @@
 
 CC selects the compiler; --promql-emulator runs the probes of a cross compiler.
 """
-import backing
-import checkpoints
 import journal_lookup
 import journal_pages
 
@@ -15,16 +13,6 @@ def run(toolbox, request, module, name):
     directory = toolbox.scratch(name)
     compiler = toolbox.find("cc")["command"]
     toolbox.check(request.node, lambda: module.check(directory, compiler, toolbox.emulator()), evidence=directory)
-
-
-def test_backing(toolbox, request):
-    """The backing I/O of src/web/api/promql/backing.c, with sparse offsets above 2 GiB."""
-    run(toolbox, request, backing, "backing")
-
-
-def test_checkpoints(toolbox, request):
-    """The checkpoint and backing owners, with controlled allocation and I/O failures."""
-    run(toolbox, request, checkpoints, "checkpoints")
 
 
 def test_journal_lookup(toolbox, request):

@@ -5,7 +5,7 @@ The approved expression-engine decisions are in
 The complete Rust library and generic conformance suite are included in the source. Historical qualification
 identities and extraction provenance are preserved.
 
-Netdata owns contexts metadata, dbengine page formats and retained-data projection, temporary backing,
+Netdata owns contexts metadata, dbengine page formats and retained-data projection, counter reconstruction,
 HTTP and transport integration. The [operator guide](README.md) describes the public API.
 Generic expression qualification and Agent integration qualification establish different contracts.
 Alertmanager remains outside this work.
@@ -76,30 +76,26 @@ Alertmanager remains outside this work.
 - Queries with different required histories can reconstruct different levels at the same timestamp. Expression
   compatibility on identical samples does not promise recovery of original Prometheus scrape histories.
 
-## Paged reads, accounting and backing
+## Paged reads and accounting
 
 - Demand cursors acquire one page at a time and decode into bounded batches. They reuse DBengine's shared page
   and extent LRUs rather than retaining all raw pages across a time range or all selected series.
 - Forward evaluation reuses the current page; computed selectors retain bounded streaming state where supported.
   Other replay paths can repeat storage work, which the query observations report.
-- Counter replay checkpoints retain the accumulator before each page boundary. The first 16 records use a bounded
-  RAM prefix; longer histories use exact 16-byte timestamp/value-bit records in one query-owned anonymous backing
-  file. Physical aliases share the same checkpoint owner and starting basis. Cached first/last records and bounded
-  copy scratch avoid a RAM timeline; the scratch grows only when needed, to at most 8 KiB.
-  Region reservations, copy/write completion and final control checks precede publication. Failed opens release
-  their partial cursor/reference owners; query cleanup closes backing after descendants. This changes private
-  query state, preserving DBengine page formats, interpolation, units and streaming.
+- The C provider owns disk position, page retention, counters, stale markers and replay; the engine pulls one point
+  at a time. Each cursor carries the reconstructed counter value in its read position: a native counter page starts
+  from its stored anchor, a legacy one from zero, and the first page read fixes the starting basis that the physical
+  metric's aliases share. A release saves the lower position with its accumulated value, and a replay folds again from
+  there. No per-page record list or file exists, so a longer history does not grow a cursor's state. Failed opens
+  release their partial cursor/reference owners. DBengine page formats, interpolation, units and streaming are
+  unchanged.
 - Provider callbacks receive explicit query-owned allocation handles, including cleanup. This captures temporary
   C allocation peaks as well as retained memory. Shared borrowed views have separate observations.
-- Accounting distinguishes engine-owned memory, provider workspaces, private pages, shared views, result state,
-  temporary bytes and concurrent queries. Regex dependency memory is explicitly estimated. Native global caches
+- Accounting distinguishes engine-owned memory, provider workspaces, private pages, shared views, result state
+  and concurrent queries. Regex dependency memory is explicitly estimated. Native global caches
   and SQLite's compiler allocations are not an exact whole-process allocation census.
 - Implicit resource caps are disabled pending device-adaptive policy. Explicit deadlines and cancellation remain
   active. Aggregation, matching, metadata references and result indexes can still grow with cardinality.
-- The C adapter places backing under the configured cache directory or explicit PromQL directory.
-  Unavailable/full backing returns an error.
-  Counter queries exceeding the short checkpoint prefix can require backing even for a tiny result. This adds
-  a reached backing requirement to those queries; short histories remain independent of it.
 
 The target evaluator uses one operator interface for DBengine samples and computed samples held in RAM.
 Each reader exposes its scan progress and the earliest time its consumer may revisit. DBengine owns page
@@ -113,9 +109,9 @@ For a direct exact-name selector, `rate(m[r])` or `avg_over_time(m[r])`, the nat
 
 The ordinary reader acquires each required position once. A selector keeps the latest sample, including staleness. Rate captures the first level at each open window and shares the latest level and chronological reset events across those windows. The exact kernel subtracts the endpoints before adding the reset corrections and applying the usual extrapolation. Average uses the existing chronological compensated fold for each open window. A stored gauge can skip the gap between disjoint windows. A legacy counter carries its reconstruction basis across it.
 
-PGC owns the retained raw pages. The native provider shares one transient delivery batch across the active series and omits replay checkpoints on this path. The dbengine reader also supports a lagging lower bound. It retains each intervening cache reference until that bound passes the page. An overlap contributes the suffix selected by the forward cursor. A private collision replacement owns its payload and releases the rejected cache entry when retained. The three direct operators use coincident bounds. An operator that needs all window values must qualify a retained-page walk against the resource and speed gates before using it.
+PGC owns the retained raw pages. The native provider shares one transient delivery batch across the active series. The dbengine reader also supports a lagging lower bound. It retains each intervening cache reference until that bound passes the page. An overlap contributes the suffix selected by the forward cursor. A private collision replacement owns its payload and releases the rejected cache entry when retained. The three direct operators use coincident bounds. An operator that needs all window values must qualify a retained-page walk against the resource and speed gates before using it.
 
-A float `rate` window needs its first value and the shared last value. For exact Prometheus arithmetic, the reader also saves each downward transition inside the oldest still-open window. After subtracting the endpoints it adds those corrections in chronological order. The combined bound per active series is the number of open windows plus the number of drops inside their union. Each saved drop is a timestamp and a binary64 value (16 bytes before vector capacity). For a seven-day window at one-second cadence, one drop every two seconds requires about 4.6 MiB for the entries alone. `selection.maxResetEvents` reports the observed maximum. The generated scaling cases with monotonic counters exercise the zero-drop case.
+A float `rate` window needs its first value and the shared last value. For exact Prometheus arithmetic, the reader also saves each downward transition inside the oldest still-open window. After subtracting the endpoints it adds those corrections in chronological order. The combined bound per active series is the number of open windows plus the number of drops inside their union. Each saved drop is a timestamp and a binary64 value (16 bytes before vector capacity). For a seven-day window at one-second cadence, one drop every two seconds requires about 4.6 MiB for the entries alone. The generated scaling cases with monotonic counters exercise the zero-drop case.
 
 ## API and response ownership
 

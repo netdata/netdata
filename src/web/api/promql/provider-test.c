@@ -3,7 +3,6 @@
 #include "provider-internal.h"
 #include "database/rrd.h"
 #include "database/rrddim-collection.h"
-#include "daemon/config/netdata-conf-directories.h"
 #include "aclk/mqtt_websockets/mqtt_ng.h"
 
 #define PROVIDER_BASE ((time_t)1700002800)
@@ -139,8 +138,7 @@ static void discovery_abort(void *context __maybe_unused,
 
 static int discovery_case(netdata_promql_engine_t *engine, netdata_promql_selector_t *selector,
                             const char *name, netdata_promql_bounds_t bounds, uint64_t expected) {
-    PROMQL_PROVIDER_CONTEXT context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid,
-        .backing_directory = netdata_configured_cache_dir};
+    PROMQL_PROVIDER_CONTEXT context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid};
     netdata_promql_provider_t provider = promql_provider(&context);
     DISCOVERY_RESULT result = {0};
     netdata_promql_output_t output = {.header = {NETDATA_PROMQL_ABI_VERSION, sizeof(output)}, .context = &result,
@@ -162,7 +160,7 @@ static int discovery_case(netdata_promql_engine_t *engine, netdata_promql_select
     return errors;
 }
 
-static int provider_case(netdata_promql_engine_t *engine, const PROVIDER_CASE *test, const char *directory,
+static int provider_case(netdata_promql_engine_t *engine, const PROVIDER_CASE *test,
                          netdata_promql_query_observations_t *observed) {
     bool anchor_probe = !strcmp(test->name, "release-successor-anchor");
     bool probe_successor = anchor_probe || !strcmp(test->name, "release-successor-retained");
@@ -176,12 +174,12 @@ static int provider_case(netdata_promql_engine_t *engine, const PROVIDER_CASE *t
     bool forward_window = moving || !strcmp(test->name, "average-forward");
     PROMQL_SELECTION_STATS stats = {0};
     PROMQL_PROVIDER_CONTEXT context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid,
-        .backing_directory = directory, .absolute = test->absolute,
+        .absolute = test->absolute,
         .anchor_pins = anchor_average || sparse_overlap || !strcmp(test->name, "fine-coarse-anchor-window"),
         .selection_stats = forward_window ? &stats : NULL};
     netdata_promql_provider_t provider = promql_provider(&context);
     PROVIDER_CURSOR_TRACE trace = {.from_ms = INT64_MIN, .probe_successor = probe_successor};
-    bool tracing = check_interior || !strcmp(test->name, "checkpoint-long-no-backing");
+    bool tracing = check_interior || !strcmp(test->name, "checkpoint-long");
     if(tracing) {
         trace.table = provider;
         provider_cursor_trace = &trace;
@@ -531,7 +529,7 @@ static uint32_t checkpoint_begin(void *handle, const netdata_promql_output_heade
                                   const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
     CHECKPOINT_SCENARIO *test = handle;
     PROMQL_PROVIDER_CONTEXT context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid,
-                                      .backing_directory = netdata_configured_cache_dir, .absolute = test->mode == 17,
+                                      .absolute = test->mode == 17,
                                       .anchor_pins = test->mode == 26};
     netdata_promql_provider_t provider = promql_provider(&context);
     netdata_promql_bounds_t bounds = {(int64_t)(PROVIDER_BASE + 1) * 1000,
@@ -880,8 +878,7 @@ static int checkpoint_callbacks(netdata_promql_engine_t *engine, unsigned points
         if(mode == 20 && netdata_promql_control_create(engine, NULL, &test.control) != NETDATA_PROMQL_OK) {
             errors++; continue;
         }
-        PROMQL_PROVIDER_CONTEXT context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid,
-                                          .backing_directory = netdata_configured_cache_dir};
+        PROMQL_PROVIDER_CONTEXT context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid};
         netdata_promql_provider_t provider = promql_provider(&context);
         netdata_promql_query_t *query = NULL;
         netdata_promql_report_t *report = NULL;
@@ -957,7 +954,7 @@ static uint32_t prefix_cost_begin(void *handle, const netdata_promql_output_head
     PREFIX_COST *test = handle;
     PROMQL_SELECTION_STATS stats = {0};
     PROMQL_PROVIDER_CONTEXT context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid,
-                                      .backing_directory = netdata_configured_cache_dir, .selection_stats = &stats};
+                                      .selection_stats = &stats};
     netdata_promql_provider_t provider = promql_provider(&context);
     netdata_promql_bounds_t bounds = {(int64_t)(PROVIDER_BASE + 1) * 1000, (int64_t)(PROVIDER_BASE + 256) * 1000};
     const netdata_promql_accounting_context_t *account = NULL;
@@ -1099,8 +1096,7 @@ static int prefix_cost_fixture(netdata_promql_engine_t *engine, RRDSET *chart) {
     int errors = 0;
     for(unsigned repeat = 0; repeat < 6; repeat++) for(unsigned kind = 0; kind < 3; kind++) {
         PREFIX_COST test = {.dimension = names[kind], .engine = engine, .gauge = kind == 2};
-        PROMQL_PROVIDER_CONTEXT context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid,
-                                          .backing_directory = netdata_configured_cache_dir};
+        PROMQL_PROVIDER_CONTEXT context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid};
         netdata_promql_provider_t provider = promql_provider(&context);
         netdata_promql_query_t *query = NULL;
         netdata_promql_report_t *report = NULL;
@@ -1150,7 +1146,7 @@ static int gauge_cadence_fixture(netdata_promql_engine_t *engine) {
     rrddim_finalize_collection_and_check_retention(gauge);
     // (6,29] contains 10,15,20,25. The next slot at 30 must remain outside.
     const PROVIDER_CASE test = {"gauge-off-grid", "sum_over_time(fixture_cadence[23s])", 29, 30, false, 70, 1, 0};
-    int errors = provider_case(engine, &test, netdata_configured_cache_dir, NULL);
+    int errors = provider_case(engine, &test, NULL);
     rrdset_free(chart);
     return errors;
 }
@@ -1219,12 +1215,12 @@ static int checkpoint_pages_fixture(netdata_promql_engine_t *engine) {
                       "sum_over_time(fixture_checkpoints{netdata_dimension_id=\"%s\"}[%us])", dimension, points);
             PROVIDER_CASE test = {name, expression, points, points, false, (double)points * (points + 1), 1, 0};
             netdata_promql_query_observations_t observations = {0};
-            errors += provider_case(engine, &test, netdata_configured_cache_dir, &observations);
+            errors += provider_case(engine, &test, &observations);
             uint64_t peak = observations.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].peak;
             if(pages[i] == 129) reference_peak = peak;
             if(pages[i] == 2049) longest_peak = peak;
         }
-        // Longer history may grow only the bounded copy window, not a checkpoint timeline in RAM.
+        // A cursor keeps one saved counter position, not one per page: a longer history adds at most a fixed slack.
         int failures = !reference_peak || !longest_peak ||
             (longest_peak > reference_peak && longest_peak - reference_peak > 12 * 1024);
         errors += failures;
@@ -1233,12 +1229,12 @@ static int checkpoint_pages_fixture(netdata_promql_engine_t *engine) {
     }
     errors += prefix_cost_fixture(engine, chart);
     errors += checkpoint_callbacks(engine, pages[5] * points_per_page);
-    const PROVIDER_CASE no_backing[] = {
-        {"checkpoint-short-no-backing", "fixture_checkpoints{netdata_dimension_id=\"native\"}", 64, 64, false, 128, 1, 0},
-        {"checkpoint-long-no-backing", "fixture_checkpoints{netdata_dimension_id=\"native\"}", 68, 68, false, 136, 1, 0},
+    const PROVIDER_CASE instant_cases[] = {
+        {"checkpoint-short", "fixture_checkpoints{netdata_dimension_id=\"native\"}", 64, 64, false, 128, 1, 0},
+        {"checkpoint-long", "fixture_checkpoints{netdata_dimension_id=\"native\"}", 68, 68, false, 136, 1, 0},
     };
-    for(size_t i = 0; i < sizeof(no_backing) / sizeof(no_backing[0]); i++)
-        errors += provider_case(engine, &no_backing[i], NULL, NULL);
+    for(size_t i = 0; i < sizeof(instant_cases) / sizeof(instant_cases[0]); i++)
+        errors += provider_case(engine, &instant_cases[i], NULL);
     double gap_sum = 0;
     unsigned gap_counter = 0;
     for(unsigned i = 1; i <= pages[5] * points_per_page; i++) {
@@ -1254,14 +1250,14 @@ static int checkpoint_pages_fixture(netdata_promql_engine_t *engine) {
               "fixture_checkpoints{netdata_dimension_id=\"reset_gap\"}");
     snprintfz(negative_expression, sizeof(negative_expression) - 1,
               "sum_over_time(fixture_checkpoints{netdata_dimension_id=\"legacy_negative\"}[%us])", points);
-    const PROVIDER_CASE spill_values[] = {
+    const PROVIDER_CASE counter_values[] = {
         {"checkpoint-reset-gap", gap_expression, points, points, false, gap_sum, 1, 0},
         {"checkpoint-reset-gap-alias", alias_expression, points, points, false, 2.0 * gap_counter, 1, 0},
         {"checkpoint-negative", negative_expression, points, points, false, -(double)points * (points + 1), 1, 0},
         {"checkpoint-absolute", negative_expression, points, points, true, (double)points * (points + 1), 1, 0},
     };
-    for(size_t i = 0; i < sizeof(spill_values) / sizeof(spill_values[0]); i++)
-        errors += provider_case(engine, &spill_values[i], netdata_configured_cache_dir, NULL);
+    for(size_t i = 0; i < sizeof(counter_values) / sizeof(counter_values[0]); i++)
+        errors += provider_case(engine, &counter_values[i], NULL);
     rrdset_free(chart);
     return errors;
 }
@@ -1375,7 +1371,7 @@ int promql_live_provider_fixture(void) {
     if(engine) {
         errors += promql_metadata_reference_fixture(engine, chart, gauge);
         for(size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
-            errors += provider_case(engine, &cases[i], netdata_configured_cache_dir, NULL);
+            errors += provider_case(engine, &cases[i], NULL);
         errors += gauge_cadence_fixture(engine);
         errors += checkpoint_pages_fixture(engine);
         errors += promql_output_fixture(engine);

@@ -4,7 +4,6 @@
 #define NETDATA_PROMQL_PROVIDER_INTERNAL_H
 
 #include "provider.h"
-#include "checkpoint.h"
 #include "database/contexts/rrdcontext-promql.h"
 #include "database/engine/demand.h"
 #include "database/engine/rrdengineapi.h"
@@ -39,7 +38,6 @@ typedef struct promql_physical {
     METRIC *metrics[RRD_STORAGE_TIERS];
     RRDENG_READ_TIER_SPAN spans[RRDENG_READ_MAX_SPANS];
     uint32_t span_count;
-    PROMQL_CHECKPOINTS *checkpoints;
     RRDENG_READ_PROMISE promises[];
 } PROMQL_PHYSICAL;
 
@@ -52,7 +50,6 @@ typedef struct promql_provider_query {
     struct promql_cursor *cursors;
     PROMQL_PHYSICAL **physical;
     size_t capacity, used, tombstones;
-    PROMQL_CHECKPOINT_BACKING checkpoints;
     RRDENG_READ_RESOLUTION resolution;
     bool resolution_counter, resolution_average;
 } PROMQL_PROVIDER_QUERY;

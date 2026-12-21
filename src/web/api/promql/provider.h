@@ -18,7 +18,6 @@ typedef struct promql_selection_stats {
 typedef struct {
     PROMQL_HOST_SCOPE scope;
     const char *host;
-    const char *backing_directory;
     bool absolute;
     bool tier_forced, anchor_pins;
     uint32_t forced_tier;

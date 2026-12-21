@@ -128,7 +128,7 @@ Errors use `status: error`, `errorType` and `error`. Typical HTTP statuses are:
 - `422`: expression evaluation failure.
 - `499`: canceled query or shutdown admission refusal when a response can still be returned.
 - `503`: expired deadline.
-- `500`: metadata, storage, temporary backing or internal failure.
+- `500`: metadata, storage or internal failure.
 - `413`: an ACLK result exceeds the MQTT packet or broker ceiling.
 
 A response is completed before publication. An execution failure does not publish a partial successful result.
@@ -171,7 +171,6 @@ The `[promql]` section in `netdata.conf` has these settings:
 |---|---|
 | `lookback delta` | `5m` |
 | `default subquery step` | `1m` |
-| `temporary directory` | Netdata's configured cache directory |
 | `pin window pages` | yes on Parents, no on other Agents |
 | `experimental functions` | no |
 | `binary fill modifiers` | no |
@@ -195,10 +194,10 @@ until the lower cursor passes them. Both modes use the same samples and windows.
 PromQL keeps provisional output and the finished response in query-accounted RAM. Range results retain timestamps
 and exact float bits until identity checks and sorting finish. The sink releases each series as it writes the
 response. HTTP and ACLK receive only the completed body. Large responses and concurrent requests need more RAM.
-The configured temporary directory serves counter reconstruction that uses external backing.
-Counter reconstruction keeps 16 page-boundary checkpoints in RAM and spills longer histories into one query-owned
-backing file. Such counter queries need backing even when their final result is small. Checkpoints preserve the
-query's starting basis and exact accumulated bits; copy scratch stays within 8 KiB. DBengine page formats are unchanged.
+Counter reconstruction keeps no list of page positions. Each cursor keeps the reconstructed counter value with its
+read position, and keeps a copy at the start of its window, so that a replay starts from there. This keeps the
+query's starting basis and the exact accumulated bits. A longer counter history needs no more memory for the counter and
+no temporary files. DBengine page formats are unchanged.
 
 ## Building and scope
 
@@ -225,23 +224,23 @@ Exact `stats=all` adds `data.stats.netdata` to successful query/query_range resp
   `compiled`, `workspace`, `result`, `providerHeld`, `borrowedView`, `regexEstimate`, `sharedCacheReference`, `accounting`.
   Engine-owned allocations are accounted; regex dependency memory is estimated, and borrowed/shared views are
   references rather than additional owned RAM. Peaks need not occur together: do not sum category peaks as total RAM.
-- `samplesRead`, `providerCalls`, `sampleBatches`, `samplesFetched`, `work`, and `outputSamples` report execution work.
-  `sampleBatches` counts returned provider batches, not disk reads. The existing standard `timings` and `samples`
-  fields remain unchanged. On the forward path, `samplesRead` counts a sample once per physical series
+- `samplesRead`, `providerCalls`, `samplesFetched`, `work`, and `outputSamples` report execution work.
+  `counterOverflowed` is a numeric flag: one of these counters reached its maximum. The existing standard `timings`
+  and `samples` fields remain unchanged. On the forward path, `samplesRead` counts a sample once per physical series
   when used. The generic range path counts reads for each window acquisition.
 - `storage.tiers` is ordered by tier index. Each entry reports `pageEncounters` and `points` across storage cursors;
   repeated encounters are counted and cache hits are not distinguished from physical I/O. `reconstructionPoints`
   reports additional counter reconstruction work. Overflow fields are numeric flags.
-- On range queries, `selection.forwardSelectors` counts direct selector sites using the forward float reader.
-  `foldUpdates` counts chronological updates to sums, averages, extrema, population variance and
-  standard deviation across open windows. Counts and presence use the number of present samples seen since
-  each window opened. `last_over_time` uses that same count for sample statistics and retains
-  one latest present value per series across overlapping windows. It preserves the metric name and labels.
-  `maxOpenWindows` and
-  `maxResetEvents` give the largest number held at once for one physical series. A plain lookup holds its
-  most recent sample. The two window counters for that case are zero.
-  `mainCacheReferences` counts successful main-cache lookups and `acquiredPages` counts pages delivered
-  by DBengine to a reader. `codecPrefixPoints` counts skipped values decoded when seeking within a
+- `selection` counts native provider traversal for this request. Each entry into a context, instance or metric
+  increments `contextsVisited`, `instancesVisited` or `metricsVisited`. `contextsAdmitted` counts contexts that pass
+  the native prefilter. `candidateMetrics` counts metrics that emit a primary series. Their contexts and instances increment
+  `candidateContexts` and `candidateInstances` once per visit. `aliasesEmitted` counts extra emitted names.
+  The engine applies the full label matchers to these candidates. A query can visit and emit candidates and
+  still return zero series. The shared `storage.counterOverflowed` flag includes selection counter overflow.
+  `cursorsOpened` counts successful provider cursor opens and `readersOpened` counts successful tier-specific
+  dbengine reader opens. Repeated walks count again.
+- In `selection`, `mainCacheReferences` counts successful main-cache lookups and `acquiredPages` counts pages
+  delivered by DBengine to a reader. `codecPrefixPoints` counts skipped values decoded when seeking within a
   Gorilla page. `counterPrefixPoints` counts internal prefix folds needed to reconstruct a native
   counter on a seek. These can overlap. `pinnedReplayPoints` counts positions revisited through a
   retained cache interval. Direct selectors, `rate`, `irate`, `idelta`, `avg_over_time`, `sum_over_time`,
@@ -249,14 +248,6 @@ Exact `stats=all` adds `data.stats.netdata` to successful query/query_range resp
   `max_over_time` and `last_over_time` perform zero pinned replay on the forward path. Instant rate
   and instant delta keep the last two present timestamped values for each series. A window with
   fewer than two produces no value. Instant delta returns their signed difference.
-- `selection` counts native provider traversal for this request. Each entry into a context, instance or metric
-  increments its visited count. `contextsAdmitted` counts contexts that pass the native prefilter.
-  `candidateMetrics` counts metrics that emit a primary series. Their contexts and instances increment
-  `candidateContexts` and `candidateInstances` once per visit. `aliasesEmitted` counts extra emitted names.
-  The engine applies the full label matchers to these candidates. A query can visit and emit candidates and
-  still return zero series. The shared `storage.counterOverflowed` flag includes selection counter overflow.
-  `cursorsOpened` counts successful provider cursor opens and `readersOpened` counts successful tier-specific
-  dbengine reader opens. Repeated walks count again.
 
 If execution started and its report is available, an error response requested with `stats=all` includes
 `stats.netdata` at the top level, with `snapshot: "execution-report"`. This later snapshot includes any output work

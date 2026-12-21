@@ -39,10 +39,6 @@ endif()
 if(ENABLE_PROMQL)
     list(APPEND API_PLUGIN_FILES
         src/web/api/promql/memory.h
-        src/web/api/promql/backing.h
-        src/web/api/promql/backing.c
-        src/web/api/promql/checkpoint.h
-        src/web/api/promql/checkpoint.c
         src/web/api/promql/body.h
         src/web/api/promql/body.c
         src/web/api/promql/aclk-source.h

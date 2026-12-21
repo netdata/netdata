@@ -152,7 +152,6 @@ static void physical_destroy(PROMQL_PHYSICAL *physical) {
     string_freez(physical->dimension_id);
     string_freez(physical->dimension_name);
     if(physical->dimension_view) netdata_promql_allocation_release(physical->dimension_view);
-    promql_checkpoints_free(physical->checkpoints);
     promql_host_release(physical->query, physical->host);
     promql_free(physical);
 }

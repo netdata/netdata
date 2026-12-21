@@ -4,7 +4,7 @@
 import json
 import re
 
-from backing import REPO, compiled, digest, execute, finished, json_lines, private_directory
+from c_probes import REPO, compiled, digest, execute, finished, json_lines, private_directory
 from journal_lookup import SHIM, declaration, unextracted_calls
 
 # The static functions of demand.c that the fixture compiles, in an order that defines each before its first use.
@@ -94,7 +94,7 @@ def check(run, compiler, emulator=()):
         "src/database/engine/demand.c", "src/database/engine/journalfile.h",
         "src/daemon/protected-access.h", "src/daemon/protected-access.c",
         "tests/promql-integration/journal_pages.py", "tests/promql-integration/journal_pages_fixture.c",
-        "tests/promql-integration/journal_lookup.py", "tests/promql-integration/backing.py")]
+        "tests/promql-integration/journal_lookup.py", "tests/promql-integration/c_probes.py")]
     sources = {str(p.relative_to(REPO)): digest(p) for p in paths}
     demand, journal, header, handler, _, fixture, _, _ = [p.read_text() for p in paths]
     magic = re.search(r"^#define JOURVAL_V2_MAGIC\s+\S+", journal, re.M)

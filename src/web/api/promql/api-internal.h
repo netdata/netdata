@@ -41,7 +41,6 @@ typedef struct {
     uint64_t limit;
     int error;
     bool gzip, engine_acquired, label_name_owned;
-    const char *directory;
 } PROMQL_API_REQUEST;
 
 bool promql_api_time(PROMQL_API_REQUEST *request, PROMQL_PARAMETER parameter, const char *name,

@@ -175,7 +175,6 @@ static void query_close(void *context __maybe_unused, void *handle,
     PROMQL_PROVIDER_QUERY *query = handle;
     internal_fatal(query->used || query->hosts, "PromQL query closed before its provider descendants");
     promql_free(query->physical);
-    promql_checkpoint_backing_close(&query->checkpoints);
     promql_free(query);
 }
 

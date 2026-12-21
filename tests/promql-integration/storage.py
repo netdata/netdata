@@ -58,7 +58,7 @@ PROVIDER_CASES = {
 }
 PROVIDER_CASES |= {f"checkpoint-{mode}-{pages}" for mode in ("native", "legacy")
                    for pages in (16, 17, 33, 129, 513, 2049)}
-PROVIDER_CASES |= {"checkpoint-short-no-backing", "checkpoint-long-no-backing"}
+PROVIDER_CASES |= {"checkpoint-short", "checkpoint-long"}
 PROVIDER_CASES |= {"checkpoint-reset-gap", "checkpoint-reset-gap-alias", "checkpoint-negative", "checkpoint-absolute"}
 CHECKPOINT_CALLBACK_CASES = {
     "native-fresh-positions",

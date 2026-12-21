@@ -2,7 +2,6 @@
 
 #include "api-internal.h"
 #include "qualification.h"
-#include "daemon/config/netdata-conf-directories.h"
 #include "daemon/config/netdata-conf-profile.h"
 
 static pthread_mutex_t api_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -10,7 +9,6 @@ static netdata_promql_engine_t *api_engine;
 static size_t api_users;
 static bool api_stopping, api_pin_window_pages;
 static int64_t api_lookback;
-static const char *api_directory;
 
 static bool configured_duration(netdata_promql_engine_t *engine, const char *name, const char *fallback, int64_t *out) {
     const char *value = inicfg_get(&netdata_config, "promql", name, fallback);
@@ -48,7 +46,6 @@ static uint32_t engine_acquire(PROMQL_API_REQUEST *request) {
             status = netdata_promql_engine_create(&options, &api_engine);
             api_pin_window_pages = inicfg_get_boolean(&netdata_config, "promql", "pin window pages",
                                                       netdata_conf_is_parent());
-            api_directory = inicfg_get(&netdata_config, "promql", "temporary directory", netdata_configured_cache_dir);
         }
         if(status != NETDATA_PROMQL_OK && api_engine) { netdata_promql_engine_release(api_engine); api_engine = NULL; }
     }
@@ -56,7 +53,7 @@ static uint32_t engine_acquire(PROMQL_API_REQUEST *request) {
         api_users++;
         request->engine = api_engine; request->engine_acquired = true;
         request->context.anchor_pins = !api_pin_window_pages;
-        request->directory = api_directory; request->request.lookback_ns = api_lookback;
+        request->request.lookback_ns = api_lookback;
     }
     pthread_mutex_unlock(&api_lock);
     return status;
@@ -497,7 +494,6 @@ static int dispatch(struct web_client *client, PROMQL_API_KIND kind) {
         request.gzip = client->response.zoutput;
         request.context.scope = client->promql_scoped ? PROMQL_HOST_GUID : PROMQL_FLEET;
         request.context.host = client->promql_scoped ? client->promql_host_guid : NULL;
-        request.context.backing_directory = request.directory;
 #ifdef NETDATA_PROMQL_QUALIFICATION
         if(trace_plan && view) uuid_unparse_lower_compact(client->transaction, request.context.trace_transaction);
 #endif

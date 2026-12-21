@@ -4,7 +4,7 @@
 import json
 import re
 
-from backing import REPO, compiled, digest, execute, finished, json_lines, private_directory
+from c_probes import REPO, compiled, digest, execute, finished, json_lines, private_directory
 SHIM = r"""
 #pragma once
 #include <stdbool.h>
@@ -66,7 +66,7 @@ def check(run, compiler, emulator=()):
         "src/database/engine/demand.c", "src/database/engine/journalfile.h",
         "src/daemon/protected-access.h", "src/daemon/protected-access.c",
         "tests/promql-integration/journal_lookup.py", "tests/promql-integration/journal_lookup_fixture.c",
-        "tests/promql-integration/backing.py")]
+        "tests/promql-integration/c_probes.py")]
     sources = {str(p.relative_to(REPO)): digest(p) for p in paths}
     demand, journal, header, handler, _, fixture, _ = [p.read_text() for p in paths]
     begin = demand.index("static bool journal_copy(")

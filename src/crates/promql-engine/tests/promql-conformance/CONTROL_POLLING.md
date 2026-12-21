@@ -167,27 +167,25 @@ a median 26% and up to 66%, with identical answers and work.
 - **Not changed.** The C exports `netdata_promql_control_state` and `netdata_promql_callback_control_state` read the
   clock at every call. The Agent's code in `src/web/api/promql/` calls them through `promql_read_status` and
   `promql_read_poll` (`memory.h:128-143`), not at each per-point `cursor_next`: a point of the page bound to a
-  cursor is read with no read operation and no poll (`provider.c:805-863`, `rrdeng_reader_point` at 822). These are
+  cursor is read with no read operation and no poll (`provider.c:804-862`, `rrdeng_reader_point` at 821). These are
   all its call sites, by caller:
   - Provider callbacks, during a query:
     - at the entry of the query-open, selection-open, selection-next and cursor-open callbacks (`provider.c:151`,
-      `191`, `221`, `254`), and for each matcher that selection-open reads to decide whether only names are needed
-      (`197`);
+      `190`, `220`, `253`), and for each matcher that selection-open reads to decide whether only names are needed
+      (`196`);
     - in the page reads of a cursor: `project_next` and `cursor_release_to` give dbengine the read operation of
-      `cursor_operation` (`provider.c:537-543`, `556`, `1002`), whose `poll` is `promql_read_poll`
+      `cursor_operation` (`provider.c:536-542`, `555`, `1001`), whose `poll` is `promql_read_poll`
       (`memory.h:148-152`). dbengine polls it when it opens, positions or advances a reader window and when it
       loads a page (`rrdeng_read_operation_poll` in `src/database/engine/demand.c`), not for each point;
-    - before each page acquisition while selection-next freezes the pages of a metric (`metadata.c:482`);
-    - for each 64 KiB part of a read or write of the checkpoint store's backing file (`backing.c:72`), and at each
-      step of the checkpoint store, its binary search included (`checkpoint.c`);
+    - before each page acquisition while selection-next freezes the pages of a metric (`metadata.c:481`);
     - in the metadata loops of selection-next (`promql_metadata_next`): at each pass over hosts and metrics
-      (`metadata.c:698`), when it takes the next host and while it waits for a busy host (`selection_host`, 529 and
-      560), for each metric it examines (391), for each host or chart label it reads (237) and while it loads
-      archived chart labels (411).
+      (`metadata.c:697`), when it takes the next host and while it waits for a busy host (`selection_host`, 528 and
+      559), for each metric it examines (390), for each host or chart label it reads (236) and while it loads
+      archived chart labels (410).
   - Sinks and encoders the engine calls, during a query or a discovery call:
-    - the output sink: for each output point (`output.c:346`), every 1,024 series when its series table grows
-      (201), at each step of merging two series with the same labels (446, 464), and for each series at commit
-      when series were merged (571);
+    - the output sink: for each output point (`output.c:338`), every 1,024 series when its series table grows
+      (193), at each step of merging two series with the same labels (438, 456), and for each series at commit
+      when series were merged (563);
     - the discovery sink: every 1,024 entries when its table grows (`discovery.c:67`) and at each probe of a hash
       collision (102);
     - key encoding (`keys.c:12`, `80`) and the response body (`body.c:76`, `122`, `164`, `182`, `221`): once per
@@ -195,9 +193,9 @@ a median 26% and up to 66%, with identical answers and work.
       also serve the responses outside a query.
   - Outside a query, with the call control of the request:
     - request parsing (`request.c:19`, `44`, `48`, `198`, `215`, `229`, `239`) and the label name of the URL
-      (`api.c:265`);
-    - the metadata endpoint: `promql_metadata_describe` for each host (`metadata.c:642`), each catalogue step
-      (658), while it loads a description (601) and before each description it reports (621); then the sort and
+      (`api.c:262`);
+    - the metadata endpoint: `promql_metadata_describe` for each host (`metadata.c:641`), each catalogue step
+      (657), while it loads a description (600) and before each description it reports (620); then the sort and
       the write of the descriptions (`discovery.c:343`, `360`), after the gzip (423) and in the limit parameters
       (452);
     - `operations.c:44` (timeout) and `56-58` (activation) call `netdata_promql_control_state` directly.

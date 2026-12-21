@@ -3,7 +3,6 @@
 #include "provider-internal.h"
 #include "database/contexts/rrdcontext-internal.h"
 #include "database/rrddim-collection.h"
-#include "daemon/config/netdata-conf-directories.h"
 
 #define REFERENCE_BASE INT64_C(1700002800)
 extern sqlite3 *db_context_meta;
@@ -97,7 +96,7 @@ static int reference_discover(netdata_promql_engine_t *engine, netdata_promql_se
                                REFERENCE_RESULT *result, const char *name, uint64_t rows, uint64_t reads) {
     result->rows = result->pointer_checks = 0;
     PROMQL_PROVIDER_CONTEXT context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid,
-        .backing_directory = netdata_configured_cache_dir, .names_only = result->names_only};
+        .names_only = result->names_only};
     netdata_promql_provider_t provider = promql_provider(&context);
     netdata_promql_output_t output = {.header = {NETDATA_PROMQL_ABI_VERSION, sizeof(output)}, .context = result,
         .begin = reference_begin, .chunk = reference_chunk, .commit = reference_commit, .abort = reference_abort};
