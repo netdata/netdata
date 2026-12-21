@@ -125,12 +125,9 @@ struct ScheduledOutcome<T> {
     seek_on_resume: bool,
 }
 
-enum SeedValue<T> {
-    Projected(ProjectedSeed<T>),
-}
 struct Seed<T> {
     lookup_ms: i64,
-    value: SeedValue<T>,
+    value: ProjectedSeed<T>,
 }
 
 type Selected<T> = Option<(i64, i64, T)>;
@@ -147,32 +144,6 @@ pub(crate) trait ScheduledInput<E> {
     ) -> Result<std::ops::ControlFlow<()>, E>;
 }
 
-struct ObservedInput<'a, S> {
-    series: &'a S,
-}
-
-impl<S: Series, E: From<StorageError> + From<Interrupted>> ScheduledInput<E>
-    for ObservedInput<'_, S>
-{
-    fn walk(
-        self,
-        bounds: TimeBounds,
-        seek: Option<i64>,
-        control: &Control,
-        account: &QueryAccounting,
-        visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, E>,
-    ) -> Result<std::ops::ControlFlow<()>, E> {
-        walk_scheduled_pages(
-            self.series,
-            bounds,
-            seek.map_or(WalkStart::Next, WalkStart::Seek),
-            control,
-            account,
-            visit,
-        )
-    }
-}
-
 impl<S: Series, E: From<StorageError> + From<Interrupted>> ScheduledInput<E> for &S {
     fn walk(
         self,
@@ -182,7 +153,14 @@ impl<S: Series, E: From<StorageError> + From<Interrupted>> ScheduledInput<E> for
         account: &QueryAccounting,
         visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, E>,
     ) -> Result<std::ops::ControlFlow<()>, E> {
-        ObservedInput { series: self }.walk(bounds, seek, control, account, visit)
+        walk_scheduled_pages(
+            self,
+            bounds,
+            seek.map_or(WalkStart::Next, WalkStart::Seek),
+            control,
+            account,
+            visit,
+        )
     }
 }
 
@@ -641,7 +619,7 @@ pub(crate) fn visit_once_with<P: Projector>(
         |_, _| Ok(false),
         seed.map(|(lookup_ms, seed)| Seed {
             lookup_ms,
-            value: SeedValue::Projected(seed),
+            value: seed,
         }),
     )
     .map(|outcome| ProjectedSeed {
@@ -692,40 +670,31 @@ fn scheduled<P: Projector, R: ScheduleRow>(
     let mut initial_seek = None;
     let bounds = if let Some(seed) = seed {
         schedule_row.check(control, false)?;
-        let bounds = match &seed.value {
-            SeedValue::Projected(_) => {
-                if window.first_lookup_ms != window.lookup_ms
-                    || window.delta_ms < 0
-                    || seed.lookup_ms >= window.lookup_ms
-                {
-                    None
-                } else {
-                    seed.lookup_ms.checked_add(1).map(|next| TimeBounds {
-                        start_ms: window.data_bounds.start_ms.max(next),
-                        end_ms: window.data_bounds.end_ms,
-                    })
-                }
-            }
+        let bounds = if window.first_lookup_ms != window.lookup_ms
+            || window.delta_ms < 0
+            || seed.lookup_ms >= window.lookup_ms
+        {
+            None
+        } else {
+            seed.lookup_ms.checked_add(1).map(|next| TimeBounds {
+                start_ms: window.data_bounds.start_ms.max(next),
+                end_ms: window.data_bounds.end_ms,
+            })
         }
         .ok_or(StorageError::Invalid("invalid instant continuation bounds"))?;
         // The completed prior lookup owns the predecessor and its physical pause position.
-        match &seed.value {
-            SeedValue::Projected(state) => {
-                last_time = state.last_time_ms;
-                if state.seek_on_resume {
-                    let lower = lookup_ms.wrapping_sub(window.delta_ms);
-                    if lower > last_time {
-                        schedule_row.check(control, false)?;
-                        schedule_row.work(account, 1);
-                        initial_seek = Some(lower);
-                    }
-                }
+        let state = seed.value;
+        last_time = state.last_time_ms;
+        if state.seek_on_resume {
+            let lower = lookup_ms.wrapping_sub(window.delta_ms);
+            if lower > last_time {
+                schedule_row.check(control, false)?;
+                schedule_row.work(account, 1);
+                initial_seek = Some(lower);
             }
         }
         initial = false;
-        previous = match seed.value {
-            SeedValue::Projected(state) => state.point.map(ResumePoint::into_point),
-        };
+        previous = state.point.map(ResumePoint::into_point);
         if initial_seek.is_some() {
             previous = None;
             projector.clear();
