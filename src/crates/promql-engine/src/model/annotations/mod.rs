@@ -312,12 +312,7 @@ pub(crate) struct AnnotationBuilder {
 // The non-matrix call closure and rangeEval can retain the same special error object.
 pub(crate) struct CallbackAnnotations {
     values: AnnotationBuilder,
-    history: CallbackHistory,
-}
-
-enum CallbackHistory {
-    Live(AccountedVec<bool>),
-    Deferred(AccountedVec<CallbackCount>),
+    counts: AccountedVec<CallbackCount>,
 }
 
 struct CallbackCount {
@@ -328,7 +323,7 @@ impl CallbackAnnotations {
     pub(crate) fn deferred(account: &QueryAccounting) -> Self {
         Self {
             values: AnnotationBuilder::new(account),
-            history: CallbackHistory::Deferred(AccountedVec::new(account, MemoryKind::Workspace)),
+            counts: AccountedVec::new(account, MemoryKind::Workspace),
         }
     }
 
@@ -342,9 +337,7 @@ impl CallbackAnnotations {
         account: &QueryAccounting,
     ) -> Result<(), Interrupted> {
         self.values.merge(local, query, Some(control), account)?;
-        let CallbackHistory::Deferred(counts) = &mut self.history else {
-            unreachable!("streaming callback history")
-        };
+        let counts = &mut self.counts;
         let mut index = 0;
         for entry in &self.values.entries {
             control.check()?;
@@ -375,10 +368,7 @@ impl CallbackAnnotations {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), Interrupted> {
-        let CallbackHistory::Deferred(counts) = &mut self.history else {
-            unreachable!("streaming callback history")
-        };
-        let mut counts = counts.drain(..);
+        let mut counts = self.counts.drain(..);
         for mut entry in self.values.entries.drain(..) {
             if entry.kind == AnnotationKind::HistogramQuantileForcedMonotonicity {
                 let count = counts.next().expect("count for each special warning");
@@ -920,10 +910,7 @@ mod tests {
             callbacks.values.entries.len() < 16,
             "the unchecked prelude must not merge the entire diagnostic roster"
         );
-        let CallbackHistory::Deferred(counts) = &callbacks.history else {
-            unreachable!("streaming callback history")
-        };
-        assert!(counts.is_empty());
+        assert!(callbacks.counts.is_empty());
         drop(callbacks);
         account.snapshot().assert_memory_released();
     }
