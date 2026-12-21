@@ -296,10 +296,10 @@ mod filter_tests {
 
     #[test]
     fn native_variance_keeps_bucket_errors_and_interruptions_after_group_done() {
+        use crate::testing::samples::{Sample, SampleValue};
         use crate::{
             eval::execution::{Engine, EngineOptions, ExecutionError, QueryRequest},
             histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram, Span},
-            model::value::{Sample, SampleValue},
             testing::test_storage::FixtureProvider,
         };
         fn point<const BAD: bool>(index: usize) -> Sample {

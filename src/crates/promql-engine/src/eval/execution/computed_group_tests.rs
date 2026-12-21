@@ -169,7 +169,7 @@ fn mapped_subqueries_match_go_reference_and_open_each_source_once() {
 
 #[test]
 fn scalar_operand_subquery_windows_match_go_reference_with_special_values() {
-    fn sparse(index: usize) -> crate::model::value::Sample {
+    fn sparse(index: usize) -> crate::testing::samples::Sample {
         let value = match index {
             9 => f64::from_bits(crate::model::value::STALE_NAN_BITS),
             16 => f64::from_bits(0x7ff8_0000_0000_0002),
@@ -177,8 +177,8 @@ fn scalar_operand_subquery_windows_match_go_reference_with_special_values() {
             22 => f64::INFINITY,
             _ => index as f64,
         };
-        crate::model::value::Sample {
-            value: crate::model::value::SampleValue::Float(value),
+        crate::testing::samples::Sample {
+            value: crate::testing::samples::SampleValue::Float(value),
             ..crate::testing::test_storage::counter(index)
         }
     }
@@ -235,10 +235,10 @@ fn scalar_operand_subquery_windows_match_go_reference_with_special_values() {
 
 #[test]
 fn fixed_scalar_windows_preserve_name_projection_and_native_fallback() {
-    fn mixed(index: usize) -> crate::model::value::Sample {
+    fn mixed(index: usize) -> crate::testing::samples::Sample {
         let mut sample = crate::testing::test_storage::counter(index);
         if index.is_multiple_of(3) {
-            sample.value = crate::model::value::SampleValue::FloatHistogram(
+            sample.value = crate::testing::samples::SampleValue::FloatHistogram(
                 crate::histogram::FloatHistogram {
                     count: index as f64 + 1.0,
                     sum: index as f64,
@@ -412,11 +412,9 @@ fn mapped_aggregate_source_failure_prevents_publication() {
 
 #[test]
 fn computed_selector_points_preserve_mixed_values_source_clocks_and_logical_statistics() {
-    fn sample(index: usize) -> crate::model::value::Sample {
-        use crate::{
-            histogram::FloatHistogram,
-            model::value::{STALE_NAN_BITS, Sample, SampleValue},
-        };
+    fn sample(index: usize) -> crate::testing::samples::Sample {
+        use crate::testing::samples::{Sample, SampleValue};
+        use crate::{histogram::FloatHistogram, model::value::STALE_NAN_BITS};
         Sample {
             time_ms: index as i64 * 1000 + 137,
             start_time_ms: index as i64 * 1000 - 71,
@@ -476,7 +474,7 @@ fn computed_selector_points_preserve_mixed_values_source_clocks_and_logical_stat
 
 #[test]
 fn completed_windows_materialize_exact_nan_and_zero_bits_for_temporal_sort() {
-    fn point(index: usize) -> crate::model::value::Sample {
+    fn point(index: usize) -> crate::testing::samples::Sample {
         let bits = [
             0x7ff8_0000_0000_0001,
             0x8000_0000_0000_0000,
@@ -484,8 +482,8 @@ fn completed_windows_materialize_exact_nan_and_zero_bits_for_temporal_sort() {
             0x3ff0_0000_0000_0000,
             0x7ff8_0000_0000_0002,
         ][index % 5];
-        crate::model::value::Sample {
-            value: crate::model::value::SampleValue::Float(f64::from_bits(bits)),
+        crate::testing::samples::Sample {
+            value: crate::testing::samples::SampleValue::Float(f64::from_bits(bits)),
             ..crate::testing::test_storage::counter(index)
         }
     }
@@ -579,14 +577,14 @@ fn computed_groups_match_go_reference_across_pages_and_name_modes() {
 
 #[test]
 fn dry_progress_preserves_sparse_stale_windows_and_annotations() {
-    fn sparse(index: usize) -> crate::model::value::Sample {
+    fn sparse(index: usize) -> crate::testing::samples::Sample {
         let value = if matches!(index % 12, 0 | 1 | 2 | 7 | 8) {
             f64::from_bits(crate::model::value::STALE_NAN_BITS)
         } else {
             index as f64
         };
-        crate::model::value::Sample {
-            value: crate::model::value::SampleValue::Float(value),
+        crate::testing::samples::Sample {
+            value: crate::testing::samples::SampleValue::Float(value),
             ..crate::testing::test_storage::counter(index)
         }
     }

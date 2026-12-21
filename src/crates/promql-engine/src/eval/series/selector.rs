@@ -448,11 +448,12 @@ impl<S: SeriesSource> ClockMember<S> {
 mod tests {
     use super::*;
     use crate::eval::series::{Point, Row, checked_point};
+    use crate::testing::samples::{IntegerHistogram, Sample, SampleValue};
     use crate::{
         base::accounting::EngineAccounting,
         eval::series::computed_floats,
-        histogram::{IntegerHistogram, Span},
-        model::value::{STALE_NAN_BITS, Sample, SampleValue, SampleValueRef},
+        histogram::Span,
+        model::value::{STALE_NAN_BITS, SampleValueRef},
         plan::rules::EvaluationError,
         storage::{CursorNext, Interrupted, ProviderResources},
         testing::test_storage::{GeneratedSeries, counter},

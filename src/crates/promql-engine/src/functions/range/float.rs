@@ -367,9 +367,9 @@ mod tests {
             0x3ff1_e353_f7ce_d916
         );
     }
+    use crate::testing::samples::{Sample, SampleValue};
     use crate::{
         base::accounting::{EngineAccounting, MemoryKind},
-        model::value::{Sample, SampleValue},
         testing::test_storage::{GeneratedSeries, counter},
     };
     use crate::{storage::Series, testing::live_window};

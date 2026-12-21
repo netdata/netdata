@@ -5,6 +5,7 @@ use std::{
     io::{self, BufRead, Write},
 };
 
+use netdata_promql_engine::testing::samples::{Sample, SampleValue};
 use netdata_promql_engine::{
     base::accounting::{MemoryKind, QueryObservations},
     eval::execution::{
@@ -15,7 +16,6 @@ use netdata_promql_engine::{
     model::annotations::{Annotations, Severity},
     model::point::Point,
     model::result::{CollectedResult, OwnedValue},
-    model::value::{Sample, SampleValue},
     plan::rules::EvaluationError,
     storage::{
         Control, CursorNext, LabelRef, Provider, ProviderDiagnosticRef, ProviderResources,

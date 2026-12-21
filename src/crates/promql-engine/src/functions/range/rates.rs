@@ -1230,10 +1230,10 @@ impl InstantPoint {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::samples::{Sample, SampleValue};
     use crate::{
         base::accounting::EngineAccounting,
         histogram::{NOT_RESET, Span},
-        model::value::{Sample, SampleValue},
         storage::Series,
         testing::{
             live_window,
@@ -1847,16 +1847,17 @@ mod tests {
         for index in 0..4 {
             let mut sample = native(index);
             if index < 2 {
-                sample.value = SampleValue::IntegerHistogram(crate::histogram::IntegerHistogram {
-                    positive_spans: Some(vec![Span {
-                        offset: 0,
-                        length: 2,
-                    }]),
-                    positive_buckets: Some(vec![index as i64 + 1, index as i64 + 1]),
-                    count: 3 * (index as u64 + 1),
-                    sum: 5.0 * (index as f64 + 1.0),
-                    ..crate::histogram::IntegerHistogram::default()
-                });
+                sample.value =
+                    SampleValue::IntegerHistogram(crate::testing::samples::IntegerHistogram {
+                        positive_spans: Some(vec![Span {
+                            offset: 0,
+                            length: 2,
+                        }]),
+                        positive_buckets: Some(vec![index as i64 + 1, index as i64 + 1]),
+                        count: 3 * (index as u64 + 1),
+                        sum: 5.0 * (index as f64 + 1.0),
+                        ..crate::testing::samples::IntegerHistogram::default()
+                    });
             }
             let (_, owners) = crate::testing::test_storage::observe_sample_owners(
                 &account,

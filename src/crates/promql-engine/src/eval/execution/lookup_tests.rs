@@ -113,11 +113,11 @@ fn registered_float_maps_preserve_vector_shapes_and_nan_membership() {
 
 #[test]
 fn completed_float_map_join_avoids_repeated_operand_reads() {
-    fn point(index: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn point(index: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: (index as i64 + 1) * 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(-(index as f64 + 1.0)),
+            value: crate::testing::samples::SampleValue::Float(-(index as f64 + 1.0)),
         }
     }
     let mut observations = Vec::new();
@@ -230,8 +230,8 @@ fn completed_float_map_join_avoids_repeated_operand_reads() {
 
 #[test]
 fn completed_float_map_join_preserves_sparse_native_membership_and_wrapper_ordinals() {
-    fn point<const MIXED: bool, const ID: usize>(index: usize) -> crate::model::value::Sample {
-        use crate::model::value::{Sample, SampleValue};
+    fn point<const MIXED: bool, const ID: usize>(index: usize) -> crate::testing::samples::Sample {
+        use crate::testing::samples::{Sample, SampleValue};
         let stale = f64::from_bits(crate::model::value::STALE_NAN_BITS);
         let mixed = [
             [-1.0, -4.0, stale],
@@ -274,7 +274,7 @@ fn completed_float_map_join_preserves_sparse_native_membership_and_wrapper_ordin
                 for route in ["left", "right", "both"] {
                     let mut provider = FixtureProvider::new(3, page, 8);
                     provider.filter_selectors = true;
-                    let samples: [fn(usize) -> crate::model::value::Sample; 8] = [
+                    let samples: [fn(usize) -> crate::testing::samples::Sample; 8] = [
                         point::<true, 2>,
                         point::<true, 0>,
                         point::<true, 3>,
@@ -604,11 +604,11 @@ fn nested_set_case(
     padding: usize,
     sparse: bool,
 ) -> QueryObservations {
-    fn point(index: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn point(index: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: (index as i64 + 2) * 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(1.0),
+            value: crate::testing::samples::SampleValue::Float(1.0),
         }
     }
     let engine = Engine::default();
@@ -810,11 +810,11 @@ fn single_tick_set_operators_preserve_complete_paged_results() {
 
 #[test]
 fn instant_histogram_set_replay_avoids_repeated_full_discovery() {
-    fn point<const VALUE: u64>(_: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn point<const VALUE: u64>(_: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: 4000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(VALUE as f64),
+            value: crate::testing::samples::SampleValue::Float(VALUE as f64),
         }
     }
     let buckets = "label_replace(fixture_http{netdata_dimension_id=\"gauge\"},\"le\",\"1\",\"netdata_dimension_id\",\"gauge\") or label_replace(fixture_http{netdata_dimension_id=\"gauge\"},\"le\",\"+Inf\",\"netdata_dimension_id\",\"gauge\")";
@@ -922,11 +922,13 @@ fn instant_histogram_set_replay_avoids_repeated_full_discovery() {
 
 #[test]
 fn ordinary_histogram_contributors_bound_unrelated_groups() {
-    fn point<const INCREMENT: u64>(index: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn point<const INCREMENT: u64>(index: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: (index as i64 + 1) * 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float((INCREMENT * (index as u64 + 1)) as f64),
+            value: crate::testing::samples::SampleValue::Float(
+                (INCREMENT * (index as u64 + 1)) as f64,
+            ),
         }
     }
     let child = "sum by(job,le)(rate(request_duration_seconds_bucket[3s]))";
@@ -1027,11 +1029,13 @@ fn ordinary_histogram_contributors_bound_unrelated_groups() {
 
 #[test]
 fn ordered_literal_histograms_do_not_restart_for_every_group() {
-    fn point<const INCREMENT: u64>(index: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn point<const INCREMENT: u64>(index: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: (index as i64 + 1) * 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float((INCREMENT * (index as u64 + 1)) as f64),
+            value: crate::testing::samples::SampleValue::Float(
+                (INCREMENT * (index as u64 + 1)) as f64,
+            ),
         }
     }
     let child = "sum by(job,le)(rate(request_duration_seconds_bucket[3s]))";
@@ -1842,9 +1846,9 @@ fn instant_root_numeric_fold_avoids_a_second_complete_quantile_scan() {
 
 #[test]
 fn instant_root_numeric_fold_bounds_reads_of_the_dropped_native_series() {
-    fn histogram(index: usize) -> crate::model::value::Sample {
+    fn histogram(index: usize) -> crate::testing::samples::Sample {
         let mut sample = crate::testing::test_storage::counter(index);
-        sample.value = crate::model::value::SampleValue::FloatHistogram(Default::default());
+        sample.value = crate::testing::samples::SampleValue::FloatHistogram(Default::default());
         sample
     }
     for page_size in [1, 17, 1024] {
@@ -1981,14 +1985,14 @@ fn instant_root_numeric_fold_keeps_raw_memory_independent_of_history() {
 }
 
 fn grouped_join_work(expression: &str, page_size: usize, reversed: bool) -> u64 {
-    fn point<const MEMBER: usize>(index: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn point<const MEMBER: usize>(index: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: (index as i64 + 1) * 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(((MEMBER + 1) * (index + 1)) as f64),
+            value: crate::testing::samples::SampleValue::Float(((MEMBER + 1) * (index + 1)) as f64),
         }
     }
-    let generators: [fn(usize) -> crate::model::value::Sample; 4] =
+    let generators: [fn(usize) -> crate::testing::samples::Sample; 4] =
         [point::<0>, point::<1>, point::<2>, point::<3>];
     let mut provider = FixtureProvider::new(2, page_size, 64);
     provider.filter_selectors = true;
@@ -2344,12 +2348,12 @@ fn per_series_fold_joins_avoid_repeating_full_child_discovery() {
 
 #[test]
 fn direct_rate_join_preserves_membership_order_and_mixed_operands() {
-    fn point<const LEFT: bool, const ID: usize>(index: usize) -> crate::model::value::Sample {
+    fn point<const LEFT: bool, const ID: usize>(index: usize) -> crate::testing::samples::Sample {
         let missing = index == 2 && ((LEFT && ID == 0) || (!LEFT && ID == 1));
-        crate::model::value::Sample {
+        crate::testing::samples::Sample {
             time_ms: (index as i64 + 1) * 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(if missing {
+            value: crate::testing::samples::SampleValue::Float(if missing {
                 f64::from_bits(crate::model::value::STALE_NAN_BITS)
             } else {
                 (index as f64 + 1.0) * if LEFT { (1usize << ID) as f64 } else { 1.0 }
@@ -2403,7 +2407,7 @@ fn direct_rate_join_preserves_membership_order_and_mixed_operands() {
             for (expression, expected) in &cases {
                 let mut provider = FixtureProvider::new(5, page_size, 6);
                 provider.filter_selectors = true;
-                let samples: [fn(usize) -> crate::model::value::Sample; 6] = [
+                let samples: [fn(usize) -> crate::testing::samples::Sample; 6] = [
                     point::<true, 0>,
                     point::<true, 1>,
                     point::<true, 2>,
@@ -2499,11 +2503,11 @@ fn direct_rate_join_preserves_membership_order_and_mixed_operands() {
 
 #[test]
 fn unique_root_binary_replay_fetches_linear_samples() {
-    fn point(_: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn point(_: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: 0,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(1.0),
+            value: crate::testing::samples::SampleValue::Float(1.0),
         }
     }
     let mut reads = Vec::new();
@@ -2581,14 +2585,14 @@ fn unique_root_binary_replay_fetches_linear_samples() {
 
 #[test]
 fn unique_root_binary_replay_preserves_changing_membership_and_operand_positions() {
-    fn point<const RIGHT: bool, const ID: usize>(index: usize) -> crate::model::value::Sample {
+    fn point<const RIGHT: bool, const ID: usize>(index: usize) -> crate::testing::samples::Sample {
         let stale = f64::from_bits(crate::model::value::STALE_NAN_BITS);
         let left = [[1.0, 4.0, stale], [10.0, stale, 9.0], [10.0, 30.0, 5.0]];
         let right = [[2.0, 3.0, stale], [2.0, 2.0, 8.0], [20.0, 20.0, stale]];
-        crate::model::value::Sample {
+        crate::testing::samples::Sample {
             time_ms: (index as i64 + 1) * 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(if RIGHT {
+            value: crate::testing::samples::SampleValue::Float(if RIGHT {
                 right[ID][index]
             } else {
                 left[ID][index]
@@ -2626,7 +2630,7 @@ fn unique_root_binary_replay_preserves_changing_membership_and_operand_positions
             for (expression, expected) in &cases {
                 let mut provider = FixtureProvider::new(3, page_size, 6);
                 provider.filter_selectors = true;
-                let samples: [fn(usize) -> crate::model::value::Sample; 6] = [
+                let samples: [fn(usize) -> crate::testing::samples::Sample; 6] = [
                     point::<false, 0>,
                     point::<false, 1>,
                     point::<false, 2>,
@@ -2958,10 +2962,10 @@ impl OutputSink for OutputIdSink<'_> {
 
 #[test]
 fn output_identity_generic_callbacks_keep_first_productive_ids() {
-    fn late(index: usize) -> crate::model::value::Sample {
+    fn late(index: usize) -> crate::testing::samples::Sample {
         let mut sample = crate::testing::test_storage::counter(index);
         if index < 2 {
-            sample.value = crate::model::value::SampleValue::Float(f64::from_bits(
+            sample.value = crate::testing::samples::SampleValue::Float(f64::from_bits(
                 crate::model::value::STALE_NAN_BITS,
             ));
         }
@@ -3090,7 +3094,8 @@ fn output_identity_callback_error_or_cancel_aborts_and_allows_fresh_reuse() {
 
 #[test]
 fn output_identity_full_hash_alias_after_growth_keeps_distinct_labels() {
-    use crate::model::value::{STALE_NAN_BITS, Sample, SampleValue};
+    use crate::model::value::STALE_NAN_BITS;
+    use crate::testing::samples::{Sample, SampleValue};
     fn first(index: usize) -> Sample {
         Sample {
             time_ms: (index as i64 + 1) * 1000,

@@ -300,10 +300,9 @@ pub(crate) fn configure(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::samples::{Sample, SampleValue};
     use crate::{
-        base::accounting::EngineAccounting,
-        histogram::FloatHistogram,
-        model::value::{STALE_NAN_BITS, Sample, SampleValue},
+        base::accounting::EngineAccounting, histogram::FloatHistogram, model::value::STALE_NAN_BITS,
     };
 
     fn histogram(time_ms: i64, count: f64, hint: u8) -> Sample {

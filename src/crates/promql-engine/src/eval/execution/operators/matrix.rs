@@ -299,9 +299,10 @@ fn emit_point(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::samples::{IntegerHistogram, Sample, SampleValue};
     use crate::{
-        histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram, IntegerHistogram, Span},
-        model::value::{STALE_NAN_BITS, Sample, SampleValue},
+        histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram, Span},
+        model::value::STALE_NAN_BITS,
         plan::time::{PreciseQueryRequest, Timestamp},
         testing::test_storage::FixtureProvider,
     };

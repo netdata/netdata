@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
+use crate::testing::samples::IntegerHistogram;
 use crate::{
     base::accounting::{EngineAccounting, MemoryObservation},
-    histogram::{FloatHistogram, IntegerHistogram, Span},
+    histogram::{FloatHistogram, Span},
     model::result::{OutputChunk, OutputError, OutputSink},
     model::value::{SampleRef, SampleValueRef},
     storage::{Control, LabelRef},

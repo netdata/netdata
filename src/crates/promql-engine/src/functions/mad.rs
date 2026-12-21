@@ -220,10 +220,11 @@ impl Step {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::samples::{Sample, SampleValue};
     use crate::{
         base::accounting::{EngineAccounting, MemoryKind},
         histogram::FloatHistogram,
-        model::value::{STALE_NAN_BITS, Sample, SampleValue},
+        model::value::STALE_NAN_BITS,
         storage::{Interrupted, Series, TimeBounds},
         testing::{
             live_window,

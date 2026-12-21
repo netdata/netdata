@@ -1618,10 +1618,10 @@ mod tests {
         assert_eq!(account.snapshot().statistics.samples.peak_samples, 0);
         assert_eq!(account.current_samples(), 0);
     }
+    use crate::testing::samples::{Sample, SampleValue};
     use crate::{
         base::accounting::{EngineAccounting, MemoryKind},
         histogram::{FloatHistogram, Span},
-        model::value::{Sample, SampleValue},
         storage::{Series, TimeBounds},
         testing::{
             live_window,

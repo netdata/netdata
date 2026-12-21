@@ -373,7 +373,7 @@ mod tests {
                 labels: OwnedLabels::new(&account, MemoryKind::Workspace),
             };
             let mut group = Group::new(&descriptor, 0);
-            let input = crate::histogram::IntegerHistogram {
+            let input = crate::testing::samples::IntegerHistogram {
                 count: 160,
                 sum: 160.0,
                 positive_spans: Some(vec![Span {

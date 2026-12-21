@@ -27,10 +27,10 @@ pub(crate) fn window_value(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::samples::{Sample, SampleValue};
     use crate::{
         functions::range::rolling::first_window_tick,
         histogram::{FloatHistogram, Span},
-        model::value::{Sample, SampleValue},
     };
 
     // A point is projected at the first evaluation that admits it, as the streaming

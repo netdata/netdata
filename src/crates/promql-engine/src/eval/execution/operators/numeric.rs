@@ -581,11 +581,11 @@ pub(super) fn finish_window(
 mod tests {
     use super::*;
     use crate::eval::series::{Row, checked_point};
+    use crate::testing::samples::{Sample, SampleValue};
     use crate::{
         histogram::FloatHistogram,
         model::annotations::AnnotationKind,
         model::result::OwnedValue,
-        model::value::{Sample, SampleValue},
         storage::{CursorNext, Interrupted, ProviderResources},
         testing::test_storage::GeneratedSeries,
     };

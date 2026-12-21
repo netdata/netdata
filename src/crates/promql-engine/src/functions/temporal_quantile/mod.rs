@@ -324,11 +324,12 @@ impl Step {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::samples::{Sample, SampleValue};
     use crate::{
         base::accounting::{EngineAccounting, MemoryKind},
         eval::execution::{Engine, EngineOptions, ExecutionError, QueryRequest},
         histogram::FloatHistogram,
-        model::value::{STALE_NAN_BITS, Sample, SampleValue},
+        model::value::STALE_NAN_BITS,
         plan::rules::EvaluationError,
         storage::Interrupted,
         testing::test_storage::{FixtureProvider, counter},

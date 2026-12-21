@@ -358,10 +358,10 @@ fn range_info_preserves_selection_warning_order_with_an_empty_info_roster() {
         for (expr, qualifying_base) in [("info(m + 1)", true), ("info(missing)", false)] {
             let mut source = Source::new();
             source.data.series[1].labels[0].1 = b"m".to_vec();
-            source.data.series[1].source.sample = |index| crate::model::value::Sample {
+            source.data.series[1].source.sample = |index| crate::testing::samples::Sample {
                 time_ms: (index as i64 + 1) * 1000,
                 start_time_ms: 0,
-                value: crate::model::value::SampleValue::FloatHistogram(Default::default()),
+                value: crate::testing::samples::SampleValue::FloatHistogram(Default::default()),
             };
             source.notes.push((1, Severity::Warning, raw.to_vec()));
             let query = engine.compile(expr.as_bytes(), options, &control).unwrap();

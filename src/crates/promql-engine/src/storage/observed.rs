@@ -488,9 +488,9 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection, V: VectorCursor> Drop
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::samples::{Sample, SampleValue};
     use crate::{
         base::accounting::{EngineAccounting, MemoryKind},
-        model::value::{Sample, SampleValue},
         storage::Provider,
     };
     use std::{cell::Cell, rc::Rc, sync::OnceLock};

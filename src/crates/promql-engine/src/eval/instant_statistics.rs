@@ -154,10 +154,11 @@ fn owned(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::samples::{Sample, SampleValue};
     use crate::{
         base::accounting::EngineAccounting,
         histogram::{COUNTER_RESET, FloatHistogram, NOT_RESET},
-        model::value::{STALE_NAN_BITS, Sample, SampleValue},
+        model::value::STALE_NAN_BITS,
         storage::TimeBounds,
         testing::test_storage::{GeneratedSeries, counter},
     };

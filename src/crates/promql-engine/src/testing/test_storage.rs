@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+use crate::testing::samples::{Sample, SampleValue};
 use crate::{
     base::accounting::{AccountedVec, AllocationContext, MemoryKind, QueryAccounting},
     frontend::ast::Matcher,
     model::point::Point,
-    model::value::{Sample, SampleValue},
     storage::{
         Control, CursorNext, LabelRef, ProviderResources, Series, StorageError, TimeBounds,
         VectorCursor, matches_checked,

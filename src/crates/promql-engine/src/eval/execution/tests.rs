@@ -3,18 +3,18 @@ use super::*;
 use crate::{model::result::OwnedValue, testing::test_storage::FixtureProvider};
 use std::sync::atomic::Ordering;
 
-fn descending_literal_sample(index: usize) -> crate::model::value::Sample {
-    crate::model::value::Sample {
-        value: crate::model::value::SampleValue::Float(4.0 - index as f64),
+fn descending_literal_sample(index: usize) -> crate::testing::samples::Sample {
+    crate::testing::samples::Sample {
+        value: crate::testing::samples::SampleValue::Float(4.0 - index as f64),
         ..crate::testing::test_storage::counter(index)
     }
 }
 
 #[test]
 fn literal_filters_on_rates_keep_matches_and_read_each_point_once() {
-    fn constant(index: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
-            value: crate::model::value::SampleValue::Float(5.0),
+    fn constant(index: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
+            value: crate::testing::samples::SampleValue::Float(5.0),
             ..crate::testing::test_storage::counter(index)
         }
     }
@@ -786,11 +786,11 @@ fn literal_rate_preparation_keeps_late_input_errors_before_duplicates() {
         }
     }
 
-    fn reset_error_sample(index: usize) -> crate::model::value::Sample {
+    fn reset_error_sample(index: usize) -> crate::testing::samples::Sample {
         use crate::histogram::{FloatHistogram, Span};
         let mut sample = crate::testing::test_storage::counter(index);
         if index < 2 {
-            sample.value = crate::model::value::SampleValue::FloatHistogram(FloatHistogram {
+            sample.value = crate::testing::samples::SampleValue::FloatHistogram(FloatHistogram {
                 schema: if index == 0 { 0 } else { i32::MIN },
                 count: 1.0,
                 sum: 1.0,
@@ -867,9 +867,9 @@ fn literal_rate_preparation_keeps_late_input_errors_before_duplicates() {
 
 #[test]
 fn derived_float_completion_avoids_nested_restarts_after_complete_results() {
-    fn one(index: usize) -> crate::model::value::Sample {
+    fn one(index: usize) -> crate::testing::samples::Sample {
         let mut sample = crate::testing::test_storage::counter(index);
-        sample.value = crate::model::value::SampleValue::Float(1.0);
+        sample.value = crate::testing::samples::SampleValue::Float(1.0);
         sample
     }
     let mut measured = Vec::new();
@@ -1362,9 +1362,9 @@ fn earlier_projected_member_terminal_error_precedes_later_open_or_read() {
 
 #[test]
 fn failed_statistics_preserve_info_float_admission_before_histogram_error() {
-    fn histogram(index: usize) -> crate::model::value::Sample {
+    fn histogram(index: usize) -> crate::testing::samples::Sample {
         let mut sample = crate::testing::test_storage::counter(index);
-        sample.value = crate::model::value::SampleValue::FloatHistogram(Default::default());
+        sample.value = crate::testing::samples::SampleValue::FloatHistogram(Default::default());
         sample
     }
     for page in [1, 17, 1024] {
@@ -1572,11 +1572,11 @@ fn raw_matrix_output_statistics_charge_only_the_current_owned_point() {
 
 #[test]
 fn matrix_copy_phase_keeps_exact_native_irate_operands_and_overlap() {
-    fn exact(index: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn exact(index: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: [500, 2000][index],
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::FloatHistogram(
+            value: crate::testing::samples::SampleValue::FloatHistogram(
                 crate::histogram::FloatHistogram {
                     schema: crate::histogram::CUSTOM_BUCKETS_SCHEMA,
                     count: 1.0,
@@ -1605,7 +1605,7 @@ fn matrix_copy_phase_keeps_exact_native_irate_operands_and_overlap() {
             ),
         }
     }
-    fn buffered(index: usize) -> crate::model::value::Sample {
+    fn buffered(index: usize) -> crate::testing::samples::Sample {
         let mut sample = exact(index);
         sample.time_ms = [500, 1500][index];
         sample
@@ -1613,7 +1613,7 @@ fn matrix_copy_phase_keeps_exact_native_irate_operands_and_overlap() {
     for page in [1, 17, 1024] {
         for (sample, expected) in [
             (
-                exact as fn(usize) -> crate::model::value::Sample,
+                exact as fn(usize) -> crate::testing::samples::Sample,
                 0x3fe5_5555_5555_5555,
             ),
             (buffered, 0),
@@ -1698,11 +1698,11 @@ fn matrix_copy_phase_keeps_exact_native_irate_operands_and_overlap() {
 
 #[test]
 fn unvisited_native_statistics_preserve_reached_bounds_errors_and_query_reuse() {
-    fn malformed(index: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn malformed(index: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: 1000 + index as i64 * 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::FloatHistogram(
+            value: crate::testing::samples::SampleValue::FloatHistogram(
                 crate::histogram::FloatHistogram {
                     schema: crate::histogram::CUSTOM_BUCKETS_SCHEMA,
                     count: 3.0 + index as f64,
@@ -1723,11 +1723,11 @@ fn unvisited_native_statistics_preserve_reached_bounds_errors_and_query_reuse() 
             ),
         }
     }
-    fn body(index: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn body(index: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: index as i64 * 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(11.0 + index as f64),
+            value: crate::testing::samples::SampleValue::Float(11.0 + index as f64),
         }
     }
     for page in [1, 17, 1024] {
@@ -1971,10 +1971,8 @@ fn generic_matrix_argument_discards_long_history_and_preserves_late_errors() {
 
 #[test]
 fn averaged_nan_payload_preserves_composed_histogram_comparison() {
-    use crate::{
-        histogram::FloatHistogram,
-        model::value::{Sample, SampleValue},
-    };
+    use crate::histogram::FloatHistogram;
+    use crate::testing::samples::{Sample, SampleValue};
     fn nan<const BITS: u64>(_: usize) -> Sample {
         Sample {
             time_ms: 900,
@@ -2338,10 +2336,8 @@ fn start_options(delayed: bool, enabled: bool) -> EngineOptions {
 #[test]
 fn start_timestamp_preserves_raw_start_time_and_independent_flags() {
     // Pinned functions.go:1920-1946 casts the start timestamp before division, including zero.
-    use crate::{
-        histogram::{FloatHistogram, IntegerHistogram},
-        model::value::{STALE_NAN_BITS, Sample, SampleValue},
-    };
+    use crate::testing::samples::{IntegerHistogram, Sample, SampleValue};
+    use crate::{histogram::FloatHistogram, model::value::STALE_NAN_BITS};
     fn float<const START: i64>(_: usize) -> Sample {
         Sample {
             time_ms: 1000,
@@ -2445,11 +2441,11 @@ fn start_timestamp_preserves_raw_start_time_and_independent_flags() {
 
 #[test]
 fn start_timestamp_distinguishes_raw_fixed_and_derived_clocks() {
-    fn sample(index: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn sample(index: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: [1000, 3000][index],
             start_time_ms: [100, 2500][index],
-            value: crate::model::value::SampleValue::Float(2.0),
+            value: crate::testing::samples::SampleValue::Float(2.0),
         }
     }
     type Times = &'static [(i64, f64)];
@@ -2723,7 +2719,7 @@ fn absent_infers_labels_with_source_matcher_history() {
 
 #[test]
 fn absent_label_inference_respects_visited_argument_edges() {
-    use crate::model::value::{Sample, SampleValue};
+    use crate::testing::samples::{Sample, SampleValue};
     fn point(index: usize, value: f64) -> Sample {
         Sample {
             time_ms: (index as i64 + 1) * 1000,
@@ -2846,10 +2842,8 @@ fn absent_label_inference_respects_visited_argument_edges() {
 
 #[test]
 fn absent_counts_every_nonstale_kind_and_exhausts_its_child() {
-    use crate::{
-        histogram::FloatHistogram,
-        model::value::{STALE_NAN_BITS, Sample, SampleValue},
-    };
+    use crate::testing::samples::{Sample, SampleValue};
+    use crate::{histogram::FloatHistogram, model::value::STALE_NAN_BITS};
     fn zero(_: usize) -> Sample {
         Sample {
             time_ms: 1000,
@@ -2940,10 +2934,10 @@ fn absent_counts_every_nonstale_kind_and_exhausts_its_child() {
 
 #[test]
 fn absent_range_checks_all_input_ordinals_at_each_step() {
-    fn early(_: usize) -> crate::model::value::Sample {
+    fn early(_: usize) -> crate::testing::samples::Sample {
         crate::testing::test_storage::counter(0)
     }
-    fn late(_: usize) -> crate::model::value::Sample {
+    fn late(_: usize) -> crate::testing::samples::Sample {
         crate::testing::test_storage::counter(2)
     }
     for page_size in [1, 17, 1024] {
@@ -3013,10 +3007,8 @@ fn absent_range_checks_all_input_ordinals_at_each_step() {
 
 #[test]
 fn absent_over_time_combines_windows_and_infers_labels() {
-    use crate::{
-        histogram::FloatHistogram,
-        model::value::{STALE_NAN_BITS, Sample, SampleValue},
-    };
+    use crate::testing::samples::{Sample, SampleValue};
+    use crate::{histogram::FloatHistogram, model::value::STALE_NAN_BITS};
     fn early(_: usize) -> Sample {
         crate::testing::test_storage::counter(0)
     }
@@ -3227,10 +3219,8 @@ fn absent_over_time_replays_long_raw_windows_without_retaining_history() {
 
 #[test]
 fn fractional_rate_offset_does_not_cross_the_source_alert_threshold() {
-    use crate::{
-        histogram::{FloatHistogram, Span},
-        model::value::{Sample, SampleValue},
-    };
+    use crate::histogram::{FloatHistogram, Span};
+    use crate::testing::samples::{Sample, SampleValue};
     fn sample(index: usize) -> Sample {
         Sample {
             time_ms: 500 + index as i64 * 1000,
@@ -3316,7 +3306,7 @@ fn fractional_rate_offset_does_not_cross_the_source_alert_threshold() {
 
 #[test]
 fn fixed_fractional_offsets_preserve_scan_and_original_storage_bounds() {
-    use crate::model::value::{Sample, SampleValue};
+    use crate::testing::samples::{Sample, SampleValue};
     fn sample(index: usize) -> Sample {
         Sample {
             time_ms: [5999, 6000, 6001, 6500, 8500, 9999, 10000][index],
@@ -3529,11 +3519,11 @@ fn root_activation_keeps_empty_bounds_and_division_before_child_errors() {
 #[test]
 fn range_parameter_exhaustion_uses_completed_scalar_length() {
     // Pinned engine.go:2239-2245 evaluates the scalar once; 2351-2359 indexes its second tick.
-    fn singleton(_: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn singleton(_: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: 0,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(2.0),
+            value: crate::testing::samples::SampleValue::Float(2.0),
         }
     }
     for page in [1, 17, 1024] {
@@ -3596,7 +3586,7 @@ fn default_subquery_interval_requires_positive_milliseconds() {
 
 #[test]
 fn sort_preserves_owned_and_parent_input_order() {
-    use crate::model::value::{Sample, SampleValue};
+    use crate::testing::samples::{Sample, SampleValue};
     fn negative(_: usize) -> Sample {
         Sample {
             time_ms: 0,
@@ -3672,7 +3662,9 @@ fn sort_preserves_owned_and_parent_input_order() {
 }
 
 fn ranking_winner_subset_provider(bottom: bool, page: usize) -> FixtureProvider {
-    fn sample<const ROW: usize, const BOTTOM: bool>(index: usize) -> crate::model::value::Sample {
+    fn sample<const ROW: usize, const BOTTOM: bool>(
+        index: usize,
+    ) -> crate::testing::samples::Sample {
         let winner = match index {
             0 => ROW == 2 || ROW == 5,
             1 => ROW == 1 || ROW == 5,
@@ -3683,10 +3675,10 @@ fn ranking_winner_subset_provider(bottom: bool, page: usize) -> FixtureProvider 
         } else {
             0.0
         };
-        crate::model::value::Sample {
+        crate::testing::samples::Sample {
             time_ms: (index as i64 + 1) * 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(if BOTTOM {
+            value: crate::testing::samples::SampleValue::Float(if BOTTOM {
                 -magnitude
             } else {
                 magnitude
@@ -3695,7 +3687,7 @@ fn ranking_winner_subset_provider(bottom: bool, page: usize) -> FixtureProvider 
     }
     fn provider<const BOTTOM: bool>(page: usize) -> FixtureProvider {
         let mut result = FixtureProvider::new(3, page, 6);
-        let samples: [fn(usize) -> crate::model::value::Sample; 6] = [
+        let samples: [fn(usize) -> crate::testing::samples::Sample; 6] = [
             sample::<0, BOTTOM>,
             sample::<1, BOTTOM>,
             sample::<2, BOTTOM>,
@@ -3958,10 +3950,10 @@ fn mapped_ranking_range_avoids_repeated_completed_winner_reads() {
                     let mut input = FixtureProvider::new(3, page, count);
                     for series in &mut input.series {
                         series.source.counters = Default::default();
-                        series.source.sample = |index| crate::model::value::Sample {
+                        series.source.sample = |index| crate::testing::samples::Sample {
                             time_ms: (index as i64 + 1) * 1000,
                             start_time_ms: 0,
-                            value: crate::model::value::SampleValue::Float(1.0),
+                            value: crate::testing::samples::SampleValue::Float(1.0),
                         };
                     }
                     input.series.reverse();
@@ -4216,10 +4208,10 @@ fn nested_sort_range_avoids_repeated_permutation_prefixes() {
                 let mut input = FixtureProvider::new(3, page, count);
                 for series in &mut input.series {
                     series.source.counters = Default::default();
-                    series.source.sample = |index| crate::model::value::Sample {
+                    series.source.sample = |index| crate::testing::samples::Sample {
                         time_ms: (index as i64 + 1) * 1000,
                         start_time_ms: 0,
-                        value: crate::model::value::SampleValue::Float(1.0),
+                        value: crate::testing::samples::SampleValue::Float(1.0),
                     };
                 }
                 input.series.reverse();
@@ -4349,10 +4341,10 @@ fn composed_float_map_join_avoids_repeated_all_row_reads() {
                         ),
                     ];
                     series.source.counters = Default::default();
-                    series.source.sample = |index| crate::model::value::Sample {
+                    series.source.sample = |index| crate::testing::samples::Sample {
                         time_ms: (index as i64 + 1) * 1000,
                         start_time_ms: 0,
-                        value: crate::model::value::SampleValue::Float(1.0),
+                        value: crate::testing::samples::SampleValue::Float(1.0),
                     };
                 }
                 input.series.reverse();
@@ -4431,11 +4423,11 @@ fn composed_float_map_join_avoids_repeated_all_row_reads() {
 
 #[test]
 fn grouped_float_joins_keep_results_without_repeated_all_row_reads() {
-    fn point<const BASE: u32, const STEP: u32>(index: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn point<const BASE: u32, const STEP: u32>(index: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: (index as i64 + 1) * 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(
+            value: crate::testing::samples::SampleValue::Float(
                 f64::from(BASE) + index as f64 * f64::from(STEP),
             ),
         }
@@ -4545,12 +4537,14 @@ fn grouped_float_joins_keep_results_without_repeated_all_row_reads() {
 }
 
 fn local_grouped_operand_provider(page: usize, groups: usize) -> FixtureProvider {
-    fn point<const SCALE: u32, const QUADRATIC: bool>(index: usize) -> crate::model::value::Sample {
+    fn point<const SCALE: u32, const QUADRATIC: bool>(
+        index: usize,
+    ) -> crate::testing::samples::Sample {
         let tick = (index + 1) as f64;
-        crate::model::value::Sample {
+        crate::testing::samples::Sample {
             time_ms: (index as i64 + 1) * 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(
+            value: crate::testing::samples::SampleValue::Float(
                 f64::from(SCALE) * (100.0 + if QUADRATIC { tick * tick } else { tick }),
             ),
         }
@@ -5318,18 +5312,18 @@ fn check_completed_single_group_read_phases(scalar: bool, literal_left: Option<b
             let mut provider = float_map_join_provider(page);
             for (position, series) in provider.series.iter_mut().enumerate() {
                 series.source.sample = if position < 4 {
-                    |index| crate::model::value::Sample {
+                    |index| crate::testing::samples::Sample {
                         time_ms: (index as i64 + 1) * 1000,
                         start_time_ms: 0,
-                        value: crate::model::value::SampleValue::Float(
+                        value: crate::testing::samples::SampleValue::Float(
                             ((index + 1) * (index + 1)) as f64,
                         ),
                     }
                 } else {
-                    |index| crate::model::value::Sample {
+                    |index| crate::testing::samples::Sample {
                         time_ms: (index as i64 + 1) * 1000,
                         start_time_ms: 0,
-                        value: crate::model::value::SampleValue::Float((index + 1) as f64),
+                        value: crate::testing::samples::SampleValue::Float((index + 1) as f64),
                     }
                 };
             }
@@ -5368,12 +5362,12 @@ fn check_completed_single_group_read_phases(scalar: bool, literal_left: Option<b
 
 #[test]
 fn empty_group_owners_keep_productive_singleton_joins_and_later_rows() {
-    fn late(index: usize) -> crate::model::value::Sample {
+    fn late(index: usize) -> crate::testing::samples::Sample {
         let tick = (index + 1) as f64;
-        crate::model::value::Sample {
+        crate::testing::samples::Sample {
             time_ms: (index as i64 + 1) * 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(if index < 2 {
+            value: crate::testing::samples::SampleValue::Float(if index < 2 {
                 f64::from_bits(0x7ff0_0000_0000_0002)
             } else {
                 100.0 + tick * tick
@@ -5774,11 +5768,13 @@ fn selection_grouped_inputs_keep_nested_parameter_clock_and_error_order() {
 }
 
 fn ordered_binary_provider(page: usize, count: usize) -> FixtureProvider {
-    fn point<const SCALE: u32>(index: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn point<const SCALE: u32>(index: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: (index as i64 + 1) * 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float((index + 1) as f64 * f64::from(SCALE)),
+            value: crate::testing::samples::SampleValue::Float(
+                (index + 1) as f64 * f64::from(SCALE),
+            ),
         }
     }
     let mut provider = FixtureProvider::new(3, page, count * 2);
@@ -5828,17 +5824,19 @@ fn grouped_ratio_provider(page: usize, groups: usize) -> FixtureProvider {
 }
 
 fn grouped_histogram_provider(page: usize, groups: usize) -> FixtureProvider {
-    fn point<const BUCKET: bool, const SCALE: u32>(index: usize) -> crate::model::value::Sample {
+    fn point<const BUCKET: bool, const SCALE: u32>(
+        index: usize,
+    ) -> crate::testing::samples::Sample {
         let tick = index + 1;
         let value = if BUCKET {
             tick.min(8) * 70 + tick.saturating_sub(8) * 40
         } else {
             tick * 100
         };
-        crate::model::value::Sample {
+        crate::testing::samples::Sample {
             time_ms: tick as i64 * 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(value as f64 * f64::from(SCALE)),
+            value: crate::testing::samples::SampleValue::Float(value as f64 * f64::from(SCALE)),
         }
     }
     let mut provider = FixtureProvider::new(16, page, groups * 4);
@@ -5972,9 +5970,9 @@ fn grouped_selector_clocks_results() {
 
 #[test]
 fn nested_grouped_clocks_unequal_members() {
-    fn point(index: usize) -> crate::model::value::Sample {
+    fn point(index: usize) -> crate::testing::samples::Sample {
         let mut sample = crate::testing::test_storage::counter(index);
-        sample.value = crate::model::value::SampleValue::Float((index + 1) as f64);
+        sample.value = crate::testing::samples::SampleValue::Float((index + 1) as f64);
         sample
     }
     for page in [1, 17, 1024] {
@@ -8442,11 +8440,11 @@ fn ordered_binary_consumers_check_complete_results_before_bounded_reads() {
 
 #[test]
 fn root_delayed_join_keeps_simultaneous_and_disjoint_name_aliases() {
-    fn disjoint<const LEFT: bool>(index: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn disjoint<const LEFT: bool>(index: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: (index as i64 + 1) * 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(if (index != 1) == LEFT {
+            value: crate::testing::samples::SampleValue::Float(if (index != 1) == LEFT {
                 (index + 1) as f64
             } else {
                 f64::from_bits(crate::model::value::STALE_NAN_BITS)
@@ -8694,10 +8692,10 @@ fn float_map_join_provider(page: usize) -> FixtureProvider {
 fn float_map_join_unit_provider(page: usize) -> FixtureProvider {
     let mut provider = float_map_join_provider(page);
     for series in &mut provider.series {
-        series.source.sample = |index| crate::model::value::Sample {
+        series.source.sample = |index| crate::testing::samples::Sample {
             time_ms: (index as i64 + 1) * 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(1.0),
+            value: crate::testing::samples::SampleValue::Float(1.0),
         };
     }
     provider
@@ -9471,10 +9469,10 @@ fn completed_float_map_join_preserves_cold_pair_and_warm_selected_failures() {
                         row.labels.push((b"source".to_vec(), source));
                         if native && ((index < 4 && left_wrapped) || (index >= 4 && right_wrapped))
                         {
-                            row.source.sample = |index| crate::model::value::Sample {
+                            row.source.sample = |index| crate::testing::samples::Sample {
                                 time_ms: (index as i64 + 1) * 1000,
                                 start_time_ms: 0,
-                                value: crate::model::value::SampleValue::FloatHistogram(
+                                value: crate::testing::samples::SampleValue::FloatHistogram(
                                     crate::histogram::FloatHistogram {
                                         count: 1.0,
                                         sum: 1.0,
@@ -9699,14 +9697,14 @@ fn completed_float_map_join_preserves_faults_across_empty_scope_replacement() {
 #[test]
 fn nested_sort_prefix_preserves_preparation_reset_suffix_and_selected_failures() {
     fn provider(page: usize) -> FixtureProvider {
-        fn sample(value: f64) -> crate::model::value::Sample {
-            crate::model::value::Sample {
+        fn sample(value: f64) -> crate::testing::samples::Sample {
+            crate::testing::samples::Sample {
                 time_ms: 1000,
                 start_time_ms: 0,
-                value: crate::model::value::SampleValue::Float(value),
+                value: crate::testing::samples::SampleValue::Float(value),
             }
         }
-        let values: [fn(usize) -> crate::model::value::Sample; 4] = [
+        let values: [fn(usize) -> crate::testing::samples::Sample; 4] = [
             |_| sample(2.0),
             |_| sample(4.0),
             |_| sample(1.0),
@@ -10088,7 +10086,7 @@ fn anchored_transition_history_keeps_constant_workspace_and_linear_raw_work() {
 
 #[test]
 fn anchored_transition_folds_select_one_anchor_across_widened_pages() {
-    fn sample(index: usize) -> crate::model::value::Sample {
+    fn sample(index: usize) -> crate::testing::samples::Sample {
         let (time_ms, value) = [
             (-2500, 9.0),
             (-2000, 8.0),
@@ -10096,10 +10094,10 @@ fn anchored_transition_folds_select_one_anchor_across_widened_pages() {
             (0, 2.0),
             (1000, 3.0),
         ][index];
-        crate::model::value::Sample {
+        crate::testing::samples::Sample {
             time_ms,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(value),
+            value: crate::testing::samples::SampleValue::Float(value),
         }
     }
     for page in [1, 17, 1024] {
@@ -10155,7 +10153,7 @@ fn anchored_transition_folds_select_one_anchor_across_widened_pages() {
 
 #[test]
 fn extended_rates_preserve_boundary_interpolation_and_reset_correction() {
-    fn sample(index: usize) -> crate::model::value::Sample {
+    fn sample(index: usize) -> crate::testing::samples::Sample {
         let (time_ms, value) = [
             (-2500, 9.0),
             (-2000, 8.0),
@@ -10163,19 +10161,19 @@ fn extended_rates_preserve_boundary_interpolation_and_reset_correction() {
             (0, 2.0),
             (1000, 3.0),
         ][index];
-        crate::model::value::Sample {
+        crate::testing::samples::Sample {
             time_ms,
             start_time_ms: -3000,
-            value: crate::model::value::SampleValue::Float(value),
+            value: crate::testing::samples::SampleValue::Float(value),
         }
     }
-    fn native(index: usize) -> crate::model::value::Sample {
+    fn native(index: usize) -> crate::testing::samples::Sample {
         let mut sample = sample(index);
-        let crate::model::value::SampleValue::Float(value) = sample.value else {
+        let crate::testing::samples::SampleValue::Float(value) = sample.value else {
             unreachable!()
         };
-        sample.value =
-            crate::model::value::SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+        sample.value = crate::testing::samples::SampleValue::FloatHistogram(
+            crate::histogram::FloatHistogram {
                 count: value,
                 sum: value,
                 zero_count: value,
@@ -10185,7 +10183,8 @@ fn extended_rates_preserve_boundary_interpolation_and_reset_correction() {
                     crate::histogram::NOT_RESET
                 },
                 ..crate::histogram::FloatHistogram::default()
-            });
+            },
+        );
         sample
     }
     for page_size in [1, 17, 1024] {
@@ -10263,21 +10262,21 @@ fn extended_rates_preserve_boundary_interpolation_and_reset_correction() {
 
 #[test]
 fn bare_smoothed_selectors_preserve_interpolation_and_direct_clock_delegation() {
-    fn sample(index: usize) -> crate::model::value::Sample {
+    fn sample(index: usize) -> crate::testing::samples::Sample {
         let (time_ms, value) = [(-1500, 10.0), (-500, 5.0), (500, 2.0), (1500, 4.0)][index];
-        crate::model::value::Sample {
+        crate::testing::samples::Sample {
             time_ms,
             start_time_ms: -2000,
-            value: crate::model::value::SampleValue::Float(value),
+            value: crate::testing::samples::SampleValue::Float(value),
         }
     }
-    fn native(index: usize) -> crate::model::value::Sample {
+    fn native(index: usize) -> crate::testing::samples::Sample {
         let mut sample = sample(index);
-        let crate::model::value::SampleValue::Float(value) = sample.value else {
+        let crate::testing::samples::SampleValue::Float(value) = sample.value else {
             unreachable!()
         };
-        sample.value =
-            crate::model::value::SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+        sample.value = crate::testing::samples::SampleValue::FloatHistogram(
+            crate::histogram::FloatHistogram {
                 count: value,
                 sum: value,
                 zero_count: value,
@@ -10287,12 +10286,13 @@ fn bare_smoothed_selectors_preserve_interpolation_and_direct_clock_delegation() 
                     crate::histogram::NOT_RESET
                 },
                 ..crate::histogram::FloatHistogram::default()
-            });
+            },
+        );
         sample
     }
-    fn gauge(index: usize) -> crate::model::value::Sample {
+    fn gauge(index: usize) -> crate::testing::samples::Sample {
         let mut sample = native(index);
-        let crate::model::value::SampleValue::FloatHistogram(value) = &mut sample.value else {
+        let crate::testing::samples::SampleValue::FloatHistogram(value) = &mut sample.value else {
             unreachable!()
         };
         value.reset_hint = crate::histogram::GAUGE;
@@ -10404,17 +10404,18 @@ fn bare_smoothed_selectors_preserve_interpolation_and_direct_clock_delegation() 
 
 #[test]
 fn bare_smoothed_history_keeps_constant_workspace_and_releases_cancelled_queries() {
-    fn native(index: usize) -> crate::model::value::Sample {
+    fn native(index: usize) -> crate::testing::samples::Sample {
         let mut sample = crate::testing::test_storage::counter(index);
         let value = index as f64 + 1.0;
-        sample.value =
-            crate::model::value::SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+        sample.value = crate::testing::samples::SampleValue::FloatHistogram(
+            crate::histogram::FloatHistogram {
                 count: value,
                 sum: value,
                 zero_count: value,
                 reset_hint: crate::histogram::NOT_RESET,
                 ..crate::histogram::FloatHistogram::default()
-            });
+            },
+        );
         sample
     }
     for page_size in [1, 1024] {
@@ -10499,21 +10500,23 @@ fn bare_smoothed_history_keeps_constant_workspace_and_releases_cancelled_queries
 
 #[test]
 fn bare_smoothed_mixed_warnings_survive_empty_rows_and_derived_parents() {
-    fn sample(index: usize) -> crate::model::value::Sample {
+    fn sample(index: usize) -> crate::testing::samples::Sample {
         let value = (index + 1) as f64;
-        crate::model::value::Sample {
+        crate::testing::samples::Sample {
             time_ms: index as i64 * 1000 - 1500,
             start_time_ms: 0,
             value: if index.is_multiple_of(2) {
-                crate::model::value::SampleValue::Float(value)
+                crate::testing::samples::SampleValue::Float(value)
             } else {
-                crate::model::value::SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
-                    count: value,
-                    sum: value,
-                    zero_count: value,
-                    reset_hint: crate::histogram::NOT_RESET,
-                    ..crate::histogram::FloatHistogram::default()
-                })
+                crate::testing::samples::SampleValue::FloatHistogram(
+                    crate::histogram::FloatHistogram {
+                        count: value,
+                        sum: value,
+                        zero_count: value,
+                        reset_hint: crate::histogram::NOT_RESET,
+                        ..crate::histogram::FloatHistogram::default()
+                    },
+                )
             },
         }
     }
@@ -10654,28 +10657,29 @@ fn extended_matrices_stream_history_with_constant_workspace_and_abort_partial_ou
 
 #[test]
 fn extended_matrices_preserve_scalar_boundaries_and_histogram_error_phases() {
-    fn sample(index: usize) -> crate::model::value::Sample {
+    fn sample(index: usize) -> crate::testing::samples::Sample {
         let (time_ms, value) = [(-1500, 10.0), (-500, 5.0), (500, 2.0), (1500, 4.0)][index];
-        crate::model::value::Sample {
+        crate::testing::samples::Sample {
             time_ms,
             start_time_ms: -2000,
-            value: crate::model::value::SampleValue::Float(value),
+            value: crate::testing::samples::SampleValue::Float(value),
         }
     }
-    fn native(index: usize) -> crate::model::value::Sample {
+    fn native(index: usize) -> crate::testing::samples::Sample {
         let mut sample = sample(index);
-        sample.value =
-            crate::model::value::SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+        sample.value = crate::testing::samples::SampleValue::FloatHistogram(
+            crate::histogram::FloatHistogram {
                 count: 1.0,
                 sum: 1.0,
                 zero_count: 1.0,
                 ..crate::histogram::FloatHistogram::default()
-            });
+            },
+        );
         sample
     }
-    fn stale(index: usize) -> crate::model::value::Sample {
+    fn stale(index: usize) -> crate::testing::samples::Sample {
         let mut sample = native(index);
-        let crate::model::value::SampleValue::FloatHistogram(value) = &mut sample.value else {
+        let crate::testing::samples::SampleValue::FloatHistogram(value) = &mut sample.value else {
             unreachable!()
         };
         value.sum = f64::from_bits(crate::model::value::STALE_NAN_BITS);
@@ -10719,7 +10723,10 @@ fn extended_matrices_preserve_scalar_boundaries_and_histogram_error_phases() {
             drop(query);
             engine.accounting.snapshot().assert_memory_released();
         }
-        for generator in [native as fn(usize) -> crate::model::value::Sample, stale] {
+        for generator in [
+            native as fn(usize) -> crate::testing::samples::Sample,
+            stale,
+        ] {
             provider.series[0].source.sample = generator;
             for (source, expected) in [
                 (
@@ -10797,7 +10804,7 @@ fn parenthesized_extended_matrices_in_parameters_reject_histograms_in_the_widene
     // lookback (and past the end for smoothed), failing on a histogram there (engine.go
     // 2906-2942) before the function's nil-matrix call. h holds histograms at 1s to 3s, n holds
     // 1, 2, 3; lookback 1s. Expected values: Prometheus v0.315.0 through the oracle.
-    use crate::model::value::{Sample, SampleValue};
+    use crate::testing::samples::{Sample, SampleValue};
     fn native(index: usize) -> Sample {
         Sample {
             time_ms: (index as i64 + 1) * 1000,
@@ -10973,17 +10980,18 @@ fn parenthesized_extended_matrices_in_parameters_count_the_extended_window() {
 
 #[test]
 fn extended_rates_keep_constant_history_workspace_and_release_cancelled_queries() {
-    fn native(index: usize) -> crate::model::value::Sample {
+    fn native(index: usize) -> crate::testing::samples::Sample {
         let mut sample = crate::testing::test_storage::counter(index);
         let value = index as f64 + 1.0;
-        sample.value =
-            crate::model::value::SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+        sample.value = crate::testing::samples::SampleValue::FloatHistogram(
+            crate::histogram::FloatHistogram {
                 count: value,
                 sum: value,
                 zero_count: value,
                 reset_hint: crate::histogram::NOT_RESET,
                 ..crate::histogram::FloatHistogram::default()
-            });
+            },
+        );
         sample
     }
     for page_size in [1, 1024] {
@@ -11219,11 +11227,11 @@ fn bare_anchored_selectors_preserve_ordinary_owned_results() {
 fn initial_raw_read_errors_follow_scalar_indexing_and_empty_range_acquisition() {
     // Pinned engine.go:2330-2331 resets before step 0. Lines 2365-2378 skip matrix reads
     // for a zero-width range; the second scalar index at 2359 still fails.
-    fn sample(_: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn sample(_: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: 0,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(2.0),
+            value: crate::testing::samples::SampleValue::Float(2.0),
         }
     }
     for page in [1, 17, 1024] {
@@ -11421,11 +11429,11 @@ fn raw_initialization_closes_before_scalar_replay_and_output_failure_cleanup() {
 
 #[test]
 fn direct_timestamp_keeps_the_generic_singleton_shortcut() {
-    fn predecessor(_: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn predecessor(_: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: -2,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(7.0),
+            value: crate::testing::samples::SampleValue::Float(7.0),
         }
     }
     for page in [1, 17, 1024] {
@@ -11500,7 +11508,7 @@ fn empty_absence_reaches_its_late_negative_output_capacity() {
 
 #[test]
 fn range_helper_errors_follow_series_before_step_order() {
-    use crate::model::value::{Sample, SampleValue};
+    use crate::testing::samples::{Sample, SampleValue};
     fn late(_: usize) -> Sample {
         Sample {
             time_ms: 5000,
@@ -11644,7 +11652,7 @@ fn comparison_set_provider(page: usize) -> FixtureProvider {
         if index < 4 {
             series.source.sample = |index| {
                 let mut sample = crate::testing::test_storage::counter(index);
-                sample.value = crate::model::value::SampleValue::Float(if index % 2 == 0 {
+                sample.value = crate::testing::samples::SampleValue::Float(if index % 2 == 0 {
                     1.0
                 } else {
                     -1.0
@@ -11844,9 +11852,9 @@ fn window_set_discovery_preserves_sparse_values_and_zero_members() {
                     row.source.sample = |index| {
                         let mut sample = crate::testing::test_storage::counter(index);
                         if matches!(index, 1 | 2) {
-                            sample.value = crate::model::value::SampleValue::Float(f64::from_bits(
-                                0x7ff0000000000002,
-                            ));
+                            sample.value = crate::testing::samples::SampleValue::Float(
+                                f64::from_bits(0x7ff0000000000002),
+                            );
                         }
                         sample
                     };
@@ -11896,10 +11904,10 @@ fn window_set_discovery_preserves_sparse_values_and_zero_members() {
 
 #[test]
 fn scheduled_projection_follows_sorted_ordinals_to_distinct_source_values() {
-    fn scaled<const FACTOR: i32>(index: usize) -> crate::model::value::Sample {
+    fn scaled<const FACTOR: i32>(index: usize) -> crate::testing::samples::Sample {
         let mut sample = crate::testing::test_storage::counter(index);
         sample.value =
-            crate::model::value::SampleValue::Float((index + 1) as f64 * f64::from(FACTOR));
+            crate::testing::samples::SampleValue::Float((index + 1) as f64 * f64::from(FACTOR));
         sample
     }
     for page in [1, 17, 1024] {
@@ -12001,7 +12009,7 @@ fn range_metadata_failure_precedes_raw_cursor_open_and_helper_errors() {
 
 #[test]
 fn fixed_direct_clocks_freeze_wrapped_lookups_at_the_scope_start() {
-    use crate::model::value::{Sample, SampleValue};
+    use crate::testing::samples::{Sample, SampleValue};
     fn sample<const TIME: i64>(_: usize) -> Sample {
         Sample {
             time_ms: TIME,
@@ -12072,7 +12080,7 @@ fn fixed_direct_clocks_freeze_wrapped_lookups_at_the_scope_start() {
 
 #[test]
 fn count_values_preserves_distinct_text_and_changing_output_identities() {
-    use crate::model::value::{Sample, SampleValue};
+    use crate::testing::samples::{Sample, SampleValue};
     fn first(index: usize) -> Sample {
         Sample {
             time_ms: index as i64 * 1000,
@@ -12205,10 +12213,8 @@ fn count_values_invalid_name_precedes_child_expansion_and_retains_quoted_bytes()
 
 #[test]
 fn count_values_preserves_raw_custom_histogram_fields_until_string_evaluation() {
-    use crate::{
-        histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram, Span},
-        model::value::{Sample, SampleValue},
-    };
+    use crate::histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram, Span};
+    use crate::testing::samples::{Sample, SampleValue};
     fn zero(_: usize) -> Sample {
         Sample {
             time_ms: 0,
@@ -12286,7 +12292,7 @@ fn count_values_preserves_raw_custom_histogram_fields_until_string_evaluation() 
 
 #[test]
 fn count_values_plural_results_precede_lookup_work_bound() {
-    use crate::model::value::{Sample, SampleValue};
+    use crate::testing::samples::{Sample, SampleValue};
     use std::collections::BTreeMap;
     fn sample(index: usize) -> Sample {
         Sample {
@@ -12530,7 +12536,7 @@ fn nested_count_values_reads_each_child_once_per_activation() {
 
 #[test]
 fn fixed_direct_clocks_copy_productive_first_steps_across_wrapped_time() {
-    use crate::model::value::{Sample, SampleValue};
+    use crate::testing::samples::{Sample, SampleValue};
     fn sample(_: usize) -> Sample {
         Sample {
             time_ms: 0,
@@ -12609,7 +12615,7 @@ fn fixed_direct_clocks_copy_productive_first_steps_across_wrapped_time() {
 
 #[test]
 fn extreme_fixed_time_uses_source_query_bounds_and_timestamp_offset_arithmetic() {
-    use crate::model::value::{Sample, SampleValue};
+    use crate::testing::samples::{Sample, SampleValue};
     fn sample(_: usize) -> Sample {
         Sample {
             time_ms: 0,
@@ -12656,10 +12662,8 @@ fn extreme_fixed_time_uses_source_query_bounds_and_timestamp_offset_arithmetic()
 }
 
 fn mixed_alias_provider(page: usize) -> FixtureProvider {
-    use crate::{
-        histogram::FloatHistogram,
-        model::value::{Sample, SampleValue},
-    };
+    use crate::histogram::FloatHistogram;
+    use crate::testing::samples::{Sample, SampleValue};
     fn float(index: usize) -> Sample {
         Sample {
             time_ms: (index as i64 + 1) * 1000,
@@ -12860,7 +12864,7 @@ fn highest_invariant_boundary_checks_a_mixed_row_after_enclosing_consumers() {
 
 #[test]
 fn vector_consumers_keep_histograms_before_the_first_collision_and_block_later_heads() {
-    use crate::model::value::{Sample, SampleValue};
+    use crate::testing::samples::{Sample, SampleValue};
     fn float(index: usize) -> Sample {
         Sample {
             time_ms: (index as i64 - 1) * 1000,
@@ -12936,10 +12940,8 @@ fn vector_consumers_keep_histograms_before_the_first_collision_and_block_later_h
 
 #[test]
 fn native_maps_preserve_results_and_apply_source_copy_between_operators() {
-    use crate::{
-        histogram::{FloatHistogram, Span},
-        model::value::{Sample, SampleValue},
-    };
+    use crate::histogram::{FloatHistogram, Span};
+    use crate::testing::samples::{Sample, SampleValue};
     fn sample(index: usize) -> Sample {
         Sample {
             time_ms: (index as i64 + 1) * 1000,
@@ -13040,10 +13042,8 @@ fn native_maps_preserve_results_and_apply_source_copy_between_operators() {
 
 #[test]
 fn native_projections_filter_floats_and_preserve_source_metadata_policy() {
-    use crate::{
-        histogram::{FloatHistogram, HistogramBounds, Span},
-        model::value::{Sample, SampleValue},
-    };
+    use crate::histogram::{FloatHistogram, HistogramBounds, Span};
+    use crate::testing::samples::{Sample, SampleValue};
     fn sample(index: usize) -> Sample {
         Sample {
             time_ms: (index as i64 + 1) * 1000,
@@ -13323,9 +13323,9 @@ fn pointwise_calls_check_output_duplicates_in_both_query_modes() {
 
 #[test]
 fn numeric_map_parameters_keep_history_independent_working_memory() {
-    fn sample(index: usize) -> crate::model::value::Sample {
+    fn sample(index: usize) -> crate::testing::samples::Sample {
         let mut sample = crate::testing::test_storage::counter(index);
-        sample.value = crate::model::value::SampleValue::Float(-13.7);
+        sample.value = crate::testing::samples::SampleValue::Float(-13.7);
         sample
     }
     for page in [1, 17, 1024] {
@@ -14049,7 +14049,7 @@ fn retained_provider_accounts_and_scope_failures_preserve_root_lifetimes() {
             );
         }
     }
-    fn panic_sample(_: usize) -> crate::model::value::Sample {
+    fn panic_sample(_: usize) -> crate::testing::samples::Sample {
         panic!("synthetic raw provider panic")
     }
     for failure in 0..6 {
@@ -14238,7 +14238,7 @@ fn provisional_output_aborts_after_sink_failure_or_cancellation() {
 
 #[test]
 fn panic_discards_context_and_later_execution_still_works() {
-    fn sample(index: usize) -> crate::model::value::Sample {
+    fn sample(index: usize) -> crate::testing::samples::Sample {
         assert_ne!(index, 4, "injected query panic");
         crate::testing::test_storage::counter(index)
     }
@@ -14295,9 +14295,9 @@ fn nested_aggregations_evaluate_without_recursion() {
     provider.assert_closed();
 }
 
-fn second_value(index: usize) -> crate::model::value::Sample {
+fn second_value(index: usize) -> crate::testing::samples::Sample {
     let mut sample = crate::testing::test_storage::counter(index);
-    sample.value = crate::model::value::SampleValue::Float(2.0);
+    sample.value = crate::testing::samples::SampleValue::Float(2.0);
     sample
 }
 fn options(delayed: bool) -> EngineOptions {
@@ -14387,22 +14387,22 @@ fn label_operations_replay_nested_source_free_and_grouped_children() {
 }
 #[test]
 fn nested_label_replay_retains_disjoint_merged_rows_and_payload_bits() {
-    fn first(index: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn first(index: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: [1000, 2000][index],
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(if index == 0 {
+            value: crate::testing::samples::SampleValue::Float(if index == 0 {
                 -0.0
             } else {
                 f64::from_bits(crate::model::value::STALE_NAN_BITS)
             }),
         }
     }
-    fn second(index: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn second(index: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: [1000, 3000][index],
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(f64::from_bits(if index == 0 {
+            value: crate::testing::samples::SampleValue::Float(f64::from_bits(if index == 0 {
                 crate::model::value::STALE_NAN_BITS
             } else {
                 0x7ff8_0000_0000_0073
@@ -14520,11 +14520,11 @@ fn label_replay_keeps_raw_workspace_independent_of_history_length() {
 #[test]
 fn binary_cache_retains_false_first_writer_across_range_steps() {
     // Pinned resultMetric caches the undelimited side-label bytes before false-pair filtering.
-    fn point<const FIRST: bool, const VALUE: u64>(index: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn point<const FIRST: bool, const VALUE: u64>(index: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: (index as i64 + 1) * 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(f64::from_bits(
+            value: crate::testing::samples::SampleValue::Float(f64::from_bits(
                 if (index == 0) == FIRST {
                     VALUE
                 } else {
@@ -14596,10 +14596,8 @@ fn binary_cache_retains_false_first_writer_across_range_steps() {
 }
 #[test]
 fn aggregation_diagnostics_use_the_preprocessed_binary_child_span() {
-    use crate::{
-        histogram::{FloatHistogram, Span},
-        model::value::{Sample, SampleValue},
-    };
+    use crate::histogram::{FloatHistogram, Span};
+    use crate::testing::samples::{Sample, SampleValue};
     fn point<const DERIVED: bool>(index: usize) -> Sample {
         Sample {
             time_ms: 900 + index as i64 * 1000,
@@ -14746,10 +14744,8 @@ fn binary_history_replay_keeps_one_cursor_and_constant_raw_workspace() {
 }
 #[test]
 fn binary_histogram_pairs_do_not_retain_a_vector_of_native_payloads() {
-    use crate::{
-        histogram::{FloatHistogram, GAUGE, Span},
-        model::value::{Sample, SampleValue},
-    };
+    use crate::histogram::{FloatHistogram, GAUGE, Span};
+    use crate::testing::samples::{Sample, SampleValue};
     const BUCKETS: usize = 10_000;
     fn sample(_: usize) -> Sample {
         Sample {
@@ -15073,22 +15069,22 @@ fn unequal_labels_with_the_same_full_hash_keep_separate_timelines() {
     // Go mergeSeriesWithSameLabelset keys only on Hash. The embedding preserves distinct labels on a true 64-bit alias.
     let [first_value, second_value] =
         crate::testing::test_storage::FULL_LABEL_HASH_COLLISION_VALUES;
-    fn first(index: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn first(index: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: [1000, 2000][index],
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(if index == 0 {
+            value: crate::testing::samples::SampleValue::Float(if index == 0 {
                 -0.0
             } else {
                 f64::from_bits(crate::model::value::STALE_NAN_BITS)
             }),
         }
     }
-    fn second(index: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn second(index: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: [1000, 3000][index],
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(f64::from_bits(if index == 0 {
+            value: crate::testing::samples::SampleValue::Float(f64::from_bits(if index == 0 {
                 crate::model::value::STALE_NAN_BITS
             } else {
                 0x7ff8_0000_0000_0073
@@ -15173,11 +15169,11 @@ fn unequal_labels_with_the_same_full_hash_keep_separate_timelines() {
 }
 #[test]
 fn histogram_hash_aliases_preserve_call_and_publication_boundaries() {
-    fn native(index: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn native(index: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: (index as i64 + 1) * 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::FloatHistogram(
+            value: crate::testing::samples::SampleValue::FloatHistogram(
                 crate::histogram::FloatHistogram {
                     zero_threshold: 1.0,
                     zero_count: 2.0,
@@ -15187,20 +15183,20 @@ fn histogram_hash_aliases_preserve_call_and_publication_boundaries() {
             ),
         }
     }
-    fn first(index: usize) -> crate::model::value::Sample {
+    fn first(index: usize) -> crate::testing::samples::Sample {
         let mut sample = native(index);
         if index == 1 {
-            sample.value = crate::model::value::SampleValue::Float(f64::from_bits(
+            sample.value = crate::testing::samples::SampleValue::Float(f64::from_bits(
                 crate::model::value::STALE_NAN_BITS,
             ));
         }
         sample
     }
-    fn second(index: usize) -> crate::model::value::Sample {
+    fn second(index: usize) -> crate::testing::samples::Sample {
         let mut sample = native(index);
         sample.time_ms = [1000, 3000][index];
         if index == 0 {
-            sample.value = crate::model::value::SampleValue::Float(f64::from_bits(
+            sample.value = crate::testing::samples::SampleValue::Float(f64::from_bits(
                 crate::model::value::STALE_NAN_BITS,
             ));
         }
@@ -15379,28 +15375,26 @@ fn child_duplicate_errors_cannot_be_hidden_by_a_fold_or_filter() {
     }
     provider.assert_closed();
 }
-fn early_rate(index: usize) -> crate::model::value::Sample {
-    crate::model::value::Sample {
+fn early_rate(index: usize) -> crate::testing::samples::Sample {
+    crate::testing::samples::Sample {
         time_ms: if index == 0 { 100 } else { 900 },
         start_time_ms: 0,
-        value: crate::model::value::SampleValue::Float(index as f64),
+        value: crate::testing::samples::SampleValue::Float(index as f64),
     }
 }
-fn late_rate(index: usize) -> crate::model::value::Sample {
+fn late_rate(index: usize) -> crate::testing::samples::Sample {
     let mut sample = early_rate(index);
     sample.time_ms += 1000;
     sample
 }
-fn diagnostic_sample(index: usize) -> crate::model::value::Sample {
+fn diagnostic_sample(index: usize) -> crate::testing::samples::Sample {
     let mut sample = crate::testing::test_storage::counter(index);
-    sample.value = crate::model::value::SampleValue::Float(index as f64);
+    sample.value = crate::testing::samples::SampleValue::Float(index as f64);
     sample
 }
-fn mixed_range_sample(index: usize) -> crate::model::value::Sample {
-    use crate::{
-        histogram::{FloatHistogram, IntegerHistogram},
-        model::value::{STALE_NAN_BITS, SampleValue},
-    };
+fn mixed_range_sample(index: usize) -> crate::testing::samples::Sample {
+    use crate::testing::samples::{IntegerHistogram, SampleValue};
+    use crate::{histogram::FloatHistogram, model::value::STALE_NAN_BITS};
     let mut sample = diagnostic_sample(index);
     sample.value = match index {
         0 | 3 => SampleValue::Float(5.0),
@@ -15429,10 +15423,11 @@ fn mixed_range_sample(index: usize) -> crate::model::value::Sample {
 }
 #[test]
 fn ordinary_range_reducers_keep_typed_membership_extrema_metadata_and_negative_time_sentinels() {
-    fn negative(index: usize) -> crate::model::value::Sample {
+    fn negative(index: usize) -> crate::testing::samples::Sample {
         let mut sample = diagnostic_sample(index);
         sample.time_ms = -4000 + index as i64 * 1000;
-        sample.value = crate::model::value::SampleValue::Float(if index == 0 { -0.0 } else { 0.0 });
+        sample.value =
+            crate::testing::samples::SampleValue::Float(if index == 0 { -0.0 } else { 0.0 });
         sample
     }
     let cases = [
@@ -15585,9 +15580,9 @@ fn ordinary_range_reducers_keep_typed_membership_extrema_metadata_and_negative_t
 }
 #[test]
 fn parenthesized_range_arguments_keep_values_and_source_positions() {
-    fn ordinary(index: usize) -> crate::model::value::Sample {
+    fn ordinary(index: usize) -> crate::testing::samples::Sample {
         let mut sample = diagnostic_sample(index);
-        sample.value = crate::model::value::SampleValue::Float((index + 1) as f64);
+        sample.value = crate::testing::samples::SampleValue::Float((index + 1) as f64);
         sample
     }
     // Pinned Go ordinary-selector capture also checks the extrapolated rate values.
@@ -15710,22 +15705,23 @@ fn mad_range_dispatch_preserves_scalar_consumers_and_fixed_timestamps() {
 
 #[test]
 fn numerical_range_folds_preserve_overflow_compensation_and_mixed_diagnostics() {
-    fn ordinary(index: usize) -> crate::model::value::Sample {
+    fn ordinary(index: usize) -> crate::testing::samples::Sample {
         let mut sample = diagnostic_sample(index);
-        sample.value = crate::model::value::SampleValue::Float((index + 1) as f64);
+        sample.value = crate::testing::samples::SampleValue::Float((index + 1) as f64);
         sample
     }
-    fn precision(index: usize) -> crate::model::value::Sample {
+    fn precision(index: usize) -> crate::testing::samples::Sample {
         let mut sample = diagnostic_sample(index);
-        sample.value = crate::model::value::SampleValue::Float([1e100, 1.0, 1.0, -1e100][index]);
+        sample.value =
+            crate::testing::samples::SampleValue::Float([1e100, 1.0, 1.0, -1e100][index]);
         sample
     }
-    fn overflow(index: usize) -> crate::model::value::Sample {
+    fn overflow(index: usize) -> crate::testing::samples::Sample {
         let mut sample = diagnostic_sample(index);
-        sample.value = crate::model::value::SampleValue::Float([1e308, 1e308, -1e308][index]);
+        sample.value = crate::testing::samples::SampleValue::Float([1e308, 1e308, -1e308][index]);
         sample
     }
-    fn mixed(index: usize) -> crate::model::value::Sample {
+    fn mixed(index: usize) -> crate::testing::samples::Sample {
         let mut sample = if index == 1 {
             mixed_range_sample(1)
         } else {
@@ -15734,11 +15730,15 @@ fn numerical_range_folds_preserve_overflow_compensation_and_mixed_diagnostics() 
         sample.time_ms = (index + 1) as i64 * 1000;
         if index != 1 {
             sample.value =
-                crate::model::value::SampleValue::Float(if index == 0 { 2.0 } else { 4.0 });
+                crate::testing::samples::SampleValue::Float(if index == 0 { 2.0 } else { 4.0 });
         }
         sample
     }
-    type NumericCase = (fn(usize) -> crate::model::value::Sample, usize, [u64; 4]);
+    type NumericCase = (
+        fn(usize) -> crate::testing::samples::Sample,
+        usize,
+        [u64; 4],
+    );
     let cases: [NumericCase; 4] = [
         (
             ordinary,
@@ -15840,11 +15840,9 @@ fn numerical_range_folds_preserve_overflow_compensation_and_mixed_diagnostics() 
     }
 }
 
-fn native_range_sample(index: usize) -> crate::model::value::Sample {
-    use crate::{
-        histogram::{FloatHistogram, Span},
-        model::value::{Sample, SampleValue},
-    };
+fn native_range_sample(index: usize) -> crate::testing::samples::Sample {
+    use crate::histogram::{FloatHistogram, Span};
+    use crate::testing::samples::{Sample, SampleValue};
     Sample {
         time_ms: (index as i64 + 1) * 1000,
         start_time_ms: 0,
@@ -15971,10 +15969,8 @@ fn native_vector_aggregations_preserve_owned_payloads_and_ignored_input_infos() 
 
 #[test]
 fn native_range_folds_keep_integer_stale_compensated_and_overflow_outcomes() {
-    use crate::{
-        histogram::{IntegerHistogram, Span},
-        model::value::{STALE_NAN_BITS, Sample, SampleValue},
-    };
+    use crate::testing::samples::{IntegerHistogram, Sample, SampleValue};
+    use crate::{histogram::Span, model::value::STALE_NAN_BITS};
     fn integer(index: usize) -> Sample {
         let mut sample = native_range_sample(index);
         sample.value = SampleValue::IntegerHistogram(IntegerHistogram {
@@ -16214,12 +16210,10 @@ fn native_range_history_length_does_not_grow_retained_raw_memory() {
 
 #[test]
 fn histogram_statistics_decoding_detects_resets_only_on_safe_paths() {
-    use crate::{
-        model::annotations::{AnnotationKind, HistogramOperation},
-        model::value::SampleValue,
-    };
+    use crate::model::annotations::{AnnotationKind, HistogramOperation};
+    use crate::testing::samples::SampleValue;
 
-    fn sample(index: usize) -> crate::model::value::Sample {
+    fn sample(index: usize) -> crate::testing::samples::Sample {
         let mut sample = native_range_sample(index);
         let SampleValue::FloatHistogram(histogram) = &mut sample.value else {
             unreachable!()
@@ -16287,10 +16281,10 @@ fn histogram_statistics_decoding_detects_resets_only_on_safe_paths() {
 
 #[test]
 fn range_statistics_decode_an_available_excluded_boundary_for_reset_warnings() {
+    use crate::testing::samples::{Sample, SampleValue};
     use crate::{
         histogram::{FloatHistogram, NOT_RESET},
         model::annotations::{AnnotationKind, HistogramOperation},
-        model::value::{Sample, SampleValue},
     };
     fn sample(index: usize) -> Sample {
         let count = [8.0, 16.0, 4.0][index];
@@ -16401,10 +16395,8 @@ fn histogram_statistics_preprocessing_respects_every_bucket_dependency() {
 
 #[test]
 fn native_index_failures_preserve_source_diagnostics_across_query_recovery() {
-    use crate::{
-        histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram, Span},
-        model::value::{Sample, SampleValue},
-    };
+    use crate::histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram, Span};
+    use crate::testing::samples::{Sample, SampleValue};
     fn point(index: usize) -> Sample {
         Sample {
             time_ms: [500, 1500][index],
@@ -16627,9 +16619,10 @@ fn native_index_failures_preserve_source_diagnostics_across_query_recovery() {
 
 #[test]
 fn native_range_diagnostics_keep_original_hints_and_source_precedence() {
+    use crate::testing::samples::{Sample, SampleValue};
     use crate::{
         model::annotations::{AnnotationKind, HistogramOperation},
-        model::value::{STALE_NAN_BITS, Sample, SampleValue},
+        model::value::STALE_NAN_BITS,
     };
     fn original_hints(index: usize) -> Sample {
         let mut sample = native_range_sample(index);
@@ -17017,11 +17010,11 @@ fn info_replay_keeps_history_independent_raw_workspace_and_one_cursor() {
 
 #[test]
 fn aggregate_quantile_keeps_singleton_ieee_operations_and_releases_replay_state() {
-    fn point<const BITS: u64>(_: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn point<const BITS: u64>(_: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(f64::from_bits(BITS)),
+            value: crate::testing::samples::SampleValue::Float(f64::from_bits(BITS)),
         }
     }
     for (sample, expected) in [
@@ -17064,11 +17057,11 @@ fn aggregate_quantile_keeps_singleton_ieee_operations_and_releases_replay_state(
 
 #[test]
 fn aggregate_quantile_scans_histogram_only_bodies_before_invalid_parameter_results() {
-    fn histogram(_: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn histogram(_: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::FloatHistogram(
+            value: crate::testing::samples::SampleValue::FloatHistogram(
                 crate::histogram::FloatHistogram {
                     count: 3.0,
                     sum: 3.0,
@@ -17275,11 +17268,11 @@ fn selection_preserves_forward_sum_conservation_with_bounded_workspace() {
 
 #[test]
 fn nested_selection_reads_grow_below_the_known_cardinality_factor() {
-    fn one(_: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn one(_: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(1.0),
+            value: crate::testing::samples::SampleValue::Float(1.0),
         }
     }
     for operator in ["topk", "bottomk", "limitk", "limit_ratio"] {
@@ -17578,10 +17571,10 @@ fn cancellation_in_label_callbacks_stops_each_metadata_walk_and_releases_owners(
 #[test]
 fn selection_input_cancellation_and_partial_output_release_all_owners() {
     use crate::testing::test_storage::counter as sample;
-    fn native_sample(index: usize) -> crate::model::value::Sample {
+    fn native_sample(index: usize) -> crate::testing::samples::Sample {
         let mut point = sample(index);
-        point.value =
-            crate::model::value::SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+        point.value = crate::testing::samples::SampleValue::FloatHistogram(
+            crate::histogram::FloatHistogram {
                 schema: -53,
                 count: 3.0,
                 sum: 5.0,
@@ -17589,7 +17582,8 @@ fn selection_input_cancellation_and_partial_output_release_all_owners() {
                 positive_buckets: Some(vec![1.0, 2.0].into()),
                 custom_values: Some(vec![1.0].into()),
                 ..crate::histogram::FloatHistogram::default()
-            });
+            },
+        );
         point
     }
     for (operator, native) in [
@@ -17653,10 +17647,8 @@ fn selection_input_cancellation_and_partial_output_release_all_owners() {
 
 #[test]
 fn info_checks_native_samples_without_a_simultaneous_base_but_skips_empty_step_join_duplicates() {
-    use crate::{
-        histogram::FloatHistogram,
-        model::value::{STALE_NAN_BITS, Sample, SampleValue},
-    };
+    use crate::testing::samples::{Sample, SampleValue};
+    use crate::{histogram::FloatHistogram, model::value::STALE_NAN_BITS};
     fn base(index: usize) -> Sample {
         Sample {
             time_ms: (index as i64 + 1) * 1000,
@@ -17744,11 +17736,11 @@ fn info_checks_native_samples_without_a_simultaneous_base_but_skips_empty_step_j
 }
 
 fn mapped_group_provider(page: usize, groups: usize) -> FixtureProvider {
-    fn counter<const SCALE: u64>(index: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn counter<const SCALE: u64>(index: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: (index as i64 + 1) * 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(
+            value: crate::testing::samples::SampleValue::Float(
                 (index as u64 + 1) as f64 * SCALE as f64,
             ),
         }
@@ -17782,12 +17774,12 @@ fn native_variance_group_provider(page: usize, groups: usize) -> FixtureProvider
 fn native_group_provider<const BUCKETS: bool>(page: usize, groups: usize) -> FixtureProvider {
     fn point<const COUNT: u64, const SUM: u64, const BUCKETS: bool>(
         index: usize,
-    ) -> crate::model::value::Sample {
+    ) -> crate::testing::samples::Sample {
         let time = (index + 1) as f64;
-        crate::model::value::Sample {
+        crate::testing::samples::Sample {
             time_ms: (index as i64 + 1) * 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::FloatHistogram(
+            value: crate::testing::samples::SampleValue::FloatHistogram(
                 crate::histogram::FloatHistogram {
                     schema: if BUCKETS {
                         crate::histogram::CUSTOM_BUCKETS_SCHEMA
@@ -18475,12 +18467,12 @@ fn mapped_reducers_borrow_labels_with_independent_values_and_membership() {
 #[test]
 fn mapped_reducers_preserve_mixed_diagnostics_and_native_counts() {
     use crate::model::annotations::AnnotationKind;
-    fn sample<const STATE: u8>(index: usize) -> crate::model::value::Sample {
+    fn sample<const STATE: u8>(index: usize) -> crate::testing::samples::Sample {
         let mut point = native_range_sample(index % 3);
         point.time_ms = (index as i64 + 1) * 1000;
         point.start_time_ms = 0;
         if STATE != 2 && !(STATE == 1 && index % 3 == 1) {
-            point.value = crate::model::value::SampleValue::Float(if STATE == 3 {
+            point.value = crate::testing::samples::SampleValue::Float(if STATE == 3 {
                 f64::from_bits(0x7ff0_0000_0000_0002)
             } else {
                 (index % 3 + 1) as f64
@@ -18592,13 +18584,13 @@ fn mapped_reducers_preserve_mixed_diagnostics_and_native_counts() {
     }
 }
 
-fn typed_rate_family_sample<const STATE: u8>(index: usize) -> crate::model::value::Sample {
+fn typed_rate_family_sample<const STATE: u8>(index: usize) -> crate::testing::samples::Sample {
     let mut point = diagnostic_sample(index);
     point.time_ms = [500, 1500, 2500, 4500][index];
     point.value = if (STATE == 3 && index == 0) || (STATE == 4 && index == 2) || STATE == 5 {
         native_range_sample(index).value
     } else {
-        crate::model::value::SampleValue::Float(match STATE {
+        crate::testing::samples::SampleValue::Float(match STATE {
             1 => [10.0, 20.0, 2.0, 4.0][index],
             2 => [2.0, 5.0, 11.0, 3.0][index],
             6 => [-10.0, -4.0, 3.0, -5.0][index],
@@ -18715,7 +18707,7 @@ fn mapped_ranges_preserve_typed_endpoints_and_irregular_reset_values() {
 
 #[test]
 fn mapped_ranges_preserve_window_diagnostics_and_absent_native_results() {
-    fn overlap(index: usize) -> crate::model::value::Sample {
+    fn overlap(index: usize) -> crate::testing::samples::Sample {
         let mut sample = diagnostic_sample(index);
         sample.start_time_ms = [100, 500, 1500, 2500][index];
         sample
@@ -18797,9 +18789,9 @@ fn mapped_ranges_preserve_window_diagnostics_and_absent_native_results() {
 
 #[test]
 fn comparison_maps_borrow_complete_labels_with_exact_membership_and_metadata() {
-    fn sample<const KIND: u8>(index: usize) -> crate::model::value::Sample {
+    fn sample<const KIND: u8>(index: usize) -> crate::testing::samples::Sample {
         let mut sample = crate::testing::test_storage::counter(index);
-        sample.value = crate::model::value::SampleValue::Float(if index == 2 && KIND != 0 {
+        sample.value = crate::testing::samples::SampleValue::Float(if index == 2 && KIND != 0 {
             f64::from_bits(if KIND == 1 {
                 0x7ff8_0000_0000_0001
             } else {
@@ -18946,11 +18938,11 @@ fn comparison_maps_borrow_complete_labels_with_exact_membership_and_metadata() {
 
 #[test]
 fn comparison_label_borrows_preserve_parameter_diagnostics_and_failures() {
-    fn two(index: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn two(index: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: (index as i64 + 1) * 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(2.0),
+            value: crate::testing::samples::SampleValue::Float(2.0),
         }
     }
     for page in [1, 17, 1024] {
@@ -19079,11 +19071,11 @@ fn scalar_arithmetic_maps_borrow_complete_labels_on_both_sides() {
 
 #[test]
 fn scalar_arithmetic_label_borrows_preserve_parameter_diagnostics_and_failures() {
-    fn two(index: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn two(index: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: (index as i64 + 1) * 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(2.0),
+            value: crate::testing::samples::SampleValue::Float(2.0),
         }
     }
     for page in [1, 17, 1024] {
@@ -19243,30 +19235,30 @@ fn float_maps_borrow_complete_labels_after_parameter_evaluation() {
 
 #[test]
 fn float_map_label_borrows_preserve_filtering_native_and_parameter_diagnostics() {
-    fn stale_last(index: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn stale_last(index: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: (index as i64 + 1) * 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(if index == 4 {
+            value: crate::testing::samples::SampleValue::Float(if index == 4 {
                 f64::from_bits(0x7ff0000000000002)
             } else {
                 (index + 1) as f64
             }),
         }
     }
-    fn zero(index: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn zero(index: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: (index as i64 + 1) * 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(0.0),
+            value: crate::testing::samples::SampleValue::Float(0.0),
         }
     }
-    fn mixed(index: usize) -> crate::model::value::Sample {
+    fn mixed(index: usize) -> crate::testing::samples::Sample {
         if index == 3 {
             native_range_sample(index)
         } else {
             let mut point = zero(index);
-            point.value = crate::model::value::SampleValue::Float((index + 1) as f64);
+            point.value = crate::testing::samples::SampleValue::Float((index + 1) as f64);
             point
         }
     }
@@ -19519,7 +19511,7 @@ fn selector_group_labels_borrow_only_direct_float_inputs() {
 
 #[test]
 fn count_over_time_group_sums_native_and_mixed_inputs() {
-    fn sample<const KIND: u8>(index: usize) -> crate::model::value::Sample {
+    fn sample<const KIND: u8>(index: usize) -> crate::testing::samples::Sample {
         let mut value = if KIND == 1 || KIND >= 2 && index.is_multiple_of(2) {
             native_range_sample(index)
         } else {
@@ -19528,7 +19520,7 @@ fn count_over_time_group_sums_native_and_mixed_inputs() {
         value.time_ms = index as i64 * 1000;
         if KIND == 3 && index == 2 {
             value.value =
-                crate::model::value::SampleValue::Float(f64::from_bits(0x7ff0000000000002));
+                crate::testing::samples::SampleValue::Float(f64::from_bits(0x7ff0000000000002));
         }
         value
     }
@@ -20516,15 +20508,16 @@ fn empty_plural_destination_errors_only_when_reserved_removal_visits_it() {
 
 #[test]
 fn subquery_count_keeps_fixed_float_and_native_children_in_one_slot() {
-    fn native(index: usize) -> crate::model::value::Sample {
+    fn native(index: usize) -> crate::testing::samples::Sample {
         let mut sample = crate::testing::test_storage::counter(index);
-        sample.value =
-            crate::model::value::SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+        sample.value = crate::testing::samples::SampleValue::FloatHistogram(
+            crate::histogram::FloatHistogram {
                 count: 1.0,
                 zero_count: 1.0,
                 sum: 1.0,
                 ..crate::histogram::FloatHistogram::default()
-            });
+            },
+        );
         sample
     }
     for page_size in [1, 17, 1024] {
@@ -20654,7 +20647,7 @@ fn subquery_keeps_one_computed_ring_and_bounded_raw_history() {
 
 #[test]
 fn subquery_first_productive_tick_limits_remaining_ring_slots() {
-    fn last(_: usize) -> crate::model::value::Sample {
+    fn last(_: usize) -> crate::testing::samples::Sample {
         let mut sample = crate::testing::test_storage::counter(0);
         sample.time_ms = 1_024_000;
         sample
@@ -20779,7 +20772,8 @@ fn direct_subquery_keeps_one_raw_page_as_series_cardinality_grows() {
                 );
                 assert!(
                     memory[MemoryKind::SharedCacheReference as usize].peak
-                        <= (metrics * page_size * size_of::<crate::model::value::Sample>()) as u64,
+                        <= (metrics * page_size * size_of::<crate::testing::samples::Sample>())
+                            as u64,
                 );
                 provider.assert_closed();
                 drop((report, query, sink));
@@ -20842,9 +20836,9 @@ fn direct_subquery_aborts_provisional_output_on_failure_cancellation_and_panic()
 
 #[test]
 fn derived_changes_and_resets_report_reached_ties_after_child_acquisition() {
-    fn native(index: usize) -> crate::model::value::Sample {
+    fn native(index: usize) -> crate::testing::samples::Sample {
         let mut sample = crate::testing::test_storage::counter(index);
-        sample.value = crate::model::value::SampleValue::FloatHistogram(
+        sample.value = crate::testing::samples::SampleValue::FloatHistogram(
             crate::histogram::FloatHistogram::default(),
         );
         sample
@@ -20965,7 +20959,7 @@ fn count_range_history_length_does_not_grow_retained_raw_memory() {
 #[test]
 fn rate_diagnostics_merge_logical_positions_and_windows_without_replay_counts() {
     use crate::model::annotations::AnnotationKind;
-    fn overlap(index: usize) -> crate::model::value::Sample {
+    fn overlap(index: usize) -> crate::testing::samples::Sample {
         let mut sample = diagnostic_sample(index);
         sample.start_time_ms = [100, 500, 1500, 2500][index];
         sample
@@ -21047,7 +21041,7 @@ fn rate_diagnostics_merge_logical_positions_and_windows_without_replay_counts() 
 
 #[test]
 fn fixed_range_calls_emit_one_logical_overlap_and_every_output_step() {
-    fn overlap(index: usize) -> crate::model::value::Sample {
+    fn overlap(index: usize) -> crate::testing::samples::Sample {
         let mut sample = diagnostic_sample(index);
         sample.start_time_ms = [100, 500, 1500, 2500][index];
         sample
@@ -21128,10 +21122,10 @@ fn fixed_range_calls_emit_one_logical_overlap_and_every_output_step() {
 
 #[test]
 fn resets_observes_enabled_start_timestamps_without_changing_changes() {
-    fn sample(index: usize) -> crate::model::value::Sample {
+    fn sample(index: usize) -> crate::testing::samples::Sample {
         let mut sample = diagnostic_sample(index);
         sample.start_time_ms = [100, 1500][index];
-        sample.value = crate::model::value::SampleValue::Float(5.0);
+        sample.value = crate::testing::samples::SampleValue::Float(5.0);
         sample
     }
     for page_size in [1, 17, 1024] {
@@ -21165,14 +21159,15 @@ fn resets_observes_enabled_start_timestamps_without_changing_changes() {
 
 #[test]
 fn scalar_requires_one_float_and_ignores_histograms_in_either_encounter_order() {
-    fn histogram(index: usize) -> crate::model::value::Sample {
+    fn histogram(index: usize) -> crate::testing::samples::Sample {
         let mut sample = crate::testing::test_storage::counter(index);
-        sample.value =
-            crate::model::value::SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+        sample.value = crate::testing::samples::SampleValue::FloatHistogram(
+            crate::histogram::FloatHistogram {
                 count: 1.0,
                 sum: 1.0,
                 ..crate::histogram::FloatHistogram::default()
-            });
+            },
+        );
         sample
     }
     for page_size in [1, 17, 1024] {
@@ -21278,27 +21273,29 @@ fn scalar_and_vector_binary_ranges_have_stable_rows() {
 
 #[test]
 fn mapped_range_order_is_deterministic_but_instant_and_fixed_order_are_preserved() {
-    fn positive_zero(index: usize) -> crate::model::value::Sample {
+    fn positive_zero(index: usize) -> crate::testing::samples::Sample {
         let mut sample = diagnostic_sample(index);
-        sample.value = crate::model::value::SampleValue::Float(0.0);
+        sample.value = crate::testing::samples::SampleValue::Float(0.0);
         sample
     }
-    fn negative_zero(index: usize) -> crate::model::value::Sample {
+    fn negative_zero(index: usize) -> crate::testing::samples::Sample {
         let mut sample = positive_zero(index);
-        sample.value = crate::model::value::SampleValue::Float(-0.0);
+        sample.value = crate::testing::samples::SampleValue::Float(-0.0);
         sample
     }
-    fn native_positive(index: usize) -> crate::model::value::Sample {
+    fn native_positive(index: usize) -> crate::testing::samples::Sample {
         let mut sample = native_range_sample(index);
-        let crate::model::value::SampleValue::FloatHistogram(histogram) = &mut sample.value else {
+        let crate::testing::samples::SampleValue::FloatHistogram(histogram) = &mut sample.value
+        else {
             unreachable!()
         };
         histogram.sum = 0.0;
         sample
     }
-    fn native_negative(index: usize) -> crate::model::value::Sample {
+    fn native_negative(index: usize) -> crate::testing::samples::Sample {
         let mut sample = native_positive(index);
-        let crate::model::value::SampleValue::FloatHistogram(histogram) = &mut sample.value else {
+        let crate::testing::samples::SampleValue::FloatHistogram(histogram) = &mut sample.value
+        else {
             unreachable!()
         };
         histogram.sum = -0.0;
@@ -21383,9 +21380,10 @@ fn mapped_range_order_is_deterministic_but_instant_and_fixed_order_are_preserved
 
 #[test]
 fn mapped_ranges_merge_disjoint_projected_aliases_at_the_source_boundary() {
-    fn early(index: usize) -> crate::model::value::Sample {
+    fn early(index: usize) -> crate::testing::samples::Sample {
         let mut sample = native_range_sample(index);
-        let crate::model::value::SampleValue::FloatHistogram(histogram) = &mut sample.value else {
+        let crate::testing::samples::SampleValue::FloatHistogram(histogram) = &mut sample.value
+        else {
             unreachable!()
         };
         histogram.sum = if index == 0 {
@@ -21395,7 +21393,7 @@ fn mapped_ranges_merge_disjoint_projected_aliases_at_the_source_boundary() {
         };
         sample
     }
-    fn late(_: usize) -> crate::model::value::Sample {
+    fn late(_: usize) -> crate::testing::samples::Sample {
         let mut sample = early(0);
         sample.time_ms = 3000;
         sample
@@ -21569,7 +21567,7 @@ fn range_function_duplicate_detection_includes_disjoint_timelines() {
 }
 #[test]
 fn left_child_finishes_before_a_right_scalar_is_read() {
-    fn panic_sample(_: usize) -> crate::model::value::Sample {
+    fn panic_sample(_: usize) -> crate::testing::samples::Sample {
         panic!("right child must not be read");
     }
     let mut provider = FixtureProvider::new(1, 1, 2);
@@ -21595,11 +21593,11 @@ fn left_child_finishes_before_a_right_scalar_is_read() {
 }
 #[test]
 fn zero_lookback_uses_the_source_default_and_fractional_rate_keeps_threshold_bits() {
-    fn fractional(index: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn fractional(index: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: 1000 + index as i64 * 100,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(index as f64),
+            value: crate::testing::samples::SampleValue::Float(index as f64),
         }
     }
     let mut provider = FixtureProvider::new(1, 1, 1);
@@ -21722,30 +21720,34 @@ fn source_group_hash_delimiters_can_merge_distinct_byte_labelsets() {
 }
 #[test]
 fn a_group_first_productive_later_still_precedes_a_first_step_group() {
-    fn late(_: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn late(_: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: 1000,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(0.0),
+            value: crate::testing::samples::SampleValue::Float(0.0),
         }
     }
-    fn negative(_: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn negative(_: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: 0,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(-0.0),
+            value: crate::testing::samples::SampleValue::Float(-0.0),
         }
     }
-    fn positive(_: usize) -> crate::model::value::Sample {
-        crate::model::value::Sample {
+    fn positive(_: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
             time_ms: 0,
             start_time_ms: 0,
-            value: crate::model::value::SampleValue::Float(0.0),
+            value: crate::testing::samples::SampleValue::Float(0.0),
         }
     }
     let mut provider = FixtureProvider::new(1, 1, 3);
     for (series, (group, id, sample)) in provider.series.iter_mut().zip([
-        (b"a", b"A", late as fn(usize) -> crate::model::value::Sample),
+        (
+            b"a",
+            b"A",
+            late as fn(usize) -> crate::testing::samples::Sample,
+        ),
         (b"b", b"B", negative),
         (b"a", b"C", positive),
     ]) {
@@ -22089,10 +22091,8 @@ fn failed_execution_retains_counters_and_releases_partial_output() {
 
 #[test]
 fn native_points_are_copied_into_histograms_that_outlive_the_provider() {
-    use crate::{
-        histogram::{IntegerHistogram, Span},
-        model::value::{Sample, SampleValue},
-    };
+    use crate::histogram::Span;
+    use crate::testing::samples::{IntegerHistogram, Sample, SampleValue};
     fn native(index: usize) -> Sample {
         let mut spans = Vec::with_capacity(9);
         spans.push(Span {

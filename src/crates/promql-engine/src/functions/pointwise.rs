@@ -134,9 +134,10 @@ impl PointwiseFunction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::samples::IntegerHistogram;
     use crate::{
         base::accounting::EngineAccounting,
-        histogram::{CUSTOM_BUCKETS_SCHEMA, IntegerHistogram, Span},
+        histogram::{CUSTOM_BUCKETS_SCHEMA, Span},
         storage::{Interrupted, StorageError},
         testing::test_storage::interrupt_after_work,
     };

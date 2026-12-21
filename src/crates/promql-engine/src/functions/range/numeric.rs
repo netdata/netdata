@@ -335,10 +335,10 @@ impl NumericStep {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::samples::{Sample, SampleValue};
     use crate::{
         base::accounting::EngineAccounting,
         histogram::FloatHistogram,
-        model::value::{Sample, SampleValue},
         storage::{Interrupted, Series, TimeBounds},
         testing::{live_window, test_storage::GeneratedSeries},
     };

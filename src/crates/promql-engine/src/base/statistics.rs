@@ -243,9 +243,10 @@ impl ValueParts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::samples::IntegerHistogram;
     use crate::{
         base::accounting::EngineAccounting,
-        histogram::{FloatHistogram, IntegerHistogram, Span},
+        histogram::{FloatHistogram, Span},
     };
 
     #[test]

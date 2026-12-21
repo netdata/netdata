@@ -1,17 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#[cfg(any(test, feature = "fixtures"))]
-use crate::histogram::{FloatHistogram, IntegerHistogram};
 use crate::histogram::{FloatHistogramRef, IntegerHistogramRef};
 
 pub const STALE_NAN_BITS: u64 = 0x7ff0_0000_0000_0002;
-
-#[cfg(any(test, feature = "fixtures"))]
-#[derive(Debug)]
-pub enum SampleValue {
-    Float(f64),
-    IntegerHistogram(IntegerHistogram),
-    FloatHistogram(FloatHistogram),
-}
 
 #[derive(Clone, Copy, Debug)]
 pub enum SampleValueRef<'a> {
@@ -20,38 +10,11 @@ pub enum SampleValueRef<'a> {
     FloatHistogram(FloatHistogramRef<'a>),
 }
 
-#[cfg(any(test, feature = "fixtures"))]
-#[derive(Debug)]
-pub struct Sample {
-    pub time_ms: i64,
-    pub start_time_ms: i64,
-    pub value: SampleValue,
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct SampleRef<'a> {
     pub time_ms: i64,
     pub start_time_ms: i64,
     pub value: SampleValueRef<'a>,
-}
-
-#[cfg(any(test, feature = "fixtures"))]
-impl Sample {
-    pub fn as_ref(&self) -> SampleRef<'_> {
-        SampleRef {
-            time_ms: self.time_ms,
-            start_time_ms: self.start_time_ms,
-            value: match &self.value {
-                SampleValue::Float(value) => SampleValueRef::Float(*value),
-                SampleValue::IntegerHistogram(value) => {
-                    SampleValueRef::IntegerHistogram(value.as_ref())
-                }
-                SampleValue::FloatHistogram(value) => {
-                    SampleValueRef::FloatHistogram(value.as_ref())
-                }
-            },
-        }
-    }
 }
 
 impl SampleValueRef<'_> {
@@ -73,6 +36,7 @@ impl SampleValueRef<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{histogram::FloatHistogram, testing::samples::IntegerHistogram};
 
     #[test]
     fn stale_payload_is_distinct_from_ordinary_nan_in_every_sample_kind() {

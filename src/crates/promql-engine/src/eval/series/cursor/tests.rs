@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use crate::{
-    base::accounting::EngineAccounting,
-    model::value::{Sample, SampleValue},
-    plan::rules::EvaluationError,
-};
+use crate::testing::samples::{Sample, SampleValue};
+use crate::{base::accounting::EngineAccounting, plan::rules::EvaluationError};
 use std::cell::Cell;
 
 #[cfg(target_pointer_width = "64")]

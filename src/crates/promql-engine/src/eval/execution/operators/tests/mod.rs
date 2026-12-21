@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 mod reference;
+use crate::testing::samples::{Sample, SampleValue};
 use crate::{
     model::result::{OutputChunk, OwnedValue},
-    model::value::{STALE_NAN_BITS, Sample, SampleValue},
+    model::value::STALE_NAN_BITS,
     testing::test_storage::FixtureProvider,
 };
 use std::sync::atomic::Ordering;
@@ -5457,7 +5458,8 @@ fn mixed_moving_float_reductions_credit_histogram_only_ticks() {
 #[test]
 fn moving_counts_keep_cardinality_and_histogram_weight_across_windows() {
     fn sample(index: usize) -> Sample {
-        use crate::histogram::{FloatHistogram, IntegerHistogram};
+        use crate::histogram::FloatHistogram;
+        use crate::testing::samples::IntegerHistogram;
         let value = match index {
             // These unused bounds survive at an exact endpoint in the reference iterator.
             0 => SampleValue::FloatHistogram(FloatHistogram {
@@ -14395,10 +14397,8 @@ fn vector_binary_right_failure_preserves_the_combined_logical_prefix() {
 #[cfg(test)]
 mod selection_tests {
     use super::*;
-    use crate::{
-        model::value::Sample,
-        testing::test_storage::{FixtureProvider, counter},
-    };
+    use crate::testing::samples::Sample;
+    use crate::testing::test_storage::{FixtureProvider, counter};
     use std::sync::atomic::Ordering;
 
     #[derive(Default)]
@@ -14710,7 +14710,7 @@ mod selection_tests {
             let mut provider = FixtureProvider::new(10, 4, 1);
             if histogram {
                 provider.series[0].source.sample = |i| Sample {
-                    value: crate::model::value::SampleValue::FloatHistogram(Default::default()),
+                    value: crate::testing::samples::SampleValue::FloatHistogram(Default::default()),
                     ..counter(i)
                 };
             }
@@ -14853,7 +14853,7 @@ mod selection_tests {
     #[test]
     fn a_fixed_histogram_has_the_same_retained_cost_for_four_and_four_hundred_ticks() {
         use crate::histogram::{FloatHistogram, Span};
-        use crate::model::value::SampleValue;
+        use crate::testing::samples::SampleValue;
         fn histogram(i: usize) -> Sample {
             Sample {
                 value: SampleValue::FloatHistogram(FloatHistogram {
@@ -15004,7 +15004,7 @@ mod selection_tests {
                     (b"z".to_vec(), name.to_vec()),
                 ];
                 row.source.sample = |index| Sample {
-                    value: crate::model::value::SampleValue::FloatHistogram(
+                    value: crate::testing::samples::SampleValue::FloatHistogram(
                         crate::histogram::FloatHistogram {
                             schema: 0,
                             count: 2.0,
@@ -15089,7 +15089,7 @@ mod selection_tests {
 
                     // The second label hash still collides when its sample is stale.
                     provider.series[1].source.sample = |i| Sample {
-                        value: crate::model::value::SampleValue::Float(f64::from_bits(
+                        value: crate::testing::samples::SampleValue::Float(f64::from_bits(
                             crate::model::value::STALE_NAN_BITS,
                         )),
                         ..counter(i)
@@ -15361,7 +15361,7 @@ mod selection_tests {
     #[test]
     fn histogram_map_errors_follow_the_completed_input_and_the_evaluation_clock() {
         use crate::histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram, Span};
-        use crate::model::value::SampleValue;
+        use crate::testing::samples::SampleValue;
         fn histogram<const BAD_AT: usize, const INDEX: i32>(i: usize) -> Sample {
             Sample {
                 time_ms: (i as i64 + 1) * 1000,

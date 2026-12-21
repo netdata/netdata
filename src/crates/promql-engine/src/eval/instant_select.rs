@@ -568,12 +568,13 @@ fn scheduled<P: Projector, R: ScheduleRow>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::samples::{Sample, SampleValue};
     use crate::{
         base::accounting::{EngineAccounting, MemoryKind},
         eval::execution::ExecutionError,
         histogram::FloatHistogram,
         model::result::OwnedValue,
-        model::value::{STALE_NAN_BITS, Sample, SampleValue},
+        model::value::STALE_NAN_BITS,
         storage::Interrupted,
         testing::test_storage::{GeneratedSeries, counter, interrupt_after_units},
     };

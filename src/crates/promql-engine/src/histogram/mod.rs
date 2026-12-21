@@ -37,7 +37,7 @@ use crate::{
     base::accounting::{AccountedVec, AllocationContext},
     base::shared::Strong,
 };
-#[cfg(any(test, feature = "fixtures"))]
+#[cfg(test)]
 use std::sync::Arc;
 
 pub const CUSTOM_BUCKETS_SCHEMA: i32 = -53;
@@ -187,22 +187,6 @@ pub struct FloatHistogramRef<'a> {
     pub positive_buckets: Option<&'a [f64]>,
     pub negative_buckets: Option<&'a [f64]>,
     pub custom_values: Option<&'a [f64]>,
-}
-
-#[cfg(any(test, feature = "fixtures"))]
-#[derive(Debug, Default)]
-pub struct IntegerHistogram {
-    pub reset_hint: u8,
-    pub schema: i32,
-    pub zero_threshold: f64,
-    pub zero_count: u64,
-    pub count: u64,
-    pub sum: f64,
-    pub positive_spans: Option<Vec<Span>>,
-    pub negative_spans: Option<Vec<Span>>,
-    pub positive_buckets: Option<Vec<i64>>,
-    pub negative_buckets: Option<Vec<i64>>,
-    pub custom_values: Option<Arc<[f64]>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -627,25 +611,6 @@ impl<'a> FloatHistogramRef<'a> {
             .transpose()?;
         work.step(1)?;
         Ok(())
-    }
-}
-
-#[cfg(any(test, feature = "fixtures"))]
-impl IntegerHistogram {
-    pub fn as_ref(&self) -> IntegerHistogramRef<'_> {
-        IntegerHistogramRef {
-            reset_hint: self.reset_hint,
-            schema: self.schema,
-            zero_threshold: self.zero_threshold,
-            zero_count: self.zero_count,
-            count: self.count,
-            sum: self.sum,
-            positive_spans: self.positive_spans.as_deref(),
-            negative_spans: self.negative_spans.as_deref(),
-            positive_buckets: self.positive_buckets.as_deref(),
-            negative_buckets: self.negative_buckets.as_deref(),
-            custom_values: self.custom_values.as_deref(),
-        }
     }
 }
 

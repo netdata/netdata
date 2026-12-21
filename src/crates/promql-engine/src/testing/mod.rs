@@ -7,6 +7,7 @@ pub mod helper_api;
 mod label_encoding_tests;
 #[cfg(test)]
 pub(crate) mod live_window;
+pub mod samples;
 #[cfg(test)]
 mod selection_tests;
 #[cfg(test)]
