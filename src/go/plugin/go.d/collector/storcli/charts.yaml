@@ -4,8 +4,6 @@ groups:
   - chart_defaults:
       instances:
         by_labels: [controller_number]
-      # Keep the MeasureSet field label (measure_field) off the charts.
-      label_promotion: [model, driver_name]
     groups:
       - family: cntrl status
         metrics:
@@ -66,8 +64,6 @@ groups:
   - chart_defaults:
       instances:
         by_labels: [controller_number, wwn]
-      # Keep the MeasureSet field label (measure_field) off the charts.
-      label_promotion: [enclosure_number, slot_number, media_type]
     groups:
       # StorCLI reports the total number of errors of a drive: the charts show its rate.
       - family: pd errors
@@ -130,8 +126,6 @@ groups:
         priority: 70008
         instances:
           by_labels: [controller_number, bbu_number]
-        # Keep the MeasureSet field label (measure_field) off the chart.
-        label_promotion: [model]
         dimensions:
           - selector: bbu_temperature
             name: temperature

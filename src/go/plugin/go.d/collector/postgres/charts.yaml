@@ -978,8 +978,7 @@ groups:
             name: wal_keep
           - selector: repl_slot_replslot_files
             name: pg_replslot_files
-  # pg_stat_statements: per-second averages over each snapshot window. label_promotion is empty because measure-set
-  # fields carry a measure_field label that is not chart metadata.
+  # pg_stat_statements: per-second averages over each snapshot window.
   - metrics:
       - queries_calls
       - queries_exec_time
@@ -990,8 +989,6 @@ groups:
       - statements_entries_used
       - statements_entries_available
       - statements_dealloc_evictions
-    chart_defaults:
-      label_promotion: []
     charts:
       - title: Completed queries
         family: queries

@@ -5,9 +5,6 @@ context_namespace: couchbase
 # The priorities keep the published chart order.
 groups:
   - family: buckets basic stats
-    chart_defaults:
-      # Bucket names are dimensions. Keep both bucket and measure_field off the charts.
-      label_promotion: []
     metrics:
       - bucket_quota_percent_used
       - bucket_ops_per_sec

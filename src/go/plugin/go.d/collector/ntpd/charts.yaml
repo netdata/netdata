@@ -2,9 +2,6 @@ version: v1
 context_namespace: ntpd
 groups:
   - family: system
-    chart_defaults:
-      # Keep the measure_field label from flattened readings off the charts.
-      label_promotion: []
     metrics:
       - system_offset
       - system_sys_jitter
@@ -113,8 +110,6 @@ groups:
               divisor: 1000000
   - family: peers
     chart_defaults:
-      # Keep the measure_field label from flattened readings off the charts.
-      label_promotion: []
       instances:
         by_labels: [peer_address]
     metrics:

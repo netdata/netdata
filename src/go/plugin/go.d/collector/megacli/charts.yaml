@@ -28,8 +28,6 @@ groups:
     chart_defaults:
       instances:
         by_labels: [wwn]
-      # Keep the MeasureSet field label (measure_field) off the charts.
-      label_promotion: [adapter_number, slot_number, drive_position, drive_type]
     metrics:
       - phys_drive_media_errors
       - phys_drive_predictive_failures
@@ -76,8 +74,6 @@ groups:
   - chart_defaults:
       instances:
         by_labels: [adapter_number]
-      # Keep the MeasureSet field label (measure_field) off the charts.
-      label_promotion: [battery_type]
     groups:
       - family: bbu charge
         metrics:

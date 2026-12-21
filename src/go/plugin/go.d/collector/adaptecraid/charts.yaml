@@ -1,12 +1,10 @@
 version: v1
 context_namespace: adaptecraid
-# Every group lists its promoted labels to keep the field label of the measure sets (measure_field) off the charts.
 groups:
   - family: ld health
     chart_defaults:
       instances:
         by_labels: [ld_number]
-      label_promotion: [ld_name, raid_level]
     metrics:
       - logical_device_ok
       - logical_device_critical
@@ -22,7 +20,6 @@ groups:
   - chart_defaults:
       instances:
         by_labels: [pd_number]
-      label_promotion: [location, vendor, model]
     groups:
       - family: pd health
         chart_defaults:

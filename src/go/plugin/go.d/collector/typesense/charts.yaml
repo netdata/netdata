@@ -15,9 +15,6 @@ groups:
           - selector: health_status
 
   - family: requests
-    chart_defaults:
-      # Keep the measure_field label from flattened readings off the charts.
-      label_promotion: []
     metrics:
       - stats_total_requests_per_second
       - stats_search_requests_per_second
