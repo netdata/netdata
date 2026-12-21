@@ -1,0 +1,78 @@
+version: v1
+context_namespace: filecheck
+
+# Each group is instantiated once per selected path. Keep the path label and omit the internal
+# measure_field label. A failed stat retires the reading charts on that same poll.
+groups:
+  - chart_defaults:
+      label_promotion: [file_path]
+    metrics: [file_existence_status, file_mtime_ago, file_size_bytes]
+    charts:
+      - context: file_existence_status
+        title: File existence
+        family: file existence
+        units: status
+        dimensions:
+          - selector: file_existence_status
+      - context: file_modification_time_ago
+        title: File time since the last modification
+        family: file mtime
+        units: seconds
+        priority: 70001
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: file_mtime_ago
+            name: mtime_ago
+      - context: file_size_bytes
+        title: File size
+        family: file size
+        units: bytes
+        priority: 70002
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: file_size_bytes
+            name: size
+
+  - chart_defaults:
+      label_promotion: [dir_path]
+    metrics: [dir_existence_status, dir_mtime_ago, dir_size_bytes, dir_files_count]
+    charts:
+      - context: dir_existence_status
+        title: Directory existence
+        family: dir existence
+        units: status
+        priority: 70003
+        dimensions:
+          - selector: dir_existence_status
+      - context: dir_modification_time_ago
+        title: Directory time since the last modification
+        family: dir mtime
+        units: seconds
+        priority: 70004
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: dir_mtime_ago
+            name: mtime_ago
+      - context: dir_size_bytes
+        title: Directory size
+        family: dir size
+        units: bytes
+        priority: 70005
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: dir_size_bytes
+            name: size
+      - context: dir_files_count
+        title: Directory files count
+        family: dir files
+        units: files
+        priority: 70006
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: dir_files_count
+            name: files

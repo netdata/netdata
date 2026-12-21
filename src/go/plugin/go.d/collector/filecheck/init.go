@@ -3,36 +3,31 @@
 package filecheck
 
 import (
-	"errors"
+	"fmt"
 
 	"github.com/netdata/netdata/go/plugins/pkg/matcher"
 )
 
-func (c *Collector) validateConfig() error {
-	if len(c.Files.Include) == 0 && len(c.Dirs.Include) == 0 {
-		return errors.New("both 'files->include' and 'dirs->include' are empty")
+func (c *Collector) initExcludeMatchers() error {
+	var err error
+	if c.filesExclude, err = newExcludeMatcher(c.Files.Exclude); err != nil {
+		return fmt.Errorf("files.exclude: %w", err)
+	}
+	if c.dirsExclude, err = newExcludeMatcher(c.Dirs.Exclude); err != nil {
+		return fmt.Errorf("dirs.exclude: %w", err)
 	}
 	return nil
 }
 
-func (c *Collector) initFilesFilter() (matcher.Matcher, error) {
-	return newFilter(c.Files.Exclude)
-}
-
-func (c *Collector) initDirsFilter() (matcher.Matcher, error) {
-	return newFilter(c.Dirs.Exclude)
-}
-
-func newFilter(patterns []string) (matcher.Matcher, error) {
-	filter := matcher.FALSE()
-
-	for _, s := range patterns {
-		m, err := matcher.NewGlobMatcher(s)
+// newExcludeMatcher matches a path that any of the patterns matches.
+func newExcludeMatcher(patterns []string) (matcher.Matcher, error) {
+	exclude := matcher.FALSE()
+	for _, pattern := range patterns {
+		m, err := matcher.NewGlobMatcher(pattern)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("invalid pattern %q", pattern)
 		}
-		filter = matcher.Or(filter, m)
+		exclude = matcher.Or(exclude, m)
 	}
-
-	return filter, nil
+	return exclude, nil
 }
