@@ -4,8 +4,6 @@ groups:
   - chart_defaults:
       instances:
         by_labels: [device, ssid]
-      # Keep the synthetic measure_field label off the charts.
-      label_promotion: []
     groups:
       - family: clients
         metrics: [station_clients]

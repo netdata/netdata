@@ -4,8 +4,6 @@ groups:
   - chart_defaults:
       instances:
         by_labels: [server, record_type]
-      # Automatic promotion would also put the query time's internal measure_field label on its chart.
-      label_promotion: [network]
     groups:
       - family: query status
         metrics: [query_status]

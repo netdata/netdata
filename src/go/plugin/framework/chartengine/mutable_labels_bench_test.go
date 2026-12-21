@@ -125,7 +125,79 @@ func BenchmarkBuildPlanMutableLabelsCreate(b *testing.B) {
 	}
 }
 
-func benchmarkMutableLabelPlanning(b *testing.B, chartCount, dimsPerChart, labelCount, expectedLabelUpdates int, readers ...*benchmarkSequenceReader) {
+// The same MeasureSet field and owner label reach the chart under either
+// policy. Alternate two prebuilt snapshots to measure label replacement
+// without timing collection or rebuilding the metric index.
+func BenchmarkBuildPlanFlattenedMemberLabels(b *testing.B) {
+	const template = `version: v1
+groups:
+  - family: Bench
+    metrics: [usage_used]
+    charts:
+      - id: usage
+        title: Used
+        context: bench.usage
+        units: bytes
+        instances:
+          by_labels: [instance]
+%s        dimensions:
+          - selector: usage_used
+            name: used
+`
+	const charts = 1000
+	snapshot := func(owner string) *benchmarkSequenceReader {
+		r := flattenedSnapshotReader(b, func(m metrix.SnapshotMeter) {
+			usage := m.MeasureSetGauge("usage", metrix.WithMeasureSetFields(metrix.MeasureFieldSpec{Name: "used"}))
+			for i := range charts {
+				labels := m.LabelSet(
+					metrix.Label{Key: "instance", Value: strconv.Itoa(i)},
+					metrix.Label{Key: "owner", Value: owner},
+				)
+				usage.ObservePoint(metrix.MeasureSetPoint{Values: []metrix.SampleValue{10}}, labels)
+			}
+		})
+		return &benchmarkSequenceReader{
+			Reader: r,
+			raw:    r.(metrix.SeriesIdentityRawIterator),
+			seq:    1,
+		}
+	}
+	for _, policy := range []struct {
+		name      string
+		promotion string
+	}{
+		{name: "automatic"},
+		{
+			name:      "allowlist",
+			promotion: "        label_promotion: [owner]\n",
+		},
+	} {
+		spec := fmt.Appendf(nil, template, policy.promotion)
+		b.Run(policy.name+"/steady", func(b *testing.B) {
+			benchmarkLabelPlanning(b, spec, charts, 1, 1, 0, snapshot("a"))
+		})
+		b.Run(policy.name+"/churn", func(b *testing.B) {
+			benchmarkLabelPlanning(b, spec, charts, 1, 1, charts, snapshot("a"), snapshot("b"))
+		})
+	}
+}
+
+func benchmarkMutableLabelPlanning(
+	b *testing.B,
+	chartCount, dimsPerChart, labelCount, expectedLabelUpdates int,
+	readers ...*benchmarkSequenceReader,
+) {
+	b.Helper()
+	template := benchmarkMutableLabelTemplate(labelCount)
+	benchmarkLabelPlanning(b, template, chartCount, dimsPerChart, labelCount, expectedLabelUpdates, readers...)
+}
+
+func benchmarkLabelPlanning(
+	b *testing.B,
+	template []byte,
+	chartCount, dimsPerChart, labelCount, expectedLabelUpdates int,
+	readers ...*benchmarkSequenceReader,
+) {
 	b.Helper()
 	if len(readers) == 0 {
 		b.Fatal("at least one reader is required")
@@ -135,7 +207,7 @@ func benchmarkMutableLabelPlanning(b *testing.B, chartCount, dimsPerChart, label
 	if err != nil {
 		b.Fatalf("new engine: %v", err)
 	}
-	if err := engine.LoadYAML(benchmarkMutableLabelTemplate(labelCount), 1); err != nil {
+	if err := engine.LoadYAML(template, 1); err != nil {
 		b.Fatalf("load template: %v", err)
 	}
 	initial, err := buildPlan(engine, readers[0])

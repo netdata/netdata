@@ -31,11 +31,10 @@ type autogenRouteGuard struct {
 	hasMetadata bool
 	kind        metrix.MetricKind
 	sourceKind  metrix.MetricKind
-	role        metrix.FlattenRole
 }
 
 func (g *autogenRouteGuard) valid(reader metrix.Reader, meta metrix.SeriesMeta) bool {
-	if g == nil || g.kind != meta.Kind || g.sourceKind != meta.SourceKind || g.role != meta.FlattenRole {
+	if g == nil || g.kind != meta.Kind || g.sourceKind != meta.SourceKind {
 		return false
 	}
 	mm, ok := autogenMetricMeta(reader, g.source)
@@ -145,7 +144,6 @@ func (e *Engine) resolveAutogenRouteWithReason(
 				hasMetadata: hasMetadata,
 				kind:        meta.Kind,
 				sourceKind:  meta.SourceKind,
-				role:        meta.FlattenRole,
 			},
 			ChartTemplateID:   autogenTemplatePrefix + route.chartID,
 			ChartID:           route.chartID,

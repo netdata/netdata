@@ -27,19 +27,19 @@ type chartLabelPolicy struct {
 }
 
 type chartLabelAccumulator struct {
-	policy                 *chartLabelPolicy
-	dimensionKeyExclusions map[string]struct{}
-	instance               map[string]string
-	selected               map[string]string
-	initialized            bool
+	policy      *chartLabelPolicy
+	instance    map[string]string
+	selected    map[string]string
+	initialized bool
 
-	instanceKeys    map[string]struct{}
 	resolvedScratch []instanceLabelValue
 }
 
+// SeriesID includes the visible name and labels. The role determines which
+// of those labels, if any, names a flattened member.
 type chartLabelMembership struct {
-	seriesID          metrix.SeriesID
-	dimensionKeyLabel string
+	seriesID metrix.SeriesID
+	role     metrix.FlattenRole
 }
 
 type chartLabelTracker struct {
@@ -56,11 +56,12 @@ type chartLabelChange struct {
 
 func compileChartLabelPolicy(chart program.Chart) *chartLabelPolicy {
 	plan := compileInstanceLabelPlan(chart.Identity)
+	exclusions := chart.Labels.Exclusions
+	excludedCount := len(exclusions.SelectorConstrainedKeys) + len(exclusions.DimensionKeyLabels) + len(plan.optionalKeys)
 	policy := &chartLabelPolicy{
-		mode:        chart.Labels.Mode,
-		promoteKeys: make(map[string]struct{}, len(chart.Labels.PromoteKeys)),
-		excluded: make(map[string]struct{},
-			len(chart.Labels.Exclusions.SelectorConstrainedKeys)+len(chart.Labels.Exclusions.DimensionKeyLabels)),
+		mode:         chart.Labels.Mode,
+		promoteKeys:  make(map[string]struct{}, len(chart.Labels.PromoteKeys)),
+		excluded:     make(map[string]struct{}, excludedCount),
 		instancePlan: plan,
 	}
 	for _, key := range chart.Labels.PromoteKeys {
@@ -70,19 +71,14 @@ func compileChartLabelPolicy(chart program.Chart) *chartLabelPolicy {
 		}
 		policy.promoteKeys[key] = struct{}{}
 	}
-	for _, key := range chart.Labels.Exclusions.SelectorConstrainedKeys {
-		key = strings.TrimSpace(key)
-		if key == "" {
-			continue
+	// Optional keys stay reserved even when their value is absent or blank.
+	for _, keys := range [][]string{exclusions.SelectorConstrainedKeys, exclusions.DimensionKeyLabels, plan.optionalKeys} {
+		for _, key := range keys {
+			key = strings.TrimSpace(key)
+			if key != "" {
+				policy.excluded[key] = struct{}{}
+			}
 		}
-		policy.excluded[key] = struct{}{}
-	}
-	for _, key := range chart.Labels.Exclusions.DimensionKeyLabels {
-		key = strings.TrimSpace(key)
-		if key == "" {
-			continue
-		}
-		policy.excluded[key] = struct{}{}
 	}
 	return policy
 }
@@ -99,12 +95,10 @@ func compileAutogenChartLabelPolicy() *chartLabelPolicy {
 func newChartLabelAccumulator(policy *chartLabelPolicy) *chartLabelAccumulator {
 	plan := policy.instancePlan
 	return &chartLabelAccumulator{
-		policy:                 policy,
-		dimensionKeyExclusions: make(map[string]struct{}),
-		instance:               make(map[string]string, len(plan.explicitKeys)+len(plan.optionalKeys)),
-		selected:               make(map[string]string, len(policy.promoteKeys)),
-		instanceKeys:           make(map[string]struct{}, len(plan.explicitKeys)+len(plan.optionalKeys)),
-		resolvedScratch:        make([]instanceLabelValue, 0, len(plan.explicitKeys)+len(plan.optionalKeys)),
+		policy:          policy,
+		instance:        make(map[string]string, len(plan.explicitKeys)+len(plan.optionalKeys)),
+		selected:        make(map[string]string, len(policy.promoteKeys)),
+		resolvedScratch: make([]instanceLabelValue, 0, len(plan.explicitKeys)+len(plan.optionalKeys)),
 	}
 }
 
@@ -112,10 +106,8 @@ func (a *chartLabelAccumulator) reset() {
 	if a == nil {
 		return
 	}
-	clear(a.dimensionKeyExclusions)
 	clear(a.instance)
 	clear(a.selected)
-	clear(a.instanceKeys)
 	a.resolvedScratch = a.resolvedScratch[:0]
 	a.initialized = false
 }
@@ -131,14 +123,11 @@ func (c *chartLabelChange) ensureAccumulator(policy *chartLabelPolicy) *chartLab
 	return c.accumulator
 }
 
-func (t *chartLabelTracker) observeMembership(
-	identity metrix.SeriesIdentity,
-	dimensionKeyLabel string,
-) bool {
+func (t *chartLabelTracker) observeMembership(id metrix.SeriesID, role metrix.FlattenRole) bool {
 	previousMembership := t.previousMembership()
 	membership := chartLabelMembership{
-		seriesID:          identity.ID,
-		dimensionKeyLabel: dimensionKeyLabel,
+		seriesID: id,
+		role:     role,
 	}
 	index := t.observed
 	t.observed++
@@ -157,8 +146,8 @@ func (t *chartLabelTracker) observeMembership(
 	return t.change.reconcileDuringScan
 }
 
-func (t *chartLabelTracker) observeDuringScan(policy *chartLabelPolicy, labels metrix.LabelView, dimensionKeyLabel string) error {
-	return t.change.ensureAccumulator(policy).observe(labels, dimensionKeyLabel)
+func (t *chartLabelTracker) observeDuringScan(policy *chartLabelPolicy, labels metrix.LabelView, memberLabel string) {
+	t.change.ensureAccumulator(policy).observe(labels, memberLabel)
 }
 
 func (t *chartLabelTracker) finishMembership() bool {
@@ -186,8 +175,8 @@ func (t *chartLabelTracker) beginReplay(policy *chartLabelPolicy) {
 	t.change.ensureAccumulator(policy).reset()
 }
 
-func (t *chartLabelTracker) observeReplay(labels metrix.LabelView, dimensionKeyLabel string) error {
-	return t.change.accumulator.observe(labels, dimensionKeyLabel)
+func (t *chartLabelTracker) observeReplay(labels metrix.LabelView, memberLabel string) {
+	t.change.accumulator.observe(labels, memberLabel)
 }
 
 func (t *chartLabelTracker) needsReplay() bool {
@@ -210,14 +199,6 @@ func (t *chartLabelTracker) accumulator() *chartLabelAccumulator {
 		return nil
 	}
 	return t.change.accumulator
-}
-
-func (a *chartLabelAccumulator) isExcluded(key string) bool {
-	if _, ok := a.policy.excluded[key]; ok {
-		return true
-	}
-	_, ok := a.dimensionKeyExclusions[key]
-	return ok
 }
 
 func compileInstanceLabelPlan(identity program.ChartIdentity) compiledInstanceLabelPlan {
@@ -261,144 +242,103 @@ func compileInstanceLabelPlan(identity program.ChartIdentity) compiledInstanceLa
 	return plan
 }
 
-func (a *chartLabelAccumulator) observe(labels metrix.LabelView, dimensionKeyLabel string) error {
-	if a == nil {
-		return nil
-	}
-
-	if key := strings.TrimSpace(dimensionKeyLabel); key != "" {
-		a.dimensionKeyExclusions[key] = struct{}{}
-	}
-
+// Declared dimension keys and selector constraints are excluded at compile
+// time. Inferred and autogen dimension keys are the flattened member label.
+// Only the first contributor can add candidates. Removing a later member key
+// therefore excludes it for the whole chart, even if its value is common.
+func (a *chartLabelAccumulator) observe(labels metrix.LabelView, memberLabel string) {
 	if labels.Len() == 0 {
-		if len(a.policy.instancePlan.explicitKeys) > 0 {
-			return nil
+		if len(a.policy.instancePlan.explicitKeys) == 0 {
+			clear(a.selected)
+			a.initialized = true
 		}
-		clear(a.selected)
+		return
+	}
+	if !a.resolveInstanceLabelsForObserve(labels) {
+		return
+	}
+	if !a.initialized {
+		a.seed(labels, memberLabel)
 		a.initialized = true
-		return nil
+		return
 	}
-
-	ok := a.resolveInstanceLabelsForObserve(labels)
-	if !ok {
-		return nil
+	if memberLabel != "" {
+		delete(a.selected, memberLabel)
 	}
+	for key, value := range a.selected {
+		if next, ok := labels.Get(key); !ok || next != value {
+			delete(a.selected, key)
+		}
+	}
+}
 
-	switch a.policy.mode {
-	case program.PromotionModeExplicitIntersection:
-		if !a.initialized {
-			for key := range a.policy.promoteKeys {
-				if a.isExcluded(key) {
-					continue
-				}
-				if a.isInstanceKey(key) {
-					continue
-				}
-				value, ok := labels.Get(key)
-				if !ok {
-					continue
-				}
+func (a *chartLabelAccumulator) seed(labels metrix.LabelView, memberLabel string) {
+	if a.policy.mode == program.PromotionModeExplicitIntersection {
+		for key := range a.policy.promoteKeys {
+			if !a.canPromote(key, memberLabel) {
+				continue
+			}
+			if value, ok := labels.Get(key); ok {
 				a.selected[key] = value
 			}
-			a.initialized = true
-			return nil
 		}
-		for key, value := range a.selected {
-			if a.isExcluded(key) {
-				delete(a.selected, key)
-				continue
-			}
-			next, ok := labels.Get(key)
-			if !ok {
-				delete(a.selected, key)
-				continue
-			}
-			if a.isInstanceKey(key) {
-				delete(a.selected, key)
-				continue
-			}
-			if next != value {
-				delete(a.selected, key)
-			}
-		}
-		return nil
+		return
+	}
+
+	// The raw iterator exposes a slice. Walking it directly avoids an escaping
+	// Range callback per chart while still supporting other LabelView readers.
+	var items []metrix.Label
+	switch view := labels.(type) {
+	case *labelSliceView:
+		items = view.items
+	case labelSliceView:
+		items = view.items
 	default:
-		if !a.initialized {
-			labels.Range(func(key, value string) bool {
-				if a.isExcluded(key) {
-					return true
-				}
-				if a.isInstanceKey(key) {
-					return true
-				}
-				a.selected[key] = value
-				return true
-			})
-			a.initialized = true
-			return nil
-		}
-		for key, value := range a.selected {
-			if a.isExcluded(key) {
-				delete(a.selected, key)
-				continue
-			}
-			next, ok := labels.Get(key)
-			if !ok {
-				delete(a.selected, key)
-				continue
-			}
-			if a.isInstanceKey(key) {
-				delete(a.selected, key)
-				continue
-			}
-			if next != value {
-				delete(a.selected, key)
-			}
-		}
-		return nil
+		labels.Range(func(key, value string) bool {
+			a.selectLabel(key, value, memberLabel)
+			return true
+		})
+		return
+	}
+	for _, item := range items {
+		a.selectLabel(item.Key, item.Value, memberLabel)
 	}
 }
 
-func (a *chartLabelAccumulator) resetInstanceKeys() {
-	clear(a.instanceKeys)
+func (a *chartLabelAccumulator) selectLabel(key, value, memberLabel string) {
+	if a.canPromote(key, memberLabel) {
+		a.selected[key] = value
+	}
 }
 
-func (a *chartLabelAccumulator) addInstanceKey(key, value string) {
-	if _, exists := a.instanceKeys[key]; !exists {
-		a.instanceKeys[key] = struct{}{}
+func (a *chartLabelAccumulator) canPromote(key, memberLabel string) bool {
+	if key == memberLabel {
+		return false
 	}
-	if _, exists := a.instance[key]; !exists {
-		a.instance[key] = value
+	if _, excluded := a.policy.excluded[key]; excluded {
+		return false
 	}
+	_, identity := a.instance[key]
+	return !identity
 }
 
 func (a *chartLabelAccumulator) resolveInstanceLabelsForObserve(labels metrix.LabelView) bool {
-	a.resetInstanceKeys()
-	for _, key := range a.policy.instancePlan.optionalKeys {
-		// Optional keys are identity-reserved even when their current value is
-		// blank, so automatic promotion cannot leak a blank identity label.
-		a.instanceKeys[key] = struct{}{}
+	plan := a.policy.instancePlan
+	if !plan.includeAll && len(plan.explicitKeys) == 0 && len(plan.optionalKeys) == 0 {
+		return true
 	}
-
-	resolved, ok := resolveInstanceLabelValuesWithPlan(
-		a.policy.instancePlan,
-		labelViewAccessor{view: labels},
-		a.resolvedScratch,
-	)
+	resolved, ok := resolveInstanceLabelValuesWithPlan(plan, labelViewAccessor{view: labels}, a.resolvedScratch)
 	a.resolvedScratch = resolved
 	if !ok {
 		return false
 	}
 
 	for _, item := range resolved {
-		a.addInstanceKey(item.Key, item.Value)
+		if _, exists := a.instance[item.Key]; !exists {
+			a.instance[item.Key] = item.Value
+		}
 	}
 	return true
-}
-
-func (a *chartLabelAccumulator) isInstanceKey(key string) bool {
-	_, ok := a.instanceKeys[key]
-	return ok
 }
 
 func (a *chartLabelAccumulator) materialize() map[string]string {

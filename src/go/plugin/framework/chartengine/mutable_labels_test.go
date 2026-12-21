@@ -519,7 +519,7 @@ func assertCanonicalLabelMembership(t *testing.T, engine *Engine, want int) {
 	assert.LessOrEqual(t, cap(chart.presentation.labelMembership), max(1, want*2))
 	for _, membership := range chart.presentation.labelMembership[len(chart.presentation.labelMembership):cap(chart.presentation.labelMembership)] {
 		assert.Empty(t, membership.seriesID)
-		assert.Empty(t, membership.dimensionKeyLabel)
+		assert.Equal(t, metrix.FlattenRoleNone, membership.role)
 	}
 }
 

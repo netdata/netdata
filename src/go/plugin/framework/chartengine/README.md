@@ -330,8 +330,15 @@ format's [aggregation section](../charttpl/README.md#aggregation) for semantics 
   every routed contributor to the chart.
 - An unlabeled contributor participates as an empty label set. If it shares a chart with labeled contributors, no
   promoted non-identity label can describe the entire chart.
-- A changed intersection emits a complete replacement label set through `UpdateChartLabelsAction`; chart identity and
-  dimensions are not recreated.
+- If flattening adds a [member key](#reserved-flattened-label-keys) (`le`, `quantile`, `measure_field`, or a StateSet's
+  state key) to any contributor, the whole chart excludes that key from automatic and explicit promotion. This holds
+  even if other contributors carry the same key and value. Otherwise the key is ordinary metadata.
+- [Instance identity](#instance-identity-resolution) always supplies its own labels, including a member key selected by
+  `instances.by_labels` or a present, nonblank `instances.optional_by_labels` value.
+- The planner compares each contributor's series ID and flatten role before reusing chart labels. For example, a gauge
+  can carry the same name and `quantile` label as a summary quantile. Only the gauge can promote that label.
+- A changed intersection emits the complete label set through `UpdateChartLabelsAction` without recreating the chart
+  or its dimensions.
 
 Authored chart-label promotion is presence-aware. Omitted `label_promotion` uses automatic intersection, a non-empty list
 uses explicit intersection over that allowlist, and an explicit empty list retains only instance identity labels. Group
@@ -372,14 +379,13 @@ defaults preserve the same three states through inheritance.
   planning, but an existing Netdata dimension keeps its creation-time wire algorithm until it expires and is recreated.
   The expired-definition recovery rule below also applies when a rejected output plan delayed that recreation.
 
-Route-cache entries are immutable discovery results. Authored and successful autogen routes share the
-series-identity/revision cache. Autogen hits additionally validate current metric metadata (including its presence),
-exposed kind, source kind, and flatten role before reuse. A changed descriptor rebuilds the route; template reload
-clears the cache, and diagnostic planning bypasses it. Cached autogen discovery follows the same snapshot-membership
-retention as authored routes and trades additional retained route/guard memory for less per-cycle construction.
-Algorithm resolution happens after cache lookup, so a cached route
-cannot retain the effective algorithm from an earlier series kind. Only concrete algorithms reach accumulated dimension
-state and dimension actions; chart-level metadata retains the configured policy.
+Route-cache entries are immutable discovery results. Authored and autogen routes require the same series ID,
+template revision, and flatten role for reuse. The role determines the label that names an inferred dimension.
+Autogen hits also validate current metric metadata (including its presence), exposed kind, and source kind.
+A changed descriptor rebuilds the route. Template reload clears the cache, and diagnostic planning bypasses it.
+Both types of routes follow the same snapshot retention rules. Caching autogen routes and guards uses additional
+memory to reduce per-cycle construction. The planner resolves algorithms after lookup using the current series kind.
+Dimension state and actions receive concrete algorithms. Chart-level metadata retains the configured policy.
 
 ## Output Limit Per Context
 
@@ -501,6 +507,8 @@ Notes:
 - `le`, `quantile`, and `measure_field` are static reserved flattened-label keys in chartengine.
 - `StateSet` is different: it does not use a global static key; it uses the base metric name itself as the synthetic flattened label key.
 - These keys are part of the flatten contract between `metrix` and chartengine. Reusing them as ordinary user labels on those flattened inputs is not supported.
+- Chart label promotion excludes the member key of every flattened contributor (see
+  [Chart Label Intersection](#chart-label-intersection)).
 
 ## Runtime Metrics
 
@@ -525,7 +533,7 @@ once per cycle; when the store implements `metrix.RuntimeBatchWriter`, a flush p
 |--------------------|---------------------------------------------------------------------------------------------------------------------------------------------|
 | Program            | Immutable compiled IR per revision                                                                                                          |
 | Engine state       | Serialized under `Engine.mu` for load/build transitions                                                                                     |
-| Route cache        | Series identity + revision keyed authored/autogen discovery; autogen validates current metadata and kinds; retained by successful sequence, pruned on each build                                               |
+| Route cache        | Series ID, revision and flatten role govern reuse. Autogen also validates metadata and kinds. Pruned by successful sequence.               |
 | Materialized state | Tracks existing chart/dimension instances for incremental create/update/remove decisions; persists across cycles; direct Load resets it, active sets preserve unchanged entries |
 | Attempt staging    | A build stages lifecycle changes in the materialized state in place and records the committed values it overwrites in the attempt's journal; Commit keeps the changes, Abort (or a failed build) replays the journal, so later plans only ever start from committed state. After a commit, a chart, dimension or scratch map whose deletions since its last rebuild exceed its live size is rebuilt, so capacity follows live cardinality after a spike |
 | Build scratch      | The chart state map and block, the materialization order and the journal's record slices are owned by the engine under `Engine.mu` (shared with a candidate view). When a build ends, including failure or panic, it returns reusable chart scratch emptied and refreshes the next build's sizing hint. The journal gives its slices back on commit or rollback. Nothing a plan, an attempt or committed state holds points into returned scratch. At 1024 entries or more, scratch is dropped when the build uses less than a quarter of the retained size. For chart scratch, the retained size accounts for slice capacity and map growth, including candidates pruned before materialization |

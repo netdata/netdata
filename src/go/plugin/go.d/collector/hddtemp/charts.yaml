@@ -4,8 +4,6 @@ groups:
   - chart_defaults:
       instances:
         by_labels: [disk_id]
-      # Keeps the field label of the measure sets (measure_field) off the charts.
-      label_promotion: [model]
     groups:
       - family: temperature
         metrics:
