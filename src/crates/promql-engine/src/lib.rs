@@ -70,13 +70,13 @@ pub mod testing;
 
 pub(crate) use base::shared::Strong;
 
-/// The Rust side of the C interface that the C-program harness's layout probe compiles against
-/// in the product library (tests/promql-conformance/c_embedding.py).
+/// The C interface's Rust layouts and constants, which the C-program harness's layout probe
+/// compares with the header in the product library (tests/promql-conformance/c_embedding.py).
+/// Every item exported here is exempt from the dead-code guard, so export nothing else.
 #[doc(hidden)]
 pub mod abi_layout {
     pub use crate::base::accounting::MEMORY_KINDS;
     pub use crate::c_abi::types;
-    pub use crate::storage::{AdaptedPage, PageSamples, SamplePage};
 }
 
 #[cfg(feature = "fixtures")]

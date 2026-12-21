@@ -5,8 +5,29 @@ pub const STALE_NAN_BITS: u64 = 0x7ff0_0000_0000_0002;
 
 #[derive(Debug)]
 pub enum SampleValue {
+    #[cfg_attr(
+        not(any(test, feature = "fixtures")),
+        expect(
+            dead_code,
+            reason = "owned samples are built by the test storage and the query helper; C pages are read in place"
+        )
+    )]
     Float(f64),
+    #[cfg_attr(
+        not(any(test, feature = "fixtures")),
+        expect(
+            dead_code,
+            reason = "owned samples are built by the test storage and the query helper; C pages are read in place"
+        )
+    )]
     IntegerHistogram(IntegerHistogram),
+    #[cfg_attr(
+        not(any(test, feature = "fixtures")),
+        expect(
+            dead_code,
+            reason = "owned samples are built by the test storage and the query helper; C pages are read in place"
+        )
+    )]
     FloatHistogram(FloatHistogram),
 }
 

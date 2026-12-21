@@ -453,6 +453,13 @@ pub struct SamplePage<'a> {
 
 #[derive(Clone, Copy, Debug)]
 pub enum PageSamples<'a> {
+    #[cfg_attr(
+        not(any(test, feature = "fixtures")),
+        expect(
+            dead_code,
+            reason = "built by the test storage and the query helper's provider; the C adapter builds Adapted pages"
+        )
+    )]
     Samples(&'a [Sample]),
     Adapted(AdaptedPage<'a>),
 }
@@ -2320,6 +2327,37 @@ mod tests {
             0
         );
         assert!(account.snapshot().memory[MemoryKind::Workspace as usize].peak > 0);
+    }
+
+    #[test]
+    fn page_types_are_shareable_across_unwinding_and_covariant() {
+        use super::{AdaptedPage, PageSamples, SamplePage};
+        use std::panic::{RefUnwindSafe, UnwindSafe};
+        // The auto traits `SampleAccess` requires of a foreign page hold for every page type.
+        fn copy_traits<
+            T: Copy + Clone + std::fmt::Debug + Send + Sync + RefUnwindSafe + UnwindSafe,
+        >() {
+        }
+        fn page_traits<T: std::fmt::Debug + Send + Sync + RefUnwindSafe + UnwindSafe>() {}
+        // A page borrowed for a long lifetime can be passed where a shorter one is expected.
+        // The exhaustive match makes a new variant extend this check.
+        fn narrow<'short, 'long: 'short>(page: PageSamples<'long>) -> PageSamples<'short> {
+            match page {
+                PageSamples::Samples(samples) => PageSamples::Samples(samples),
+                PageSamples::Adapted(page) => PageSamples::Adapted(page),
+            }
+        }
+        fn narrow_adapted<'short, 'long: 'short>(page: AdaptedPage<'long>) -> AdaptedPage<'short> {
+            page
+        }
+        fn narrow_page<'short, 'long: 'short>(page: SamplePage<'long>) -> SamplePage<'short> {
+            page
+        }
+        copy_traits::<PageSamples<'_>>();
+        copy_traits::<AdaptedPage<'_>>();
+        page_traits::<SamplePage<'_>>();
+        assert!(narrow(PageSamples::Samples(&[])).is_empty());
+        let _ = (narrow_adapted, narrow_page);
     }
 
     #[test]
