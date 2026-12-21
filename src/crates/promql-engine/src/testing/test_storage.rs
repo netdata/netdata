@@ -1263,21 +1263,6 @@ impl crate::storage::QueryProvider for FixtureQuery<'_> {
             .max_windows
             .fetch_max(max_windows, Ordering::Relaxed);
     }
-    fn open_temporary_float_bits(
-        &self,
-        request: crate::storage::TemporaryFloatBitsRequest<'_>,
-        control: &Control,
-    ) -> Result<Option<crate::storage::OwnedTemporary<'_>>, StorageError> {
-        crate::testing::fixture_temporary_storage::open_store(request, control)
-    }
-    fn with_temporary_float_bits<R>(
-        &self,
-        request: crate::storage::TemporaryFloatBitsRequest<'_>,
-        control: &Control,
-        visit: impl for<'a> FnOnce(&'a mut dyn crate::storage::TemporaryFloatBits) -> R,
-    ) -> Result<R, StorageError> {
-        crate::testing::fixture_temporary_storage::with_store(request, control, visit)
-    }
     fn select(
         &self,
         request: crate::storage::SelectionRequest<'_>,

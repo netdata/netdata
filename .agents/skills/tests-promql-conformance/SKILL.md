@@ -150,7 +150,7 @@ skill used to repeat:
 | Copied grouping keys | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#copied-grouping-label-construction` |
 | Float predecessor owner reuse | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#same-query-float-predecessor-ownership` |
 | Resumable grouped raw-selector `sum`/`avg` | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#shared-streaming-api-for-stored-and-computed-series` |
-| Foreign page wrappers | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#13-exact-temporal-sorting-uses-provider-owned-temporary-backing` |
+| Foreign page wrappers | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#13-exact-temporal-sorting-uses-accounted-window-ram` |
 
 Rules for your own qualification work:
 

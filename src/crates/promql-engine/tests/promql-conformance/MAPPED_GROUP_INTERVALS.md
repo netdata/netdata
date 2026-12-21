@@ -25,7 +25,7 @@ aggregate's actual terminal completion.
   before real aggregate completion. Emitting a value alone never grants interval credit.
 - Filtered and absent results finish through the ordinary path. Existing native, mixed, delayed-name, fixed-time and
   unsupported-composition restrictions remain. Preparation does not satisfy fresh final reads.
-- Existing bounded pages and provider-owned temporary backing remain in use. There is no additional timestamp cache,
+- Existing bounded pages remain in use. There is no additional timestamp cache,
   raw history buffer, metadata catalogue or C interface change.
 
 ## Regression checks

@@ -315,23 +315,6 @@ impl QueryProvider for FixtureQuery<'_> {
     fn resources(&self) -> ProviderResources {
         ProviderResources::default()
     }
-    fn open_temporary_float_bits(
-        &self,
-        request: netdata_promql_engine::storage::TemporaryFloatBitsRequest<'_>,
-        control: &Control,
-    ) -> Result<Option<netdata_promql_engine::storage::OwnedTemporary<'_>>, StorageError> {
-        netdata_promql_engine::testing::fixture_temporary_storage::open_store(request, control)
-    }
-    fn with_temporary_float_bits<R>(
-        &self,
-        request: netdata_promql_engine::storage::TemporaryFloatBitsRequest<'_>,
-        control: &Control,
-        visit: impl for<'a> FnOnce(&'a mut dyn netdata_promql_engine::storage::TemporaryFloatBits) -> R,
-    ) -> Result<R, StorageError> {
-        netdata_promql_engine::testing::fixture_temporary_storage::with_store(
-            request, control, visit,
-        )
-    }
     fn select(
         &self,
         request: SelectionRequest<'_>,

@@ -374,34 +374,6 @@ impl QueryAccounting {
         query.cancellation_references.entry(engine_owned).acquire();
         lease
     }
-    pub(crate) fn hold_temporary_storage(&self, bytes: u64) -> TemporaryStorageLease {
-        let mut engine = lock(&self.0.engine.0);
-        let mut query = lock(&self.0.observations);
-        for observation in [&mut engine.temporary_storage, &mut query.temporary_storage] {
-            observation.extent.acquire(bytes);
-            observation.stores.acquire();
-        }
-        TemporaryStorageLease {
-            query: self.clone(),
-            bytes,
-        }
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct TemporaryStorageLease {
-    query: QueryAccounting,
-    bytes: u64,
-}
-impl Drop for TemporaryStorageLease {
-    fn drop(&mut self) {
-        let mut engine = lock(&self.query.0.engine.0);
-        let mut query = lock(&self.query.0.observations);
-        for observation in [&mut engine.temporary_storage, &mut query.temporary_storage] {
-            observation.extent.release(self.bytes);
-            observation.stores.release();
-        }
-    }
 }
 
 /// A child charge retains only its ancestor, never the allocation being charged.

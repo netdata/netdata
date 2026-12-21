@@ -3478,7 +3478,10 @@ five-day working weeks. Re-estimate from those two checkpoints. The first workin
 
 ### Completed intermediate values and reader progress
 
-- **Choice (70.A):** retain completed grouped Float values and selected evaluated Float points in
+- **Status:** the mechanism below belonged to the removed frozen evaluator. No current path writes provider
+  temporary storage; the C callbacks are reserved and never called (section 13). The text is kept as the record
+  of the earlier qualification.
+- **Choice (70.A, removed):** retain completed grouped Float values and selected evaluated Float points in
   provider-owned temporary backing. Stores start with one 1,024-word RAM page; grouped values and final selector replay can lazily
   retain a second page for adjacent lookups. Values preserve exact bits and
   source clocks; an explicit absent cell differs from a cell whose evaluation is unfinished.
@@ -3540,27 +3543,27 @@ five-day working weeks. Re-estimate from those two checkpoints. The first workin
   input; that input prevents reuse at the following clock. Keep the earlier disjoint-window proof first.
   Seek errors propagate, global data bounds and counter origin stay unchanged, and each current window is still
   read in ordinary chronological order. No raw-history buffer or additional progress allocation is introduced.
-- **Boundary:** this is internal use of the existing ABI4 temporary storage callbacks. It does not change collection,
-  interpolation, metric units, contexts ownership or the raw dbengine page interface. Original temporal sorting
-  still requires backing when exact sorting needs it; the optional replay fallback does not relax that requirement.
+- **Boundary:** this was internal use of the ABI4 temporary storage callbacks. It did not change collection,
+  interpolation, metric units, contexts ownership or the raw dbengine page interface. Exact temporal sorting now
+  uses accounted window RAM (section 13).
 - **Qualification:** [the recorded runs](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/computed-intermediates-qualification.json) bind both release profiles,
   original comparisons, C/C++ consumers and the Netdata storage checks. [The guide](INTERMEDIATE_REUSE.md)
   explains completion tests, measured improvements and short-query costs. Broad-run and final lint/test-only
   rebuild identities remain distinct. These results do not substitute for live Grafana verification.
 
-### 13. Exact temporal sorting uses provider-owned temporary backing
+### 13. Exact temporal sorting uses accounted window RAM
 
-- **Choice:** general temporal quantiles/provenance use exact float-bit slots and literal upstream sorting over
-  provider-managed backing, with two 1,024-value RAM pages per active operator, bounded controller state and
-  canonical 64-bit logical positions.
-- **Reason:** exact sort-dependent outcomes cannot use an approximate quantile or a full raw-window RAM array.
-- **Consequence:** the provider chooses the backend and cleanup policy. The core creates no files and has no
-  whole-history RAM fallback. Missing, full or failed backing produces a specific storage error when that path is
-  reached. Diskless providers need another suitable backend or return that error.
-- **Accounting:** logical extent and read/write traffic are separate from RAM, RSS and allocated filesystem blocks.
-  Netdata supplies the concrete backend through its containing provider.
-- **Evidence:** [temporary interface](../../src/storage/mod.rs),
-  [paged float-bit owner](../../src/support/temporary_float_bits.rs).
+- **Choice:** `quantile_over_time` and `mad_over_time` first rank the current window's float keys in replay
+  passes. Only when the ranks cannot select the value and the window has more than 12 members, the kernel asks for
+  a backing pass: the window's exact float bits are copied into one accounted `AccountedVec<u64>` and sorted by the
+  literal upstream sort program (`numeric::finish_window` -> `Pass::Backing` -> `quantile_ram`).
+- **Reason:** exact sort-dependent outcomes cannot use an approximate quantile.
+- **Consequence:** the scratch holds one current window, never the whole query history; it is Workspace memory
+  and the query's memory controls apply to it. The engine creates no files.
+- **Interface:** the provider's five temporary storage callbacks remain in the C interface, reserved: registration
+  requires all or none, and this engine version never calls them; the `temporary_storage` observations stay zero.
+- **Evidence:** [RAM sort](../../src/support/temporary_float_bits.rs),
+  [window passes](../../src/eval/execution/query/numeric.rs).
 
 The C page adapter retains a validated immutable pointer/count rather than an owned sample-descriptor array.
 It checks the entire foreign shape and union footprint before cancellable publication, then decodes each requested
@@ -4544,7 +4547,7 @@ only in an active certified frontier; this section retains its original qualific
 - **Completion:** both rank/control checks and whole child/Reader success precede publication. A single uniform
   lane, partial driver or final visitor grants no completion. Preserve current-pass errors and cancellation.
 - **Numerics:** normalized keys do not supply NaN payload/zero-sign provenance. Membership, ordinal Fetch,
-  provider-owned exact sort backing, MAD deviations and interpolation retain their operation order and owners.
+  the exact RAM sort pass, MAD deviations and interpolation retain their operation order and owners.
 - **Accounting:** receive retains infallible `work(3)` and caller control boundaries. Extra leading-zero instructions
   are CPU cost, not new logical work units. Fewer physical passes may reduce reads/work without changing logical
   queryable totals. Omitted future replay callbacks are not a fixed physical-roster contract.

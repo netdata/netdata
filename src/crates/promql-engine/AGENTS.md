@@ -7,7 +7,7 @@ workspace state is private and does not define another source authority.
 ## Scope
 
 This crate owns the Rust frontend, evaluator, ABI5 C header and generic source-bound
-conformance suite. Netdata supplies contexts metadata, paged retained samples, temporary backing and API/output
+conformance suite. Netdata supplies contexts metadata, paged retained samples and API/output
 consumers. Keep that library boundary intact when changing its physical repository layout.
 
 Before changing frontend/evaluator/C ABI/accounting behavior or claiming compatibility, read
@@ -34,7 +34,7 @@ Use the Netdata root's review and approval rules; source moves do not requalify 
 ## Runtime contracts
 
 - Preserve the pinned same-input expression contract. Retained-data approximation belongs to the provider.
-- Keep raw samples paged across both metrics and time. Frozen exact quantiles retain provider-owned temporary backing; the streaming evaluator uses accounted active-window RAM only for the approved raw-bit quantile/MAD cases.
+- Keep raw samples paged across both metrics and time. Exact `quantile_over_time` and `mad_over_time` rank the current window in replay passes; only when ranks cannot select the value do they sort its float bits in accounted active-window RAM (`support/temporary_float_bits.rs`). The provider's temporary storage callbacks are reserved and never called.
 - Contain ordinary Rust panics at the C boundary. Every build uses panic=unwind, including release-min, whose workspace profile aborts: set `CARGO_PROFILE_RELEASE_MIN_PANIC=unwind`.
 - Account resource ownership, work, time and concurrency. Implicit caps remain disabled; explicit controls remain active.
 - Preserve the pinned AMD64/FMA-on arithmetic, byte/label/regex behavior and supported-target C interface.

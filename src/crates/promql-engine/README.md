@@ -1,7 +1,7 @@
 # Netdata PromQL engine
 
 A standalone Rust PromQL evaluator with a versioned C interface. The library owns parsing, validation and
-expression evaluation. Its caller supplies metadata, paged samples, temporary backing and output handling.
+expression evaluation. Its caller supplies metadata, paged samples and output handling.
 
 The complete library and generic conformance suite are included as ordinary files in the Netdata branch.
 The engine is a member of the main Cargo workspace in `src/crates` and keeps its C interface as the library boundary.
@@ -15,8 +15,9 @@ Run the commands below from `src/crates/promql-engine` in the Netdata checkout. 
 - Qualification: [conformance guide](tests/promql-conformance/README.md).
 
 The default feature profile follows the pinned stable Prometheus server. Optional parser and evaluator features
-are explicit caller configuration. Raw samples stay paged across metrics and time. General exact quantiles use
-caller-owned temporary backing. Resource accounting is enabled; enforcement is disabled by default.
+are explicit caller configuration. Raw samples stay paged across metrics and time. Exact quantiles over time sort
+the float values of the current window in accounted memory. The engine does not call the temporary storage
+callbacks of the caller. Resource accounting is enabled; enforcement is disabled by default.
 
 Precise Rust and C requests preserve the pinned server's nanosecond request clocks alongside its millisecond
 sample grid. Owned selector handles, time/duration parsing and numeric formatting let callers reuse the same

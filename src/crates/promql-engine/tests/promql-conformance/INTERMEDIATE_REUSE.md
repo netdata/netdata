@@ -1,9 +1,11 @@
 # Provider-backed completed intermediates
 
-The engine can retain completed grouped Float values, evaluated selector points and successful subquery reader
-progress in provider-owned temporary storage. This removes repeated computation without holding raw query history
-in RAM. The optional storage capability uses the existing C ABI callbacks; absence of that capability retains replay.
-An error from an available backing store fails the query.
+Status: this guide records a mechanism of the removed frozen evaluator. No current path writes provider-owned
+temporary storage; the C temporary storage callbacks are reserved and never called. Exact temporal quantiles sort
+the current window in accounted RAM ([DESIGN.md section 13](DESIGN.md#13-exact-temporal-sorting-uses-accounted-window-ram)).
+
+The frozen evaluator could retain completed grouped Float values, evaluated selector points and successful subquery
+reader progress in provider-owned temporary storage, through the C ABI callbacks.
 
 This developer guide is referenced by the `tests-promql-conformance` skill. The approved ownership and traversal
 choices are in [DESIGN.md](DESIGN.md#completed-intermediate-values-and-reader-progress).
@@ -35,9 +37,9 @@ Run the fixture suites from `src/crates/promql-engine`, using the installed tool
 cargo test --locked --features fixtures
 ```
 
-The relevant tests live in `eval::instant_select`, `storage::observed`, `c_abi::tests::temporary` and
-`eval::execution::computed_group_tests`. The earlier `computed_groups`, `derived_progress` and `derived_matrix` modules
-no longer exist.
+The earlier `computed_groups`, `derived_progress` and `derived_matrix` modules, their provider-storage tests
+and the Rust temporary storage interface no longer exist; `c_abi::tests::temporary` now checks only the
+registration rule of the reserved callbacks. `eval::execution::computed_group_tests` remains.
 
 Check exact Float bits, labels, source clocks, stale barriers, native/mixed fallback, sparse series and windows,
 both name-removal modes, complete diagnostics and logical sample totals. Exercise physical pages of 1, 17 and 1,024

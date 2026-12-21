@@ -77,8 +77,7 @@ any site reads the clock more than once per four fetched samples across 19 range
 | `quantile_over_time(0.5, x[10m])` | 23,330,185 | 438,337 |
 | `mad_over_time(x[10m])` | 43,994,769 | 603,369 |
 
-Remaining reads are per page, walk, step or label operation, not per raw sample. `count_over_time` prefix reads from
-temporary backing still check per entry; they are computed values, not raw samples.
+Remaining reads are per page, walk, step or label operation, not per raw sample.
 
 ### Live measurement
 
