@@ -1,0 +1,420 @@
+version: v1
+context_namespace: hdfs
+
+# Keep the original IDs and ordering for each role. A missing JMX bean leaves a gap in its charts.
+groups:
+  - family: jvm
+    metrics:
+      - jvm_mem_heap_committed
+      - jvm_mem_heap_used
+      - jvm_mem_heap_max
+      - jvm_gc_count
+      - jvm_gc_time_millis
+      - jvm_gc_num_info_threshold_exceeded
+      - jvm_gc_num_warn_threshold_exceeded
+      - jvm_threads_new
+      - jvm_threads_runnable
+      - jvm_threads_blocked
+      - jvm_threads_waiting
+      - jvm_threads_timed_waiting
+      - jvm_threads_terminated
+      - jvm_log_info
+      - jvm_log_error
+      - jvm_log_warn
+      - jvm_log_fatal
+    charts:
+      - id: jvm_heap_memory
+        context: heap_memory
+        title: Heap Memory
+        units: MiB
+        type: area
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: jvm_mem_heap_committed
+            name: committed
+            options:
+              divisor: 1000
+          - selector: jvm_mem_heap_used
+            name: used
+            options:
+              divisor: 1000
+        variables:
+          - name: jvm_mem_heap_max
+            selector: jvm_mem_heap_max
+
+      - id: jvm_gc_count_total
+        context: gc_count_total
+        title: GC Events
+        units: events/s
+        priority: 70001
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: jvm_gc_count
+            name: gc
+
+      - id: jvm_gc_time_total
+        context: gc_time_total
+        title: GC Time
+        units: ms
+        priority: 70002
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: jvm_gc_time_millis
+            name: time
+
+      - id: jvm_gc_threshold
+        context: gc_threshold
+        title: Number of Times That the GC Threshold is Exceeded
+        units: events/s
+        priority: 70003
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: jvm_gc_num_info_threshold_exceeded
+            name: info
+          - selector: jvm_gc_num_warn_threshold_exceeded
+            name: warn
+
+      - id: jvm_threads
+        context: threads
+        title: Number of Threads
+        units: num
+        type: stacked
+        priority: 70004
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: jvm_threads_new
+            name: new
+          - selector: jvm_threads_runnable
+            name: runnable
+          - selector: jvm_threads_blocked
+            name: blocked
+          - selector: jvm_threads_waiting
+            name: waiting
+          - selector: jvm_threads_timed_waiting
+            name: timed_waiting
+          - selector: jvm_threads_terminated
+            name: terminated
+
+      - id: jvm_logs_total
+        context: logs_total
+        title: Number of Logs
+        units: logs/s
+        type: stacked
+        priority: 70005
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: jvm_log_info
+            name: info
+          - selector: jvm_log_error
+            name: error
+          - selector: jvm_log_warn
+            name: warn
+          - selector: jvm_log_fatal
+            name: fatal
+
+  - family: rpc
+    metrics:
+      - rpc_received_bytes
+      - rpc_sent_bytes
+      - rpc_queue_time_num_ops
+      - rpc_num_open_connections
+      - rpc_call_queue_length
+      - rpc_queue_time_avg_time
+      - rpc_processing_time_avg_time
+    charts:
+      - id: rpc_bandwidth
+        context: rpc_bandwidth
+        title: RPC Bandwidth
+        units: kilobits/s
+        type: area
+        priority: 70006
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: rpc_received_bytes
+            name: received
+            options:
+              divisor: 1000
+          - selector: rpc_sent_bytes
+            name: sent
+            options:
+              divisor: -1000
+
+      - id: rpc_calls
+        context: rpc_calls
+        title: RPC Calls
+        units: calls/s
+        priority: 70007
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: rpc_queue_time_num_ops
+            name: calls
+
+      - id: rpc_open_connections
+        context: open_connections
+        title: RPC Open Connections
+        units: connections
+        priority: 70008
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: rpc_num_open_connections
+            name: open
+
+      - id: rpc_call_queue_length
+        context: call_queue_length
+        title: RPC Call Queue Length
+        units: num
+        priority: 70009
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: rpc_call_queue_length
+            name: length
+
+      - id: rpc_avg_queue_time
+        context: avg_queue_time
+        title: RPC Avg Queue Time
+        units: ms
+        priority: 70010
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: rpc_queue_time_avg_time
+            name: time
+            options:
+              divisor: 1000
+
+      - id: rpc_avg_processing_time
+        context: avg_processing_time
+        title: RPC Avg Processing Time
+        units: ms
+        priority: 70011
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: rpc_processing_time_avg_time
+            name: time
+            options:
+              divisor: 1000
+
+  - family: fs name system
+    metrics:
+      - fsns_capacity_remaining
+      - fsns_capacity_used
+      - fsns_capacity_total
+      - fsns_capacity_used_dfs
+      - fsns_capacity_used_non_dfs
+      - fsns_total_load
+      - fsns_volume_failures_total
+      - fsns_files_total
+      - fsns_blocks_total
+      - fsns_corrupt_blocks
+      - fsns_missing_blocks
+      - fsns_under_replicated_blocks
+      - fsns_num_live_data_nodes
+      - fsns_num_dead_data_nodes
+      - fsns_stale_data_nodes
+    charts:
+      - id: fs_name_system_capacity
+        context: capacity
+        title: Capacity Across All Datanodes
+        units: KiB
+        type: stacked
+        priority: 70012
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: fsns_capacity_remaining
+            name: remaining
+            options:
+              divisor: 1024
+          - selector: fsns_capacity_used
+            name: used
+            options:
+              divisor: 1024
+        variables:
+          - name: fsns_capacity_total
+            selector: fsns_capacity_total
+
+      - id: fs_name_system_used_capacity
+        context: used_capacity
+        title: Used Capacity Across All Datanodes
+        units: KiB
+        type: stacked
+        priority: 70013
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: fsns_capacity_used_dfs
+            name: dfs
+            options:
+              divisor: 1024
+          - selector: fsns_capacity_used_non_dfs
+            name: non_dfs
+            options:
+              divisor: 1024
+
+      - id: fs_name_system_load
+        context: load
+        title: Number of Concurrent File Accesses (read/write) Across All DataNodes
+        units: load
+        priority: 70014
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: fsns_total_load
+            name: load
+
+      - id: fs_name_system_volume_failures_total
+        context: volume_failures_total
+        title: Number of Volume Failures Across All Datanodes
+        units: events/s
+        priority: 70015
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: fsns_volume_failures_total
+            name: failures
+
+      - id: fs_files_total
+        context: files_total
+        title: Number of Tracked Files
+        units: num
+        priority: 70016
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: fsns_files_total
+            name: files
+
+      - id: fs_blocks_total
+        context: blocks_total
+        title: Number of Allocated Blocks in the System
+        units: num
+        priority: 70017
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: fsns_blocks_total
+            name: blocks
+
+      - id: fs_problem_blocks
+        context: blocks
+        title: Number of Problem Blocks (can point to an unhealthy cluster)
+        units: num
+        priority: 70018
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: fsns_corrupt_blocks
+            name: corrupt
+          - selector: fsns_missing_blocks
+            name: missing
+          - selector: fsns_under_replicated_blocks
+            name: under_replicated
+
+      - id: fs_name_system_data_nodes
+        context: data_nodes
+        title: Number of Data Nodes By Status
+        units: num
+        type: stacked
+        priority: 70019
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: fsns_num_live_data_nodes
+            name: live
+          - selector: fsns_num_dead_data_nodes
+            name: dead
+          - selector: fsns_stale_data_nodes
+            name: stale
+
+  - family: fs dataset
+    metrics:
+      - fsds_capacity_remaining
+      - fsds_capacity_used
+      - fsds_capacity_total
+      - fsds_capacity_used_dfs
+      - fsds_capacity_used_non_dfs
+      - fsds_num_failed_volumes
+    charts:
+      - id: fs_dataset_state_capacity
+        context: datanode_capacity
+        title: Capacity
+        units: KiB
+        type: stacked
+        priority: 70012
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: fsds_capacity_remaining
+            name: remaining
+            options:
+              divisor: 1024
+          - selector: fsds_capacity_used
+            name: used
+            options:
+              divisor: 1024
+        variables:
+          - name: fsds_capacity_total
+            selector: fsds_capacity_total
+
+      - id: fs_dataset_state_used_capacity
+        context: datanode_used_capacity
+        title: Used Capacity
+        units: KiB
+        type: stacked
+        priority: 70013
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: fsds_capacity_used_dfs
+            name: dfs
+            options:
+              divisor: 1024
+          - selector: fsds_capacity_used_non_dfs
+            name: non_dfs
+            options:
+              divisor: 1024
+
+      - id: fs_dataset_state_num_failed_volumes
+        context: datanode_failed_volumes
+        title: Number of Failed Volumes
+        units: num
+        priority: 70014
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: fsds_num_failed_volumes
+            name: failed volumes
+
+  - family: activity
+    metrics:
+      - dna_bytes_read
+      - dna_bytes_written
+    charts:
+      - id: dna_bandwidth
+        context: datanode_bandwidth
+        title: Bandwidth
+        units: KiB/s
+        type: area
+        priority: 70015
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: dna_bytes_read
+            name: reads
+            options:
+              divisor: 1024
+          - selector: dna_bytes_written
+            name: writes
+            options:
+              divisor: -1024
