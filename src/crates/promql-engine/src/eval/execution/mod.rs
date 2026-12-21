@@ -293,9 +293,6 @@ impl CompiledQuery {
     pub fn value_type(&self) -> ValueType {
         self.expression.arena[self.expression.root].value_type
     }
-    pub fn compiled_buffer_bytes(&self) -> u64 {
-        self.accounting.snapshot().memory[MemoryKind::Compiled as usize].current
-    }
     /// Test-only projection of preprocessing, including matrix roots in range contexts.
     #[cfg(feature = "fixtures")]
     pub fn preparation_fixture(
@@ -430,36 +427,6 @@ impl CompiledQuery {
     ) -> ExecutionReport<()> {
         self.execute_request_reported_in(provider, request.into(), control, sink, account)
     }
-    pub fn execute_precise<P: Provider, S: OutputSink>(
-        &self,
-        provider: &P,
-        request: PreciseQueryRequest,
-        control: &Control,
-        sink: &mut S,
-    ) -> Result<QueryObservations, ExecutionError> {
-        let report = self.execute_precise_reported(provider, request, control, sink);
-        report.result.map(|()| report.observations)
-    }
-    pub fn execute_precise_reported<P: Provider, S: OutputSink>(
-        &self,
-        provider: &P,
-        request: PreciseQueryRequest,
-        control: &Control,
-        sink: &mut S,
-    ) -> ExecutionReport<()> {
-        let account = self.execution_accounting();
-        self.execute_precise_reported_in(provider, request, control, sink, &account)
-    }
-    pub(crate) fn execute_precise_reported_in<P: Provider, S: OutputSink>(
-        &self,
-        provider: &P,
-        request: PreciseQueryRequest,
-        control: &Control,
-        sink: &mut S,
-        account: &QueryAccounting,
-    ) -> ExecutionReport<()> {
-        self.execute_request_reported_in(provider, request.into(), control, sink, account)
-    }
 
     pub(crate) fn execute_request_reported_in<P: Provider, S: OutputSink>(
         &self,
@@ -508,15 +475,6 @@ impl CompiledQuery {
         account: &QueryAccounting,
     ) -> ExecutionReport<CollectedResult> {
         self.collect_request_reported_in(provider, request.into(), control, account)
-    }
-    pub fn collect_precise<P: Provider>(
-        &self,
-        provider: &P,
-        request: PreciseQueryRequest,
-        control: &Control,
-    ) -> Result<(CollectedResult, QueryObservations), ExecutionError> {
-        let report = self.collect_precise_reported(provider, request, control);
-        report.result.map(|result| (result, report.observations))
     }
     pub fn collect_precise_reported<P: Provider>(
         &self,

@@ -118,20 +118,6 @@ where
 }
 
 /// Regex compilation happens at grammar reductions, before ordered type validation.
-pub fn parse_syntax<C, E>(input: &[u8], options: ParserOptions, mut compile: C) -> ParseOutput
-where
-    C: FnMut(&[u8]) -> Result<Strong<dyn CompiledMatcher>, E>,
-    E: Into<crate::base::accounting::AccountedVec<u8>>,
-{
-    parse_syntax_in(
-        input,
-        options,
-        |pattern| Ok(compile(pattern)),
-        Work::default(),
-    )
-    .expect("inert syntax parser")
-}
-
 fn parse_syntax_in<C, E>(
     input: &[u8],
     options: ParserOptions,
@@ -146,19 +132,6 @@ where
 }
 
 /// Discovery accepts selector syntax before the API's separate empty-matcher guard.
-pub fn parse_metric_selector<C, E>(
-    input: &[u8],
-    options: ParserOptions,
-    mut compile: C,
-) -> ParseOutput
-where
-    C: FnMut(&[u8]) -> Result<Strong<dyn CompiledMatcher>, E>,
-    E: Into<AccountedVec<u8>>,
-{
-    parse_metric_selector_in(input, options, |pattern| Ok(compile(pattern)), None, None)
-        .expect("inert selector parser")
-}
-
 pub(crate) fn parse_metric_selector_in<C, E>(
     input: &[u8],
     options: ParserOptions,

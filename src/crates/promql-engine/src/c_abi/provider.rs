@@ -902,16 +902,15 @@ impl Cursor<'_> {
         &mut self,
         callback: &checked::Callback<'_>,
         snapshot: &mut ProviderResources,
-        row: Option<&crate::model::point::Row<'_>>,
     ) -> Result<Option<SamplePage<'_>>, StorageError> {
         let result = if self.replay {
             let until = self.to.unwrap_or(self.bounds.end_ms);
-            match self.next_impl::<true>(until, callback, row) {
+            match self.next_impl::<true>(until, callback, None) {
                 Ok(storage::CursorNext::Point(_)) => Ok(Some(())),
                 Ok(storage::CursorNext::End) => {
                     // A replay ending at `to` is not terminal: resume with the first unread point.
                     self.replay = false;
-                    return self.frozen_next(callback, snapshot, row);
+                    return self.frozen_next(callback, snapshot);
                 }
                 Ok(storage::CursorNext::BeforeNext) => {
                     Err(StorageError::Invalid("replay returned BEFORE_NEXT"))
@@ -920,7 +919,7 @@ impl Cursor<'_> {
             }
         } else {
             self.replay = false;
-            match self.next_impl::<false>(self.bounds.end_ms, callback, row) {
+            match self.next_impl::<false>(self.bounds.end_ms, callback, None) {
                 Ok(storage::CursorNext::Point(point)) => {
                     self.to = Some(point.sample.time_ms);
                     Ok(Some(()))
@@ -996,15 +995,7 @@ impl storage::SampleCursor for Cursor<'_> {
         snapshot: &mut ProviderResources,
     ) -> Result<Option<SamplePage<'_>>, StorageError> {
         let callback = checked::Callback::new(control, self.owner.provider.account);
-        self.frozen_next(&callback, snapshot, None)
-    }
-    #[cfg(any(test, feature = "qualification"))]
-    fn next_with(
-        &mut self,
-        row: &mut crate::model::point::Row,
-        snapshot: &mut ProviderResources,
-    ) -> Result<Option<SamplePage<'_>>, StorageError> {
-        self.frozen_next(&row.callback, snapshot, Some(row))
+        self.frozen_next(&callback, snapshot)
     }
 }
 

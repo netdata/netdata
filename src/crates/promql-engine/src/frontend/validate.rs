@@ -65,15 +65,6 @@ fn error_fmt(
 }
 
 /// Construction errors suppress this entire pass, as in the upstream parser.
-pub fn validate(
-    input: &[u8],
-    arena: &mut Arena,
-    root: NodeId,
-    errors: &mut AccountedVec<ParseError>,
-) {
-    validate_in(input, arena, root, errors, Work::default()).expect("inert validation");
-}
-
 pub(super) fn validate_in(
     input: &[u8],
     arena: &mut Arena,

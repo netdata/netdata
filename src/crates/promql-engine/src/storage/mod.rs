@@ -22,25 +22,6 @@ pub struct LabelRef<'a> {
     pub value: &'a [u8],
 }
 pub type LabelsRef<'a> = &'a [LabelRef<'a>];
-pub fn label<'a>(labels: LabelsRef<'a>, name: &[u8]) -> &'a [u8] {
-    labels
-        .binary_search_by(|label| label.name.cmp(name))
-        .map_or(&[], |index| labels[index].value)
-}
-pub fn matches(labels: LabelsRef<'_>, matchers: &[Option<Matcher>]) -> bool {
-    matches_in(labels, matchers, None)
-}
-pub fn matches_in(
-    labels: LabelsRef<'_>,
-    matchers: &[Option<Matcher>],
-    accounting: Option<&QueryAccounting>,
-) -> bool {
-    matchers
-        .iter()
-        .flatten()
-        .all(|matcher| matcher.matches_in(label(labels, &matcher.name), accounting))
-}
-
 pub fn matches_checked(
     labels: LabelsRef<'_>,
     matchers: &[Option<Matcher>],
@@ -522,56 +503,6 @@ pub trait Provider {
     /// Inclusive original query bounds, before adjusted evaluation offsets.
     fn open(&self, bounds: TimeBounds, control: &Control) -> Result<Self::Query<'_>, StorageError>;
 }
-#[cfg(feature = "qualification")]
-#[doc(hidden)]
-#[repr(C)]
-pub struct NativeReadMember {
-    pub(crate) series: *const std::ffi::c_void,
-    pub(crate) start_ms: i64,
-    pub(crate) end_ms: i64,
-}
-#[cfg(feature = "qualification")]
-#[doc(hidden)]
-pub trait RetainedGauge {
-    fn max_page_samples(&self) -> usize;
-    fn resources(&self) -> ProviderResources;
-    fn visit_pages(
-        &mut self,
-        read: crate::eval::streaming::Read,
-        keep_from_ms: i64,
-        bounds: TimeBounds,
-        control: &Control,
-        receive: &mut dyn FnMut(SamplePage<'_>) -> std::ops::ControlFlow<()>,
-    ) -> Result<(), StorageError>;
-    fn release_through(&mut self, time_ms: i64, control: &Control) -> Result<(), StorageError>;
-
-    /// The frozen driver requests a whole window on each pass.
-    fn visit(
-        &mut self,
-        bounds: TimeBounds,
-        control: &Control,
-        receive: &mut dyn FnMut(SampleRef<'_>) -> Result<(), StorageError>,
-    ) -> Result<(), StorageError> {
-        use std::ops::ControlFlow;
-        let mut failure = None;
-        let result = self.visit_pages(
-            crate::eval::streaming::Read::Forward,
-            bounds.start_ms,
-            bounds,
-            control,
-            &mut |page| {
-                for i in 0..page.samples.len() {
-                    if let Err(error) = receive(page.samples.sample(i)) {
-                        failure = Some(error);
-                        return ControlFlow::Break(());
-                    }
-                }
-                ControlFlow::Continue(())
-            },
-        );
-        failure.map_or(result, Err)
-    }
-}
 pub trait QueryProvider {
     /// False only when allocation handles account for the entire cursor ownership chain.
     #[doc(hidden)]
@@ -607,45 +538,6 @@ pub trait QueryProvider {
     }
     #[doc(hidden)]
     fn forward_range_work(&self, _folds: u64, _max_windows: u64, _max_resets: u64) {}
-    #[cfg(feature = "qualification")]
-    #[doc(hidden)]
-    fn has_retained_gauge(&self) -> bool {
-        false
-    }
-    #[cfg(feature = "qualification")]
-    #[doc(hidden)]
-    fn can_retain_gauge(
-        &self,
-        _member: &NativeReadMember,
-        _control: &Control,
-    ) -> Result<bool, StorageError> {
-        Ok(false)
-    }
-    #[cfg(feature = "qualification")]
-    #[doc(hidden)]
-    fn with_retained_gauge<E: From<StorageError> + From<Interrupted>>(
-        &self,
-        _member: &NativeReadMember,
-        _control: &Control,
-        _run: impl FnOnce(&mut dyn RetainedGauge) -> Result<(), E>,
-    ) -> Result<bool, E> {
-        Ok(false)
-    }
-    #[cfg(feature = "qualification")]
-    #[doc(hidden)]
-    fn has_forward_group(&self) -> bool {
-        false
-    }
-    #[cfg(feature = "qualification")]
-    #[doc(hidden)]
-    fn walk_forward_group<E: From<StorageError> + From<Interrupted>>(
-        &self,
-        _members: &[NativeReadMember],
-        _control: &Control,
-        _visit: impl FnMut(usize, Option<PageSamples<'_>>, i64) -> Result<std::ops::ControlFlow<()>, E>,
-    ) -> Result<bool, E> {
-        Ok(false)
-    }
     type Selection<'a>: SeriesSelection + 'a
     where
         Self: 'a;
@@ -825,16 +717,6 @@ pub trait Series {
     fn borrowed_labels(&self) -> Option<LabelsRef<'_>> {
         None
     }
-    fn label_views<'a>(
-        &'a self,
-        account: &QueryAccounting,
-    ) -> crate::base::accounting::AccountedVec<LabelRef<'a>> {
-        let mut views = crate::base::accounting::AccountedVec::new(account, MemoryKind::Workspace);
-        for index in 0..self.label_count() {
-            views.push(self.label(index));
-        }
-        views
-    }
     fn label_views_checked<'a>(
         &'a self,
         account: &QueryAccounting,
@@ -889,14 +771,6 @@ pub trait SampleCursor {
         control: &Control,
         resources: &mut ProviderResources,
     ) -> Result<Option<SamplePage<'_>>, StorageError>;
-    #[cfg(any(test, feature = "qualification"))]
-    fn next_with(
-        &mut self,
-        row: &mut crate::model::point::Row,
-        resources: &mut ProviderResources,
-    ) -> Result<Option<SamplePage<'_>>, StorageError> {
-        self.next(row.control, resources)
-    }
 }
 
 /// One bounded result from the C-owned disk-vector position.
@@ -1211,20 +1085,6 @@ pub trait VectorCursor {
             row.sample_fetched();
         }
         Ok(next)
-    }
-    /// Keep a borrowed point in the caller's frame even for an identity consumer.
-    #[inline(always)]
-    fn map_next_with<'a, T>(
-        &'a mut self,
-        until_ms: i64,
-        row: &mut crate::model::point::Row,
-        map: impl FnOnce(CursorNext<'a>, &crate::model::point::Row) -> T,
-    ) -> Result<T, StorageError>
-    where
-        Self: Sized,
-    {
-        let next = self.next_with(until_ms, row)?;
-        Ok(map(next, row))
     }
     /// Retain positions at or after from_ms; backward release is a no-op and never rewinds either decoder.
     fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError>;

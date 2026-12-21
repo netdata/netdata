@@ -194,10 +194,6 @@ impl<'a, 'w> Lexer<'a, 'w> {
         }
     }
 
-    pub fn position(&self) -> usize {
-        self.pos
-    }
-
     fn next_rune(&mut self) -> Result<i32, Interrupted> {
         self.work.step(1)?;
         let (r, width) = quote::decode_rune(&self.input[self.pos..]);

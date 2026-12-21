@@ -298,16 +298,6 @@ impl OwnedLabels {
     ) -> Result<(), Interrupted> {
         self.retain_labels_checked(account, control, |label| Ok(!label.value.is_empty()))
     }
-    pub fn views<'a>(&'a self, account: &QueryAccounting) -> AccountedVec<LabelRef<'a>> {
-        let mut result = AccountedVec::new(account, MemoryKind::Workspace);
-        for label in self.0.iter() {
-            result.push(LabelRef {
-                name: &label.name,
-                value: &label.value,
-            });
-        }
-        result
-    }
     pub(crate) fn views_checked<'a>(
         &'a self,
         account: &QueryAccounting,
@@ -362,19 +352,6 @@ impl OwnedLabels {
         }
         control.check()?;
         Ok(self.0.len().cmp(&other.0.len()))
-    }
-    pub fn retain(&mut self, mut keep: impl FnMut(&[u8]) -> bool) {
-        self.retain_labels(|label| keep(&label.name));
-    }
-    pub fn retain_labels(&mut self, mut keep: impl FnMut(&OwnedLabel) -> bool) {
-        self.retain_labels_with(|label| Ok::<_, std::convert::Infallible>(keep(label)))
-            .unwrap();
-    }
-    pub(crate) fn retain_labels_with<E>(
-        &mut self,
-        keep: impl FnMut(&OwnedLabel) -> Result<bool, E>,
-    ) -> Result<(), E> {
-        self.retain_labels_steps(keep, || Ok(()))
     }
     pub(crate) fn retain_labels_checked<E: From<Interrupted>>(
         &mut self,

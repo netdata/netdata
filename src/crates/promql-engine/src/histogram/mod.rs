@@ -875,12 +875,6 @@ impl IntegerHistogram {
         };
     }
 
-    pub fn to_float(&self) -> FloatHistogram {
-        let mut result = FloatHistogram::default();
-        self.to_float_into(&mut result);
-        result
-    }
-
     pub fn to_float_into(&self, destination: &mut FloatHistogram) {
         self.as_ref().convert_fields_to(destination, None);
         destination.custom_values = if self.schema == CUSTOM_BUCKETS_SCHEMA {

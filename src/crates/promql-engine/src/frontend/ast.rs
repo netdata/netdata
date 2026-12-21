@@ -126,26 +126,6 @@ impl Matcher {
             compiled: self.compiled.clone(),
         })
     }
-
-    pub fn matches(&self, value: &[u8]) -> bool {
-        self.matches_in(value, None)
-    }
-    pub fn matches_in(&self, value: &[u8], accounting: Option<&QueryAccounting>) -> bool {
-        match self.kind {
-            MatchType::Equal => self.value == value,
-            MatchType::NotEqual => self.value != value,
-            MatchType::Regex => self
-                .compiled
-                .as_ref()
-                .expect("validated regexp matcher")
-                .matches_in(value, accounting),
-            MatchType::NotRegex => !self
-                .compiled
-                .as_ref()
-                .expect("validated regexp matcher")
-                .matches_in(value, accounting),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

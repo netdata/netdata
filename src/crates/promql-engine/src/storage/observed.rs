@@ -145,40 +145,6 @@ impl<Q: QueryProvider> QueryProvider for ObservedQuery<Q> {
         self.value
             .forward_range_work(folds, max_windows, max_resets);
     }
-    #[cfg(feature = "qualification")]
-    fn has_retained_gauge(&self) -> bool {
-        self.value.has_retained_gauge()
-    }
-    #[cfg(feature = "qualification")]
-    fn can_retain_gauge(
-        &self,
-        member: &NativeReadMember,
-        control: &Control,
-    ) -> Result<bool, StorageError> {
-        self.value.can_retain_gauge(member, control)
-    }
-    #[cfg(feature = "qualification")]
-    fn with_retained_gauge<E: From<StorageError> + From<Interrupted>>(
-        &self,
-        member: &NativeReadMember,
-        control: &Control,
-        run: impl FnOnce(&mut dyn RetainedGauge) -> Result<(), E>,
-    ) -> Result<bool, E> {
-        self.value.with_retained_gauge(member, control, run)
-    }
-    #[cfg(feature = "qualification")]
-    fn has_forward_group(&self) -> bool {
-        self.value.has_forward_group()
-    }
-    #[cfg(feature = "qualification")]
-    fn walk_forward_group<E: From<StorageError> + From<Interrupted>>(
-        &self,
-        members: &[NativeReadMember],
-        control: &Control,
-        visit: impl FnMut(usize, Option<PageSamples<'_>>, i64) -> Result<std::ops::ControlFlow<()>, E>,
-    ) -> Result<bool, E> {
-        self.value.walk_forward_group(members, control, visit)
-    }
     type Selection<'a>
         = ObservedSelection<'a, Q, Q::Selection<'a>>
     where
@@ -696,19 +662,6 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection, V: VectorCursor> VectorCur
             .as_mut()
             .expect("live cursor")
             .next_with(until_ms, row)
-    }
-
-    #[inline(always)]
-    fn map_next_with<'a, T>(
-        &'a mut self,
-        until_ms: i64,
-        row: &mut crate::model::point::Row,
-        map: impl FnOnce(CursorNext<'a>, &crate::model::point::Row) -> T,
-    ) -> Result<T, StorageError> {
-        self.value
-            .as_mut()
-            .expect("live cursor")
-            .map_next_with(until_ms, row, map)
     }
 
     fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {
