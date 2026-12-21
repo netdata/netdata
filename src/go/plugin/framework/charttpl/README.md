@@ -521,7 +521,10 @@ use an explicit `70000` when a child subtree or chart must reset to engine-defau
 - non-empty: promote only the listed non-identity labels when their values intersect;
 - `[]`: promote no non-identity labels, leaving only instance identity labels on the chart.
 
-An inherited explicit empty list remains explicit; it does not fall back to automatic intersection.
+An inherited explicit empty list remains explicit; it does not fall back to automatic intersection. In every state, the
+label that flattening adds to a family member (`le`, `quantile`, `measure_field`, or a StateSet's state key) stays off
+the chart, so a chart of one MeasureSet field needs no `label_promotion`; see the chartengine
+[Chart Label Intersection](../chartengine/README.md#chart-label-intersection).
 
 **Example: Azure Monitor — all charts share the same instance identity**
 

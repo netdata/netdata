@@ -330,6 +330,10 @@ format's [aggregation section](../charttpl/README.md#aggregation) for semantics 
   every routed contributor to the chart.
 - An unlabeled contributor participates as an empty label set. If it shares a chart with labeled contributors, no
   promoted non-identity label can describe the entire chart.
+- A flattened contributor's member label (`le`, `quantile`, `measure_field`, or a StateSet's state key; see
+  [Reserved Flattened Label Keys](#reserved-flattened-label-keys)) names one member of its family, never the chart, so
+  it is never promoted, with or without `label_promotion`. The same keys on a series that was not flattened are ordinary
+  labels.
 - A changed intersection emits a complete replacement label set through `UpdateChartLabelsAction`; chart identity and
   dimensions are not recreated.
 
@@ -501,6 +505,8 @@ Notes:
 - `le`, `quantile`, and `measure_field` are static reserved flattened-label keys in chartengine.
 - `StateSet` is different: it does not use a global static key; it uses the base metric name itself as the synthetic flattened label key.
 - These keys are part of the flatten contract between `metrix` and chartengine. Reusing them as ordinary user labels on those flattened inputs is not supported.
+- Chart label promotion excludes the member key of every flattened contributor (see
+  [Chart Label Intersection](#chart-label-intersection)).
 
 ## Runtime Metrics
 

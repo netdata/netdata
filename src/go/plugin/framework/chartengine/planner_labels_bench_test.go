@@ -60,7 +60,7 @@ func BenchmarkChartLabelAccumulatorObserveEmpty(b *testing.B) {
 			policy := compileChartLabelPolicy(tc.chart)
 			populated := sortedLabelView(tc.populated)
 			probe := newChartLabelAccumulator(policy)
-			if err := probe.observe(populated, ""); err != nil {
+			if err := probe.observe(populated, "", ""); err != nil {
 				b.Fatal(err)
 			}
 			if len(probe.selected) != tc.wantSelected {
@@ -74,10 +74,10 @@ func BenchmarkChartLabelAccumulatorObserveEmpty(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				acc.reset()
-				if err := acc.observe(populated, ""); err != nil {
+				if err := acc.observe(populated, "", ""); err != nil {
 					b.Fatal(err)
 				}
-				if err := acc.observe(empty, ""); err != nil {
+				if err := acc.observe(empty, "", ""); err != nil {
 					b.Fatal(err)
 				}
 			}

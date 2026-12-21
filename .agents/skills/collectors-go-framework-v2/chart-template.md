@@ -149,7 +149,9 @@ a *leaf* is the innermost family that holds charts.
   `label_promotion` is noise. When the attached set is the wanted set, omit `label_promotion`; list labels only to
   promote a strict subset, or `[]` to promote none. Promotion keeps a label only while every series routed to the
   chart carries the same value for it (`./SKILL.md#chart-label-identity`), which matters when several readings share
-  one chart.
+  one chart. The label flattening adds to a family member (`measure_field`, `le`, `quantile`, a StateSet's state key)
+  never reaches a chart, so a chart of one MeasureSet field needs no `label_promotion`
+  (`src/go/plugin/framework/chartengine/README.md#chart-label-intersection`).
 - **Document the set.** `metadata.yaml` documents the attached labels per scope
   (`.agents/skills/collectors-metadata-yaml/metrics.md`). Export the key lists from the collector and tie them to the
   code and the documentation with tests (`measurement.ResourceLabelKeys` and `TestMetadataDocumentsChartLabels` in

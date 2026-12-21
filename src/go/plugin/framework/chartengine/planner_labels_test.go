@@ -69,7 +69,7 @@ func TestChartLabelAccumulatorIntersectsLabels(t *testing.T) {
 			require.NotNil(t, acc)
 
 			for _, labels := range tc.observed {
-				err := acc.observe(sortedLabelView(labels), "mode")
+				err := acc.observe(sortedLabelView(labels), "mode", "")
 				require.NoError(t, err)
 			}
 
@@ -131,7 +131,7 @@ func TestChartLabelAccumulatorIntersectsEmptyLabelSet(t *testing.T) {
 			acc := newChartLabelAccumulator(compileChartLabelPolicy(chart))
 
 			for _, labels := range tc.observed {
-				require.NoError(t, acc.observe(sortedLabelView(labels), ""))
+				require.NoError(t, acc.observe(sortedLabelView(labels), "", ""))
 			}
 
 			assert.Empty(t, acc.materialize())
@@ -165,7 +165,7 @@ func TestChartLabelAccumulatorOptionalIdentityLabels(t *testing.T) {
 				Labels:   program.LabelPolicy{Mode: program.PromotionModeAutoIntersection},
 			}
 			acc := newChartLabelAccumulator(compileChartLabelPolicy(chart))
-			require.NoError(t, acc.observe(sortedLabelView(tc.labels), ""))
+			require.NoError(t, acc.observe(sortedLabelView(tc.labels), "", ""))
 			assert.Equal(t, tc.want, acc.materialize())
 		})
 	}
@@ -184,7 +184,7 @@ func TestChartLabelAccumulatorExplicitEmptyKeepsIdentityOnly(t *testing.T) {
 		"instance":      "node-1",
 		"owner":         "owner-a",
 		"region":        "region-a",
-	}), ""))
+	}), "", ""))
 
 	assert.Equal(t, map[string]string{"instance": "node-1"}, acc.materialize())
 }

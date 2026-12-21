@@ -63,3 +63,21 @@ func inferDimensionLabelKey(metricName string, meta metrix.SeriesMeta) (string, 
 		return "", false, fmt.Errorf("chartengine: unsupported flatten role %d for runtime dimension inference", meta.FlattenRole)
 	}
 }
+
+// flattenMemberLabel returns the label key that metrix flattening adds to tell
+// the members of one source family apart, or "" when flattening added none.
+// It names a member, never the chart, so label promotion excludes it.
+func flattenMemberLabel(metricName string, meta metrix.SeriesMeta) string {
+	switch meta.FlattenRole {
+	case metrix.FlattenRoleHistogramBucket:
+		return metrix.HistogramBucketLabel
+	case metrix.FlattenRoleSummaryQuantile:
+		return metrix.SummaryQuantileLabel
+	case metrix.FlattenRoleStateSetState:
+		return metricName
+	case metrix.FlattenRoleMeasureSetField:
+		return metrix.MeasureSetFieldLabel
+	default:
+		return ""
+	}
+}

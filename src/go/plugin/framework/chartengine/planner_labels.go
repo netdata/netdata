@@ -27,11 +27,11 @@ type chartLabelPolicy struct {
 }
 
 type chartLabelAccumulator struct {
-	policy                 *chartLabelPolicy
-	dimensionKeyExclusions map[string]struct{}
-	instance               map[string]string
-	selected               map[string]string
-	initialized            bool
+	policy              *chartLabelPolicy
+	seriesKeyExclusions map[string]struct{}
+	instance            map[string]string
+	selected            map[string]string
+	initialized         bool
 
 	instanceKeys    map[string]struct{}
 	resolvedScratch []instanceLabelValue
@@ -99,12 +99,12 @@ func compileAutogenChartLabelPolicy() *chartLabelPolicy {
 func newChartLabelAccumulator(policy *chartLabelPolicy) *chartLabelAccumulator {
 	plan := policy.instancePlan
 	return &chartLabelAccumulator{
-		policy:                 policy,
-		dimensionKeyExclusions: make(map[string]struct{}),
-		instance:               make(map[string]string, len(plan.explicitKeys)+len(plan.optionalKeys)),
-		selected:               make(map[string]string, len(policy.promoteKeys)),
-		instanceKeys:           make(map[string]struct{}, len(plan.explicitKeys)+len(plan.optionalKeys)),
-		resolvedScratch:        make([]instanceLabelValue, 0, len(plan.explicitKeys)+len(plan.optionalKeys)),
+		policy:              policy,
+		seriesKeyExclusions: make(map[string]struct{}),
+		instance:            make(map[string]string, len(plan.explicitKeys)+len(plan.optionalKeys)),
+		selected:            make(map[string]string, len(policy.promoteKeys)),
+		instanceKeys:        make(map[string]struct{}, len(plan.explicitKeys)+len(plan.optionalKeys)),
+		resolvedScratch:     make([]instanceLabelValue, 0, len(plan.explicitKeys)+len(plan.optionalKeys)),
 	}
 }
 
@@ -112,7 +112,7 @@ func (a *chartLabelAccumulator) reset() {
 	if a == nil {
 		return
 	}
-	clear(a.dimensionKeyExclusions)
+	clear(a.seriesKeyExclusions)
 	clear(a.instance)
 	clear(a.selected)
 	clear(a.instanceKeys)
@@ -157,8 +157,13 @@ func (t *chartLabelTracker) observeMembership(
 	return t.change.reconcileDuringScan
 }
 
-func (t *chartLabelTracker) observeDuringScan(policy *chartLabelPolicy, labels metrix.LabelView, dimensionKeyLabel string) error {
-	return t.change.ensureAccumulator(policy).observe(labels, dimensionKeyLabel)
+func (t *chartLabelTracker) observeDuringScan(
+	policy *chartLabelPolicy,
+	labels metrix.LabelView,
+	dimensionKeyLabel string,
+	memberLabel string,
+) error {
+	return t.change.ensureAccumulator(policy).observe(labels, dimensionKeyLabel, memberLabel)
 }
 
 func (t *chartLabelTracker) finishMembership() bool {
@@ -186,8 +191,8 @@ func (t *chartLabelTracker) beginReplay(policy *chartLabelPolicy) {
 	t.change.ensureAccumulator(policy).reset()
 }
 
-func (t *chartLabelTracker) observeReplay(labels metrix.LabelView, dimensionKeyLabel string) error {
-	return t.change.accumulator.observe(labels, dimensionKeyLabel)
+func (t *chartLabelTracker) observeReplay(labels metrix.LabelView, dimensionKeyLabel, memberLabel string) error {
+	return t.change.accumulator.observe(labels, dimensionKeyLabel, memberLabel)
 }
 
 func (t *chartLabelTracker) needsReplay() bool {
@@ -216,7 +221,7 @@ func (a *chartLabelAccumulator) isExcluded(key string) bool {
 	if _, ok := a.policy.excluded[key]; ok {
 		return true
 	}
-	_, ok := a.dimensionKeyExclusions[key]
+	_, ok := a.seriesKeyExclusions[key]
 	return ok
 }
 
@@ -261,13 +266,19 @@ func compileInstanceLabelPlan(identity program.ChartIdentity) compiledInstanceLa
 	return plan
 }
 
-func (a *chartLabelAccumulator) observe(labels metrix.LabelView, dimensionKeyLabel string) error {
+// observe intersects one contributor's labels into the chart labels. Its
+// dimension key label and flattened family member label name a dimension or a
+// member, never the chart, so both are excluded from the whole chart.
+func (a *chartLabelAccumulator) observe(labels metrix.LabelView, dimensionKeyLabel, memberLabel string) error {
 	if a == nil {
 		return nil
 	}
 
 	if key := strings.TrimSpace(dimensionKeyLabel); key != "" {
-		a.dimensionKeyExclusions[key] = struct{}{}
+		a.seriesKeyExclusions[key] = struct{}{}
+	}
+	if memberLabel != "" {
+		a.seriesKeyExclusions[memberLabel] = struct{}{}
 	}
 
 	if labels.Len() == 0 {

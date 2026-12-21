@@ -713,7 +713,9 @@ func (ctx *planBuildContext) visitPlanSeries(
 						ctx.scan.err = fmt.Errorf("chartengine: missing label policy for chart template %q", chart.templateID)
 						return
 					}
-					if err := chart.labelTracker.observeDuringScan(policy, labels, route.DimensionKeyLabel); err != nil {
+					memberLabel := flattenMemberLabel(name, meta)
+					err := chart.labelTracker.observeDuringScan(policy, labels, route.DimensionKeyLabel, memberLabel)
+					if err != nil {
 						ctx.scan.err = err
 						return
 					}
@@ -723,7 +725,8 @@ func (ctx *planBuildContext) visitPlanSeries(
 			if !chart.labelTracker.needsReplay() {
 				continue
 			}
-			if err := chart.labelTracker.observeReplay(labels, route.DimensionKeyLabel); err != nil {
+			memberLabel := flattenMemberLabel(name, meta)
+			if err := chart.labelTracker.observeReplay(labels, route.DimensionKeyLabel, memberLabel); err != nil {
 				ctx.scan.err = err
 				return
 			}
@@ -976,7 +979,9 @@ func (ctx *planBuildContext) accumulateRoute(
 			if policy == nil {
 				return fmt.Errorf("chartengine: route references unknown chart template %q", route.ChartTemplateID)
 			}
-			if err := cs.labelTracker.observeDuringScan(policy, labels, route.DimensionKeyLabel); err != nil {
+			memberLabel := flattenMemberLabel(metricName, seriesMeta)
+			err := cs.labelTracker.observeDuringScan(policy, labels, route.DimensionKeyLabel, memberLabel)
+			if err != nil {
 				return err
 			}
 		}
