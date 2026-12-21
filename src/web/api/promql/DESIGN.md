@@ -105,7 +105,7 @@ they can share extent expansion. [Series reader contract](../../../crates/promql
 
 ### Native float range queries
 
-For a direct exact-name selector, `rate(m[r])` or `avg_over_time(m[r])`, the native range endpoint scans one physical series at a time. Equality on `__name__` includes both canonical names and underscore aliases. Other label matchers are applied during normal selection. Offsets, fixed-time modifiers, subqueries and extended selectors use the general evaluator. Conflicting output label keys use its existing duplicate and error-order rules.
+Every query runs through the engine's one evaluator and the same provider cursors; a direct exact-name selector, `rate(m[r])` or `avg_over_time(m[r])` takes no separate route, and neither do offsets, fixed-time modifiers, subqueries or extended selectors. Equality on `__name__` includes both canonical names and underscore aliases. Other label matchers are applied during normal selection. Conflicting output label keys follow the engine's duplicate and error-order rules.
 
 The ordinary reader acquires each required position once. A selector keeps the latest sample, including staleness. Rate captures the first level at each open window and shares the latest level and chronological reset events across those windows. The exact kernel subtracts the endpoints before adding the reset corrections and applying the usual extrapolation. Average uses the existing chronological compensated fold for each open window. A stored gauge can skip the gap between disjoint windows. A legacy counter carries its reconstruction basis across it.
 

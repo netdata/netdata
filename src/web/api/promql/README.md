@@ -226,9 +226,11 @@ Exact `stats=all` adds `data.stats.netdata` to successful query/query_range resp
   references rather than additional owned RAM. Peaks need not occur together: do not sum category peaks as total RAM.
 - `samplesRead`, `providerCalls`, `samplesFetched`, `work`, and `outputSamples` report execution work.
   `counterOverflowed` is a numeric flag: one of these counters reached its maximum. The existing standard `timings`
-  and `samples` fields remain unchanged. `samplesRead` counts each stored sample the evaluation reads, once.
-  Overlapping windows and replays do not count it again; `samples.totalQueryableSamples` counts it in every window
-  that contains it.
+  and `samples` fields remain unchanged. `samplesRead` counts stored samples per selector, each once: range
+  functions such as `rate`, `sum_over_time` and `changes` count the samples inside their windows; instant selectors
+  and functions such as `deriv` and `quantile_over_time` also count those they read between windows. Overlapping
+  windows and replays do not count a sample again; `samples.totalQueryableSamples` counts it in every window that
+  contains it.
 - `timings` (also with `stats=true`) has Prometheus's six fields, in seconds:
   - `queryPreparationTime`: the engine prepares the query, opens the storage query and selects the series;
   - `innerEvalTime`: the engine evaluates the expression;
@@ -252,9 +254,10 @@ Exact `stats=all` adds `data.stats.netdata` to successful query/query_range resp
   delivered by DBengine to a reader. `codecPrefixPoints` counts skipped values decoded when seeking within a
   Gorilla page. `counterPrefixPoints` counts internal prefix folds needed to reconstruct a native
   counter on a seek. These can overlap. `pinnedReplayPoints` counts positions revisited through a
-  retained cache interval. Direct selectors, `rate`, `irate`, `idelta`, `avg_over_time`, `sum_over_time`,
-  `count_over_time`, `present_over_time`, `stdvar_over_time`, `stddev_over_time`, `min_over_time`,
-  `max_over_time` and `last_over_time` perform zero pinned replay on the forward path. Instant rate
+  retained cache interval. On plain range queries without `@`, `offset` or subqueries, the query corpus run with
+  `-promql.require-forward` asserts zero pinned replay for direct selectors, `rate` and `avg_over_time`
+  (`BenchmarkPromQLGenerated`) and for `min_over_time`, `max_over_time`, `last_over_time`, `irate` and `idelta`
+  (`TestPromQLGeneratedCorpus`). No test checks other functions or queries with those modifiers. Instant rate
   and instant delta keep the last two present timestamped values for each series. A window with
   fewer than two produces no value. Instant delta returns their signed difference.
 
