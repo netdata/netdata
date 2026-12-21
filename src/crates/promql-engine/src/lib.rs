@@ -5,7 +5,12 @@
 
 // The Agent links only the C interface, so the modules are private and the compiler reports
 // code that no C function reaches. The conformance helper programs need the Rust API and get
-// public modules with the `fixtures` feature.
+// public modules with the `fixtures` feature. A development build fails on such code; a release
+// build only warns, so a newer compiler that finds more cannot break a packaged build.
+#![cfg_attr(
+    all(debug_assertions, not(any(test, feature = "fixtures"))),
+    deny(dead_code, unused_imports, unfulfilled_lint_expectations)
+)]
 
 #[cfg(panic = "abort")]
 compile_error!("PromQL requires panic=unwind for containment at its C boundary");

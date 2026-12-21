@@ -30,6 +30,10 @@ Use the Netdata root's review and approval rules; source moves do not requalify 
   hashing, position index.
 - `c_abi/`: the C boundary. `testing/`: test storage and fixtures. `bin/`: the harness helper programs.
 - A test file sits beside the module whose private items it uses; crate-level tests are in `testing/`.
+- Visibility: modules are private; `fixtures` (the helper programs) makes them public. A dev-profile build
+  without `fixtures` fails on code that no C function reaches, on unused imports and on a stale `expect`: remove
+  the code, or for an item only tests or helpers read, add `cfg_attr(not(any(test, feature = "fixtures")),
+  expect(dead_code, reason))`. `abi_layout` in `lib.rs` is public for the C programs' layout probe.
 
 ## Runtime contracts
 
