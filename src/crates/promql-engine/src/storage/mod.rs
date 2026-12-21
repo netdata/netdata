@@ -114,8 +114,11 @@ pub(crate) struct ControlObservation {
 /// check it took a median 25% and up to 70% of query time in an optimized build. At 64 the read costs
 /// about 0.35 ns per check, and 64 checks stay well inside the 1,024-item bound of `CONTROL_STRIDE`.
 pub(crate) const CLOCK_CHECKS: u32 = 64;
-/// The budget belongs to one thread and one control, so no check writes shared memory. A different
-/// control, or the same address with another deadline, reads the clock at its first check.
+// The latency bound of the budget (CONTROL_POLLING.md) assumes a budget within one walk stride.
+const _: () = assert!(CLOCK_CHECKS <= CONTROL_STRIDE);
+/// The budget belongs to one thread and one control, so no check writes shared memory. A control at
+/// another address, or with another deadline, reads the clock at its first check. A new control at a
+/// reused address with an equal deadline takes over the budget that is left: the deadline is the same.
 #[derive(Clone, Copy)]
 struct ClockBudget {
     control: usize,
@@ -130,7 +133,8 @@ impl Control {
     pub(crate) fn observe(&self, account: &QueryAccounting) -> ControlObservation {
         #[cfg(test)]
         clock_reads::scope();
-        CLOCK_BUDGET.with(|budget| {
+        // Without the thread's storage (during its teardown) there is no budget: the check reads the clock.
+        let _ = CLOCK_BUDGET.try_with(|budget| {
             budget.set(ClockBudget {
                 left: 0,
                 ..budget.get()
@@ -161,19 +165,24 @@ impl Control {
         #[cfg(test)]
         clock_reads::checked(std::panic::Location::caller(), false);
         let control = std::ptr::from_ref(self) as usize;
-        let spent = CLOCK_BUDGET.with(|budget| {
-            let current = budget.get();
-            if current.left != 0 && current.control == control && current.deadline == Some(deadline)
-            {
-                budget.set(ClockBudget {
-                    left: current.left - 1,
-                    ..current
-                });
-                true
-            } else {
-                false
-            }
-        });
+        // `with` is `try_with` that panics on failure; without the thread's storage the check reads the clock.
+        let spent = CLOCK_BUDGET
+            .try_with(|budget| {
+                let current = budget.get();
+                if current.left != 0
+                    && current.control == control
+                    && current.deadline == Some(deadline)
+                {
+                    budget.set(ClockBudget {
+                        left: current.left - 1,
+                        ..current
+                    });
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false);
         if spent {
             return Ok(());
         }
@@ -201,7 +210,8 @@ impl Control {
         let expired = Instant::now() >= deadline;
         #[cfg(test)]
         let expired = clock_reads::expired(expired);
-        CLOCK_BUDGET.with(|budget| {
+        // The clock was read; without the thread's storage there is no budget to refill.
+        let _ = CLOCK_BUDGET.try_with(|budget| {
             budget.set(ClockBudget {
                 control: std::ptr::from_ref(self) as usize,
                 deadline: Some(deadline),
@@ -3025,6 +3035,13 @@ mod tests {
             0
         );
         assert!(account.snapshot().memory[MemoryKind::Workspace as usize].peak > 0);
+    }
+
+    #[test]
+    fn clock_budget_is_64_checks() {
+        // The latency bound documented in CONTROL_POLLING.md (64 times the longest stretch between two
+        // checks) and the measured cost of the budget (about 0.35 ns per check) both rest on this value.
+        assert_eq!(CLOCK_CHECKS, 64);
     }
 
     #[test]

@@ -144,9 +144,10 @@ a median 26% and up to 66%, with identical answers and work.
 
 - **The budget.** `Control::check` reads the clock once per `CLOCK_CHECKS` (64, `src/storage/mod.rs`) full checks
   of one control on one thread. The cancellation flag is still read at every check. The budget is a thread-local
-  value keyed by the control's address and deadline: no check writes shared memory, and another control, or a new
-  deadline at the same address, reads the clock at its first check. Once a read finds the deadline expired, every
-  later full check reads the clock again and reports it.
+  value keyed by the control's address and deadline: no check writes shared memory, and a control at another address,
+  or with another deadline, reads the clock at its first check. A new control at a reused address with an equal
+  deadline takes over the budget that is left; this is harmless, because the deadline is the same. Once a read finds
+  the deadline expired, every later full check reads the clock again and reports it.
 - **Unconditional reads (`Control::check_now`).** Where the work until the next check can block or is long, a
   check reads the clock at every call:
   - `ControlStride` and `Row::tick` boundaries (every 1,024 items) and `Row::begin`;
@@ -165,8 +166,10 @@ a median 26% and up to 66%, with identical answers and work.
   had fewer unconditional reads than this change) moved the longest work between two clock reads from 3,201 to 5,220
   units. The known exceptions above are stretches between checks: a repeated one is multiplied by up to 64 (for
   example 64 label-hash chunks of 32 KiB); a single long stretch is followed by at most 63 checks.
-- **Not changed.** The C exports `netdata_promql_control_state` and `netdata_promql_callback_control_state`, which
-  the Agent's provider calls at each callback entry and before each page acquisition, read the clock at every call.
+- **Not changed.** The C exports `netdata_promql_control_state` and `netdata_promql_callback_control_state` read the
+  clock at every call. The Agent's provider calls them at the entry of its query-open, selection-open,
+  selection-next, cursor-open and temporary-create callbacks (`src/web/api/promql/provider.c`) and before each page
+  acquisition, not at each per-point `cursor_next`.
   Checks without a deadline read only the flag. No work, sample or memory figure changes.
 - **Tests.** `clock_budget_reads_once_per_budget_and_cancellation_at_every_check` and
   `clock_budget_notices_expiry_within_the_budget_and_then_at_every_check` pin the budget;
