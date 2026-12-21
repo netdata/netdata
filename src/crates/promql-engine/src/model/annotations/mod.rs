@@ -325,13 +325,6 @@ struct CallbackCount {
     unshared_sum: i64,
 }
 impl CallbackAnnotations {
-    #[cfg(test)]
-    pub(crate) fn new(account: &QueryAccounting) -> Self {
-        Self {
-            values: AnnotationBuilder::new(account),
-            history: CallbackHistory::Live(AccountedVec::new(account, MemoryKind::Workspace)),
-        }
-    }
     pub(crate) fn deferred(account: &QueryAccounting) -> Self {
         Self {
             values: AnnotationBuilder::new(account),
@@ -414,98 +407,6 @@ impl CallbackAnnotations {
         }
         Ok(())
     }
-
-    #[cfg(test)]
-    pub(crate) fn merge(
-        &mut self,
-        local: AnnotationBuilder,
-        outer: &mut AnnotationBuilder,
-        query: &[u8],
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
-        self.values.merge(local, query, Some(control), account)?;
-        let CallbackHistory::Live(shared) = &mut self.history else {
-            unreachable!("eager callback history")
-        };
-        while shared.len() < self.values.entries.len() {
-            control.check()?;
-            account.work(1);
-            shared.push(false);
-        }
-        for (index, entry) in self.values.entries.iter_mut().enumerate() {
-            control.check()?;
-            account.work(1);
-            let special = matches!(
-                entry.kind,
-                AnnotationKind::StartTimeOverlap
-                    | AnnotationKind::HistogramQuantileForcedMonotonicity
-            );
-            let mut prior = None;
-            for (position, previous) in outer.entries.iter().enumerate() {
-                if crate::functions::binary::labels::equal(
-                    &entry.raw_message,
-                    &previous.raw_message,
-                    control,
-                    account,
-                )? {
-                    prior = Some(position);
-                    break;
-                }
-            }
-            if special && shared[index] {
-                let occurrences = entry.occurrences;
-                entry.occurrences = occurrences.wrapping_mul(2);
-                if let Err(error) = entry.format(query, Some(control), account) {
-                    entry.occurrences = occurrences;
-                    return Err(error);
-                }
-                outer.entries[prior.expect("shared callback diagnostic")] =
-                    copy_annotation(entry, control, account)?;
-            } else {
-                let shares_incoming = special
-                    && prior.is_none_or(|position| outer.entries[position].kind != entry.kind);
-                outer.merge_one(
-                    copy_annotation(entry, control, account)?,
-                    query,
-                    Some(control),
-                    account,
-                )?;
-                shared[index] = shares_incoming;
-            }
-        }
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-fn copy_annotation(
-    source: &Annotation,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<Annotation, Interrupted> {
-    let mut raw_message = AccountedVec::new(account, MemoryKind::Result);
-    let mut message = AccountedVec::new(account, MemoryKind::Result);
-    crate::model::result::append_bytes_checked(
-        &mut raw_message,
-        &source.raw_message,
-        account,
-        control,
-    )?;
-    crate::model::result::append_bytes_checked(&mut message, &source.message, account, control)?;
-    Ok(Annotation {
-        kind: source.kind,
-        raw_message,
-        message,
-        span: source.span,
-        occurrences: source.occurrences,
-        monotonicity: source.monotonicity.as_ref().map(|details| {
-            AccountedBox::new(
-                **details,
-                &AllocationContext::new(account, MemoryKind::Result),
-            )
-        }),
-    })
 }
 
 impl AnnotationBuilder {
@@ -1010,18 +911,20 @@ mod tests {
                 )
                 .unwrap();
         }
-        let mut callbacks = CallbackAnnotations::new(&account);
-        let mut outer = AnnotationBuilder::new(&account);
+        let mut callbacks = CallbackAnnotations::deferred(&account);
         let result = crate::testing::test_storage::interrupt_during(&account, &control, || {
-            callbacks.merge(local, &mut outer, b"m", &control, &account)
+            callbacks.collect(local, b"m", &control, &account)
         });
         assert_eq!(result, Err(Interrupted::Cancelled));
         assert!(
             callbacks.values.entries.len() < 16,
             "the unchecked prelude must not merge the entire diagnostic roster"
         );
-        assert!(outer.entries.is_empty());
-        drop((callbacks, outer));
+        let CallbackHistory::Deferred(counts) = &callbacks.history else {
+            unreachable!("streaming callback history")
+        };
+        assert!(counts.is_empty());
+        drop(callbacks);
         account.snapshot().assert_memory_released();
     }
 
