@@ -15,11 +15,12 @@ import (
 
 // Each flattened chart below selects one family member by name with a fixed
 // dimension name, so neither a selector constraint nor a dimension key label
-// excludes the member label that flattening added.
+// excludes the member label that flattening added. The mixed chart adds a
+// series that was not flattened and carries the same member label value.
 const flattenedMemberLabelsTemplate = `version: v1
 groups:
   - family: Service
-    metrics: [usage_used, request_seconds, status, latency_seconds_bucket, plain_value]
+    metrics: [usage_used, request_seconds, status, latency_seconds_bucket, plain_value, mixed_value]
     chart_defaults:
       instances:
         by_labels: [instance]
@@ -59,6 +60,15 @@ groups:
         dimensions:
           - selector: plain_value
             name: value
+      - id: mixed
+        title: Mixed
+        context: mixed
+        units: bytes
+        dimensions:
+          - selector: usage_used
+            name: used
+          - selector: mixed_value
+            name: other
 `
 
 func TestBuildPlanExcludesFlattenedMemberLabelsFromPromotion(t *testing.T) {
@@ -97,6 +107,7 @@ func TestBuildPlanExcludesFlattenedMemberLabelsFromPromotion(t *testing.T) {
 			status := meter.StateSet("status", metrix.WithStateSetStates("ready"), metrix.WithStateSetMode(metrix.ModeEnum))
 			latency := meter.Histogram("latency_seconds", metrix.WithHistogramBounds())
 			plain := meter.Gauge("plain_value")
+			mixed := meter.Gauge("mixed_value")
 
 			observe := func(disks ...string) {
 				cycle.BeginCycle()
@@ -122,6 +133,12 @@ func TestBuildPlanExcludesFlattenedMemberLabelsFromPromotion(t *testing.T) {
 						metrix.Label{Key: metrix.SummaryQuantileLabel, Value: "0.9"},
 						metrix.Label{Key: metrix.MeasureSetFieldLabel, Value: "free"},
 						metrix.Label{Key: "status", Value: "stopped"},
+					))
+					mixed.Observe(1, meter.LabelSet(
+						metrix.Label{Key: "instance", Value: "a"},
+						metrix.Label{Key: "owner", Value: "team"},
+						metrix.Label{Key: "disk", Value: disk},
+						metrix.Label{Key: metrix.MeasureSetFieldLabel, Value: "used"},
 					))
 				}
 				require.NoError(t, cycle.CommitCycleSuccess())
@@ -156,6 +173,9 @@ func TestBuildPlanExcludesFlattenedMemberLabelsFromPromotion(t *testing.T) {
 					"ready_a":   common,
 					"latency_a": common,
 					"plain_a":   plain,
+					// A member label key is excluded from the whole chart, so the
+					// series that was not flattened does not promote it either.
+					"mixed_a": common,
 				}
 			}
 

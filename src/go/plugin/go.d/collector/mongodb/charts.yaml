@@ -1,7 +1,7 @@
 version: v1
 context_namespace: mongodb
+# Charts of totals set the incremental algorithm: most totals are gauges, so that they can have gaps.
 groups:
-  # Charts of totals set the incremental algorithm: most totals are gauges, so that they can have gaps.
   - family: operations
     metrics:
       - latency_reads_ops

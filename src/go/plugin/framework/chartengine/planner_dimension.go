@@ -41,17 +41,17 @@ func resolveDimensionName(dim program.Dimension, metricName string, labels metri
 	return "", "", false, nil
 }
 
+// inferDimensionLabelKey returns the label that names the dimensions of an
+// inferred flattened series: its family member label.
 func inferDimensionLabelKey(metricName string, meta metrix.SeriesMeta) (string, bool, error) {
 	switch meta.FlattenRole {
-	case metrix.FlattenRoleHistogramBucket:
-		return metrix.HistogramBucketLabel, true, nil
-	case metrix.FlattenRoleSummaryQuantile:
-		return metrix.SummaryQuantileLabel, true, nil
+	case metrix.FlattenRoleHistogramBucket, metrix.FlattenRoleSummaryQuantile:
+		return flattenMemberLabel(metricName, meta), true, nil
 	case metrix.FlattenRoleStateSetState:
 		if strings.TrimSpace(metricName) == "" {
 			return "", false, fmt.Errorf("chartengine: stateset inference requires metric family name")
 		}
-		return metricName, true, nil
+		return flattenMemberLabel(metricName, meta), true, nil
 	case metrix.FlattenRoleHistogramCount,
 		metrix.FlattenRoleHistogramSum,
 		metrix.FlattenRoleSummaryCount,
