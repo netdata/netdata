@@ -221,15 +221,15 @@ int main(void) {
     snprintfz(p, sizeof(p), "%s/afile", exclusive);
     check_mode("a regular file, not a directory (client)", p, false, false);
 
-    // Accepted for a client, refused for the agent: the same directory, judged by
-    // what the caller is about to do with it. A non-root install legitimately puts
-    // its run directory under a parent the agent's own account owns, and a client
-    // that only connects must still be able to find it.
+    // Refused for both: the agent never uses a directory others can replace, so a
+    // client must not settle on one either, or it would look for the agent where
+    // the agent is not. (Ownership is the agent's question alone - see the
+    // root-only cases below.)
     snprintfz(p, sizeof(p), "%s/ours", open_parent);
-    check_mode("world-writable parent, no sticky bit (client)", p, false, true);
+    check_mode("world-writable parent, no sticky bit (client)", p, false, false);
     check_mode("world-writable parent, no sticky bit (agent)", p, true, false);
     snprintfz(p, sizeof(p), "%s/other_writable", exclusive);
-    check_mode("directory writable by everyone (client)", p, false, true);
+    check_mode("directory writable by everyone (client)", p, false, false);
     check_mode("directory writable by everyone (agent)", p, true, false);
 
     fprintf(stderr, "privileged open, symlink at the final component:\n");

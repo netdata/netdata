@@ -10,8 +10,9 @@
 // whether a symlink found at that name could have been planted by somebody else,
 // and therefore whether a still-privileged netdata may follow it.
 //
-// "ours" below means owned by root or by our own effective uid - the two cases
-// where nobody with less privilege than us could have placed the entry.
+// "ours" below means owned by root, by our effective uid, or by our real uid (a
+// setuid-root plugin's real uid is the agent's) - the cases where nobody with less
+// privilege than us could have placed the entry.
 typedef enum {
     // the parent could not be examined - assume the worst
     OS_DIR_PARENT_UNKNOWN = 0,
@@ -48,6 +49,12 @@ bool os_dir_path_trim(const char *path, char *dst, size_t dst_size);
 // a caller that then acts on a path re-resolves it. Use os_open_dir_privileged()
 // when the verdict has to hold for the access it authorizes.
 OS_DIR_PARENT_TRUST os_dir_parent_trust(const char *path);
+
+// True when the directory holding path's final component is writable by group or
+// others and not sticky, whoever owns it: any of them can then rename or replace
+// the entry, so no caller can rely on it. False when it is not, or cannot be
+// examined. Advisory, like os_dir_parent_trust().
+bool os_dir_parent_is_open(const char *path);
 
 // Open path as a directory descriptor, for a process that is about to act on it
 // with root privileges.

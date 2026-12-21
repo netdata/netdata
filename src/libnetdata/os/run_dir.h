@@ -44,18 +44,18 @@ void os_run_dir_set_target_uid(uid_t uid);
  * so a caller cannot accidentally disable the symlink check by passing one.
  *
  * rw is the level of validation, not just an access mode. Both levels refuse a
- * symlinked final component, a non-directory, and anything we cannot access - no
- * caller may be redirected by a symlink planted at this name.
+ * symlinked final component, a non-directory, anything we cannot access, a
+ * world-writable directory, and one whose parent others can write without the
+ * sticky bit - no caller may be redirected to, or settle on, a directory the
+ * agent would never use.
  *
  * With rw the directory is additionally about to be created, chowned and bound to
- * while still root, so it must also be one no other account can replace. Both of
- * the following must hold:
- *   - it is not world-writable, whatever its parent looks like; and
- *   - its parent is exclusively ours, or - in a sticky parent such as the /tmp
- *     fallback - the directory is owned by us or by the declared "run as user".
- * A read-only caller is exempt from all of that. It creates nothing and chowns
- * nothing, it cannot know which uid the agent runs as, and the socket's own mode
- * decides whether it may talk to the agent.
+ * while still root, so its ownership matters too: its parent must be exclusively
+ * ours, or - in a sticky parent such as the /tmp fallback - the directory must be
+ * owned by us or by the declared "run as user".
+ * A read-only caller is exempt from the ownership rules. It creates nothing and
+ * chowns nothing, it cannot know which uid the agent runs as, and the socket's own
+ * mode decides whether it may talk to the agent.
  */
 bool os_run_dir_is_safe(const char *candidate, bool rw);
 

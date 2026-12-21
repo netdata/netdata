@@ -215,8 +215,8 @@ int main(int argc, char **argv)
     if (!pipename) {
         fprintf(stderr,
                 "Cannot determine the netdata run directory, so I do not know where the netdata "
-                "socket is.\nSet NETDATA_PIPENAME to the socket path, or NETDATA_RUN_DIR to the run "
-                "directory netdata uses.\n");
+                "socket is.\nMake sure the netdata service is running. If it is, set NETDATA_PIPENAME "
+                "to the socket path, or NETDATA_RUN_DIR to the run directory netdata uses.\n");
         buffer_free(req.data);
         return exit_status;
     }

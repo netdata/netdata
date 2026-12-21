@@ -93,8 +93,11 @@ static bool os_dir_split_parent(const char *dir, char *parent, size_t parent_siz
 // The trust rules, applied to a directory we have already examined.
 static OS_DIR_PARENT_TRUST os_dir_trust_of_stat(const struct stat *st) {
     // root, or ourselves when netdata runs unprivileged: in both cases nobody
-    // with less privilege than us can create an entry here
-    if(st->st_uid != 0 && st->st_uid != geteuid())
+    // with less privilege than us can create an entry here. Our real uid counts
+    // too: a setuid-root plugin (apps.plugin, network-viewer.plugin) runs with
+    // euid 0 and the agent's uid as its real uid, and must accept the run
+    // directory a non-root agent uses. For the root daemon getuid() is 0.
+    if(st->st_uid != 0 && st->st_uid != geteuid() && st->st_uid != getuid())
         return OS_DIR_PARENT_UNSAFE;
 
     if(!(st->st_mode & (S_IWGRP | S_IWOTH)))
@@ -106,14 +109,15 @@ static OS_DIR_PARENT_TRUST os_dir_trust_of_stat(const struct stat *st) {
     return OS_DIR_PARENT_UNSAFE;
 }
 
-OS_DIR_PARENT_TRUST os_dir_parent_trust(const char *path) {
+// stat() the directory holding path's final component, after trimming path.
+static bool os_dir_stat_parent(const char *path, struct stat *st) {
     // Trim first, always: without it "<symlink>/." would have us compute the
     // string parent "<symlink>" and then stat() straight through it, so the
-    // trust class would be read off the symlink's target instead of the
-    // directory that actually holds the entry.
+    // answer would describe the symlink's target instead of the directory that
+    // actually holds the entry.
     char dir[FILENAME_MAX + 1];
     if(!os_dir_path_trim(path, dir, sizeof(dir)))
-        return OS_DIR_PARENT_UNKNOWN;
+        return false;
 
     char parent[FILENAME_MAX + 1];
     const char *leaf;
@@ -123,8 +127,20 @@ OS_DIR_PARENT_TRUST os_dir_parent_trust(const char *path) {
         parent[1] = '\0';
     }
 
+    return stat(parent, st) == 0;
+}
+
+bool os_dir_parent_is_open(const char *path) {
     struct stat st;
-    if(stat(parent, &st) == -1)
+    if(!os_dir_stat_parent(path, &st))
+        return false;
+
+    return (st.st_mode & (S_IWGRP | S_IWOTH)) && !(st.st_mode & S_ISVTX);
+}
+
+OS_DIR_PARENT_TRUST os_dir_parent_trust(const char *path) {
+    struct stat st;
+    if(!os_dir_stat_parent(path, &st))
         return OS_DIR_PARENT_UNKNOWN;
 
     return os_dir_trust_of_stat(&st);

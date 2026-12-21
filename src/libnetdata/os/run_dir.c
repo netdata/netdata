@@ -21,11 +21,14 @@ static SPINLOCK spinlock = SPINLOCK_INITIALIZER;
 // buries the rest of the log.
 // Deliberately not a cached failure: the candidates are re-examined, so a run
 // directory that appears later is still picked up. Only the reporting stops.
+// Kept per level of validation, indexed by rw: a failed read-only lookup must not
+// hide the reasons a later writable request is refused - those are the ones an
+// operator needs. Every caller of the macro has rw in scope.
 // Advisory: a race can duplicate or drop a line, never change what is returned.
-static bool run_dir_report_errors = true;
+static bool run_dir_report_errors[2] = { true, true };
 
 #define run_dir_log_error(...) do {                                             \
-        if (run_dir_report_errors)                                              \
+        if (run_dir_report_errors[rw ? 1 : 0])                                  \
             netdata_log_error(__VA_ARGS__);                                     \
     } while(0)
 
@@ -66,9 +69,9 @@ static inline bool is_dir_accessible(const char *dir, bool rw) {
     return true;
 }
 
-// Run-directory (leaf) check. netdata binds its sockets here and chowns it while
-// still running as root, so this directory must not be one another local user
-// controls. Unlike the parent check above it uses lstat(),
+// Run-directory (leaf) check. netdata chowns it while still running as root, and
+// creates its sockets here under predictable names, so this directory must not be
+// one another local user controls. Unlike the parent check above it uses lstat(),
 // so intermediate symlinks (/var/run -> /run) still resolve, but a symlink at
 // the final component is refused.
 //
@@ -126,36 +129,39 @@ bool os_run_dir_is_safe(const char *candidate, bool rw) {
     // protect.
     return true;
 #else
-    // Everything below is about who may replace this directory while we act on it
-    // as root, so it is the writable caller's question alone. A read-only caller
-    // creates nothing, chowns nothing and binds nothing - it opens what is already
-    // there, and the socket's own mode decides whether it may talk to the agent.
-    // Answering it anyway had a cost and no benefit:
-    //  - it broke ordinary non-root installs. A run directory under a parent owned
-    //    by the netdata user (a source install, NETDATA_RUN_DIR=~netdata/run) is
-    //    UNSAFE to a client running as root, so netdatacli could not find an agent
-    //    that was running perfectly well.
-    //  - the sticky case below already concedes the same threat for read-only
-    //    callers: a /tmp/netdata planted by a third account passes it. Refusing the
-    //    strictly safer shapes while allowing that one is not a policy.
-    if (!rw)
-        return true;
-
-    // The leaf's own mode matters as much as its parent's: everything netdata
-    // puts here (its sockets, netdata.pipe) is created and used
-    // while still root, so a directory every local user can write into lets any
-    // of them pre-plant or swap those names. This is what refuses
-    // NETDATA_RUN_DIR=/tmp, which the parent check alone accepts (/tmp's parent
-    // is root-owned and exclusive).
-    // Group-write is deliberately still accepted: the shipped systemd unit
-    // creates /run/netdata with RuntimeDirectoryMode=0775 and re-applies it on
-    // every start, so refusing S_IWGRP would leave the default install with no
-    // run directory at all.
+    // Refused for every caller: a directory every local user can write into, or
+    // one inside a parent that others can write without the sticky bit, can have
+    // its entries - or itself - replaced by any of them. The agent never uses
+    // such a directory, so a client must not settle on it either: it would look
+    // for the agent's socket where the agent is not (a "docker --tmpfs
+    // /run/netdata" mount is 1777, so the agent moves on to the next candidate).
+    // Group-write on the directory itself is deliberately still accepted: the
+    // shipped systemd unit creates /run/netdata with RuntimeDirectoryMode=0775 and
+    // re-applies it on every start, so refusing S_IWGRP would leave the default
+    // install with no run directory at all.
     if (st.st_mode & S_IWOTH) {
         run_dir_log_error(
             "Refusing run directory '%s': mode %04o lets any local user write into it",
             dir, (unsigned int)(st.st_mode & 07777));
         return false;
+    }
+
+    // Everything below is about who owns the directory and its parent, which
+    // matters while we act on it as root, so it is the writable caller's question
+    // alone. A read-only caller creates nothing, chowns nothing and binds nothing -
+    // it opens what is already there, and the socket's own mode decides whether it
+    // may talk to the agent. Asking it about ownership would break ordinary non-root
+    // installs: a run directory under a parent owned by the netdata user (a source
+    // install, NETDATA_RUN_DIR=~netdata/run) is UNSAFE to a client running as root,
+    // so netdatacli could not find an agent that is running perfectly well.
+    if (!rw) {
+        if (os_dir_parent_is_open(dir)) {
+            run_dir_log_error(
+                "Refusing run directory '%s': other accounts can write its parent directory, "
+                "which is not sticky", dir);
+            return false;
+        }
+        return true;
     }
 
     switch (os_dir_parent_trust(dir)) {
@@ -183,7 +189,8 @@ bool os_run_dir_is_safe(const char *candidate, bool rw) {
                 return true;
 
             run_dir_log_error(
-                "Refusing run directory '%s': owned by uid %u, inside a world-writable parent",
+                "Refusing run directory '%s': owned by uid %u, inside a world-writable parent. "
+                "If it was left by an earlier run under another \"run as user\", remove it.",
                 dir, (unsigned int)st.st_uid);
             return false;
 
@@ -221,11 +228,18 @@ static inline bool netdata_dir_in_parent(const char *parent, char *out_path, siz
     if (!rw || !is_dir_accessible(parent, rw))
         return false;
 
+    // Something is already there and was just refused, with the reason logged:
+    // creating it is not an option, and judging it again would log it twice.
+    struct stat st;
+    if (lstat(out_path, &st) == 0)
+        return false;
+
     if (mkdir(out_path, 0755) == -1 && errno != EEXIST)
         return false;
 
-    // Re-validate after mkdir(): on EEXIST the directory is one we did not
-    // create, so it could be a symlink or a directory planted by another user.
+    // Re-validate after mkdir(): on EEXIST the entry appeared since the lstat()
+    // above, so it is one we did not create - a symlink or a directory placed by
+    // another account.
     return os_run_dir_is_safe(out_path, rw);
 }
 
@@ -242,8 +256,12 @@ static char *detect_run_dir(bool rw) {
     if (env_dir && *env_dir) {
         // trim first: a trailing slash makes the kernel resolve the final
         // component as a directory, which would defeat the symlink checks
+        // The value itself is returned, not the trimmed copy: it is exported to
+        // our children, and plugins that derive names from the string (Windows
+        // named pipes hash it) must see the same one. Every check trims again.
+        // It is already in our environment, so nothing needs exporting.
         if (os_dir_path_trim(env_dir, path, sizeof(path)) && os_run_dir_is_safe(path, rw))
-            return strdupz(path);
+            return strdupz(env_dir);
 
         // an operator asked for this directory explicitly - never fall through
         // to the built-in branches without saying why
@@ -366,7 +384,7 @@ const char *os_run_dir(bool rw) {
             // Every candidate has just been walked and refused, and each refusal
             // has said why. A caller that comes back gets the same walk and the
             // same reasons, so stop repeating them - see run_dir_report_errors.
-            run_dir_report_errors = false;
+            run_dir_report_errors[rw ? 1 : 0] = false;
 
         // When no writable directory exists, the read-only answer stays cached
         // for the read-only callers, but this caller gets nothing: it asked for a

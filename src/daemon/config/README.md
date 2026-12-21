@@ -159,21 +159,26 @@ the Agent gives these directories to the configured `run as user` so that it can
 writing to them after it drops privileges. Whether it follows a symbolic link on the
 way depends on who else can write the directory that holds it:
 
-- A link that replaces one of the paths above is followed, and the directory it points
-  to is the one that changes ownership. `/var/cache/netdata` may be a link to another
-  filesystem, because only `root` can create entries in `/var/cache`.
-- A link deeper inside them - `/var/lib/netdata/cloud.d`, `/var/lib/netdata/registry`,
-  anything inside `/var/cache/netdata` - is not followed, because the `run as user`
-  can write those directories and could therefore have placed it. The Agent changes
-  the ownership of the link itself, leaves the files behind it as they were, and may
-  then be unable to write them once it is no longer `root`. Relocate those with the
-  settings above or with a bind-mount instead.
+- A link that replaces one of the paths above is followed when only `root` can write
+  the directory holding it, and the directory it points to is the one that changes
+  ownership. `/var/cache/netdata` may be a link to another filesystem, because only
+  `root` can create entries in `/var/cache`. Where that directory is group-writable
+  (some distributions make `/var/log` writable by a log group), the link is not
+  followed and the Agent logs that it cannot open the directory.
+- A link deeper inside them is not followed, because the `run as user` can write
+  those directories and could therefore have placed it. For `/var/lib/netdata/cloud.d`
+  and `/var/lib/netdata/registry` the Agent logs that it cannot open the directory and
+  leaves its ownership as it is; for a link anywhere inside `/var/cache/netdata` it
+  changes the ownership of the link itself and leaves the files behind it as they were.
+  Either way it may then be unable to write them once it is no longer `root`. Relocate
+  those with the settings above or with a bind-mount instead.
 
 **The run directory is stricter.** A symbolic link at `NETDATA_RUN_DIR` is refused
-outright, and the Agent falls back to its next candidate and logs why. This is not
-about ownership: that directory holds the sockets the Agent creates while still
-`root`, under names that are easy to predict, so it has to be certain which directory
-those names live in.
+outright, and the Agent falls back to its next candidate and logs why. So is a run
+directory that every user can write, or whose parent others can write without the
+sticky bit. The Agent changes the ownership of that directory while still `root` and
+creates its sockets there under names that are easy to predict, so it has to be
+certain which directory those names live in.
 
 </details>
 

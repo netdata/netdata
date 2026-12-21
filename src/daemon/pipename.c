@@ -43,7 +43,9 @@ const char *daemon_pipename(void) {
         }
 
         pipename = cached_pipename;
-        __atomic_store_n(&cached_pipename_available, true, __ATOMIC_RELEASE);
+        // a failure is not cached, as in os_run_dir(): a later call tries again
+        if(pipename)
+            __atomic_store_n(&cached_pipename_available, true, __ATOMIC_RELEASE);
     }
 
     spinlock_unlock(&spinlock);
