@@ -68,7 +68,7 @@ type ConfiguredPeer struct {
 	LookedUp bool
 	// Self reports whether the entry names an address of this member.
 	Self bool
-	// Members are the IDs of the known members, in any state, at the entry's addresses, sorted.
+	// Members lists the sorted IDs of members in any state matched by advertised address or verified alias.
 	Members []string
 }
 
@@ -122,7 +122,11 @@ func (m *Membership) View() View {
 		}
 		for _, a := range addrs {
 			e.Self = e.Self || m.self[a]
-			e.Members = append(e.Members, known[a]...)
+			if r := m.aliasAt(a); r != nil {
+				e.Members = append(e.Members, r.id)
+			} else {
+				e.Members = append(e.Members, known[a]...)
+			}
 		}
 		slices.Sort(e.Members)
 		e.Members = slices.Compact(e.Members)

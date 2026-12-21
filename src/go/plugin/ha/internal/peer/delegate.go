@@ -7,6 +7,7 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/hashicorp/memberlist"
 )
@@ -27,7 +28,9 @@ func (d *delegate) NodeMeta(limit int) []byte {
 }
 
 func (d *delegate) NotifyMsg(b []byte) {
-	switch messageKind(b) {
+	switch kind := messageKind(b); kind {
+	case kindIdentityRequest, kindIdentityReply:
+		d.m.receiveIdentity(b, kind)
 	case kindLeaving:
 		d.m.receiveLeaving(b)
 	default:
@@ -104,15 +107,25 @@ func (m *Membership) nodeAlive(n *memberlist.Node) {
 	}
 	addr := net.JoinHostPort(n.Addr.String(), strconv.Itoa(int(n.Port)))
 	m.mu.Lock()
-	r, ok := m.records[n.Name]
-	if !ok {
-		r = &record{id: n.Name}
-		m.records[n.Name] = r
-	}
-	becameAlive := !ok || r.state != Alive
+	r := m.records[n.Name]
+	becameAlive := r == nil || r.state != Alive
+	var since time.Time
 	if becameAlive || r.meta.Role != meta.Role {
-		r.since = m.now()
+		since = m.now()
+	} else {
+		since = r.since
 	}
+	if becameAlive || r.address != addr {
+		// A member can return through gossip without answering at any of its old aliases.
+		m.admissions++
+		r = &record{
+			id:        n.Name,
+			admission: m.admissions,
+		}
+		m.records[n.Name] = r
+		delete(m.aliases, addr)
+	}
+	r.since = since
 	r.state, r.meta, r.address, r.leaving = Alive, meta, addr, false
 	// A departed member whose address another member now uses is gone for good.
 	for id, other := range m.records {

@@ -297,6 +297,38 @@ func TestLeavingRoundTrip(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestIdentityMessages(t *testing.T) {
+	msg := identityMessage{
+		member:  "a",
+		address: "[::1]:7950",
+		via:     "127.0.0.1:7951",
+		token:   [16]byte{1, 2, 3},
+	}
+	for _, kind := range []byte{kindIdentityRequest, kindIdentityReply} {
+		b := msg.encode(kind)
+		assert.Equal(t, kind, messageKind(b))
+		got, err := decodeIdentity(b, kind)
+		require.NoError(t, err)
+		assert.Equal(t, msg, got)
+	}
+
+	valid := msg.encode(kindIdentityReply)
+	for name, b := range map[string][]byte{
+		"wrong version":       replaceByte(valid, 0, formatVersion+1),
+		"wrong kind":          msg.encode(kindIdentityRequest),
+		"truncated token":     valid[:10],
+		"trailing bytes":      append(clone(valid), 0),
+		"empty ID":            (identityMessage{via: msg.via, address: msg.address}).encode(kindIdentityReply),
+		"non-numeric address": (identityMessage{member: "a", via: msg.via, address: "peer.test:7950"}).encode(kindIdentityReply),
+		"no join address":     (identityMessage{member: "a", address: msg.address}).encode(kindIdentityReply),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := decodeIdentity(b, kindIdentityReply)
+			assert.Error(t, err)
+		})
+	}
+}
+
 func FuzzDecodeMeta(f *testing.F) {
 	valid, _ := encodeMeta(meta{Role: decision.RoleActive, Epoch: 1, Name: "host"})
 	f.Add(valid)

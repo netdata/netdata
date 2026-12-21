@@ -30,7 +30,7 @@
       },
       "peers": {
         "title": "Peers",
-        "description": "Members to join and rejoin, as host or host:port; the port defaults to the listen port. Every member can carry the same list: its own address is skipped. Name the address each member advertises, as the Address column of its own row in ha-status shows it; another address of that member shows it as an extra failed peer. Requires a listen address.",
+        "description": "Members to join and rejoin, as host or host:port. Requires a listen address and uses its port when you omit the peer port.",
         "type": [
           "array",
           "null"
@@ -75,6 +75,9 @@
     "advertise": {
       "ui:placeholder": "192.0.2.10:7950",
       "ui:help": "Set it when the listen address is a wildcard on a host with several addresses or with only public addresses, or behind address translation."
+    },
+    "peers": {
+      "ui:help": "Use the advertised address shown in ha-status when possible. An alternate address must consistently reach the same member. Once verified, it follows that member's state. Each member skips its own address, so all members can use the same list."
     },
     "key": {
       "ui:widget": "password",
