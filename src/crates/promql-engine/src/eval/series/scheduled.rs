@@ -52,8 +52,6 @@ impl<S: SeriesSource> crate::eval::instant_select::ScheduledInput<ExecutionError
         self,
         bounds: TimeBounds,
         seek: Option<i64>,
-        _control: &Control,
-        _account: &QueryAccounting,
         mut visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, ExecutionError>,
     ) -> Result<ControlFlow<()>, ExecutionError> {
         let Self {
