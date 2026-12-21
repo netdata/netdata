@@ -289,10 +289,13 @@ pair come after it. So a dataset with two different sets of faults is on two lin
 
 The oracle writes its answers in the same format, one line at a time:
 
-1. A header line: `{"op":"header","schema_version":3,...}`. The other keys tell where the answers come from: the
+1. A header line: `{"op":"header","schema_version":4,...}`. The other keys tell where the answers come from: the
    Prometheus module and commit, the Go version, OS and architecture, and the Unicode version.
-2. One answer line for each request, in the order of the input: `{"request":{...},"result":{...}}`. `request` is
-   the request as the oracle read it, with its default values. `result` is the answer of Prometheus.
+2. One answer line for each request, in the order of the input: `{"request":{...},"result":{...},"stats":{...}}`.
+   `request` is the request as the oracle read it, with its default values. `result` is the answer of Prometheus.
+   `stats` is the sample statistics of Prometheus for the query:
+   `{"total_queryable_samples":N,"samples_read":N,"peak_samples":N}`. An answer that is a construction error
+   has no `stats`, because the query did not run. An execution error has `stats`.
 3. An end line: `{"op":"end","cases":N}`. `N` is the number of answer lines.
 
 The answers are not complete when the end line is not there, when `N` is not the number of requests, when the
@@ -301,7 +304,8 @@ with an error. The capture then fails. The comments in `oracle/cases.go` give th
 `oracle/wire/types.go` defines the request, dataset and result objects.
 
 Before version 3, each answer line also had the syntax trees of the query and an evaluation header. Nothing
-compared them, and they were a large part of the file. The stored file `data/public-hour-originals.json` still
+compared them, and they were a large part of the file. Version 3 answer lines had no `stats`. The harness reads
+only version 4: it refuses the answers of an older oracle. The stored file `data/public-hour-originals.json` still
 has them. It uses the earlier format, with all answers in one JSON document.
 
 The harness writes and reads these files one line at a time, so a long case list does not use much memory. A

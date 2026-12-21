@@ -32,13 +32,18 @@ def empty_result(ident):
     return {"id": ident, "kind": "vector", "rows": [], "warnings": [], "infos": []}
 
 
+STATS = {"total_queryable_samples": 3, "samples_read": 2, "peak_samples": 1}
+
+
 def answer(row):
-    return {"request": wire_request(row["request"]), "result": empty_result(row["request"]["id"])}
+    """An answer row of the line format: a query that ran has Prometheus's sample statistics."""
+    return {"request": wire_request(row["request"]), "result": empty_result(row["request"]["id"]), "stats": STATS}
 
 
 def stored_answer(row):
-    """An answer of the former one-document format, which only stored files still use."""
-    return answer(row) | {"header": {}, "raw_ast": [], "prepared_ast": [], "executed_ast": []}
+    """An answer of the former one-document format, which only stored files still use: it has no statistics."""
+    return {"request": wire_request(row["request"]), "result": empty_result(row["request"]["id"]),
+            "header": {}, "raw_ast": [], "prepared_ast": [], "executed_ast": []}
 
 
 def output_text(answers, cases=None, profile=CASES_PROFILE):
@@ -172,11 +177,39 @@ class CursorCaptureTests(unittest.TestCase):
         failed = deepcopy(self.answers)
         failed[1]["result"] = empty_result("case-1") | {
             "kind": "error", "error": {"phase": "construction", "type": "parse", "message": "YmFk"}}
+        del failed[1]["stats"]
         self.rebind("original.jsonl", output_text(failed))
         with self.assertRaisesRegex(ValueError, "case-1 failed to construct"):
             load_reference(self.task)
-        _, results = load_reference(self.task, construction_errors=True)
+        statistics = {}
+        _, results = load_reference(self.task, construction_errors=True, statistics=statistics)
         self.assertEqual(results["results"][1]["error"]["phase"], "construction")
+        self.assertEqual(statistics, {"case-0": (3, 2, 1), "case-1": None})
+
+    def test_statistics_belong_to_every_query_that_ran_and_to_no_construction_error(self):
+        statistics = {}
+        _, results = load_reference(self.task, statistics=statistics)
+        # The statistics never reach the results, which compare.py checks field by field.
+        self.assertEqual(results["results"], [empty_result("case-0"), empty_result("case-1")])
+        self.assertEqual(statistics, {"case-0": (3, 2, 1), "case-1": (3, 2, 1)})
+        executed = deepcopy(self.answers)
+        executed[1]["result"] |= {"kind": "error", "error": {"phase": "execution", "type": "x", "message": "ZQ=="}}
+        self.rebind("original.jsonl", output_text(executed))
+        self.assertEqual(load_reference(self.task)[1]["results"][1]["kind"], "error")
+        construction = deepcopy(executed)
+        construction[1]["result"]["error"]["phase"] = "construction"
+        for name, value in (("missing", None), ("not an object", [3, 2, 1]), ("a field short", {"samples_read": 2}),
+                            ("an extra field", STATS | {"samples": 1}), ("negative", STATS | {"samples_read": -1}),
+                            ("a float", STATS | {"peak_samples": 1.0}), ("a boolean", STATS | {"peak_samples": True}),
+                            ("on a construction error", STATS)):
+            changed = deepcopy(construction if name == "on a construction error" else self.answers)
+            if value is None:
+                del changed[0]["stats"]
+            else:
+                changed[-1 if name == "on a construction error" else 0]["stats"] = value
+            self.rebind("original.jsonl", output_text(changed))
+            with self.subTest(name), self.assertRaises(ValueError):
+                load_reference(self.task, construction_errors=True)
 
     def test_capture_asks_the_cases_mode_and_binds_its_output(self):
         upstream = directory(Path(tempfile.mkdtemp(prefix="upstream-", dir=self.task)))
@@ -225,8 +258,9 @@ class CursorCaptureTests(unittest.TestCase):
             self.rebind("original.jsonl", output_text(self.answers, profile=CASES_PROFILE | {key: "x"}))
             with self.subTest(header=key), self.assertRaisesRegex(ValueError, "profile"):
                 load_reference(self.task)
-        # The other modes' version is not the line format's, and neither is version 2, whose answers had more fields.
-        for profile in (PROFILE, CASES_PROFILE | {"schema_version": 2}):
+        # The other modes' version is not the line format's, and neither is version 2, whose answers had more fields,
+        # or version 3, whose answers had no statistics: an old capture is refused, not read as one without them.
+        for profile in (PROFILE, CASES_PROFILE | {"schema_version": 2}, CASES_PROFILE | {"schema_version": 3}):
             self.rebind("original.jsonl", output_text(self.answers, profile=profile))
             with self.subTest(version=profile["schema_version"]), self.assertRaisesRegex(ValueError, "profile"):
                 load_reference(self.task)
@@ -238,7 +272,7 @@ class CursorCaptureTests(unittest.TestCase):
 
     def test_answer_rows_hold_request_and_result_while_stored_answers_keep_their_shape(self):
         # The line format has no syntax trees or header; the former format of the stored files keeps all of them.
-        self.rebind("original.jsonl", output_text([stored_answer(row) for row in self.inputs]))
+        self.rebind("original.jsonl", output_text([stored_answer(row) | {"stats": STATS} for row in self.inputs]))
         with self.assertRaisesRegex(ValueError, "identity"):
             load_reference(self.task)
         self.assertEqual(checked_original(self.original, self.inputs)["results"],

@@ -16,8 +16,9 @@ import (
 )
 
 type caseRecord struct {
-	Request request `json:"request"`
-	Result  result  `json:"result"`
+	Request request    `json:"request"`
+	Result  result     `json:"result"`
+	Stats   *caseStats `json:"stats"`
 }
 
 // One case of a test: a request with its own dataset and faults.
@@ -139,9 +140,38 @@ func TestCasesRecordConstructionErrorsAsAnswers(t *testing.T) {
 	if ok.Result.Kind != "vector" {
 		t.Fatalf("plain case: %+v", ok)
 	}
+	// Only a query that ran has statistics.
+	if parse.Stats != nil || ok.Stats == nil {
+		t.Fatalf("statistics: parse %+v, plain %+v", parse.Stats, ok.Stats)
+	}
 	unknown.Profile = "no-such-profile"
 	if _, err := runInput(t, casesInput(t, []queryCase{{unknown, d, nil}})); err == nil {
 		t.Fatal("an unknown profile is a broken input, not an answer")
+	}
+}
+
+func TestCasesReportPrometheusSampleStatistics(t *testing.T) {
+	// Six samples, one a second. A range function adds its whole window at every step to the total; the read count
+	// takes only the samples new since the previous step (util/stats/query_stats.go); the peak holds one window and
+	// the three output points.
+	d := fixture("m", floatPoint(1000, 1), floatPoint(2000, 2), floatPoint(3000, 3), floatPoint(4000, 4),
+		floatPoint(5000, 5), floatPoint(6000, 6))
+	rate := instant("sum_over_time(m[3s])", 0)
+	rate.Mode, rate.Start, rate.End, rate.Step = "range", 4000, 6000, 1000
+	failed := instant("m", 6000)
+	records := askCases(t, []queryCase{
+		{instant("m", 6000), d, nil},
+		{rate, d, nil},
+		{failed, d, map[string]caseFault{"m": {SetError: "set failed"}}},
+	})
+	for i, want := range []caseStats{{1, 1, 1}, {9, 5, 6}} {
+		if got := records[i].Stats; got == nil || *got != want {
+			t.Fatalf("case %d: statistics %+v, want %+v", i, got, want)
+		}
+	}
+	// An execution error still ran: Prometheus reports what it counted until then.
+	if records[2].Result.Kind != "error" || records[2].Stats == nil {
+		t.Fatalf("an execution error has statistics: %+v", records[2])
 	}
 }
 

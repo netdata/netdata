@@ -158,8 +158,17 @@ func constructionRecord(r request, err error) map[string]any {
 
 // casesSchemaVersion versions the --cases input and output rows; the other modes keep wire.SchemaVersion.
 // Version 3 answer rows carry only the echoed request and its result: nothing compared the syntax trees and the
-// evaluation header that version 2 also wrote, and they were most of the output's bytes.
-const casesSchemaVersion = 3
+// evaluation header that version 2 also wrote, and they were most of the output's bytes. Version 4 adds the
+// query's sample statistics to the answer of every query that ran (caseStats).
+const casesSchemaVersion = 4
+
+// caseStats is Prometheus's own sample statistics of one evaluated query. The harness compares the total with the
+// engine's; read and peak follow definitions of each engine's own and are only reported.
+type caseStats struct {
+	TotalQueryableSamples int64 `json:"total_queryable_samples"`
+	SamplesRead           int64 `json:"samples_read"`
+	PeakSamples           int   `json:"peak_samples"`
+}
 
 // The --cases input is JSON Lines. A dataset row declares the current dataset and its storage faults; the request
 // rows after it name that dataset. Only the current dataset is held, so memory does not grow with the cases.
@@ -236,7 +245,12 @@ func answerCase(r request, d dataset, faults map[string]caseFault) (map[string]a
 		return constructionRecord(r, err), nil
 	}
 	defer q.Close()
-	return map[string]any{"request": r, "result": encodeResult(r.ID, text, q.Exec(context.Background()))}, nil
+	item := map[string]any{"request": r, "result": encodeResult(r.ID, text, q.Exec(context.Background()))}
+	// Prometheus counts samples for every query it runs, an execution error included; a construction error has none.
+	if s := q.Stats(); s != nil && s.Samples != nil {
+		item["stats"] = caseStats{s.Samples.TotalSamples, s.Samples.SamplesRead, s.Samples.PeakSamples}
+	}
+	return item, nil
 }
 
 // runCases answers the cases of a --cases input file. The output is JSON Lines too, each line flushed as it is

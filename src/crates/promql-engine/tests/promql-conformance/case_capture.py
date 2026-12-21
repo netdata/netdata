@@ -28,9 +28,11 @@ PROFILE = {
     "unicode_version": "17.0.0",
 }
 # The header row of the --cases output: the oracle's provenance, with the version of the line format.
-CASES_PROFILE = PROFILE | {"schema_version": 3}
-# An answer row of the --cases output: the echoed request and its result.
+CASES_PROFILE = PROFILE | {"schema_version": 4}
+# An answer row of the --cases output: the echoed request and its result, and Prometheus's sample statistics of a
+# query that ran (every answer but a construction error).
 ANSWER_FIELDS = {"request", "result"}
+STATISTICS = ("total_queryable_samples", "samples_read", "peak_samples")
 # An answer of the former one-document format, which stored files keep, also has the query's syntax trees and the
 # evaluation header. Nothing compares them; only their types are checked.
 STORED_SYNTAX_TREES = ("raw_ast", "prepared_ast", "executed_ast")
@@ -123,9 +125,31 @@ def _lines(stream):
         yield row
 
 
-def checked_answer(row, source, construction_errors=False):
-    """The result of one answer row of the oracle, checked against the case `source` it answers."""
+def checked_statistics(value):
+    """The sample statistics (total, read, peak) of an answer row: three non-negative integers."""
+    if (type(value) is not dict or value.keys() != set(STATISTICS)
+            or any(type(value[key]) is not int or value[key] < 0 for key in STATISTICS)):
+        raise ValueError("the oracle's sample statistics are malformed")
+    return tuple(value[key] for key in STATISTICS)
+
+
+def _constructed(result):
+    return not (result.get("kind") == "error" and (result.get("error") or {}).get("phase") == "construction")
+
+
+def checked_answer(row, source, construction_errors=False, statistics=None, *, stored=False):
+    """The result of one answer row of the oracle, checked against the case `source` it answers.
+
+    The row of a query that ran holds its sample statistics; a construction error's row holds none. With a dict
+    `statistics`, they are stored there under the case's id, as (total, read, peak) or None. A `stored` answer of
+    the former format (_stored_answer) has no statistics.
+    """
     request = wire_request(source["request"])
+    if not stored and type(row) is dict and type(row.get("result")) is dict and _constructed(row["result"]):
+        stats = checked_statistics(row.get("stats"))
+        row = {key: value for key, value in row.items() if key != "stats"}
+    else:
+        stats = None
     if (
         type(row) is not dict
         or row.keys() != ANSWER_FIELDS
@@ -141,15 +165,13 @@ def checked_answer(row, source, construction_errors=False):
         raise ValueError(
             "original cursor request, identity or phase evidence changed"
         )
-    if (
-        not construction_errors
-        and row["result"].get("kind") == "error"
-        and (row["result"].get("error") or {}).get("phase") == "construction"
-    ):
+    if not construction_errors and not _constructed(row["result"]):
         # A list that declares no construction errors must not gain one unnoticed.
         raise ValueError(
             f"original cursor case {source['request']['id']} failed to construct"
         )
+    if statistics is not None:
+        statistics[source["request"]["id"]] = stats
     return row["result"]
 
 
@@ -174,12 +196,13 @@ def _validated(results, result_validator):
     return expected
 
 
-def read_answers(path, rows, order, *, construction_errors=False, result_validator=None):
+def read_answers(path, rows, order, *, construction_errors=False, result_validator=None, statistics=None):
     """The oracle's answers in the --cases output file `path`, as {schema_version, results} in the order of `rows`.
 
     `order` lists the positions of `rows` in the order the input file asked them (write_input). Only the results are
-    kept; the echoed request of an answer is checked and dropped. A file without its end row, or with an end row
-    that counts other cases, is incomplete and refused.
+    kept; the echoed request of an answer is checked and dropped, and its sample statistics go to the dict
+    `statistics` when one is given (checked_answer). A file without its end row, or with an end row that counts
+    other cases, is incomplete and refused; so is a file of another schema version.
     """
     results = [None] * len(rows)
     with Path(path).open("rb") as stream:
@@ -189,7 +212,7 @@ def read_answers(path, rows, order, *, construction_errors=False, result_validat
             row = next(lines, None)
             if row is None or row.get("op") == "end":
                 raise ValueError("the oracle's answers end before the last case: the output is incomplete")
-            results[index] = checked_answer(row, rows[index], construction_errors)
+            results[index] = checked_answer(row, rows[index], construction_errors, statistics)
         end = next(lines, None)
         if (end is None or end.keys() != {"op", "cases"} or end["op"] != "end"
                 or type(end["cases"]) is not int or end["cases"] != len(order)):
@@ -209,7 +232,7 @@ def checked_original(document, inputs, *, construction_errors=False, result_vali
     _checked_profile(document, PROFILE, {"cases"})
     if type(document["cases"]) is not list or len(document["cases"]) != len(inputs):
         raise ValueError("original cursor profile or result roster changed")
-    return _validated([checked_answer(_stored_answer(row), source, construction_errors)
+    return _validated([checked_answer(_stored_answer(row), source, construction_errors, stored=True)
                        for source, row in zip(inputs, document["cases"], strict=True)], result_validator)
 
 
@@ -258,9 +281,12 @@ def read_inputs(reference):
 
 
 def load_reference(
-    reference, inputs=None, *, construction_errors=False, result_validator=None, oracle=None
+    reference, inputs=None, *, construction_errors=False, result_validator=None, oracle=None, statistics=None
 ):
-    """The capture's cases and answers; with `oracle`, also check that this oracle made them."""
+    """The capture's cases and answers; with `oracle`, also check that this oracle made them.
+
+    With a dict `statistics`, Prometheus's sample statistics of each case go there (read_answers).
+    """
     reference = directory(reference)
     binding = json.loads((reference / "binding.json").read_bytes())
     inputs = cases() if inputs is None else inputs
@@ -297,6 +323,7 @@ def load_reference(
         order,
         construction_errors=construction_errors,
         result_validator=result_validator,
+        statistics=statistics,
     )
 
 
