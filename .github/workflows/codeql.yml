@@ -11,6 +11,8 @@ on:
     - cron: "27 2 * * 1"
 env:
   DISABLE_TELEMETRY: 1
+  # Pull requests build the Rust plugins without LTO (packaging/cmake/Modules/NetdataRust.cmake); nothing they build ships.
+  NETDATA_RUST_LTO: ${{ github.event_name == 'pull_request' && 'Off' || '' }}
 concurrency:
   group: codeql-${{ github.ref }}
   cancel-in-progress: true

@@ -15,5 +15,8 @@ RUN apt-get install -y clang && \
 WORKDIR /netdata
 COPY . .
 
+# Off builds the Rust plugins without LTO (pull-request CI)
+ARG NETDATA_RUST_LTO
+
 # Build Netdata
 RUN ./netdata-installer.sh --dont-wait --dont-start-it --disable-go
