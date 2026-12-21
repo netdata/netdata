@@ -481,17 +481,50 @@ where
             let width = scope.prepared.range(plan.argument, range) / 1_000_000;
             let interval =
                 crate::eval::streaming::MatrixInterval::new(end.wrapping_sub(width), end);
+            // Go's matrixSelector widens an anchored or smoothed window by the lookback and
+            // fails on the first series whose window met a histogram (engine.go 2906-2942).
+            let modifier = (selector.anchored || selector.smoothed).then(|| {
+                let lookback = scope.prepared.lookback_ms(compiled.options.lookback_ms);
+                let wide = crate::eval::streaming::MatrixInterval::new(
+                    interval.lower_ms.wrapping_sub(lookback),
+                    if selector.smoothed {
+                        end.wrapping_add(lookback)
+                    } else {
+                        end
+                    },
+                );
+                (
+                    wide,
+                    if selector.smoothed {
+                        "smoothed"
+                    } else {
+                        "anchored"
+                    },
+                )
+            });
             let mut row = Row::new(control, account);
             row.begin()?;
             for member in catalog.roster_view(plan.selector) {
-                let units = crate::eval::streaming::discard_matrix(
+                let (units, histogram) = crate::eval::streaming::discard_matrix(
                     &member.value,
                     scope.data_bounds,
                     interval,
+                    modifier.map(|(wide, _)| wide),
                     plan.statistics_only,
                     &mut row,
                 )?;
                 progress.add(units);
+                if let Some((_, name)) = modifier
+                    && histogram
+                {
+                    row.end();
+                    let text = crate::functions::binary::labels::formatted(
+                        format_args!("{name} modifier is not supported with histograms"),
+                        control,
+                        account,
+                    )?;
+                    return Err(EvaluationError::Runtime(text).into());
+                }
                 if plan.matrix_call == MatrixCall::ExhaustedScalar {
                     // engine.go:2316-2378 indexes the scalar anew for each series.
                     // The single-tick scalar is exhausted before the second window.

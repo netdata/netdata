@@ -520,22 +520,36 @@ pub(crate) fn visit_extended_once<'a, S: Series>(
 }
 
 /// A generic call acquires its matrix argument for effects and discards every point.
+/// Reads a matrix window and counts its samples without keeping it. `histograms`, a wider interval
+/// that holds `interval`, is read as well and reports whether it holds a histogram sample.
 pub(crate) fn discard_matrix<S: Series>(
     series: &S,
     physical: TimeBounds,
     interval: MatrixInterval,
+    histograms: Option<MatrixInterval>,
     statistics: bool,
     row: &mut Row,
-) -> Result<u64, ExecutionError> {
+) -> Result<(u64, bool), ExecutionError> {
+    let read = histograms.unwrap_or(interval);
+    debug_assert!(read.lower_ms <= interval.lower_ms && interval.end_ms <= read.end_ms);
     let mut decoder = statistics.then(crate::histogram::stats::StatisticsDecoder::default);
     let mut units = 0;
+    let mut histogram = false;
     // Priming may leave its first point available on the forward cursor.
     let mut visited = None;
     let mut visit = |point: SampleRef<'_>| -> Result<(), ExecutionError> {
-        if point.time_ms > interval.end_ms || visited == Some(point.time_ms) {
+        if point.time_ms > read.end_ms || visited == Some(point.time_ms) {
             return Ok(());
         }
         visited = Some(point.time_ms);
+        // Go keeps the histogram slice of a window that met a histogram, also a stale one
+        // (engine.go 3067-3077, 3121-3133).
+        histogram |= histograms.is_some()
+            && point.time_ms > read.lower_ms
+            && !matches!(point.value, SampleValueRef::Float(_));
+        if point.time_ms > interval.end_ms {
+            return Ok(());
+        }
         let header = decoder
             .as_mut()
             .map(|decoder| {
@@ -561,13 +575,13 @@ pub(crate) fn discard_matrix<S: Series>(
     if let Some(mut matrix) = prime_matrix_observed(
         cursor,
         physical,
-        interval,
+        read,
         row.control,
         row.account,
         |point, _| visit(point),
     )? {
         let mut traversal = Row::new(row.control, row.account);
-        let through = interval.end_ms.min(physical.end_ms);
+        let through = read.end_ms.min(physical.end_ms);
         while matrix.stream.scanned_to().is_none_or(|t| t < through) {
             let Some(point) = matrix.stream.next_until(through, &mut traversal)? else {
                 break;
@@ -579,7 +593,7 @@ pub(crate) fn discard_matrix<S: Series>(
         row.absorb(&traversal);
         matrix.release(row)?;
     }
-    Ok(units)
+    Ok((units, histogram))
 }
 
 /// Matrix readers observe the initial reset before their forward walk.

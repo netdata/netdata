@@ -126,7 +126,7 @@ ROWS = [
       for roster, cases in {"zero": 220, "ordinary": 1832, "clipped": 370, "timestamp": 376}.items()),
     *(Row(f"native_matrix[{panel}]", "native_matrix_cases", ("cases",), arguments=lambda _, p=panel: (p,),
           **SCRIPTED, **matrix_panel(panel), cases=cases)
-      for panel, cases in {"unvisited-primary": 1512, "unvisited-supplement": 1044, "unvisited-phases": 336,
+      for panel, cases in {"unvisited-primary": 1512, "unvisited-supplement": 1092, "unvisited-phases": 336,
                            "native-valid": 24, "native-checked": 123, "native-notes": 17, "matrix-copy": 39,
                            "instant-copy": 8, "native-recovery": 126}.items()),
     Row("temporal_quantile", "temporal_quantile_cases", ("cases",), **SCRIPTED, cases=2168),

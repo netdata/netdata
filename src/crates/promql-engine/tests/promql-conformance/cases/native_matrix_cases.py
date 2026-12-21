@@ -449,6 +449,33 @@ def _unvisited_supplement():
                 "fault."
             ),
         )
+    # The widened window decides: a histogram only in the anchored or smoothed extension, only past
+    # both, or in a second series after a float one.
+    widened = (
+        ("early", [series({"__name__": "h", "job": "a"},
+                          [(-500, 2.0, "float_histogram"), (500, 1.0, "float"), (1000, 2.0, "float"),
+                           (2000, 3.0, "float")]), base[-1]]),
+        ("late", [series({"__name__": "h", "job": "a"},
+                         [(500, 1.0, "float"), (1000, 2.0, "float"), (2000, 3.0, "float"),
+                          (2500, 2.0, "float_histogram")]), base[-1]]),
+        ("far", [series({"__name__": "h", "job": "a"},
+                        [(-1500, 2.0, "float_histogram"), (500, 1.0, "float"), (1000, 2.0, "float"),
+                         (2000, 3.0, "float"), (3500, 2.0, "float_histogram")]), base[-1]]),
+        ("second", [floats("h", labels={"job": "a"}), native_records("float_histogram")[0] | {
+            "labels": series({"__name__": "h", "job": "b"}, [])["labels"]}, base[-1]]),
+    )
+    for modifier in ("anchored", "smoothed"):
+        for fn in ("sum_over_time", "absent_over_time", "rate"):
+            for state, records in widened:
+                add(
+                    "extended-acquisition",
+                    modifier + "-" + fn + "-widened-" + state,
+                    f"quantile(scalar({fn}((h[2s] {modifier}))),n @ 2)",
+                    records,
+                    profiles=("upstream-tests",),
+                    source=["promql/engine.go:2906", "promql/engine.go:2934"],
+                    claim="The widened window, not the selector's range, decides the histogram rejection.",
+                )
     assert len({row["request"]["id"] for row in rows}) == len(rows)
     assert all(row["request"]["profile"] in PROFILES for row in rows)
     return rows
@@ -1297,8 +1324,8 @@ _INPUTS = {
         "2d87ed65e4cdc9709c6c11f8551927af92b64ce04fcd5ab561717f01ba4f2513",
     ),
     "unvisited-supplement": (
-        1044,
-        "a09bbee12aec4b729dd9612c9a1c8b8774532d685d095254c9e03fc7a02235a7",
+        1092,
+        "df7a8ecd524efd2309a05037f0c10ab1793acd00e99ca858c6a1a56d08aba736",
     ),
     "unvisited-phases": (
         336,

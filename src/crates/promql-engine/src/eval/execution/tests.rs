@@ -10792,6 +10792,95 @@ fn extended_matrices_preserve_scalar_boundaries_and_histogram_error_phases() {
 }
 
 #[test]
+fn parenthesized_extended_matrices_in_parameters_reject_histograms_in_the_widened_window() {
+    // An aggregation parameter is not preprocessed, so `(h[1s] anchored)` stays parenthesized: the
+    // call has no matrix argument and Go's matrixSelector reads the window widened by the
+    // lookback (and past the end for smoothed), failing on a histogram there (engine.go
+    // 2906-2942) before the function's nil-matrix call. h holds histograms at 1s to 3s, n holds
+    // 1, 2, 3; lookback 1s. Expected values: Prometheus v0.315.0 through the oracle.
+    use crate::model::value::{Sample, SampleValue};
+    fn native(index: usize) -> Sample {
+        Sample {
+            time_ms: (index as i64 + 1) * 1000,
+            start_time_ms: 0,
+            value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+                count: index as f64 + 1.0,
+                sum: (index as f64 + 1.0) * 2.0,
+                ..Default::default()
+            }),
+        }
+    }
+    let mut settings = EngineOptions::default();
+    settings.parser.extended_range_selectors = true;
+    settings.lookback_ms = 1000;
+    let rate_error = "unexpected error: interface conversion: parser.Expr is *parser.ParenExpr, not *parser.MatrixSelector";
+    // (query, time, runtime error; None: a NaN row)
+    let cases: [(&str, i64, Option<(bool, &str)>); 4] = [
+        (
+            "quantile(scalar(sum_over_time((h[2s] anchored))), n @ 2)",
+            2000,
+            Some((false, "anchored modifier is not supported with histograms")),
+        ),
+        // Only the smoothed window reaches the histogram at 1s.
+        (
+            "quantile(scalar(sum_over_time((h[1s] smoothed))), n @ 2)",
+            500,
+            Some((false, "smoothed modifier is not supported with histograms")),
+        ),
+        (
+            "quantile(scalar(sum_over_time((h[1s] anchored))), n @ 2)",
+            500,
+            None,
+        ),
+        (
+            "quantile(scalar(rate((h[1s] anchored))), n @ 2)",
+            500,
+            Some((true, rate_error)),
+        ),
+    ];
+    let engine = Engine::default();
+    let control = Control::default();
+    for page in [1, 17, 1024] {
+        let mut provider = FixtureProvider::new(3, page, 2);
+        provider.filter_selectors = true;
+        provider.series[0].labels = vec![
+            (b"__name__".to_vec(), b"h".to_vec()),
+            (b"job".to_vec(), b"a".to_vec()),
+        ];
+        provider.series[0].source.sample = native;
+        provider.series[1].labels = vec![(b"__name__".to_vec(), b"n".to_vec())];
+        for (source, time_ms, expected) in cases {
+            let query = engine
+                .compile(source.as_bytes(), settings, &control)
+                .unwrap();
+            let report =
+                query.collect_reported(&provider, QueryRequest::Instant { time_ms }, &control);
+            match (expected, &report.result) {
+                (
+                    Some((false, text)),
+                    Err(ExecutionError::Evaluation(EvaluationError::Runtime(message))),
+                )
+                | (
+                    Some((true, text)),
+                    Err(ExecutionError::Evaluation(EvaluationError::WrappedRuntime(message))),
+                ) => assert_eq!(&**message, text.as_bytes(), "{source}/{page}"),
+                (None, Ok(output)) => {
+                    assert_eq!(output.series.len(), 1, "{source}/{page}");
+                    let points = &output.series[0].points;
+                    assert_eq!(points.len(), 1, "{source}/{page}");
+                    assert!(f64::from_bits(float_bits(&points[0])).is_nan());
+                }
+                (_, result) => panic!("{source}/{page}: {result:?}"),
+            }
+            provider.assert_closed();
+            drop(report);
+            drop(query);
+            engine.accounting.snapshot().assert_memory_released();
+        }
+    }
+}
+
+#[test]
 fn extended_rates_keep_constant_history_workspace_and_release_cancelled_queries() {
     fn native(index: usize) -> crate::model::value::Sample {
         let mut sample = crate::testing::test_storage::counter(index);
