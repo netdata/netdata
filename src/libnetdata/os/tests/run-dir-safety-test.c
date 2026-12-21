@@ -17,6 +17,12 @@
 // temporary tree.
 
 #include "libnetdata/libnetdata.h"
+#include <ftw.h>
+
+static int remove_entry(const char *path, const struct stat *st, int type, struct FTW *ftw) {
+    (void)st; (void)ftw;
+    return (type == FTW_DP ? rmdir(path) : unlink(path)) == -1 ? -1 : 0;
+}
 
 static const uid_t OTHER_UID = 65530; // some third account, not us
 static const uid_t NETDATA_UID = 65531; // stands in for the configured "run as user"
@@ -351,10 +357,9 @@ int main(void) {
             fprintf(stderr, "warning: could not chmod '%s' back\n", ro_leaf);
     }
 
-    // best effort cleanup; the tree is under /tmp and named after our pid
-    char cmd[FILENAME_MAX + 32];
-    snprintfz(cmd, sizeof(cmd), "rm -rf '%s'", root_dir);
-    if (system(cmd) == -1)
+    // best effort cleanup; the tree is under /tmp and named after our pid.
+    // FTW_PHYS removes the symlinks the cases created instead of following them.
+    if (nftw(root_dir, remove_entry, 16, FTW_DEPTH | FTW_PHYS) == -1)
         fprintf(stderr, "warning: could not remove '%s'\n", root_dir);
 
     if (failures) {

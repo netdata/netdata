@@ -50,7 +50,13 @@ bool os_dir_path_trim(const char *path, char *dst, size_t dst_size);
 OS_DIR_PARENT_TRUST os_dir_parent_trust(const char *path);
 
 // Open path as a directory descriptor, for a process that is about to act on it
-// with root privileges. A symlink at the final component is followed only when
+// with root privileges.
+// The caller must trust how every component leading to the parent directory
+// resolves, including intermediate symlinks and their targets: they are resolved
+// normally (/var/run -> /run). For the default layouts each of them sits in a
+// directory only root can write. The parent itself need not be exclusively ours:
+// its descriptor decides whether a final-component symlink may be followed, and
+// is the directory the final component is looked up in. A symlink at the final component is followed only when
 // the directory containing it is exclusively ours; everywhere else O_NOFOLLOW
 // refuses it. The parent is opened once and both judged and used through that
 // descriptor, so the directory the decision was made about is the directory the

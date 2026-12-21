@@ -447,6 +447,48 @@ static void sched_setscheduler_set(void) {
 }
 #endif /* HAVE_SCHED_SETSCHEDULER */
 
+// Create the pidfile and return its descriptor, or -1. A failure is logged and
+// startup continues without a pidfile, as it always has.
+// We are still root here, and the pidfile usually lives in a directory the
+// "run as user" can write (init scripts create /var/run/netdata for it). So the
+// entry is used only if it is a regular file with a single link: O_NOFOLLOW
+// refuses a symbolic link, O_NONBLOCK keeps a FIFO from blocking the open, and
+// the fstat() check refuses everything else - before it is truncated, written,
+// or later chowned by become_user().
+static int pidfile_create(void) {
+    if(!pidfile || !*pidfile)
+        return -1;
+
+    int fd = open(pidfile, O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0644);
+    if(fd == -1) {
+        netdata_log_error("Failed to open pidfile '%s'.", pidfile);
+        return -1;
+    }
+
+    struct stat st;
+    if(fstat(fd, &st) == -1 || !S_ISREG(st.st_mode) || st.st_nlink != 1) {
+        netdata_log_error("Not using pidfile '%s': it is not a regular file with a single link.", pidfile);
+        close(fd);
+        return -1;
+    }
+
+    if(ftruncate(fd, 0) != 0) {
+        netdata_log_error("Cannot truncate pidfile '%s'.", pidfile);
+        close(fd);
+        return -1;
+    }
+
+    char b[32];
+    int len = snprintfz(b, sizeof(b), "%d\n", getpid());
+    if(len <= 0 || write(fd, b, (size_t)len) != len) {
+        netdata_log_error("Cannot write pidfile '%s'.", pidfile);
+        close(fd);
+        return -1;
+    }
+
+    return fd;
+}
+
 int become_daemon(int dont_fork, const char *user) {
     if(!dont_fork) {
         daemon_status_file_startup_step("startup(become daemon - fork1)");
@@ -496,22 +538,7 @@ int become_daemon(int dont_fork, const char *user) {
     // generate our pid file
     daemon_status_file_startup_step("startup(become daemon - write pid)");
 
-    int pidfd = -1;
-    if(pidfile && *pidfile) {
-        pidfd = open(pidfile, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
-        if(pidfd >= 0) {
-            if(ftruncate(pidfd, 0) != 0)
-                netdata_log_error("Cannot truncate pidfile '%s'.", pidfile);
-
-            char b[100];
-            sprintf(b, "%d\n", getpid());
-            ssize_t i = write(pidfd, b, strlen(b));
-            if(i <= 0)
-                netdata_log_error("Cannot write pidfile '%s'.", pidfile);
-        }
-        else
-            netdata_log_error("Failed to open pidfile '%s'.", pidfile);
-    }
+    int pidfd = pidfile_create();
 
     // Set new file permissions
     umask(0007);
