@@ -33,14 +33,12 @@ func TestFuncTopQueries_MethodParams(t *testing.T) {
 	require.Len(t, params, 1)
 	assertSortParam(t, params[0])
 
-	deps := &fakeDeps{}
-	_, err = NewRouter(deps, FunctionsConfig{
+	_, err = NewRouter(&fakeDeps{}, FunctionsConfig{
 		TopQueries: TopQueriesConfig{
 			Disabled: true,
 		},
 	}).MethodParams(t.Context(), topQueriesMethodID)
 	assert.ErrorContains(t, err, "disabled in configuration")
-	assert.Zero(t, deps.calls)
 }
 
 func TestFuncTopQueries_Handle(t *testing.T) {
@@ -173,6 +171,7 @@ func TestFuncTopQueries_HandleErrors(t *testing.T) {
 
 		wantStatus  int
 		wantMessage string
+		wantCalls   int
 	}{
 		"disabled": {
 			deps: &fakeDeps{},
@@ -188,6 +187,7 @@ func TestFuncTopQueries_HandleErrors(t *testing.T) {
 			},
 			wantStatus:  500,
 			wantMessage: "tasks query failed: HTTP status code 403",
+			wantCalls:   1,
 		},
 		"own timeout": {
 			deps: &fakeDeps{
@@ -198,6 +198,7 @@ func TestFuncTopQueries_HandleErrors(t *testing.T) {
 			},
 			wantStatus:  504,
 			wantMessage: "query timed out",
+			wantCalls:   1,
 		},
 	}
 	for name, test := range tests {
@@ -209,6 +210,7 @@ func TestFuncTopQueries_HandleErrors(t *testing.T) {
 
 			assert.Equal(t, test.wantStatus, resp.Status)
 			assert.Equal(t, test.wantMessage, resp.Message)
+			assert.Equal(t, test.wantCalls, test.deps.calls)
 		})
 	}
 

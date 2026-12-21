@@ -278,7 +278,7 @@
       "ui:help": "Turn it on for a job that monitors the whole cluster, for example from a host that does not run Elasticsearch. When Netdata runs on every node, leave it off: each node's Agent collects its own node."
     },
     "collect_indices_stats": {
-      "ui:help": "Every index gets its own charts, so a cluster with many indices adds many charts. Indices whose names start with a dot, such as system indices, are skipped."
+      "ui:help": "Every index gets its own charts, so a cluster with many indices adds many charts. Indices whose names start with a dot, such as system indices and the backing indices of data streams, are skipped."
     },
     "functions": {
       "top_queries": {

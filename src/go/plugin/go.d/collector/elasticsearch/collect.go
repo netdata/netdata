@@ -22,7 +22,8 @@ const (
 	urlPathClusterHealth  = "/_cluster/health"
 	urlPathClusterStats   = "/_cluster/stats"
 
-	// indicesStatsQuery asks for the index list of the local node, as JSON.
+	// indicesStatsQuery asks for every index of the cluster, as JSON. local=true answers from the cluster state of the
+	// node in url instead of asking the elected master.
 	indicesStatsQuery = "local=true&format=json"
 )
 
@@ -122,7 +123,7 @@ func (c *Collector) fetchClusterStats(ctx context.Context) *esClusterStats {
 }
 
 // fetchIndicesStats returns the statistics of the indices, without those whose names start with a dot: system and
-// internal indices.
+// internal indices, and the backing indices of data streams.
 func (c *Collector) fetchIndicesStats(ctx context.Context) []esIndexStats {
 	var indices []esIndexStats
 	if !c.getJSON(ctx, urlPathIndicesStats, indicesStatsQuery, &indices) {

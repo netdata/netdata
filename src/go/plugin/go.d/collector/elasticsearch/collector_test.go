@@ -140,6 +140,7 @@ func TestCollector_Check(t *testing.T) {
 				srv.Close()
 				c.URL = srv.URL
 				require.NoError(t, c.Init(t.Context()))
+				t.Cleanup(func() { c.Cleanup(t.Context()) })
 			}
 
 			if test.wantFail {

@@ -85,8 +85,8 @@ modules:
             When Netdata runs on every node of a cluster, the job of each node charts its own node, and every job also charts the cluster health and statistics. To chart them once, set `collect_cluster_health: no` and `collect_cluster_stats: no` in the jobs of all nodes but one.
         limits:
           description: |
-            - Index statistics are not collected in cluster mode. Indices whose names start with a dot, such as system indices, have no charts.
-            - Netdata builds chart IDs from index names. Indices whose names become the same chart ID, such as `logs.1` and `logs_1`, share it, and only one of them has charts.
+            - Index statistics are not collected in cluster mode. Indices whose names start with a dot have no charts: system indices, and the backing indices of data streams (`.ds-` names), so data kept in data streams has no index charts.
+            - Netdata builds chart IDs from index names. Indices whose names become the same chart ID, such as `logs.1` and `logs_1`, share one chart, which shows the sum of their values.
             - Some values stay at zero because Elasticsearch no longer reports them. In versions 8.4 and 9.6: the total segment memory, the segment memory of terms, stored fields, term vectors, norms, points, and doc values, the `accounting` circuit breaker, and the `listener` thread pool. Version 9.6 also has no `search_throttled` thread pool.
         performance_impact:
           description: |
@@ -102,29 +102,36 @@ modules:
             description: |
               When the security features of Elasticsearch are on, as they are by default since version 8, create a user that can read the statistics. Skip this step when they are off.
 
-              1. Create a role with the cluster privilege `monitor`, and the index privilege `monitor` on all indices for index statistics:
+              1. Copy the CA certificate that Elasticsearch created at its first start, in `certs` under its configuration directory, to a file that the `netdata` user can read. Netdata reads `tls_ca` with the permissions of that user:
 
                  ```bash
-                 curl -u elastic --cacert http_ca.crt -X PUT 'https://127.0.0.1:9200/_security/role/netdata' \
+                 sudo mkdir -p /etc/netdata/ssl
+                 sudo install -m 644 /etc/elasticsearch/certs/http_ca.crt /etc/netdata/ssl/elasticsearch-ca.crt
+                 ```
+
+              2. Create a role with the cluster privilege `monitor`, and the index privilege `monitor` on all indices for index statistics:
+
+                 ```bash
+                 curl -u elastic --cacert /etc/netdata/ssl/elasticsearch-ca.crt -X PUT 'https://127.0.0.1:9200/_security/role/netdata' \
                    -H 'Content-Type: application/json' \
                    -d '{"cluster":["monitor"],"indices":[{"names":["*"],"privileges":["monitor"]}]}'
                  ```
 
-              2. Create the `netdata` user with the role:
+              3. Create the `netdata` user with the role:
 
                  ```bash
-                 curl -u elastic --cacert http_ca.crt -X PUT 'https://127.0.0.1:9200/_security/user/netdata' \
+                 curl -u elastic --cacert /etc/netdata/ssl/elasticsearch-ca.crt -X PUT 'https://127.0.0.1:9200/_security/user/netdata' \
                    -H 'Content-Type: application/json' \
                    -d '{"password":"REPLACE-WITH-A-STRONG-PASSWORD","roles":["netdata"]}'
                  ```
 
-              3. Check the user from the Netdata host:
+              4. Check the user from the Netdata host:
 
                  ```bash
-                 curl -u netdata --cacert http_ca.crt 'https://127.0.0.1:9200/_cluster/health'
+                 curl -u netdata --cacert /etc/netdata/ssl/elasticsearch-ca.crt 'https://127.0.0.1:9200/_cluster/health'
                  ```
 
-              `http_ca.crt` is the CA certificate that Elasticsearch created at its first start, in `certs` under its configuration directory, such as `/etc/elasticsearch/certs/http_ca.crt`. Set it in `tls_ca`.
+              Set `tls_ca` to the copy, as in the examples.
 
               To use an [API key](https://www.elastic.co/docs/deploy-manage/api-keys/elasticsearch-api-keys) instead of a user, create one with the same privileges in `role_descriptors` and set its `encoded` value as shown in the API key example.
       configuration: &configuration
@@ -289,14 +296,14 @@ modules:
                     url: https://127.0.0.1:9200
                     username: netdata
                     password: "${env:ELASTIC_PASSWORD}"
-                    tls_ca: /etc/elasticsearch/certs/http_ca.crt
+                    tls_ca: /etc/netdata/ssl/elasticsearch-ca.crt
             - name: API key
               description: The job authenticates with an API key instead of a user. The encoded key comes from the `ELASTIC_API_KEY` environment variable of the Netdata service.
               config: |
                 jobs:
                   - name: local
                     url: https://127.0.0.1:9200
-                    tls_ca: /etc/elasticsearch/certs/http_ca.crt
+                    tls_ca: /etc/netdata/ssl/elasticsearch-ca.crt
                     headers:
                       Authorization: "ApiKey ${env:ELASTIC_API_KEY}"
             - name: Cluster mode
@@ -317,7 +324,7 @@ modules:
                     url: https://127.0.0.1:9200
                     username: netdata
                     password: "${env:ELASTIC_PASSWORD}"
-                    tls_ca: /etc/elasticsearch/certs/http_ca.crt
+                    tls_ca: /etc/netdata/ssl/elasticsearch-ca.crt
                     collect_indices_stats: yes
             - name: Multi-instance
               description: Two clusters. Job names must be unique.
@@ -327,7 +334,7 @@ modules:
                     url: https://127.0.0.1:9200
                     username: netdata
                     password: "${env:ELASTIC_PASSWORD}"
-                    tls_ca: /etc/elasticsearch/certs/http_ca.crt
+                    tls_ca: /etc/netdata/ssl/elasticsearch-ca.crt
                   - name: remote
                     url: https://192.0.2.10:9200
                     username: netdata
@@ -355,11 +362,15 @@ modules:
           - error: "tls: failed to verify certificate: x509: certificate signed by unknown authority"
             cause: The Netdata host does not trust the certificate authority that signed the certificate of the REST API. Elasticsearch creates its own CA at its first start, and so does the demo setup of OpenSearch.
             fix: |
-              Set `tls_ca` to the CA certificate of the cluster: `certs/http_ca.crt` in the configuration directory of Elasticsearch, or `root-ca.pem` in that of OpenSearch with the demo setup. The `netdata` user must be able to read the file.
+              Set `tls_ca` to a copy of the CA certificate of the cluster that the `netdata` user can read, as in the first step of [Create a monitoring user](#create-a-monitoring-user). The certificate is `certs/http_ca.crt` in the configuration directory of Elasticsearch, or `root-ca.pem` in that of OpenSearch with the demo setup.
 
               :::caution
               `tls_skip_verify` also removes the error, but then any server can pose as yours and receive the credentials.
               :::
+          - error: "init HTTP client: could not read certificate \"`tls_ca`\""
+            when: The job sets `tls_ca`. The reason follows the file name.
+            cause: The `netdata` user cannot read the file or a directory above it, or the file does not exist. Netdata reads `tls_ca` with the permissions of that user.
+            fix: Copy the certificate to a file that the `netdata` user can read, as in the first step of [Create a monitoring user](#create-a-monitoring-user), and set `tls_ca` to the copy.
           - error: "http: server gave HTTP response to HTTPS client"
             when: "`url` starts with `https://`. Detected OpenSearch jobs always do."
             cause: The REST API uses plain HTTP, because the security features of Elasticsearch or the security plugin of OpenSearch are off.
@@ -936,8 +947,8 @@ modules:
             When Netdata runs on every node of a cluster, the job of each node charts its own node, and every job also charts the cluster health and statistics. To chart them once, set `collect_cluster_health: no` and `collect_cluster_stats: no` in the jobs of all nodes but one.
         limits:
           description: |
-            - Index statistics are not collected in cluster mode. Indices whose names start with a dot, such as system indices, have no charts.
-            - Netdata builds chart IDs from index names. Indices whose names become the same chart ID, such as `logs.1` and `logs_1`, share it, and only one of them has charts.
+            - Index statistics are not collected in cluster mode. Indices whose names start with a dot have no charts: system indices, and the backing indices of data streams (`.ds-` names), so data kept in data streams has no index charts.
+            - Netdata builds chart IDs from index names. Indices whose names become the same chart ID, such as `logs.1` and `logs_1`, share one chart, which shows the sum of their values.
             - OpenSearch has no `accounting` and `model_inference` circuit breakers, so their trips stay at zero.
     setup:
       <<: *setup
@@ -947,29 +958,36 @@ modules:
             description: |
               When the security plugin of OpenSearch is on, as it is in the default setup, create a user that can read the statistics. Skip this step when it is off.
 
-              1. Create a role with the cluster action group `cluster_monitor`, and the index action group `indices_monitor` on all indices for index statistics:
+              1. Copy the CA certificate of the cluster to a file that the `netdata` user can read. Netdata reads `tls_ca` with the permissions of that user. The demo setup puts the certificate in the configuration directory of OpenSearch, as `root-ca.pem`:
 
                  ```bash
-                 curl -u admin --cacert root-ca.pem -X PUT 'https://127.0.0.1:9200/_plugins/_security/api/roles/netdata' \
+                 sudo mkdir -p /etc/netdata/ssl
+                 sudo install -m 644 /etc/opensearch/root-ca.pem /etc/netdata/ssl/opensearch-ca.pem
+                 ```
+
+              2. Create a role with the cluster action group `cluster_monitor`, and the index action group `indices_monitor` on all indices for index statistics:
+
+                 ```bash
+                 curl -u admin --cacert /etc/netdata/ssl/opensearch-ca.pem -X PUT 'https://127.0.0.1:9200/_plugins/_security/api/roles/netdata' \
                    -H 'Content-Type: application/json' \
                    -d '{"cluster_permissions":["cluster_monitor"],"index_permissions":[{"index_patterns":["*"],"allowed_actions":["indices_monitor"]}]}'
                  ```
 
-              2. Create the `netdata` user with the role:
+              3. Create the `netdata` user with the role:
 
                  ```bash
-                 curl -u admin --cacert root-ca.pem -X PUT 'https://127.0.0.1:9200/_plugins/_security/api/internalusers/netdata' \
+                 curl -u admin --cacert /etc/netdata/ssl/opensearch-ca.pem -X PUT 'https://127.0.0.1:9200/_plugins/_security/api/internalusers/netdata' \
                    -H 'Content-Type: application/json' \
                    -d '{"password":"REPLACE-WITH-A-STRONG-PASSWORD","opendistro_security_roles":["netdata"]}'
                  ```
 
-              3. Check the user from the Netdata host:
+              4. Check the user from the Netdata host:
 
                  ```bash
-                 curl -u netdata --cacert root-ca.pem 'https://127.0.0.1:9200/_cluster/health'
+                 curl -u netdata --cacert /etc/netdata/ssl/opensearch-ca.pem 'https://127.0.0.1:9200/_cluster/health'
                  ```
 
-              `root-ca.pem` is the CA certificate of the cluster. The demo setup puts it in the configuration directory of OpenSearch, such as `/etc/opensearch/root-ca.pem`. Set it in `tls_ca`.
+              Set `tls_ca` to the copy, as in the examples.
       configuration:
         <<: *configuration
         examples:
@@ -991,7 +1009,7 @@ modules:
                     url: https://127.0.0.1:9200
                     username: netdata
                     password: "${env:OPENSEARCH_PASSWORD}"
-                    tls_ca: /etc/opensearch/root-ca.pem
+                    tls_ca: /etc/netdata/ssl/opensearch-ca.pem
             - name: Cluster mode
               description: One job charts every node of a remote cluster.
               config: |
@@ -1010,7 +1028,7 @@ modules:
                     url: https://127.0.0.1:9200
                     username: netdata
                     password: "${env:OPENSEARCH_PASSWORD}"
-                    tls_ca: /etc/opensearch/root-ca.pem
+                    tls_ca: /etc/netdata/ssl/opensearch-ca.pem
                     collect_indices_stats: yes
             - name: Multi-instance
               description: Two clusters. Job names must be unique.
@@ -1020,7 +1038,7 @@ modules:
                     url: https://127.0.0.1:9200
                     username: netdata
                     password: "${env:OPENSEARCH_PASSWORD}"
-                    tls_ca: /etc/opensearch/root-ca.pem
+                    tls_ca: /etc/netdata/ssl/opensearch-ca.pem
                   - name: remote
                     url: https://192.0.2.10:9200
                     username: netdata
