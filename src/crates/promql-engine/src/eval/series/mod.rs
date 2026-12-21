@@ -22,6 +22,8 @@ pub(crate) use memory::{DirectValueReader, TickLanes, direct_values};
 #[cfg(test)]
 pub(crate) use memory::{TYPED_SLOT_BYTES, computed_floats};
 mod scheduled;
+#[cfg(test)]
+pub(crate) use scheduled::{select_scheduled, visit_scheduled_row};
 pub(crate) use scheduled::{visit_once_row, visit_retained_histogram_row, visit_selected_row};
 pub(crate) mod selector;
 mod vector;

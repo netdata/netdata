@@ -160,10 +160,11 @@ impl crate::eval::instant_select::Projector for HeaderValue {
     }
 }
 
-/// Run a value selector at the logical iterator positions required by its lookup clock.
+/// Run a value selector at the logical iterator positions required by its lookup clock, in one walk
+/// through the product's input and row.
 #[cfg(test)]
 pub(crate) fn scan_projected<S: SeriesSource>(
-    reader: SeriesReader<S>,
+    mut reader: SeriesReader<S>,
     schedule: SelectorSchedule,
     span: SelectorSpan,
     statistics_only: bool,
@@ -197,26 +198,37 @@ pub(crate) fn scan_projected<S: SeriesSource>(
         }
         Ok(false)
     };
+    let mut row = Row::new(control, account);
+    row.begin()?;
     if statistics_only {
-        let last = crate::eval::instant_statistics::visit_scheduled(
-            reader, window, control, account, next, earlier,
-        )?;
+        let last = crate::eval::series::visit_scheduled_row(
+            &mut reader,
+            window,
+            &mut row,
+            crate::eval::instant_statistics::ScheduledProjection::<ExecutionError>::default(),
+            next,
+            |lookup, value| earlier(lookup, value.map(|(t, st, value)| (t, st, value.as_ref()))),
+        );
+        reader.sync_resources();
+        row.end();
+        let last = last?;
         selected(
             schedule.end_ms,
             last.as_ref()
                 .map(|(t, st, value)| (*t, *st, value.as_ref())),
         )?;
     } else {
-        let last = crate::eval::instant_select::visit_scheduled(
-            reader,
+        let last = crate::eval::series::visit_scheduled_row(
+            &mut reader,
             window,
-            control,
-            account,
+            &mut row,
             FullValue,
             next,
             |time, point| earlier(time, point.map(|(t, st, value)| (t, st, value.as_ref()))),
-        )?;
-        if let Some((time_ms, start_time_ms, value)) = last {
+        );
+        reader.sync_resources();
+        row.end();
+        if let Some((time_ms, start_time_ms, value)) = last? {
             let units = statistics::weight(value.value.as_ref());
             // Transfer the final projection to its consumer once the input has succeeded.
             emit(
@@ -569,10 +581,8 @@ mod tests {
                 )
                 .unwrap();
                 assert_eq!(selected, Vec::from_iter(expected));
-                assert_eq!(
-                    account.snapshot().statistics.samples.samples_read,
-                    u64::from(expected.is_some())
-                );
+                // The row charges each point it accesses, a predecessor the lookback then excludes too.
+                assert_eq!(account.snapshot().statistics.samples.samples_read, 1);
                 account.snapshot().assert_memory_released();
             }
             assert_eq!(series.counters.opened.load(Ordering::Relaxed), 3);
@@ -689,7 +699,8 @@ mod tests {
             selected,
             [(1500, 1000, 1), (2000, 2000, 1), (2500, 2000, 1)]
         );
-        assert_eq!(account.snapshot().statistics.samples.samples_read, 2);
+        // The row charges each access; the point at 2000 is accessed again for the lookup at 2500.
+        assert_eq!(account.snapshot().statistics.samples.samples_read, 3);
         assert_eq!(*releases.borrow(), [1000, 2000, 3500]);
         account.snapshot().assert_memory_released();
     }
@@ -746,7 +757,9 @@ mod tests {
                 ]
             );
             let observed = account.snapshot();
-            assert_eq!(observed.statistics.samples.samples_read, 3);
+            // The row charges each access of a live point; one walk accesses a point again for each
+            // later lookup it still serves.
+            assert_eq!(observed.statistics.samples.samples_read, 6);
             assert_eq!(observed.samples_fetched, 5);
             observed.assert_memory_released();
         }
@@ -872,7 +885,8 @@ mod tests {
             ]
         );
         let observed = account.snapshot();
-        assert_eq!(observed.statistics.samples.samples_read, 4 * weight);
+        // Each histogram is accessed at its own tick and again as the predecessor of the next one.
+        assert_eq!(observed.statistics.samples.samples_read, 8 * weight);
         assert_eq!(observed.statistics.samples.peak_samples, weight);
         assert_eq!(observed.samples_fetched, 0);
         observed.assert_memory_released();
@@ -917,7 +931,9 @@ mod tests {
                         Interrupted::Cancelled
                     )))
                 ));
-                assert_eq!(ticks, [1000]);
+                // The row polls at each delivered point, not between two lookups of one walk: the final
+                // lookup is published before the cancellation is seen.
+                assert_eq!(ticks, [1000, 1500]);
             } else {
                 assert!(matches!(
                     result,
@@ -1106,7 +1122,8 @@ mod tests {
             )))
         ));
         assert_eq!(seen, [1000]);
-        assert_eq!(produced.get(), 1);
+        // The row polls at the next delivered point, so the producer makes one more before it stops.
+        assert_eq!(produced.get(), 2);
         account.snapshot().assert_memory_released();
     }
 }

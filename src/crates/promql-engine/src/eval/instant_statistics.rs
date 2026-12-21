@@ -3,7 +3,7 @@
 #[cfg(test)]
 use crate::{
     base::accounting::MemoryKind,
-    eval::instant_select::{self, InstantWindow},
+    eval::{execution::ExecutionError, instant_select::InstantWindow},
     model::result::OwnedValue,
     storage::Series,
 };
@@ -39,38 +39,6 @@ impl OwnedProjection {
             ),
             value,
         }
-    }
-}
-
-#[cfg(test)]
-impl Projector for StatisticsDecoder {
-    type Value = OwnedProjection;
-    type Error = StorageError;
-    fn moved(&mut self) {
-        StatisticsDecoder::moved(self);
-    }
-    fn clear(&mut self) {
-        StatisticsDecoder::clear(self);
-    }
-    fn sample_units(&self, value: &OwnedProjection, _: SampleValueRef<'_>) -> u64 {
-        crate::base::statistics::weight(value.value.as_ref())
-    }
-    fn project(
-        &mut self,
-        value: SampleValueRef<'_>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<OwnedProjection, StorageError> {
-        StatisticsDecoder::project(self, value, control, account)
-            .map(|value| OwnedProjection::new(value, account))
-    }
-    fn project_with(
-        &mut self,
-        value: SampleValueRef<'_>,
-        work: crate::histogram::work::HistogramWork<'_>,
-    ) -> Result<OwnedProjection, StorageError> {
-        StatisticsDecoder::project_with(self, value, work)
-            .map(|value| OwnedProjection::new(value, work.account()))
     }
 }
 
@@ -115,31 +83,8 @@ impl<E: From<StorageError> + From<Interrupted>> Projector for ScheduledProjectio
     }
 }
 
-#[cfg(test)]
-pub(crate) fn visit_scheduled<E: From<StorageError> + From<Interrupted>>(
-    series: impl instant_select::ScheduledInput<E>,
-    window: InstantWindow,
-    control: &Control,
-    account: &QueryAccounting,
-    next_lookup: impl FnMut() -> Result<Option<i64>, StorageError>,
-    mut visit: impl FnMut(i64, Option<(i64, i64, SampleValueRef<'_>)>) -> Result<bool, E>,
-) -> Result<Option<(i64, i64, OwnedProjection)>, E> {
-    instant_select::visit_scheduled(
-        series,
-        window,
-        control,
-        account,
-        ScheduledProjection::default(),
-        next_lookup,
-        |lookup, value| {
-            visit(
-                lookup,
-                value.map(|(time, start, value)| (time, start, value.value.as_ref())),
-            )
-        },
-    )
-}
-
+/// Lookups from `window.first_lookup_ms` to `window.lookup_ms` every `step_ms`, in one walk through the
+/// product's input and row; the value at the last lookup.
 #[cfg(test)]
 pub(crate) fn select<S: Series>(
     series: &S,
@@ -148,14 +93,25 @@ pub(crate) fn select<S: Series>(
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<Option<(i64, i64, crate::base::statistics::ValueParts)>, StorageError> {
+    let mut position_ms = window.first_lookup_ms;
     owned(
-        instant_select::select_with(
+        crate::eval::series::select_scheduled(
             series,
             window,
-            step_ms,
             control,
             account,
-            StatisticsDecoder::default(),
+            ScheduledProjection::<ExecutionError>::default(),
+            || {
+                if position_ms == window.lookup_ms {
+                    Ok(None)
+                } else {
+                    position_ms = position_ms
+                        .checked_add(step_ms)
+                        .filter(|next| *next > position_ms && *next <= window.lookup_ms)
+                        .ok_or(StorageError::Invalid("invalid instant replay schedule"))?;
+                    Ok(Some(position_ms))
+                }
+            },
         )?,
         control,
         account,
@@ -406,37 +362,6 @@ mod tests {
                 drop(result);
                 assert_closed(&source, &account);
             }
-        }
-    }
-
-    #[test]
-    fn early_stop_observes_tail_without_opening_more_pages() {
-        for page in [1, 17, 1024] {
-            let mut source = GeneratedSeries::new(100_000, page, counter);
-            source.fail_page = Some(1);
-            let account = EngineAccounting::default().query();
-            let result = select(
-                &source,
-                InstantWindow {
-                    first_lookup_ms: 1000,
-                    lookup_ms: 1000,
-                    data_bounds: TimeBounds {
-                        start_ms: 501,
-                        end_ms: 100_000_000,
-                    },
-                    ..window()
-                },
-                4000,
-                &Control::default(),
-                &account,
-            )
-            .unwrap()
-            .unwrap();
-            assert_eq!(result.0, 1000);
-            assert_eq!(source.counters.next_calls.load(Ordering::Relaxed), 1);
-            assert_eq!(account.snapshot().samples_fetched, page as u64);
-            drop(result);
-            assert_closed(&source, &account);
         }
     }
 

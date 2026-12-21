@@ -689,6 +689,34 @@ impl GeneratedVector<'_> {
         Ok(())
     }
 
+    /// Finding that no point follows is a provider read too. Unless the forward page is already pinned,
+    /// it counts and fails as a page read at that position would; the position past the data is the page
+    /// after the last.
+    fn probe_end(&self) -> Result<(), StorageError> {
+        let (count, page_size) = (self.source.count, self.source.page_size);
+        let page = if self.forward < count {
+            self.forward / page_size
+        } else {
+            count.div_ceil(page_size)
+        };
+        if self.pins.contains(&page) {
+            return Ok(());
+        }
+        self.source
+            .counters
+            .next_calls
+            .fetch_add(1, Ordering::Relaxed);
+        if self.source.fail_page == Some(self.acquisitions)
+            || self.source.fail_position == Some(page)
+            || self.fail_first_acquisition(self.acquisitions)
+        {
+            return Err(StorageError::Provider(
+                self.source.failure_message().to_vec().into(),
+            ));
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     fn fail_first_acquisition(&self, acquisition: usize) -> bool {
         acquisition == 0 && self.source.fail_acquisition == Some(self.acquisition)
@@ -746,9 +774,11 @@ impl GeneratedVector<'_> {
         work: &mut dyn FnMut(u64),
     ) -> Result<CursorNext<'_>, StorageError> {
         let Some(time_ms) = self.time_at(self.forward) else {
+            self.probe_end()?;
             return self.terminal();
         };
         if time_ms > self.opening_end {
+            self.probe_end()?;
             return self.terminal();
         }
         self.load(self.forward, control, &mut *work)?;

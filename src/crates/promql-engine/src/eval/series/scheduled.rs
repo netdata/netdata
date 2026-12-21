@@ -3,35 +3,6 @@
 use super::*;
 use crate::storage::CursorAction;
 
-#[cfg(test)]
-impl<S: SeriesSource> crate::eval::instant_select::ScheduledInput<ExecutionError>
-    for SeriesReader<S>
-{
-    fn walk(
-        self,
-        bounds: TimeBounds,
-        seek: Option<i64>,
-        control: &Control,
-        account: &QueryAccounting,
-        visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, ExecutionError>,
-    ) -> Result<ControlFlow<()>, ExecutionError> {
-        if self.bounds.start_ms != bounds.start_ms || self.bounds.end_ms != bounds.end_ms {
-            return Err(StorageError::Invalid("selector reader bounds changed").into());
-        }
-        if self.scanned_to().is_some() || seek.is_some() {
-            return Err(StorageError::Invalid("schedule requires a fresh series reader").into());
-        }
-        let mut reader = self;
-        let mut row = Row::new(control, account);
-        row.begin()?;
-        let result =
-            reader.consume_schedule(bounds, None, false, Retention::Eager, &mut row, visit);
-        reader.sync_resources();
-        row.end();
-        result
-    }
-}
-
 /// Keep the latest live histogram on its own cursor until its consumer has folded it.
 enum Retention<'a> {
     Eager,
@@ -237,6 +208,79 @@ pub(crate) fn visit_selected_row<
     };
     row.absorb(&arithmetic);
     outcome
+}
+
+/// Test entry: `visit_selected_row` with a schedule of several lookups and a visitor at each one.
+/// The operators look up one tick per call; only tests give `scheduled` a longer schedule.
+#[cfg(test)]
+pub(crate) fn visit_scheduled_row<
+    S: SeriesSource,
+    P: crate::eval::instant_select::Projector<Error = ExecutionError>,
+>(
+    reader: &mut SeriesReader<S>,
+    window: crate::eval::instant_select::InstantWindow,
+    row: &mut Row,
+    projector: P,
+    next_lookup: impl FnMut() -> Result<Option<i64>, StorageError>,
+    visit: impl FnMut(i64, Option<(i64, i64, &P::Value)>) -> Result<bool, ExecutionError>,
+) -> Result<Option<(i64, i64, P::Value)>, ExecutionError> {
+    let arithmetic = Row::new(row.control, row.account);
+    let outcome = {
+        let input = RowScheduledInput {
+            reader,
+            row,
+            retention: Retention::Eager,
+        };
+        crate::eval::instant_select::visit_scheduled_with(
+            input,
+            window,
+            &arithmetic,
+            projector,
+            next_lookup,
+            visit,
+        )
+    };
+    row.absorb(&arithmetic);
+    outcome
+}
+
+/// Test entry: open `series` over the window's data bounds and run `visit_scheduled_row` in one row.
+/// Errors come back as the storage errors the tests name.
+#[cfg(test)]
+pub(crate) fn select_scheduled<
+    S: crate::storage::Series,
+    P: crate::eval::instant_select::Projector<Error = ExecutionError>,
+>(
+    series: &S,
+    window: crate::eval::instant_select::InstantWindow,
+    control: &Control,
+    account: &QueryAccounting,
+    projector: P,
+    next_lookup: impl FnMut() -> Result<Option<i64>, StorageError>,
+) -> Result<Option<(i64, i64, P::Value)>, StorageError> {
+    let selected = (|| {
+        let mut reader = super::open_cursor(series, window.data_bounds, control, account)?;
+        let mut row = Row::new(control, account);
+        row.begin()?;
+        let selected = visit_scheduled_row(
+            &mut reader,
+            window,
+            &mut row,
+            projector,
+            next_lookup,
+            |_, _| Ok(false),
+        );
+        drop(reader);
+        row.end();
+        selected
+    })();
+    selected.map_err(|error| match error {
+        ExecutionError::Evaluation(crate::plan::rules::EvaluationError::Storage(error)) => error,
+        ExecutionError::Evaluation(crate::plan::rules::EvaluationError::Interrupted(error)) => {
+            StorageError::Interrupted(error)
+        }
+        other => panic!("unexpected scheduled selection error: {other:?}"),
+    })
 }
 
 impl<S: SeriesSource> SeriesReader<S> {

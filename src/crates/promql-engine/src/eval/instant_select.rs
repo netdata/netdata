@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Prefix replay derives from pinned MemoizedSeriesIterator and vectorSelectorSingle; see NOTICE.
-#[cfg(test)]
-use crate::storage::PageSamples;
 #[cfg(any(test, feature = "fixtures"))]
 use crate::storage::{Series, WalkStart, walk_scheduled_pages};
 use crate::{
@@ -244,13 +242,6 @@ struct Point<T> {
     admitted: std::cell::Cell<bool>,
 }
 impl<T> Point<T> {
-    #[cfg(test)]
-    fn admit(&self, account: &QueryAccounting) {
-        if !self.admitted.replace(true) {
-            account.samples_read(self.units);
-        }
-    }
-
     fn valid_ref(&self, lookup_ms: i64, window: InstantWindow) -> Option<&Self> {
         let lookback_ms = window.lookback_ms.max(self.interval_ms);
         (self.time_ms != i64::MIN
@@ -265,26 +256,6 @@ impl<T> Point<T> {
         (self.time_ms, self.start_time_ms, self.value)
     }
 }
-#[cfg(test)]
-fn access<P: Projector>(
-    projector: &mut P,
-    sample: SampleRef<'_>,
-    interval_ms: i64,
-    control: &Control,
-    account: &QueryAccounting,
-    unit_weight: bool,
-    admitted: bool,
-) -> Result<Point<P::Value>, P::Error> {
-    access_with(
-        projector,
-        sample,
-        interval_ms,
-        crate::histogram::work::HistogramWork::new(control, account),
-        unit_weight,
-        admitted,
-    )
-}
-
 fn access_with<P: Projector>(
     projector: &mut P,
     sample: SampleRef<'_>,
@@ -326,45 +297,6 @@ trait ScheduleRow {
     ) -> Result<Point<P::Value>, P::Error>;
 }
 
-#[cfg(test)]
-struct CheckedScheduleRow;
-#[cfg(test)]
-impl ScheduleRow for CheckedScheduleRow {
-    fn check(&self, control: &Control, cancellation_only: bool) -> Result<(), Interrupted> {
-        if cancellation_only {
-            control.check_cancelled()
-        } else {
-            control.check()
-        }
-    }
-    fn work(&self, account: &QueryAccounting, amount: u64) {
-        account.work(amount);
-    }
-    fn admit<T>(&self, point: &Point<T>, account: &QueryAccounting) {
-        point.admit(account);
-    }
-    fn access<P: Projector>(
-        &self,
-        projector: &mut P,
-        sample: SampleRef<'_>,
-        interval_ms: i64,
-        control: &Control,
-        account: &QueryAccounting,
-        unit_weight: bool,
-        admitted: bool,
-    ) -> Result<Point<P::Value>, P::Error> {
-        access(
-            projector,
-            sample,
-            interval_ms,
-            control,
-            account,
-            unit_weight,
-            admitted,
-        )
-    }
-}
-
 impl ScheduleRow for crate::eval::series::Row<'_> {
     // The walk owns the checks: each delivered point checks as it is read, and a lookup
     // that re-uses its held point checks once (`eval/series/scheduled.rs`). A check here
@@ -402,186 +334,13 @@ impl ScheduleRow for crate::eval::series::Row<'_> {
     }
 }
 
+/// Test entry: the live schedule over a product input and row, with a schedule of several lookups and a
+/// visitor at each one (`eval/series/scheduled.rs` `visit_scheduled_row`).
 #[cfg(test)]
-pub(crate) fn select<S: Series, T, E: From<StorageError> + From<Interrupted>>(
-    series: &S,
-    window: InstantWindow,
-    control: &Control,
-    account: &QueryAccounting,
-    project: impl FnMut(SampleValueRef<'_>) -> Result<T, E>,
-) -> Result<Selected<T>, E> {
-    select_with(series, window, 0, control, account, Plain(project))
-}
-
-#[cfg(test)]
-pub(crate) fn select_with<S: Series, P: Projector>(
-    series: &S,
-    window: InstantWindow,
-    step_ms: i64,
-    control: &Control,
-    account: &QueryAccounting,
-    projector: P,
-) -> Result<Selected<P::Value>, P::Error> {
-    let mut position_ms = window.first_lookup_ms;
-    select_scheduled(series, window, control, account, projector, || {
-        if position_ms == window.lookup_ms {
-            Ok(None)
-        } else {
-            position_ms = position_ms
-                .checked_add(step_ms)
-                .filter(|next| *next > position_ms && *next <= window.lookup_ms)
-                .ok_or(StorageError::Invalid("invalid instant replay schedule"))?;
-            Ok(Some(position_ms))
-        }
-    })
-}
-
-#[cfg(test)]
-pub(crate) fn select_mapped<S: Series, T, E: From<StorageError> + From<Interrupted>>(
-    series: &S,
-    window: InstantWindow,
-    control: &Control,
-    account: &QueryAccounting,
-    project: impl FnMut(SampleValueRef<'_>) -> Result<T, E>,
-    next_lookup: impl FnMut() -> Result<Option<i64>, StorageError>,
-) -> Result<Selected<T>, E> {
-    select_scheduled(
-        series,
-        window,
-        control,
-        account,
-        Plain(project),
-        next_lookup,
-    )
-}
-
-#[cfg(test)]
-pub(crate) fn select_scheduled<S: Series, P: Projector>(
-    series: &S,
-    window: InstantWindow,
-    control: &Control,
-    account: &QueryAccounting,
-    projector: P,
-    next_lookup: impl FnMut() -> Result<Option<i64>, StorageError>,
-) -> Result<Selected<P::Value>, P::Error> {
-    scheduled_values(
-        series,
-        window,
-        control,
-        account,
-        projector,
-        next_lookup,
-        |_, _| Ok(false),
-    )
-}
-
-#[cfg(test)]
-pub(crate) fn visit_future_floats(
-    page: PageSamples<'_>,
-    grid: crate::plan::scopes::Grid,
-    mut index: i64,
-    window: InstantWindow,
-    control: &Control,
-    account: &QueryAccounting,
-    mut visit: impl FnMut(i64, i64, i64, Selected<f64>) -> Result<(), StorageError>,
-) -> Result<(), StorageError> {
-    // The windows of these checks come from `InstantWindow::single`, whose span is the default one.
-    let width = SelectorSpan::default().scan_width(window.lookback_ms);
-    if page.is_empty()
-        || index < 0
-        || !grid.forward_without_wrap()
-        || window.lookback_ms <= 0
-        || ![width, width - 1].contains(&window.delta_ms)
-    {
-        return Ok(());
-    }
-    let Some(mut time) = grid
-        .interval_ms
-        .checked_mul(index)
-        .and_then(|offset| grid.start_ms.checked_add(offset))
-    else {
-        return Ok(());
-    };
-    for position in 0..page.len() {
-        control.check()?;
-        account.work(1);
-        if !matches!(page.sample(position).value, SampleValueRef::Float(_)) {
-            return Ok(());
-        }
-    }
-    let first = page.sample(0).time_ms;
-    let last = page.sample(page.len() - 1).time_ms;
-    let age = window.lookback_ms.max(page.rollup_interval_ms());
-    let mut lookup = window.lookup_ms;
-    let mut position = 0;
-    // Bound eager work even when a sparse page spans millions of requested clock steps.
-    for _ in 0..page.len() {
-        control.check()?;
-        account.work(1);
-        let (Some(next_time), Some(next_lookup), Some(next_index)) = (
-            time.checked_add(grid.interval_ms),
-            lookup.checked_add(grid.interval_ms),
-            index.checked_add(1),
-        ) else {
-            break;
-        };
-        if next_time > grid.end_ms || next_lookup > last {
-            break;
-        }
-        (time, lookup, index) = (next_time, next_lookup, next_index);
-        if lookup < first {
-            continue;
-        }
-        while position + 1 < page.len() && page.sample(position + 1).time_ms <= lookup {
-            control.check()?;
-            account.work(1);
-            position += 1;
-        }
-        let sample = page.sample(position);
-        let Some(lower) = lookup.checked_sub(age) else {
-            break;
-        };
-        let SampleValueRef::Float(value) = sample.value else {
-            unreachable!("validated Float page")
-        };
-        let selected = (sample.time_ms > lower && !sample.value.is_stale()).then_some((
-            sample.time_ms,
-            sample.start_time_ms,
-            value,
-        ));
-        visit(time, index, lookup, selected)?;
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-pub(crate) fn visit_scheduled<P: Projector>(
+pub(crate) fn visit_scheduled_with<P: Projector>(
     series: impl ScheduledInput<P::Error>,
     window: InstantWindow,
-    control: &Control,
-    account: &QueryAccounting,
-    projector: P,
-    next_lookup: impl FnMut() -> Result<Option<i64>, StorageError>,
-    visit: impl FnMut(i64, Option<(i64, i64, &P::Value)>) -> Result<bool, P::Error>,
-) -> Result<Selected<P::Value>, P::Error> {
-    scheduled_values(
-        series,
-        window,
-        control,
-        account,
-        projector,
-        next_lookup,
-        visit,
-    )
-}
-
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-fn scheduled_values<P: Projector>(
-    series: impl ScheduledInput<P::Error>,
-    window: InstantWindow,
-    control: &Control,
-    account: &QueryAccounting,
+    row: &crate::eval::series::Row,
     projector: P,
     next_lookup: impl FnMut() -> Result<Option<i64>, StorageError>,
     visit: impl FnMut(i64, Option<(i64, i64, &P::Value)>) -> Result<bool, P::Error>,
@@ -589,9 +348,9 @@ fn scheduled_values<P: Projector>(
     scheduled(
         series,
         window,
-        control,
-        account,
-        &CheckedScheduleRow,
+        row.control,
+        row.account,
+        row,
         projector,
         next_lookup,
         visit,
@@ -834,11 +593,12 @@ mod tests {
     use super::*;
     use crate::{
         base::accounting::{EngineAccounting, MemoryKind},
+        eval::execution::ExecutionError,
         histogram::FloatHistogram,
         model::result::OwnedValue,
         model::value::{STALE_NAN_BITS, Sample, SampleValue},
         storage::Interrupted,
-        testing::test_storage::{GeneratedSeries, counter, interrupt_during},
+        testing::test_storage::{GeneratedSeries, counter, interrupt_after_units},
     };
     use std::sync::atomic::Ordering;
 
@@ -873,6 +633,34 @@ mod tests {
         assert_eq!(restored.interval_ms, 500);
         assert!(restored.admitted.get());
     }
+    /// One lookup through the product's input and row (`eval/series/scheduled.rs`).
+    fn select<T>(
+        series: &GeneratedSeries,
+        window: InstantWindow,
+        control: &Control,
+        account: &QueryAccounting,
+        project: impl FnMut(SampleValueRef<'_>) -> Result<T, ExecutionError>,
+    ) -> Result<Selected<T>, StorageError> {
+        select_mapped(series, window, control, account, project, || Ok(None))
+    }
+    /// Several lookups in one walk; the operators look up one tick per walk.
+    fn select_mapped<T>(
+        series: &GeneratedSeries,
+        window: InstantWindow,
+        control: &Control,
+        account: &QueryAccounting,
+        project: impl FnMut(SampleValueRef<'_>) -> Result<T, ExecutionError>,
+        next_lookup: impl FnMut() -> Result<Option<i64>, StorageError>,
+    ) -> Result<Selected<T>, StorageError> {
+        crate::eval::series::select_scheduled(
+            series,
+            window,
+            control,
+            account,
+            Plain(project),
+            next_lookup,
+        )
+    }
     fn owned(
         series: &GeneratedSeries,
         lookup_ms: i64,
@@ -906,117 +694,6 @@ mod tests {
     }
 
     #[test]
-    fn validated_future_float_points_match_sparse_stale_and_offset_lookups() {
-        fn sparse(index: usize) -> Sample {
-            Sample {
-                time_ms: [0, 1000, 5000, 9000][index],
-                start_time_ms: -77,
-                value: SampleValue::Float(match index {
-                    0 => -0.0,
-                    1 => f64::from_bits(STALE_NAN_BITS),
-                    2 => f64::from_bits(0xfff8_0000_0000_1234),
-                    _ => 9.0,
-                }),
-            }
-        }
-        let samples = (0..4).map(sparse).collect::<Vec<_>>();
-        let source = GeneratedSeries::new(4, 17, sparse);
-        let account = EngineAccounting::default().query();
-        let control = Control::default();
-        for offset in [-9000, 0, 9000] {
-            for lookback in [500, 501, 1000, 5000] {
-                for index in 0..18 {
-                    let grid = crate::plan::scopes::Grid {
-                        start_ms: -offset,
-                        end_ms: 9000 - offset,
-                        interval_ms: 500,
-                    };
-                    let mut visited = 0;
-                    visit_future_floats(
-                        PageSamples::Samples(&samples),
-                        grid,
-                        index,
-                        InstantWindow::single(index * 500, lookback, bounds(10000)),
-                        &control,
-                        &account,
-                        |time, future_index, lookup, point| {
-                            assert_eq!(time, lookup - offset);
-                            assert_eq!(lookup, future_index * 500);
-                            let expected = owned(
-                                &source,
-                                lookup,
-                                lookback,
-                                bounds(10000),
-                                &control,
-                                &account,
-                            )?;
-                            let expected = expected.map(|(time, start, value)| {
-                                let OwnedValue::Float(value) = value else {
-                                    panic!("Float reference")
-                                };
-                                (time, start, value.to_bits())
-                            });
-                            assert_eq!(
-                                point.map(|(time, start, value)| (time, start, value.to_bits())),
-                                expected
-                            );
-                            visited += 1;
-                            Ok(())
-                        },
-                    )
-                    .unwrap();
-                    assert!(visited > 0 && visited <= samples.len());
-                }
-            }
-        }
-        let mut native = samples;
-        native[3].value = SampleValue::FloatHistogram(FloatHistogram::default());
-        visit_future_floats(
-            PageSamples::Samples(&native),
-            crate::plan::scopes::Grid {
-                start_ms: 0,
-                end_ms: 9000,
-                interval_ms: 500,
-            },
-            0,
-            InstantWindow::single(0, 5000, bounds(10000)),
-            &control,
-            &account,
-            |_, _, _, _| panic!("native page must decline before publishing"),
-        )
-        .unwrap();
-        let sparse_gap = [
-            sparse(0),
-            Sample {
-                time_ms: 1_000_000,
-                ..sparse(3)
-            },
-        ];
-        let before = account.snapshot().work;
-        let mut visited = 0;
-        visit_future_floats(
-            PageSamples::Samples(&sparse_gap),
-            crate::plan::scopes::Grid {
-                start_ms: 0,
-                end_ms: 1_000_000,
-                interval_ms: 1,
-            },
-            0,
-            InstantWindow::single(0, 5000, bounds(1_000_000)),
-            &control,
-            &account,
-            |_, _, _, _| {
-                visited += 1;
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert_eq!(visited, sparse_gap.len());
-        assert!(account.snapshot().work - before < 16);
-        assert_closed(&source, &account);
-    }
-
-    #[test]
     fn repeated_lookup_endpoints_still_observe_each_logical_access_epoch() {
         fn sample(index: usize) -> Sample {
             Sample {
@@ -1031,7 +708,7 @@ mod tests {
             let control = Control::default();
             let mut accesses = Vec::new();
             let mut schedule = [Some(500), Some(500), None].into_iter();
-            let selected = select_mapped::<_, _, StorageError>(
+            let selected = select_mapped(
                 &series,
                 InstantWindow::single(500, 1000, bounds(1000)),
                 &control,
@@ -1111,7 +788,7 @@ mod tests {
                 (4000, None),
                 (5000, Some((5000, 71, false))),
             ] {
-                let actual = select::<_, _, StorageError>(
+                let actual = select(
                     &series,
                     InstantWindow::single(lookup, 10_000, bounds(5000)),
                     &control,
@@ -1156,7 +833,7 @@ mod tests {
             let series = GeneratedSeries::new(100, page_size, histogram);
             let mut retained_size = 0;
             let control = Control::default();
-            let selected = select::<_, _, StorageError>(
+            let selected = select(
                 &series,
                 InstantWindow::single(99, 100, bounds(99)),
                 &control,
@@ -1231,7 +908,7 @@ mod tests {
             if !cancelled {
                 series.fail_page = Some(3);
             }
-            let result = interrupt_during(&account, &control, || {
+            let (result, _) = interrupt_after_units(&control, 8192, || {
                 owned(&series, 10_000, 10_001, bounds(10_000), &control, &account)
             });
             if cancelled {
@@ -1312,7 +989,7 @@ mod tests {
         let account = EngineAccounting::default().query();
         let control = Control::default();
         let series = GeneratedSeries::new(1, 1, large_histogram);
-        let result = interrupt_during(&account, &control, || {
+        let (result, _) = interrupt_after_units(&control, 8192, || {
             owned(&series, 0, 1000, bounds(1000), &control, &account)
         });
         assert!(matches!(
