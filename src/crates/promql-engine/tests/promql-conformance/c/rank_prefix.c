@@ -1,19 +1,31 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Generate adjacent values through the established one-page C provider. */
+/* Adjacent values (1 and the next double) make the rank passes of quantile_over_time prove a common prefix. The
+ * answer stays exact, and over a raw selector the query's memory does not grow with the window. */
 #define main retained_embedding_main
 #include "c_embedding.c"
 #undef main
 
-static uint32_t adjacent_next(void *context, void *handle, int64_t until_ms,
-                              const netdata_promql_callback_control_t *control,
-                              netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
+/* The provider contract requires the replay of a window (window_next) to return the bits that next returned, so
+ * both callbacks serve the same values. */
+static uint32_t adjacent_point(void *context, uint32_t status, netdata_promql_point_t *out) {
     fixture *f = (fixture *)context;
     assert(f->opened[3] == f->closed[3] + 1);
-    uint32_t status = cursor_next(context, handle, until_ms, control, out, error);
     if (status != NETDATA_PROMQL_OK) return status;
     uint64_t ordinal = (uint64_t)(out->sample.time_ms / 1000 - 1);
     out->sample.value.payload.float_bits = UINT64_C(0x3ff0000000000000) + ordinal % 2;
     return NETDATA_PROMQL_OK;
+}
+
+static uint32_t adjacent_next(void *context, void *handle, int64_t until_ms,
+                              const netdata_promql_callback_control_t *control,
+                              netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
+    return adjacent_point(context, cursor_next(context, handle, until_ms, control, out, error), out);
+}
+
+static uint32_t adjacent_window_next(void *context, void *handle, int64_t until_ms,
+                                     const netdata_promql_callback_control_t *control,
+                                     netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
+    return adjacent_point(context, cursor_window_next(context, handle, until_ms, control, out, error), out);
 }
 
 static netdata_promql_query_observations_t adjacent_window(netdata_promql_engine_t *engine,
@@ -29,6 +41,7 @@ static netdata_promql_query_observations_t adjacent_window(netdata_promql_engine
     init_fixture(&f, rows, maximum);
     netdata_promql_provider_t p = provider(&f);
     p.cursor_next = adjacent_next;
+    p.cursor_window_next = adjacent_window_next;
     netdata_promql_request_t request = instant((int64_t)rows * 1000);
     netdata_promql_result_t *result = NULL;
     netdata_promql_report_t *report = NULL;
@@ -58,7 +71,10 @@ static netdata_promql_query_observations_t adjacent_window(netdata_promql_engine
     assert(observed.samples_fetched == f.samples_returned);
     assert(observed.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].current == 0);
     assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
-    assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].peak == sizeof(netdata_promql_sample_t));
+    /* By-value float points expose no borrowed page view. */
+    assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].peak == 0);
+    /* The subquery's completed values stay in an accounted ring that holds the window. */
+    if (computed) assert(observed.memory[NETDATA_PROMQL_MEMORY_WORKSPACE].peak >= rows * sizeof(double));
     assert(netdata_promql_result_release(result) == NETDATA_PROMQL_OK);
     assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
     assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
@@ -92,10 +108,11 @@ int main(void) {
             netdata_promql_query_observations_t second = adjacent_window(engine, 100000, pages[page], computed);
             balanced(engine, &idle);
             for (unsigned kind = 0; kind < NETDATA_PROMQL_MEMORY_KINDS; kind++) {
-                assert(first.memory[kind].peak == second.memory[kind].peak);
+                /* Raw samples are replayed, never retained; a computed series keeps its window in a ring. */
+                if (!computed) assert(first.memory[kind].peak == second.memory[kind].peak);
                 assert(!first.memory[kind].overflowed && !second.memory[kind].overflowed);
             }
-            assert(first.statistics.samples.peak_samples == second.statistics.samples.peak_samples);
+            if (!computed) assert(first.statistics.samples.peak_samples == second.statistics.samples.peak_samples);
         }
     }
     assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);

@@ -74,10 +74,7 @@ PROGRAMS = [
                    "borrowed view (peak 0)",
             symptom=assertion("observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].peak == maximum * "
                               "sizeof(netdata_promql_sample_t)")),
-    Program("rank_prefix", summary="rank_prefix_embedding",
-            broken="it replaces the values only in cursor_next and expects the median 1; the engine returns 1024.5, "
-                   "the median of the fixture's own values, so it does not read them through that callback alone",
-            symptom=assertion("point.value_bits == UINT64_C(0x3ff0000000000000)")),
+    Program("rank_prefix", summary="rank_prefix_embedding"),
 ]
 
 
