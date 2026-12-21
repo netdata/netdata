@@ -264,6 +264,7 @@ Need a dedicated integration? [Submit a feature request](https://github.com/netd
 |-------------|-------------|
 | [8430FT modem](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/8430ft_modem.md) | Keep track of vital metrics from the MTS 8430FT modem for streamlined network performance and diagnostics. |
 | [Access Points](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/ap/integrations/access_points.md) | Monitor the Wi-Fi access points of a Linux host and the clients connected to them. |
+| [BIND 9](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/bind/integrations/bind_9.md) | Monitor DNS traffic, errors, and resolver performance on BIND 9 name servers. |
 | [Bird Routing Daemon](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/bird_routing_daemon.md) | Keep an eye on Bird Routing Daemon metrics for optimized network routing and management. |
 | [Chrony](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/chrony/integrations/chrony.md) | Monitor how well chronyd keeps the system clock synchronized: stratum, offset, frequency error, leap second status and the state of its time sources. |
 | [Clash](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/clash.md) | Keep an eye on Clash proxy server metrics for optimized network performance and management. |
