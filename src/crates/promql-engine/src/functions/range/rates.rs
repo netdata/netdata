@@ -2262,7 +2262,7 @@ mod tests {
         // Each recorded Open, Seek and Next of the driver's cursor fails once; how many there are is
         // the driver's sequence. Every page size, function and input shape has some.
         assert!(failures >= 3 * 5 * 4);
-        println!("{{\"rate_acquisition_operation_failures\":{failures}}}");
+        println!("{{\"rate_cursor_operation_failures\":{failures}}}");
     }
 
     #[test]

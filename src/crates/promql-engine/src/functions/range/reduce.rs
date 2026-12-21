@@ -2615,7 +2615,7 @@ mod tests {
                 }
             }
         }
-        println!("{kind:?} acquisition operation failures: {failures}");
+        println!("{kind:?} cursor operation failures: {failures}");
         // Each recorded Seek and Next of the driver's cursor fails once; how many there are is the
         // driver's sequence, not a figure of the kernel. Every page size and input shape has some.
         assert!(failures >= 3 * 4);

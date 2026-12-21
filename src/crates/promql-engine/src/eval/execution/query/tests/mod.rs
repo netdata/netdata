@@ -2746,53 +2746,67 @@ fn failed_single_window_arithmetic_keeps_reads_and_stops_before_the_next_member(
     account.snapshot().assert_memory_released();
 }
 
+/// One window of eight points read at its end: the fourth float is a stale marker.
+fn single_window_float(index: usize) -> Sample {
+    Sample {
+        value: SampleValue::Float(if index == 3 {
+            f64::from_bits(STALE_NAN_BITS)
+        } else {
+            [1., 3., 2., 0., 5., 4., 6., 9.][index]
+        }),
+        ..crate::testing::test_storage::counter(index)
+    }
+}
+
+/// A native histogram of two populated buckets; `sum` stale marks the whole sample stale.
+fn single_window_native(index: usize, sum: f64) -> Sample {
+    use crate::histogram::{FloatHistogram, Span};
+    Sample {
+        value: SampleValue::FloatHistogram(FloatHistogram {
+            count: 3.0 * (index + 1) as f64,
+            sum,
+            positive_spans: Some(
+                vec![Span {
+                    offset: 0,
+                    length: 2,
+                }]
+                .into(),
+            ),
+            positive_buckets: Some(vec![(index + 1) as f64, 2.0 * (index + 1) as f64].into()),
+            ..Default::default()
+        }),
+        ..crate::testing::test_storage::counter(index)
+    }
+}
+
 #[test]
 fn single_windows_credit_each_live_member_once() {
-    use crate::histogram::{FloatHistogram, Span};
-    // The product figure that the kernel tests through `testing::live_window` do not pin: one
-    // window of eight points, the fourth a stale marker, read at its end.
-    fn float(index: usize) -> Sample {
-        Sample {
-            value: SampleValue::Float(if index == 3 {
-                f64::from_bits(STALE_NAN_BITS)
-            } else {
-                [1., 3., 2., 0., 5., 4., 6., 9.][index]
-            }),
-            ..crate::testing::test_storage::counter(index)
-        }
-    }
+    // The product figure that the kernel tests through `testing::live_window` do not pin.
     fn native(index: usize) -> Sample {
-        Sample {
-            value: SampleValue::FloatHistogram(FloatHistogram {
-                count: 3.0 * (index + 1) as f64,
-                sum: (index + 1) as f64,
-                positive_spans: Some(
-                    vec![Span {
-                        offset: 0,
-                        length: 2,
-                    }]
-                    .into(),
-                ),
-                positive_buckets: Some(vec![(index + 1) as f64, 2.0 * (index + 1) as f64].into()),
-                ..Default::default()
-            }),
-            ..crate::testing::test_storage::counter(index)
-        }
+        single_window_native(index, (index + 1) as f64)
     }
     fn mixed(index: usize) -> Sample {
         if index % 2 == 0 {
-            float(index)
+            single_window_float(index)
         } else {
             native(index)
         }
     }
-    let live = |sample: fn(usize) -> Sample| -> u64 {
-        (0..8)
-            .map(sample)
-            .filter(|sample| !sample.as_ref().value.is_stale())
-            .map(|sample| crate::base::statistics::weight(sample.as_ref().value))
-            .sum()
-    };
+    fn stale_histograms(index: usize) -> Sample {
+        if index == 0 {
+            single_window_float(index)
+        } else {
+            single_window_native(index, f64::from_bits(STALE_NAN_BITS))
+        }
+    }
+    // Floats weigh 1 and these histograms 12 each (`statistics::weight`, as Prometheus counts a
+    // histogram's buckets and fields); stale samples are not read. Floats: 8 - 1 stale = 7.
+    // Native: 8 x 12 = 96. Mixed: 4 floats + 4 x 12 = 52. Stale histograms: the one float.
+    type Data = (fn(usize) -> Sample, u64);
+    let float: Data = (single_window_float, 7);
+    let native: Data = (native, 96);
+    let mixed: Data = (mixed, 52);
+    let stale: Data = (stale_histograms, 1);
     let control = Control::default();
     let options = EngineOptions {
         parser: crate::frontend::ast::ParserOptions {
@@ -2822,18 +2836,10 @@ fn single_windows_credit_each_live_member_once() {
         "deriv",
         "mad_over_time",
     ]
-    .map(|function| {
-        (
-            format!("{function}(counter_total[8s])"),
-            float as fn(usize) -> Sample,
-        )
-    })
+    .map(|function| (format!("{function}(counter_total[8s])"), float))
     .into_iter()
     .chain([
-        (
-            "predict_linear(counter_total[8s], 1)".to_owned(),
-            float as fn(usize) -> Sample,
-        ),
+        ("predict_linear(counter_total[8s], 1)".to_owned(), float),
         (
             "quantile_over_time(0.5, counter_total[8s])".to_owned(),
             float,
@@ -2849,14 +2855,14 @@ fn single_windows_credit_each_live_member_once() {
     ]
     .into_iter()
     .flat_map(|function| {
-        [native as fn(usize) -> Sample, mixed]
-            .map(|sample| (format!("{function}(counter_total[8s])"), sample))
+        [native, mixed, stale].map(|data| (format!("{function}(counter_total[8s])"), data))
     });
-    for (expression, sample) in floats.chain(histograms) {
+    for (expression, (sample, read)) in floats.chain(histograms) {
         let query = Engine::default()
             .compile(expression.as_bytes(), options, &control)
             .unwrap();
-        for page in [1, 17, 1024] {
+        // Page 3 leaves a partial last page.
+        for page in [1, 3, 17, 1024] {
             let mut provider = FixtureProvider::new(8, page, 1);
             provider.series[0].source.sample = sample;
             let account = EngineAccounting::default().query();
@@ -2868,8 +2874,63 @@ fn single_windows_credit_each_live_member_once() {
             );
             report.result.as_ref().unwrap();
             assert_eq!(
-                report.observations.statistics.samples.samples_read,
-                live(sample),
+                report.observations.statistics.samples.samples_read, read,
+                "{expression} page={page}"
+            );
+            // One cursor reads every page and serves every replay pass of the kernel.
+            assert_eq!(
+                provider.series[0]
+                    .source
+                    .counters
+                    .opened
+                    .load(Ordering::Relaxed),
+                1,
+                "{expression} page={page}"
+            );
+            provider.assert_closed();
+            drop(report);
+            account.snapshot().assert_memory_released();
+        }
+    }
+}
+
+#[test]
+fn single_window_provider_failure_credits_no_read_of_the_failed_window() {
+    let control = Control::default();
+    for expression in [
+        "first_over_time(counter_total[8s])",
+        "changes(counter_total[8s])",
+        "min_over_time(counter_total[8s])",
+        "deriv(counter_total[8s])",
+    ] {
+        let query = Engine::default()
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        // The page that holds the fifth point fails.
+        for (page, fail_position) in [(1, 4), (3, 1), (17, 0)] {
+            let mut provider = FixtureProvider::new(8, page, 1);
+            provider.series[0].source.sample = single_window_float;
+            provider.series[0].source.fail_position = Some(fail_position);
+            let account = EngineAccounting::default().query();
+            let report = query.collect_request_reported_in(
+                &provider,
+                QueryRequest::Instant { time_ms: 8000 }.into(),
+                &control,
+                &account,
+            );
+            assert!(
+                matches!(&report.result, Err(ExecutionError::Evaluation(
+                    EvaluationError::Storage(StorageError::Provider(message))
+                )) if message.as_ref() == b"injected page failure"),
+                "{expression} page={page}"
+            );
+            // A stored window counts its units while it reads and credits them only after the read
+            // returned (`stored_window` `reduce_stored`); the provider error returns first. Prometheus
+            // reports the same for this read failing at the fifth point: 0 queryable, 0 read.
+            let samples = report.observations.statistics.samples;
+            assert_eq!(
+                (samples.total_queryable_samples, samples.samples_read),
+                (0, 0),
                 "{expression} page={page}"
             );
             provider.assert_closed();

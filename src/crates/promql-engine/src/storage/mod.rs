@@ -1382,9 +1382,11 @@ pub(crate) fn page_bytes(
     let mut bytes = 0u64;
     let mut end = 0;
     for range in ranges.iter() {
+        // Each range is a whole owned buffer: two are disjoint, or equal when a sample shares its bounds.
         if range.end > end {
+            debug_assert!(range.start >= end, "partially overlapping page slices");
             bytes = bytes
-                .checked_add((range.end - range.start.max(end)) as u64)
+                .checked_add((range.end - range.start) as u64)
                 .ok_or(StorageError::Invalid("page size overflow"))?;
             end = range.end;
         }
