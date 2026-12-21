@@ -45,7 +45,7 @@
     },
     "instance_name": {
       "ui:placeholder": "my-instance",
-      "ui:help": "Set it when several Varnish instances run on the same host or in the same container, with one job for each instance. On the host, use a name without `/` (other than `.` or `..`), or an absolute path to a working directory that, like its parent directories, is not owned by or writable by the `netdata` user (the parent directories must be searchable by it; on macOS, none may have an access control list)."
+      "ui:help": "Set it when several Varnish instances run on the same host or in the same container, with one job for each instance. On the host, use a name without `/` (other than `.` or `..`), or an absolute path to a working directory that, like its parent directories, is not owned by or writable by the `netdata` user (the parent directories must be searchable by it; on macOS, none may have an access control list, and on FreeBSD none may have an NFSv4 access control list beyond the permission bits)."
     },
     "timeout": {
       "ui:help": "Accepts decimals, for example `1.5` for one and a half seconds."

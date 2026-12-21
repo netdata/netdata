@@ -325,7 +325,12 @@ expect_exit 2 --message "without '/' or an absolute path" varnishstat-stats --in
 expect_exit 2 --message "must not be '.' or '..'" varnishstat-stats --instanceName ..
 expect_exit 2 --message "must not be '.' or '..'" varnishstat-stats --instanceName .
 expect_exit 2 --message "cannot be resolved" varnishstat-stats --instanceName "${fixtures}/missing"
-expect_exit 2 --message "is not a directory" varnishstat-stats --instanceName "${fixtures}/file"
+# a non-root caller is rejected earlier, at the caller-owned fixtures directory
+if [[ "${EUID}" -eq 0 ]]; then
+    expect_exit 2 --message "is not a directory" varnishstat-stats --instanceName "${fixtures}/file"
+else
+    expect_exit 2 varnishstat-stats --instanceName "${fixtures}/file"
+fi
 
 # The ownership and write checks apply to the caller's real uid, so they need an unprivileged caller and a
 # setuid-root ndsudo (real uid 65534, effective uid 0), as installed. Root only.
@@ -374,6 +379,9 @@ if [[ "${EUID}" -eq 0 ]] && command -v setpriv >/dev/null 2>&1; then
     expect_exit 2 --message "is owned by the calling user" varnishstat-stats --instanceName "${root_fixtures}/owned"
     expect_exit 2 --message "'${root_fixtures}/writable' is writable" varnishstat-stats --instanceName "${root_fixtures}/writable"
     expect_exit 2 --message "'/tmp' is writable" varnishstat-stats --instanceName "${tmp_fixtures}"
+    # an argument longer than the error buffer still leaves room for the reason
+    long_name="${tmp_fixtures}$(printf '/.%.0s' {1..600})"
+    expect_exit 2 --message "'/tmp' is writable" varnishstat-stats --instanceName "${long_name}"
     expect_exit 2 --message "cannot be resolved: Permission denied" \
         varnishstat-stats --instanceName "${root_fixtures}/private/instance"
     expect_exit 2 --message "cannot be resolved: Permission denied" \

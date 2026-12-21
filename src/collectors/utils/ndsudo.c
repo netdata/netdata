@@ -13,7 +13,8 @@
 #include <sys/param.h>
 #include <sys/mount.h>
 #endif
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__FreeBSD__)
+#include <sys/types.h>
 #include <sys/acl.h>
 #endif
 #include "exec-signals.h"
@@ -581,6 +582,37 @@ static bool path_has_extended_acl(const char *path, bool *has_acl) {
 }
 #endif
 
+#ifdef __FreeBSD__
+// On FreeBSD, an NFSv4 ACL (ZFS, or UFS with nfsv4acls) can let a user change the ACL, and so gain write
+// access, while access(W_OK) is denied. A trivial ACL only mirrors the mode bits, which never give that to a
+// non-owner, so a component with a non-trivial NFSv4 ACL is not trusted. POSIX.1e ACLs can be changed only
+// by the owner, which is checked already.
+static bool path_has_extended_acl(const char *path, bool *has_acl) {
+    errno = 0;
+    long nfs4 = lpathconf(path, _PC_ACL_NFS4);
+    if (nfs4 < 0 && errno != 0 && errno != EINVAL)
+        return false;
+
+    if (nfs4 <= 0) {
+        *has_acl = false;
+        return true;
+    }
+
+    acl_t acl = acl_get_link_np(path, ACL_TYPE_NFS4);
+    if (!acl)
+        return false;
+
+    int trivial = 0;
+    int rc = acl_is_trivial_np(acl, &trivial);
+    acl_free(acl);
+    if (rc != 0)
+        return false;
+
+    *has_acl = !trivial;
+    return true;
+}
+#endif
+
 #if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)
 // On FUSE, ownership and permissions are reported by its daemon, so they are not trusted.
 static bool path_is_on_fuse(const char *path, bool *on_fuse) {
@@ -639,7 +671,7 @@ static const char *untrusted_directory_reason(const char *dir, size_t *bad_len) 
                 return "is on an untrusted filesystem type";
 #endif
 
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__FreeBSD__)
             bool has_acl;
             if (!path_has_extended_acl(component, &has_acl) || has_acl)
                 return "has an access control list";
@@ -682,15 +714,15 @@ static bool check_varnishstat_instance_name(const char *cmd, int argc, char **ar
     }
 
     if (!realpath_as_caller(value, resolved)) {
-        snprintf(err, err_size, "%s: --instanceName '%s' cannot be resolved: %s", cmd, value, strerror(errno));
+        snprintf(err, err_size, "%s: --instanceName cannot be resolved: %s (from '%s')", cmd, strerror(errno), value);
         return false;
     }
 
     size_t bad_len;
     const char *reason = untrusted_directory_reason(resolved, &bad_len);
     if (reason) {
-        snprintf(err, err_size, "%s: --instanceName '%s' is not trusted: '%.*s' %s",
-                 cmd, value, (int)bad_len, resolved, reason);
+        snprintf(err, err_size, "%s: --instanceName is not trusted: '%.*s' %s (from '%s')",
+                 cmd, (int)bad_len, resolved, reason, value);
         return false;
     }
 
@@ -855,8 +887,9 @@ void show_help() {
     fprintf(stdout, "VALUE must not start with '-', unless the command lists the variable under \"May start with '-'\".\n");
     fprintf(stdout, "For varnishstat-stats, --instanceName is an instance name without '/' (not '.' or '..'), or an absolute path to\n"
                     "a directory that neither it nor any of its parents is owned by or writable by the calling user, whose parents\n"
-                    "are searchable by the calling user (on macOS, none of them may have an access control list). The resolved\n"
-                    "path is passed to varnishstat.\n");
+                    "are searchable by the calling user (on macOS, none of them may have an access control list; on FreeBSD,\n"
+                    "none may have an NFSv4 access control list beyond the permission bits). The resolved path is passed to\n"
+                    "varnishstat.\n");
 #ifdef __APPLE__
     fprintf(stdout, "For smartctl-json-device-info and smartctl-json-sat-probe, --deviceName also accepts @, (, and ) in IOService:/ paths up to 511 bytes.\n");
 #endif
