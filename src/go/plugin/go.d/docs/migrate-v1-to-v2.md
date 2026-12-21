@@ -179,6 +179,11 @@ collector chart. See [First-sample storage](../../framework/jobruntime/README.md
   both produce the suffix `_app_one` (`chartengine/identity.go`). The store retains both series, but the planner
   combines their values in one chart. Compare coexisting instances against V1 and record any accepted loss of
   separation in the manifest and the collector's documented limits.
+- Check the labels the Agent stores as well as the IDs in the chart plan. For example, escaping a dot as `%2E`
+  gives BIND views `office.lan` and `office_2Elan` distinct IDs, but the Agent replaces `%` with `_` in label
+  values. Both views then appear as `office_2Elan` in filters. When encoding an identity, check the escape marker,
+  literal occurrences of that marker, and long common prefixes against `rrdlabels_sanitize_value` in
+  `src/libnetdata/sanitizers/sanitizers-labels.c` and the length limit in `src/database/rrdlabels.h`.
 - Search for literal and dynamically constructed references to the old IDs. Update affected in-repository consumers,
   examples and tests to use the new IDs or preserved contexts/names. Alert behavior and measurement semantics MUST
   remain compatible; this permission does not authorize dropping an alert dependency.
