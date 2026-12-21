@@ -286,7 +286,7 @@ mod tests {
     use super::*;
     use crate::base::accounting::EngineAccounting;
     #[test]
-    fn grouping_keeps_raw_empty_keys_and_first_hash_match() {
+    fn grouping_keeps_raw_empty_keys() {
         let account = EngineAccounting::default().query();
         let control = Control::default();
         for (without, expected) in [

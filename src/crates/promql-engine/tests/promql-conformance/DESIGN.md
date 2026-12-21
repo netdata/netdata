@@ -4889,8 +4889,8 @@ the existing copied normalization, preserving raw group/hash identity. The helpe
 precedes publication.
 
 Retained descriptors, public output and actual mutation materialize independent labels through the existing
-owners. Whole-matrix and per-step name flags retain their existing precedence. Source paging, parameter and
-error phases, sorting/interpolation arithmetic, sample leases and provider backing keep their existing contracts.
+owners. The per-step name flag decides whether the metric name is dropped. Source paging, parameter and error
+phases, sorting/interpolation arithmetic, sample leases and provider backing keep their existing contracts.
 
 The finite qualification (old guide, section "Borrowed quantile-result labels") records actual owner/terminal controls,
 complete original/order-policy/native/C/foreign outcomes and all resource/timing/linked costs. Two historical raw

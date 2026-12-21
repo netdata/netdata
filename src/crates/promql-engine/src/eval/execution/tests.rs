@@ -957,7 +957,7 @@ fn derived_float_completion_avoids_nested_restarts_after_complete_results() {
     for row in measured.iter().filter(|row| row.1 == 64 && row.2 == 2) {
         assert!(
             row.3 <= 3_000_000,
-            "certified derived Float occurrences must avoid redundant body restarts: {measured:?}"
+            "derived Float occurrences must avoid redundant body restarts: {measured:?}"
         );
     }
 }
