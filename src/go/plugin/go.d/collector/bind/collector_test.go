@@ -4,9 +4,11 @@ package bind
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v2"
 )
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
@@ -78,48 +81,105 @@ func TestCollector_Collect(t *testing.T) {
 		want map[string]float64
 	}{
 		"json": {path: "/json/v1", want: map[string]float64{
-			"queries_total":                                36766967932,
-			"notifications_total":                          390443,
-			"update_requests_total":                        18836,
-			"requests_ipv4_total":                          36767496594,
-			"recursive_clients":                            74,
-			"rcode_servfail_total":                         219515158,
-			"transfers_failed_total":                       25132,
-			"qtype_a_total":                                32327037206,
-			`resolver_qtype_a_total{view="_default"}`:      3673673090,
-			`resolver_servfail_total{view="_default"}`:     6523360,
-			`resolver_active_fetches{view="_default"}`:     100,
-			`resolver_rtt_10_total{view="_default"}`:       628295,
-			`resolver_rtt_overflow_total{view="_default"}`: 27639,
-			`cache_query_hits_total{view="_default"}`:      171622440929,
-			`cache_query_misses_total{view="_default"}`:    5114505254,
-			`cache_nodes{view="_default"}`:                 839357,
+			"queries_total":                                                    36766967932,
+			"notifications_total":                                              390443,
+			"update_requests_total":                                            18836,
+			`requests_by_ip_total{ip_version="IPv4"}`:                          36767496594,
+			"uptime_seconds":                                                   24705261,
+			`queries_by_transport_total{transport="UDP"}`:                      36455909449,
+			`queries_by_transport_total{transport="TCP"}`:                      4226324,
+			"qtype_cname_total":                                                534171,
+			"qtype_ds_total":                                                   1687895,
+			"qtype_dnskey_total":                                               143483,
+			"qtype_other_total":                                                806854,
+			`resolver_qtype_cname_total{view="_default"}`:                      38153754,
+			`resolver_qtype_ds_total{view="_default"}`:                         973892,
+			`resolver_qtype_dnskey_total{view="_default"}`:                     182224,
+			`resolver_qtype_other_total{view="_default"}`:                      877129,
+			"resolver_mismatches_total":                                        20050151,
+			`resolver_active_queries{transport="UDP"}`:                         91,
+			`resolver_active_queries{transport="TCP"}`:                         0,
+			`zone_notifications_total{direction="sent",ip_version="IPv4"}`:     992661,
+			`zone_notifications_total{direction="sent",ip_version="IPv6"}`:     691098,
+			`zone_notifications_total{direction="received",ip_version="IPv4"}`: 376341,
+			`axfr_requests_total{ip_version="IPv4"}`:                           2044,
+			`ixfr_requests_total{ip_version="IPv4"}`:                           22794,
+			`resolver_queries_total{ip_version="IPv4",view="_default"}`:        4503685324,
+			`resolver_responses_total{ip_version="IPv6",view="_default"}`:      151,
+			`resolver_lame_delegations_total{view="_default"}`:                 1975334,
+			`resolver_truncated_responses_total{view="_default"}`:              14015078,
+			`resolver_edns_failures_total{view="_default"}`:                    3982564,
+			`cache_tree_memory_bytes{view="_default"}`:                         489426131,
+			"recursive_clients":                                                74,
+			"rcode_servfail_total":                                             219515158,
+			"transfers_failed_total":                                           25132,
+			"qtype_a_total":                                                    32327037206,
+			`resolver_qtype_a_total{view="_default"}`:                          3673673090,
+			`resolver_servfail_total{view="_default"}`:                         6523360,
+			`resolver_active_fetches{view="_default"}`:                         100,
+			`resolver_rtt_10_total{view="_default"}`:                           628295,
+			`resolver_rtt_overflow_total{view="_default"}`:                     27639,
+			`cache_query_hits_total{view="_default"}`:                          171622440929,
+			`cache_query_misses_total{view="_default"}`:                        5114505254,
+			`cache_nodes{view="_default"}`:                                     839357,
 		}},
 		"xml": {path: "/dns/xml/v3/", want: map[string]float64{
-			"queries_total":                                36823356081,
-			"notifications_total":                          390521,
-			"update_requests_total":                        18839,
-			"requests_ipv4_total":                          36823884979,
-			"recursive_clients":                            64,
-			"rcode_servfail_total":                         219790234,
-			"transfers_failed_total":                       25155,
-			"qtype_a_total":                                32377004350,
-			`resolver_qtype_a_total{view="_default"}`:      3678445415,
-			`resolver_servfail_total{view="_default"}`:     6533579,
-			`resolver_active_fetches{view="_default"}`:     62,
-			`resolver_rtt_10_total{view="_default"}`:       629577,
-			`resolver_rtt_overflow_total{view="_default"}`: 27681,
-			`cache_query_hits_total{view="_default"}`:      171876840110,
-			`cache_query_misses_total{view="_default"}`:    5120854081,
-			`cache_nodes{view="_default"}`:                 1000477,
+			"queries_total":                                                    36823356081,
+			"notifications_total":                                              390521,
+			"update_requests_total":                                            18839,
+			`requests_by_ip_total{ip_version="IPv4"}`:                          36823884979,
+			"uptime_seconds":                                                   24724945,
+			`queries_by_transport_total{transport="UDP"}`:                      36511992002,
+			`queries_by_transport_total{transport="TCP"}`:                      4233061,
+			"qtype_cname_total":                                                535141,
+			"qtype_ds_total":                                                   1688561,
+			"qtype_dnskey_total":                                               143600,
+			"qtype_other_total":                                                808468,
+			`resolver_qtype_cname_total{view="_default"}`:                      38213966,
+			`resolver_qtype_ds_total{view="_default"}`:                         974240,
+			`resolver_qtype_dnskey_total{view="_default"}`:                     182399,
+			`resolver_qtype_other_total{view="_default"}`:                      880200,
+			"resolver_mismatches_total":                                        20059475,
+			`resolver_active_queries{transport="UDP"}`:                         58,
+			`resolver_active_queries{transport="TCP"}`:                         1,
+			`zone_notifications_total{direction="sent",ip_version="IPv4"}`:     992895,
+			`zone_notifications_total{direction="sent",ip_version="IPv6"}`:     691254,
+			`zone_notifications_total{direction="received",ip_version="IPv4"}`: 376354,
+			`axfr_requests_total{ip_version="IPv4"}`:                           2047,
+			`ixfr_requests_total{ip_version="IPv4"}`:                           22814,
+			`resolver_queries_total{ip_version="IPv4",view="_default"}`:        4509791268,
+			`resolver_responses_total{ip_version="IPv6",view="_default"}`:      152,
+			`resolver_lame_delegations_total{view="_default"}`:                 1979599,
+			`resolver_truncated_responses_total{view="_default"}`:              14028716,
+			`resolver_edns_failures_total{view="_default"}`:                    3987571,
+			`cache_tree_memory_bytes{view="_default"}`:                         642752571,
+			"recursive_clients":                                                64,
+			"rcode_servfail_total":                                             219790234,
+			"transfers_failed_total":                                           25155,
+			"qtype_a_total":                                                    32377004350,
+			`resolver_qtype_a_total{view="_default"}`:                          3678445415,
+			`resolver_servfail_total{view="_default"}`:                         6533579,
+			`resolver_active_fetches{view="_default"}`:                         62,
+			`resolver_rtt_10_total{view="_default"}`:                           629577,
+			`resolver_rtt_overflow_total{view="_default"}`:                     27681,
+			`cache_query_hits_total{view="_default"}`:                          171876840110,
+			`cache_query_misses_total{view="_default"}`:                        5120854081,
+			`cache_nodes{view="_default"}`:                                     1000477,
 		}},
 	} {
 		t.Run(format, func(t *testing.T) {
-			c := newTestCollector(t, test.path, respond(fixture(t, "query-server."+format)))
+			body := fixture(t, "query-server."+format)
+			var requests atomic.Int32
+			c := newTestCollector(t, test.path, func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				w.Write(body)
+			})
 			require.NoError(t, c.Check(t.Context()))
+			require.EqualValues(t, 1, requests.Swap(0))
 			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
 			got, err := collecttest.CollectScalarSeries(c)
 			require.NoError(t, err)
+			require.EqualValues(t, 1, requests.Load(), "one /server snapshot per collection")
 			assert.Subset(t, got, test.want)
 			for key := range got {
 				assert.NotContains(t, key, "_bind")
@@ -141,16 +201,16 @@ func TestCollector_AuthoritativeAnswers(t *testing.T) {
 		got, err := collecttest.CollectScalarSeries(c)
 		require.NoError(t, err)
 		assert.Subset(t, got, map[string]float64{
-			"queries_total":             3,
-			"responses_total":           3,
-			"positive_answers_total":    1,
-			"empty_answers_total":       1,
-			"nonexistent_domains_total": 1,
-			"rcode_noerror_total":       2,
-			"rcode_nxdomain_total":      1,
-			"queries_tcp_total":         0,
-			"recursive_clients":         0,
-			"transfers_failed_total":    0,
+			"queries_total":                               3,
+			"responses_total":                             3,
+			"positive_answers_total":                      1,
+			"empty_answers_total":                         1,
+			"nonexistent_domains_total":                   1,
+			"rcode_noerror_total":                         2,
+			"rcode_nxdomain_total":                        1,
+			`queries_by_transport_total{transport="TCP"}`: 0,
+			"recursive_clients":                           0,
+			"transfers_failed_total":                      0,
 		})
 		samples = append(samples, got)
 	}
@@ -194,14 +254,16 @@ func TestCollector_SparseStats(t *testing.T) {
 	got, err := collecttest.CollectScalarSeries(c)
 	require.NoError(t, err)
 	assert.Subset(t, got, map[string]float64{
-		"requests_ipv4_total":                    0,
-		"recursive_clients":                      0,
-		"qtype_a_total":                          2,
-		"qtype_other_total":                      12,
-		"rcode_refused_total":                    1,
-		"rcode_other_total":                      3,
-		`resolver_active_fetches{view="office"}`: 0,
+		`requests_by_ip_total{ip_version="IPv4"}`: 0,
+		"recursive_clients":                       0,
+		"qtype_a_total":                           2,
+		"qtype_other_total":                       12,
+		"rcode_refused_total":                     1,
+		"rcode_other_total":                       3,
+		`resolver_active_fetches{view="office"}`:  0,
 	})
+	assert.NotContains(t, got, "uptime_seconds")
+	assert.NotContains(t, got, `cache_tree_memory_bytes{view="office"}`)
 	assert.NotContains(t, got, "rcode_servfail_total")
 	assert.NotContains(t, got, `cache_query_hits_total{view="office"}`)
 	assert.NotContains(t, got, `resolver_qtype_a_total{view="office"}`)
@@ -395,4 +457,122 @@ func newTestCollector(t *testing.T, path string, handler http.HandlerFunc, optio
 	require.NoError(t, c.Init(t.Context()))
 	t.Cleanup(func() { c.Cleanup(context.Background()) })
 	return c
+}
+
+func TestCollector_DiagnosticCounters(t *testing.T) {
+	// Server dispatch and per-view statistics use the same schema. BIND
+	// increments socket and mismatch counters on the shared dispatcher.
+	const body = `{"json-stats-version":"1.7","opcodes":{"QUERY":27},
+        "nsstats":{"RecLimitDropped":1,"QryTryStale":9,"QryUsedStale":7,"Prefetch":4,
+           "RPZRewrites":2,"ReqBadSIG":3,"ReqBadEDNSVer":5},
+        "resstats":{"QuerySockFail":11,"QueryAbort":6,"Mismatch":8,"QueryCurTCP":5},
+        "zonestats":{"NotifyInv6":13,"NotifyRej":10,"AXFRReqv6":2,"IXFRReqv6":3},
+        "views":{"office":{"resolver":{
+            "stats":{"QuerySockFail":0,"QueryAbort":0,"Mismatch":0,"QueryCurTCP":0,
+                "ZoneQuota":1,"ServerQuota":2,"ClientQuota":3,"EDNS0Fail":4,"Truncated":5,"Lame":6},
+            "cachestats":{"TreeMemInUse":100,"HeapMemInUse":50}}},
+            "_bind":{"resolver":{"stats":{"ServerQuota":10}}}}}`
+	c := newTestCollector(t, "/json/v1", respond([]byte(body)))
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Subset(t, got, map[string]float64{
+		"recursive_client_limit_drops_total":                               1,
+		"stale_answer_attempts_total":                                      9,
+		"stale_answers_total":                                              7,
+		"cache_prefetches_total":                                           4,
+		"policy_rewrites_total":                                            2,
+		"invalid_signatures_total":                                         3,
+		"unsupported_edns_versions_total":                                  5,
+		"resolver_socket_failures_total":                                   11,
+		"resolver_query_aborts_total":                                      6,
+		"resolver_mismatches_total":                                        8,
+		`resolver_active_queries{transport="UDP"}`:                         0,
+		`zone_notifications_total{direction="received",ip_version="IPv6"}`: 13,
+		"rejected_notifications_total":                                     10,
+		`axfr_requests_total{ip_version="IPv6"}`:                           2,
+		`ixfr_requests_total{ip_version="IPv6"}`:                           3,
+		`resolver_zone_quota_total{view="office"}`:                         1,
+		`resolver_server_quota_total{view="office"}`:                       2,
+		`resolver_client_quota_total{view="office"}`:                       3,
+		`resolver_edns_failures_total{view="office"}`:                      4,
+		`resolver_truncated_responses_total{view="office"}`:                5,
+		`resolver_lame_delegations_total{view="office"}`:                   6,
+	})
+	assert.NotContains(t, got, `resolver_mismatches_total{view="office"}`)
+	assert.NotContains(t, got, `resolver_server_quota_total{view="_bind"}`)
+	assertSample(t, c, "resolver_active_queries", metrix.Labels{
+		"transport": "TCP",
+	}, 5, metrix.MetricKindGauge)
+	assertSample(t, c, "cache_tree_memory_bytes", metrix.Labels{
+		"view": "office",
+	}, 100, metrix.MetricKindGauge)
+	assertSample(t, c, "cache_heap_memory_bytes", metrix.Labels{
+		"view": "office",
+	}, 50, metrix.MetricKindGauge)
+}
+
+func TestCollector_Uptime(t *testing.T) {
+	for name, tc := range map[string]struct {
+		boot  string
+		valid bool
+		want  float64
+	}{
+		"same clock":   {boot: "2026-01-01T04:59:54.001+02:00", valid: true, want: 6},
+		"just started": {boot: "2026-01-01T03:00:00.500Z", valid: true},
+		"invalid":      {boot: "invalid"},
+		"future":       {boot: "2026-01-01T03:00:01Z"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := `{"json-stats-version":"1.7","opcodes":{"QUERY":1},
+				"boot-time":"` + tc.boot + `","current-time":"2026-01-01T03:00:00.500Z"}`
+			c := newTestCollector(t, "/json/v1", respond([]byte(body)))
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			assert.Equal(t, float64(1), got["queries_total"])
+			if tc.valid {
+				assertSample(t, c, "uptime_seconds", nil, tc.want, metrix.MetricKindGauge)
+			} else {
+				assert.NotContains(t, got, "uptime_seconds")
+			}
+		})
+	}
+}
+
+func TestMetadataDocumentsChartLabels(t *testing.T) {
+	var metadata struct {
+		Modules []struct {
+			Metrics struct {
+				Scopes []struct {
+					Labels  []struct{ Name string }
+					Metrics []struct{ Name string }
+				}
+			}
+		}
+	}
+	data, err := os.ReadFile("metadata.yaml")
+	require.NoError(t, err)
+	require.NoError(t, yaml.Unmarshal(data, &metadata))
+	require.Len(t, metadata.Modules, 1)
+	documented := make(map[string][]string)
+	for _, scope := range metadata.Modules[0].Metrics.Scopes {
+		var keys []string
+		for _, label := range scope.Labels {
+			keys = append(keys, label.Name)
+		}
+		slices.Sort(keys)
+		for _, metric := range scope.Metrics {
+			documented[metric.Name] = keys
+		}
+	}
+	c := newTestCollector(t, "/json/v1", respond(fixture(t, "query-server.json")))
+	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+	created := make(map[string][]string)
+	for _, action := range plan.Actions {
+		if a, ok := action.(chartengine.CreateChartAction); ok {
+			labels := slices.Sorted(maps.Keys(a.Labels))
+			assert.Equal(t, documented[a.Meta.Context], labels, a.ChartID)
+			created[a.Meta.Context] = labels
+		}
+	}
+	assert.Equal(t, documented, created)
 }

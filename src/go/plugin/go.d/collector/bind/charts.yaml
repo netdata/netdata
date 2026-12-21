@@ -14,6 +14,7 @@ groups:
       - rcode_other_total
       - dropped_queries_total
       - duplicate_queries_total
+      - uptime_seconds
     charts:
       - context: queries
         title: Incoming DNS Queries
@@ -40,55 +41,66 @@ groups:
             name: FORMERR
           - selector: rcode_other_total
             name: other
-      - context: dropped_and_duplicate_queries
-        title: Dropped and Duplicate Queries
+      - context: dropped_queries
+        title: Dropped Queries
         units: queries/s
         dimensions:
           - selector: dropped_queries_total
             name: dropped
+      - context: duplicate_queries
+        title: Duplicate Queries
+        units: queries/s
+        dimensions:
           - selector: duplicate_queries_total
             name: duplicates
+      - context: uptime
+        title: Server Uptime
+        units: seconds
+        dimensions:
+          - selector: uptime_seconds
+            name: uptime
 
   - family: Client Traffic
     chart_defaults:
       priority: 70100
     metrics:
-      - requests_ipv4_total
-      - requests_ipv6_total
-      - queries_udp_total
-      - queries_tcp_total
+      - requests_by_ip_total
+      - queries_by_transport_total
       - qtype_a_total
       - qtype_aaaa_total
+      - qtype_cname_total
       - qtype_ptr_total
       - qtype_mx_total
       - qtype_txt_total
       - qtype_ns_total
       - qtype_soa_total
+      - qtype_ds_total
+      - qtype_dnskey_total
       - qtype_srv_total
       - qtype_https_total
       - qtype_any_total
       - qtype_other_total
       - rejected_authoritative_total
       - rejected_recursive_total
+      - unsupported_edns_versions_total
+      - invalid_signatures_total
     charts:
       - context: requests_by_ip_version
         title: Requests by IP Version
         units: requests/s
-        type: stacked
+        instances:
+          by_labels: [ip_version]
         dimensions:
-          - selector: requests_ipv4_total
-            name: IPv4
-          - selector: requests_ipv6_total
-            name: IPv6
+          - selector: requests_by_ip_total
+            name: requests
       - context: queries_by_transport
         title: Queries by Transport
         units: queries/s
-        type: stacked
+        instances:
+          by_labels: [transport]
         dimensions:
-          - selector: queries_udp_total
-            name: UDP
-          - selector: queries_tcp_total
-            name: TCP
+          - selector: queries_by_transport_total
+            name: queries
       - context: query_types
         title: Incoming Queries by Record Type
         units: queries/s
@@ -98,6 +110,8 @@ groups:
             name: A
           - selector: qtype_aaaa_total
             name: AAAA
+          - selector: qtype_cname_total
+            name: CNAME
           - selector: qtype_ptr_total
             name: PTR
           - selector: qtype_mx_total
@@ -108,6 +122,10 @@ groups:
             name: NS
           - selector: qtype_soa_total
             name: SOA
+          - selector: qtype_ds_total
+            name: DS
+          - selector: qtype_dnskey_total
+            name: DNSKEY
           - selector: qtype_srv_total
             name: SRV
           - selector: qtype_https_total
@@ -125,6 +143,18 @@ groups:
             name: authoritative
           - selector: rejected_recursive_total
             name: recursive
+      - context: unsupported_edns_versions
+        title: Requests with an Unsupported EDNS Version
+        units: requests/s
+        dimensions:
+          - selector: unsupported_edns_versions_total
+            name: requests
+      - context: invalid_signatures
+        title: Requests with Invalid Signatures
+        units: requests/s
+        dimensions:
+          - selector: invalid_signatures_total
+            name: requests
 
   - family: Answers
     chart_defaults:
@@ -141,6 +171,7 @@ groups:
       - truncated_responses_total
       - rate_dropped_total
       - rate_slipped_total
+      - policy_rewrites_total
     charts:
       - context: response_codes
         title: NOERROR and NXDOMAIN Responses
@@ -188,6 +219,12 @@ groups:
             name: dropped
           - selector: rate_slipped_total
             name: slipped
+      - context: policy_rewrites
+        title: Response Policy Zone Rewrites
+        units: rewrites/s
+        dimensions:
+          - selector: policy_rewrites_total
+            name: rewrites
 
   - family: Recursion
     chart_defaults:
@@ -195,6 +232,11 @@ groups:
     metrics:
       - recursive_queries_total
       - recursive_clients
+      - recursive_client_limit_drops_total
+      - resolver_active_queries
+      - resolver_socket_failures_total
+      - resolver_query_aborts_total
+      - resolver_mismatches_total
     charts:
       - context: recursive_queries
         title: Queries Triggering Recursion
@@ -208,6 +250,38 @@ groups:
         dimensions:
           - selector: recursive_clients
             name: clients
+      - context: recursive_client_limit_drops
+        title: Queries Dropped at the Recursive Client Limit
+        units: queries/s
+        dimensions:
+          - selector: recursive_client_limit_drops_total
+            name: dropped
+      - context: resolver_active_queries
+        title: Active Upstream Queries by Transport
+        units: queries
+        instances:
+          by_labels: [transport]
+        dimensions:
+          - selector: resolver_active_queries
+            name: queries
+      - context: resolver_socket_failures
+        title: Upstream Query Socket Open Failures
+        units: failures/s
+        dimensions:
+          - selector: resolver_socket_failures_total
+            name: failures
+      - context: resolver_query_aborts
+        title: Upstream Queries Aborted by Quotas
+        units: queries/s
+        dimensions:
+          - selector: resolver_query_aborts_total
+            name: aborted
+      - context: resolver_mismatches
+        title: Mismatched Upstream Responses
+        units: responses/s
+        dimensions:
+          - selector: resolver_mismatches_total
+            name: mismatched
 
   - family: Resolver
     chart_defaults:
@@ -216,17 +290,18 @@ groups:
         by_labels: [view]
     metrics:
       - resolver_active_fetches
-      - resolver_queries_ipv4_total
-      - resolver_queries_ipv6_total
-      - resolver_responses_ipv4_total
-      - resolver_responses_ipv6_total
+      - resolver_queries_total
+      - resolver_responses_total
       - resolver_qtype_a_total
       - resolver_qtype_aaaa_total
+      - resolver_qtype_cname_total
       - resolver_qtype_ptr_total
       - resolver_qtype_mx_total
       - resolver_qtype_txt_total
       - resolver_qtype_ns_total
       - resolver_qtype_soa_total
+      - resolver_qtype_ds_total
+      - resolver_qtype_dnskey_total
       - resolver_qtype_srv_total
       - resolver_qtype_https_total
       - resolver_qtype_any_total
@@ -239,11 +314,17 @@ groups:
       - resolver_rtt_overflow_total
       - resolver_timeouts_total
       - resolver_retries_total
+      - resolver_zone_quota_total
+      - resolver_server_quota_total
+      - resolver_client_quota_total
       - resolver_servfail_total
       - resolver_refused_total
       - resolver_formerr_total
       - resolver_other_errors_total
       - resolver_nxdomain_total
+      - resolver_truncated_responses_total
+      - resolver_lame_delegations_total
+      - resolver_edns_failures_total
       - validation_positive_total
       - validation_negative_total
       - validation_failed_total
@@ -255,23 +336,21 @@ groups:
           - selector: resolver_active_fetches
             name: fetches
       - context: resolver_queries
-        title: Upstream Queries Sent
+        title: Upstream Queries Sent by IP Version
         units: queries/s
-        type: stacked
+        instances:
+          by_labels: [view, ip_version]
         dimensions:
-          - selector: resolver_queries_ipv4_total
-            name: IPv4
-          - selector: resolver_queries_ipv6_total
-            name: IPv6
+          - selector: resolver_queries_total
+            name: queries
       - context: resolver_responses
-        title: Upstream Responses Received
+        title: Upstream Responses Received by IP Version
         units: responses/s
-        type: stacked
+        instances:
+          by_labels: [view, ip_version]
         dimensions:
-          - selector: resolver_responses_ipv4_total
-            name: IPv4
-          - selector: resolver_responses_ipv6_total
-            name: IPv6
+          - selector: resolver_responses_total
+            name: responses
       - context: resolver_record_types
         title: Upstream Queries by Record Type
         units: queries/s
@@ -281,6 +360,8 @@ groups:
             name: A
           - selector: resolver_qtype_aaaa_total
             name: AAAA
+          - selector: resolver_qtype_cname_total
+            name: CNAME
           - selector: resolver_qtype_ptr_total
             name: PTR
           - selector: resolver_qtype_mx_total
@@ -291,6 +372,10 @@ groups:
             name: NS
           - selector: resolver_qtype_soa_total
             name: SOA
+          - selector: resolver_qtype_ds_total
+            name: DS
+          - selector: resolver_qtype_dnskey_total
+            name: DNSKEY
           - selector: resolver_qtype_srv_total
             name: SRV
           - selector: resolver_qtype_https_total
@@ -316,14 +401,29 @@ groups:
             name: 800-1600
           - selector: resolver_rtt_overflow_total
             name: 1600+
-      - context: resolver_retries
-        title: Upstream Query Timeouts and Retries
+      - context: resolver_timeouts
+        title: Upstream Query Timeouts
         units: queries/s
         dimensions:
           - selector: resolver_timeouts_total
             name: timeouts
+      - context: resolver_retries
+        title: Upstream Query Retries
+        units: queries/s
+        dimensions:
           - selector: resolver_retries_total
             name: retries
+      - context: resolver_quota_events
+        title: Resolver Quota Events
+        units: events/s
+        type: stacked
+        dimensions:
+          - selector: resolver_zone_quota_total
+            name: zone
+          - selector: resolver_server_quota_total
+            name: server
+          - selector: resolver_client_quota_total
+            name: client
       - context: resolver_errors
         title: Upstream Error Responses
         units: responses/s
@@ -343,6 +443,24 @@ groups:
         dimensions:
           - selector: resolver_nxdomain_total
             name: NXDOMAIN
+      - context: resolver_truncated_responses
+        title: Truncated Upstream Responses
+        units: responses/s
+        dimensions:
+          - selector: resolver_truncated_responses_total
+            name: truncated
+      - context: resolver_lame_delegations
+        title: Lame Delegations
+        units: delegations/s
+        dimensions:
+          - selector: resolver_lame_delegations_total
+            name: lame
+      - context: resolver_edns_failures
+        title: Upstream EDNS Query Failures
+        units: queries/s
+        dimensions:
+          - selector: resolver_edns_failures_total
+            name: failed
       - context: dnssec_validations
         title: DNSSEC Validation Outcomes
         units: validations/s
@@ -358,19 +476,24 @@ groups:
   - family: Cache
     chart_defaults:
       priority: 70500
-      instances:
-        by_labels: [view]
     metrics:
       - cache_query_hits_total
       - cache_query_misses_total
       - cache_nodes
+      - cache_tree_memory_bytes
+      - cache_heap_memory_bytes
       - cache_lru_deletions_total
       - cache_ttl_deletions_total
+      - cache_prefetches_total
+      - stale_answer_attempts_total
+      - stale_answers_total
     charts:
       - context: cache_lookups
         title: Query Cache Lookups
         units: lookups/s
         type: stacked
+        instances:
+          by_labels: [view]
         dimensions:
           - selector: cache_query_hits_total
             name: hits
@@ -381,6 +504,8 @@ groups:
         units: percentage
         type: stacked
         algorithm: percentage-of-incremental-row
+        instances:
+          by_labels: [view]
         dimensions:
           - selector: cache_query_hits_total
             name: hits
@@ -389,18 +514,51 @@ groups:
       - context: cache_nodes
         title: Cache Nodes
         units: nodes
+        instances:
+          by_labels: [view]
         dimensions:
           - selector: cache_nodes
             name: nodes
+      - context: cache_memory
+        title: Cache Memory in Use
+        units: bytes
+        type: stacked
+        instances:
+          by_labels: [view]
+        dimensions:
+          - selector: cache_tree_memory_bytes
+            name: tree
+          - selector: cache_heap_memory_bytes
+            name: heap
       - context: cache_deletions
         title: Cache Record Deletions
         units: records/s
         type: stacked
+        instances:
+          by_labels: [view]
         dimensions:
           - selector: cache_lru_deletions_total
             name: memory_pressure
           - selector: cache_ttl_deletions_total
             name: expired
+      - context: cache_prefetches
+        title: Queries Triggering Cache Prefetches
+        units: queries/s
+        dimensions:
+          - selector: cache_prefetches_total
+            name: queries
+      - context: stale_answer_attempts
+        title: Attempts to Serve Stale Cache Data
+        units: attempts/s
+        dimensions:
+          - selector: stale_answer_attempts_total
+            name: attempts
+      - context: stale_answers
+        title: Stale Cache Answers Served
+        units: answers/s
+        dimensions:
+          - selector: stale_answers_total
+            name: served
 
   - family: Zones
     chart_defaults:
@@ -408,9 +566,13 @@ groups:
     metrics:
       - notifications_total
       - update_requests_total
+      - zone_notifications_total
+      - rejected_notifications_total
       - updates_completed_total
       - updates_failed_total
       - updates_rejected_total
+      - axfr_requests_total
+      - ixfr_requests_total
       - transfers_served_total
       - transfers_rejected_total
       - transfers_received_total
@@ -425,6 +587,20 @@ groups:
             name: NOTIFY
           - selector: update_requests_total
             name: UPDATE
+      - context: zone_notifications
+        title: Zone Notifications by Direction and IP Version
+        units: notifications/s
+        instances:
+          by_labels: [direction, ip_version]
+        dimensions:
+          - selector: zone_notifications_total
+            name: notifications
+      - context: rejected_notifications
+        title: Rejected Zone Notifications
+        units: notifications/s
+        dimensions:
+          - selector: rejected_notifications_total
+            name: rejected
       - context: dynamic_updates
         title: Dynamic DNS Updates
         units: updates/s
@@ -435,6 +611,17 @@ groups:
             name: failed
           - selector: updates_rejected_total
             name: rejected
+      - context: zone_transfer_requests
+        title: Zone Transfer Requests Sent by IP Version
+        units: requests/s
+        type: stacked
+        instances:
+          by_labels: [ip_version]
+        dimensions:
+          - selector: axfr_requests_total
+            name: AXFR
+          - selector: ixfr_requests_total
+            name: IXFR
       - context: outgoing_transfers
         title: Outgoing Zone Transfers
         units: transfers/s

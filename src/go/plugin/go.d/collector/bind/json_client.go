@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
@@ -13,14 +14,30 @@ import (
 type counters map[string]uint64
 
 type serverStats struct {
-	Version   string               `json:"json-stats-version"`
-	OpCodes   counters             `json:"opcodes"`
-	RCodes    counters             `json:"rcodes"`
-	QTypes    counters             `json:"qtypes"`
-	NSStats   counters             `json:"nsstats"`
-	ZoneStats counters             `json:"zonestats"`
-	Views     map[string]viewStats `json:"views"`
-	sparse    bool
+	Version     string               `json:"json-stats-version"`
+	BootTime    string               `json:"boot-time"`
+	CurrentTime string               `json:"current-time"`
+	Dispatch    counters             `json:"resstats"`
+	OpCodes     counters             `json:"opcodes"`
+	RCodes      counters             `json:"rcodes"`
+	QTypes      counters             `json:"qtypes"`
+	NSStats     counters             `json:"nsstats"`
+	ZoneStats   counters             `json:"zonestats"`
+	Views       map[string]viewStats `json:"views"`
+	sparse      bool
+}
+
+// Both timestamps come from named, so a remote clock offset cancels out.
+func (s *serverStats) uptimeSeconds() (float64, bool) {
+	boot, err := time.Parse(time.RFC3339Nano, s.BootTime)
+	if err != nil {
+		return 0, false
+	}
+	now, err := time.Parse(time.RFC3339Nano, s.CurrentTime)
+	if err != nil || now.Before(boot) {
+		return 0, false
+	}
+	return float64(now.Sub(boot) / time.Second), true
 }
 
 type viewStats struct {

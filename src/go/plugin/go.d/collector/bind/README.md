@@ -1,7 +1,11 @@
 # BIND 9
 
-Monitor DNS query traffic, response codes, rejections, recursion, dynamic updates and zone transfers.
-For each selected view, check upstream latency, DNSSEC validation and cache efficiency.
+Monitor uptime, DNS traffic, response codes, recursion limits, socket failures and stale answers.
+Track zone notifications, full and incremental transfer requests, and dynamic updates.
+Compare upstream latency, quota events, DNSSEC validation and cache memory use across selected views.
+
+Each poll reads one `/server` snapshot. Use the `transport` label for UDP and TCP, `ip_version` for IPv4 and IPv6,
+and `direction` for sent and received notifications. BIND reports transport and IP version separately.
 
 ## Enable statistics
 

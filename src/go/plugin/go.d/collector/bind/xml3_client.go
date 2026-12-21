@@ -12,10 +12,12 @@ import (
 )
 
 type xmlStats struct {
-	XMLName xml.Name          `xml:"statistics"`
-	Version string            `xml:"version,attr"`
-	Server  []xmlCounterGroup `xml:"server>counters"`
-	Views   []struct {
+	XMLName     xml.Name          `xml:"statistics"`
+	Version     string            `xml:"version,attr"`
+	BootTime    string            `xml:"server>boot-time"`
+	CurrentTime string            `xml:"server>current-time"`
+	Server      []xmlCounterGroup `xml:"server>counters"`
+	Views       []struct {
 		Name   string            `xml:"name,attr"`
 		Groups []xmlCounterGroup `xml:"counters"`
 	} `xml:"views>view"`
@@ -47,7 +49,9 @@ func readXMLStats(client *http.Client, req *http.Request) (*serverStats, error) 
 	}
 
 	stats := &serverStats{
-		Views: make(map[string]viewStats, len(data.Views)),
+		BootTime:    data.BootTime,
+		CurrentTime: data.CurrentTime,
+		Views:       make(map[string]viewStats, len(data.Views)),
 	}
 	for _, group := range data.Server {
 		switch group.Type {
@@ -57,6 +61,8 @@ func readXMLStats(client *http.Client, req *http.Request) (*serverStats, error) 
 			stats.RCodes = group.values()
 		case "qtype":
 			stats.QTypes = group.values()
+		case "resstat":
+			stats.Dispatch = group.values()
 		case "nsstat":
 			stats.NSStats = group.values()
 		case "zonestat":

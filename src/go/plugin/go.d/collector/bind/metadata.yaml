@@ -29,9 +29,9 @@ modules:
         metrics_description: |
           Monitor DNS traffic, errors, and resolver performance on BIND 9 name servers.
 
-          Check how many queries reach the server, how it answers them, and whether it drops or refuses requests. On authoritative servers, follow dynamic updates and zone transfers.
+          Check server uptime, query volume, invalid signatures, and how often BIND drops or refuses queries or rewrites answers. On authoritative servers, follow notifications, dynamic updates, and full or incremental zone transfer requests.
 
-          On recursive servers, compare upstream response times, retries, DNSSEC validation failures, and cache hits across views. A view lets BIND answer different groups of clients with different DNS data.
+          On recursive servers, check client limits, socket failures, and stale answers. Compare upstream response times, quota events, DNSSEC validation failures, and cache memory use across views. A view lets BIND answer different groups of clients with different DNS data.
         method_description: |
           Netdata reads the [BIND statistics channel](https://bind9.readthedocs.io/en/stable/reference.html#statistics-channels-block-definition-and-usage) over HTTP. Each poll requests `/json/v1/server` or `/xml/v3/server` once for the server and all its views.
 
@@ -44,7 +44,7 @@ modules:
             The rule is in `go.d/sd/net_listeners.conf`. Add a job yourself for XML, a different port, or a remote server.
         limits:
           description: |
-            Server totals include all views. BIND reports zone transfers and updates for the whole server. There are no per-zone charts.
+            Server totals include all views. BIND reports active upstream queries, socket failures, mismatched replies, stale answers, prefetches, and zone maintenance for the whole server. There are no per-zone charts.
 
             Views that share a cache can show the same cache counters. Avoid summing those counters across views.
         performance_impact:
@@ -272,11 +272,13 @@ modules:
         title: Metrics
         enabled: false
       description: |
-        Query counts cover DNS queries. Request and response counts also include operations such as updates and notifications.
+        Query counts cover DNS queries. Requests and responses also include operations such as updates and notifications. Filter by transport or IP version where available. BIND reports those breakdowns independently.
 
         `NOERROR` can mean a positive answer or an empty answer. `NXDOMAIN` means the requested name does not exist. Use the separate error chart to investigate server failures (`SERVFAIL`) and policy refusals (`REFUSED`).
 
         The resolver time bands show how many queries per second fell into each range. For example, `10-100` covers at least 10 ms and less than 100 ms. Cache percentages use hits and misses during the collection interval.
+
+        A stale answer also counts as an attempt to serve stale data. Rejected notifications are included in received notifications. Compare these charts separately to avoid counting the same event twice.
       availability: []
       scopes:
         - name: global
@@ -304,27 +306,24 @@ modules:
                 - name: REFUSED
                 - name: FORMERR
                 - name: other
-            - name: bind.dropped_and_duplicate_queries
-              description: Dropped and Duplicate Queries
+            - name: bind.dropped_queries
+              description: Dropped Queries
               unit: queries/s
               chart_type: line
               dimensions:
                 - name: dropped
-                - name: duplicates
-            - name: bind.requests_by_ip_version
-              description: Requests by IP Version
-              unit: requests/s
-              chart_type: stacked
-              dimensions:
-                - name: IPv4
-                - name: IPv6
-            - name: bind.queries_by_transport
-              description: Queries by Transport
+            - name: bind.duplicate_queries
+              description: Duplicate Queries
               unit: queries/s
-              chart_type: stacked
+              chart_type: line
               dimensions:
-                - name: UDP
-                - name: TCP
+                - name: duplicates
+            - name: bind.uptime
+              description: Server Uptime
+              unit: seconds
+              chart_type: line
+              dimensions:
+                - name: uptime
             - name: bind.query_types
               description: Incoming Queries by Record Type
               unit: queries/s
@@ -332,11 +331,14 @@ modules:
               dimensions:
                 - name: A
                 - name: AAAA
+                - name: CNAME
                 - name: PTR
                 - name: MX
                 - name: TXT
                 - name: NS
                 - name: SOA
+                - name: DS
+                - name: DNSKEY
                 - name: SRV
                 - name: HTTPS
                 - name: ANY
@@ -348,6 +350,18 @@ modules:
               dimensions:
                 - name: authoritative
                 - name: recursive
+            - name: bind.unsupported_edns_versions
+              description: Requests with an Unsupported EDNS Version
+              unit: requests/s
+              chart_type: line
+              dimensions:
+                - name: requests
+            - name: bind.invalid_signatures
+              description: Requests with Invalid Signatures
+              unit: requests/s
+              chart_type: line
+              dimensions:
+                - name: requests
             - name: bind.response_codes
               description: NOERROR and NXDOMAIN Responses
               unit: responses/s
@@ -384,6 +398,12 @@ modules:
               dimensions:
                 - name: dropped
                 - name: slipped
+            - name: bind.policy_rewrites
+              description: Response Policy Zone Rewrites
+              unit: rewrites/s
+              chart_type: line
+              dimensions:
+                - name: rewrites
             - name: bind.recursive_queries
               description: Queries Triggering Recursion
               unit: queries/s
@@ -396,6 +416,48 @@ modules:
               chart_type: line
               dimensions:
                 - name: clients
+            - name: bind.recursive_client_limit_drops
+              description: Queries Dropped at the Recursive Client Limit
+              unit: queries/s
+              chart_type: line
+              dimensions:
+                - name: dropped
+            - name: bind.resolver_socket_failures
+              description: Upstream Query Socket Open Failures
+              unit: failures/s
+              chart_type: line
+              dimensions:
+                - name: failures
+            - name: bind.resolver_query_aborts
+              description: Upstream Queries Aborted by Quotas
+              unit: queries/s
+              chart_type: line
+              dimensions:
+                - name: aborted
+            - name: bind.resolver_mismatches
+              description: Mismatched Upstream Responses
+              unit: responses/s
+              chart_type: line
+              dimensions:
+                - name: mismatched
+            - name: bind.cache_prefetches
+              description: Queries Triggering Cache Prefetches
+              unit: queries/s
+              chart_type: line
+              dimensions:
+                - name: queries
+            - name: bind.stale_answer_attempts
+              description: Attempts to Serve Stale Cache Data
+              unit: attempts/s
+              chart_type: line
+              dimensions:
+                - name: attempts
+            - name: bind.stale_answers
+              description: Stale Cache Answers Served
+              unit: answers/s
+              chart_type: line
+              dimensions:
+                - name: served
             - name: bind.zone_requests
               description: Incoming Zone Maintenance Requests
               unit: requests/s
@@ -403,6 +465,12 @@ modules:
               dimensions:
                 - name: NOTIFY
                 - name: UPDATE
+            - name: bind.rejected_notifications
+              description: Rejected Zone Notifications
+              unit: notifications/s
+              chart_type: line
+              dimensions:
+                - name: rejected
             - name: bind.dynamic_updates
               description: Dynamic DNS Updates
               unit: updates/s
@@ -425,6 +493,57 @@ modules:
               dimensions:
                 - name: completed
                 - name: failed
+        - name: transport
+          description: Client queries received by the server and upstream queries in progress, grouped by transport.
+          labels:
+            - name: transport
+              description: Transport protocol, either `UDP` or `TCP`.
+          metrics:
+            - name: bind.queries_by_transport
+              description: Queries by Transport
+              unit: queries/s
+              chart_type: line
+              dimensions:
+                - name: queries
+            - name: bind.resolver_active_queries
+              description: Active Upstream Queries by Transport
+              unit: queries
+              chart_type: line
+              dimensions:
+                - name: queries
+        - name: IP version
+          description: Client requests and outgoing zone transfer requests, grouped by IP version.
+          labels:
+            - name: ip_version
+              description: IP version, either `IPv4` or `IPv6`.
+          metrics:
+            - name: bind.requests_by_ip_version
+              description: Requests by IP Version
+              unit: requests/s
+              chart_type: line
+              dimensions:
+                - name: requests
+            - name: bind.zone_transfer_requests
+              description: Zone Transfer Requests Sent by IP Version
+              unit: requests/s
+              chart_type: stacked
+              dimensions:
+                - name: AXFR
+                - name: IXFR
+        - name: notification direction and IP version
+          description: Zone notifications sent or received by this server over each IP version.
+          labels:
+            - name: direction
+              description: Direction relative to this server, either `sent` or `received`.
+            - name: ip_version
+              description: IP version, either `IPv4` or `IPv6`.
+          metrics:
+            - name: bind.zone_notifications
+              description: Zone Notifications by Direction and IP Version
+              unit: notifications/s
+              chart_type: line
+              dimensions:
+                - name: notifications
         - name: view
           description: A BIND view selected by `permit_view` for which BIND provides resolver or cache statistics.
           labels:
@@ -437,20 +556,6 @@ modules:
               chart_type: line
               dimensions:
                 - name: fetches
-            - name: bind.resolver_queries
-              description: Upstream Queries Sent
-              unit: queries/s
-              chart_type: stacked
-              dimensions:
-                - name: IPv4
-                - name: IPv6
-            - name: bind.resolver_responses
-              description: Upstream Responses Received
-              unit: responses/s
-              chart_type: stacked
-              dimensions:
-                - name: IPv4
-                - name: IPv6
             - name: bind.resolver_record_types
               description: Upstream Queries by Record Type
               unit: queries/s
@@ -458,11 +563,14 @@ modules:
               dimensions:
                 - name: A
                 - name: AAAA
+                - name: CNAME
                 - name: PTR
                 - name: MX
                 - name: TXT
                 - name: NS
                 - name: SOA
+                - name: DS
+                - name: DNSKEY
                 - name: SRV
                 - name: HTTPS
                 - name: ANY
@@ -478,13 +586,26 @@ modules:
                 - name: 500-800
                 - name: 800-1600
                 - name: 1600+
-            - name: bind.resolver_retries
-              description: Upstream Query Timeouts and Retries
+            - name: bind.resolver_timeouts
+              description: Upstream Query Timeouts
               unit: queries/s
               chart_type: line
               dimensions:
                 - name: timeouts
+            - name: bind.resolver_retries
+              description: Upstream Query Retries
+              unit: queries/s
+              chart_type: line
+              dimensions:
                 - name: retries
+            - name: bind.resolver_quota_events
+              description: Resolver Quota Events
+              unit: events/s
+              chart_type: stacked
+              dimensions:
+                - name: zone
+                - name: server
+                - name: client
             - name: bind.resolver_errors
               description: Upstream Error Responses
               unit: responses/s
@@ -500,6 +621,24 @@ modules:
               chart_type: line
               dimensions:
                 - name: NXDOMAIN
+            - name: bind.resolver_truncated_responses
+              description: Truncated Upstream Responses
+              unit: responses/s
+              chart_type: line
+              dimensions:
+                - name: truncated
+            - name: bind.resolver_lame_delegations
+              description: Lame Delegations
+              unit: delegations/s
+              chart_type: line
+              dimensions:
+                - name: lame
+            - name: bind.resolver_edns_failures
+              description: Upstream EDNS Query Failures
+              unit: queries/s
+              chart_type: line
+              dimensions:
+                - name: failed
             - name: bind.dnssec_validations
               description: DNSSEC Validation Outcomes
               unit: validations/s
@@ -528,6 +667,13 @@ modules:
               chart_type: line
               dimensions:
                 - name: nodes
+            - name: bind.cache_memory
+              description: Cache Memory in Use
+              unit: bytes
+              chart_type: stacked
+              dimensions:
+                - name: tree
+                - name: heap
             - name: bind.cache_deletions
               description: Cache Record Deletions
               unit: records/s
@@ -535,3 +681,23 @@ modules:
               dimensions:
                 - name: memory_pressure
                 - name: expired
+        - name: view and IP version
+          description: Upstream traffic for a selected BIND view, grouped by IP version.
+          labels:
+            - name: view
+              description: View name, such as `_default`. Special characters use a colon and two hex digits, so `office.lan` appears as `office:2Elan`.
+            - name: ip_version
+              description: IP version, either `IPv4` or `IPv6`.
+          metrics:
+            - name: bind.resolver_queries
+              description: Upstream Queries Sent by IP Version
+              unit: queries/s
+              chart_type: line
+              dimensions:
+                - name: queries
+            - name: bind.resolver_responses
+              description: Upstream Responses Received by IP Version
+              unit: responses/s
+              chart_type: line
+              dimensions:
+                - name: responses
