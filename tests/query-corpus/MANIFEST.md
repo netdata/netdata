@@ -197,7 +197,6 @@ set at the end.
 | CASE-023/v1-data-invalid-options | the public v1 data endpoint rejects a malformed expression without allowing its HTTP 400 response to be cached | n/a |  |
 | CASE-023/v2-data-invalid-options | the public v2 data endpoint rejects a malformed expression without allowing its HTTP 400 response to be cached | n/a |  |
 | CASE-023/mcp-default-zero-options | missing, empty and whitespace-only MCP conditions mean ==0, while an operator without an operand applies to zero, for every condition grouping and the countif alias | n/a |  |
-| CASE-023/mcp-hidden-dimension-selection | MCP query_metrics returns an explicitly requested hidden dimension series while leaving a visible peer query scoped to the requested dimension | n/a |  |
 | CASE-023/tier-estimation-source | each forced higher-tier condition query reads exclusively from the requested stored tier and returns only the selected dimension | n/a |  |
 | CASE-023/tier-estimation-percentage-of-time | higher-tier percentage-of-time uses the approved min/max/average two-point mass estimator for steady-cadence stored windows | n/a |  |
 | CASE-023/tier-estimation-number-of-flaps | a mixed higher-tier stored window contributes one flap because its interior ordering is unavailable | n/a |  |
