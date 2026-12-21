@@ -159,4 +159,24 @@ run_expect 2 "${ndsudo_cmd[@]}" --test smartctl-json-device-info \
     --deviceName /dev/disk0 --deviceType 'nvme@example' --powerMode standby
 run_expect 2 "${ndsudo_cmd[@]}" --test smartctl-json-device-info \
     --deviceName 'IOService:/Example;Controller@0' --deviceType nvme --powerMode standby
+
+# varnishstat-stats checks --instanceName before the executable search, so an accepted value fails later
+# with 4 (varnishstat is not installed) and a rejected one with 2. The caller is the netdata user.
+varnish_fixtures=$(sudo mktemp -d /Library/ndsudo-test.XXXXXX)
+trap 'sudo rm -rf -- "${varnish_fixtures}"' EXIT
+sudo chmod 0755 "${varnish_fixtures}"
+sudo mkdir -m 0755 "${varnish_fixtures}/trusted" "${varnish_fixtures}/acl"
+sudo chmod +a "everyone deny delete" "${varnish_fixtures}/acl"
+# every component of the fixture paths must pass the checks too
+ls -led / /Library "${varnish_fixtures}" "${varnish_fixtures}/trusted" "${varnish_fixtures}/acl" >&2
+run_expect 4 "${ndsudo_as_netdata_cmd[@]}" --test varnishstat-stats --instanceName "${varnish_fixtures}/trusted"
+run_expect 4 "${ndsudo_as_netdata_cmd[@]}" --test varnishstat-stats --instanceName node1
+run_expect 2 "${ndsudo_as_netdata_cmd[@]}" --test varnishstat-stats --instanceName ../x
+acl_cmd=("${ndsudo_as_netdata_cmd[@]}" --test varnishstat-stats --instanceName "${varnish_fixtures}/acl")
+print_command "${acl_cmd[@]}"
+acl_output=$("${acl_cmd[@]}" 2>&1) && acl_rc=0 || acl_rc=$?
+if [[ "${acl_rc}" -ne 2 || "${acl_output}" != *"has an access control list"* ]]; then
+    fail_command "expected exit code 2 for an access control list, got ${acl_rc}: ${acl_output}" "${acl_cmd[@]}"
+fi
+
 run_expect 1 "${ndsudo_cmd[@]}" --test
