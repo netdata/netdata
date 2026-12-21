@@ -352,13 +352,48 @@ Each test group has a check, which states what it compares. The query comparison
   compares how many there are.
 - **Unsupported.** When the engine answers "unsupported", the case fails.
 
+### Sample statistics
+
+Each case list also compares the sample statistics of the engine with those of Prometheus. The oracle gives the
+statistics of Prometheus (`stats` in its answer lines). The query helper gives the statistics of the engine
+(`observations.statistics` in its answer lines). There are three numbers:
+
+| Number | Prometheus | Engine | Part of the verdict |
+|---|---|---|---|
+| total queryable samples | `totalQueryableSamples` | `total_queryable_samples` | yes, exact |
+| samples read | `samplesRead` | `samples_read` | no: the run only counts the equal cases |
+| peak samples | `peakSamples` | `peak_samples` | no: the run only counts the equal cases |
+
+The engine defines the samples read and the peak samples in its own way, so the run does not judge them.
+
+The run compares the statistics of a case only when all of these are true:
+
+- the answer of the case passes;
+- the answer is a success, not an error;
+- the case has no storage faults;
+- the case is not recorded under class `R`, and the replay did not find it varying.
+
+An answer is an error when its `kind` is `error`: in the answer of the oracle, and in the answer of the query
+helper. When the answer passes, both have the same error. The run does not compare the statistics of an error,
+because each engine counts the samples until it stops, and the two engines stop at different points. The Agent
+also gives statistics only with a successful answer: an error response of its PromQL API has no `stats`.
+
+This applies at each page size. A row of `ROWS` can stop the comparison with `statistics_exempt`, which gives the
+reason. No row uses it now.
+
+A test fails when the total of a compared case is not equal and `known_differences.json` does not record the case
+for its statistics. A test also fails when a recorded case is now equal.
+
 ## Known differences
 
 `known_differences.json` records the cases of each case list where the engine and Prometheus give different
-answers. The file has two objects:
+answers. The file has three objects:
 
 - `classes`: one entry for each class of difference, with a description and an example query.
 - `lists`: for each case list, the ids of its failing cases, by class.
+- `statistics`: the differences of the total queryable samples (see [Sample statistics](#sample-statistics)). It
+  has its own `classes` and `lists`, with the same form. Each class also names its `figure`, which must be
+  `total_queryable_samples`.
 
 A case list passes when its failing ids are equal to the ids recorded for it. A test fails when a new case fails,
 and also when a recorded case passes. The failure message names the ids.
@@ -380,6 +415,14 @@ The `E` and `N` classes are engine differences of one kind: the letter and the n
 there is no `E1`, `E2`, `E5`, `N1`, `N2`, `N3`, `N6`, `N7`, `N9` or `N10`. They wait for a fix in the engine. Class `F` is a limit of
 the harness: its faults are keyed to the storage calls of Prometheus. Class `R` comes from Prometheus.
 
+The statistics classes, in short:
+
+| Class | Where the totals differ | Kind |
+|---|---|---|
+| `S2` | An anchored or smoothed range selector in parentheses, in the parameter of an aggregation. Prometheus counts the window with its boundary points. The engine counts one sample less for each series and step. | engine defect |
+
+As for the answer classes, the letter and the number only identify a class: there is no `S1`.
+
 When a case starts or stops failing, the replay asks the oracle again for that case, up to 24 times
 (`RECHECKS` in `case_lists.py`). A case that passes against one answer of Prometheus and fails against another is
 varying. The test shows a warning that names it: add it under `R`.
@@ -392,6 +435,10 @@ To record a difference:
 3. For a new kind of difference, add a class with a description and an example. `test_conformance.py` refuses the
    file when a class has no description, when a list uses a class that is not described, or when a class is not
    used.
+
+A difference of the total queryable samples is recorded in the same way, in `statistics`. The replay also refuses an
+id in `statistics` that the list never compares: an id that is not a case of the list, an id with storage faults, an
+id whose answer is an error, or an id that the answer record has.
 
 ## Add a case or a case list
 
@@ -514,12 +561,32 @@ Example: a case list fails at page size 17.
      "candidate": "4010000000000000"}` (Prometheus gives 3, the engine gives 4);
    - `open`: the ids that the engine answered "unsupported", each with its reason (base64);
      `unsupported_reasons`: those reasons as text, counted; `varying`: the ids found
-     [varying](#known-differences).
+     [varying](#known-differences);
+   - `statistics`: the [sample statistics](#sample-statistics) of the replay: `compared` (the number of compared
+     cases), `equal` (for each of the three numbers, the number of compared cases where it is equal),
+     `not_compared` (the other cases, by reason: `answer`, `fault`, `R`, `error`), `new_failures` and
+     `now_passing` (as above, for the total);
+   - `statistics_differences`: each compared case whose total is not equal, with the three numbers of Prometheus and
+     of the engine, in the order total, read, peak. `null` means that one side has no statistics.
+
+A case list can also fail on its statistics. Then the message names the ids, and for the first 10 new ones it
+gives the query, the profile, the time, the dataset and the two totals. For example:
+
+```text
+frame at page size 17: statistics: 1 cases whose total_queryable_samples differs from Prometheus's that the
+"statistics" record of known_differences.json does not list: ['frame-map-ticks16']; 0 listed cases are now equal:
+{}. First new ones: frame-map-ticks16: 'rate(m[4s])' (server-default, instant at 4000 ms, dataset-3): Prometheus 48,
+engine 37. Run it again keeping the evidence: ...
+```
+
+The dataset name, here `dataset-3`, is the name of the dataset line in the `inputs.jsonl` of the capture and in the
+`requests.jsonl` of the replay.
 
 A failing test group gives the same command. Its evidence directory holds the files of its check.
 
 Each test of a test group or case list writes the counts `cases`, `failing` and `bit_differences` to its JUnit
-properties. Add `--junitxml FILE` to keep them.
+properties. A case list also writes `statistics_compared`, and `total_equal`, `read_equal` and `peak_equal`: the
+number of compared cases where each number of its sample statistics is equal. Add `--junitxml FILE` to keep them.
 
 ## Files
 
