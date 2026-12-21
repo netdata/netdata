@@ -60,7 +60,7 @@ modules:
             errors, quorum symptoms, and other RCA; the other Functions supply bounded policy and inventory gaps.
           Release contracts cover Pacific 16, Quincy 17, Reef 18, Squid 19, and Tentacle 20.
       supported_platforms:
-        include: [Linux]
+        include: []
         exclude: []
       multi_instance: true
       additional_permissions:
