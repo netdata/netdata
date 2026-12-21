@@ -21,7 +21,7 @@ pub(crate) fn open_cursor<'a, S: Series>(
     control: &Control,
     account: &'a QueryAccounting,
 ) -> Result<SeriesReader<CursorSource<S::Vector<'a>>>, StorageError> {
-    control.check()?;
+    control.check_now()?;
     if bounds.start_ms > bounds.end_ms {
         return Err(StorageError::Invalid("invalid stream bounds"));
     }
@@ -446,7 +446,7 @@ pub(crate) fn open_matrix_observed<'a, S: Series>(
     account: &'a QueryAccounting,
     initial: impl FnMut(SampleRef<'_>, &Row) -> Result<(), ExecutionError>,
 ) -> Result<Option<MatrixStream<CursorSource<S::Vector<'a>>>>, ExecutionError> {
-    control.check()?;
+    control.check_now()?;
     prime_matrix_observed(
         own_cursor(series, physical, control, account)?,
         physical,
@@ -605,7 +605,7 @@ pub(crate) fn open_window_cursor<'a, S: Series>(
     account: &'a QueryAccounting,
     initial: impl FnMut(SampleRef<'_>, &Row) -> Result<(), ExecutionError>,
 ) -> Result<Option<SeriesReader<CursorSource<S::Vector<'a>>>>, ExecutionError> {
-    control.check()?;
+    control.check_now()?;
     let cursor = own_cursor(series, bounds, control, account)?;
     let reader = prime_matrix_observed(cursor, bounds, initial_matrix, control, account, initial)?;
     Ok(reader.map(|matrix| {

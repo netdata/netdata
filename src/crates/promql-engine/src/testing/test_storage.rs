@@ -547,6 +547,9 @@ pub(crate) struct GeneratedSeries {
     pub fail_acquisition: Option<usize>,
     #[cfg(test)]
     pub fail_seek_ms: Option<i64>,
+    /// The deadline expires while this page loads; the provider itself does not report it.
+    #[cfg(test)]
+    pub expire_position: Option<usize>,
     pub failure_message: Option<&'static [u8]>,
     pub fail_open: bool,
     /// Terminal next fails after the opening interval has been consumed.
@@ -569,6 +572,8 @@ impl GeneratedSeries {
             fail_acquisition: None,
             #[cfg(test)]
             fail_seek_ms: None,
+            #[cfg(test)]
+            expire_position: None,
             failure_message: None,
             fail_open: false,
             fail_terminal: false,
@@ -1057,6 +1062,10 @@ impl SampleCursor for GeneratedCursor<'_> {
         if self.source.cancel_position == Some(position) {
             control.cancellation.cancel();
             control.check()?;
+        }
+        #[cfg(test)]
+        if self.source.expire_position == Some(position) {
+            crate::storage::clock_reads::expire_after(0);
         }
         let fail_page = self.source.fail_page == Some(self.pages)
             || self.source.fail_position == Some(position);

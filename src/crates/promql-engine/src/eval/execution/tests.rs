@@ -22148,3 +22148,204 @@ fn raw_sample_walks_amortize_deadline_clock_reads() {
         provider.assert_closed();
     }
 }
+const CLOCK_SHAPES: [&str; 10] = [
+    "counter_total",
+    "sum by (job) (rate(counter_total[2m]))",
+    "topk(3, counter_total)",
+    "quantile by (job) (0.5, counter_total)",
+    "counter_total * on(instance) group_left counter_total",
+    "count_values(\"v\", counter_total)",
+    "sort_desc(counter_total)",
+    "label_replace(counter_total, \"x\", \"$1\", \"instance\", \"(.*)\")",
+    "quantile_over_time(0.5, counter_total[10m])",
+    "sum(rate(counter_total[2m]))",
+];
+const CLOCK_RANGE: QueryRequest = QueryRequest::Range {
+    start_ms: 900_000,
+    end_ms: 1_800_000,
+    step_ms: 15_000,
+};
+fn far_deadline() -> Control {
+    Control {
+        deadline: Some(std::time::Instant::now() + std::time::Duration::from_secs(3600)),
+        ..Control::default()
+    }
+}
+fn deadline_interruption(error: &ExecutionError) -> bool {
+    matches!(
+        error,
+        ExecutionError::Evaluation(EvaluationError::Interrupted(Interrupted::Deadline))
+            | ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Interrupted(
+                Interrupted::Deadline
+            )))
+    )
+}
+/// Every reported figure except wall time.
+fn reported_figures(
+    report: &ExecutionReport<crate::model::result::CollectedResult>,
+) -> (String, String) {
+    let result = report.result.as_ref().expect("query succeeds");
+    let series: Vec<_> = result
+        .series
+        .iter()
+        .map(|series| {
+            let points: Vec<_> = series
+                .points
+                .iter()
+                .map(|point| (point.time_ms, float_bits(point)))
+                .collect();
+            let labels: Vec<_> = series
+                .labels
+                .0
+                .iter()
+                .map(|label| (&label.name[..], &label.value[..]))
+                .collect();
+            format!("{labels:?} {points:?}")
+        })
+        .collect();
+    let observed = &report.observations;
+    let figures = format!(
+        "{:?} {:?} {:?} {:?} {} {} {} {} {}",
+        observed.statistics.samples,
+        observed.memory,
+        observed.cancellation_references,
+        observed.temporary_storage,
+        observed.provider_calls,
+        observed.samples_fetched,
+        observed.work,
+        observed.output_samples,
+        observed.counter_overflowed,
+    );
+    (format!("{series:?} {:?}", result.scalar), figures)
+}
+#[test]
+fn deadline_clock_budget_keeps_figures_and_bounds_reads_per_check() {
+    use crate::storage::{CLOCK_CHECKS, clock_reads};
+    for expression in CLOCK_SHAPES {
+        let mut figures = Vec::new();
+        for deadline in [false, true] {
+            let engine = Engine::default();
+            let control = if deadline {
+                far_deadline()
+            } else {
+                Control::default()
+            };
+            let provider = FixtureProvider::new(2_000, 1024, 40);
+            let query = engine
+                .compile(expression.as_bytes(), options(false), &control)
+                .unwrap();
+            clock_reads::take_both();
+            let report = query.collect_reported(&provider, CLOCK_RANGE, &control);
+            let counts = clock_reads::counts();
+            figures.push(reported_figures(&report));
+            if deadline {
+                // Budgeted checks read the clock once per CLOCK_CHECKS, plus once after each scope entry.
+                assert!(
+                    counts.budgeted_reads
+                        <= counts.budgeted.div_ceil(u64::from(CLOCK_CHECKS)) + counts.scopes,
+                    "{expression}: {counts:?}"
+                );
+                let reads = counts.budgeted_reads + counts.unconditional;
+                assert!(
+                    counts.full() > 0 && reads * 8 <= counts.full(),
+                    "{expression}: {reads} clock reads for {counts:?}"
+                );
+            } else {
+                assert_eq!(counts.full(), 0, "{expression}");
+            }
+            drop(report);
+            drop(query);
+            provider.assert_closed();
+            engine.accounting.snapshot().assert_memory_released();
+        }
+        assert_eq!(figures[0], figures[1], "{expression}");
+    }
+}
+#[test]
+fn deadline_expiring_in_label_comparisons_is_noticed_within_the_clock_budget() {
+    use crate::storage::{CLOCK_CHECKS, clock_reads};
+    let expression = b"quantile by (job) (0.5, counter_total)";
+    let run = |expire: Option<u64>| {
+        let engine = Engine::default();
+        let control = far_deadline();
+        let provider = FixtureProvider::new(2_000, 1024, 40);
+        let query = engine
+            .compile(expression, options(false), &control)
+            .unwrap();
+        clock_reads::take_both();
+        if let Some(checks) = expire {
+            clock_reads::expire_after(checks);
+        }
+        let report = query.collect_reported(&provider, CLOCK_RANGE, &control);
+        let counts = clock_reads::counts();
+        let latency = clock_reads::notice_latency();
+        let deadline = report.result.as_ref().err().map(deadline_interruption);
+        drop(report);
+        drop(query);
+        provider.assert_closed();
+        engine.accounting.snapshot().assert_memory_released();
+        (counts, latency, deadline)
+    };
+    let (complete, _, failed) = run(None);
+    assert_eq!(failed, None);
+    // Most checks of this shape are per-label comparisons that the budget governs.
+    assert!(
+        complete.budgeted > 10 * complete.unconditional,
+        "{complete:?}"
+    );
+    let mut longest = 0;
+    for eighth in 1..8 {
+        let at = complete.full() * eighth / 8;
+        let (_, latency, deadline) = run(Some(at));
+        assert_eq!(deadline, Some(true), "expiry after {at} checks");
+        let latency = latency.unwrap();
+        assert!(
+            (1..=u64::from(CLOCK_CHECKS)).contains(&latency),
+            "expiry after {at} checks noticed after {latency}"
+        );
+        longest = longest.max(latency);
+    }
+    // The budget is in effect: some expiry waited for a budgeted read.
+    assert!(longest > 1);
+}
+#[test]
+fn deadline_expired_before_a_query_or_between_compile_and_execute_is_noticed_at_once() {
+    use crate::storage::clock_reads;
+    let engine = Engine::default();
+    let provider = FixtureProvider::new(2_000, 1024, 4);
+    let expired = Control {
+        deadline: Some(std::time::Instant::now()),
+        ..Control::default()
+    };
+    assert!(matches!(
+        engine.compile(
+            b"quantile by (job) (0.5, counter_total)",
+            options(false),
+            &expired
+        ),
+        Err(CompileError::Interrupted(Interrupted::Deadline))
+    ));
+    let control = far_deadline();
+    let query = engine
+        .compile(
+            b"quantile by (job) (0.5, counter_total)",
+            options(false),
+            &control,
+        )
+        .unwrap();
+    clock_reads::take_both();
+    clock_reads::expire_after(0);
+    let report = query.collect_reported(&provider, CLOCK_RANGE, &control);
+    assert!(
+        report.result.as_ref().is_err_and(deadline_interruption),
+        "{:?}",
+        report.result.as_ref().err()
+    );
+    // The entry's first full check read the clock.
+    assert_eq!(clock_reads::notice_latency(), Some(1));
+    assert_eq!(report.observations.samples_fetched, 0);
+    drop(report);
+    drop(query);
+    provider.assert_closed();
+    engine.accounting.snapshot().assert_memory_released();
+}

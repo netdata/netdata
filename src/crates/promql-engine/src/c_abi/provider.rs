@@ -238,7 +238,7 @@ impl Query<'_> {
         let Some(create) = table.temporary_create else {
             return Ok(None);
         };
-        control.check()?;
+        control.check_now()?;
         let mut handle = std::ptr::null_mut();
         let mut error = types::Bytes::default();
         let status = unsafe {
@@ -286,7 +286,7 @@ impl storage::TemporaryFloatBits for Temporary<'_> {
         control: &Control,
     ) -> Result<(), StorageError> {
         let len = self.range(offset, values.len())?;
-        control.check()?;
+        control.check_now()?;
         let provider = self.owner.provider;
         let mut transferred = 0;
         let mut error = types::Bytes::default();
@@ -320,7 +320,7 @@ impl storage::TemporaryFloatBits for Temporary<'_> {
         control: &Control,
     ) -> Result<(), StorageError> {
         let len = self.range(offset, values.len())?;
-        control.check()?;
+        control.check_now()?;
         let provider = self.owner.provider;
         let mut transferred = 0;
         let mut error = types::Bytes::default();
@@ -498,7 +498,7 @@ impl storage::QueryProvider for Query<'_> {
                 len: grouping.len() as u64,
             },
         };
-        control.check()?;
+        control.check_now()?;
         let mut handle = std::ptr::null_mut();
         let mut error = types::Bytes::default();
         let status = unsafe {

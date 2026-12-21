@@ -52,7 +52,8 @@ impl<'a> Row<'a> {
         debug_assert_eq!(self.samples_read.get(), 0);
         debug_assert_eq!(self.provider_calls.get(), 0);
         debug_assert_eq!(self.samples_fetched.get(), 0);
-        self.control.check()?;
+        // The row's point reads follow; a row shorter than a stride never reads the clock in `tick`.
+        self.control.check_now()?;
         Ok(())
     }
 

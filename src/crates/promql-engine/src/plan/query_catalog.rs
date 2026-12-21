@@ -128,7 +128,7 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
             sites.push(None);
         }
         for request in requests {
-            control.check()?;
+            control.check_now()?;
             account.provider_call();
             let Expr::Selector(selector) = &expression.arena[request.node].expression else {
                 unreachable!("selection site")
@@ -213,7 +213,7 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<SiteSelection<'q, Q>, EvaluationError> {
-        control.check()?;
+        control.check_now()?;
         account.provider_call();
         let selection = self
             .query
@@ -283,7 +283,7 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         let mut series = AccountedVec::new(account, MemoryKind::Workspace);
         let mut failure = None;
         loop {
-            if let Err(error) = control.check() {
+            if let Err(error) = control.check_now() {
                 return Err(ExpansionFailure {
                     error: error.into(),
                     annotations,

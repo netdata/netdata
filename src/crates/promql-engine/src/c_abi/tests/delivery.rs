@@ -391,22 +391,26 @@ fn wide_projected_rows_check_deadlines_by_stride_and_preserve_every_label() {
             ),
             types::OK
         );
-        let clocks = clock_reads::take();
+        let (clocks, checks) = clock_reads::take_both();
         // The input has one point per second, so each open-left window emits just that point.
         assert_eq!(
             *delivery.values.borrow(),
             [1, 2, 3, 4].map(|i| (1000 * i, types::VALUE_FLOAT, (i as f64).to_bits()))
         );
-        for owner in ["eval/execution/query/mod.rs", "c_abi/output.rs"] {
-            let reads: u64 = clocks
+        let owned = |sites: &clock_reads::Sites, owner: &str| -> u64 {
+            sites
                 .iter()
                 .filter(|((file, _), _)| file.ends_with(owner))
-                .map(|(_, reads)| reads)
-                .sum();
-            // Allow endpoint checks and the two stride boundaries per row.
+                .map(|(_, count)| count)
+                .sum()
+        };
+        for owner in ["eval/execution/query/mod.rs", "c_abi/output.rs"] {
+            let (reads, checked) = (owned(&clocks, owner), owned(&checks, owner));
+            // The owner still observes the deadline through full checks, which read the clock once
+            // per CLOCK_CHECKS; reads stay within endpoint checks and two stride boundaries per row.
             assert!(
-                reads > 0 && reads <= 4 * 8,
-                "{owner} used {reads} deadline reads"
+                checked > 0 && reads <= 4 * 8,
+                "{owner} made {checked} deadline checks and {reads} reads"
             );
         }
         assert_eq!(netdata_promql_report_release(report), types::OK);

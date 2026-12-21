@@ -110,8 +110,32 @@ pub(crate) struct ControlObservation {
     _cancellation: Cancellation,
     _reference: ReferenceLease,
 }
+/// Full checks per deadline clock read in `Control::check`. A read costs about 23 ns (vDSO); with one per
+/// check it took a median 25% and up to 70% of query time in an optimized build. At 64 the read costs
+/// about 0.35 ns per check, and 64 checks stay well inside the 1,024-item bound of `CONTROL_STRIDE`.
+pub(crate) const CLOCK_CHECKS: u32 = 64;
+/// The budget belongs to one thread and one control, so no check writes shared memory. A different
+/// control, or the same address with another deadline, reads the clock at its first check.
+#[derive(Clone, Copy)]
+struct ClockBudget {
+    control: usize,
+    deadline: Option<Instant>,
+    left: u32,
+}
+thread_local!(static CLOCK_BUDGET: std::cell::Cell<ClockBudget> = const {
+    std::cell::Cell::new(ClockBudget { control: 0, deadline: None, left: 0 })
+});
 impl Control {
+    /// Entering a query or call scope makes the next full check read the clock.
     pub(crate) fn observe(&self, account: &QueryAccounting) -> ControlObservation {
+        #[cfg(test)]
+        clock_reads::scope();
+        CLOCK_BUDGET.with(|budget| {
+            budget.set(ClockBudget {
+                left: 0,
+                ..budget.get()
+            })
+        });
         let cancellation = self.cancellation.clone();
         let reference = account.hold_cancellation_reference(cancellation.0.engine_owned());
         ControlObservation {
@@ -126,16 +150,65 @@ impl Control {
             Ok(())
         }
     }
+    /// Cancellation at every call; the deadline clock once per `CLOCK_CHECKS` full checks of this
+    /// control on this thread. Checks before blocking work use `check_now`.
     #[cfg_attr(test, track_caller)]
     pub fn check(&self) -> Result<(), Interrupted> {
         self.check_cancellation()?;
+        let Some(deadline) = self.deadline else {
+            return Ok(());
+        };
         #[cfg(test)]
-        let caller = std::panic::Location::caller();
-        if self.deadline.is_some_and(|deadline| {
-            #[cfg(test)]
-            clock_reads::observe(caller);
-            Instant::now() >= deadline
-        }) {
+        clock_reads::checked(std::panic::Location::caller(), false);
+        let control = std::ptr::from_ref(self) as usize;
+        let spent = CLOCK_BUDGET.with(|budget| {
+            let current = budget.get();
+            if current.left != 0 && current.control == control && current.deadline == Some(deadline)
+            {
+                budget.set(ClockBudget {
+                    left: current.left - 1,
+                    ..current
+                });
+                true
+            } else {
+                false
+            }
+        });
+        if spent {
+            return Ok(());
+        }
+        #[cfg(test)]
+        clock_reads::budget_read();
+        self.read_deadline(deadline)
+    }
+    /// A full check that reads the clock whatever the budget: before provider calls, pages, seeks,
+    /// rows and at stride boundaries, where the work until the next check may block or is long.
+    #[cfg_attr(test, track_caller)]
+    pub(crate) fn check_now(&self) -> Result<(), Interrupted> {
+        self.check_cancellation()?;
+        let Some(deadline) = self.deadline else {
+            return Ok(());
+        };
+        #[cfg(test)]
+        clock_reads::checked(std::panic::Location::caller(), true);
+        self.read_deadline(deadline)
+    }
+    /// An expired deadline leaves the budget empty, so every later full check reports it.
+    #[cfg_attr(test, track_caller)]
+    fn read_deadline(&self, deadline: Instant) -> Result<(), Interrupted> {
+        #[cfg(test)]
+        clock_reads::observe(std::panic::Location::caller());
+        let expired = Instant::now() >= deadline;
+        #[cfg(test)]
+        let expired = clock_reads::expired(expired);
+        CLOCK_BUDGET.with(|budget| {
+            budget.set(ClockBudget {
+                control: std::ptr::from_ref(self) as usize,
+                deadline: Some(deadline),
+                left: if expired { 0 } else { CLOCK_CHECKS - 1 },
+            })
+        });
+        if expired {
             return Err(Interrupted::Deadline);
         }
         Ok(())
@@ -166,7 +239,8 @@ impl Control {
         (status, remaining)
     }
 }
-/// Maximum items between deadline reads in a walk. Every item still checks cancellation.
+/// Maximum items between deadline reads in a walk. Every item still checks cancellation. A stride
+/// boundary reads the clock whatever the `CLOCK_CHECKS` budget.
 pub(crate) const CONTROL_STRIDE: u32 = 1024;
 /// Amortizes deadline reads over a page or a stable label row.
 pub(crate) struct ControlStride<'a> {
@@ -182,7 +256,7 @@ impl<'a> ControlStride<'a> {
         }
     }
     pub(crate) fn tick(&mut self) -> Result<(), Interrupted> {
-        self.tick_with(Control::check)
+        self.tick_with(Control::check_now)
     }
     fn tick_with(
         &mut self,
@@ -205,7 +279,7 @@ impl<'a> ControlStride<'a> {
         let left = remaining.get().saturating_sub(1);
         if left == 0 {
             remaining.set(CONTROL_STRIDE);
-            return control.check();
+            return control.check_now();
         }
         remaining.set(left);
         Ok(())
@@ -213,18 +287,107 @@ impl<'a> ControlStride<'a> {
 }
 #[cfg(test)]
 pub(crate) mod clock_reads {
-    use std::{cell::RefCell, collections::BTreeMap, panic::Location};
-    thread_local!(static READS: RefCell<BTreeMap<(&'static str, u32), u64>> = const {
-        RefCell::new(BTreeMap::new())
-    });
+    use std::{
+        cell::{Cell, RefCell},
+        collections::BTreeMap,
+        panic::Location,
+    };
+    /// Counts by call site (file, line).
+    pub(crate) type Sites = BTreeMap<(&'static str, u32), u64>;
+    thread_local!(static READS: RefCell<Sites> = const { RefCell::new(BTreeMap::new()) });
+    thread_local!(static CHECKS: RefCell<Sites> = const { RefCell::new(BTreeMap::new()) });
+    thread_local!(static COUNTS: Cell<Counts> = const { Cell::new(Counts::ZERO) });
+    thread_local!(static EXPIRY: Cell<(Option<u64>, Option<u64>)> = const { Cell::new((None, None)) });
+    /// Full checks with a deadline on this thread, by kind.
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub(crate) struct Counts {
+        /// `Control::check` calls with a deadline, and the ones among them that read the clock.
+        pub(crate) budgeted: u64,
+        pub(crate) budgeted_reads: u64,
+        /// `Control::check_now` calls with a deadline; each reads the clock.
+        pub(crate) unconditional: u64,
+        /// `Control::observe` calls: each may add one budgeted read.
+        pub(crate) scopes: u64,
+    }
+    impl Counts {
+        const ZERO: Self = Self {
+            budgeted: 0,
+            budgeted_reads: 0,
+            unconditional: 0,
+            scopes: 0,
+        };
+        pub(crate) fn full(&self) -> u64 {
+            self.budgeted + self.unconditional
+        }
+    }
+    fn count(change: impl FnOnce(&mut Counts)) {
+        COUNTS.with(|counts| {
+            let mut value = counts.get();
+            change(&mut value);
+            counts.set(value);
+        });
+    }
     pub(crate) fn observe(caller: &'static Location<'static>) {
         READS.with_borrow_mut(|reads| {
             *reads.entry((caller.file(), caller.line())).or_default() += 1
         });
     }
-    /// Deadline clock reads made by `Control::check` on this thread, by call site.
-    pub(crate) fn take() -> BTreeMap<(&'static str, u32), u64> {
-        READS.with_borrow_mut(std::mem::take)
+    pub(crate) fn checked(caller: &'static Location<'static>, unconditional: bool) {
+        CHECKS.with_borrow_mut(|checks| {
+            *checks.entry((caller.file(), caller.line())).or_default() += 1
+        });
+        count(|counts| {
+            if unconditional {
+                counts.unconditional += 1
+            } else {
+                counts.budgeted += 1
+            }
+        });
+    }
+    pub(crate) fn budget_read() {
+        count(|counts| counts.budgeted_reads += 1);
+    }
+    pub(crate) fn scope() {
+        count(|counts| counts.scopes += 1);
+    }
+    /// Clock reads of `check` and `check_now` on this thread, by call site; clears the counts.
+    pub(crate) fn take() -> Sites {
+        take_both().0
+    }
+    /// Reads and full checks with a deadline since the last take, by call site, and their counts.
+    pub(crate) fn take_both() -> (Sites, Sites) {
+        COUNTS.with(|counts| counts.set(Counts::ZERO));
+        (
+            READS.with_borrow_mut(std::mem::take),
+            CHECKS.with_borrow_mut(std::mem::take),
+        )
+    }
+    pub(crate) fn counts() -> Counts {
+        COUNTS.with(Cell::get)
+    }
+    /// The deadline counts as expired for every full check after the next `checks` full checks on
+    /// this thread; a clock read then reports it as the real clock would.
+    pub(crate) fn expire_after(checks: u64) {
+        let now = counts().full();
+        EXPIRY.with(|expiry| expiry.set((Some(now + checks), None)));
+    }
+    pub(crate) fn expired(real: bool) -> bool {
+        let full = counts().full();
+        EXPIRY.with(|expiry| {
+            let (at, noticed) = expiry.get();
+            let simulated = at.is_some_and(|at| full > at);
+            if simulated && noticed.is_none() {
+                expiry.set((at, Some(full)));
+            }
+            real || simulated
+        })
+    }
+    /// Full checks from the simulated expiry through the one that reported it, then clears the hook.
+    pub(crate) fn notice_latency() -> Option<u64> {
+        EXPIRY.with(|expiry| {
+            let (at, noticed) = expiry.replace((None, None));
+            Some(noticed? - at?)
+        })
     }
 }
 #[derive(Debug, Eq, PartialEq)]
@@ -1791,7 +1954,7 @@ fn walk_observed_inner<S: Series, E: From<StorageError> + From<Interrupted>>(
     mut visit: impl for<'a> FnMut(SampleRef<'a>, CursorOrigin, i64) -> Result<CursorAction, E>,
 ) -> Result<std::ops::ControlFlow<()>, E> {
     let _control_observation = control.observe(account);
-    control.check()?;
+    control.check_now()?;
     account.provider_call();
     let cursor = series
         .cursor(bounds, control)
@@ -1811,7 +1974,7 @@ fn walk_observed_inner<S: Series, E: From<StorageError> + From<Interrupted>>(
     let mut first = true;
     loop {
         if let Some(target) = seek.take() {
-            control.check()?;
+            control.check_now()?;
             account.provider_call();
             let outcome = cursor
                 .value
@@ -1821,7 +1984,7 @@ fn walk_observed_inner<S: Series, E: From<StorageError> + From<Interrupted>>(
             outcome?;
             walk.after_seek(target);
         }
-        control.check()?;
+        control.check_now()?;
         account.provider_call();
         let mut resources = cursor.value.resources();
         let page = match cursor
@@ -2862,5 +3025,182 @@ mod tests {
             0
         );
         assert!(account.snapshot().memory[MemoryKind::Workspace as usize].peak > 0);
+    }
+
+    #[test]
+    fn clock_budget_reads_once_per_budget_and_cancellation_at_every_check() {
+        let far = Instant::now() + Duration::from_secs(3600);
+        let control = Control {
+            deadline: Some(far),
+            ..Control::default()
+        };
+        clock_reads::take_both();
+        for _ in 0..1000 {
+            control.check().unwrap();
+        }
+        let counts = clock_reads::counts();
+        assert_eq!(counts.budgeted, 1000);
+        assert_eq!(
+            counts.budgeted_reads,
+            1000_u64.div_ceil(u64::from(CLOCK_CHECKS))
+        );
+        // An unconditional read refills the budget: the next CLOCK_CHECKS - 1 checks skip the clock.
+        control.check_now().unwrap();
+        clock_reads::take_both();
+        for _ in 1..CLOCK_CHECKS {
+            control.check().unwrap();
+        }
+        assert_eq!(clock_reads::counts().budgeted_reads, 0);
+        control.check().unwrap();
+        assert_eq!(clock_reads::counts().budgeted_reads, 1);
+        // Entering a scope makes the next check read the clock.
+        let engine = EngineAccounting::default();
+        let account = engine.query();
+        let observation = control.observe(&account);
+        clock_reads::take_both();
+        control.check().unwrap();
+        assert_eq!(clock_reads::counts().budgeted_reads, 1);
+        // Another control on this thread does not spend this one's budget: it reads at its first check.
+        let other = Control {
+            deadline: Some(far),
+            ..Control::default()
+        };
+        other.check().unwrap();
+        assert_eq!(clock_reads::counts().budgeted_reads, 2);
+        // Cancellation is observed at the very next check, with budget left.
+        other.check().unwrap();
+        other.cancellation.cancel();
+        assert_eq!(other.check(), Err(Interrupted::Cancelled));
+        assert_eq!(clock_reads::counts().budgeted_reads, 2);
+        drop(observation);
+        account.snapshot().assert_memory_released();
+    }
+
+    #[test]
+    fn clock_budget_notices_expiry_within_the_budget_and_then_at_every_check() {
+        let mut control = Control {
+            deadline: Some(Instant::now() + Duration::from_secs(3600)),
+            ..Control::default()
+        };
+        for _ in 0..10 {
+            control.check().unwrap();
+        }
+        clock_reads::expire_after(0);
+        let mut checks = 0;
+        while control.check().is_ok() {
+            checks += 1;
+            assert!(checks <= CLOCK_CHECKS, "deadline not noticed");
+        }
+        // Once seen, every later check reports it.
+        for _ in 0..3 {
+            assert_eq!(control.check(), Err(Interrupted::Deadline));
+        }
+        let latency = clock_reads::notice_latency().unwrap();
+        // The budget left after ten checks; a full budget would be CLOCK_CHECKS.
+        assert_eq!(latency, u64::from(CLOCK_CHECKS) - 9);
+        assert!(latency <= u64::from(CLOCK_CHECKS));
+        // An expired deadline is noticed at the first check: a new deadline on the same control, and a
+        // new control, both read the clock whatever budget this thread holds.
+        let mut fresh = Control {
+            deadline: Some(Instant::now() + Duration::from_secs(3600)),
+            ..Control::default()
+        };
+        fresh.check().unwrap();
+        fresh.deadline = Some(Instant::now() - Duration::from_millis(1));
+        assert_eq!(fresh.check(), Err(Interrupted::Deadline));
+        control.deadline = Some(Instant::now());
+        assert_eq!(control.check(), Err(Interrupted::Deadline));
+        let expired = Control {
+            deadline: Some(Instant::now()),
+            ..Control::default()
+        };
+        assert_eq!(expired.check(), Err(Interrupted::Deadline));
+    }
+
+    #[test]
+    fn deadline_expiring_in_a_page_load_stops_the_walk_at_the_next_page() {
+        use crate::testing::test_storage::{GeneratedSeries, counter};
+        let engine = EngineAccounting::default();
+        let account = engine.query();
+        let control = Control {
+            deadline: Some(Instant::now() + Duration::from_secs(3600)),
+            ..Control::default()
+        };
+        let mut source = GeneratedSeries::new(16 * 200, 16, counter);
+        source.expire_position = Some(3);
+        let bounds = TimeBounds {
+            start_ms: 1000,
+            end_ms: 16 * 200 * 1000,
+        };
+        let mut visited = 0;
+        let result = scan(&source, bounds, &control, &account, |_| {
+            visited += 1;
+            Ok(())
+        });
+        assert_eq!(
+            result,
+            Err(StorageError::Interrupted(Interrupted::Deadline))
+        );
+        // Pages 0 to 3 load; the unconditional check before page 4 sees the expiry.
+        assert_eq!(source.counters.next_calls.load(Ordering::Relaxed), 4);
+        assert_eq!(visited, 4 * 16);
+        clock_reads::notice_latency().unwrap();
+        account.snapshot().assert_memory_released();
+    }
+
+    #[test]
+    fn deadline_expiring_in_a_long_page_stops_the_walk_at_the_stride() {
+        use crate::testing::test_storage::{GeneratedSeries, counter};
+        let engine = EngineAccounting::default();
+        let account = engine.query();
+        let control = Control {
+            deadline: Some(Instant::now() + Duration::from_secs(3600)),
+            ..Control::default()
+        };
+        let size = 4 * CONTROL_STRIDE as usize;
+        let mut source = GeneratedSeries::new(size, size, counter);
+        source.expire_position = Some(0);
+        let bounds = TimeBounds {
+            start_ms: 1000,
+            end_ms: size as i64 * 1000,
+        };
+        let mut visited = 0;
+        let result = scan(&source, bounds, &control, &account, |_| {
+            visited += 1;
+            Ok(())
+        });
+        assert_eq!(
+            result,
+            Err(StorageError::Interrupted(Interrupted::Deadline))
+        );
+        // Per-sample ticks check only cancellation; the stride boundary reads the clock.
+        assert_eq!(visited, CONTROL_STRIDE as usize - 1);
+        assert_eq!(clock_reads::notice_latency(), Some(1));
+        account.snapshot().assert_memory_released();
+    }
+
+    #[test]
+    fn deadline_expiring_in_a_row_is_noticed_at_its_stride() {
+        use crate::model::point::Row;
+        let engine = EngineAccounting::default();
+        let account = engine.query();
+        let control = Control {
+            deadline: Some(Instant::now() + Duration::from_secs(3600)),
+            ..Control::default()
+        };
+        {
+            let row = Row::new(&control, &account);
+            row.begin().unwrap();
+            clock_reads::expire_after(0);
+            let mut ticks = 0;
+            while row.tick().is_ok() {
+                ticks += 1;
+                assert!(ticks < CONTROL_STRIDE, "deadline not noticed");
+            }
+            assert_eq!(ticks, CONTROL_STRIDE - 1);
+            assert_eq!(clock_reads::notice_latency(), Some(1));
+            row.end();
+        }
+        account.snapshot().assert_memory_released();
     }
 }

@@ -36,14 +36,14 @@ fn enumerate(
     let mut stopped = false;
     let mut row = 0_u64;
     let selected_result = (|| -> Result<(), ExecutionError> {
-        control.check()?;
+        control.check_now()?;
         account.provider_call();
         let query = provider
             .open(bounds, control)
             .map_err(|error| error.accounted(account))?;
         let query = ObservedQuery::new(query, account);
         for index in 0..selectors.len().max(1) {
-            control.check()?;
+            control.check_now()?;
             let selector = selectors.get(index).copied();
             let matchers = selector.map_or(&[][..], |value| value.matchers());
             account.provider_call();
@@ -57,7 +57,7 @@ fn enumerate(
                 control,
             )?;
             let failure = loop {
-                control.check()?;
+                control.check_now()?;
                 account.provider_call();
                 match selected.next(control) {
                     Ok(Some(series)) => {
