@@ -21,14 +21,14 @@ func TestRouteCacheScenarios(t *testing.T) {
 				a := metrix.SeriesIdentity{ID: "a", Hash64: 1}
 				b := metrix.SeriesIdentity{ID: "b", Hash64: 1}
 
-				cache.Store(a, 1, 1, []routeBinding{{ChartID: "ca"}})
-				cache.Store(b, 1, 1, nil) // negative-cache entry
+				cache.Store(a, metrix.FlattenRoleNone, 1, 1, []routeBinding{{ChartID: "ca"}})
+				cache.Store(b, metrix.FlattenRoleNone, 1, 1, nil) // negative-cache entry
 
-				routesA, ok := cache.Lookup(a, 1, 1)
+				routesA, ok := cache.Lookup(a, metrix.FlattenRoleNone, 1, 1)
 				assert.True(t, ok)
 				assert.Equal(t, "ca", routesA[0].ChartID)
 
-				routesB, ok := cache.Lookup(b, 1, 1)
+				routesB, ok := cache.Lookup(b, metrix.FlattenRoleNone, 1, 1)
 				assert.True(t, ok)
 				assert.Empty(t, routesB)
 			},
@@ -41,21 +41,21 @@ func TestRouteCacheScenarios(t *testing.T) {
 				b := metrix.SeriesIdentity{ID: "b", Hash64: 11}
 				c := metrix.SeriesIdentity{ID: "c", Hash64: 12}
 
-				cache.Store(a, 1, 1, []routeBinding{{ChartID: "ca"}})
-				cache.Store(b, 1, 1, []routeBinding{{ChartID: "cb"}})
-				cache.Store(c, 1, 1, nil)
+				cache.Store(a, metrix.FlattenRoleNone, 1, 1, []routeBinding{{ChartID: "ca"}})
+				cache.Store(b, metrix.FlattenRoleNone, 1, 1, []routeBinding{{ChartID: "cb"}})
+				cache.Store(c, metrix.FlattenRoleNone, 1, 1, nil)
 
 				cache.MarkSeenIfPresent(a, 2)
 				cache.MarkSeenIfPresent(c, 2)
 				cache.RetainSeen(2)
 
-				_, ok := cache.Lookup(a, 1, 2)
+				_, ok := cache.Lookup(a, metrix.FlattenRoleNone, 1, 2)
 				assert.True(t, ok)
 
-				_, ok = cache.Lookup(b, 1, 2)
+				_, ok = cache.Lookup(b, metrix.FlattenRoleNone, 1, 2)
 				assert.False(t, ok)
 
-				_, ok = cache.Lookup(c, 1, 2)
+				_, ok = cache.Lookup(c, metrix.FlattenRoleNone, 1, 2)
 				assert.True(t, ok)
 			},
 		},
@@ -64,9 +64,9 @@ func TestRouteCacheScenarios(t *testing.T) {
 				cache := newRouteCache()
 				id := metrix.SeriesIdentity{ID: "a", Hash64: 1}
 
-				cache.Store(id, 1, 1, []routeBinding{{ChartID: "ca"}})
+				cache.Store(id, metrix.FlattenRoleNone, 1, 1, []routeBinding{{ChartID: "ca"}})
 
-				_, ok := cache.Lookup(id, 2, 2)
+				_, ok := cache.Lookup(id, metrix.FlattenRoleNone, 2, 2)
 				assert.False(t, ok)
 			},
 		},

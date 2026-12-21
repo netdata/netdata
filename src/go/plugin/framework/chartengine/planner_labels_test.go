@@ -29,7 +29,7 @@ func TestChartLabelAccumulatorIntersectsLabels(t *testing.T) {
 					collectJobLabel:  "mysql-local",
 					"env":            "prod",
 					"instance":       "db1",
-					"mode":           "write",
+					"mode":           "read",
 					"region":         "us",
 					"selector_fixed": "x",
 				},
@@ -61,6 +61,7 @@ func TestChartLabelAccumulatorIntersectsLabels(t *testing.T) {
 					Mode: program.PromotionModeAutoIntersection,
 					Exclusions: program.LabelExclusions{
 						SelectorConstrainedKeys: []string{"selector_fixed"},
+						DimensionKeyLabels:      []string{"mode"},
 					},
 				},
 			}
@@ -69,8 +70,7 @@ func TestChartLabelAccumulatorIntersectsLabels(t *testing.T) {
 			require.NotNil(t, acc)
 
 			for _, labels := range tc.observed {
-				err := acc.observe(sortedLabelView(labels), "mode", "")
-				require.NoError(t, err)
+				acc.observe(sortedLabelView(labels), "")
 			}
 
 			got := acc.materialize()
@@ -131,7 +131,7 @@ func TestChartLabelAccumulatorIntersectsEmptyLabelSet(t *testing.T) {
 			acc := newChartLabelAccumulator(compileChartLabelPolicy(chart))
 
 			for _, labels := range tc.observed {
-				require.NoError(t, acc.observe(sortedLabelView(labels), "", ""))
+				acc.observe(sortedLabelView(labels), "")
 			}
 
 			assert.Empty(t, acc.materialize())
@@ -165,7 +165,7 @@ func TestChartLabelAccumulatorOptionalIdentityLabels(t *testing.T) {
 				Labels:   program.LabelPolicy{Mode: program.PromotionModeAutoIntersection},
 			}
 			acc := newChartLabelAccumulator(compileChartLabelPolicy(chart))
-			require.NoError(t, acc.observe(sortedLabelView(tc.labels), "", ""))
+			acc.observe(sortedLabelView(tc.labels), "")
 			assert.Equal(t, tc.want, acc.materialize())
 		})
 	}
@@ -179,12 +179,12 @@ func TestChartLabelAccumulatorExplicitEmptyKeepsIdentityOnly(t *testing.T) {
 		Labels: program.LabelPolicy{Mode: program.PromotionModeExplicitIntersection},
 	}
 	acc := newChartLabelAccumulator(compileChartLabelPolicy(chart))
-	require.NoError(t, acc.observe(sortedLabelView(map[string]string{
+	acc.observe(sortedLabelView(map[string]string{
 		collectJobLabel: "service-local",
 		"instance":      "node-1",
 		"owner":         "owner-a",
 		"region":        "region-a",
-	}), "", ""))
+	}), "")
 
 	assert.Equal(t, map[string]string{"instance": "node-1"}, acc.materialize())
 }

@@ -145,13 +145,13 @@ a *leaf* is the innermost family that holds charts.
   stamped by `src/go/plugin/framework/chartemit/`), `_collect_plugin` or `_collect_module`
   (added by the agent in `rrdset_update_permanent_labels`, `src/database/rrdset-index-id.c`). A label whose value
   always equals another label's value is dead.
-- **Identity is not promotion.** `instances.by_labels` labels are always on the chart; listing them in
-  `label_promotion` is noise. When the attached set is the wanted set, omit `label_promotion`; list labels only to
-  promote a strict subset, or `[]` to promote none. Promotion keeps a label only while every series routed to the
-  chart carries the same value for it (`./SKILL.md#chart-label-identity`), which matters when several readings share
-  one chart. The label flattening adds to a family member (`measure_field`, `le`, `quantile`, a StateSet's state key)
-  is never promoted (only `instances.by_labels` attaches it), so a chart of one MeasureSet field needs no
-  `label_promotion` (`src/go/plugin/framework/chartengine/README.md#chart-label-intersection`).
+- **Choose identity first.** Keep `instances.by_labels` and `instances.optional_by_labels` out of promotion lists.
+  Required and present, nonblank optional labels already appear on the chart. Each participating key affects chart
+  IDs and can split a chart into multiple instances (`./SKILL.md#chart-label-identity`).
+- **Promote shared metadata.** Omit `label_promotion` for all eligible labels common to every contributor, list a
+  strict subset to narrow it, or use `[]` for identity alone. Only identity can attach a flattened member label
+  (`measure_field`, `le`, `quantile`, or a StateSet's state key). A chart of one MeasureSet field needs no override
+  (`src/go/plugin/framework/chartengine/README.md#chart-label-intersection`).
 - **Document the set.** `metadata.yaml` documents the attached labels per scope
   (`.agents/skills/collectors-metadata-yaml/metrics.md`). Export the key lists from the collector and tie them to the
   code and the documentation with tests (`measurement.ResourceLabelKeys` and `TestMetadataDocumentsChartLabels` in

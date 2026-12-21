@@ -75,8 +75,10 @@ func TestBuildPlanExcludesFlattenedMemberLabelsFromPromotion(t *testing.T) {
 	tests := map[string]struct {
 		labelPromotion string
 		contextLimit   bool
+		genericReader  bool
 	}{
-		"automatic promotion": {},
+		"automatic promotion":                     {},
+		"automatic promotion with generic reader": {genericReader: true},
 		"automatic promotion with deferred labels": {
 			contextLimit: true,
 		},
@@ -145,7 +147,11 @@ func TestBuildPlanExcludesFlattenedMemberLabelsFromPromotion(t *testing.T) {
 			}
 			chartLabels := make(map[string]map[string]string)
 			plan := func() map[string]map[string]string {
-				plan, err := buildPlan(engine, store.Read(metrix.ReadFlatten()))
+				reader := store.Read(metrix.ReadFlatten())
+				if tc.genericReader {
+					reader = genericMutableLabelReader{Reader: reader}
+				}
+				plan, err := buildPlan(engine, reader)
 				require.NoError(t, err)
 				for _, action := range plan.Actions {
 					switch action := action.(type) {
@@ -190,4 +196,180 @@ func TestBuildPlanExcludesFlattenedMemberLabelsFromPromotion(t *testing.T) {
 				"membership replay")
 		})
 	}
+}
+
+// The scalar and the MeasureSet field have the same visible name, labels and
+// series ID. Only the field's flatten role makes measure_field ineligible.
+func TestBuildPlanFlattenRoleChange(t *testing.T) {
+	const template = `version: v1
+groups:
+  - family: Service
+    metrics: [anchor, usage_used]
+    charts:
+      - id: usage
+        title: Usage
+        context: usage
+        units: bytes
+        instances:
+          by_labels: %s
+%s        dimensions:
+          - selector: usage_used
+            name: used
+          - selector: anchor
+            name: anchor
+`
+	tests := map[string]struct {
+		byLabels string
+		extra    string
+		chartID  string
+		anchor   bool
+		deferred bool
+		identity bool
+	}{
+		"automatic": {
+			byLabels: "[instance]",
+			chartID:  "usage_a",
+		},
+		"explicit with matching prefix": {
+			byLabels: "[instance]",
+			extra:    "        label_promotion: [measure_field]\n",
+			chartID:  "usage_a",
+			anchor:   true,
+		},
+		"deferred admission": {
+			byLabels: "[instance]",
+			chartID:  "usage_a",
+			deferred: true,
+		},
+		"required identity": {
+			byLabels: "[instance, measure_field]",
+			chartID:  "usage_a_used",
+			identity: true,
+		},
+		"optional identity": {
+			byLabels: "[instance]",
+			extra:    "          optional_by_labels: [measure_field]\n",
+			chartID:  "usage_a_measure_field_used",
+			identity: true,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			opts := []Option{WithRuntimeStore(nil)}
+			if tc.deferred {
+				limit := 100
+				opts = append(opts, WithEnginePolicy(EnginePolicy{MaxOutputSeriesPerContext: &limit}))
+			}
+			engine, err := New(opts...)
+			require.NoError(t, err)
+			require.NoError(t, engine.LoadYAML(fmt.Appendf(nil, template, tc.byLabels, tc.extra), 1))
+
+			store := metrix.NewCollectorStore(metrix.WithExpireAfterSuccessCycles(1))
+			cycle := mustCycleController(t, store)
+			meter := store.Write().SnapshotMeter("")
+			anchor := meter.Gauge("anchor")
+			scalar := meter.Gauge("usage_used")
+			usage := meter.MeasureSetGauge("usage", metrix.WithMeasureSetFields(metrix.MeasureFieldSpec{Name: "used"}))
+			instance := metrix.Label{Key: "instance", Value: "a"}
+			labels := meter.LabelSet(instance, metrix.Label{Key: metrix.MeasureSetFieldLabel, Value: "used"})
+			plan := func(flat bool, wantScans int) Plan {
+				t.Helper()
+				cycle.BeginCycle()
+				if tc.anchor {
+					// Sorted before usage_used, so changing only the latter requires replay.
+					anchor.Observe(1, labels)
+				}
+				if flat {
+					usage.ObservePoint(metrix.MeasureSetPoint{Values: []metrix.SampleValue{10}}, meter.LabelSet(instance))
+				} else {
+					scalar.Observe(9, labels)
+				}
+				require.NoError(t, cycle.CommitCycleSuccess())
+				reader := newCountingMutableLabelReader(t, store.Read(metrix.ReadRaw(), metrix.ReadFlatten()))
+				p, err := buildPlan(engine, reader)
+				require.NoError(t, err)
+				assert.Equal(t, wantScans, reader.iterations)
+				return p
+			}
+
+			wantLabels := func(flat bool) map[string]string {
+				out := map[string]string{"instance": "a"}
+				if !flat || tc.identity {
+					out[metrix.MeasureSetFieldLabel] = "used"
+				}
+				return out
+			}
+			initialScans := 1
+			if tc.deferred {
+				initialScans = 2
+			}
+			create := findCreateChartAction(plan(true, initialScans))
+			require.NotNil(t, create)
+			assert.Equal(t, tc.chartID, create.ChartID)
+			assert.Equal(t, wantLabels(true), create.Labels)
+			changedScans := 1
+			if tc.anchor {
+				changedScans = 2
+			}
+			for _, flat := range []bool{false, true} {
+				changed := plan(flat, changedScans)
+				if tc.identity {
+					assert.Equal(t, []ActionKind{ActionUpdateChart}, actionKinds(changed.Actions))
+				} else {
+					assert.Equal(t, []ActionKind{ActionUpdateChartLabels, ActionUpdateChart}, actionKinds(changed.Actions))
+					update := findUpdateChartLabelsAction(changed)
+					if assert.NotNil(t, update) {
+						assert.Equal(t, tc.chartID, update.ChartID)
+						assert.Equal(t, wantLabels(flat), update.Labels)
+					}
+				}
+				assert.Equal(t, []ActionKind{ActionUpdateChart}, actionKinds(plan(flat, 1).Actions))
+			}
+		})
+	}
+}
+
+// Both readers expose status{quantile="0.5",status="ready"}. The label
+// naming the dimension and the label eligible for promotion trade places.
+func TestBuildPlanInferredDimensionFollowsFlattenRole(t *testing.T) {
+	const template = `version: v1
+groups:
+  - family: Service
+    metrics: [status]
+    charts:
+      - id: service
+        title: Service
+        context: service
+        units: value
+        dimensions:
+          - selector: status
+`
+	engine, err := New(WithRuntimeStore(nil))
+	require.NoError(t, err)
+	require.NoError(t, engine.LoadYAML([]byte(template), 1))
+	states := flattenedSnapshotReader(t, func(m metrix.SnapshotMeter) {
+		m.StateSet("status", metrix.WithStateSetStates("ready"), metrix.WithStateSetMode(metrix.ModeEnum)).
+			ObserveStateSet(metrix.StateSetPoint{States: map[string]bool{"ready": true}},
+				m.LabelSet(metrix.Label{Key: "quantile", Value: "0.5"}))
+	})
+	summary := flattenedSnapshotReader(t, func(m metrix.SnapshotMeter) {
+		m.Summary("status", metrix.WithSummaryQuantiles(0.5)).ObservePoint(metrix.SummaryPoint{
+			Count:     1,
+			Sum:       1,
+			Quantiles: []metrix.QuantilePoint{{Quantile: 0.5, Value: 1}},
+		}, m.LabelSet(metrix.Label{Key: "status", Value: "ready"}))
+	})
+	check := func(reader metrix.Reader, dimension string, labels map[string]string) {
+		t.Helper()
+		attempt, err := engine.PreparePlan(reader)
+		require.NoError(t, err)
+		defer attempt.Abort() // Keep route discovery, but materialize each chart from scratch.
+		assert.Equal(t, dimension, findOnlyCreateDimension(t, attempt.Plan()).Name)
+		chart := findCreateChartAction(attempt.Plan())
+		require.NotNil(t, chart)
+		assert.Equal(t, labels, chart.Labels)
+	}
+	check(states, "ready", map[string]string{"quantile": "0.5"})
+	check(summary, "0.5", map[string]string{"status": "ready"})
+	check(states, "ready", map[string]string{"quantile": "0.5"})
 }

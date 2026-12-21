@@ -60,26 +60,20 @@ func BenchmarkChartLabelAccumulatorObserveEmpty(b *testing.B) {
 			policy := compileChartLabelPolicy(tc.chart)
 			populated := sortedLabelView(tc.populated)
 			probe := newChartLabelAccumulator(policy)
-			if err := probe.observe(populated, "", ""); err != nil {
-				b.Fatal(err)
-			}
+			probe.observe(populated, "")
 			if len(probe.selected) != tc.wantSelected {
 				b.Fatalf("prepopulate selected: got %d entries, want %d", len(probe.selected), tc.wantSelected)
 			}
-			if len(probe.instanceKeys) != tc.wantInstanceKeys {
-				b.Fatalf("prepopulate instance keys: got %d entries, want %d", len(probe.instanceKeys), tc.wantInstanceKeys)
+			if len(probe.instance) != tc.wantInstanceKeys {
+				b.Fatalf("prepopulate instance keys: got %d entries, want %d", len(probe.instance), tc.wantInstanceKeys)
 			}
 
 			acc := newChartLabelAccumulator(policy)
 			b.ReportAllocs()
 			for b.Loop() {
 				acc.reset()
-				if err := acc.observe(populated, "", ""); err != nil {
-					b.Fatal(err)
-				}
-				if err := acc.observe(empty, "", ""); err != nil {
-					b.Fatal(err)
-				}
+				acc.observe(populated, "")
+				acc.observe(empty, "")
 			}
 			benchmarkChartLabelAccumulatorSink = acc
 		})
