@@ -94,7 +94,8 @@ fn modifier_fields(
     json!({
         "OriginalOffset": modifiers.original_offset,
         "OriginalOffsetExpr": reference(modifiers.original_offset_expression),
-        "Offset": modifiers.offset,
+        // Go's engine sets Offset when it prepares a query (engine.go:4737-4744); the parser leaves it 0.
+        "Offset": 0,
         "Timestamp": modifiers.timestamp,
         "StartOrEnd": modifiers.start_or_end.map_or(0, |kind| kind as u32),
     })

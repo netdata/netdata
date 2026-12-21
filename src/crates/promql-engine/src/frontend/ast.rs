@@ -149,14 +149,6 @@ pub struct VectorMatching {
 pub struct SelectorModifiers {
     pub original_offset: i64,
     pub original_offset_expression: Option<NodeId>,
-    #[cfg_attr(
-        not(any(test, feature = "fixtures")),
-        expect(
-            dead_code,
-            reason = "Go's parse-time Offset: never set, so 0; only the frontend helper's AST dump reads it"
-        )
-    )]
-    pub offset: i64,
     pub timestamp: Option<i64>,
     pub start_or_end: Option<TokenKind>,
 }

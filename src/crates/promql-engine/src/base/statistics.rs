@@ -9,6 +9,7 @@ use std::time::Duration;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Timings {
     pub eval_total_time: Duration,
+    /// Prometheus times its result sort here; the engine sorts no result, so this stays zero.
     pub result_sort_time: Duration,
     pub query_preparation_time: Duration,
     pub inner_eval_time: Duration,
@@ -85,21 +86,15 @@ impl<'a> PrimaryProgress<'a> {
 #[repr(usize)]
 pub(crate) enum Phase {
     Evaluation,
-    #[expect(
-        dead_code,
-        reason = "indexes result_sort_time of the C timings; no evaluation path times a result sort"
-    )]
-    Sort,
     Preparation,
     Inner,
     Execution,
 }
-pub(crate) const PHASES: usize = 5;
+pub(crate) const PHASES: usize = 4;
 impl Timings {
     pub(crate) fn add(&mut self, phase: Phase, elapsed: Duration) {
         let field = match phase {
             Phase::Evaluation => &mut self.eval_total_time,
-            Phase::Sort => &mut self.result_sort_time,
             Phase::Preparation => &mut self.query_preparation_time,
             Phase::Inner => &mut self.inner_eval_time,
             Phase::Execution => &mut self.exec_total_time,
