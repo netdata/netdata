@@ -10083,6 +10083,146 @@ fn label_calls_keep_the_reserved_labels_that_a_label_call_wrote() {
     engine.accounting.snapshot().assert_memory_released();
 }
 
+/// The rows of `answer`, sorted, as `name=value` labels and float bits.
+fn labelled_rows(answer: &CollectedResult) -> Vec<(Vec<String>, Vec<(i64, u64)>)> {
+    let mut rows: Vec<_> = answer
+        .series
+        .iter()
+        .map(|series| {
+            let labels = series
+                .labels
+                .0
+                .iter()
+                .map(|label| {
+                    format!(
+                        "{}={}",
+                        String::from_utf8_lossy(&label.name),
+                        String::from_utf8_lossy(&label.value)
+                    )
+                })
+                .collect();
+            (labels, floats(series))
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+fn expected_rows(rows: &[(&[&str], &[(i64, u64)])]) -> Vec<(Vec<String>, Vec<(i64, u64)>)> {
+    rows.iter()
+        .map(|(labels, points)| {
+            (
+                labels.iter().map(|label| label.to_string()).collect(),
+                points.to_vec(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn histogram_functions_keep_a_type_that_a_label_call_wrote() {
+    // Without delayed removal Go's histogram_count, _sum, _avg, _stddev and _stdvar drop only
+    // the name (functions.go 2044-2048): a type that a label call wrote after an earlier drop
+    // reaches the consumers of their labels. With delayed removal the final cleanup drops it.
+    // h{__type__="histogram",instance="0"|"1"} holds histograms of count 1, 2, 3 and sum 2, 4,
+    // 6 at 1s to 3s. Expected values: Prometheus v0.315.0 through the oracle.
+    fn native(index: usize) -> Sample {
+        Sample {
+            time_ms: (index as i64 + 1) * 1000,
+            start_time_ms: 0,
+            value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+                count: index as f64 + 1.0,
+                sum: (index as f64 + 1.0) * 2.0,
+                ..Default::default()
+            }),
+        }
+    }
+    const TWO: u64 = 0x4000_0000_0000_0000;
+    const MINUS_SIX: u64 = 0xc018_0000_0000_0000;
+    let written = r#"label_replace(h * 2, "__type__", "gauge", "", "")"#;
+    let instant = QueryRequest::Instant { time_ms: 3000 };
+    type Rows = &'static [(&'static [&'static str], &'static [(i64, u64)])];
+    let cases: [(String, QueryRequest, Rows, Rows); 4] = [
+        (
+            format!("count by(__type__)(histogram_count({written}))"),
+            instant,
+            &[(&["__type__=gauge"], &[(3000, TWO)])],
+            &[(&[], &[(3000, TWO)])],
+        ),
+        (
+            r#"topk(5, histogram_sum(label_replace(-h, "__type__", "gauge", "", "")))"#.to_string(),
+            instant,
+            &[
+                (
+                    &["__type__=gauge", "instance=0", "job=worker"],
+                    &[(3000, MINUS_SIX)],
+                ),
+                (
+                    &["__type__=gauge", "instance=1", "job=worker"],
+                    &[(3000, MINUS_SIX)],
+                ),
+            ],
+            &[
+                (&["instance=0", "job=worker"], &[(3000, MINUS_SIX)]),
+                (&["instance=1", "job=worker"], &[(3000, MINUS_SIX)]),
+            ],
+        ),
+        // A label call above the histogram function keeps what the function kept.
+        (
+            format!(
+                r#"count by(__type__)(label_replace(histogram_count({written}), "a", "b", "", ""))"#
+            ),
+            instant,
+            &[(&["__type__=gauge"], &[(3000, TWO)])],
+            &[(&[], &[(3000, TWO)])],
+        ),
+        (
+            format!("count by(__type__)(histogram_count({written}))"),
+            range(1000, 3000, 1000),
+            &[(
+                &["__type__=gauge"],
+                &[(1000, TWO), (2000, TWO), (3000, TWO)],
+            )],
+            &[(&[], &[(1000, TWO), (2000, TWO), (3000, TWO)])],
+        ),
+    ];
+    let control = Control::default();
+    let engine = Engine::default();
+    for delayed in [false, true] {
+        let options = EngineOptions {
+            delayed_name_removal: delayed,
+            ..EngineOptions::default()
+        };
+        for page in [1, 17, 1024] {
+            let mut provider = FixtureProvider::new(3, page, 2);
+            for (index, series) in provider.series.iter_mut().enumerate() {
+                series.labels = vec![
+                    (b"__name__".to_vec(), b"h".to_vec()),
+                    (b"__type__".to_vec(), b"histogram".to_vec()),
+                    (b"instance".to_vec(), index.to_string().into_bytes()),
+                    (b"job".to_vec(), b"worker".to_vec()),
+                ];
+                series.source.sample = native;
+            }
+            for (source, request, expected, expected_delayed) in &cases {
+                let query = engine
+                    .compile(source.as_bytes(), options, &control)
+                    .unwrap();
+                let (answer, _, account) = collect_with_account(&query, &provider, *request);
+                let expected = if delayed { expected_delayed } else { expected };
+                assert_eq!(
+                    labelled_rows(&answer),
+                    expected_rows(expected),
+                    "{source}/{delayed}/{page}"
+                );
+                drop(answer);
+                account.snapshot().assert_memory_released();
+            }
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
 #[test]
 fn a_parameter_lookup_past_the_stored_end_selects_nothing() {
     // An `@` selector in an aggregation parameter is not preprocessed, so its lookup moves with

@@ -101,7 +101,8 @@ def mad_order(request):
 
 def scheduled_order(request):
     # Prometheus assembles these results from a Go map, so their row order changes from run to run.
-    unordered = ("scheduled:projection:", "scheduled:window-merge:", "scheduled:written-name:")
+    unordered = ("scheduled:projection:", "scheduled:window-merge:", "scheduled:written-name:",
+                 "scheduled:written-type:")
     return not request["id"].startswith(unordered) or not request["id"].endswith(":fold")
 
 
@@ -131,7 +132,7 @@ ROWS = [
     Row("temporal_quantile", "temporal_quantile_cases", ("cases",), **SCRIPTED, cases=2168),
     Row("temporary_quantile", "temporary_quantile_cases", ("cases",), **SCRIPTED, cases=84),
     Row("scheduled_selector", "scheduled_selector_cases", ("cases",), **SCRIPTED | {"ordered": scheduled_order},
-        cases=528),
+        cases=560),
     Row("logical_bucket", "logical_bucket_cases", ("cases",), **SCRIPTED, construction_errors=False, cases=96),
     Row("output_label", "output_label_cases", ("cases",), **SCRIPTED, construction_errors=False, cases=200),
     Row("scalar_trim", "scalar_trim_cases", ("cases",), **SCRIPTED, cases=32),

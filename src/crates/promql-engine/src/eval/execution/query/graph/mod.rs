@@ -4428,9 +4428,15 @@ impl<'q> Graph<'q> {
                         .any(|call| call.targets_metadata());
                 }
                 // Without delayed removal a label call keeps the labels of its input.
+                // A histogram function drops only the name: a written type or unit passes it.
                 Some(MapLabels::Owned { .. }) => match node.label_operation.as_deref() {
                     Some(call) if call.targets_metadata() => return true,
                     Some(_) => {}
+                    None if matches!(
+                        node.operation,
+                        Operation::Map(MapOperator::Value(map))
+                            if map.projects(LabelProjection::All) == LabelProjection::DropName
+                    ) => {}
                     None => return false,
                 },
                 Some(MapLabels::Forward) | None => {
@@ -4584,6 +4590,16 @@ impl<'q> Graph<'q> {
                     if map.projects(LabelProjection::All) != LabelProjection::All
             )
             && Self::reads_written_name(nodes, inputs, selection, input);
+        // The composed projection assumes the earlier drop left no reserved label, but a label call
+        // may have written one since: then this map drops what Go's step drops, as the root does
+        // (`rewrite_prepared`). The histogram functions drop only the name (functions.go 2044-2048).
+        let name_only = nodes[index].projection == LabelProjection::DropName
+            || (drops_written_name
+                && matches!(
+                    nodes[index].operation,
+                    Operation::Map(MapOperator::Value(map))
+                        if map.projects(LabelProjection::All) == LabelProjection::DropName
+                ));
         if matches!(nodes[index].operation, Operation::Map(MapOperator::Sort(_)))
             || (label_operation.is_none()
                 && !drops_written_name
@@ -4659,10 +4675,7 @@ impl<'q> Graph<'q> {
                     _ => {}
                 }
             } else {
-                drop_reserved(
-                    &mut output,
-                    nodes[index].projection == LabelProjection::DropName,
-                )?;
+                drop_reserved(&mut output, name_only)?;
             }
             labels.push(output);
         }

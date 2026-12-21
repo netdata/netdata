@@ -132,6 +132,28 @@ def cases():
             '"__name__","x$1","instance","(.+)"),"c","d","",""))',
         ),
     )
+    # Go's histogram_count, _sum and _avg drop only the name (functions.go 2044-2048): without delayed
+    # removal a type or unit that a label call wrote after an earlier drop stays for their consumers.
+    written_type = 'label_replace(h*2,"__type__","gauge","","")'
+    add(
+        "written-type",
+        [
+            series(
+                {"__name__": "h", "__type__": "histogram", "instance": "0"},
+                [(i * 1000, 1.0 * i, "float_histogram") for i in range(1, 5)],
+            ),
+            series(
+                {"__name__": "h", "__type__": "histogram", "instance": "1"},
+                [(i * 1000, 2.0 * i, "float_histogram") for i in range(1, 5)],
+            ),
+        ],
+        (
+            f"count by(__type__)(histogram_count({written_type}))",
+            'topk(5,histogram_sum(label_replace(-h,"__type__","gauge","","")))',
+            'count by(__unit__)(histogram_avg(label_join(rate(h[2s]),"__unit__","-","instance")))',
+            f'count by(__type__)(label_replace(histogram_count({written_type}),"a","b","",""))',
+        ),
+    )
     add(
         "mixed",
         [
