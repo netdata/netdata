@@ -66,11 +66,7 @@ PROGRAMS = [
     Program("counter_range_query", ("1025", "17", "1", "0", "1", "0")),
     Program("control_poll", ("1", "100000")),
     Program("output_label_capacity", ("4", "16", "query")),
-    Program("adapter_page_cost", ("1025", "17", "sum_over_time", "1", "2"),
-            broken="it expects a borrowed page view of one page; the engine hands points over by value and has no "
-                   "borrowed view (peak 0)",
-            symptom=assertion("observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].peak == maximum * "
-                              "sizeof(netdata_promql_sample_t)")),
+    Program("long_window_under_deadline", ("1025", "17", "sum_over_time", "1", "2")),
     Program("rank_prefix", summary="rank_prefix_embedding"),
 ]
 

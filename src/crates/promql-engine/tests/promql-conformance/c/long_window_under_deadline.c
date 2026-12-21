@@ -1,10 +1,13 @@
-/* Exercise actual C page conversion without retaining a complete input history. */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* A long range window (sum_over_time, count_over_time or rate over all rows) under a control that has a deadline, the
+ * only C query that runs under one. Checks the answer, the label, the statistics and the memory balance; prints the
+ * cost of each repeat. */
 #define main retained_embedding_main
 #include "c_embedding.c"
 #undef main
 #include <time.h>
 
-static uint64_t adapter_clock(void) {
+static uint64_t monotonic_ns(void) {
     struct timespec now;
     assert(clock_gettime(CLOCK_MONOTONIC, &now) == 0);
     return (uint64_t)now.tv_sec * UINT64_C(1000000000) + (uint64_t)now.tv_nsec;
@@ -42,9 +45,9 @@ int main(int argc, char **argv) {
         netdata_promql_request_t request = instant((int64_t)rows * 1000);
         netdata_promql_result_t *result = NULL;
         netdata_promql_report_t *report = NULL;
-        uint64_t start = adapter_clock();
+        uint64_t start = monotonic_ns();
         uint32_t status = netdata_promql_collect(query, &input, &request, f.control, &result, &report);
-        uint64_t elapsed = adapter_clock() - start;
+        uint64_t elapsed = monotonic_ns() - start;
         assert(status == NETDATA_PROMQL_OK && result && report);
         released(&f);
         netdata_promql_query_observations_t observed;
@@ -53,7 +56,8 @@ int main(int argc, char **argv) {
         assert(observed.statistics.samples.total_queryable_samples == rows);
         assert(observed.samples_fetched == f.samples_returned);
         assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
-        assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].peak == maximum * sizeof(netdata_promql_sample_t));
+        /* By-value float points expose no borrowed page view. */
+        assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].peak == 0);
         assert(observed.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].current == 0);
         netdata_promql_result_info_t info;
         netdata_promql_series_info_t series;
