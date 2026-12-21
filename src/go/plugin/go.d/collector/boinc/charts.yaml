@@ -1,0 +1,88 @@
+version: v1
+context_namespace: boinc
+
+# Preserve the original chart IDs and priorities.
+groups:
+  - family: tasks
+    metrics:
+      - tasks_total
+      - tasks_active
+      - task_state_new
+      - task_state_downloading
+      - task_state_downloaded
+      - task_state_compute_error
+      - task_state_uploading
+      - task_state_uploaded
+      - task_state_aborted
+      - task_state_upload_failed
+      - active_task_state_uninitialized
+      - active_task_state_executing
+      - active_task_state_abort_pending
+      - active_task_state_quit_pending
+      - active_task_state_suspended
+      - active_task_state_copy_pending
+      - scheduler_state_uninitialized
+      - scheduler_state_preempted
+      - scheduler_state_scheduled
+    charts:
+      - id: tasks
+        context: tasks
+        title: Overall Tasks
+        units: tasks
+        dimensions:
+          - selector: tasks_total
+            name: total
+          - selector: tasks_active
+            name: active
+      - id: tasks_state
+        context: tasks_per_state
+        title: Tasks per State
+        units: tasks
+        priority: 70001
+        dimensions:
+          - selector: task_state_new
+            name: new
+          - selector: task_state_downloading
+            name: downloading
+          - selector: task_state_downloaded
+            name: downloaded
+          - selector: task_state_compute_error
+            name: compute_error
+          - selector: task_state_uploading
+            name: uploading
+          - selector: task_state_uploaded
+            name: uploaded
+          - selector: task_state_aborted
+            name: aborted
+          - selector: task_state_upload_failed
+            name: upload_failed
+      - id: active_tasks_state
+        context: active_tasks_per_state
+        title: Active Tasks per State
+        units: tasks
+        priority: 70002
+        dimensions:
+          - selector: active_task_state_uninitialized
+            name: uninitialized
+          - selector: active_task_state_executing
+            name: executing
+          - selector: active_task_state_abort_pending
+            name: abort_pending
+          - selector: active_task_state_quit_pending
+            name: quit_pending
+          - selector: active_task_state_suspended
+            name: suspended
+          - selector: active_task_state_copy_pending
+            name: copy_pending
+      - id: active_tasks_scheduler_state
+        context: active_tasks_per_scheduler_state
+        title: Active Tasks per Scheduler State
+        units: tasks
+        priority: 70003
+        dimensions:
+          - selector: scheduler_state_uninitialized
+            name: uninitialized
+          - selector: scheduler_state_preempted
+            name: preempted
+          - selector: scheduler_state_scheduled
+            name: scheduled

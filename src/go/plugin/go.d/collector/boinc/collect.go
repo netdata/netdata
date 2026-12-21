@@ -8,7 +8,10 @@ import (
 	"net"
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
+func (c *Collector) readResults(ctx context.Context) ([]boincReplyResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if c.conn == nil {
 		conn, err := c.establishConn()
 		if err != nil {
@@ -19,43 +22,10 @@ func (c *Collector) collect() (map[string]int64, error) {
 
 	results, err := c.conn.getResults()
 	if err != nil {
-		c.Cleanup(context.Background())
-		return nil, err
+		c.Cleanup(ctx)
+		return nil, fmt.Errorf("failed to get results: %w", err)
 	}
-
-	mx := make(map[string]int64)
-
-	if err := c.collectResults(mx, results); err != nil {
-		return nil, err
-	}
-
-	return mx, nil
-}
-
-func (c *Collector) collectResults(mx map[string]int64, results []boincReplyResult) error {
-	mx["total"] = int64(len(results))
-	mx["active"] = 0
-
-	for _, v := range resultStateMap {
-		mx[v] = 0
-	}
-	for _, v := range activeTaskStateMap {
-		mx[v] = 0
-	}
-	for _, v := range schedulerStateMap {
-		mx[v] = 0
-	}
-
-	for _, r := range results {
-		mx[r.state()]++
-		if r.ActiveTask != nil {
-			mx["active"]++
-			mx[r.activeTaskState()]++
-			mx[r.schedulerState()]++
-		}
-	}
-
-	return nil
+	return results, ctx.Err()
 }
 
 func (c *Collector) establishConn() (boincConn, error) {
@@ -74,6 +44,7 @@ func (c *Collector) establishConn() (boincConn, error) {
 	}
 
 	if err := conn.authenticate(); err != nil {
+		conn.disconnect()
 		return nil, fmt.Errorf("failed to authenticate: %w", err)
 	}
 

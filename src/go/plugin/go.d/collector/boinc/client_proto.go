@@ -45,61 +45,30 @@ type (
 	}
 )
 
-func (r *boincReplyResult) state() string {
-	if v, ok := resultStateMap[r.State]; ok {
-		return v
-	}
-	return "unknown"
-}
-
-func (r *boincReplyResult) activeTaskState() string {
-	if r.ActiveTask == nil {
-		return "no_active_task"
-	}
-	if v, ok := activeTaskStateMap[r.ActiveTask.ActiveTaskState]; ok {
-		return v
-	}
-	return "unknown"
-}
-
-func (r *boincReplyResult) schedulerState() string {
-	if r.ActiveTask == nil {
-		return "no_scheduler"
-	}
-	if v, ok := schedulerStateMap[r.ActiveTask.SchedulerState]; ok {
-		return v
-	}
-	return "unknown"
-}
-
-var resultStateMap = map[int]string{
+var resultStates = [...]string{
 	// https://github.com/BOINC/boinc/blob/a3b79635d87423c972125efa318e4e880ad698dd/html/inc/common_defs.inc#L75
 	0: "new",
-	1: "files_downloading",
-	2: "files_downloaded",
+	1: "downloading",
+	2: "downloaded",
 	3: "compute_error",
-	4: "files_uploading",
-	5: "files_uploaded",
+	4: "uploading",
+	5: "uploaded",
 	6: "aborted",
 	7: "upload_failed",
 }
 
-var activeTaskStateMap = map[int]string{
+// Only the active task states charted by the collector have names.
+var activeTaskStates = [...]string{
 	// https://github.com/BOINC/boinc/blob/a3b79635d87423c972125efa318e4e880ad698dd/lib/common_defs.h#L227
-	0: "uninitialized",
-	1: "executing",
-	//2:  "exited",
-	//3:  "was_signaled",
-	//4:  "exit_unknown",
-	5: "abort_pending",
-	//6:  "aborted",
-	//7:  "couldnt_start",
+	0:  "uninitialized",
+	1:  "executing",
+	5:  "abort_pending",
 	8:  "quit_pending",
 	9:  "suspended",
 	10: "copy_pending",
 }
 
-var schedulerStateMap = map[int]string{
+var schedulerStates = [...]string{
 	// https://github.com/BOINC/boinc/blob/a3b79635d87423c972125efa318e4e880ad698dd/lib/common_defs.h#L56
 	0: "uninitialized",
 	1: "preempted",
