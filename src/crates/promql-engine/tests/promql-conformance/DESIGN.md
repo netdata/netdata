@@ -4303,37 +4303,6 @@ is documented under [single-reset correction ownership](#single-reset-correction
   helper/original, duplicate/repair/control, plural dispatcher, caller and finite whole-query qualification. Fewer Count
   requests do not by themselves establish lower peak RAM or general throughput.
 
-## Completed set-input discovery
-
-- **Choice:** eligible ordinary forward instant and range sets reuse active-input membership after both original child
-  discovery streams exhaust. Owning preparation and nested ordered bodies share this private Plan owner.
-- **Authority:** a cold pass retains full label/ordinal resolution and requires float, strictly ascending unique
-  side-row positions. The bitmap includes suppressed inputs, not only returned outputs. Matching-signature
-  duplicates remain legal; existing complete-byte signature IDs remain authoritative.
-- **Eligibility:** raw nonextended selectors, transparent parentheses, prepared label projections and already
-  qualified sets must share compatible resolved source/scope/producer grids. Original immediate-child aliases are
-  checked before projections strip source ranges or move descriptors; actual owned side rows are checked afterward.
-  Native/mixed, multiple, aliased, invariant, copied, wrapping and unsupported shapes use the original path.
-- **Phases:** publication at Right-to-Begin certifies complete discovery, not successful binary emission. Warm
-  reconstruction retains original side order, Begin, choice, selected/unverified rereads, duplicate/diagnostic
-  completion and positive Vector truncation. Completed prefixes can omit the nonselected acquisitions described
-  below; the original discovery-only cohort retained every reread. Pair replay still publishes only after Done.
-- **Reconstruction:** warm discovery enumerates the existing membership words and their lowest set bits in ascending
-  physical position. The actual left-side length maps positions across sides; final padding is ignored. Work and
-  controls cover every word, including zero words, and every active row, followed by the existing final poll.
-  No additional buffer or field is retained. Sparse reconstruction avoids inactive descriptor visits; dense
-  reconstruction adds one work unit per bitmap word.
-- **Final evaluation:** the successful end of roster preparation clears only set discovery snapshots. Both ordinary
-  and standalone derived-matrix consumers therefore perform a complete first final discovery; eligibility and Pair
-  state survive. Failed preparation drops its local state.
-- **Ownership:** one exact existing ReplayKey and dense bitmap per eligible Plan, with accounted owners and old
-  state released before replacement. No raw values, labels, pair mappings or history are cached. The replay enum
-  occupies the existing vector niche, adding no persistent Plan/Step field or Replay size.
-- **Controls:** allocation, capture, reconstruction, replacement, publication and clearing retain polling and work
-  accounting. Kind/order ambiguity discards capture while continuing the original cold streams.
-- **Limits:** selected/unverified acquisitions and histogram/projection replay remain independent costs. Reduced raw reads can
-  add a small current-scope metadata allocation; whole-query workspace and timing require actual measurement.
-
 ## Completed set-operand prefixes
 
 - **Choice:** one scalar frontier records the greatest successfully completed kept set ordinal at the current exact
@@ -4852,30 +4821,6 @@ only in an active certified frontier; this section retains its original qualific
 - **Evidence:** the procedure (old guide, section "Wrapped grouped joins") separates complete original outcomes,
   declared ordering-policy qualification, callback/control phases, query-owned memory and paired timing measurements.
 
-## Ordered binary discovery
-
-- **Choice:** let an eligible visited non-root ordered range Binary request the existing pair candidate before
-  input descriptors move or copy. After output/cache/clocks freeze, pending candidates receive the unchanged
-  prefix certificate. Root/wrapper replay keeps its existing route. An All-consuming parent does not imply that
-  each descendant consumes All; its ordered child can repeatedly select individual source rows.
-- **Proof:** retain operator/cardinality, original uniqueness, Float-only single-source ownership, supported leaf,
-  producer/source/scope grid, invariant/boundary, name/fill and complete pair/hash/frontier checks. Instant/equal
-  headers and unsupported ordinary grouped operands retain fallback. Failed certification discards the candidate.
-- **Progress:** preparation cannot earn final credit. Cold final discovery validates original operands and pair
-  prefixes; warm selected operands retain ordinary traversal, with the bounded singleton Float exception below.
-  Exact-key changes restart discovery. Existing suppressed/unknown
-  suffix, duplicate/cardinality, error, control and output-abort phases remain. Outer time-dependent pointwise
-  parameters evaluate freshly even when the inner join has reusable metadata.
-- **Coordinates:** an actual bypassed Matrix body consumes the source bindings in `sources[descriptor.sources]`.
-  OrderedRows maps the result to the final descriptor ordinal afterward. Inner failure calibration and full public
-  output checks must use their respective coordinates.
-- **Ownership and cost:** reuse existing metadata, accounting and paged cursors without a new Plan field, evaluator
-  mode, raw-value history or public contract. Extra matching metadata can raise peak bytes while reducing replay
-  reads and allocation traffic. Whole-query linear complexity, minimal peak RAM or universal speed does not follow.
-- **Evidence:** the procedure (old guide, section "Ordered binary discovery") and its finite qualification retain
-  complete causal outcomes before growth assertions, actual inner failures, fresh dynamic parameters, fallback guards,
-  original/native C/foreign checks and every memory, linked-size and paired-timing cost.
-
 ## Local grouped join operands
 
 - **Choice:** at an eligible non-root ordered Binary, resolve both operands through preprocessing and OR
@@ -5050,20 +4995,6 @@ introduced; no arbitrary-input, live, concurrent, RSS, physical-device or MSRV-e
 - The experiment record (old guide, section "Grouping helper inlining experiment") and its report preserve all
   slower results, compiled costs and the corrected call-target check.
 
-
-## Certified derived Float completion
-
-Generic derived Step and backed materialization share a visit-first Reader handoff. Ordinary matching
-producer/source/scope grids, unique direct ordinals or single-source canonical rows, Float-only kinds,
-nonmultiple heads and checked first-window interior geometry certify that Float1 will be empty.
-Consume Float0 through the real visitor before continuing that same child through Done; leave the
-expected empty occurrence pending. Unexpected post-mutation Action is an internal error. Preserve
-required visit/write-before-tail failure priority, child options and sample credit. Endpoint/discarded,
-later/disjoint, fixed/unchecked, native/mixed/multiple and scheduled paths retain their algorithms.
-No Reader/Frame/history/value/completion cache is added. Input's small private source-mode enum and
-BackingSource's proof have explicit per-target layout costs; no new metadata provider is introduced.
-The owning procedure (old guide, section "Certified derived Float completion") distinguishes real Writer flush,
-simulated Reader tail, calibrated Machine faults, actual full outcomes and every weaker/slower cost.
 
 ## Generated-label lookup indexes
 
@@ -5337,35 +5268,6 @@ the procedure (old guide, section "Bounded ranking-buffer capacity").
 - See [the measured record](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/histogram-constructor-borrowing-set-aside-qualification.json) and
   its scope (old guide, section "Set-aside histogram constructor key borrowing"). No new owner, field, raw array,
   public/data contract or cap is retained; follow-ups do not replace primary gates.
-
-
-## Set-aside histogram delivery lookup
-
-- A private experiment sorted existing frozen nonplural active groups by numeric ID above four total groups.
-  Checked direct/binary presence lookup and locally returned positions removed repeated group scans without
-  adding a retained owner. Logical/plural enumeration, cache IDs and phase-publication points stayed unchanged.
-- Complete debug semantics, request traces, cancellation, cache flags, sample/byte ownership and work-growth
-  checks passed. Actual debug layouts agreed; complete-query gains were not measured.
-- Actual release fixture/default-C linked sections grew 16,352/9,700 bytes, exceeding the frozen 8,192-byte
-  ceiling each. Both implementation files were restored exactly. No lookup optimization is retained.
-- See [the measured record](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/histogram-delivery-lookup-set-aside-qualification.json) and
-  its scope (old guide, section "Set-aside histogram delivery lookup"). No changed public/storage/provider/metadata
-  contract.
-
-
-## Set-aside shared histogram group ordering
-
-- A private experiment shared the existing enumeration comparator with a numeric-mode boolean, enabled only
-  for frozen nonplural populations above four. Logical/plural/tiny label/drop ordering stayed ordinary.
-  Checked direct/binary presence lookup and locally returned positions removed repeated group scans without
-  adding a retained owner. Logical/plural enumeration, cache IDs and phase-publication points stayed unchanged.
-- Complete debug semantics, request traces, cancellation, cache flags, sample/byte ownership and work-growth
-  checks passed. Actual debug layouts agreed; complete-query gains were not measured.
-- Actual release fixture linked sections grew 12,248 bytes, exceeding the frozen 8,192-byte ceiling. The
-  default-C link grew 508 bytes and passed. Both implementation files were restored exactly; no variant retained.
-- See [the measured record](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/histogram-shared-order-set-aside-qualification.json) and
-  its scope (old guide, section "Set-aside shared histogram group ordering"). No changed
-  public/storage/provider/metadata contract.
 
 
 ## Set-aside typed histogram selection
@@ -5690,24 +5592,6 @@ individual slower cases and unfinished checks.
   procedure (old guide, section "Completed clocks in grouped ratio subqueries").
 
 
-## Completed classic histogram discovery
-
-A consumed literal histogram_quantile over direct SUM(rate/increase/delta) may compose existing child
-completed-clock proof with frozen classic bucket metadata. Input proof is computed once and is independent
-of ordered output certification: nonempty Float-only rows, single heads, strictly increasing input ordinals
-and parsed bound/group membership. A borrowed filter carries the classic group and enumerates bucket-output
-ordinals; the existing SUM union expands raw contributors. Equal numeric bounds with distinct text remain
-distinct inputs. No new membership array, value cache or histogram completion owner is introduced.
-
-Only the exact admitted Histogram vector edge permits one ancestry crossing, with unchanged ReplayKey checks.
-The first cold discovery and histogram's own diagnostic preparation remain complete. Later selected discovery
-requires an already completed child clock; ordinary bucket-count reads remain fresh. Child completion cannot
-certify histogram arithmetic, disappearance is decided from current values, and preparation progress clears
-before final delivery. Unsupported shapes retain fallback. The existing binary-parent route is preserved.
-See [the finite qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/histogram-discovery-qualification.json) for actual layouts, callback failures,
-changing membership, special literals, complete original comparisons and proportional runtime/compiled costs.
-
-
 ## Completed grouped average clocks
 
 - **Choice:** extend the existing grouped rate-family admission from SUM to SUM/AVG, including supported ratio
@@ -6026,24 +5910,6 @@ adds a separate metadata proof; this section retains its original qualification 
   read/work reductions; never equate a per-fold statistic with the total for a composed query.
 - The [finite qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/single-reset-rate-qualification.json) records current-source results, both timing
   runs, proportional compiled costs and test-harness corrections without replacing historical evidence.
-
-
-## Instant Boolean rate descriptor ownership
-
-- A completed ordinary Float Rate/Increase child has the same presence, kinds, metric-name removal state and
-  source ordinals as its literal Boolean parent. Reuse only at a root genuine instant request with matching
-  source/scope/producer clocks and no invariant, boundary, ordered child or selector clock modifiers.
-- Check each descriptor and terminal cancellation before taking completed output. Float-only descriptors
-  must have no repeated/sorted heads or source list. Missing output falls back; completed empty output is valid.
-- Transfer through ordinary roster output, preserving sparse ordinals and exact label ownership. Do not use
-  projection bindings, copy labels or retain sample values. Keep child-order annotation merge, normal root
-  statistics with zero local units, matrix preparation and normal child-output release.
-- Final values are freshly evaluated through existing paged reads and arithmetic. Existing early/delayed
-  duplicate phases and provisional output abort remain authoritative. Start-enabled folds still perform
-  their required consuming passes; logical sample totals must not count removed preparation replay.
-- Generic range (including equal endpoints), nested, dynamic, filtering, modified-clock and native-output
-  paths remain valid. Literal arithmetic follows the extension below. The [finite qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/boolean-rate-preparation-qualification.json) binds complete
-  original results, causal lifecycle checks, all slower controls, memory observations and compiled costs.
 
 
 ## Expired native endpoint ownership
