@@ -14,18 +14,22 @@ class ServiceTest(unittest.TestCase):
         template = (FILES / "netdata.in").read_text()
         stop = template[template.index("stop_cmd() {"):template.index("stop_postcmd() {")]
         script = """
+        exec 3>&1
         check_pidfile() { echo agent; }
         pgrep() { echo "$children"; }
         warn() { echo "$*" >&2; }
         kill() {
-            if [ "$1" = -0 ]; then [ "$2" = agent ]; return; fi
+            # The exited collector's PID now belongs to a different process.
+            if [ "$1" = -0 ]; then return 0; fi
             echo "signal $*"
         }
         pwait() {
-            echo "wait $*"
-            result=${waits%% *}
-            waits=${waits#* }
-            return "$result"
+            echo "wait $*" >&3
+            if [ "$1" = -p ]; then
+                if [ "${waits%% *}" = 124 ]; then echo agent; fi
+                return "${waits%% *}"
+            fi
+            return "${waits#* }"
         }
         """ + stop + "\nstop_cmd\n"
         return subprocess.run(
@@ -43,7 +47,7 @@ class ServiceTest(unittest.TestCase):
         result = self.stop("124 0", children="collector")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("signal -TERM agent collector", result.stdout)
-        self.assertIn("wait -t 6 agent collector", result.stdout)
+        self.assertIn("wait -p -t 6 agent collector", result.stdout)
         self.assertIn("signal -KILL agent\nwait -t 5 agent\n", result.stdout)
 
     def test_forced_stop_timeout_fails(self):
@@ -57,7 +61,7 @@ class ServiceTest(unittest.TestCase):
         self.assertNotIn("-KILL", result.stdout)
 
     def test_invalid_or_unbounded_wait_rejected_before_signalling(self):
-        for timeout in ("", "0", "00", "-1", "2s"):
+        for timeout in ("", "0", "00", "-1", "2s", "100000001"):
             with self.subTest(timeout=timeout):
                 result = self.stop("0", timeout)
                 self.assertNotEqual(result.returncode, 0)

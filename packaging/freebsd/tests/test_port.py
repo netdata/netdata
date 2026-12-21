@@ -80,15 +80,18 @@ class TestPort(unittest.TestCase):
 
     def test_rejects_invalid_sqlite_before_writing(self):
         original = self.sqlite.read_text()
-        for bad in (
+        for index, bad in enumerate((
             original.replace("2026", "20２6"), original.replace("2026", "2026/.."),
             original.replace("3530400", "3540100"), original.replace("3530400", "353040０"),
             original.replace("3530400", "$(CMD)"), original.replace(self.digest, "0" * 64),
             original.replace(self.digest, "a" * 63), original.replace("SQLITE_VERSION_YEAR", "OTHER"),
+            original + 'set("SQLITE_TARBALL_SHA256" "' + "f" * 64 + '")\n',
+            original + 'set([=[SQLITE_VERSION_YEAR]=] "2027")\n',
             original + original, original + 'set(SQLITE_TARBALL_SHA256 "${other}")\n',
-        ):
+        )):
             with self.subTest(bad=bad):
+                output = self.output.with_name(f"bad-{index}")
                 self.sqlite.write_text(bad)
                 with self.assertRaisesRegex(ValueError, "SQLite"):
-                    port.build_port(self.source, self.output, "v2.13.1", "2.13.1_5")
-                self.assertFalse(self.output.exists())
+                    port.build_port(self.source, output, "v2.13.1", "2.13.1_5")
+                self.assertFalse(output.exists())

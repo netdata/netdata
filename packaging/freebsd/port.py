@@ -16,12 +16,14 @@ def sqlite_distfile(modules: Path) -> tuple[str, str, str]:
     cmake = (modules / "NetdataSQLite.cmake").read_text()
 
     def literal(name, pattern):
-        assignments = re.findall(rf"^[ \t]*(?i:set)\s*\(\s*{name}\b.*", cmake, re.MULTILINE)
-        if len(assignments) == 1:
-            match = re.fullmatch(rf'set\({name} "({pattern})"\)', assignments[0], re.ASCII)
-            if match:
-                return match[1]
-        raise ValueError(f"Expected one literal SQLite pin for {name}")
+        # Quoted and bracketed CMake arguments can also assign the same name.
+        # Allow references, but require a single canonical declaration.
+        non_references = cmake.replace("${" + name + "}", "")
+        occurrences = re.findall(rf"\b{name}\b", non_references)
+        match = re.search(rf'^set\({name} "({pattern})"\)$', cmake, re.ASCII | re.MULTILINE)
+        if len(occurrences) != 1 or not match:
+            raise ValueError(f"Expected one literal SQLite pin for {name}")
+        return match[1]
 
     version = literal("SQLITE_VERSION", r"3\.\d{1,2}\.\d{1,2}")
     number = literal("SQLITE_VERSION_NUMBER", r"3\d{6}")

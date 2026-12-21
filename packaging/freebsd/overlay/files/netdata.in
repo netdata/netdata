@@ -37,7 +37,7 @@ load_rc_config $name
 : ${netdata_stop_maxwait=30}
 
 stop_cmd() {
-	local pids pid survivors status
+	local pids survivors status
 	rc_pid=$(check_pidfile "${netdata_pid}" "${procname}")
 	if [ -z "$rc_pid" ]; then
 		[ -n "$fc_fast" ] && return 0
@@ -54,23 +54,18 @@ stop_cmd() {
 	echo "Stopping ${name}."
 	pids="$rc_pid $(pgrep -P "$rc_pid")"
 	kill -TERM $pids 2>/dev/null || :
-	# A process that exits before pwait attaches is already stopped.
+	# Use pwait's surviving set. An exited child's PID may have been
+	# reused by an unrelated process while we waited for the others.
 	status=0
-	pwait -t "$netdata_stop_maxwait" $pids 2>/dev/null || status=$?
+	survivors=$(pwait -p -t "$netdata_stop_maxwait" $pids 2>/dev/null) || status=$?
 	case "$status" in
 		0) return 0 ;;
 		124) ;;
 		*) warn "Cannot verify Netdata shutdown (pwait status $status)."; return 1 ;;
 	esac
 
-	survivors=
-	for pid in $pids; do
-		if kill -0 "$pid" 2>/dev/null; then
-			survivors="$survivors $pid"
-		fi
-	done
 	[ -n "$survivors" ] || return 0
-	warn "Netdata did not stop in $netdata_stop_maxwait seconds. Sending SIGKILL to$survivors."
+	warn "Netdata did not stop within ${netdata_stop_maxwait}s. Sending SIGKILL to $survivors."
 	kill -KILL $survivors 2>/dev/null || :
 	if ! pwait -t 5 $survivors 2>/dev/null; then
 		warn "Cannot confirm Netdata shutdown after SIGKILL."
