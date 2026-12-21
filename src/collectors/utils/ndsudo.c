@@ -721,8 +721,11 @@ static bool check_varnishstat_instance_name(const char *cmd, int argc, char **ar
     size_t bad_len;
     const char *reason = untrusted_directory_reason(resolved, &bad_len);
     if (reason) {
-        snprintf(err, err_size, "%s: --instanceName is not trusted: '%.*s' %s (from '%s')",
-                 cmd, (int)bad_len, resolved, reason, value);
+        // show at most the end of the directory, so that the reason always fits in err
+        const size_t shown_max = 256;
+        size_t skip = (bad_len > shown_max) ? bad_len - shown_max : 0;
+        snprintf(err, err_size, "%s: --instanceName is not trusted: '%s%.*s' %s (from '%s')",
+                 cmd, skip ? "..." : "", (int)(bad_len - skip), resolved + skip, reason, value);
         return false;
     }
 
