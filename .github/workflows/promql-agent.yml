@@ -140,10 +140,16 @@ jobs:
       - name: Generated Go query corpus, PromQL contracts
         # Starts the Agent on a free loopback port in a private directory below the temporary directory, streams
         # two generated children into it and checks the PromQL results against the submitted points.
+        # The flags turn on the checks of forward delivery work, retained medians and tier selection, and the
+        # second command runs the PromQL parts of the three-tier history test.
         if: ${{ !cancelled() && steps.agent.outcome == 'success' }}
         working-directory: tests/query-corpus
         env:
           GOTOOLCHAIN: local
         run: |
           QUERY_CORPUS_NETDATA="${GITHUB_WORKSPACE}/build/netdata" QUERY_CORPUS_SRC="${GITHUB_WORKSPACE}/src" \
-            go test -count=1 -v -run '^TestPromQLGeneratedCorpus$' -timeout 10m .
+            go test -count=1 -v -run '^TestPromQLGeneratedCorpus$' -promql.require-forward -promql.retained-median \
+              -promql.tier-audit -promql.require-auto-tiers -timeout 10m .
+          QUERY_CORPUS_NETDATA="${GITHUB_WORKSPACE}/build/netdata" QUERY_CORPUS_SRC="${GITHUB_WORKSPACE}/src" \
+            go test -count=1 -v -run '^TestLayer4ThreeTierJoin$/^promql-' -promql.tier-audit -promql.require-auto-tiers \
+              -timeout 10m .
