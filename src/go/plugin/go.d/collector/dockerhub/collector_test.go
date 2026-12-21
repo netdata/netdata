@@ -47,6 +47,8 @@ func TestCollector_Init(t *testing.T) {
 		"no namespace":       {"http://localhost", []string{"nginx"}, []string{`"nginx"`, "namespace/name", "library/nginx"}},
 		"empty namespace":    {"http://localhost", []string{"/nginx"}, []string{"namespace/name"}},
 		"empty name":         {"http://localhost", []string{"nginx/"}, []string{"namespace/name"}},
+		"registry prefix":    {"http://localhost", []string{"docker.io/netdata/netdata"}, []string{"namespace/name"}},
+		"trailing slash":     {"http://localhost", []string{"library/nginx/"}, []string{"namespace/name"}},
 		"duplicate":          {"http://localhost", []string{"org/app", "org/app"}, []string{"duplicate"}},
 		"chart ID collision": {"http://localhost", []string{"org/app.one", "org/app_one"}, []string{"org/app.one", "org/app_one", "separate jobs"}},
 	} {

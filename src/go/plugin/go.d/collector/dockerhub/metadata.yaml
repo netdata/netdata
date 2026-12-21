@@ -43,8 +43,9 @@ modules:
           description: ""
         limits:
           description: |
-            - Docker Hub allows 180 API requests a minute from one IP address, shared by every job and tool that uses its API from that address. A job sends one request per repository every `update_every` seconds, so it can poll three repositories per second of `update_every`: 15 at the default of 5 seconds, 180 at 60 seconds. Above the limit, Docker Hub refuses requests for the rest of the minute, and the affected repositories show gaps.
-            - The job refuses to start when two repositories differ only in a dot and an underscore, such as `org/app.one` and `org/app_one`, because their charts would share one ID. Put them in separate jobs.
+            - Docker Hub allows 180 API requests a minute from one IP address, shared by every job and tool that uses its API from that address. A job sends one request per repository every `update_every` seconds, and one more per repository when it starts or when you test its configuration. Stay well below the limit: about 10 repositories at the default of 5 seconds, or 80 at 60 seconds. Above the limit, Docker Hub refuses requests for the rest of the minute, and the affected repositories show gaps.
+            - Only public repositories. Netdata does not sign in to Docker Hub, and Docker Hub does not use `username` and `password`.
+            - The job refuses to start when two repositories differ only in dots and underscores, such as `org/app.one` and `org/app_one`, because their charts would share one ID. Put them in separate jobs.
         performance_impact:
           description: |
             Each collection sends one small HTTPS request per repository, and the Agent host does little work. The requests count against the Docker Hub API rate limit described under Limits. To send fewer, raise `update_every`.
@@ -67,7 +68,7 @@ modules:
               required: true
               group: Target
               detailed_description: |
-                Copy the names from the addresses of the repository pages on Docker Hub: `netdata/netdata` for `https://hub.docker.com/r/netdata/netdata`. Official images, whose pages are under `https://hub.docker.com/_/`, are in the `library` namespace: `library/nginx` for `nginx`. Names are lowercase.
+                Copy the names from the addresses of the repository pages on Docker Hub: `netdata/netdata` for `https://hub.docker.com/r/netdata/netdata`. Official images, whose pages are under `https://hub.docker.com/_/`, are in the `library` namespace: `library/nginx` for `nginx`. Names are lowercase and have no registry, such as `docker.io/`, and no tag, such as `:latest`.
             - name: url
               description: URL of the Docker Hub repositories API.
               default_value: https://hub.docker.com/v2/repositories
@@ -145,8 +146,6 @@ modules:
               default_value: 5
               required: false
               group: Collection
-              detailed_description: |
-                Each repository costs one Docker Hub API request per collection. Limits shows how many repositories an interval allows.
             - name: autodetection_retry
               description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
               default_value: 0
@@ -181,7 +180,7 @@ modules:
                       - netdata/netdata
                       - library/nginx
             - name: Many repositories
-              description: A job that collects every 60 seconds stays within the Docker Hub rate limit with up to 180 repositories, when nothing else on the same IP address uses the Docker Hub API.
+              description: A job that collects every 60 seconds stays well within the Docker Hub rate limit with up to 80 repositories, when nothing else on the same IP address uses the Docker Hub API.
               config: |
                 jobs:
                   - name: dockerhub
@@ -204,12 +203,12 @@ modules:
         list:
           - error: "config validation: repository \"`name`\" is not in the namespace/name form (official images are in the library namespace, such as library/nginx)"
             cause: |
-              The repository has no namespace, such as `nginx`. Docker Hub answers a name without a namespace with the list of repositories in that namespace, not with a repository.
+              The repository has no namespace, such as `nginx`, or more than one slash, such as `docker.io/netdata/netdata` with a registry. Docker Hub answers a name without a namespace with the list of repositories in that namespace, not with a repository.
             fix: |
-              Add the namespace. Official images, whose pages are under `https://hub.docker.com/_/`, are in the `library` namespace: write `library/nginx`.
+              Write the name as `namespace/name`, without a registry. Official images, whose pages are under `https://hub.docker.com/_/`, are in the `library` namespace: write `library/nginx`.
           - error: "fetch repository \"`repository`\": GET '`url`/`repository`' returned HTTP status code: 404 (object not found)"
             cause: |
-              Docker Hub has no repository with that name: it is misspelled, or the repository was renamed or deleted.
+              Docker Hub has no public repository with that name: it is misspelled, the repository was renamed or deleted, or it is private.
             fix: |
               Find the repository on Docker Hub and copy its name from the address of its page: `netdata/netdata` for `https://hub.docker.com/r/netdata/netdata`.
           - error: "fetch repository \"`repository`\": GET '`url`/`repository`' returned HTTP status code: 400 (invalid namespace: \"`namespace`\" must contain only lowercase letters, numbers, '.', '_', or '-', and must not start or end with a separator)"
@@ -219,14 +218,14 @@ modules:
               Write the name in lowercase, as it appears in the address of the repository page on Docker Hub.
           - error: "fetch repository \"`repository`\": GET '`url`/`repository`' returned HTTP status code: 400 (invalid repository: \"`name`\" may only contain lowercase letters, numbers, '.', '_', or '-', and must not start or end with a separator)"
             cause: |
-              The part of the name after the slash has a character that Docker Hub names cannot have, usually an uppercase letter.
+              The part of the name after the slash has a character that Docker Hub names cannot have, usually an uppercase letter or a tag, such as `netdata/netdata:stable`.
             fix: |
-              Write the name in lowercase, as it appears in the address of the repository page on Docker Hub.
+              Write the name in lowercase and without a tag, as it appears in the address of the repository page on Docker Hub.
           - error: "fetch repository \"`repository`\": GET '`url`/`repository`' returned HTTP status code: 429 (Rate limit exceeded)"
             cause: |
-              More than 180 requests reached the Docker Hub API within a minute from the IP address of the Agent host: from this job, from other jobs, or from other tools behind the same address. Docker Hub refuses further requests for the rest of the minute.
+              More than 180 requests reached the Docker Hub API within a minute from the IP address of the Agent host: from this job, from other jobs, or from other tools behind the same address. A job also sends one request per repository when it starts or when you test its configuration. Docker Hub refuses further requests for the rest of the minute.
             fix: |
-              Raise `update_every` so that the jobs send fewer requests. A job can poll three repositories per second of `update_every`, fewer when something else on the same address uses the Docker Hub API.
+              Raise `update_every` so that the jobs send fewer requests; Limits gives the numbers. A job that gets this error while it starts stays failed unless `autodetection_retry` is set: restart it after a minute.
           - error: "`failed` of `total` repositories failed: `error`"
             cause: |
               Docker Hub did not answer for some repositories of the job. Their charts show gaps, and so does the chart of the total; the other repositories keep reporting. Netdata logs this warning at most once an hour, with the first error.
@@ -271,9 +270,14 @@ modules:
               Remove `url` from the job to use the default, `https://hub.docker.com/v2/repositories`.
           - error: "config validation: repositories \"`first`\" and \"`second`\" produce the same chart ID, configure them in separate jobs"
             cause: |
-              The two names differ only in a dot and an underscore, such as `org/app.one` and `org/app_one`. Netdata writes dots in chart IDs as underscores, so both repositories would share one set of charts.
+              The two names differ only in dots and underscores, such as `org/app.one` and `org/app_one`. Netdata writes dots in chart IDs as underscores, so both repositories would share one set of charts.
             fix: |
               Move one of the two repositories to another job.
+          - error: "config validation: repository name is empty"
+            cause: |
+              An entry in `repositories` is empty, for example a line with only a dash in the configuration file.
+            fix: |
+              Remove the empty entry or write the repository name in it.
           - error: "config validation: duplicate repository \"`name`\""
             cause: |
               The repository is in `repositories` twice.

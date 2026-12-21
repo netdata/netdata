@@ -15,7 +15,7 @@
           "title": "Repository",
           "description": "Repository written as `namespace/name`.",
           "type": "string",
-          "pattern": "^[^/]+/.+$"
+          "pattern": "^[^/]+/[^/]+$"
         },
         "uniqueItems": true,
         "minItems": 1
@@ -267,7 +267,7 @@
     },
     "repositories": {
       "ui:listFlavour": "list",
-      "ui:help": "Official images are in the `library` namespace: write `library/nginx` for the `nginx` image. Each repository costs one request to Docker Hub every collection interval.",
+      "ui:help": "Write each name without a registry or tag. Official images are in the `library` namespace: write `library/nginx` for the `nginx` image.",
       "items": {
         "ui:placeholder": "netdata/netdata"
       }
@@ -294,7 +294,7 @@
       "ui:widget": "password"
     },
     "update_every": {
-      "ui:help": "Docker Hub allows 180 API requests a minute from one IP address. Every repository costs one request per interval, so at 5 seconds a job can poll up to 15 repositories, fewer when other jobs or tools on the same address use the API too."
+      "ui:help": "Docker Hub allows 180 API requests a minute from one IP address. A job sends one request per repository every interval, and one more per repository when it starts or is tested. At 5 seconds, keep a job to about 10 repositories, fewer when other jobs or tools on the same address use the API too."
     },
     "vnode": {
       "ui:placeholder": "docker-hub",

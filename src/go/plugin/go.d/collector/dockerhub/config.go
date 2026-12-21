@@ -50,14 +50,14 @@ func validateRepositories(names []string) error {
 	return nil
 }
 
-// validateRepositoryName rejects a name without a namespace: Docker Hub answers it with the repository list of a
-// namespace, never with a repository.
+// validateRepositoryName requires the namespace/name form. Docker Hub answers a name without a namespace with the
+// repository list of a namespace, and a name with a registry prefix (docker.io/...) with a 404 that gives no reason.
 func validateRepositoryName(name string) error {
 	if strings.TrimSpace(name) == "" {
 		return errors.New("repository name is empty")
 	}
 	namespace, repo, ok := strings.Cut(name, "/")
-	if !ok || namespace == "" || repo == "" {
+	if !ok || namespace == "" || repo == "" || strings.Contains(repo, "/") {
 		return fmt.Errorf("repository %q is not in the namespace/name form (official images are in the library namespace, such as library/nginx)", name)
 	}
 	return nil
