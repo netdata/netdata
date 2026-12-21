@@ -3185,8 +3185,7 @@ fn disjoint_instant_rate_releases_raw_history_during_acquisition() {
         drop(answer);
         stats.assert_memory_released();
 
-        // Use the fixture's directly pinning cursor for the physical lifetime witness.
-        // The normal query fixture above adapts legacy pages through PageVector.
+        // Read the series' pinning cursor directly for the physical lifetime witness.
         let control = Control::default();
         let account = EngineAccounting::default().query();
         let source = &provider.series[0].source;
@@ -5891,7 +5890,7 @@ fn raw_sum_borrows_exact_hits_and_replays_only_live_carried_histograms() {
     for page in [1, 17] {
         let mut provider = FixtureProvider::new(2, page, 1);
         provider.series[0].source.sample = histogram;
-        provider.series[0].source.fail_seek_ms = Some(1000);
+        provider.series[0].source.fail_window_ms = Some(1000);
         provider.series[0].source.failure_message = Some(b"injected replay failure");
         let mut sink = Transaction::default();
         let report =
@@ -5922,7 +5921,7 @@ fn raw_sum_borrows_exact_hits_and_replays_only_live_carried_histograms() {
             },
             _ => histogram(1),
         };
-        stale.series[0].source.fail_seek_ms = Some(1000);
+        stale.series[0].source.fail_window_ms = Some(1000);
         let (answer, observations) = collect(&query, &stale, range(1000, 4000, 1000));
         assert_eq!(
             answer.series[0]
@@ -15924,18 +15923,15 @@ fn aggregate_parameter_and_extended_windows_stop_on_later_ticks_when_cancelled()
             provider.series[2].source.counters = Default::default();
             let complete = query.collect_reported(&provider, request, &Control::default());
             assert!(complete.result.is_ok(), "{source}");
-            // A provider page load polls the control before it is counted. A parameter window
-            // loads the pages of its two samples again on each of the 201 ticks.
+            // A parameter window returns its two samples again on each of the 201 ticks: the
+            // provider replays them from its retained pages.
             if source.contains("p[2s]") {
-                let loads = provider.series[2]
+                let returned = provider.series[2]
                     .source
                     .counters
-                    .next_calls
+                    .samples_returned
                     .load(Ordering::Relaxed);
-                assert!(
-                    loads >= 201 * 2_usize.div_ceil(page),
-                    "{source}, page {page}"
-                );
+                assert!(returned >= 201 * 2, "{source}, page {page}");
             }
             let work = complete.observations.work;
             let samples = complete

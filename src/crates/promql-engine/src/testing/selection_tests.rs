@@ -227,7 +227,7 @@ impl Series for Handle<'_> {
     where
         Self: 'a;
     type Vector<'a>
-        = crate::storage::PageVector<Self::Cursor<'a>>
+        = crate::testing::test_storage::GeneratedVector<'a>
     where
         Self: 'a;
     fn label_count(&self) -> usize {
@@ -244,6 +244,13 @@ impl Series for Handle<'_> {
         bounds: TimeBounds,
         control: &Control,
     ) -> Result<Self::Cursor<'_>, StorageError> {
+        self.inner.cursor(bounds, control)
+    }
+    fn vector_cursor(
+        &self,
+        bounds: TimeBounds,
+        control: &Control,
+    ) -> Result<Self::Vector<'_>, StorageError> {
         self.source.events.borrow_mut().push(Event::Cursor {
             site: self.site,
             index: self.index,
@@ -252,14 +259,7 @@ impl Series for Handle<'_> {
         if self.source.fail_cursor == Some((self.site, self.index)) {
             return Err(StorageError::Provider(b"raw-failed".to_vec().into()));
         }
-        self.inner.cursor(bounds, control)
-    }
-    fn vector_cursor(
-        &self,
-        bounds: TimeBounds,
-        control: &Control,
-    ) -> Result<Self::Vector<'_>, StorageError> {
-        crate::storage::legacy_vector_cursor(self, bounds, control)
+        self.inner.vector_cursor(bounds, control)
     }
 }
 impl Drop for Handle<'_> {

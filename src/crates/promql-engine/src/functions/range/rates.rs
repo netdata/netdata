@@ -1234,15 +1234,13 @@ mod tests {
         base::accounting::EngineAccounting,
         histogram::{NOT_RESET, Span},
         model::value::{Sample, SampleValue},
-        storage::{
-            Cancellation, LabelRef, ProviderResources, SampleCursor, SamplePage, Series, TimeBounds,
-        },
+        storage::Series,
         testing::{
             live_window,
-            test_storage::{GeneratedCursor, GeneratedSeries},
+            test_storage::{GeneratedSeries, ScriptedSeries, VectorOperation, pass_first_read},
         },
     };
-    use std::{cell::RefCell, sync::atomic::Ordering};
+    use std::sync::atomic::Ordering;
 
     impl live_window::WindowKernel for Step {
         type Output = RateOutput;
@@ -1426,12 +1424,14 @@ mod tests {
         for kind in [RateKind::Rate, RateKind::Increase] {
             for page in [1, 17, 1024] {
                 let control = Control::default();
-                let normal = AcquisitionSeries {
-                    source: GeneratedSeries::new(3, page, native),
+                let normal = ScriptedSeries {
                     failure: None,
                     cancel_at: None,
-                    cancellation: control.cancellation.clone(),
-                    operations: RefCell::new(Vec::new()),
+                    ..ScriptedSeries::new(
+                        GeneratedSeries::new(3, page, native),
+                        &control,
+                        b"rate acquisition failed",
+                    )
                 };
                 let account = EngineAccounting::default().query();
                 let output = evaluate(
@@ -1443,18 +1443,20 @@ mod tests {
                 )
                 .unwrap();
                 drop(output);
-                normal.assert_closed(&account);
+                assert_closed(&normal, &account);
                 let operations = normal.operations.into_inner();
                 for pass in [3, 4] {
                     for cancel in [false, true] {
                         let control = Control::default();
-                        let operation = pass_first_next(&operations, 1, pass);
-                        let source = AcquisitionSeries {
-                            source: GeneratedSeries::new(3, page, native),
+                        let operation = pass_first_read(&operations, pass);
+                        let source = ScriptedSeries {
                             failure: (!cancel).then_some(operation),
                             cancel_at: cancel.then_some(operation),
-                            cancellation: control.cancellation.clone(),
-                            operations: RefCell::new(Vec::new()),
+                            ..ScriptedSeries::new(
+                                GeneratedSeries::new(3, page, native),
+                                &control,
+                                b"rate acquisition failed",
+                            )
                         };
                         let account = EngineAccounting::default().query();
                         let result = evaluate(
@@ -1473,7 +1475,7 @@ mod tests {
                         }
                         assert!(source.operations.borrow().contains(&operation));
                         drop(result);
-                        source.assert_closed(&account);
+                        assert_closed(&source, &account);
                     }
                 }
             }
@@ -2057,136 +2059,14 @@ mod tests {
         value
     }
 
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    enum AcquisitionOperation {
-        Open(usize),
-        Next(usize, usize),
-        Seek(usize, i64),
-        Close(usize),
-    }
-    struct AcquisitionSeries {
-        source: GeneratedSeries,
-        failure: Option<AcquisitionOperation>,
-        cancel_at: Option<AcquisitionOperation>,
-        cancellation: Cancellation,
-        operations: RefCell<Vec<AcquisitionOperation>>,
-    }
-    impl AcquisitionSeries {
-        fn observe(&self, operation: AcquisitionOperation) -> Result<(), StorageError> {
-            self.operations.borrow_mut().push(operation);
-            if self.cancel_at == Some(operation) {
-                self.cancellation.cancel();
-            }
-            if self.failure == Some(operation) {
-                return Err(StorageError::Provider(
-                    b"rate acquisition failed".to_vec().into(),
-                ));
-            }
-            Ok(())
-        }
-        fn assert_closed(&self, account: &QueryAccounting) {
-            assert_eq!(self.source.counters.active.load(Ordering::Relaxed), 0);
-            assert_eq!(
-                self.source.counters.opened.load(Ordering::Relaxed),
-                self.source.counters.closed.load(Ordering::Relaxed)
-            );
-            assert_eq!(account.current_samples(), 0);
-            account.snapshot().assert_memory_released();
-        }
-    }
-    struct AcquisitionCursor<'a> {
-        inner: GeneratedCursor<'a>,
-        owner: &'a AcquisitionSeries,
-        ordinal: usize,
-        next_calls: usize,
-    }
-    impl Series for AcquisitionSeries {
-        type Owner = crate::storage::TrackResources;
-        type Cursor<'a> = AcquisitionCursor<'a>;
-        type Vector<'a> = crate::storage::PageVector<Self::Cursor<'a>>;
-        fn label_count(&self) -> usize {
-            0
-        }
-        fn label(&self, _: usize) -> LabelRef<'_> {
-            panic!("unlabelled rate acquisition fixture")
-        }
-        fn resources(&self) -> ProviderResources {
-            ProviderResources::default()
-        }
-        fn cursor(
-            &self,
-            bounds: TimeBounds,
-            control: &Control,
-        ) -> Result<Self::Cursor<'_>, StorageError> {
-            let ordinal = self.source.counters.opened.load(Ordering::Relaxed) + 1;
-            self.observe(AcquisitionOperation::Open(ordinal))?;
-            Ok(AcquisitionCursor {
-                inner: self.source.cursor(bounds, control)?,
-                owner: self,
-                ordinal,
-                next_calls: 0,
-            })
-        }
-        fn vector_cursor(
-            &self,
-            bounds: TimeBounds,
-            control: &Control,
-        ) -> Result<Self::Vector<'_>, StorageError> {
-            crate::storage::legacy_vector_cursor(self, bounds, control)
-        }
-    }
-    impl SampleCursor for AcquisitionCursor<'_> {
-        type Owner = crate::storage::TrackResources;
-        fn resources(&self) -> ProviderResources {
-            self.inner.resources()
-        }
-        fn max_page_samples(&self) -> usize {
-            self.inner.max_page_samples()
-        }
-        fn current_page(&self) -> Option<crate::storage::PageSamples<'_>> {
-            self.inner.current_page()
-        }
-        fn seek(&mut self, target: i64, control: &Control) -> Result<(), StorageError> {
-            self.owner
-                .observe(AcquisitionOperation::Seek(self.ordinal, target))?;
-            self.inner.seek(target, control)
-        }
-        fn next(
-            &mut self,
-            control: &Control,
-            resources: &mut ProviderResources,
-        ) -> Result<Option<SamplePage<'_>>, StorageError> {
-            let call = self.next_calls;
-            self.next_calls += 1;
-            self.owner
-                .observe(AcquisitionOperation::Next(self.ordinal, call))?;
-            self.inner.next(control, resources)
-        }
-    }
-    impl Drop for AcquisitionCursor<'_> {
-        fn drop(&mut self) {
-            self.owner
-                .observe(AcquisitionOperation::Close(self.ordinal))
-                .unwrap();
-        }
-    }
-
-    // The first page read of a pass. Every pass of the one cursor, the forward read and
-    // each replay, starts with a seek to the window start.
-    fn pass_first_next(
-        operations: &[AcquisitionOperation],
-        start_ms: i64,
-        pass: usize,
-    ) -> AcquisitionOperation {
-        let mut seeks = 0;
-        for &operation in operations {
-            match operation {
-                AcquisitionOperation::Seek(_, target) if target == start_ms => seeks += 1,
-                AcquisitionOperation::Next(..) if seeks == pass => return operation,
-                _ => {}
-            }
-        }
-        panic!("pass {pass} reads no page")
+    fn assert_closed(series: &ScriptedSeries, account: &QueryAccounting) {
+        assert_eq!(series.source.counters.active.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            series.source.counters.opened.load(Ordering::Relaxed),
+            series.source.counters.closed.load(Ordering::Relaxed)
+        );
+        assert_eq!(account.current_samples(), 0);
+        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -2210,12 +2090,14 @@ mod tests {
                 .enumerate()
                 {
                     let control = Control::default();
-                    let normal = AcquisitionSeries {
-                        source: GeneratedSeries::new(2, page, sample),
+                    let normal = ScriptedSeries {
                         failure: None,
                         cancel_at: None,
-                        cancellation: control.cancellation.clone(),
-                        operations: RefCell::new(Vec::new()),
+                        ..ScriptedSeries::new(
+                            GeneratedSeries::new(2, page, sample),
+                            &control,
+                            b"rate acquisition failed",
+                        )
                     };
                     let account = EngineAccounting::default().query();
                     let output =
@@ -2231,19 +2113,21 @@ mod tests {
                         "kind={function:?}, input={index}, page={page}"
                     );
                     drop(output);
-                    normal.assert_closed(&account);
+                    assert_closed(&normal, &account);
                     let operations = normal.operations.into_inner();
                     for operation in operations
                         .into_iter()
-                        .filter(|operation| !matches!(operation, AcquisitionOperation::Close(_)))
+                        .filter(|operation| !matches!(operation, VectorOperation::Close(_)))
                     {
                         let control = Control::default();
-                        let source = AcquisitionSeries {
-                            source: GeneratedSeries::new(2, page, sample),
+                        let source = ScriptedSeries {
                             failure: Some(operation),
                             cancel_at: None,
-                            cancellation: control.cancellation.clone(),
-                            operations: RefCell::new(Vec::new()),
+                            ..ScriptedSeries::new(
+                                GeneratedSeries::new(2, page, sample),
+                                &control,
+                                b"rate acquisition failed",
+                            )
                         };
                         let account = EngineAccounting::default().query();
                         let result = evaluate(&source, window(2), function, &control, &account);
@@ -2253,7 +2137,7 @@ mod tests {
                             "{operation:?}"
                         );
                         drop(result);
-                        source.assert_closed(&account);
+                        assert_closed(&source, &account);
                         failures += 1;
                     }
                 }

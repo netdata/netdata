@@ -16094,7 +16094,7 @@ fn native_range_folds_keep_integer_stale_compensated_and_overflow_outcomes() {
                                 .samples_returned
                                 .load(Ordering::Relaxed) as u64
                                 - before_samples,
-                            (count + page_size.min(count)) as u64
+                            (count + 1) as u64
                         );
                         let factor = if function == 0 { valid as f64 } else { 1.0 };
                         for point in result.series[0].points.iter() {
@@ -16191,7 +16191,7 @@ fn native_range_history_length_does_not_grow_retained_raw_memory() {
                         .counters
                         .samples_returned
                         .load(Ordering::Relaxed),
-                    count + page_size.min(count)
+                    count + 1
                 );
                 assert_eq!(
                     provider.series[0]
@@ -16817,7 +16817,7 @@ fn numerical_range_history_length_does_not_grow_retained_raw_memory() {
                 };
                 assert_eq!(float_bits(&result.series[0].points[0]), expected.to_bits());
                 // The initial reset consumes the first point. Only that point
-                // needs replay. The legacy fixture reloads its containing page.
+                // needs replay, and the provider returns what the reader fetches.
                 assert_eq!(observations.samples_fetched, count as u64 + 1);
                 assert_eq!(
                     provider.series[0]
@@ -16825,7 +16825,7 @@ fn numerical_range_history_length_does_not_grow_retained_raw_memory() {
                         .counters
                         .samples_returned
                         .load(Ordering::Relaxed),
-                    count + page_size.min(count)
+                    count + 1
                 );
                 assert_eq!(
                     provider.series[0]
@@ -20310,21 +20310,7 @@ fn histogram_call_argument_failure_aborts_and_releases_owners() {
 
 #[test]
 fn histogram_call_cancellation_during_count_replay_releases_every_owner() {
-    use crate::storage::{Cancellation, Interrupted};
-    thread_local! {
-        static GATE: std::cell::RefCell<Option<(Cancellation, usize)>> = const { std::cell::RefCell::new(None) };
-    }
-    fn sample(index: usize) -> crate::model::value::Sample {
-        GATE.with_borrow_mut(|gate| {
-            if let Some((cancellation, reads)) = gate {
-                *reads += 1;
-                if *reads == 5 {
-                    cancellation.cancel();
-                }
-            }
-        });
-        crate::testing::test_storage::counter(index)
-    }
+    use crate::storage::Interrupted;
     for source in [
         "histogram_quantile(0.5,counter_total)",
         "histogram_fraction(0.25,0.75,counter_total)",
@@ -20341,7 +20327,6 @@ fn histogram_call_cancellation_during_count_replay_releases_every_owner() {
                     b"+Inf".to_vec()
                 },
             ));
-            series.source.sample = sample;
         }
         let engine = Engine::default();
         let control = Control::default();
@@ -20350,28 +20335,57 @@ fn histogram_call_cancellation_during_count_replay_releases_every_owner() {
         let query = engine
             .compile(source.as_bytes(), settings, &control)
             .unwrap();
-        // Two descriptor reads and two classification reads precede the first count request.
-        GATE.with_borrow_mut(|gate| *gate = Some((control.cancellation.clone(), 0)));
         let mut sink = RecordingSink::default();
-        let outcome = query.execute(
+        let account = engine.accounting.query();
+        let complete = query.execute_reported_in(
             &provider,
             QueryRequest::Instant { time_ms: 1000 },
             &control,
             &mut sink,
+            &account,
         );
-        let reads = GATE.with_borrow_mut(|gate| gate.take().unwrap().1);
-        assert_eq!(reads, 5);
-        let error = outcome.unwrap_err();
-        assert!(matches!(
-            error,
-            ExecutionError::Evaluation(EvaluationError::Interrupted(Interrupted::Cancelled))
-                | ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Interrupted(
-                    Interrupted::Cancelled
-                )))
-        ));
-        assert!(sink.begun && sink.aborted && !sink.committed);
-        provider.assert_closed();
-        drop(error);
+        let total = complete.observations.work;
+        complete.result.unwrap();
+        drop(account);
+        // A cancellation at every work unit of the query: after the member reads, the landings fall
+        // in the count requests.
+        let mut begun = 0;
+        for remaining in 1..total {
+            let control = Control::default();
+            let account = engine.accounting.query();
+            let mut sink = RecordingSink::default();
+            let (outcome, _) =
+                crate::testing::test_storage::interrupt_after_units(&control, remaining, || {
+                    query.execute_reported_in(
+                        &provider,
+                        QueryRequest::Instant { time_ms: 1000 },
+                        &control,
+                        &mut sink,
+                        &account,
+                    )
+                });
+            assert!(
+                matches!(
+                    outcome.result,
+                    Err(ExecutionError::Evaluation(
+                        EvaluationError::Interrupted(Interrupted::Cancelled)
+                            | EvaluationError::Storage(StorageError::Interrupted(
+                                Interrupted::Cancelled
+                            ))
+                    ))
+                ),
+                "{source}: landing {remaining} of {total}"
+            );
+            assert!(
+                sink.aborted && !sink.committed,
+                "{source}: landing {remaining}"
+            );
+            begun += usize::from(sink.begun);
+            provider.assert_closed();
+            drop(outcome);
+            account.snapshot().assert_memory_released();
+        }
+        assert!(begun > 0, "{source}");
         drop(query);
         engine.accounting.snapshot().assert_memory_released();
     }
@@ -20759,11 +20773,17 @@ fn direct_subquery_keeps_one_raw_page_as_series_cardinality_grows() {
                     report.observations.samples_fetched,
                     counters.samples_returned.load(Ordering::Relaxed) as u64
                 );
-                // FixtureSeries opens a GeneratedCursor for each member. Each page
-                // reserves page_size Samples and the floats own no bucket arrays.
+                // Each member's cursor holds its own state and pins at most one page of page_size
+                // Samples; the floats own no bucket arrays.
+                let memory = &report.observations.memory;
                 assert_eq!(
-                    report.observations.memory[MemoryKind::ProviderHeld as usize].peak,
-                    (metrics * page_size * size_of::<crate::model::value::Sample>()) as u64,
+                    memory[MemoryKind::ProviderHeld as usize].peak,
+                    (metrics * size_of::<crate::testing::test_storage::GeneratedVector<'static>>())
+                        as u64,
+                );
+                assert!(
+                    memory[MemoryKind::SharedCacheReference as usize].peak
+                        <= (metrics * page_size * size_of::<crate::model::value::Sample>()) as u64,
                 );
                 provider.assert_closed();
                 drop((report, query, sink));
@@ -20919,8 +20939,7 @@ fn count_range_history_length_does_not_grow_retained_raw_memory() {
                 float_bits(&result.series[0].points[0]),
                 (count as f64).to_bits()
             );
-            // Replay the primed point only. The legacy fixture counts its
-            // whole reloaded page separately from delivered points.
+            // Replay the primed point only: the provider returns what the reader fetches.
             assert_eq!(observations.samples_fetched, count as u64 + 1);
             assert_eq!(
                 provider.series[0]
@@ -20928,7 +20947,7 @@ fn count_range_history_length_does_not_grow_retained_raw_memory() {
                     .counters
                     .samples_returned
                     .load(Ordering::Relaxed),
-                count + page_size.min(count)
+                count + 1
             );
             assert_eq!(
                 provider.series[0]
@@ -22073,7 +22092,7 @@ fn failed_execution_retains_counters_and_releases_partial_output() {
 }
 
 #[test]
-fn native_pages_copy_owned_histograms_and_account_buffer_capacities() {
+fn native_points_are_copied_into_histograms_that_outlive_the_provider() {
     use crate::{
         histogram::{IntegerHistogram, Span},
         model::value::{Sample, SampleValue},
@@ -22110,12 +22129,6 @@ fn native_pages_copy_owned_histograms_and_account_buffer_capacities() {
     let (result, observations) = query
         .collect(&provider, QueryRequest::Instant { time_ms: 2000 }, &control)
         .unwrap();
-    let expected =
-        size_of::<Sample>() + 9 * size_of::<Span>() + 7 * size_of::<i64>() + 2 * size_of::<f64>();
-    assert_eq!(
-        observations.memory[MemoryKind::ProviderHeld as usize].peak,
-        expected as u64
-    );
     assert_eq!(
         observations.memory[MemoryKind::ProviderHeld as usize].current,
         0

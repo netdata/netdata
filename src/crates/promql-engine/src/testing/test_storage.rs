@@ -544,6 +544,12 @@ pub(crate) struct GeneratedSeries {
     pub fail_acquisition: Option<usize>,
     #[cfg(test)]
     pub fail_seek_ms: Option<i64>,
+    /// A replay of the vector that starts at this bound fails.
+    #[cfg(test)]
+    pub fail_window_ms: Option<i64>,
+    /// The n-th replay of a vector (from 1) cancels the control it is given.
+    #[cfg(test)]
+    pub cancel_replay: Option<usize>,
     /// The deadline expires while this page loads; the provider itself does not report it.
     #[cfg(test)]
     pub expire_position: Option<usize>,
@@ -569,6 +575,10 @@ impl GeneratedSeries {
             fail_acquisition: None,
             #[cfg(test)]
             fail_seek_ms: None,
+            #[cfg(test)]
+            fail_window_ms: None,
+            #[cfg(test)]
+            cancel_replay: None,
             #[cfg(test)]
             expire_position: None,
             failure_message: None,
@@ -636,6 +646,8 @@ pub(crate) struct GeneratedVector<'a> {
     acquisitions: usize,
     #[cfg(test)]
     acquisition: usize,
+    #[cfg(test)]
+    replays: usize,
 }
 
 impl GeneratedVector<'_> {
@@ -689,9 +701,8 @@ impl GeneratedVector<'_> {
         Ok(())
     }
 
-    /// Finding that no point follows is a provider read too. Unless the forward page is already pinned,
-    /// it counts and fails as a page read at that position would; the position past the data is the page
-    /// after the last.
+    /// Finding that no point follows within the opening bounds is a provider read too: it counts and fails
+    /// as a page read at the forward position would. The position past the data is the page after the last.
     fn probe_end(&self) -> Result<(), StorageError> {
         let (count, page_size) = (self.source.count, self.source.page_size);
         let page = if self.forward < count {
@@ -699,9 +710,6 @@ impl GeneratedVector<'_> {
         } else {
             count.div_ceil(page_size)
         };
-        if self.pins.contains(&page) {
-            return Ok(());
-        }
         self.source
             .counters
             .next_calls
@@ -826,7 +834,20 @@ impl GeneratedVector<'_> {
         Ok(())
     }
 
-    fn window_impl(&mut self, first_ms: i64, _: &Control) -> Result<(), StorageError> {
+    fn window_impl(&mut self, first_ms: i64, control: &Control) -> Result<(), StorageError> {
+        #[cfg(test)]
+        {
+            self.replays += 1;
+            if self.source.cancel_replay == Some(self.replays) {
+                control.cancellation.cancel();
+            }
+        }
+        #[cfg(test)]
+        if self.source.fail_window_ms == Some(first_ms) {
+            return Err(StorageError::Provider(
+                self.source.failure_message().to_vec().into(),
+            ));
+        }
         if first_ms < self.from_ms {
             return Err(StorageError::Invalid("replay before retained lower bound"));
         }
@@ -1002,15 +1023,14 @@ impl Series for GeneratedSeries {
             ));
         }
         let acquisition = self.opened();
-        let start = self.landing(0, bounds.start_ms);
-        Ok(GeneratedVector {
+        let mut vector = GeneratedVector {
             source: self,
             opening_end: bounds.end_ms,
             from_ms: bounds.start_ms,
-            from: start,
-            forward: start,
+            from: 0,
+            forward: 0,
             to: None,
-            replay: start,
+            replay: 0,
             replay_first: bounds.start_ms,
             decoded: None,
             current: None,
@@ -1018,7 +1038,13 @@ impl Series for GeneratedSeries {
             acquisitions: 0,
             #[cfg(test)]
             acquisition,
-        })
+            #[cfg(test)]
+            replays: 0,
+        };
+        // The landing reads the generator: a generator that panics does so with the cursor open.
+        let start = self.landing(0, bounds.start_ms);
+        (vector.from, vector.forward, vector.replay) = (start, start, start);
+        Ok(vector)
     }
 }
 
@@ -1046,9 +1072,6 @@ impl SampleCursor for GeneratedCursor<'_> {
     }
     fn max_page_samples(&self) -> usize {
         self.source.page_size
-    }
-    fn current_page(&self) -> Option<PageSamples<'_>> {
-        (!self.values.is_empty()).then(|| PageSamples::Samples(&self.values))
     }
     fn seek(&mut self, time_ms: i64, control: &Control) -> Result<(), StorageError> {
         control.check()?;
@@ -1163,6 +1186,224 @@ impl Drop for GeneratedCursor<'_> {
     fn drop(&mut self) {
         self.source.counters.closed.fetch_add(1, Ordering::Relaxed);
         self.source.counters.active.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// A provider operation of a `ScriptedSeries` cursor: cursors are numbered from 1 in opening order, the
+/// reads of one cursor from 0.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum VectorOperation {
+    Open(usize),
+    Next(usize, usize),
+    Release(usize, i64),
+    Window(usize, i64),
+    WindowNext(usize, usize),
+    Close(usize),
+}
+
+/// A generated series that records every provider operation of its cursors and can fail or cancel at
+/// one of them. A failing operation is recorded and does not reach the generated cursor.
+#[cfg(test)]
+pub(crate) struct ScriptedSeries {
+    pub source: GeneratedSeries,
+    pub failure: Option<VectorOperation>,
+    pub cancel_at: Option<VectorOperation>,
+    pub cancellation: crate::storage::Cancellation,
+    pub message: &'static [u8],
+    pub operations: std::cell::RefCell<Vec<VectorOperation>>,
+}
+
+#[cfg(test)]
+impl ScriptedSeries {
+    pub(crate) fn new(source: GeneratedSeries, control: &Control, message: &'static [u8]) -> Self {
+        Self {
+            source,
+            failure: None,
+            cancel_at: None,
+            cancellation: control.cancellation.clone(),
+            message,
+            operations: std::cell::RefCell::new(Vec::new()),
+        }
+    }
+
+    fn observe(&self, operation: VectorOperation) -> Result<(), StorageError> {
+        self.operations.borrow_mut().push(operation);
+        if self.cancel_at == Some(operation) {
+            self.cancellation.cancel();
+        }
+        if self.failure == Some(operation) {
+            return Err(StorageError::Provider(self.message.to_vec().into()));
+        }
+        Ok(())
+    }
+}
+
+/// The first read of a pass over one window: the forward read's first `Next`, then for each later pass the
+/// first `WindowNext` after its `Window`.
+#[cfg(test)]
+pub(crate) fn pass_first_read(operations: &[VectorOperation], pass: usize) -> VectorOperation {
+    let mut passes = 0;
+    let mut started = false;
+    for &operation in operations {
+        match operation {
+            VectorOperation::Next(..) if !started => {
+                started = true;
+                passes += 1;
+                if passes == pass {
+                    return operation;
+                }
+            }
+            VectorOperation::Window(..) => passes += 1,
+            VectorOperation::WindowNext(..) if passes == pass => return operation,
+            _ => {}
+        }
+    }
+    panic!("pass {pass} reads no point")
+}
+
+#[cfg(test)]
+pub(crate) struct ScriptedVector<'a> {
+    inner: GeneratedVector<'a>,
+    owner: &'a ScriptedSeries,
+    ordinal: usize,
+    next_calls: usize,
+    window_next_calls: usize,
+}
+
+#[cfg(test)]
+impl ScriptedVector<'_> {
+    fn next_operation(&mut self) -> VectorOperation {
+        self.next_calls += 1;
+        VectorOperation::Next(self.ordinal, self.next_calls - 1)
+    }
+    fn window_next_operation(&mut self) -> VectorOperation {
+        self.window_next_calls += 1;
+        VectorOperation::WindowNext(self.ordinal, self.window_next_calls - 1)
+    }
+}
+
+#[cfg(test)]
+impl VectorCursor for ScriptedVector<'_> {
+    type Owner = crate::storage::TrackResources;
+
+    fn resources(&self) -> ProviderResources {
+        self.inner.resources()
+    }
+
+    fn next(&mut self, until_ms: i64, control: &Control) -> Result<CursorNext<'_>, StorageError> {
+        let operation = self.next_operation();
+        self.owner.observe(operation)?;
+        self.inner.next(until_ms, control)
+    }
+
+    fn next_with(
+        &mut self,
+        until_ms: i64,
+        row: &mut crate::model::point::Row,
+    ) -> Result<CursorNext<'_>, StorageError> {
+        let operation = self.next_operation();
+        self.owner.observe(operation)?;
+        self.inner.next_with(until_ms, row)
+    }
+
+    fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {
+        self.owner
+            .observe(VectorOperation::Release(self.ordinal, from_ms))?;
+        self.inner.release(from_ms, control)
+    }
+
+    fn release_with(
+        &mut self,
+        from_ms: i64,
+        row: &mut crate::model::point::Row,
+    ) -> Result<(), StorageError> {
+        self.owner
+            .observe(VectorOperation::Release(self.ordinal, from_ms))?;
+        self.inner.release_with(from_ms, row)
+    }
+
+    fn window(&mut self, first_ms: i64, control: &Control) -> Result<(), StorageError> {
+        self.owner
+            .observe(VectorOperation::Window(self.ordinal, first_ms))?;
+        self.inner.window(first_ms, control)
+    }
+
+    fn window_with(
+        &mut self,
+        first_ms: i64,
+        row: &mut crate::model::point::Row,
+    ) -> Result<(), StorageError> {
+        self.owner
+            .observe(VectorOperation::Window(self.ordinal, first_ms))?;
+        self.inner.window_with(first_ms, row)
+    }
+
+    fn window_next(
+        &mut self,
+        until_ms: i64,
+        control: &Control,
+    ) -> Result<CursorNext<'_>, StorageError> {
+        let operation = self.window_next_operation();
+        self.owner.observe(operation)?;
+        self.inner.window_next(until_ms, control)
+    }
+
+    fn window_next_with(
+        &mut self,
+        until_ms: i64,
+        row: &mut crate::model::point::Row,
+    ) -> Result<CursorNext<'_>, StorageError> {
+        let operation = self.window_next_operation();
+        self.owner.observe(operation)?;
+        self.inner.window_next_with(until_ms, row)
+    }
+}
+
+#[cfg(test)]
+impl Drop for ScriptedVector<'_> {
+    fn drop(&mut self) {
+        self.owner
+            .observe(VectorOperation::Close(self.ordinal))
+            .unwrap();
+    }
+}
+
+#[cfg(test)]
+impl Series for ScriptedSeries {
+    type Owner = crate::storage::TrackResources;
+    type Cursor<'a> = GeneratedCursor<'a>;
+    type Vector<'a> = ScriptedVector<'a>;
+    fn label_count(&self) -> usize {
+        0
+    }
+    fn label(&self, _: usize) -> LabelRef<'_> {
+        panic!("unlabelled scripted series")
+    }
+    fn resources(&self) -> ProviderResources {
+        ProviderResources::default()
+    }
+    fn cursor(
+        &self,
+        bounds: TimeBounds,
+        control: &Control,
+    ) -> Result<Self::Cursor<'_>, StorageError> {
+        self.source.cursor(bounds, control)
+    }
+    fn vector_cursor(
+        &self,
+        bounds: TimeBounds,
+        control: &Control,
+    ) -> Result<Self::Vector<'_>, StorageError> {
+        let ordinal = self.source.counters.opened.load(Ordering::Relaxed) + 1;
+        self.observe(VectorOperation::Open(ordinal))?;
+        Ok(ScriptedVector {
+            inner: self.source.vector_cursor(bounds, control)?,
+            owner: self,
+            ordinal,
+            next_calls: 0,
+            window_next_calls: 0,
+        })
     }
 }
 
@@ -1398,7 +1639,7 @@ impl Series for FixtureHandle<'_> {
     where
         Self: 'a;
     type Vector<'a>
-        = crate::storage::PageVector<Self::Cursor<'a>>
+        = GeneratedVector<'a>
     where
         Self: 'a;
     fn label_count(&self) -> usize {
@@ -1432,7 +1673,7 @@ impl Series for FixtureHandle<'_> {
         bounds: TimeBounds,
         control: &Control,
     ) -> Result<Self::Vector<'_>, StorageError> {
-        crate::storage::legacy_vector_cursor(self, bounds, control)
+        self.data.source.vector_cursor(bounds, control)
     }
 }
 impl Drop for FixtureQuery<'_> {

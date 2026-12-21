@@ -662,26 +662,12 @@ pub trait Series {
         control: &Control,
     ) -> Result<Self::Vector<'_>, StorageError>;
 }
-#[cfg(test)]
-pub fn legacy_vector_cursor<'a, S: Series>(
-    series: &'a S,
-    bounds: TimeBounds,
-    control: &Control,
-) -> Result<PageVector<S::Cursor<'a>>, StorageError> {
-    Ok(PageVector::new(series.cursor(bounds, control)?, bounds))
-}
-
 #[cfg(any(test, feature = "fixtures"))]
 pub trait SampleCursor {
     #[doc(hidden)]
     type Owner: ResourcePolicy;
     fn resources(&self) -> ProviderResources;
     fn max_page_samples(&self) -> usize;
-    /// Reborrow the last successful page without moving the cursor or calling the provider.
-    #[cfg(test)]
-    fn current_page(&self) -> Option<PageSamples<'_>> {
-        None
-    }
     /// The following batch begins at the first timestamp at or after this value.
     fn seek(&mut self, time_ms: i64, control: &Control) -> Result<(), StorageError>;
     /// Nested views expire at the next cursor operation; EOF is distinct from an error.
@@ -699,295 +685,6 @@ pub enum CursorNext<'a> {
     Point(crate::model::point::Point<'a>),
     BeforeNext,
     End,
-}
-
-/// Test bridge from page cursors to the streaming cursor. Production providers implement `Series::vector_cursor`.
-#[cfg(test)]
-pub struct PageVector<C> {
-    cursor: C,
-    forward: PageView,
-    replay: PageView,
-    replay_touched: bool,
-}
-
-#[cfg(test)]
-#[derive(Default)]
-struct PageView {
-    from_ms: i64,
-    next_at: Option<i64>,
-    last: Option<i64>,
-    position: usize,
-    acquired: bool,
-}
-
-#[cfg(test)]
-impl<C: SampleCursor> PageVector<C> {
-    fn new(cursor: C, bounds: TimeBounds) -> Self {
-        Self {
-            cursor,
-            forward: PageView {
-                from_ms: bounds.start_ms,
-                next_at: Some(bounds.start_ms),
-                last: None,
-                position: 0,
-                acquired: false,
-            },
-            replay: PageView::default(),
-            replay_touched: false,
-        }
-    }
-
-    fn page(
-        &mut self,
-        control: &Control,
-        _replay: bool,
-    ) -> Result<Option<PageSamples<'_>>, StorageError> {
-        let mut resources = self.cursor.resources();
-        let page = self.cursor.next(control, &mut resources)?;
-        let Some(page) = page else {
-            return Ok(None);
-        };
-        if page.samples.is_empty() {
-            return Err(StorageError::Invalid("invalid cursor page size"));
-        }
-        Ok(Some(page.samples))
-    }
-
-    fn point(
-        &mut self,
-        until_ms: i64,
-        control: &Control,
-        replay: bool,
-    ) -> Result<CursorNext<'_>, StorageError> {
-        loop {
-            let position = if replay {
-                self.replay.position
-            } else {
-                self.forward.position
-            };
-            let acquired = if replay {
-                self.replay.acquired
-            } else {
-                self.forward.acquired
-            };
-            if acquired
-                && self
-                    .cursor
-                    .current_page()
-                    .is_none_or(|page| position >= page.len())
-            {
-                if replay {
-                    self.replay.acquired = false;
-                } else {
-                    self.forward.acquired = false;
-                }
-            }
-            let acquired = if replay {
-                self.replay.acquired
-            } else {
-                self.forward.acquired
-            };
-            if !acquired {
-                let from_ms = if replay {
-                    self.replay.from_ms
-                } else {
-                    self.forward.from_ms
-                };
-                let last = if replay {
-                    self.replay.last
-                } else {
-                    self.forward.last
-                };
-                let next_at = if replay {
-                    self.replay.next_at
-                } else {
-                    self.forward.next_at
-                };
-                // Resume after the last delivered time; the bound alone would rewind forward.
-                let target = match last {
-                    Some(delivered) => delivered.saturating_add(1).max(from_ms),
-                    None => next_at.unwrap_or(from_ms).max(from_ms),
-                };
-                self.cursor.seek(target, control)?;
-                if replay {
-                    self.replay.position = 0;
-                    self.replay_touched = true;
-                } else {
-                    self.forward.position = 0;
-                    self.replay_touched = false;
-                }
-                let Some(page) = self.page(control, replay)? else {
-                    if replay {
-                        self.replay.acquired = false;
-                        self.replay.next_at = None;
-                    } else {
-                        self.forward.acquired = false;
-                        self.forward.next_at = None;
-                    }
-                    return Ok(CursorNext::End);
-                };
-                let page_last = page.sample(page.len() - 1).time_ms;
-                if replay {
-                    self.replay.next_at = page_last.checked_add(1);
-                    self.replay.acquired = true;
-                } else {
-                    self.forward.next_at = page_last.checked_add(1);
-                    self.forward.acquired = true;
-                }
-            }
-            let position = if replay {
-                self.replay.position
-            } else {
-                self.forward.position
-            };
-            let (time_ms, page_len, rollup_interval_ms) = {
-                let Some(page) = self.cursor.current_page() else {
-                    return Err(StorageError::Invalid(
-                        "legacy cursor cannot reborrow its current page",
-                    ));
-                };
-                (
-                    page.sample(position).time_ms,
-                    page.len(),
-                    page.rollup_interval_ms(),
-                )
-            };
-            if position >= page_len {
-                if replay {
-                    self.replay.acquired = false;
-                } else {
-                    self.forward.acquired = false;
-                }
-                continue;
-            }
-            let from_ms = if replay {
-                self.replay.from_ms
-            } else {
-                self.forward.from_ms
-            };
-            if time_ms < from_ms {
-                if replay {
-                    self.replay.position += 1;
-                } else {
-                    self.forward.position += 1;
-                }
-                continue;
-            }
-            if time_ms > until_ms {
-                // Keep the unconsumed successor and its actual timestamp for the next larger bound.
-                if replay {
-                    self.replay.next_at = Some(time_ms);
-                    self.replay.acquired = true;
-                } else {
-                    self.forward.next_at = Some(time_ms);
-                    self.forward.acquired = true;
-                }
-                return Ok(if replay {
-                    CursorNext::End
-                } else {
-                    CursorNext::BeforeNext
-                });
-            }
-            if replay {
-                self.replay.position = position + 1;
-                self.replay.last = Some(time_ms);
-            } else {
-                self.forward.position = position + 1;
-                self.forward.last = Some(time_ms);
-            }
-            let sample = self
-                .cursor
-                .current_page()
-                .ok_or(StorageError::Invalid("missing current cursor page"))?
-                .sample(position);
-            return Ok(CursorNext::Point(crate::model::point::Point {
-                sample,
-                rollup_interval_s: u32::try_from(rollup_interval_ms / 1000)
-                    .map_err(|_| StorageError::Invalid("invalid cursor rollup interval"))?,
-            }));
-        }
-    }
-    fn forward_page_current(&self) -> bool {
-        if !self.forward.acquired {
-            return false;
-        }
-        let Some(page) = self.cursor.current_page() else {
-            return false;
-        };
-        if self.forward.position >= page.len() {
-            return false;
-        }
-        if self.forward.position == 0 {
-            return self
-                .forward
-                .next_at
-                .is_none_or(|next| page.sample(0).time_ms >= next);
-        }
-        self.forward
-            .last
-            .is_some_and(|last| page.sample(self.forward.position - 1).time_ms == last)
-    }
-}
-
-#[cfg(test)]
-impl<C: SampleCursor> VectorCursor for PageVector<C> {
-    type Owner = C::Owner;
-    const SNAPSHOT_BEFORE_RELEASE: bool = true;
-
-    fn resources(&self) -> ProviderResources {
-        self.cursor.resources()
-    }
-
-    fn next(&mut self, until_ms: i64, control: &Control) -> Result<CursorNext<'_>, StorageError> {
-        if self.replay_touched && !self.forward_page_current() {
-            self.forward.acquired = false;
-        }
-        self.point(until_ms, control, false)
-    }
-
-    fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {
-        if from_ms < self.forward.from_ms {
-            return Ok(());
-        }
-        self.forward.from_ms = from_ms;
-        // A release behind the forward position advances only the retained bound; it never rewinds
-        // the forward decoder. Re-acquire only when the retained page cannot reach the new bound.
-        let covered = self.forward_page_current()
-            && self
-                .cursor
-                .current_page()
-                .is_some_and(|page| page.sample(page.len() - 1).time_ms >= from_ms);
-        if covered {
-            return Ok(());
-        }
-        let resume = match self.forward.last {
-            Some(delivered) => delivered.saturating_add(1).max(from_ms),
-            None => from_ms,
-        };
-        self.forward.next_at = Some(resume);
-        self.forward.position = 0;
-        self.forward.acquired = false;
-        self.cursor.seek(resume, control)
-    }
-
-    fn window(&mut self, first_ms: i64, _control: &Control) -> Result<(), StorageError> {
-        self.replay = PageView {
-            from_ms: first_ms,
-            next_at: Some(first_ms),
-            last: None,
-            position: 0,
-            acquired: false,
-        };
-        Ok(())
-    }
-
-    fn window_next(
-        &mut self,
-        until_ms: i64,
-        control: &Control,
-    ) -> Result<CursorNext<'_>, StorageError> {
-        self.point(until_ms, control, true)
-    }
 }
 
 /// Bounded-point cursor contract of the series readers (`eval::series`). `SampleCursor` above is the
@@ -1785,59 +1482,6 @@ mod tests {
     use crate::base::accounting::EngineAccounting;
 
     #[test]
-    fn accounted_page_cursor_resumes_forward_after_a_replay() {
-        use crate::{
-            model::point::Row,
-            model::value::{Sample, SampleValue},
-            testing::test_storage::GeneratedSeries,
-        };
-
-        let control = Control::default();
-        for page_size in [1, 2] {
-            let series = GeneratedSeries::new(2, page_size, |i| Sample {
-                time_ms: [1000, 4000][i],
-                start_time_ms: 0,
-                value: SampleValue::Float(1.0),
-            });
-            let bounds = TimeBounds {
-                start_ms: 1000,
-                end_ms: 5000,
-            };
-            let mut cursor = legacy_vector_cursor(&series, bounds, &control).unwrap();
-            let account = EngineAccounting::default().query();
-            let mut row = Row::new(&control, &account);
-            assert!(matches!(cursor.next_with(1000, &mut row).unwrap(),
-                             CursorNext::Point(p) if p.sample.time_ms == 1000));
-            assert!(matches!(
-                cursor.next_with(2000, &mut row).unwrap(),
-                CursorNext::BeforeNext
-            ));
-            cursor.window_with(1000, &mut row).unwrap();
-            assert!(matches!(cursor.window_next_with(1000, &mut row).unwrap(),
-                             CursorNext::Point(p) if p.sample.time_ms == 1000));
-            // The forward position still has 4000 as its unconsumed successor.
-            assert!(
-                matches!(
-                    cursor.next_with(3000, &mut row).unwrap(),
-                    CursorNext::BeforeNext
-                ),
-                "page size {page_size}"
-            );
-            assert!(matches!(cursor.next_with(4000, &mut row).unwrap(),
-                             CursorNext::Point(p) if p.sample.time_ms == 4000));
-            assert!(matches!(
-                cursor.next_with(5000, &mut row).unwrap(),
-                CursorNext::End
-            ));
-            // Both forward points and the replayed point publish at row completion.
-            row.end();
-            assert_eq!(account.snapshot().samples_fetched, 3);
-            drop(cursor);
-            account.snapshot().assert_memory_released();
-        }
-    }
-
-    #[test]
     fn compact_resource_leases_preserve_batches_transfers_and_release() {
         #[cfg(target_pointer_width = "64")]
         assert_eq!(std::mem::size_of::<ResourceLease>(), 24);
@@ -1972,7 +1616,7 @@ mod tests {
         impl Series for Source {
             type Owner = crate::storage::TrackResources;
             type Cursor<'a> = Cursor<'a>;
-            type Vector<'a> = PageVector<Self::Cursor<'a>>;
+            type Vector<'a> = crate::testing::test_storage::GeneratedVector<'a>;
             fn label_count(&self) -> usize {
                 self.inner.label_count()
             }
@@ -1998,7 +1642,7 @@ mod tests {
                 bounds: TimeBounds,
                 control: &Control,
             ) -> Result<Self::Vector<'_>, StorageError> {
-                crate::storage::legacy_vector_cursor(self, bounds, control)
+                self.inner.vector_cursor(bounds, control)
             }
         }
         impl SampleCursor for Cursor<'_> {

@@ -1622,15 +1622,13 @@ mod tests {
         base::accounting::{EngineAccounting, MemoryKind},
         histogram::{FloatHistogram, Span},
         model::value::{Sample, SampleValue},
-        storage::{
-            Cancellation, LabelRef, ProviderResources, SampleCursor, SamplePage, Series, TimeBounds,
-        },
+        storage::{Series, TimeBounds},
         testing::{
             live_window,
-            test_storage::{GeneratedCursor, GeneratedSeries, interrupt_during},
+            test_storage::{GeneratedSeries, ScriptedSeries, VectorOperation, interrupt_during},
         },
     };
-    use std::{cell::RefCell, sync::atomic::Ordering};
+    use std::sync::atomic::Ordering;
 
     impl live_window::WindowKernel for FoldStep {
         type Output = FoldResult;
@@ -1700,108 +1698,6 @@ mod tests {
         }
     }
 
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    enum AverageOperation {
-        Next(usize, usize),
-        Seek(usize, i64),
-        Close(usize),
-    }
-    struct AverageSeries {
-        source: GeneratedSeries,
-        failure: Option<AverageOperation>,
-        cancel_at: Option<AverageOperation>,
-        cancellation: Cancellation,
-        operations: RefCell<Vec<AverageOperation>>,
-    }
-    impl AverageSeries {
-        fn observe(&self, operation: AverageOperation) -> Result<(), StorageError> {
-            self.operations.borrow_mut().push(operation);
-            if self.cancel_at == Some(operation) {
-                self.cancellation.cancel();
-            }
-            if self.failure == Some(operation) {
-                return Err(StorageError::Provider(
-                    b"average operation failed".to_vec().into(),
-                ));
-            }
-            Ok(())
-        }
-    }
-    struct AverageCursor<'a> {
-        inner: GeneratedCursor<'a>,
-        source: &'a AverageSeries,
-        ordinal: usize,
-        next_calls: usize,
-    }
-    impl Series for AverageSeries {
-        type Owner = crate::storage::TrackResources;
-        type Cursor<'a> = AverageCursor<'a>;
-        type Vector<'a> = crate::storage::PageVector<Self::Cursor<'a>>;
-        fn label_count(&self) -> usize {
-            0
-        }
-        fn label(&self, _: usize) -> LabelRef<'_> {
-            panic!("unlabelled average fixture")
-        }
-        fn resources(&self) -> ProviderResources {
-            ProviderResources::default()
-        }
-        fn cursor(
-            &self,
-            bounds: TimeBounds,
-            control: &Control,
-        ) -> Result<Self::Cursor<'_>, StorageError> {
-            let inner = self.source.cursor(bounds, control)?;
-            Ok(AverageCursor {
-                inner,
-                source: self,
-                ordinal: self.source.counters.opened.load(Ordering::Relaxed),
-                next_calls: 0,
-            })
-        }
-        fn vector_cursor(
-            &self,
-            bounds: TimeBounds,
-            control: &Control,
-        ) -> Result<Self::Vector<'_>, StorageError> {
-            crate::storage::legacy_vector_cursor(self, bounds, control)
-        }
-    }
-    impl SampleCursor for AverageCursor<'_> {
-        type Owner = crate::storage::TrackResources;
-        fn resources(&self) -> ProviderResources {
-            self.inner.resources()
-        }
-        fn max_page_samples(&self) -> usize {
-            self.inner.max_page_samples()
-        }
-        fn current_page(&self) -> Option<crate::storage::PageSamples<'_>> {
-            self.inner.current_page()
-        }
-        fn seek(&mut self, target: i64, control: &Control) -> Result<(), StorageError> {
-            self.source
-                .observe(AverageOperation::Seek(self.ordinal, target))?;
-            self.inner.seek(target, control)
-        }
-        fn next(
-            &mut self,
-            control: &Control,
-            resources: &mut ProviderResources,
-        ) -> Result<Option<SamplePage<'_>>, StorageError> {
-            let call = self.next_calls;
-            self.next_calls += 1;
-            self.source
-                .observe(AverageOperation::Next(self.ordinal, call))?;
-            self.inner.next(control, resources)
-        }
-    }
-    impl Drop for AverageCursor<'_> {
-        fn drop(&mut self) {
-            self.source
-                .observe(AverageOperation::Close(self.ordinal))
-                .unwrap();
-        }
-    }
     fn assert_average_closed(source: &GeneratedSeries, account: &QueryAccounting) {
         assert_eq!(
             source.counters.opened.load(Ordering::Relaxed),
@@ -1961,12 +1857,14 @@ mod tests {
 
             let account = EngineAccounting::default().query();
             let control = Control::default();
-            let source = AverageSeries {
-                source: GeneratedSeries::new(2, 1, average_native),
-                failure: Some(AverageOperation::Next(1, 1)),
+            let source = ScriptedSeries {
+                failure: Some(VectorOperation::Next(1, 1)),
                 cancel_at: None,
-                cancellation: control.cancellation.clone(),
-                operations: RefCell::new(Vec::new()),
+                ..ScriptedSeries::new(
+                    GeneratedSeries::new(2, 1, average_native),
+                    &control,
+                    b"average operation failed",
+                )
             };
             let result = fold(
                 &source,
@@ -2058,12 +1956,14 @@ mod tests {
         }
         let account = EngineAccounting::default().query();
         let control = Control::default();
-        let source = AverageSeries {
-            source: GeneratedSeries::new(2, 1, average_native),
-            failure: Some(AverageOperation::Next(1, 1)),
+        let source = ScriptedSeries {
+            failure: Some(VectorOperation::Next(1, 1)),
             cancel_at: None,
-            cancellation: control.cancellation.clone(),
-            operations: RefCell::new(Vec::new()),
+            ..ScriptedSeries::new(
+                GeneratedSeries::new(2, 1, average_native),
+                &control,
+                b"average operation failed",
+            )
         };
         let result = fold(
             &source,
@@ -2201,12 +2101,14 @@ mod tests {
         for kind in [FoldKind::Min, FoldKind::Max] {
             check_fold_failures(kind);
             let control = Control::default();
-            let source = AverageSeries {
-                source: GeneratedSeries::new(2, 1, average_pair),
-                failure: Some(AverageOperation::Next(1, 1)),
+            let source = ScriptedSeries {
+                failure: Some(VectorOperation::Next(1, 1)),
                 cancel_at: None,
-                cancellation: control.cancellation.clone(),
-                operations: RefCell::new(Vec::new()),
+                ..ScriptedSeries::new(
+                    GeneratedSeries::new(2, 1, average_pair),
+                    &control,
+                    b"average operation failed",
+                )
             };
             let account = EngineAccounting::default().query();
             let output = fold(
@@ -2460,12 +2362,14 @@ mod tests {
                 (average_native, 3),
             ] {
                 let control = Control::default();
-                let normal = AverageSeries {
-                    source: GeneratedSeries::new(2, page, sample),
+                let normal = ScriptedSeries {
                     failure: None,
                     cancel_at: None,
-                    cancellation: control.cancellation.clone(),
-                    operations: RefCell::new(Vec::new()),
+                    ..ScriptedSeries::new(
+                        GeneratedSeries::new(2, page, sample),
+                        &control,
+                        b"average operation failed",
+                    )
                 };
                 let account = EngineAccounting::default().query();
                 let output = fold(
@@ -2583,15 +2487,17 @@ mod tests {
                 let operations = normal.operations.into_inner();
                 for operation in operations
                     .into_iter()
-                    .filter(|op| !matches!(op, AverageOperation::Close(_)))
+                    .filter(|op| !matches!(op, VectorOperation::Close(_)))
                 {
                     let control = Control::default();
-                    let source = AverageSeries {
-                        source: GeneratedSeries::new(2, page, sample),
+                    let source = ScriptedSeries {
                         failure: Some(operation),
                         cancel_at: None,
-                        cancellation: control.cancellation.clone(),
-                        operations: RefCell::new(Vec::new()),
+                        ..ScriptedSeries::new(
+                            GeneratedSeries::new(2, page, sample),
+                            &control,
+                            b"average operation failed",
+                        )
                     };
                     let account = EngineAccounting::default().query();
                     let output = fold(

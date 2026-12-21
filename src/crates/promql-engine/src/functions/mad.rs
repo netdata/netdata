@@ -224,15 +224,15 @@ mod tests {
         base::accounting::{EngineAccounting, MemoryKind},
         histogram::FloatHistogram,
         model::value::{STALE_NAN_BITS, Sample, SampleValue},
-        storage::{
-            Interrupted, LabelRef, ProviderResources, SampleCursor, SamplePage, Series, TimeBounds,
-        },
+        storage::{Interrupted, Series, TimeBounds},
         testing::{
             live_window,
-            test_storage::{GeneratedCursor, GeneratedSeries, counter},
+            test_storage::{
+                GeneratedSeries, ScriptedSeries, VectorOperation, counter, pass_first_read,
+            },
         },
     };
-    use std::{cell::Cell, sync::atomic::Ordering};
+    use std::sync::atomic::Ordering;
 
     impl live_window::WindowKernel for Step {
         type Output = NumericRangeOutput;
@@ -463,114 +463,45 @@ mod tests {
         }
     }
 
-    // Every pass of the one cursor starts with a seek to the window start: the forward
-    // read and each replay. The fault is injected at the start of the chosen pass.
-    struct ReplayFault {
-        source: GeneratedSeries,
-        pass: usize,
-        cancel: bool,
-        passes: Cell<usize>,
-    }
-    struct ReplayCursor<'a> {
-        inner: GeneratedCursor<'a>,
-        owner: &'a ReplayFault,
-        start_ms: i64,
-    }
-    impl SampleCursor for ReplayCursor<'_> {
-        type Owner = crate::storage::TrackResources;
-        fn resources(&self) -> ProviderResources {
-            self.inner.resources()
-        }
-        fn max_page_samples(&self) -> usize {
-            self.inner.max_page_samples()
-        }
-        fn current_page(&self) -> Option<crate::storage::PageSamples<'_>> {
-            self.inner.current_page()
-        }
-        fn seek(&mut self, time_ms: i64, control: &Control) -> Result<(), StorageError> {
-            if time_ms == self.start_ms {
-                let pass = self.owner.passes.get() + 1;
-                self.owner.passes.set(pass);
-                if pass == self.owner.pass {
-                    if self.owner.cancel {
-                        control.cancellation.cancel();
-                        control.check()?;
-                    }
-                    return Err(StorageError::Provider(
-                        b"injected median replay failure".to_vec().into(),
-                    ));
-                }
-            }
-            self.inner.seek(time_ms, control)
-        }
-        fn next(
-            &mut self,
-            control: &Control,
-            resources: &mut ProviderResources,
-        ) -> Result<Option<SamplePage<'_>>, StorageError> {
-            self.inner.next(control, resources)
-        }
-    }
-    impl Series for ReplayFault {
-        type Owner = crate::storage::TrackResources;
-        type Cursor<'a> = ReplayCursor<'a>;
-        type Vector<'a> = crate::storage::PageVector<Self::Cursor<'a>>;
-        fn label_count(&self) -> usize {
-            0
-        }
-        fn label(&self, _: usize) -> LabelRef<'_> {
-            unreachable!("unlabelled MAD source")
-        }
-        fn resources(&self) -> ProviderResources {
-            ProviderResources::default()
-        }
-        fn cursor(
-            &self,
-            bounds: TimeBounds,
-            control: &Control,
-        ) -> Result<Self::Cursor<'_>, StorageError> {
-            Ok(ReplayCursor {
-                inner: self.source.cursor(bounds, control)?,
-                owner: self,
-                start_ms: bounds.start_ms,
-            })
-        }
-        fn vector_cursor(
-            &self,
-            bounds: TimeBounds,
-            control: &Control,
-        ) -> Result<Self::Vector<'_>, StorageError> {
-            crate::storage::legacy_vector_cursor(self, bounds, control)
-        }
-    }
-
     #[test]
     fn errors_and_cancellation_release_every_median_replay_phase() {
         for page in [1, 17, 1024] {
             // The ladder has one nonzero key at every nibble. A zero majority
             // forces all 16 center digits and all 16 deviation digits.
+            let ladder =
+                || GeneratedSeries::new(35, page, crate::testing::test_storage::mad_prefix_ladder);
+            let control = Control::default();
+            let normal = ScriptedSeries::new(ladder(), &control, b"injected median replay failure");
+            let account = EngineAccounting::default().query();
+            drop(evaluate(&normal, window(35), &control, &account).unwrap());
+            let operations = normal.operations.into_inner();
             for pass in [1, 2, 16, 17, 32] {
                 for cancel in [false, true] {
                     let engine = EngineAccounting::default();
                     let account = engine.query();
-                    let source = ReplayFault {
-                        source: GeneratedSeries::new(
-                            35,
-                            page,
-                            crate::testing::test_storage::mad_prefix_ladder,
-                        ),
-                        pass,
-                        cancel,
-                        passes: Cell::new(0),
-                    };
-                    let error =
-                        evaluate(&source, window(35), &Control::default(), &account).unwrap_err();
+                    let control = Control::default();
+                    // The fault lands at the first read of the chosen pass.
+                    let operation = pass_first_read(&operations, pass);
+                    let mut source =
+                        ScriptedSeries::new(ladder(), &control, b"injected median replay failure");
+                    if cancel {
+                        source.cancel_at = Some(operation);
+                    } else {
+                        source.failure = Some(operation);
+                    }
+                    let error = evaluate(&source, window(35), &control, &account).unwrap_err();
                     if cancel {
                         assert_eq!(error, StorageError::Interrupted(Interrupted::Cancelled));
                     } else {
                         assert!(matches!(error, StorageError::Provider(_)));
                     }
-                    assert_eq!(source.passes.get(), pass);
+                    let passes = 1 + source
+                        .operations
+                        .borrow()
+                        .iter()
+                        .filter(|operation| matches!(operation, VectorOperation::Window(..)))
+                        .count();
+                    assert_eq!(passes, pass);
                     assert_eq!(source.source.counters.active.load(Ordering::Relaxed), 0);
                     assert_eq!(
                         source.source.counters.opened.load(Ordering::Relaxed),

@@ -440,10 +440,6 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection, C: SampleCursor> SampleCur
         self.observe();
         count
     }
-    #[cfg(test)]
-    fn current_page(&self) -> Option<PageSamples<'_>> {
-        self.value.as_ref().expect("live cursor").current_page()
-    }
     fn seek(&mut self, time_ms: i64, control: &Control) -> Result<(), StorageError> {
         let result = self
             .value
@@ -733,7 +729,7 @@ mod tests {
         where
             Self: 'a;
         type Vector<'a>
-            = crate::storage::PageVector<Self::Cursor<'a>>
+            = Cursor<'a>
         where
             Self: 'a;
         fn label_count(&self) -> usize {
@@ -777,7 +773,7 @@ mod tests {
             bounds: TimeBounds,
             control: &Control,
         ) -> Result<Self::Vector<'_>, StorageError> {
-            crate::storage::legacy_vector_cursor(self, bounds, control)
+            self.cursor(bounds, control)
         }
     }
     impl Drop for Selection<'_> {
@@ -812,10 +808,6 @@ mod tests {
         fn max_page_samples(&self) -> usize {
             1
         }
-        fn current_page(&self) -> Option<PageSamples<'_>> {
-            (self.query.mode.transient_page && !self.held.is_empty())
-                .then_some(PageSamples::Samples(&self.samples))
-        }
         fn seek(&mut self, _: i64, _: &Control) -> Result<(), StorageError> {
             if self.query.mode.transient_page {
                 self.held = Vec::new();
@@ -837,13 +829,13 @@ mod tests {
             if self.query.mode.transfer_next {
                 self.transfer();
             }
-            *resources = self.resources();
+            *resources = SampleCursor::resources(self);
             if self.query.mode.fail_next {
                 return Err(StorageError::Provider(vec![2].into()));
             }
             if self.returned {
                 self.query.held.borrow_mut().resize(128, 0);
-                *resources = self.resources();
+                *resources = SampleCursor::resources(self);
                 return Ok(None);
             }
             self.returned = true;
@@ -858,6 +850,45 @@ mod tests {
                     *resources
                 },
             }))
+        }
+    }
+    impl VectorCursor for Cursor<'_> {
+        type Owner = crate::storage::TrackResources;
+        fn resources(&self) -> ProviderResources {
+            ProviderResources {
+                held_bytes: self.held.capacity() as u64,
+                ..ProviderResources::default()
+            }
+        }
+        fn next(&mut self, _: i64, _: &Control) -> Result<CursorNext<'_>, StorageError> {
+            if self.query.mode.transfer_next {
+                self.transfer();
+            }
+            if self.query.mode.fail_next {
+                return Err(StorageError::Provider(vec![2].into()));
+            }
+            if self.returned {
+                self.query.held.borrow_mut().resize(128, 0);
+                return Ok(CursorNext::End);
+            }
+            self.returned = true;
+            Ok(CursorNext::Point(crate::model::point::Point {
+                sample: self.samples[0].as_ref(),
+                rollup_interval_s: 0,
+            }))
+        }
+        fn release(&mut self, _: i64, _: &Control) -> Result<(), StorageError> {
+            if self.query.mode.fail_seek {
+                self.query.held.borrow_mut().resize(128, 0);
+                return Err(StorageError::Provider(vec![1].into()));
+            }
+            Ok(())
+        }
+        fn window(&mut self, _: i64, _: &Control) -> Result<(), StorageError> {
+            Ok(())
+        }
+        fn window_next(&mut self, _: i64, _: &Control) -> Result<CursorNext<'_>, StorageError> {
+            Ok(CursorNext::End)
         }
     }
     impl Drop for Cursor<'_> {
@@ -875,12 +906,12 @@ mod tests {
     fn observed_owner_policies_keep_real_cursor_charges_and_drop_transfers() {
         fn self_selection<T: SeriesSelection<Owner = SelfAccounting>>() {}
         fn self_series<T: Series<Owner = SelfAccounting>>() {}
-        fn self_cursor<T: SampleCursor<Owner = SelfAccounting>>() {}
+        fn self_cursor<T: VectorCursor<Owner = SelfAccounting>>() {}
         self_selection::<ObservedSelection<'static, ObservedQuery<Source>, Selection<'static>>>();
         self_series::<
             ObservedSeries<'static, ObservedQuery<Source>, Handle<'static>, Selection<'static>>,
         >();
-        type TestCursor<'a> = ObservedCursor<
+        type TestCursor<'a> = ObservedVectorCursor<
             'a,
             'static,
             ObservedQuery<Source>,
@@ -1048,7 +1079,7 @@ mod tests {
             let pool = series.value.as_ref().unwrap().pool.clone();
             assert_eq!(held(&account), 16);
             if close_first {
-                let cursor = series.cursor(bounds, &control).unwrap();
+                let cursor = series.vector_cursor(bounds, &control).unwrap();
                 assert_eq!(held(&account), 32);
                 drop(selection);
                 assert_eq!(pool.closes.get(), 1);
@@ -1057,7 +1088,8 @@ mod tests {
                     wrapper
                 );
                 let calls = pool.calls.get();
-                assert_eq!(cursor.max_page_samples(), 1);
+                // A cursor operation after the selection closed asks the closed pool nothing.
+                assert_eq!(cursor.resources(), ProviderResources::default());
                 drop(cursor);
                 drop(series);
                 assert_eq!(pool.calls.get(), calls);
@@ -1120,60 +1152,6 @@ mod tests {
             )
         };
         (observed, account.snapshot())
-    }
-
-    #[test]
-    fn observed_vector_charges_the_page_released_inside_a_row() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let control = Control::default();
-        let bounds = TimeBounds {
-            start_ms: 0,
-            end_ms: 0,
-        };
-        let raw = SourceProvider(Mode {
-            transient_page: true,
-            ..Mode::default()
-        })
-        .open(bounds, &control)
-        .unwrap();
-        let query = ObservedQuery::new(raw, &account);
-        let mut selection = query
-            .select(
-                SelectionRequest {
-                    matchers: &[],
-                    bounds,
-                    hints: SelectionHints::default(),
-                    accounting: Some(&account),
-                },
-                &control,
-            )
-            .unwrap();
-        let series = selection.next(&control).unwrap().unwrap();
-        let mut reader =
-            crate::eval::series::open_cursor(&series, bounds, &control, &account).unwrap();
-        let mut row = crate::model::point::Row::new(&control, &account);
-        assert_eq!(held(&account), 0);
-        reader
-            .visit_until(0, &mut row, |sample, _| {
-                assert!(matches!(
-                    sample.value,
-                    crate::model::value::SampleValueRef::Float(1.0)
-                ));
-                Ok(Some(sample.time_ms))
-            })
-            .unwrap();
-        // The entire 16-byte page lives between next and release, before the row ends.
-        let lease = account.snapshot().memory[MemoryKind::ProviderHeld as usize];
-        assert_eq!((lease.peak, lease.current, lease.released), (16, 0, 16));
-        reader.close(&row).unwrap();
-        drop((row, reader));
-        drop((series, selection));
-        drop(query);
-        assert_eq!(account.snapshot().samples_fetched, 1);
-        account.snapshot().assert_memory_released();
-        drop(account);
-        engine.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -1260,7 +1238,7 @@ mod tests {
             let metadata = if mode.lazy { 37 } else { 0 };
             assert_eq!(held(&account), metadata);
             let mut cursor = series
-                .cursor(
+                .vector_cursor(
                     TimeBounds {
                         start_ms: 0,
                         end_ms: 0,
@@ -1270,8 +1248,7 @@ mod tests {
                 .unwrap();
             assert_eq!(held(&account), metadata + 16);
             if mode.transfer_next {
-                let mut snapshot = ProviderResources::default();
-                let result = cursor.next(&control, &mut snapshot);
+                let result = cursor.next(0, &control).map(|_| ());
                 assert_eq!(result.is_err(), mode.fail_next);
                 assert_eq!(held(&account), metadata + 16);
             }
@@ -1320,7 +1297,7 @@ mod tests {
                 .unwrap();
             let series = selection.next(&control).unwrap().unwrap();
             let mut cursor = series
-                .cursor(
+                .vector_cursor(
                     TimeBounds {
                         start_ms: 0,
                         end_ms: 0,
@@ -1329,12 +1306,16 @@ mod tests {
                 )
                 .unwrap();
             if fail_seek {
-                assert!(cursor.seek(0, &control).is_err());
+                assert!(cursor.release(0, &control).is_err());
             } else {
-                let mut resources = ProviderResources::default();
-                assert!(cursor.next(&control, &mut resources).unwrap().is_some());
-                assert!(cursor.next(&control, &mut resources).unwrap().is_none());
+                assert!(matches!(
+                    cursor.next(0, &control).unwrap(),
+                    CursorNext::Point(_)
+                ));
+                assert!(matches!(cursor.next(0, &control).unwrap(), CursorNext::End));
             }
+            // The readers publish a cursor's resources when they synchronise, before cleanup.
+            assert_eq!(cursor.resources(), ProviderResources::default());
             assert_eq!(held(&account), 144);
             drop(cursor);
             assert_eq!(held(&account), 128);

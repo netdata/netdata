@@ -13,7 +13,7 @@
 //! - the forward read is the kernel's first pass, while the evaluator reads the window forward and
 //!   then replays it for every pass, so `samples_fetched` differs;
 //! - the reader's `advance_to` and `replay` are test wrappers over the production `next_until` and
-//!   `window_row`, and pages come from the test storage's `PageVector` bridge.
+//!   `window_row`, over the test storage's vector cursor.
 //!
 //! Its error order is the evaluator's: during the forward read a kernel error is kept, the kernel
 //! receives nothing more, and the read finishes, so a later reader or provider error wins; a replay
