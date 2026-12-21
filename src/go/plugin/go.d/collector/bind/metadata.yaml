@@ -79,7 +79,7 @@ modules:
 
                  If Netdata runs on another host or in a container with its own network, listen on an address that Netdata can reach, and add the address of Netdata to `allow`, for example `inet 192.0.2.1 port 8653 allow { 127.0.0.1; 192.0.2.10; };`.
 
-                 If BIND runs in a container, listen on `0.0.0.0` inside it, and allow the container network, for example `172.16.0.0/12`. Requests to a published port reach BIND from the network gateway, such as `172.17.0.1`, not from `127.0.0.1`.
+                 If BIND runs in a container, listen on `0.0.0.0` inside it. Requests that Netdata sends from the container host to a published port reach BIND from the network gateway, such as `172.17.0.1`, not from `127.0.0.1`: allow that address or the container network, for example `172.16.0.0/12`.
 
               2. Check the configuration and reload BIND.
 
@@ -196,16 +196,12 @@ modules:
               required: false
               group: Views
               detailed_description: |
-                Use the view names from `named.conf`. A server without `view` statements reports all its traffic under the `_default` view. The built-in `_bind` view answers `CHAOS` class queries, such as `version.bind`.
-
-                A pattern that starts with `!` excludes the views it matches, and the first pattern that matches a view decides. A view that matches no pattern is not collected. Patterns match the view names as BIND reports them, not the `view` label, which escapes special characters.
+                Match the view names from `named.conf`, not the `view` label, which escapes special characters. A server without `view` statements reports all its traffic under the `_default` view. The built-in `_bind` view answers `CHAOS` class queries, such as `version.bind`.
 
                 - `internal external` selects two views.
                 - `!guest* *` selects every view except those whose names start with `guest`.
                 - `*` selects every view, including `_bind`.
-                - `""` selects no views.
-
-                Each selected view gets its own resolver and cache charts. The server charts count the traffic of every view, whatever this option selects.
+                - `""` selects no views. The server charts still count the traffic of every view.
 
             - name: update_every
               description: Data collection interval, in seconds.
@@ -292,11 +288,11 @@ modules:
               BIND closed the connection without an answer, because the `allow` list of the statistics channel does not include the address that the request comes from. This rejects:
 
               - Netdata on another host, or in a container with its own network, when `allow` lists only `127.0.0.1`.
-              - Every request to a BIND container through a published port, unless `allow` includes the container network. Such requests come from the network gateway, such as `172.17.0.1`.
+              - Requests from the container host to a BIND container through a published port, unless `allow` includes the container network. Such requests come from the network gateway, such as `172.17.0.1`.
 
               The same message appears when `url` starts with `https://`, because the statistics channel serves plain HTTP.
             fix: |
-              Add the address of Netdata, or the container network, to `allow` in the `statistics-channels` block, and reload BIND:
+              BIND logs `rejected statistics connection from` with the address to allow. Add it, or the container network, to `allow` in the `statistics-channels` block, and reload BIND:
 
               ```bash
               sudo named-checkconf && sudo rndc reconfig
@@ -319,6 +315,16 @@ modules:
               The host name in `url` does not resolve on the Netdata host.
             fix: |
               Correct the host name, or use the IP address of the BIND server.
+          - error: "read BIND server statistics: error on HTTP request to '`url`/server': Get \"`url`/server\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              `url` starts with `https://`, and the reverse proxy in front of BIND uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
+            fix: |
+              Set `tls_ca` to the certificate of the authority that signed the proxy certificate. For a self-signed certificate, set it to the certificate itself. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then no longer detects that another server answers in place of the proxy.
+          - error: "read BIND server statistics: error on HTTP request to '`url`/server': Get \"`url`/server\": tls: failed to verify certificate: x509: cannot validate certificate for `address` because it doesn't contain any IP SANs"
+            cause: |
+              `url` has an IP address, but the certificate of the reverse proxy lists only host names.
+            fix: |
+              Use a host name from the certificate in `url`, or add the IP address to the certificate.
           - error: "read BIND server statistics: GET '`url`/server' returned HTTP status code: 404"
             cause: |
               The server at `url` has no statistics at this path:
@@ -340,14 +346,24 @@ modules:
               Set the credentials that the proxy expects: `username` and `password`, `bearer_token_file`, or a header in `headers`.
           - error: "read BIND server statistics: error on parsing response from '`url`/server': invalid character `'<'` looking for beginning of value"
             cause: |
-              Another web server answered with an HTML page instead of the statistics: `url` points at a server other than BIND, or a proxy between them returned its own page, such as a login page. With `/xml/v3`, the message ends with `expected element type <statistics> but have <html>`.
+              `url` ends in `/json/v1`, and another web server answered with an HTML page instead of the statistics: `url` points at a server other than BIND, or a proxy between them returned its own page, such as a login page.
             fix: |
-              Run the `curl` command from Prerequisites with the address in `url`. If the answer is not BIND statistics, set `url` to the address of the statistics channel.
+              Run the `curl` command from Prerequisites with the address in `url`. If the answer is not a JSON document with `json-stats-version`, set `url` to the address of the statistics channel.
+          - error: "read BIND server statistics: error on parsing response from '`url`/server': expected element type `<statistics>` but have `<html>`"
+            cause: |
+              `url` ends in `/xml/v3`, and another web server answered with an HTML page instead of the statistics: `url` points at a server other than BIND, or a proxy between them returned its own page, such as a login page.
+            fix: |
+              Request `/xml/v3/server` with the `curl` command from Prerequisites and the address in `url`. If the answer is not an XML document with a `statistics` root element, set `url` to the address of the statistics channel.
           - error: "read BIND server statistics: expected BIND JSON v1 statistics"
             cause: |
-              The server at `url` answered with a JSON document that is not BIND statistics, or with a statistics version that this collector does not support. With `/xml/v3`, the message is `expected BIND XML v3 statistics`.
+              The server at `url` answered with a JSON document that is not BIND statistics, or with a JSON statistics version other than `1.x`.
             fix: |
               Run the `curl` command from Prerequisites with the address in `url`. The answer must have `json-stats-version` `1.x`. If it does not, set `url` to the address of the BIND statistics channel.
+          - error: "read BIND server statistics: expected BIND XML v3 statistics"
+            cause: |
+              The server at `url` answered with an XML `statistics` document of a version other than `3.x`.
+            fix: |
+              Request `/xml/v3/server` with the `curl` command from Prerequisites and the address in `url`. The `version` attribute of the `statistics` root element must be `3.x`. If it is not, set `url` to the address of the BIND statistics channel.
           - error: "config validation: the URL path must end in /json/v1 or /xml/v3"
             cause: |
               `url` ends somewhere else: at the channel address, such as `http://127.0.0.1:8653`, at the final `/server`, or at another format version, such as `/xml/v2`.
@@ -375,9 +391,9 @@ modules:
               Remove everything from `?` or `#` on, for example `http://127.0.0.1:8653/json/v1`.
           - error: "config validation: permit_view: bad glob pattern"
             cause: |
-              A pattern in `permit_view` has a `[` without a closing `]`.
+              A pattern in `permit_view` has an unclosed or empty `[...]` class, or ends with a backslash.
             fix: |
-              Close each `[` with `]`. To match a `[` that is part of a view name, use `?`, which matches any one character.
+              Close each `[` with `]`, and put at least one character between them. To match a `[` or a backslash that is part of a view name, write it as `\[` or `\\`.
           - error: "create BIND statistics request: bearer token file: open \"`path`\": `reason`"
             cause: |
               The file in `bearer_token_file` does not exist on the Netdata host or in the Netdata container, or the `netdata` user cannot read it.

@@ -11,13 +11,14 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
+// Config is the bind job configuration. PermitView has no omitempty: an empty
+// value selects no views, so it is kept rather than replaced by the default.
 type Config struct {
 	Vnode              string `yaml:"vnode,omitempty"               json:"vnode"`
 	UpdateEvery        int    `yaml:"update_every,omitempty"        json:"update_every"`
 	AutoDetectionRetry int    `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
 	web.HTTPConfig     `       yaml:",inline"                       json:""`
-	// An empty value selects no views, so it is kept rather than replaced by the default.
-	PermitView string `yaml:"permit_view"                   json:"permit_view"`
+	PermitView         string `yaml:"permit_view"                   json:"permit_view"`
 }
 
 func defaultConfig() Config {

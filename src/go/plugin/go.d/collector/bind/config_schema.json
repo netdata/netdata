@@ -284,7 +284,7 @@
       "ui:widget": "password"
     },
     "permit_view": {
-      "ui:help": "A pattern that starts with `!` excludes the views it matches, and the first pattern that matches a view decides. A view that matches no pattern is not collected. For example, `!guest* *` collects every view except those whose names start with `guest`.\n\nThe default `!_bind *` leaves out `_bind`, a built-in view that answers `CHAOS` class queries such as `version.bind`. The server charts count the traffic of every view, whatever this option selects."
+      "ui:help": "A pattern that starts with `!` excludes the views it matches, and the first pattern that matches a view decides. A view that matches no pattern is not collected, so end the list with `*` to keep the others.\n\nEach selected view gets its own resolver and cache charts."
     },
     "vnode": {
       "ui:placeholder": "dns-server",

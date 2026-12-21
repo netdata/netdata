@@ -10,11 +10,11 @@ import (
 // statsReader requests one /server snapshot in one wire format.
 type statsReader func(client *http.Client, req *http.Request) (*serverStats, error)
 
-// counters maps BIND's statistics-channel counter names to their totals.
+// counters maps BIND's statistics-channel counter names to their values.
 type counters map[string]uint64
 
 // serverStats is one snapshot of the server and its views. The JSON channel
-// decodes into it directly; the XML reader fills the same fields.
+// decodes into it directly; the XML reader fills the fields that XML reports.
 type serverStats struct {
 	StatsVersion string               `json:"json-stats-version"`
 	Version      string               `json:"version"`
