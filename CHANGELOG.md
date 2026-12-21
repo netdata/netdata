@@ -657,6 +657,13 @@
 - Fix(go.d/oracledb): correct undo, wait class, PDB and global cache chart values ([#25628](https://github.com/netdata/netdata/issues/25628))
 - Regenerate integrations docs ([#25631](https://github.com/netdata/netdata/issues/25631))
 - Fix(go.d): keep the ha target when a URL or DSN holds a secret reference ([#25635](https://github.com/netdata/netdata/issues/25635))
+- Go.d/dmcache: migrate the Linux dm-cache collector to V2 ([#25640](https://github.com/netdata/netdata/issues/25640))
+- Refactor(go.d): migrate DNSdist to collector V2 ([#25639](https://github.com/netdata/netdata/issues/25639))
+- Refactor(go.d/ap): migrate the wireless access point collector to V2 ([#25638](https://github.com/netdata/netdata/issues/25638))
+- Refactor(go.d/beanstalk): migrate the collector to V2 ([#25637](https://github.com/netdata/netdata/issues/25637))
+- Packaging/windows: drop MINGW64 protobuf and mold from MSYS2 dependencies ([#25630](https://github.com/netdata/netdata/issues/25630))
+- Windows.plugin: define the SMB client charts in tables ([#25594](https://github.com/netdata/netdata/issues/25594))
+- Windows.plugin: move the Exchange LDAP rate charts into the AD access table ([#25578](https://github.com/netdata/netdata/issues/25578))
 
 ## [2.13.0] - 2026-11-19
 
