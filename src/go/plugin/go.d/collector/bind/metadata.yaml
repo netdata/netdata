@@ -21,9 +21,7 @@ modules:
         - resolver
       related_resources:
         integrations:
-          list:
-            - plugin_name: go.d.plugin
-              module_name: dns_query
+          list: []
       info_provided_to_referring_integrations:
         description: ""
     overview:
@@ -110,6 +108,8 @@ modules:
               group: Target
               detailed_description: |
                 Use the view names from `named.conf`. A server with no explicit views reports ordinary traffic under `_default`. The built-in `_bind` view handles special queries such as `version.bind`.
+
+                Use the original view name in this setting. Chart labels keep ASCII letters, digits, hyphens, and underscores. Netdata escapes other bytes and names made entirely of underscores. If a label exceeds 799 bytes, Netdata keeps a prefix and adds a hash to distinguish long names.
 
                 Patterns match from left to right. The first match decides whether to include a view.
 
@@ -429,7 +429,7 @@ modules:
           description: A BIND view selected by `permit_view` for which BIND provides resolver or cache statistics.
           labels:
             - name: view
-              description: View name, such as `_default`, with special characters such as dots and spaces percent-encoded.
+              description: View name, such as `_default`. Special characters use a colon and two hex digits, so `office.lan` appears as `office:2Elan`.
           metrics:
             - name: bind.resolver_fetches
               description: Active Resolver Fetches

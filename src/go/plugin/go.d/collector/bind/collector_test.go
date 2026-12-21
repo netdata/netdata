@@ -252,6 +252,51 @@ func TestCollector_FailedCycleAndRecovery(t *testing.T) {
 	}
 }
 
+// The chart engine replaces dots with underscores in IDs. The Agent rewrites
+// percent signs and tildes in labels and treats all-underscore labels as empty.
+func TestCollector_ViewLabels(t *testing.T) {
+	const body = `{"json-stats-version":"1.7","opcodes":{"QUERY":0},"views":{
+        "office.lan":{"resolver":{"stats":{"NumFetch":1}}},
+        "office_2Elan":{"resolver":{"stats":{"NumFetch":2}}},
+        "office:2Elan":{"resolver":{"stats":{"NumFetch":3}}},
+        "office~lan":{"resolver":{"stats":{"NumFetch":4}}},
+        "office_lan":{"resolver":{"stats":{"NumFetch":5}}},
+        "office-lan":{"resolver":{"stats":{"NumFetch":6}}},
+        "_":{"resolver":{"stats":{"NumFetch":7}}},
+        "__":{"resolver":{"stats":{"NumFetch":8}}}}}`
+	c := newTestCollector(t, "/json/v1", respond([]byte(body)))
+	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+	got := make(map[string]float64)
+	for view := range viewCharts(plan) {
+		value, ok := c.MetricStore().Read().Value("resolver_active_fetches", metrix.Labels{
+			"view": view,
+		})
+		require.True(t, ok)
+		got[view] = value
+	}
+	assert.Equal(t, map[string]float64{
+		"office:2Elan":   1,
+		"office_2Elan":   2,
+		"office:3A2Elan": 3,
+		"office:7Elan":   4,
+		"office_lan":     5,
+		"office-lan":     6,
+		":5F":            7,
+		":5F:5F":         8,
+	}, got)
+}
+
+func TestViewLabel_AgentLengthLimit(t *testing.T) {
+	// BIND accepts view names longer than the Agent's 799-byte label value limit.
+	for _, prefix := range []string{strings.Repeat("a", 800), strings.Repeat(".", 300)} {
+		a := viewLabel(prefix + "1")
+		b := viewLabel(prefix + "2")
+		assert.LessOrEqual(t, len(a), 799)
+		assert.LessOrEqual(t, len(b), 799)
+		assert.NotEqual(t, a, b)
+	}
+}
+
 func TestCollector_ViewLifecycle(t *testing.T) {
 	const both = `{"json-stats-version":"1.7","opcodes":{"QUERY":3},"views":{
         "office.lan":{"resolver":{"stats":{"NumFetch":4}}},
@@ -265,11 +310,11 @@ func TestCollector_ViewLifecycle(t *testing.T) {
 	})
 	engine := collecttest.NewChartEngine(t, c)
 	initial := viewCharts(collecttest.CollectPlan(t, c, engine))
-	require.NotEmpty(t, initial["office%2Elan"])
+	require.NotEmpty(t, initial["office:2Elan"])
 	require.NotEmpty(t, initial["office_lan"])
-	assert.Equal(t, len(initial["office%2Elan"]), len(initial["office_lan"]))
+	assert.Equal(t, len(initial["office:2Elan"]), len(initial["office_lan"]))
 	assertSample(t, c, "resolver_active_fetches", metrix.Labels{
-		"view": "office%2Elan",
+		"view": "office:2Elan",
 	}, 4, metrix.MetricKindGauge)
 	assertSample(t, c, "resolver_active_fetches", metrix.Labels{
 		"view": "office_lan",
@@ -284,13 +329,13 @@ func TestCollector_ViewLifecycle(t *testing.T) {
 			}
 		}
 	}
-	assert.ElementsMatch(t, initial["office%2Elan"], removed)
+	assert.ElementsMatch(t, initial["office:2Elan"], removed)
 	assertSample(t, c, "resolver_active_fetches", metrix.Labels{
 		"view": "office_lan",
 	}, 0, metrix.MetricKindGauge)
 	data.Store(both)
 	restored := viewCharts(collecttest.CollectPlan(t, c, engine))
-	assert.ElementsMatch(t, initial["office%2Elan"], restored["office%2Elan"])
+	assert.ElementsMatch(t, initial["office:2Elan"], restored["office:2Elan"])
 }
 
 func TestCollector_Cancellation(t *testing.T) {

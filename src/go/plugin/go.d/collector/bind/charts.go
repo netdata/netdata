@@ -3,16 +3,40 @@
 package bind
 
 import (
+	"crypto/sha256"
 	_ "embed"
-	"net/url"
+	"fmt"
 	"strings"
 )
 
 //go:embed charts.yaml
 var chartTemplateYAML string
 
-// The chart engine replaces dots and spaces with underscores in instance IDs.
-// Escape view names after filtering so e.g. office.lan and office_lan stay distinct.
+// Escape after matching the raw name. The chart engine replaces dots with
+// underscores and the Agent rewrites percent signs in labels. A colon and
+// two hex digits survive both, including when escaping a literal colon.
 func viewLabel(name string) string {
-	return strings.ReplaceAll(url.PathEscape(name), ".", "%2E")
+	const hex = "0123456789ABCDEF"
+	// RRDLABELS_MAX_VALUE_LENGTH includes the terminating byte. The Agent
+	// also treats values that contain only underscores as empty.
+	const maxLabel = 799
+	onlyUnderscores := strings.Trim(name, "_") == ""
+	var b strings.Builder
+	b.Grow(min(len(name), maxLabel))
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '_' && !onlyUnderscores:
+			b.WriteByte(c)
+		default:
+			b.WriteByte(':')
+			b.WriteByte(hex[c>>4])
+			b.WriteByte(hex[c&15])
+		}
+		if b.Len() > maxLabel {
+			// A double colon cannot occur in an escaped name.
+			return fmt.Sprintf("%s::%x", b.String()[:64], sha256.Sum256([]byte(name)))
+		}
+	}
+	return b.String()
 }
