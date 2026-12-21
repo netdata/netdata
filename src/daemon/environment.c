@@ -93,7 +93,7 @@ void nd_env_normalize_dir_path(const char *src, char *dst, size_t dst_size) {
         }
     } else {
         size_t i = 0;
-        for (; src[i] && i < dst_size - 1; i++)
+        for (; i < dst_size - 1 && src[i]; i++)
             dst[i] = (src[i] == '\\') ? '/' : src[i];
         dst[i] = '\0';
     }
