@@ -112,7 +112,7 @@ pub(crate) fn open<'r, 'q: 'r, Q: QueryProvider + 'q>(
     // Go concatenates the three disjoint selections in this order. Within each, the
     // stable-catalog subsequence contract preserves the provider's series order.
     for pattern in 1..=3 {
-        for (ordinal, series) in roster.iter().enumerate() {
+        for series in roster.iter() {
             control.check()?;
             let views = series.value.label_views_checked(account, control)?;
             let has = |name: &[u8]| {
@@ -130,8 +130,6 @@ pub(crate) fn open<'r, 'q: 'r, Q: QueryProvider + 'q>(
             hashes.push(hash);
             let i = plan.info.len();
             plan.info.push(InfoRow {
-                site: InfoSite::Range(call.0),
-                ordinal,
                 labels,
                 hash,
                 signature: 0,
@@ -209,7 +207,6 @@ impl<C: VectorCursor> Range<C> {
             ordinal,
             hash,
             drop_name,
-            first_order: position,
             kinds: 0,
         });
         self.plan.base_owners.push(owner);

@@ -11,7 +11,6 @@ use crate::{
 pub(crate) struct GroupDescriptor {
     pub(crate) hash: u64,
     pub(crate) labels: OwnedLabels,
-    pub(crate) whole_drop_name: Option<bool>,
 }
 
 pub(crate) struct Descriptor {
@@ -19,7 +18,6 @@ pub(crate) struct Descriptor {
     pub(crate) ordinal: usize,
     pub(crate) hash: u64,
     pub(crate) drop_name: bool,
-    pub(crate) first_order: usize,
     pub(crate) kinds: u8,
 }
 
@@ -32,7 +30,6 @@ impl Descriptor {
             labels: OwnedLabels::new(account, MemoryKind::Workspace),
             hash: 0,
             drop_name: false,
-            first_order: ordinal,
             kinds: Self::UNAVAILABLE,
         }
     }

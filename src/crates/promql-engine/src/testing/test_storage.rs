@@ -52,7 +52,6 @@ pub(crate) mod group_preparation {
         ordinal: usize,
         hash: u64,
         drop_name: bool,
-        first_order: usize,
         kinds: u8,
     }
 
@@ -77,7 +76,6 @@ pub(crate) mod group_preparation {
                 ordinal: row.ordinal,
                 hash: row.hash,
                 drop_name: row.drop_name,
-                first_order: row.first_order,
                 kinds: row.kinds,
             })
             .collect()
@@ -128,7 +126,6 @@ pub(crate) mod group_preparation {
                 ordinal: 100 + 3 * (count - position),
                 hash,
                 drop_name: position % 2 == 1,
-                first_order: position + 11,
                 kinds: (position % 3 + 1) as u8,
             });
         }

@@ -554,7 +554,6 @@ fn quantile_group_keys_do_not_retain_discarded_label_capacity() {
             ordinal: 0,
             hash,
             drop_name: false,
-            first_order: 0,
             kinds: 1,
         });
         let mut plan = crate::functions::aggregate::quantile_aggregate::Plan::new(&account);
@@ -579,7 +578,6 @@ fn quantile_group_keys_do_not_retain_discarded_label_capacity() {
             std::cmp::Ordering::Equal
         );
         assert_eq!(groups[0].hash, expected_hash);
-        assert!(groups[0].whole_drop_name.is_none());
         let before_drop = account.snapshot().memory[MemoryKind::Workspace as usize].current;
         drop(groups);
         let bytes = before_drop - account.snapshot().memory[MemoryKind::Workspace as usize].current;

@@ -15,7 +15,7 @@ use crate::{
     plan::evaluator::{EvaluationError, EvaluationOptions},
     plan::evaluator_order,
     plan::evaluator_roster::Descriptor,
-    plan::query_catalog::{Catalog, InfoSite},
+    plan::query_catalog::Catalog,
     plan::query_preparation::{Prepared, SelectorReference},
     storage::{
         Control, Interrupted, QueryProvider, SelectionHints, SelectionRequest, Series,
@@ -31,8 +31,6 @@ const NAME: &[u8] = b"__name__";
 const IDS: [&[u8]; 2] = [b"instance", b"job"];
 
 struct InfoRow {
-    site: InfoSite,
-    ordinal: usize,
     labels: OwnedLabels,
     hash: u64,
     signature: usize,
@@ -254,8 +252,6 @@ impl Plan {
                         }
                         let hash = label_hash::full(&labels, control, account)?;
                         Ok(productive.then_some(InfoRow {
-                            site: *site,
-                            ordinal,
                             labels,
                             hash,
                             signature: 0,

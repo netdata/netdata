@@ -169,7 +169,6 @@ fn instant<Q: QueryProvider>(
             labels,
             ordinal: sample.ordinal,
             drop_name: sample.drop_name,
-            first_order: descriptors.len(),
             kinds: sample.value.as_ref().kind_bit(),
         });
     }

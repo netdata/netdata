@@ -90,7 +90,6 @@ impl Plan {
                 groups.push(GroupDescriptor {
                     hash,
                     labels: key.into_owned(control, account)?,
-                    whole_drop_name: None,
                 });
                 self.index.insert_new(
                     hash,
@@ -332,8 +331,7 @@ impl<'a> Step<'a> {
             value: OwnedValue::Float(value),
             source_time_ms: self.options.time_ms,
             source_start_time_ms: 0,
-            // Discovery-time snapshots precede final whole-matrix flag preparation.
-            drop_name: descriptor.whole_drop_name.unwrap_or(step_flag),
+            drop_name: step_flag,
         }))
     }
     pub(crate) fn advance(
@@ -603,7 +601,6 @@ mod tests {
                                     label_hash::grouping(&group.labels, &control, &account)
                                         .unwrap()
                                 );
-                                assert_eq!(group.whole_drop_name, None);
                             }
                             let acquired = after.memory[MemoryKind::Workspace as usize].acquired
                                 - before.memory[MemoryKind::Workspace as usize].acquired;
@@ -657,7 +654,6 @@ mod tests {
                 for (group, (hash, labels)) in groups.iter().zip(expected_groups) {
                     assert_eq!(group.hash, hash);
                     assert_eq!(fixture::raw(&group.labels), labels);
-                    assert_eq!(group.whole_drop_name, None);
                 }
                 drop((groups, plan, expression));
                 account.snapshot().assert_memory_released();
@@ -916,88 +912,84 @@ mod tests {
     #[test]
     fn quantile_emission_borrows_group_descriptor_labels_and_materializes_retained_labels() {
         for shape in 0..3 {
-            for whole_drop_name in [None, Some(false), Some(true)] {
-                for drop_name in [false, true] {
-                    let account = EngineAccounting::default().query();
-                    let control = Control::default();
-                    let bytes = vec![0xff; 65_536];
-                    let mut refs = vec![
+            for drop_name in [false, true] {
+                let account = EngineAccounting::default().query();
+                let control = Control::default();
+                let bytes = vec![0xff; 65_536];
+                let mut refs = vec![
+                    LabelRef {
+                        name: b"__name__",
+                        value: b"m",
+                    },
+                    LabelRef {
+                        name: b"id",
+                        value: &bytes,
+                    },
+                ];
+                if shape == 1 {
+                    refs.insert(
+                        1,
                         LabelRef {
-                            name: b"__name__",
-                            value: b"m",
+                            name: b"empty",
+                            value: b"",
                         },
-                        LabelRef {
-                            name: b"id",
-                            value: &bytes,
-                        },
-                    ];
-                    if shape == 1 {
-                        refs.insert(
-                            1,
-                            LabelRef {
-                                name: b"empty",
-                                value: b"",
-                            },
-                        );
-                    } else if shape == 2 {
-                        refs.clear();
-                    }
-                    let descriptors = [GroupDescriptor {
-                        hash: 0,
-                        labels: OwnedLabels::copy_from(&refs, &account, MemoryKind::Workspace),
-                        whole_drop_name,
-                    }];
-                    let plan = Plan::new(&account);
-                    let mut step = published(&plan, &descriptors, drop_name, &account);
-                    let before = account.snapshot().memory;
-                    let Action::Sample(sample) = step.advance(&control, &account).unwrap() else {
-                        panic!("published quantile group must emit");
-                    };
-                    assert_eq!(sample.ordinal, 0);
-                    assert_eq!(sample.source_time_ms, 3000);
-                    assert_eq!(sample.source_start_time_ms, 0);
-                    assert_eq!(sample.drop_name, whole_drop_name.unwrap_or(drop_name));
-                    let OwnedValue::Float(value) = sample.value else {
-                        panic!("quantile emits a float");
-                    };
-                    assert_eq!(value.to_bits(), f64::NEG_INFINITY.to_bits());
-                    if shape == 1 {
-                        assert!(matches!(sample.labels, SampleLabels::Owned(_)));
-                        assert_eq!(sample.labels.0.len(), 2);
-                        assert_eq!(descriptors[0].labels.0.len(), 3);
-                        assert!(descriptors[0].labels.0[1].value.is_empty());
-                    } else {
-                        assert!(matches!(sample.labels, SampleLabels::Borrowed(labels)
-                            if std::ptr::eq(labels, &descriptors[0].labels)));
-                        assert_eq!(account.snapshot().memory, before);
-                    }
-                    let retained = sample.labels.into_owned(&account, &control).unwrap();
-                    drop(sample.float_samples);
-                    let mut replay = published(&plan, &descriptors, drop_name, &account);
-                    let Action::Sample(mut sample) = replay.advance(&control, &account).unwrap()
-                    else {
-                        panic!("published quantile group must emit again");
-                    };
-                    sample
-                        .labels
-                        .make_owned(&account, &control)
-                        .unwrap()
-                        .set(b"id", b"changed", &account, MemoryKind::Workspace, &control)
-                        .unwrap();
-                    assert_eq!(descriptors[0].labels.0.len(), refs.len());
-                    if shape != 2 {
-                        assert_eq!(
-                            descriptors[0].labels.0.last().unwrap().value.as_ref(),
-                            &bytes
-                        );
-                        assert_eq!(retained.0.last().unwrap().value.as_ref(), &bytes);
-                    }
-                    drop((sample, replay, step));
-                    drop((plan, descriptors));
-                    assert_eq!(retained.0.len(), if shape == 2 { 0 } else { 2 });
-                    drop(retained);
-                    account.snapshot().assert_memory_released();
+                    );
+                } else if shape == 2 {
+                    refs.clear();
                 }
+                let descriptors = [GroupDescriptor {
+                    hash: 0,
+                    labels: OwnedLabels::copy_from(&refs, &account, MemoryKind::Workspace),
+                }];
+                let plan = Plan::new(&account);
+                let mut step = published(&plan, &descriptors, drop_name, &account);
+                let before = account.snapshot().memory;
+                let Action::Sample(sample) = step.advance(&control, &account).unwrap() else {
+                    panic!("published quantile group must emit");
+                };
+                assert_eq!(sample.ordinal, 0);
+                assert_eq!(sample.source_time_ms, 3000);
+                assert_eq!(sample.source_start_time_ms, 0);
+                assert_eq!(sample.drop_name, drop_name);
+                let OwnedValue::Float(value) = sample.value else {
+                    panic!("quantile emits a float");
+                };
+                assert_eq!(value.to_bits(), f64::NEG_INFINITY.to_bits());
+                if shape == 1 {
+                    assert!(matches!(sample.labels, SampleLabels::Owned(_)));
+                    assert_eq!(sample.labels.0.len(), 2);
+                    assert_eq!(descriptors[0].labels.0.len(), 3);
+                    assert!(descriptors[0].labels.0[1].value.is_empty());
+                } else {
+                    assert!(matches!(sample.labels, SampleLabels::Borrowed(labels)
+                        if std::ptr::eq(labels, &descriptors[0].labels)));
+                    assert_eq!(account.snapshot().memory, before);
+                }
+                let retained = sample.labels.into_owned(&account, &control).unwrap();
+                drop(sample.float_samples);
+                let mut replay = published(&plan, &descriptors, drop_name, &account);
+                let Action::Sample(mut sample) = replay.advance(&control, &account).unwrap() else {
+                    panic!("published quantile group must emit again");
+                };
+                sample
+                    .labels
+                    .make_owned(&account, &control)
+                    .unwrap()
+                    .set(b"id", b"changed", &account, MemoryKind::Workspace, &control)
+                    .unwrap();
+                assert_eq!(descriptors[0].labels.0.len(), refs.len());
+                if shape != 2 {
+                    assert_eq!(
+                        descriptors[0].labels.0.last().unwrap().value.as_ref(),
+                        &bytes
+                    );
+                    assert_eq!(retained.0.last().unwrap().value.as_ref(), &bytes);
+                }
+                drop((sample, replay, step));
+                drop((plan, descriptors));
+                assert_eq!(retained.0.len(), if shape == 2 { 0 } else { 2 });
+                drop(retained);
+                account.snapshot().assert_memory_released();
             }
         }
     }
@@ -1019,11 +1011,7 @@ mod tests {
                     MemoryKind::Workspace,
                 );
             }
-            let descriptors = [GroupDescriptor {
-                hash: 0,
-                labels,
-                whole_drop_name: None,
-            }];
+            let descriptors = [GroupDescriptor { hash: 0, labels }];
             let plan = Plan::new(&account);
             let mut step = published(&plan, &descriptors, false, &account);
             let before = account.snapshot().work;

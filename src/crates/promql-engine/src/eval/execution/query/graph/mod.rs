@@ -4369,7 +4369,6 @@ impl<'q> Graph<'q> {
                 ordinal,
                 hash,
                 drop_name: row_drop_name,
-                first_order: ordinal,
                 kinds: 3,
             });
         }

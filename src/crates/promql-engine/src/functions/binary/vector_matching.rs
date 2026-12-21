@@ -970,7 +970,6 @@ mod tests {
                                         hash,
                                         ordinal: position * 2 + 42,
                                         drop_name: false,
-                                        first_order: physical,
                                         kinds: 1,
                                     });
                                 }
@@ -1010,7 +1009,6 @@ mod tests {
                                         physical
                                     };
                                     assert_eq!(row.ordinal, position * 2 + 42);
-                                    assert_eq!(row.first_order, physical);
                                     assert_eq!(row.labels.0[2].value.len(), width);
                                 }
                             }
@@ -1051,7 +1049,6 @@ mod tests {
                         hash: 0,
                         ordinal: 9 - position,
                         drop_name: false,
-                        first_order: position,
                         kinds: 1,
                     });
                 }
@@ -1107,7 +1104,6 @@ mod tests {
                     hash: 0,
                     ordinal: position,
                     drop_name: false,
-                    first_order: position,
                     kinds: 1,
                 });
             }

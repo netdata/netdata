@@ -37,7 +37,6 @@ pub(crate) fn ordinary(operator: TokenKind) -> bool {
 pub(crate) struct Group<'a> {
     labels: &'a OwnedLabels,
     pub(crate) ordinal: usize,
-    pub(crate) hash: u64,
     pub(crate) seen: bool,
     value: f64,
     value_samples: Option<crate::base::statistics::OwnedSamples>,
@@ -46,7 +45,6 @@ pub(crate) struct Group<'a> {
     count: f64,
     incremental_mean: bool,
     drop_name: bool,
-    whole_drop_name: Option<bool>,
     has_float: bool,
     has_histogram: bool,
     incompatible: bool,
@@ -57,7 +55,6 @@ impl<'a> Group<'a> {
     pub(crate) fn new(group: &'a GroupDescriptor, ordinal: usize) -> Self {
         Self {
             labels: &group.labels,
-            hash: group.hash,
             ordinal,
             seen: false,
             value: 0.0,
@@ -67,7 +64,6 @@ impl<'a> Group<'a> {
             count: 0.0,
             incremental_mean: false,
             drop_name: false,
-            whole_drop_name: group.whole_drop_name,
             has_float: false,
             has_histogram: false,
             incompatible: false,
@@ -350,7 +346,7 @@ impl<'a> Group<'a> {
                 value,
                 source_time_ms: time_ms,
                 source_start_time_ms: 0,
-                drop_name: self.whole_drop_name.unwrap_or(self.drop_name),
+                drop_name: self.drop_name,
             }),
             annotation,
         ))
@@ -375,7 +371,6 @@ mod tests {
             let descriptor = GroupDescriptor {
                 hash: 0,
                 labels: OwnedLabels::new(&account, MemoryKind::Workspace),
-                whole_drop_name: None,
             };
             let mut group = Group::new(&descriptor, 0);
             let input = crate::histogram::IntegerHistogram {
@@ -423,7 +418,6 @@ mod tests {
         let group = GroupDescriptor {
             hash: 0,
             labels: OwnedLabels::copy_from(&[], &account, MemoryKind::Workspace),
-            whole_drop_name: None,
         };
         let exponential = FloatHistogram {
             count: 1.0,
@@ -499,34 +493,6 @@ mod tests {
         }
         drop(values);
         drop(group);
-        account.snapshot().assert_memory_released();
-    }
-
-    #[test]
-    fn replay_uses_last_emitted_group_flag_before_parent_consumption() {
-        let account = EngineAccounting::default().query();
-        for whole_flag in [false, true] {
-            let descriptor = GroupDescriptor {
-                hash: 0,
-                labels: OwnedLabels::copy_from(&[], &account, MemoryKind::Workspace),
-                whole_drop_name: Some(whole_flag),
-            };
-            let mut group = Group::new(&descriptor, 0);
-            group
-                .add(
-                    TokenKind::MIN,
-                    &OwnedValue::Float(1.0),
-                    !whole_flag,
-                    &Control::default(),
-                    &account,
-                )
-                .unwrap();
-            let (sample, note) = group
-                .finish(TokenKind::MIN, 1000, &Control::default(), &account)
-                .unwrap();
-            assert_eq!(sample.unwrap().drop_name, whole_flag);
-            assert!(note.is_none());
-        }
         account.snapshot().assert_memory_released();
     }
 }

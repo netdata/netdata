@@ -2752,7 +2752,6 @@ impl ComputedAggregateState {
                 &GroupDescriptor {
                     hash: child.hash,
                     labels: child.labels,
-                    whole_drop_name: None,
                 },
                 &mut self.descriptors,
                 membership,
@@ -3271,11 +3270,7 @@ impl Plan {
                 ));
                 labels.reset_checked(run.account, run.control)?;
             }
-            descriptors.push(GroupDescriptor {
-                hash,
-                labels,
-                whole_drop_name: None,
-            });
+            descriptors.push(GroupDescriptor { hash, labels });
             keys.positions.insert_new(
                 hash,
                 group,
@@ -3447,7 +3442,6 @@ impl Plan {
                         MemoryKind::Workspace,
                         control,
                     )?,
-                    whole_drop_name: None,
                 });
                 positions.insert_new(
                     hash,

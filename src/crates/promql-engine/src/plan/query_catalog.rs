@@ -59,10 +59,7 @@ pub(crate) struct Catalog<'q, Q: QueryProvider + 'q> {
     info_sites: RefCell<AccountedVec<Site<'q, Q>>>,
 }
 #[derive(Clone, Copy)]
-pub(crate) enum InfoSite {
-    Narrow(usize),
-    Range(NodeId),
-}
+pub(crate) struct InfoSite(usize);
 #[derive(Clone, Copy)]
 enum ExpansionMode {
     Ordinary,
@@ -202,7 +199,7 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
             )
             .map_err(|failure| failure.error)?;
         let mut sites = self.info_sites.borrow_mut();
-        let id = InfoSite::Narrow(sites.len());
+        let id = InfoSite(sites.len());
         sites.push(site);
         Ok((id, annotations))
     }
@@ -433,10 +430,7 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
     }
 
     pub(crate) fn info_len(&self, site: InfoSite) -> usize {
-        match site {
-            InfoSite::Narrow(id) => self.info_sites.borrow()[id].rows().len(),
-            InfoSite::Range(node) => self.roster_view(node).len(),
-        }
+        self.info_sites.borrow()[site.0].rows().len()
     }
 
     pub(crate) fn with_info_series<R>(
@@ -445,13 +439,10 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         ordinal: usize,
         visit: impl for<'s> FnOnce(&'s SelectedSeries<'q, Q>) -> R,
     ) -> Option<R> {
-        match site {
-            InfoSite::Narrow(id) => self.info_sites.borrow()[id]
-                .rows()
-                .get(ordinal)
-                .map(|series| visit(&series.value)),
-            InfoSite::Range(node) => self.with_series(node, ordinal, visit),
-        }
+        self.info_sites.borrow()[site.0]
+            .rows()
+            .get(ordinal)
+            .map(|series| visit(&series.value))
     }
 }
 
