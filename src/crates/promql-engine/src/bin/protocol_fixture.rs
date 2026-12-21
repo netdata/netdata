@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Synthetic fixture for the actual typed C protocol primitives.
-#[expect(
-    dead_code,
-    reason = "the codec is shared with the kernel helper; this one uses part of it"
-)]
-mod fixture_codec;
-use fixture_codec::{Error, decoded_bytes, encoded_bytes};
+use netdata_promql_engine::testing::fixture_codec::{Error, decoded_bytes, encoded_bytes};
 use netdata_promql_engine::{
     c_abi::{self as c, types},
     plan::time::Timestamp,

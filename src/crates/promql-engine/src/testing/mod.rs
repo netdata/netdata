@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Test storage, fixtures and crate-level tests.
+//! Test storage, fixtures, the helper programs' codec and crate-level tests.
 
+pub mod fixture_codec;
 pub mod helper_api;
 #[cfg(test)]
 mod label_encoding_tests;

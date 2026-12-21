@@ -20,16 +20,6 @@
 #[cfg(panic = "abort")]
 compile_error!("PromQL requires panic=unwind for containment at its C boundary");
 
-#[cfg(all(test, feature = "fixtures"))]
-extern crate self as netdata_promql_engine;
-#[cfg(all(test, feature = "fixtures"))]
-#[expect(
-    dead_code,
-    reason = "the helper programs' codec; unit tests use part of it"
-)]
-#[path = "bin/fixture_codec.rs"]
-mod fixture_codec;
-
 #[cfg(feature = "fixtures")]
 pub mod base;
 #[cfg(not(feature = "fixtures"))]

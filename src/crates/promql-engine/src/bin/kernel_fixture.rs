@@ -20,8 +20,7 @@ use netdata_promql_engine::testing::helper_api::{
 };
 use serde_json::{Value, json};
 
-pub mod fixture_codec;
-use fixture_codec::{
+use netdata_promql_engine::testing::fixture_codec::{
     Error, array, decoded_bytes, encoded_bytes, encoded_float, float, integer, number,
 };
 

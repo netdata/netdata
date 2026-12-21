@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Shared test-only byte, binary64 and typed histogram transport.
-use netdata_promql_engine::histogram::{FloatHistogram, FloatHistogramRef, IntegerHistogram, Span};
+use crate::histogram::{FloatHistogram, FloatHistogramRef, IntegerHistogram, Span};
 use serde_json::{Value, json};
 
 pub type Error = Box<dyn std::error::Error>;

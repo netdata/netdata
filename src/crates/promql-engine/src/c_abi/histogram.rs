@@ -67,7 +67,7 @@ mod tests {
     };
 
     #[cfg(feature = "fixtures")]
-    use crate::fixture_codec;
+    use crate::testing::fixture_codec;
 
     #[derive(Default)]
     struct Receiver {
