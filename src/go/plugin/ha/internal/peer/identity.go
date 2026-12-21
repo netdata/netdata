@@ -44,8 +44,16 @@ func (m *Membership) verifyReadmission(previous, current *record) {
 	if req := previous.identityRequest; req != nil && req.address == current.address {
 		m.replyIdentity(current, *req)
 	}
-	for addr, a := range m.aliases {
-		if a.member == previous {
+	// DNS can drop an address before the current round prunes its aliases.
+	for _, addrs := range m.resolved {
+		for _, addr := range addrs {
+			a := m.aliases[addr]
+			if a == nil || a.member != previous {
+				continue
+			}
+			// A send still in flight belongs to the old admission and cannot prove the new one.
+			a = &addressAlias{}
+			m.aliases[addr] = a
 			m.requestIdentity(addr, a)
 		}
 	}

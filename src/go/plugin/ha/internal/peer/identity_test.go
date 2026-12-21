@@ -76,7 +76,15 @@ func TestAlternateAddressDNS(t *testing.T) {
 // The returning member can ask for proof while the survivor still sees it as left. Both directions
 // should verify on readmission, even when the next scheduled join is several seconds away.
 func TestAlternateAddressGracefulRestart(t *testing.T) {
-	for name, broken := range map[string]bool{"reachable": false, "former address unreachable": true} {
+	tests := map[string]struct {
+		broken, sending, removed bool
+	}{
+		"reachable":                  {},
+		"former address unreachable": {broken: true},
+		"old challenge in flight":    {sending: true},
+		"DNS dropped the address":    {removed: true},
+	}
+	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			g := newTestGroup(t, "g", "a", "b")
 			toA, toB := peertest.FreeAddr(t), peertest.FreeAddr(t)
@@ -85,7 +93,14 @@ func TestAlternateAddressGracefulRestart(t *testing.T) {
 			const interval = 5 * time.Second
 			g.cfgs["a"].FailureTimeout = interval
 			g.cfgs["b"].FailureTimeout = interval
-			g.cfgs["a"].Peers = []string{toB}
+			var removed atomic.Bool
+			g.cfgs["a"].Peers = []string{"peer.test"}
+			g.cfgs["a"].lookup = func(context.Context, string, time.Duration) ([]string, error) {
+				if removed.Load() {
+					return []string{g.addrs["a"]}, nil
+				}
+				return []string{toB}, nil
+			}
 			g.cfgs["b"].Peers = nil
 			g.start(t, "b")
 			g.start(t, "a")
@@ -96,7 +111,23 @@ func TestAlternateAddressGracefulRestart(t *testing.T) {
 				p, ok := peerByID(v, "b")
 				return ok && p.State == Left && len(v.Unmatched()) == 0
 			})
-			if broken {
+			a := g.members["a"]
+			switch {
+			case tc.removed:
+				// The lookup completed but another join in this round has not finished yet.
+				removed.Store(true)
+				a.rejoinPeer(t.Context(), "peer.test")
+			case tc.sending:
+				// Hold a pre-admission challenge in the transport across the restart.
+				blocked := peertest.FreeAddr(t)
+				g.net.ForwardTCP(toB, blocked)
+				g.net.HoldBlockedDials()
+				g.net.Isolate(g.addrs["a"], []string{blocked})
+				before := g.net.Dials(toB)
+				a.verifyAddress(toB)
+				require.Eventually(t, func() bool { return g.net.Dials(toB) > before }, time.Second, testPoll)
+				g.net.ForwardTCP(toB, g.addrs["b"])
+			case tc.broken:
 				g.net.ForwardTCP(toB, peertest.FreeAddr(t))
 			}
 			dials := g.net.Dials(toB)
@@ -107,16 +138,22 @@ func TestAlternateAddressGracefulRestart(t *testing.T) {
 					if len(v.Peers) != 1 || v.Peers[0].State != Alive {
 						return false
 					}
-					if broken && id == "a" {
-						return g.net.Dials(toB) > dials && slices.Equal(v.Unmatched(), []string{toB})
+					if tc.removed && id == "a" {
+						return v.ConfiguredPeers[0].Self
+					}
+					if tc.broken && id == "a" {
+						return g.net.Dials(toB) > dials && slices.Equal(v.Unmatched(), []string{"peer.test"})
 					}
 					return slices.Equal(v.ConfiguredPeers[0].Members, []string{v.Peers[0].ID})
 				})
-			if broken {
+			if tc.removed {
+				assert.Never(t, func() bool { return g.net.Dials(toB) > dials }, 150*time.Millisecond, testPoll)
+			}
+			if tc.broken {
 				dials = g.net.Dials(toB)
-				g.members["a"].rejoin(t.Context())
+				a.rejoin(t.Context())
 				assert.Greater(t, g.net.Dials(toB), dials, "failed verification must not suppress a join")
-				assert.Equal(t, []string{toB}, g.members["a"].View().Unmatched())
+				assert.Equal(t, []string{"peer.test"}, a.View().Unmatched())
 			}
 		})
 	}
