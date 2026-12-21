@@ -81,16 +81,6 @@ impl HistogramFunctionResult {
     }
 }
 
-pub fn histogram_quantile(q: f64, h: FloatHistogramRef<'_>) -> HistogramFunctionResult {
-    histogram_quantile_with(
-        q,
-        h,
-        HistogramWork::default(),
-        || Ok::<(), StorageError>(()),
-    )
-    .unwrap()
-}
-
 pub(crate) fn histogram_quantile_with<E: From<StorageError>>(
     q: f64,
     h: FloatHistogramRef<'_>,
@@ -201,17 +191,6 @@ pub(crate) fn histogram_quantile_with<E: From<StorageError>>(
     Ok(HistogramFunctionResult { value, info })
 }
 
-pub fn histogram_fraction(
-    lower: f64,
-    upper: f64,
-    h: FloatHistogramRef<'_>,
-) -> HistogramFunctionResult {
-    histogram_fraction_with(lower, upper, h, HistogramWork::default(), || {
-        Ok::<(), StorageError>(())
-    })
-    .unwrap()
-}
-
 pub(crate) fn histogram_fraction_with<E: From<StorageError>>(
     lower: f64,
     upper: f64,
@@ -310,10 +289,6 @@ pub fn histogram_avg(h: FloatHistogramRef<'_>) -> f64 {
     source_div(h.sum, h.count)
 }
 
-pub fn histogram_stdvar(h: FloatHistogramRef<'_>) -> f64 {
-    histogram_stdvar_with(h, HistogramWork::default(), || Ok::<(), StorageError>(())).unwrap()
-}
-
 pub(crate) fn histogram_stdvar_with<E: From<StorageError>>(
     h: FloatHistogramRef<'_>,
     work: HistogramWork<'_>,
@@ -347,10 +322,6 @@ pub(crate) fn histogram_stdvar_with<E: From<StorageError>>(
     Ok(source_div(source_add(variance, compensation), h.count))
 }
 
-pub fn histogram_stddev(h: FloatHistogramRef<'_>) -> f64 {
-    sqrt(histogram_stdvar(h))
-}
-
 fn adjust_zero_bounds(bucket: &mut Bucket, histogram: FloatHistogramRef<'_>) {
     let negative = histogram.negative_buckets.unwrap_or(&[]);
     let positive = histogram.positive_buckets.unwrap_or(&[]);
@@ -365,6 +336,9 @@ fn adjust_zero_bounds(bucket: &mut Bucket, histogram: FloatHistogramRef<'_>) {
 mod tests {
     use super::*;
     use crate::histogram::{FloatHistogram, Span};
+    use crate::testing::helper_api::{
+        histogram_fraction, histogram_quantile, histogram_stddev, histogram_stdvar,
+    };
 
     #[test]
     fn native_nan_counts_preserve_original_go_forward_and_reverse_destinations() {

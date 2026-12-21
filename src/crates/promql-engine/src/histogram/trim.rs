@@ -9,11 +9,6 @@ use crate::{
 };
 
 impl FloatHistogram {
-    pub fn trim_buckets(&mut self, threshold: f64, upper_trim: bool) -> &mut Self {
-        self.trim_buckets_with(threshold, upper_trim, None, HistogramWork::default())
-            .unwrap_or_else(|error| panic!("{}", error.arithmetic()))
-    }
-
     pub(crate) fn trim_buckets_with(
         &mut self,
         threshold: f64,

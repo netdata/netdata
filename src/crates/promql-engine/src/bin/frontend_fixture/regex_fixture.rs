@@ -87,7 +87,7 @@ pub fn result(id: &str, input: &[u8]) -> Result<Value, Box<dyn std::error::Error
         if mode == "selector" {
             match Selector::compile(&pattern) {
                 Ok(selector) => {
-                    expected["matches"] = json!(selector.matches(&subject));
+                    expected["matches"] = json!(selector.matches_in(&subject, None));
                 }
                 Err(error) => {
                     expected["error"] = json!(bytes(&error));

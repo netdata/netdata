@@ -154,17 +154,6 @@ pub fn max(left: f64, right: f64) -> f64 {
     }
 }
 
-fn completed(result: Result<f64, std::convert::Infallible>) -> f64 {
-    match result {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
-}
-
-pub fn modulo(left: f64, right: f64) -> f64 {
-    completed(modulo_with(left, right, || Ok(())))
-}
-
 pub fn modulo_with<E>(
     left: f64,
     right: f64,
@@ -192,10 +181,6 @@ pub fn modulo_with<E>(
 
 fn odd_integer(value: f64) -> bool {
     value.abs() < (1_u64 << 53) as f64 && value == value.trunc() && value as i64 & 1 == 1
-}
-
-pub fn pow(left: f64, right: f64) -> f64 {
-    completed(pow_with(left, right, || Ok(())))
 }
 
 pub fn pow_with<E>(left: f64, right: f64, check: impl FnMut() -> Result<(), E>) -> Result<f64, E> {
@@ -307,12 +292,17 @@ fn pow_kernel<E>(
 
 #[cfg(any(test, feature = "fixtures"))]
 pub fn pow_dispatch(left: f64, right: f64, fused: bool) -> f64 {
-    completed(pow_kernel(left, right, fused, || Ok(())))
+    let result: Result<f64, std::convert::Infallible> = pow_kernel(left, right, fused, || Ok(()));
+    match result {
+        Ok(value) => value,
+        Err(never) => match never {},
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::helper_api::{modulo, pow};
 
     #[test]
     fn square_root_and_half_power_preserve_canonical_exception_bits() {

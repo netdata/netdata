@@ -272,7 +272,7 @@ fn literal_rate_arithmetic_preserves_values_and_read_statistics() {
                                     "-" => a - b,
                                     "*" => a * b,
                                     "/" => a / b,
-                                    "^" => crate::support::numerical::math::pow(a, b),
+                                    "^" => crate::testing::helper_api::pow(a, b),
                                     "%" => a % b,
                                     "atan2" => crate::support::numerical::atan2(a, b),
                                     _ => unreachable!(),

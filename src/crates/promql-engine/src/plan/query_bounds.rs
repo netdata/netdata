@@ -395,7 +395,7 @@ mod tests {
     use super::*;
     use crate::{
         base::accounting::EngineAccounting,
-        frontend::{ast::ParserOptions, parser, selector::Selector},
+        frontend::{ast::ParserOptions, selector::Selector},
     };
 
     #[test]
@@ -430,7 +430,7 @@ mod tests {
             ("rate(m[step()])", None),
             ("42", None),
         ] {
-            let parsed = parser::parse(
+            let parsed = crate::testing::helper_api::parse(
                 query.as_bytes(),
                 ParserOptions {
                     experimental_functions: true,
@@ -511,7 +511,7 @@ mod tests {
                 (-3999, 3500),
             ),
         ] {
-            let parsed = parser::parse(
+            let parsed = crate::testing::helper_api::parse(
                 query.as_bytes(),
                 ParserOptions {
                     experimental_functions: true,
@@ -600,9 +600,11 @@ mod tests {
             ),
             ("m + scalar(anchor offset 1ms)", 500, 5007),
         ] {
-            let parsed = parser::parse(query.as_bytes(), ParserOptions::default(), |pattern| {
-                Selector::compile_in(pattern, None)
-            });
+            let parsed = crate::testing::helper_api::parse(
+                query.as_bytes(),
+                ParserOptions::default(),
+                |pattern| Selector::compile_in(pattern, None),
+            );
             assert!(parsed.errors.is_empty(), "{query}: {:?}", parsed.errors);
             let expression = ParsedExpression {
                 source: query.as_bytes().to_vec().into(),

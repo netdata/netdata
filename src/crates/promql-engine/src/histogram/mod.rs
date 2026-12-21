@@ -20,16 +20,15 @@ pub(crate) mod work;
 pub use crate::histogram::arithmetic::HistogramArithmetic;
 pub use crate::histogram::bounds::bucket_bound;
 pub use crate::histogram::classic::{BucketQuantileResult, ClassicBucket};
-pub use crate::histogram::counter::{ZeroCount, custom_bounds_match};
+pub use crate::histogram::counter::ZeroCount;
 pub use crate::histogram::functions::{
-    HistogramFunctionResult, NativeHistogramInfo, histogram_avg, histogram_count,
-    histogram_fraction, histogram_quantile, histogram_stddev, histogram_stdvar, histogram_sum,
+    HistogramFunctionResult, NativeHistogramInfo, histogram_avg, histogram_count, histogram_sum,
 };
 pub use crate::histogram::iterator::{
     AllFloatBucketIterator, Bucket, FloatBucketIterator, ReverseFloatBucketIterator,
 };
 pub use crate::histogram::layout::HistogramError;
-use crate::histogram::layout::{compact_float, compact_float_pair_with, reduce_float_copy_with};
+use crate::histogram::layout::{compact_float_pair_with, reduce_float_copy_with};
 use crate::histogram::work::{HistogramEvaluationError, HistogramWork};
 use crate::storage::Interrupted;
 use crate::support::numerical::{source_div, source_mul};
@@ -281,40 +280,6 @@ fn clear_if_present<T: Copy, B: CopyBuffer<T>>(destination: &mut Option<B>) {
 }
 
 impl FloatHistogram {
-    pub fn detect_reset(&self, previous: FloatHistogramRef<'_>) -> bool {
-        self.as_ref().detect_reset(previous)
-    }
-
-    pub fn zero_count_for_threshold(
-        &self,
-        threshold: f64,
-        correction: Option<FloatHistogramRef<'_>>,
-    ) -> ZeroCount {
-        self.as_ref()
-            .zero_count_for_threshold(threshold, correction)
-    }
-
-    pub fn bucket_iterator(
-        &self,
-        positive: bool,
-        start: f64,
-        target: i32,
-    ) -> FloatBucketIterator<'_> {
-        self.as_ref().bucket_iterator(positive, start, target)
-    }
-
-    pub fn reverse_bucket_iterator(&self, positive: bool) -> ReverseFloatBucketIterator<'_> {
-        self.as_ref().reverse_bucket_iterator(positive)
-    }
-
-    pub fn all_bucket_iterator(&self, reverse: bool) -> AllFloatBucketIterator<'_> {
-        self.as_ref().all_bucket_iterator(reverse)
-    }
-
-    pub fn zero_bucket(&self) -> Bucket {
-        self.as_ref().zero_bucket()
-    }
-
     pub fn as_ref(&self) -> FloatHistogramRef<'_> {
         FloatHistogramRef {
             reset_hint: self.reset_hint,
@@ -359,27 +324,6 @@ impl FloatHistogram {
         }
     }
 
-    pub fn compact(&mut self, max_empty_buckets: i64) {
-        self.compact_in(max_empty_buckets, None);
-    }
-    pub(crate) fn compact_in(
-        &mut self,
-        max_empty_buckets: i64,
-        context: Option<&AllocationContext>,
-    ) {
-        compact_float(
-            &mut self.positive_buckets,
-            &mut self.positive_spans,
-            max_empty_buckets,
-            context,
-        );
-        compact_float(
-            &mut self.negative_buckets,
-            &mut self.negative_spans,
-            max_empty_buckets,
-            context,
-        );
-    }
     pub(crate) fn compact_with<E>(
         &mut self,
         max_empty_buckets: i64,
@@ -404,22 +348,6 @@ impl FloatHistogram {
         )
     }
 
-    pub fn copy_to_schema(&self, target: i32) -> Self {
-        if target == self.schema {
-            return self.copy();
-        }
-        self.as_ref().copy_to_schema(target)
-    }
-
-    /// Copy only the fields that upstream uses for this schema.
-    pub fn copy(&self) -> Self {
-        self.copy_in(None)
-    }
-
-    pub(crate) fn copy_in(&self, context: Option<&AllocationContext>) -> Self {
-        self.copy_with(context, HistogramWork::default())
-            .expect("inert histogram work")
-    }
     pub(crate) fn copy_with(
         &self,
         context: Option<&AllocationContext>,
@@ -442,28 +370,6 @@ impl FloatHistogram {
         Ok(result)
     }
 
-    pub fn copy_to(&self, destination: &mut Self) {
-        self.copy_to_in(destination, None);
-    }
-
-    fn copy_to_in(&self, destination: &mut Self, context: Option<&AllocationContext>) {
-        self.as_ref().copy_fields_to(destination, context);
-        destination.custom_values = if self.uses_custom_buckets() {
-            self.custom_values
-                .as_ref()
-                .map(|values| values.clone_in(context))
-        } else {
-            None
-        };
-    }
-
-    pub fn mul(&mut self, factor: f64) {
-        let result: Result<(), std::convert::Infallible> = self.mul_with(factor, || Ok(()));
-        match result {
-            Ok(()) => (),
-            Err(never) => match never {},
-        }
-    }
     pub(crate) fn mul_with<E>(
         &mut self,
         factor: f64,
@@ -487,13 +393,6 @@ impl FloatHistogram {
         Ok(())
     }
 
-    pub fn div(&mut self, divisor: f64) {
-        let result: Result<(), std::convert::Infallible> = self.div_with(divisor, || Ok(()));
-        match result {
-            Ok(()) => (),
-            Err(never) => match never {},
-        }
-    }
     pub(crate) fn div_with<E>(
         &mut self,
         divisor: f64,
@@ -527,27 +426,6 @@ impl FloatHistogram {
 }
 
 impl<'a> FloatHistogramRef<'a> {
-    pub fn detect_reset(self, previous: FloatHistogramRef<'_>) -> bool {
-        crate::histogram::counter::detect_reset(self, previous)
-    }
-
-    pub fn zero_count_for_threshold(
-        self,
-        threshold: f64,
-        correction: Option<FloatHistogramRef<'_>>,
-    ) -> ZeroCount {
-        crate::histogram::counter::zero_count_for_threshold(self, threshold, correction)
-    }
-
-    pub fn bucket_iterator(
-        self,
-        positive: bool,
-        start: f64,
-        target: i32,
-    ) -> FloatBucketIterator<'a> {
-        FloatBucketIterator::new(self, positive, start, target)
-    }
-
     pub(crate) fn bucket_iterator_with(
         self,
         positive: bool,
@@ -558,18 +436,6 @@ impl<'a> FloatHistogramRef<'a> {
         FloatBucketIterator::new_with(self, positive, start, target, work)
     }
 
-    pub fn reverse_bucket_iterator(self, positive: bool) -> ReverseFloatBucketIterator<'a> {
-        ReverseFloatBucketIterator::new(self, positive)
-    }
-
-    pub fn all_bucket_iterator(self, reverse: bool) -> AllFloatBucketIterator<'a> {
-        AllFloatBucketIterator::new(self, reverse)
-    }
-
-    pub fn zero_bucket(self) -> Bucket {
-        self.zero_bucket_with(HistogramWork::default())
-            .unwrap_or_else(|error| panic!("{}", error.arithmetic()))
-    }
     pub(crate) fn zero_bucket_with(
         self,
         work: HistogramWork<'_>,
@@ -590,10 +456,6 @@ impl<'a> FloatHistogramRef<'a> {
         })
     }
 
-    pub fn copy_to_schema(self, target: i32) -> FloatHistogram {
-        self.copy_to_schema_with(target, None, HistogramWork::default())
-            .unwrap_or_else(|error| panic!("{}", error.arithmetic()))
-    }
     pub(crate) fn copy_to_schema_with(
         self,
         target: i32,
@@ -648,11 +510,7 @@ impl<'a> FloatHistogramRef<'a> {
         )?;
         Ok(result)
     }
-    fn copy_fields_to(self, destination: &mut FloatHistogram, context: Option<&AllocationContext>) {
-        self.copy_fields_to_with(destination, context, HistogramWork::default())
-            .expect("inert histogram work");
-    }
-    fn copy_fields_to_with(
+    pub(crate) fn copy_fields_to_with(
         self,
         destination: &mut FloatHistogram,
         context: Option<&AllocationContext>,
@@ -699,17 +557,6 @@ impl<'a> FloatHistogramRef<'a> {
         Ok(())
     }
 
-    pub fn copy_to(self, destination: &mut FloatHistogram) {
-        self.copy_to_in(destination, None);
-    }
-    pub(crate) fn copy_to_in(
-        self,
-        destination: &mut FloatHistogram,
-        context: Option<&AllocationContext>,
-    ) {
-        self.copy_to_with(destination, context, HistogramWork::default())
-            .expect("inert histogram work");
-    }
     pub(crate) fn copy_to_with(
         self,
         destination: &mut FloatHistogram,
@@ -731,13 +578,6 @@ impl<'a> FloatHistogramRef<'a> {
         Ok(())
     }
 
-    pub fn to_owned(self) -> FloatHistogram {
-        self.to_owned_in(None)
-    }
-    pub(crate) fn to_owned_in(self, context: Option<&AllocationContext>) -> FloatHistogram {
-        self.to_owned_with(context, HistogramWork::default())
-            .expect("inert histogram work")
-    }
     pub(crate) fn to_owned_with(
         self,
         context: Option<&AllocationContext>,
@@ -893,17 +733,6 @@ impl IntegerHistogramRef<'_> {
         Ok(())
     }
 
-    pub fn to_float_into(self, destination: &mut FloatHistogram) {
-        self.to_float_into_in(destination, None);
-    }
-    fn to_float_into_in(
-        self,
-        destination: &mut FloatHistogram,
-        context: Option<&AllocationContext>,
-    ) {
-        self.to_float_into_with(destination, context, HistogramWork::default())
-            .expect("inert histogram work");
-    }
     pub(crate) fn to_float_into_with(
         self,
         destination: &mut FloatHistogram,

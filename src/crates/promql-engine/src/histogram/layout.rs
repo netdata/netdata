@@ -269,30 +269,6 @@ pub(crate) fn reduce_float_copy_with(
     Ok((spans.target, buckets.target))
 }
 
-pub(crate) fn compact_float(
-    buckets: &mut Option<AccountedVec<f64>>,
-    spans: &mut Option<AccountedVec<Span>>,
-    max_empty: i64,
-    context: Option<&AllocationContext>,
-) {
-    compact_float_pair(buckets, spans, None, max_empty, context);
-}
-
-pub(crate) fn compact_float_pair(
-    buckets: &mut Option<AccountedVec<f64>>,
-    spans: &mut Option<AccountedVec<Span>>,
-    correction: Option<&mut Option<AccountedVec<f64>>>,
-    max_empty: i64,
-    context: Option<&AllocationContext>,
-) {
-    let result: Result<(), std::convert::Infallible> =
-        compact_float_pair_with(buckets, spans, correction, max_empty, context, |_| Ok(()));
-    match result {
-        Ok(()) => (),
-        Err(never) => match never {},
-    }
-}
-
 pub(crate) fn compact_float_pair_with<E>(
     buckets: &mut Option<AccountedVec<f64>>,
     spans: &mut Option<AccountedVec<Span>>,

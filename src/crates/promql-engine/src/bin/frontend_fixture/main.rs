@@ -5,7 +5,7 @@ use std::io::{self, BufRead, Write};
 use netdata_promql_engine::frontend::lexer::Lexer;
 use netdata_promql_engine::frontend::literal::unquote;
 use netdata_promql_engine::frontend::number;
-use netdata_promql_engine::frontend::{ast::ParserOptions, parser, selector::Selector};
+use netdata_promql_engine::frontend::{ast::ParserOptions, selector::Selector};
 use netdata_promql_engine::support::numerical::{FloatTextStyle, float_text};
 
 mod output;
@@ -90,7 +90,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 extended_range_selectors: count & 4 != 0,
                 duration_expressions: count & 8 != 0,
             };
-            let parsed = parser::parse(&input, options, Selector::compile);
+            let parsed = netdata_promql_engine::testing::helper_api::parse(
+                &input,
+                options,
+                Selector::compile,
+            );
             serde_json::to_writer(&mut out, &output::result(fields[0], parsed))?;
             writeln!(out)?;
             continue;

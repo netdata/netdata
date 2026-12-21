@@ -3,20 +3,20 @@
 use std::io::{self, BufRead, Write};
 
 use netdata_promql_engine::histogram::{
-    Bucket, FloatHistogram, HistogramArithmetic, HistogramError, bucket_bound, custom_bounds_match,
-    histogram_avg, histogram_count, histogram_fraction, histogram_quantile, histogram_stddev,
-    histogram_stdvar, histogram_sum,
+    Bucket, FloatHistogram, HistogramArithmetic, HistogramError, bucket_bound, histogram_avg,
+    histogram_count, histogram_sum,
 };
 use netdata_promql_engine::support::numerical::{
     almost_equal, compensated_add, compensated_sub, exp, exp_dispatch, exp2, frexp, ldexp, log,
-    log2, max, min, modulo, pow, pow_dispatch, sqrt,
+    log2, max, min, pow_dispatch, sqrt,
 };
 use netdata_promql_engine::support::numerical::{
     atan2, calendar_fixture, float_function_fixture, float_function_time_fixture,
     hyperbolic_dispatch, log1p,
 };
 use netdata_promql_engine::testing::helper_api::{
-    native_histogram_annotation, reduce_float_in_place,
+    custom_bounds_match, histogram_fraction, histogram_quantile, histogram_stddev,
+    histogram_stdvar, modulo, native_histogram_annotation, pow, reduce_float_in_place,
 };
 use serde_json::{Value, json};
 

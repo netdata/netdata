@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Derived from prometheus/prometheus @ 5241a27fe3c6983549fccc32f6e65917408c63cd,
 // util/strutil/quote.go. See NOTICE, LICENSE-APACHE-2.0 and LICENSE-GO-BSD.
-use std::{borrow::Cow, fmt};
+use std::fmt;
 
 use super::{bytes::Bytes, quote::decode_rune, work::Work};
 use crate::storage::Interrupted;
@@ -26,12 +26,13 @@ fn hex(byte: u8) -> Result<u32, SyntaxError> {
 }
 
 /// Decode Go-style byte escapes without converting them to Unicode characters.
-pub fn unquote(input: &[u8]) -> Result<Cow<'_, [u8]>, SyntaxError> {
+#[cfg(any(test, feature = "fixtures"))]
+pub fn unquote(input: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, SyntaxError> {
     unquote_in(input, Work::default())
         .expect("inert literal decoding")
         .map(|value| match value {
-            Bytes::Borrowed(bytes) => Cow::Borrowed(bytes),
-            Bytes::Owned(bytes) => Cow::Owned(bytes.into_unobserved()),
+            Bytes::Borrowed(bytes) => std::borrow::Cow::Borrowed(bytes),
+            Bytes::Owned(bytes) => std::borrow::Cow::Owned(bytes.into_unobserved()),
         })
 }
 

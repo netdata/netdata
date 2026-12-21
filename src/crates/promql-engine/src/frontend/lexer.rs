@@ -172,6 +172,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Self::with_series_description(input, false)
     }
 
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn with_series_description(input: &'a [u8], series_description: bool) -> Self {
         Self::new_in(input, series_description, Work::default())
     }

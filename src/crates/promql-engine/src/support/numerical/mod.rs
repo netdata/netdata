@@ -9,7 +9,7 @@ pub use crate::support::float_text::{FloatText, FloatTextStyle, float_text};
 pub use crate::support::numerical::exponential::{exp, exp2, ldexp};
 pub use crate::support::numerical::hyperbolic::{acosh, asinh, atanh, cosh, log1p, sinh, tanh};
 pub use crate::support::numerical::math::{
-    ceil, floor, frexp, log, log2, log10, max, min, modulo, modulo_with, pow, pow_with, sqrt,
+    ceil, floor, frexp, log, log2, log10, max, min, modulo_with, pow_with, sqrt,
 };
 pub use crate::support::numerical::trigonometric::{acos, asin, atan, atan2, cos, sin, tan};
 #[cfg(any(test, feature = "fixtures"))]

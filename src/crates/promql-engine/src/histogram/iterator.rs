@@ -116,11 +116,6 @@ pub struct FloatBucketIterator<'a> {
 }
 
 impl<'a> FloatBucketIterator<'a> {
-    pub fn new(histogram: FloatHistogramRef<'a>, positive: bool, start: f64, target: i32) -> Self {
-        Self::new_with(histogram, positive, start, target, HistogramWork::default())
-            .unwrap_or_else(|error| panic!("{}", error.arithmetic()))
-    }
-
     pub(crate) fn new_with(
         histogram: FloatHistogramRef<'a>,
         positive: bool,
@@ -416,10 +411,6 @@ pub struct ReverseFloatBucketIterator<'a> {
 }
 
 impl<'a> ReverseFloatBucketIterator<'a> {
-    pub fn new(histogram: FloatHistogramRef<'a>, positive: bool) -> Self {
-        Self::new_with(histogram, positive, HistogramWork::default()).expect("inert histogram work")
-    }
-
     pub(crate) fn new_with(
         histogram: FloatHistogramRef<'a>,
         positive: bool,

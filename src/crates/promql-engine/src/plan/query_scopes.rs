@@ -368,8 +368,7 @@ mod tests {
         assert_eq!(shortcut.current(), None);
     }
     use crate::{
-        base::accounting::EngineAccounting,
-        frontend::{ast::ParserOptions, parser},
+        base::accounting::EngineAccounting, frontend::ast::ParserOptions,
         plan::evaluator_order::preprocess,
     };
 
@@ -379,7 +378,7 @@ mod tests {
         no_step_interval_ms: i64,
         test: impl FnOnce(&ParsedExpression, &Prepared, &QueryAccounting),
     ) {
-        let parsed = parser::parse(
+        let parsed = crate::testing::helper_api::parse(
             query.as_bytes(),
             ParserOptions {
                 experimental_functions: true,

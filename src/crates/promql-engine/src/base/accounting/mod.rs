@@ -945,6 +945,8 @@ impl<T> AccountedVec<T> {
         result.extend(values);
         result
     }
+    /// Entry points of the helper programs and unit tests hand plain vectors out.
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) fn into_unobserved(self) -> Vec<T> {
         assert!(
             self.lease.is_none(),

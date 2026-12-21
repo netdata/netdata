@@ -85,14 +85,6 @@ pub struct ParseOutput {
     pub errors: AccountedVec<ParseError>,
 }
 
-pub fn parse<C, E>(input: &[u8], options: ParserOptions, mut compile: C) -> ParseOutput
-where
-    C: FnMut(&[u8]) -> Result<Strong<dyn CompiledMatcher>, E>,
-    E: Into<crate::base::accounting::AccountedVec<u8>>,
-{
-    parse_in(input, options, |pattern| Ok(compile(pattern)), None, None).expect("inert parser")
-}
-
 pub(crate) fn parse_in<C, E>(
     input: &[u8],
     options: ParserOptions,
@@ -1729,6 +1721,7 @@ impl fmt::Display for Timestamp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::helper_api::parse;
     use crate::{
         base::accounting::EngineAccounting,
         frontend::{ast::ValueType, selector::Selector},

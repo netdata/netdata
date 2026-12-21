@@ -9,10 +9,6 @@ use crate::{
     storage::Interrupted,
 };
 
-pub fn custom_bounds_match(left: Option<&[f64]>, right: Option<&[f64]>) -> bool {
-    custom_bounds_match_with(left, right, HistogramWork::default()).expect("inert histogram work")
-}
-
 pub(crate) fn custom_bounds_match_with(
     left: Option<&[f64]>,
     right: Option<&[f64]>,
@@ -64,15 +60,6 @@ fn correction_bucket(
             true,
         )
     })
-}
-
-pub fn zero_count_for_threshold(
-    histogram: FloatHistogramRef<'_>,
-    threshold: f64,
-    correction: Option<FloatHistogramRef<'_>>,
-) -> ZeroCount {
-    zero_count_for_threshold_with(histogram, threshold, correction, HistogramWork::default())
-        .unwrap_or_else(|error| panic!("{}", error.arithmetic()))
 }
 
 pub(crate) fn zero_count_for_threshold_with(
@@ -159,11 +146,6 @@ pub(crate) fn zero_count_for_threshold_with(
             compensation,
         });
     }
-}
-
-pub fn detect_reset(current: FloatHistogramRef<'_>, previous: FloatHistogramRef<'_>) -> bool {
-    detect_reset_with(current, previous, HistogramWork::default())
-        .unwrap_or_else(|error| panic!("{}", error.arithmetic()))
 }
 
 pub(crate) fn detect_reset_with(

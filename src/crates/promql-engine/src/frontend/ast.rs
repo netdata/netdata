@@ -60,9 +60,6 @@ pub struct Matcher {
 }
 
 pub trait CompiledMatcher: std::fmt::Debug + Send + Sync {
-    fn matches(&self, value: &[u8]) -> bool {
-        self.matches_in(value, None)
-    }
     fn matches_in(&self, value: &[u8], accounting: Option<&QueryAccounting>) -> bool;
     fn matches_checked(
         &self,

@@ -27,9 +27,6 @@ pub(super) fn separate<T, E>(result: Result<T, Failure<E>>) -> Result<Result<T, 
         Err(Failure::Interrupted(error)) => Err(error),
     }
 }
-fn inert<T, E>(result: Result<T, Failure<E>>) -> Result<T, E> {
-    separate(result).expect("inert regex work")
-}
 pub(super) fn syntax_result<T>(
     result: Result<T, Failure<syntax::Error>>,
     work: Work<'_>,
@@ -140,16 +137,6 @@ pub struct GoRegex {
 }
 
 impl GoRegex {
-    pub fn compile(pattern: &[u8]) -> Result<Self, Vec<u8>> {
-        Self::compile_in(pattern, None).map_err(Buffer::into_unobserved)
-    }
-
-    pub(crate) fn compile_in(
-        pattern: &[u8],
-        context: Option<&AllocationContext>,
-    ) -> Result<Self, Buffer<u8>> {
-        inert(Self::compile_work(pattern, Work::new(context, None), true))
-    }
     fn compile_work(
         pattern: &[u8],
         work: Work<'_>,
@@ -158,19 +145,6 @@ impl GoRegex {
         work.step(0)?;
         let tree = syntax_result(syntax::parse_standard_in(pattern, syntax::PERL, work), work)?;
         Self::from_tree(tree, work, capture_groups)
-    }
-    pub fn compile_label_replace(pattern: &[u8]) -> Result<Self, Vec<u8>> {
-        Self::compile_label_replace_in(pattern, None).map_err(Buffer::into_unobserved)
-    }
-    pub(crate) fn compile_label_replace_in(
-        pattern: &[u8],
-        context: Option<&AllocationContext>,
-    ) -> Result<Self, Buffer<u8>> {
-        inert(Self::compile_anchored_work(
-            pattern,
-            Work::new(context, None),
-            true,
-        ))
     }
     pub(crate) fn compile_label_replace_checked(
         pattern: &[u8],
@@ -210,23 +184,6 @@ impl GoRegex {
         })
     }
 
-    pub fn names(&self) -> &[Buffer<u8>] {
-        &self.names
-    }
-
-    pub fn captures(&self, original: &[u8]) -> Option<Vec<Option<Range<usize>>>> {
-        self.captures_in(original, None)
-            .map(Buffer::into_unobserved)
-    }
-
-    pub(crate) fn captures_in(
-        &self,
-        original: &[u8],
-        context: Option<&AllocationContext>,
-    ) -> Option<Buffer<Option<Range<usize>>>> {
-        self.captures_work(original, Work::new(context, None))
-            .expect("inert regex capture")
-    }
     pub(crate) fn captures_checked(
         &self,
         original: &[u8],
@@ -346,32 +303,6 @@ impl GoRegex {
         result
     }
 
-    pub fn expand(
-        &self,
-        template: &[u8],
-        original: &[u8],
-        captures: &[Option<Range<usize>>],
-    ) -> Vec<u8> {
-        self.expand_in(template, original, captures, None)
-            .into_unobserved()
-    }
-
-    pub(crate) fn expand_in(
-        &self,
-        template: &[u8],
-        original: &[u8],
-        captures: &[Option<Range<usize>>],
-        context: Option<&AllocationContext>,
-    ) -> Buffer<u8> {
-        self.expand_work(
-            template,
-            original,
-            captures,
-            Work::new(context, None),
-            |_| Ok::<(), Interrupted>(()),
-        )
-        .expect("inert regex expansion")
-    }
     pub(crate) fn expand_checked<E: From<Interrupted>>(
         &self,
         template: &[u8],
@@ -472,6 +403,83 @@ pub use syntax::Error as SyntaxError;
 
 #[cfg(feature = "fixtures")]
 pub use program::Inspection as ProgramInspection;
+
+/// Inert entry points of the frontend helper and the unit tests; the product compiles, captures and expands
+/// through the controlled `_checked` forms.
+#[cfg(any(test, feature = "fixtures"))]
+fn inert<T, E>(result: Result<T, Failure<E>>) -> Result<T, E> {
+    separate(result).expect("inert regex work")
+}
+
+#[cfg(any(test, feature = "fixtures"))]
+impl GoRegex {
+    pub fn compile(pattern: &[u8]) -> Result<Self, Vec<u8>> {
+        Self::compile_in(pattern, None).map_err(Buffer::into_unobserved)
+    }
+
+    pub(crate) fn compile_in(
+        pattern: &[u8],
+        context: Option<&AllocationContext>,
+    ) -> Result<Self, Buffer<u8>> {
+        inert(Self::compile_work(pattern, Work::new(context, None), true))
+    }
+    pub fn compile_label_replace(pattern: &[u8]) -> Result<Self, Vec<u8>> {
+        Self::compile_label_replace_in(pattern, None).map_err(Buffer::into_unobserved)
+    }
+    pub(crate) fn compile_label_replace_in(
+        pattern: &[u8],
+        context: Option<&AllocationContext>,
+    ) -> Result<Self, Buffer<u8>> {
+        inert(Self::compile_anchored_work(
+            pattern,
+            Work::new(context, None),
+            true,
+        ))
+    }
+    pub fn names(&self) -> &[Buffer<u8>] {
+        &self.names
+    }
+
+    pub fn captures(&self, original: &[u8]) -> Option<Vec<Option<Range<usize>>>> {
+        self.captures_in(original, None)
+            .map(Buffer::into_unobserved)
+    }
+
+    pub(crate) fn captures_in(
+        &self,
+        original: &[u8],
+        context: Option<&AllocationContext>,
+    ) -> Option<Buffer<Option<Range<usize>>>> {
+        self.captures_work(original, Work::new(context, None))
+            .expect("inert regex capture")
+    }
+    pub fn expand(
+        &self,
+        template: &[u8],
+        original: &[u8],
+        captures: &[Option<Range<usize>>],
+    ) -> Vec<u8> {
+        self.expand_in(template, original, captures, None)
+            .into_unobserved()
+    }
+
+    pub(crate) fn expand_in(
+        &self,
+        template: &[u8],
+        original: &[u8],
+        captures: &[Option<Range<usize>>],
+        context: Option<&AllocationContext>,
+    ) -> Buffer<u8> {
+        self.expand_work(
+            template,
+            original,
+            captures,
+            Work::new(context, None),
+            |_| Ok::<(), Interrupted>(()),
+        )
+        .expect("inert regex expansion")
+    }
+}
 
 #[cfg(feature = "fixtures")]
 pub fn inspect_program(pattern: &[u8]) -> Result<ProgramInspection, Vec<u8>> {
@@ -1048,6 +1056,6 @@ mod tests {
         let mut groups = b"(?:".repeat(1500);
         groups.push(b'a');
         groups.extend(std::iter::repeat_n(b')', 1500));
-        assert!(Selector::compile(&groups).unwrap().matches(b"a"));
+        assert!(Selector::compile(&groups).unwrap().matches_in(b"a", None));
     }
 }

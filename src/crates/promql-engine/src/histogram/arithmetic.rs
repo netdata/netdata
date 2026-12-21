@@ -3,8 +3,8 @@
 use crate::base::accounting::{AccountedVec, AllocationContext};
 use crate::histogram::counter::{custom_bounds_match_with, zero_count_for_threshold_with};
 use crate::histogram::layout::{
-    compact_float_pair, compact_float_pair_with, reduce_float_copy_with,
-    reduce_float_in_place_with, reduce_kahan_copy_with, reduce_kahan_in_place_with,
+    compact_float_pair_with, reduce_float_copy_with, reduce_float_in_place_with,
+    reduce_kahan_copy_with, reduce_kahan_in_place_with,
 };
 use crate::histogram::work::{HistogramEvaluationError, HistogramWork};
 use crate::histogram::{
@@ -38,32 +38,6 @@ impl FloatHistogram {
             return true;
         }
         false
-    }
-
-    /// Compact paired counts; correction span headers follow the upstream helper's lifecycle.
-    pub fn kahan_compact(&mut self, max_empty: i64, correction: &mut Self) {
-        self.kahan_compact_in(max_empty, correction, None);
-    }
-    fn kahan_compact_in(
-        &mut self,
-        max_empty: i64,
-        correction: &mut Self,
-        context: Option<&AllocationContext>,
-    ) {
-        compact_float_pair(
-            &mut self.positive_buckets,
-            &mut self.positive_spans,
-            Some(&mut correction.positive_buckets),
-            max_empty,
-            context,
-        );
-        compact_float_pair(
-            &mut self.negative_buckets,
-            &mut self.negative_spans,
-            Some(&mut correction.negative_buckets),
-            max_empty,
-            context,
-        );
     }
 
     fn trim_zero(
@@ -161,30 +135,6 @@ impl FloatHistogram {
             }
         }
         Ok((count, comp))
-    }
-
-    pub fn add(
-        &mut self,
-        other: FloatHistogramRef<'_>,
-    ) -> Result<HistogramArithmetic, HistogramError> {
-        self.add_or_sub(other, false, None)
-    }
-
-    pub fn sub(
-        &mut self,
-        other: FloatHistogramRef<'_>,
-    ) -> Result<HistogramArithmetic, HistogramError> {
-        self.add_or_sub(other, true, None)
-    }
-
-    fn add_or_sub(
-        &mut self,
-        other: FloatHistogramRef<'_>,
-        negative: bool,
-        context: Option<&AllocationContext>,
-    ) -> Result<HistogramArithmetic, HistogramError> {
-        self.add_or_sub_with(other, negative, context, HistogramWork::default())
-            .map_err(HistogramEvaluationError::arithmetic)
     }
 
     pub(crate) fn add_or_sub_with(
@@ -367,23 +317,6 @@ impl FloatHistogram {
             custom_values: self.custom_values.clone(),
             ..Self::default()
         })
-    }
-
-    pub fn kahan_add(
-        &mut self,
-        other: FloatHistogramRef<'_>,
-        correction: &mut Option<Self>,
-    ) -> Result<HistogramArithmetic, HistogramError> {
-        self.kahan_add_in(other, correction, None)
-    }
-    pub(crate) fn kahan_add_in(
-        &mut self,
-        other: FloatHistogramRef<'_>,
-        correction: &mut Option<Self>,
-        context: Option<&AllocationContext>,
-    ) -> Result<HistogramArithmetic, HistogramError> {
-        self.kahan_add_with(other, correction, context, HistogramWork::default())
-            .map_err(HistogramEvaluationError::arithmetic)
     }
 
     pub(crate) fn kahan_add_with(

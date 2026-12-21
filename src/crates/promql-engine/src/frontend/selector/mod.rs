@@ -32,15 +32,6 @@ pub struct Selector {
 }
 
 impl Selector {
-    pub fn compile(pattern: &[u8]) -> Result<Strong<dyn CompiledMatcher>, Vec<u8>> {
-        Self::compile_in(pattern, None).map_err(Buffer::into_unobserved)
-    }
-    pub(crate) fn compile_in(
-        pattern: &[u8],
-        context: Option<&AllocationContext>,
-    ) -> Result<Strong<dyn CompiledMatcher>, Buffer<u8>> {
-        Self::compile_checked(pattern, context, None).expect("inert selector compile")
-    }
     pub(crate) fn compile_checked(
         pattern: &[u8],
         context: Option<&AllocationContext>,
@@ -122,8 +113,8 @@ mod tests {
         drop(context);
         drop(account);
         drop(matcher);
-        assert!(shared.matches(b"value17"));
-        assert!(!shared.matches(b"other"));
+        assert!(shared.matches_in(b"value17", None));
+        assert!(!shared.matches_in(b"other", None));
         assert_eq!(
             engine.snapshot().memory[0].current,
             before.memory[0].current

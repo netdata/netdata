@@ -72,6 +72,7 @@ fn integer(mut input: &[u8], work: Work<'_>) -> Result<Option<i64>, Interrupted>
 }
 
 /// Parse a NUMBER token using the upstream integer-first conversion.
+#[cfg(any(test, feature = "fixtures"))]
 pub fn number(input: &[u8]) -> Number {
     let parsed = number_in(input, Work::default()).expect("inert number parsing");
     Number {
@@ -108,6 +109,7 @@ pub(super) fn number_in(
     })
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 pub fn duration(input: &[u8]) -> Result<i64, Vec<u8>> {
     duration_in(input, Work::default())
         .expect("inert duration parsing")

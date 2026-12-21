@@ -3,26 +3,11 @@
 use crate::{
     histogram::counter::custom_bounds_match_with,
     histogram::work::HistogramWork,
-    histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram, FloatHistogramRef, Span},
+    histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogramRef, Span},
     storage::Interrupted,
 };
 
-impl FloatHistogram {
-    pub fn equals(&self, other: FloatHistogramRef<'_>) -> bool {
-        self.as_ref().equals(other)
-    }
-
-    pub fn has_overflow(&self) -> bool {
-        self.as_ref().has_overflow()
-    }
-}
-
 impl FloatHistogramRef<'_> {
-    pub fn equals(self, other: Self) -> bool {
-        self.equals_with(other, HistogramWork::default())
-            .expect("inert histogram work")
-    }
-
     pub(crate) fn equals_with(
         self,
         other: Self,
@@ -51,11 +36,6 @@ impl FloatHistogramRef<'_> {
                 && spans_match(self.positive_spans, other.positive_spans, work)?
                 && float_buckets_match(self.positive_buckets, other.positive_buckets, work)?,
         )
-    }
-
-    pub fn has_overflow(self) -> bool {
-        self.has_overflow_with(HistogramWork::default())
-            .expect("inert histogram work")
     }
 
     pub(crate) fn has_overflow_with(self, work: HistogramWork<'_>) -> Result<bool, Interrupted> {

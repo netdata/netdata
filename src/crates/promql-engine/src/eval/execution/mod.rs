@@ -200,18 +200,6 @@ impl Engine {
     pub fn cancellation(&self) -> crate::storage::Cancellation {
         crate::storage::Cancellation::new_for_engine(&self.accounting)
     }
-    pub fn compile(
-        &self,
-        source: &[u8],
-        options: EngineOptions,
-        control: &Control,
-    ) -> Result<CompiledQuery, CompileError> {
-        catch_unwind(AssertUnwindSafe(|| {
-            let account = self.accounting.query();
-            self.compile_accounted(source, options, control, &account)
-        }))
-        .unwrap_or(Err(CompileError::Internal))
-    }
     pub(crate) fn compile_accounted(
         &self,
         source: &[u8],
@@ -462,15 +450,6 @@ impl CompiledQuery {
         let report = self.collect_reported(provider, request, control);
         report.result.map(|result| (result, report.observations))
     }
-    pub fn collect_reported<P: Provider>(
-        &self,
-        provider: &P,
-        request: QueryRequest,
-        control: &Control,
-    ) -> ExecutionReport<CollectedResult> {
-        let account = self.execution_accounting();
-        self.collect_reported_in(provider, request, control, &account)
-    }
     pub(crate) fn collect_reported_in<P: Provider>(
         &self,
         provider: &P,
@@ -479,15 +458,6 @@ impl CompiledQuery {
         account: &QueryAccounting,
     ) -> ExecutionReport<CollectedResult> {
         self.collect_request_reported_in(provider, request.into(), control, account)
-    }
-    pub fn collect_precise_reported<P: Provider>(
-        &self,
-        provider: &P,
-        request: PreciseQueryRequest,
-        control: &Control,
-    ) -> ExecutionReport<CollectedResult> {
-        let account = self.execution_accounting();
-        self.collect_precise_reported_in(provider, request, control, &account)
     }
     pub(crate) fn collect_precise_reported_in<P: Provider>(
         &self,
