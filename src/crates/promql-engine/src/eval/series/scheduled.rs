@@ -122,7 +122,7 @@ fn walk_row<S: SeriesSource>(
         reader.release(retention.from(bounds.end_ms.saturating_add(1)), row)?;
         return Ok(ControlFlow::Continue(()));
     }
-    reader.consume_schedule(bounds, seek, true, retention, row, visit)
+    reader.consume_schedule(bounds, seek, retention, row, visit)
 }
 
 pub(crate) fn visit_once_row<
@@ -302,7 +302,6 @@ impl<S: SeriesSource> SeriesReader<S> {
         &mut self,
         bounds: TimeBounds,
         initial_seek: Option<i64>,
-        resumable: bool,
         mut retention: Retention<'_>,
         row: &mut Row,
         mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<CursorAction, ExecutionError>,
@@ -343,12 +342,8 @@ impl<S: SeriesSource> SeriesReader<S> {
                     self.release(retention.from(sample_time.saturating_add(1)), row)?;
                 }
                 CursorAction::Stop => {
-                    if resumable {
-                        self.set_scanned_to(Some(bounds.end_ms));
-                        self.release(retention.from(bounds.end_ms.saturating_add(1)), row)?;
-                    } else {
-                        self.release(retention.from(sample_time.saturating_add(1)), row)?;
-                    }
+                    self.set_scanned_to(Some(bounds.end_ms));
+                    self.release(retention.from(bounds.end_ms.saturating_add(1)), row)?;
                     self.scheduled_terminal()?;
                     return Ok(ControlFlow::Break(()));
                 }
