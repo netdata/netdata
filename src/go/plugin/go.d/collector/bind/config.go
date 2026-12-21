@@ -3,6 +3,8 @@
 package bind
 
 import (
+	"errors"
+	"strings"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
@@ -14,7 +16,8 @@ type Config struct {
 	UpdateEvery        int    `yaml:"update_every,omitempty"        json:"update_every"`
 	AutoDetectionRetry int    `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
 	web.HTTPConfig     `       yaml:",inline"                       json:""`
-	PermitView         string `yaml:"permit_view"                   json:"permit_view"`
+	// An empty value selects no views, so it is kept rather than replaced by the default.
+	PermitView string `yaml:"permit_view"                   json:"permit_view"`
 }
 
 func defaultConfig() Config {
@@ -28,5 +31,30 @@ func defaultConfig() Config {
 			},
 		},
 		PermitView: "!_bind *",
+	}
+}
+
+// statsReaderForURL validates the statistics channel URL and returns the reader
+// of the format its path names. The collector appends /server to that path.
+func (c Config) statsReaderForURL() (statsReader, error) {
+	u, err := web.ParseURL(c.URL)
+	if err != nil {
+		return nil, err
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return nil, errors.New("the URL must start with 'http://' or 'https://' followed by the host")
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return nil, errors.New("the URL must not have a query or fragment")
+	}
+
+	path := strings.TrimSuffix(u.Path, "/")
+	switch {
+	case strings.HasSuffix(path, "/json/v1"):
+		return readJSONStats, nil
+	case strings.HasSuffix(path, "/xml/v3"):
+		return readXMLStats, nil
+	default:
+		return nil, errors.New("the URL path must end in /json/v1 or /xml/v3")
 	}
 }

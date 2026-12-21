@@ -10,18 +10,29 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
-func (c *Collector) serverStats(ctx context.Context) (*serverStats, error) {
+func (c *Collector) collect(ctx context.Context) error {
+	stats, err := c.fetchServerStats(ctx)
+	if err != nil {
+		return err
+	}
+
+	c.metrics.server.observe(stats)
+	for name, view := range stats.Views {
+		if name != "" && c.viewSelector.MatchString(name) {
+			c.metrics.view.observe(name, view.Resolver, stats.zeros)
+		}
+	}
+	return nil
+}
+
+// fetchServerStats reads one snapshot of the server and all its views.
+func (c *Collector) fetchServerStats(ctx context.Context) (*serverStats, error) {
 	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, "/server")
 	if err != nil {
 		return nil, fmt.Errorf("create BIND statistics request: %w", err)
 	}
 
-	var stats *serverStats
-	if c.useXML {
-		stats, err = readXMLStats(c.httpClient, req)
-	} else {
-		stats, err = readJSONStats(c.httpClient, req)
-	}
+	stats, err := c.readStats(c.httpClient, req)
 	if err != nil {
 		return nil, fmt.Errorf("read BIND server statistics: %w", err)
 	}
@@ -29,5 +40,8 @@ func (c *Collector) serverStats(ctx context.Context) (*serverStats, error) {
 	if _, ok := stats.OpCodes["QUERY"]; !ok {
 		return nil, errors.New("BIND server statistics are missing the QUERY opcode")
 	}
-	return stats, ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return stats, nil
 }

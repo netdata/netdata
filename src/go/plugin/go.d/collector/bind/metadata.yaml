@@ -54,7 +54,10 @@ modules:
             BIND locks parts of the server while it gathers statistics. Increase `update_every` if polling every second affects query processing. Filtering views reduces the number of charts, but BIND still sends all views.
       additional_permissions:
         description: |
-          Allow the Netdata Agent's address in the BIND statistics channel. The `netdata` user also needs read access to any token, certificate, or key files you configure.
+          | Permission | Needed when |
+          |---|---|
+          | The address that Netdata connects from, in the `allow` list of `statistics-channels` | When it is not `127.0.0.1`: Netdata runs on another host or in a container with its own network, or BIND runs in a container. See Prerequisites. |
+          | Read access of the `netdata` user to the files in `bearer_token_file`, `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
       multi_instance: true
       supported_platforms:
         include: []
@@ -64,36 +67,39 @@ modules:
         list:
           - title: Enable the statistics channel
             description: |
-              BIND needs JSON support through json-c or XML support through libxml2. If a statistics channel already exists, use its address and port.
+              Netdata reads the statistics channel of BIND, which is off by default. If `named.conf` already has a `statistics-channels` block, use its address and port.
 
-              For an Agent running on the same host, add this block at the top level of `named.conf`. Keep access restricted because statistics can reveal internal information.
+              1. Add this block at the top level of `named.conf`. It serves the statistics only to clients on the same host. Keep the access restricted: the statistics reveal the names of your views and zones.
 
-              ```text
-              statistics-channels {
-                  inet 127.0.0.1 port 8653 allow { 127.0.0.1; };
-              };
-              ```
+                 ```text
+                 statistics-channels {
+                     inet 127.0.0.1 port 8653 allow { 127.0.0.1; };
+                 };
+                 ```
 
-              Check the configuration and reload BIND.
+                 If Netdata runs on another host or in a container with its own network, listen on an address that Netdata can reach, and add the address of Netdata to `allow`, for example `inet 192.0.2.1 port 8653 allow { 127.0.0.1; 192.0.2.10; };`.
 
-              ```bash
-              sudo named-checkconf && sudo rndc reconfig
-              ```
-          - title: Verify access from the Agent
-            description: |
-              Run this command where Netdata runs. The response should include `json-stats-version` and `opcodes`.
+                 If BIND runs in a container, listen on `0.0.0.0` inside it, and allow the container network, for example `172.16.0.0/12`. Requests to a published port reach BIND from the network gateway, such as `172.17.0.1`, not from `127.0.0.1`.
 
-              ```bash
-              curl -fsS http://127.0.0.1:8653/json/v1/server
-              ```
+              2. Check the configuration and reload BIND.
 
-              For XML, try `/xml/v3/server` instead. Omit the final `/server` when you set the job URL.
+                 ```bash
+                 sudo named-checkconf && sudo rndc reconfig
+                 ```
+
+              3. Request the statistics from the Netdata host. The answer must be a JSON document with `json-stats-version` and `opcodes`.
+
+                 ```bash
+                 curl -fsS http://127.0.0.1:8653/json/v1/server
+                 ```
+
+                 `Empty reply from server` means that `allow` does not include your address. `error: 404` means that BIND was built without JSON support: request `/xml/v3/server` instead, and use `/xml/v3` in the job.
       configuration:
         file:
           name: go.d/bind.conf
         options:
           description: |
-            You can set `update_every` and `autodetection_retry` for all jobs in this file.
+            The following options can be defined globally: update_every, autodetection_retry.
           folding:
             title: Config options
             enabled: true
@@ -103,22 +109,8 @@ modules:
               default_value: http://127.0.0.1:8653/json/v1
               required: true
               group: Target
-            - name: permit_view
-              description: Space-separated simple patterns that select views for resolver and cache charts. Leave empty for server charts only.
-              default_value: "!_bind *"
-              required: false
-              group: Target
               detailed_description: |
-                Use the view names from `named.conf`. A server with no explicit views reports ordinary traffic under `_default`. The built-in `_bind` view handles special queries such as `version.bind`.
-
-                Use the original view name in this setting. Chart labels keep ASCII letters, digits, hyphens, and underscores. Netdata escapes other bytes and names made entirely of underscores. If a label exceeds 799 bytes, Netdata keeps a prefix and adds a hash to distinguish long names.
-
-                Patterns match from left to right. The first match decides whether to include a view.
-
-                - `internal external` selects two views.
-                - `!guest* *` excludes views whose names start with `guest`.
-                - `*` includes every view, including `_bind`.
-                - `permit_view: ""` disables all view charts. Server totals still include every view.
+                The address and port of the `statistics-channels` block in `named.conf`, followed by the format: `/json/v1` for JSON or `/xml/v3` for XML. Netdata adds `/server`. The statistics channel serves plain HTTP: start the URL with `https://` only for a reverse proxy that adds TLS.
             - name: timeout
               description: HTTP request timeout, in seconds.
               default_value: 1
@@ -198,6 +190,23 @@ modules:
               required: false
               group: Proxy
 
+            - name: permit_view
+              description: Selects the views that get resolver and cache charts, as space-separated [simple patterns](https://github.com/netdata/netdata/tree/master/src/libnetdata/simple_pattern#readme) of view names. Leave empty for server charts only.
+              default_value: "!_bind *"
+              required: false
+              group: Views
+              detailed_description: |
+                Use the view names from `named.conf`. A server without `view` statements reports all its traffic under the `_default` view. The built-in `_bind` view answers `CHAOS` class queries, such as `version.bind`.
+
+                A pattern that starts with `!` excludes the views it matches, and the first pattern that matches a view decides. A view that matches no pattern is not collected. Patterns match the view names as BIND reports them, not the `view` label, which escapes special characters.
+
+                - `internal external` selects two views.
+                - `!guest* *` selects every view except those whose names start with `guest`.
+                - `*` selects every view, including `_bind`.
+                - `""` selects no views.
+
+                Each selected view gets its own resolver and cache charts. The server charts count the traffic of every view, whatever this option selects.
+
             - name: update_every
               description: Data collection interval, in seconds.
               default_value: 1
@@ -220,55 +229,175 @@ modules:
               required: false
               group: Virtual Node
               detailed_description: |
-                Netdata identifies the server by the host and port of `url`. Use the same settings on each Agent that can collect the job.
+                A job is identified by the host and port of `url`.
         examples:
           folding:
             title: Config
             enabled: true
           list:
-            - name: Local JSON channel
-              description: Monitor the default view and any configured views, excluding the internal BIND view.
+            - name: Basic
+              description: BIND on the same host, with the statistics channel from Prerequisites.
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:8653/json/v1
-            - name: Selected views over XML
-              description: Collect server totals and limit resolver and cache charts to two views.
+            - name: XML statistics
+              description: For BIND built without JSON support. The charts are the same as with JSON.
               config: |
                 jobs:
-                  - name: branch
-                    url: http://192.0.2.1:8653/xml/v3
+                  - name: local
+                    url: http://127.0.0.1:8653/xml/v3
+            - name: Selected views
+              description: Resolver and cache charts for two views only.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:8653/json/v1
                     permit_view: "internal external"
-            - name: Authoritative server
-              description: Collect only server charts when the server does no recursion.
+            - name: Server charts only
+              description: No view charts, for example on an authoritative server that does no recursion.
               config: |
                 jobs:
-                  - name: authoritative
-                    url: http://127.0.0.1:8053/json/v1
+                  - name: local
+                    url: http://127.0.0.1:8653/json/v1
                     permit_view: ""
+            - name: Multi-instance
+              description: |
+                > **Note**: When you define multiple jobs, their names must be unique.
+
+                Collecting metrics from local and remote instances.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:8653/json/v1
+
+                  - name: remote
+                    url: http://192.0.2.1:8653/json/v1
     troubleshooting:
       errors:
         list:
-          - error: "invalid BIND configuration: url must end in /json/v1 or /xml/v3"
+          - error: "read BIND server statistics: error on HTTP request to '`url`/server': Get \"`url`/server\": dial tcp `address`: connect: connection refused"
             cause: |
-              The URL points to the channel root or includes the final `/server` path.
+              Nothing listens at the address and port in `url`: BIND is down, `named.conf` has no `statistics-channels` block or it listens on another address or port, or Netdata runs in a container with its own network, where `127.0.0.1` is the container itself.
             fix: |
-              Set `url` to the format and version, for example `http://127.0.0.1:8653/json/v1`. Netdata appends `/server`.
-          - error: "read BIND server statistics: GET '`url`' returned HTTP status code: 404"
+              Find the address of the statistics channel. BIND logs `statistics channel listening on` with the address and port when it opens the channel. Port 53 answers DNS queries, not statistics requests.
+
+              ```bash
+              sudo ss -ltnp | grep named
+              ```
+
+              Set the address in `url`. If BIND starts later than Netdata, also set `autodetection_retry`.
+          - error: "read BIND server statistics: error on HTTP request to '`url`/server': Get \"`url`/server\": EOF"
             cause: |
-              The server does not serve the selected format or the reverse proxy routes the request to another path.
+              BIND closed the connection without an answer, because the `allow` list of the statistics channel does not include the address that the request comes from. This rejects:
+
+              - Netdata on another host, or in a container with its own network, when `allow` lists only `127.0.0.1`.
+              - Every request to a BIND container through a published port, unless `allow` includes the container network. Such requests come from the network gateway, such as `172.17.0.1`.
+
+              The same message appears when `url` starts with `https://`, because the statistics channel serves plain HTTP.
             fix: |
-              Test both `/json/v1/server` and `/xml/v3/server` with `curl` from the Agent host. Set `url` to the working path without `/server`.
-          - error: "read BIND server statistics: error on HTTP request to '`url`': Get \"`url`\": dial tcp `address`: connect: connection refused"
+              Add the address of Netdata, or the container network, to `allow` in the `statistics-channels` block, and reload BIND:
+
+              ```bash
+              sudo named-checkconf && sudo rndc reconfig
+              ```
+
+              If `url` starts with `https://` and no reverse proxy adds TLS, start it with `http://`.
+          - error: "read BIND server statistics: error on HTTP request to '`url`/server': Get \"`url`/server\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
             cause: |
-              The statistics channel is disabled or listens on another address or port.
+              BIND did not answer within `timeout`. The address is wrong, a firewall drops the requests, or `url` has the DNS port of BIND, such as 53, instead of the statistics channel port.
             fix: |
-              Check the `statistics-channels` block in `named.conf`. Use the HTTP listener's address and port in `url`. Port 53 handles DNS queries.
+              Send the request from the Netdata host, and see how long it takes:
+
+              ```bash
+              curl -w '%{time_total}\n' -fsS -o /dev/null http://127.0.0.1:8653/json/v1/server
+              ```
+
+              If it succeeds but slowly, increase `timeout`. If it never finishes, check the address, the port, and the firewall.
+          - error: "read BIND server statistics: error on HTTP request to '`url`/server': Get \"`url`/server\": dial tcp: lookup `host` on `resolver`: no such host"
+            cause: |
+              The host name in `url` does not resolve on the Netdata host.
+            fix: |
+              Correct the host name, or use the IP address of the BIND server.
+          - error: "read BIND server statistics: GET '`url`/server' returned HTTP status code: 404"
+            cause: |
+              The server at `url` has no statistics at this path:
+
+              - BIND was built without support for the format in `url`: `/json/v1` needs `json-c`, and `/xml/v3` needs `libxml2`.
+              - `url` has a path before `/json/v1` or `/xml/v3`, such as `/stats/json/v1`, or points at another web server.
+            fix: |
+              List the formats that BIND supports. A `json-c` line means JSON, and a `libxml2` line means XML.
+
+              ```bash
+              named -V | grep -E 'json-c|libxml2'
+              ```
+
+              Set `url` to the address of the statistics channel and a supported format, for example `http://127.0.0.1:8653/xml/v3`.
+          - error: "read BIND server statistics: GET '`url`/server' returned HTTP status code: 401"
+            cause: |
+              A reverse proxy in front of BIND requires credentials, and the job sends none or wrong ones. The BIND statistics channel itself never asks for credentials.
+            fix: |
+              Set the credentials that the proxy expects: `username` and `password`, `bearer_token_file`, or a header in `headers`.
+          - error: "read BIND server statistics: error on parsing response from '`url`/server': invalid character `'<'` looking for beginning of value"
+            cause: |
+              Another web server answered with an HTML page instead of the statistics: `url` points at a server other than BIND, or a proxy between them returned its own page, such as a login page. With `/xml/v3`, the message ends with `expected element type <statistics> but have <html>`.
+            fix: |
+              Run the `curl` command from Prerequisites with the address in `url`. If the answer is not BIND statistics, set `url` to the address of the statistics channel.
+          - error: "read BIND server statistics: expected BIND JSON v1 statistics"
+            cause: |
+              The server at `url` answered with a JSON document that is not BIND statistics, or with a statistics version that this collector does not support. With `/xml/v3`, the message is `expected BIND XML v3 statistics`.
+            fix: |
+              Run the `curl` command from Prerequisites with the address in `url`. The answer must have `json-stats-version` `1.x`. If it does not, set `url` to the address of the BIND statistics channel.
+          - error: "config validation: the URL path must end in /json/v1 or /xml/v3"
+            cause: |
+              `url` ends somewhere else: at the channel address, such as `http://127.0.0.1:8653`, at the final `/server`, or at another format version, such as `/xml/v2`.
+            fix: |
+              Set `url` to the address and the format, for example `http://127.0.0.1:8653/json/v1`. Netdata adds `/server`.
+          - error: "config validation: the URL must start with 'http://' or 'https://' followed by the host"
+            cause: |
+              `url` is empty, has no scheme, such as `localhost:8653/json/v1`, or has another scheme, such as `ftp://`.
+            fix: |
+              Start `url` with `http://`, for example `http://localhost:8653/json/v1`.
+          - error: "config validation: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `127.0.0.1:8653/json/v1`, its port is not a number, or the user name or password in it contains a special character such as `#` or `%`. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://`. If it contains a user name and password, remove them and set `username` and `password` instead.
+          - error: "config validation: the URL must start with 'http://' or 'https://', written once and followed by the host or 'user:password@host'"
+            cause: |
+              The value of `url` contains a user name and password but no scheme, for example `user:password@127.0.0.1:8653/json/v1`, or the scheme is written twice. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://`, once. Better, remove the user name and password from `url` and set `username` and `password` instead.
+          - error: "config validation: the URL must not have a query or fragment"
+            cause: |
+              `url` contains `?` or `#`. The statistics channel takes no query parameters.
+            fix: |
+              Remove everything from `?` or `#` on, for example `http://127.0.0.1:8653/json/v1`.
+          - error: "config validation: permit_view: bad glob pattern"
+            cause: |
+              A pattern in `permit_view` has a `[` without a closing `]`.
+            fix: |
+              Close each `[` with `]`. To match a `[` that is part of a view name, use `?`, which matches any one character.
+          - error: "create BIND statistics request: bearer token file: open \"`path`\": `reason`"
+            cause: |
+              The file in `bearer_token_file` does not exist on the Netdata host or in the Netdata container, or the `netdata` user cannot read it.
+            fix: |
+              Create the file, correct the path, or give the `netdata` user read access. Then restart Netdata. If the file appears only after Netdata starts, set `autodetection_retry`.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata: the job does not try again by itself.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed, and it uses a secret reference such as `${env:BIND_PROXY_PASSWORD}`. Netdata hides the details of every error of such a job, because they can contain the secret.
+            fix: |
+              To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
           - error: "No resolver or cache charts for a view"
             cause: |
-              The view does not match `permit_view` or BIND omits its resolver statistics.
+              `permit_view` does not select the view. The patterns match the view names that BIND reports, not the `view` label, which escapes special characters.
             fix: |
-              Check the view names in the statistics response. Set `permit_view` to the exact name, such as `_default`, or use `"*"` to select all views.
+              Run the `curl` command from Prerequisites and find the view name under `views`. Set `permit_view` to that name, such as `_default`, or to `*` to select every view.
     metrics:
       folding:
         title: Metrics
@@ -476,7 +605,7 @@ modules:
             - name: bind.dynamic_updates
               description: Dynamic DNS Updates
               unit: updates/s
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: completed
                 - name: failed

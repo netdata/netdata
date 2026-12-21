@@ -70,19 +70,19 @@ func readXMLStats(client *http.Client, req *http.Request) (*serverStats, error) 
 		}
 	}
 	for _, view := range data.Views {
-		var r resolverStats
+		var resolver resolverStats
 		for _, group := range view.Groups {
 			switch group.Type {
 			case "resstats":
-				r.Stats = group.values()
+				resolver.Stats = group.values()
 			case "resqtype":
-				r.QTypes = group.values()
+				resolver.QTypes = group.values()
 			case "cachestats":
-				r.CacheStats = group.values()
+				resolver.CacheStats = group.values()
 			}
 		}
 		stats.Views[view.Name] = viewStats{
-			Resolver: r,
+			Resolver: resolver,
 		}
 	}
 	return stats, nil

@@ -11,12 +11,6 @@
         "format": "uri",
         "default": "http://127.0.0.1:8653/json/v1"
       },
-      "permit_view": {
-        "title": "Resolver views",
-        "description": "Space-separated simple patterns that select views for resolver and cache charts. Leave empty for server charts only.",
-        "type": "string",
-        "default": "!_bind *"
-      },
       "timeout": {
         "title": "Timeout",
         "description": "HTTP request timeout, in seconds.",
@@ -100,6 +94,12 @@
         "title": "Proxy password",
         "description": "Password for proxy authentication.",
         "type": "string"
+      },
+      "permit_view": {
+        "title": "View selector",
+        "description": "Selects the views that get resolver and cache charts, as space-separated [simple patterns](https://github.com/netdata/netdata/tree/master/src/libnetdata/simple_pattern#readme) of view names. Leave empty for server charts only.",
+        "type": "string",
+        "default": "!_bind *"
       },
       "update_every": {
         "title": "Update every",
@@ -204,7 +204,6 @@
           "title": "Target",
           "fields": [
             "url",
-            "permit_view",
             "timeout"
           ]
         },
@@ -239,6 +238,12 @@
             "proxy_url",
             "proxy_username",
             "proxy_password"
+          ]
+        },
+        {
+          "title": "Views",
+          "fields": [
+            "permit_view"
           ]
         },
         {
@@ -278,6 +283,9 @@
     "proxy_password": {
       "ui:widget": "password"
     },
+    "permit_view": {
+      "ui:help": "A pattern that starts with `!` excludes the views it matches, and the first pattern that matches a view decides. A view that matches no pattern is not collected. For example, `!guest* *` collects every view except those whose names start with `guest`.\n\nThe default `!_bind *` leaves out `_bind`, a built-in view that answers `CHAOS` class queries such as `version.bind`. The server charts count the traffic of every view, whatever this option selects."
+    },
     "vnode": {
       "ui:placeholder": "dns-server",
       "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
@@ -298,9 +306,6 @@
     },
     "body": {
       "ui:widget": "hidden"
-    },
-    "permit_view": {
-      "ui:help": "The first matching pattern wins. Use `*` for all views or `!_bind *` to exclude BIND's internal view."
     }
   }
 }

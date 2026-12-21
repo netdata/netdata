@@ -14,8 +14,11 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
-//go:embed config_schema.json
+//go:embed "config_schema.json"
 var configSchema string
+
+//go:embed "charts.yaml"
+var chartTemplateYAML string
 
 func init() {
 	collectorapi.Register("bind", collectorapi.Creator{
@@ -41,47 +44,40 @@ type Collector struct {
 	store   metrix.CollectorStore
 	metrics collectorMetrics
 
-	httpClient *http.Client
-	permitView matcher.Matcher
-	useXML     bool
+	httpClient   *http.Client
+	readStats    statsReader
+	viewSelector matcher.Matcher
 }
 
 func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
-	if err := c.initEndpoint(); err != nil {
-		return fmt.Errorf("invalid BIND configuration: %w", err)
-	}
-	views, err := matcher.NewSimplePatternsMatcher(c.PermitView)
+	readStats, err := c.statsReaderForURL()
 	if err != nil {
-		return fmt.Errorf("invalid permit_view: %w", err)
+		return fmt.Errorf("config validation: %w", err)
 	}
-	client, err := web.NewHTTPClient(ctx, c.ClientConfig)
+	viewSelector, err := matcher.NewSimplePatternsMatcher(c.PermitView)
 	if err != nil {
-		return fmt.Errorf("create HTTP client: %w", err)
+		return fmt.Errorf("config validation: permit_view: %w", err)
 	}
-	c.httpClient = client
-	c.permitView = views
+	httpClient, err := web.NewHTTPClient(ctx, c.ClientConfig)
+	if err != nil {
+		return fmt.Errorf("init HTTP client: %w", err)
+	}
+
+	c.readStats = readStats
+	c.viewSelector = viewSelector
+	c.httpClient = httpClient
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.serverStats(ctx)
+	_, err := c.fetchServerStats(ctx)
 	return err
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	stats, err := c.serverStats(ctx)
-	if err != nil {
-		return err
-	}
-	c.metrics.observeServer(stats)
-	for name, view := range stats.Views {
-		if name != "" && c.permitView.MatchString(name) {
-			c.metrics.observeView(name, view.Resolver, stats.zeros)
-		}
-	}
-	return ctx.Err()
+	return c.collect(ctx)
 }
 
 func (c *Collector) Cleanup(context.Context) {

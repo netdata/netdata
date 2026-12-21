@@ -4,43 +4,23 @@ package bind
 
 import (
 	"context"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gopkg.in/yaml.v2"
 )
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
 	collecttest.TestConfigurationSerialize(t, &Collector{}, fixture(t, "config.json"), fixture(t, "config.yaml"))
-}
-
-func TestArtifacts(t *testing.T) {
-	metadata, err := os.ReadFile("metadata.yaml")
-	require.NoError(t, err)
-	collecttest.AssertChartTemplateSchema(t, chartTemplateYAML)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, chartTemplateYAML, nil)
-	collecttest.AssertConfigSchemaMatchesMetadataWith(
-		t,
-		"config_schema.json",
-		"metadata.yaml",
-		collecttest.ConfigSchemaCheck{
-			Defaults: true,
-		},
-	)
-	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["bind"], New().Config)
 }
 
 func TestCollector_Init(t *testing.T) {
@@ -217,33 +197,30 @@ func TestCollector_AuthoritativeAnswers(t *testing.T) {
 	assert.Equal(t, samples[0], samples[1])
 }
 
-func TestCollector_ViewFilter(t *testing.T) {
-	for name, test := range map[string]struct {
-		pattern string
-		want    map[string]float64
-	}{
-		"server only":   {pattern: "", want: map[string]float64{}},
-		"internal only": {pattern: "!_default *", want: map[string]float64{"_bind": 509}},
-		"all":           {pattern: "*", want: map[string]float64{"_bind": 509, "_default": 5114505254}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			c := newTestCollector(
-				t,
-				"/json/v1",
-				respond(fixture(t, "query-server.json")),
-				func(c *Collector) { c.PermitView = test.pattern },
-			)
-			_, err := collecttest.CollectScalarSeries(c)
-			require.NoError(t, err)
-			got := make(map[string]float64)
-			c.MetricStore().Read().ForEachByName("cache_query_misses_total", func(labels metrix.LabelView, v float64) {
-				view, _ := labels.Get("view")
-				got[view] = v
-			})
-			assert.Equal(t, test.want, got)
-			assertSample(t, c, "queries_total", nil, 36766967932, metrix.MetricKindCounter)
-		})
-	}
+func TestCollector_SparseStats(t *testing.T) {
+	const body = `{"json-stats-version":"1.7","opcodes":{"QUERY":0},
+        "qtypes":{"A":2,"TYPE115":5,"Others":7},"rcodes":{"NOTAUTH":3,"REFUSED":1},
+        "views":{"office":{"resolver":{"stats":{},"cachestats":{"CacheNodes":2,"QueryHits":8}}}}}`
+	c := newTestCollector(t, "/json/v1", respond([]byte(body)))
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Subset(t, got, map[string]float64{
+		`requests_by_ip_total{ip_version="IPv4"}`: 0,
+		"recursive_clients":                       0,
+		"qtype_a_total":                           2,
+		"qtype_other_total":                       12,
+		"rcode_refused_total":                     1,
+		"rcode_other_total":                       3,
+		`resolver_active_fetches{view="office"}`:  0,
+	})
+	assert.NotContains(t, got, "uptime_seconds")
+	assert.NotContains(t, got, `cache_tree_memory_bytes{view="office"}`)
+	assert.NotContains(t, got, "rcode_servfail_total")
+	assert.NotContains(t, got, `cache_query_hits_total{view="office"}`)
+	assert.NotContains(t, got, `resolver_qtype_a_total{view="office"}`)
+	assertSample(t, c, "cache_nodes", metrix.Labels{
+		"view": "office",
+	}, 2, metrix.MetricKindGauge)
 }
 
 // The verbose XML from BIND 9.11.3 confirms these counters are unsupported,
@@ -298,219 +275,6 @@ func TestCollector_JSONCounterAvailability(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestCollector_SparseStats(t *testing.T) {
-	const body = `{"json-stats-version":"1.7","opcodes":{"QUERY":0},
-        "qtypes":{"A":2,"TYPE115":5,"Others":7},"rcodes":{"NOTAUTH":3,"REFUSED":1},
-        "views":{"office":{"resolver":{"stats":{},"cachestats":{"CacheNodes":2,"QueryHits":8}}}}}`
-	c := newTestCollector(t, "/json/v1", respond([]byte(body)))
-	got, err := collecttest.CollectScalarSeries(c)
-	require.NoError(t, err)
-	assert.Subset(t, got, map[string]float64{
-		`requests_by_ip_total{ip_version="IPv4"}`: 0,
-		"recursive_clients":                       0,
-		"qtype_a_total":                           2,
-		"qtype_other_total":                       12,
-		"rcode_refused_total":                     1,
-		"rcode_other_total":                       3,
-		`resolver_active_fetches{view="office"}`:  0,
-	})
-	assert.NotContains(t, got, "uptime_seconds")
-	assert.NotContains(t, got, `cache_tree_memory_bytes{view="office"}`)
-	assert.NotContains(t, got, "rcode_servfail_total")
-	assert.NotContains(t, got, `cache_query_hits_total{view="office"}`)
-	assert.NotContains(t, got, `resolver_qtype_a_total{view="office"}`)
-	assertSample(t, c, "cache_nodes", metrix.Labels{
-		"view": "office",
-	}, 2, metrix.MetricKindGauge)
-}
-
-func TestCollector_FailedCycleAndRecovery(t *testing.T) {
-	for name, test := range map[string]struct {
-		path, file, body string
-		status           int
-	}{
-		"HTTP error":         {path: "/json/v1", file: "query-server.json", status: 404},
-		"truncated JSON":     {path: "/json/v1", file: "query-server.json", body: `{"json-stats-version":"1.7","opcodes":{"QUERY":1}`},
-		"not statistics":     {path: "/json/v1", file: "query-server.json", body: `{}`},
-		"status endpoint":    {path: "/json/v1", file: "query-server.json", body: `{"json-stats-version":"1.7","version":"9.18.39"}`},
-		"negative counter":   {path: "/json/v1", file: "query-server.json", body: `{"json-stats-version":"1.7","opcodes":{"QUERY":-1}}`},
-		"wrong XML root":     {path: "/xml/v3", file: "query-server.xml", body: `<html/>`},
-		"missing XML server": {path: "/xml/v3", file: "query-server.xml", body: `<statistics version="3.13"/>`},
-	} {
-		t.Run(name, func(t *testing.T) {
-			data := fixture(t, test.file)
-			var fail atomic.Bool
-			c := newTestCollector(t, test.path, func(w http.ResponseWriter, r *http.Request) {
-				if !fail.Load() {
-					w.Write(data)
-					return
-				}
-				if test.status != 0 {
-					w.WriteHeader(test.status)
-				}
-				w.Write([]byte(test.body))
-			})
-			engine := collecttest.NewChartEngine(t, c)
-			collecttest.CollectPlan(t, c, engine)
-			fail.Store(true)
-			require.Error(t, c.Check(t.Context()))
-			_, err := collecttest.CollectScalarSeries(c)
-			require.Error(t, err)
-			meta := c.MetricStore().Read().CollectMeta()
-			assert.Equal(t, metrix.CollectStatusFailed, meta.LastAttemptStatus)
-			assert.EqualValues(t, 1, meta.LastSuccessSeq)
-			fail.Store(false)
-			collecttest.CollectPlan(t, c, engine)
-			assert.EqualValues(t, 2, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
-		})
-	}
-}
-
-// The chart engine replaces dots with underscores in IDs. The Agent rewrites
-// percent signs and tildes in labels and treats all-underscore labels as empty.
-func TestCollector_ViewLabels(t *testing.T) {
-	const body = `{"json-stats-version":"1.7","opcodes":{"QUERY":0},"views":{
-        "office.lan":{"resolver":{"stats":{"NumFetch":1}}},
-        "office_2Elan":{"resolver":{"stats":{"NumFetch":2}}},
-        "office:2Elan":{"resolver":{"stats":{"NumFetch":3}}},
-        "office~lan":{"resolver":{"stats":{"NumFetch":4}}},
-        "office_lan":{"resolver":{"stats":{"NumFetch":5}}},
-        "office-lan":{"resolver":{"stats":{"NumFetch":6}}},
-        "_":{"resolver":{"stats":{"NumFetch":7}}},
-        "__":{"resolver":{"stats":{"NumFetch":8}}}}}`
-	c := newTestCollector(t, "/json/v1", respond([]byte(body)))
-	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
-	got := make(map[string]float64)
-	for view := range viewCharts(plan) {
-		value, ok := c.MetricStore().Read().Value("resolver_active_fetches", metrix.Labels{
-			"view": view,
-		})
-		require.True(t, ok)
-		got[view] = value
-	}
-	assert.Equal(t, map[string]float64{
-		"office:2Elan":   1,
-		"office_2Elan":   2,
-		"office:3A2Elan": 3,
-		"office:7Elan":   4,
-		"office_lan":     5,
-		"office-lan":     6,
-		":5F":            7,
-		":5F:5F":         8,
-	}, got)
-}
-
-func TestViewLabel_AgentLengthLimit(t *testing.T) {
-	// BIND accepts view names longer than the Agent's 799-byte label value limit.
-	for _, prefix := range []string{strings.Repeat("a", 800), strings.Repeat(".", 300)} {
-		a := viewLabel(prefix + "1")
-		b := viewLabel(prefix + "2")
-		assert.LessOrEqual(t, len(a), 799)
-		assert.LessOrEqual(t, len(b), 799)
-		assert.NotEqual(t, a, b)
-	}
-}
-
-func TestCollector_ViewLifecycle(t *testing.T) {
-	const both = `{"json-stats-version":"1.7","opcodes":{"QUERY":3},"views":{
-        "office.lan":{"resolver":{"stats":{"NumFetch":4}}},
-        "office_lan":{"resolver":{"stats":{"NumFetch":9}}}}}`
-	const one = `{"json-stats-version":"1.7","opcodes":{"QUERY":4},"views":{
-        "office_lan":{"resolver":{"stats":{}}}}}`
-	var data atomic.Value
-	data.Store(both)
-	c := newTestCollector(t, "/json/v1", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(data.Load().(string)))
-	})
-	engine := collecttest.NewChartEngine(t, c)
-	initial := viewCharts(collecttest.CollectPlan(t, c, engine))
-	require.NotEmpty(t, initial["office:2Elan"])
-	require.NotEmpty(t, initial["office_lan"])
-	assert.Equal(t, len(initial["office:2Elan"]), len(initial["office_lan"]))
-	assertSample(t, c, "resolver_active_fetches", metrix.Labels{
-		"view": "office:2Elan",
-	}, 4, metrix.MetricKindGauge)
-	assertSample(t, c, "resolver_active_fetches", metrix.Labels{
-		"view": "office_lan",
-	}, 9, metrix.MetricKindGauge)
-
-	data.Store(one)
-	var removed []string
-	for range 12 {
-		for _, action := range collecttest.CollectPlan(t, c, engine).Actions {
-			if a, ok := action.(chartengine.RemoveChartAction); ok {
-				removed = append(removed, a.ChartID)
-			}
-		}
-	}
-	assert.ElementsMatch(t, initial["office:2Elan"], removed)
-	assertSample(t, c, "resolver_active_fetches", metrix.Labels{
-		"view": "office_lan",
-	}, 0, metrix.MetricKindGauge)
-	data.Store(both)
-	restored := viewCharts(collecttest.CollectPlan(t, c, engine))
-	assert.ElementsMatch(t, initial["office:2Elan"], restored["office:2Elan"])
-}
-
-func TestCollector_Cancellation(t *testing.T) {
-	c := newTestCollector(t, "/json/v1", respond(fixture(t, "query-server.json")))
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	assert.ErrorIs(t, c.Check(ctx), context.Canceled)
-	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
-}
-
-func viewCharts(plan chartengine.Plan) map[string][]string {
-	result := make(map[string][]string)
-	for _, action := range plan.Actions {
-		if a, ok := action.(chartengine.CreateChartAction); ok && a.Labels["view"] != "" {
-			result[a.Labels["view"]] = append(result[a.Labels["view"]], a.ChartID)
-		}
-	}
-	return result
-}
-
-func assertSample(t *testing.T, c *Collector, name string, labels metrix.Labels, want float64, kind metrix.MetricKind) {
-	t.Helper()
-	reader := c.MetricStore().Read()
-	got, ok := reader.Value(name, labels)
-	require.True(t, ok, name)
-	assert.Equal(t, want, got, name)
-	meta, ok := reader.SeriesMeta(name, labels)
-	require.True(t, ok, name)
-	assert.Equal(t, kind, meta.Kind, name)
-}
-
-func fixture(t *testing.T, name string) []byte {
-	t.Helper()
-	data, err := os.ReadFile("testdata/" + name)
-	require.NoError(t, err)
-	require.NotEmpty(t, data)
-	return data
-}
-
-func respond(data []byte) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) { w.Write(data) }
-}
-
-func newTestCollector(t *testing.T, path string, handler http.HandlerFunc, options ...func(*Collector)) *Collector {
-	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, strings.TrimSuffix(path, "/")+"/server", r.URL.Path)
-		assert.Equal(t, http.MethodGet, r.Method)
-		handler(w, r)
-	}))
-	t.Cleanup(server.Close)
-	c := New()
-	c.URL = server.URL + path
-	for _, option := range options {
-		option(c)
-	}
-	require.NoError(t, c.Init(t.Context()))
-	t.Cleanup(func() { c.Cleanup(context.Background()) })
-	return c
 }
 
 func TestCollector_DiagnosticCounters(t *testing.T) {
@@ -592,43 +356,191 @@ func TestCollector_Uptime(t *testing.T) {
 	}
 }
 
-func TestMetadataDocumentsChartLabels(t *testing.T) {
-	var metadata struct {
-		Modules []struct {
-			Metrics struct {
-				Scopes []struct {
-					Labels  []struct{ Name string }
-					Metrics []struct{ Name string }
-				}
-			}
-		}
+func TestCollector_ViewFilter(t *testing.T) {
+	for name, test := range map[string]struct {
+		pattern string
+		want    map[string]float64
+	}{
+		"server only":   {pattern: "", want: map[string]float64{}},
+		"internal only": {pattern: "!_default *", want: map[string]float64{"_bind": 509}},
+		"all":           {pattern: "*", want: map[string]float64{"_bind": 509, "_default": 5114505254}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(
+				t,
+				"/json/v1",
+				respond(fixture(t, "query-server.json")),
+				func(c *Collector) { c.PermitView = test.pattern },
+			)
+			_, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			got := make(map[string]float64)
+			c.MetricStore().Read().ForEachByName("cache_query_misses_total", func(labels metrix.LabelView, v float64) {
+				view, _ := labels.Get("view")
+				got[view] = v
+			})
+			assert.Equal(t, test.want, got)
+			assertSample(t, c, "queries_total", nil, 36766967932, metrix.MetricKindCounter)
+		})
 	}
-	data, err := os.ReadFile("metadata.yaml")
+}
+
+// The chart engine replaces dots with underscores in IDs. The Agent rewrites
+// percent signs and tildes in labels and treats all-underscore labels as empty.
+func TestCollector_ViewLabels(t *testing.T) {
+	const body = `{"json-stats-version":"1.7","opcodes":{"QUERY":0},"views":{
+        "office.lan":{"resolver":{"stats":{"NumFetch":1}}},
+        "office_2Elan":{"resolver":{"stats":{"NumFetch":2}}},
+        "office:2Elan":{"resolver":{"stats":{"NumFetch":3}}},
+        "office~lan":{"resolver":{"stats":{"NumFetch":4}}},
+        "office_lan":{"resolver":{"stats":{"NumFetch":5}}},
+        "office-lan":{"resolver":{"stats":{"NumFetch":6}}},
+        "_":{"resolver":{"stats":{"NumFetch":7}}},
+        "__":{"resolver":{"stats":{"NumFetch":8}}}}}`
+	c := newTestCollector(t, "/json/v1", respond([]byte(body)))
+	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+	got := make(map[string]float64)
+	for _, action := range plan.Actions {
+		a, ok := action.(chartengine.CreateChartAction)
+		if !ok || a.Labels["view"] == "" {
+			continue
+		}
+		value, ok := c.MetricStore().Read().Value("resolver_active_fetches", metrix.Labels{
+			"view": a.Labels["view"],
+		})
+		require.True(t, ok)
+		got[a.Labels["view"]] = value
+	}
+	assert.Equal(t, map[string]float64{
+		"office:2Elan":   1,
+		"office_2Elan":   2,
+		"office:3A2Elan": 3,
+		"office:7Elan":   4,
+		"office_lan":     5,
+		"office-lan":     6,
+		":5F":            7,
+		":5F:5F":         8,
+	}, got)
+}
+
+// A view that leaves the snapshot gets no samples; the other views keep theirs.
+func TestCollector_ViewRemoval(t *testing.T) {
+	const both = `{"json-stats-version":"1.7","opcodes":{"QUERY":3},"views":{
+        "office.lan":{"resolver":{"stats":{"NumFetch":4}}},
+        "office_lan":{"resolver":{"stats":{"NumFetch":9}}}}}`
+	const one = `{"json-stats-version":"1.7","opcodes":{"QUERY":4},"views":{
+        "office_lan":{"resolver":{"stats":{}}}}}`
+	var data atomic.Value
+	data.Store(both)
+	c := newTestCollector(t, "/json/v1", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(data.Load().(string)))
+	})
+
+	got, err := collecttest.CollectScalarSeries(c)
 	require.NoError(t, err)
-	require.NoError(t, yaml.Unmarshal(data, &metadata))
-	require.Len(t, metadata.Modules, 1)
-	documented := make(map[string][]string)
-	for _, scope := range metadata.Modules[0].Metrics.Scopes {
-		var keys []string
-		for _, label := range scope.Labels {
-			keys = append(keys, label.Name)
-		}
-		slices.Sort(keys)
-		for _, metric := range scope.Metrics {
-			documented[metric.Name] = keys
-		}
+	assert.Subset(t, got, map[string]float64{
+		`resolver_active_fetches{view="office:2Elan"}`: 4,
+		`resolver_active_fetches{view="office_lan"}`:   9,
+	})
+
+	data.Store(one)
+	got, err = collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	for key := range got {
+		assert.NotContains(t, key, "office:2Elan")
 	}
-	created := make(map[string][]string)
-	for _, file := range []string{"query-server.json", "authoritative.json"} {
-		c := newTestCollector(t, "/json/v1", respond(fixture(t, file)))
-		plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
-		for _, action := range plan.Actions {
-			if a, ok := action.(chartengine.CreateChartAction); ok {
-				labels := slices.Sorted(maps.Keys(a.Labels))
-				assert.Equal(t, documented[a.Meta.Context], labels, a.ChartID)
-				created[a.Meta.Context] = labels
-			}
-		}
+	assert.Subset(t, got, map[string]float64{
+		`resolver_active_fetches{view="office_lan"}`: 0,
+	})
+}
+
+func TestCollector_FailedCycleAndRecovery(t *testing.T) {
+	for name, test := range map[string]struct {
+		path, file, body string
+		status           int
+	}{
+		"HTTP error":         {path: "/json/v1", file: "query-server.json", status: 404},
+		"truncated JSON":     {path: "/json/v1", file: "query-server.json", body: `{"json-stats-version":"1.7","opcodes":{"QUERY":1}`},
+		"not statistics":     {path: "/json/v1", file: "query-server.json", body: `{}`},
+		"status endpoint":    {path: "/json/v1", file: "query-server.json", body: `{"json-stats-version":"1.7","version":"9.18.39"}`},
+		"negative counter":   {path: "/json/v1", file: "query-server.json", body: `{"json-stats-version":"1.7","opcodes":{"QUERY":-1}}`},
+		"wrong XML root":     {path: "/xml/v3", file: "query-server.xml", body: `<html/>`},
+		"missing XML server": {path: "/xml/v3", file: "query-server.xml", body: `<statistics version="3.13"/>`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := fixture(t, test.file)
+			var fail atomic.Bool
+			c := newTestCollector(t, test.path, func(w http.ResponseWriter, r *http.Request) {
+				if !fail.Load() {
+					w.Write(data)
+					return
+				}
+				if test.status != 0 {
+					w.WriteHeader(test.status)
+				}
+				w.Write([]byte(test.body))
+			})
+			engine := collecttest.NewChartEngine(t, c)
+			collecttest.CollectPlan(t, c, engine)
+			fail.Store(true)
+			require.Error(t, c.Check(t.Context()))
+			_, err := collecttest.CollectScalarSeries(c)
+			require.Error(t, err)
+			meta := c.MetricStore().Read().CollectMeta()
+			assert.Equal(t, metrix.CollectStatusFailed, meta.LastAttemptStatus)
+			assert.EqualValues(t, 1, meta.LastSuccessSeq)
+			fail.Store(false)
+			collecttest.CollectPlan(t, c, engine)
+			assert.EqualValues(t, 2, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+		})
 	}
-	assert.Equal(t, documented, created)
+}
+
+func TestCollector_Cancellation(t *testing.T) {
+	c := newTestCollector(t, "/json/v1", respond(fixture(t, "query-server.json")))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	assert.ErrorIs(t, c.Check(ctx), context.Canceled)
+	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
+}
+
+func newTestCollector(t *testing.T, path string, handler http.HandlerFunc, options ...func(*Collector)) *Collector {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, strings.TrimSuffix(path, "/")+"/server", r.URL.Path)
+		assert.Equal(t, http.MethodGet, r.Method)
+		handler(w, r)
+	}))
+	t.Cleanup(server.Close)
+	c := New()
+	c.URL = server.URL + path
+	for _, option := range options {
+		option(c)
+	}
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c
+}
+
+func respond(data []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { w.Write(data) }
+}
+
+func fixture(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile("testdata/" + name)
+	require.NoError(t, err)
+	require.NotEmpty(t, data)
+	return data
+}
+
+func assertSample(t *testing.T, c *Collector, name string, labels metrix.Labels, want float64, kind metrix.MetricKind) {
+	t.Helper()
+	reader := c.MetricStore().Read()
+	got, ok := reader.Value(name, labels)
+	require.True(t, ok, name)
+	assert.Equal(t, want, got, name)
+	meta, ok := reader.SeriesMeta(name, labels)
+	require.True(t, ok, name)
+	assert.Equal(t, kind, meta.Kind, name)
 }

@@ -604,6 +604,7 @@ groups:
       - context: dynamic_updates
         title: Dynamic DNS Updates
         units: updates/s
+        type: stacked
         dimensions:
           - selector: updates_completed_total
             name: completed

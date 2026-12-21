@@ -4,17 +4,15 @@ package bind
 
 import (
 	"crypto/sha256"
-	_ "embed"
 	"fmt"
 	"strings"
 )
 
-//go:embed charts.yaml
-var chartTemplateYAML string
-
-// Escape after matching the raw name. The chart engine replaces dots with
-// underscores and the Agent rewrites percent signs in labels. A colon and
-// two hex digits survive both, including when escaping a literal colon.
+// viewLabel encodes a view name as a chart label value that stays distinct
+// after Agent ingestion. Views are matched by their raw names before this.
+// The chart engine replaces dots with underscores and the Agent rewrites
+// percent signs in labels. A colon and two hex digits survive both, including
+// when escaping a literal colon.
 func viewLabel(name string) string {
 	const hex = "0123456789ABCDEF"
 	// RRDLABELS_MAX_VALUE_LENGTH includes the terminating byte. The Agent
