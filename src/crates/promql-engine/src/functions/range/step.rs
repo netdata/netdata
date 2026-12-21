@@ -4,7 +4,7 @@ use crate::{
     base::accounting::QueryAccounting,
     functions::mad,
     functions::range::numeric::{NumericRangeFunction, NumericRangeOutput, NumericStep},
-    functions::range::rates as range_rates,
+    functions::range::rates,
     functions::range::reduce::{FoldError, FoldKind, FoldResult, FoldStep, RangeFunction},
     functions::temporal_quantile,
     histogram::work::HistogramWork,
@@ -38,8 +38,8 @@ impl Output {
         }
     }
 }
-impl From<range_rates::RateOutput> for Output {
-    fn from(result: range_rates::RateOutput) -> Self {
+impl From<rates::RateOutput> for Output {
+    fn from(result: rates::RateOutput) -> Self {
         Self {
             float_samples: result.float_samples,
             value: result.value,
@@ -82,7 +82,7 @@ pub(crate) enum Pass {
 }
 pub(crate) enum Kernel {
     Fold(FoldStep),
-    Rate(range_rates::Step),
+    Rate(rates::Step),
     Numeric(Option<NumericStep>),
     Mad(mad::Step),
     Quantile(temporal_quantile::Step),
@@ -99,7 +99,7 @@ impl Kernel {
             RangeFunction::Fold(kind) => {
                 Self::Fold(FoldStep::new(kind, input.window.start_timestamps))
             }
-            RangeFunction::Rate(kind) => Self::Rate(range_rates::Step::new(input, kind)),
+            RangeFunction::Rate(kind) => Self::Rate(rates::Step::new(input, kind)),
             RangeFunction::Numeric(kind) => Self::numeric(kind, parameters, time_ms, account),
         }
     }

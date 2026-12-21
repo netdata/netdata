@@ -5645,7 +5645,7 @@ adds a separate metadata proof; this section retains its original qualification 
 
 ## Instant literal rate arithmetic ownership
 
-- Extend the existing completed-child transfer to `binary_value::changes_metadata` operators. With
+- Extend the existing completed-child transfer to `binary::value::changes_metadata` operators. With
   Float operands these preserve membership and output kind, including NaN/infinity results; POW/MOD
   numerical-domain cases do not introduce evaluation errors beyond checked interruption.
 - Keep every existing root/instant/literal/ordinary-selector/clock and descriptor guard. Take completed

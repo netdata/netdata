@@ -8,7 +8,7 @@ use crate::{
         ast::{Cardinality, VectorMatching},
         token::TokenKind,
     },
-    functions::binary::value::{self as binary_value, Diagnostic},
+    functions::binary::value::{self, Diagnostic},
     model::label_hash,
     model::label_sets,
     model::result::{OwnedLabels, OwnedValue, append_bytes_checked},
@@ -818,7 +818,7 @@ impl<'a> Step<'a> {
                             } else {
                                 (value, other)
                             };
-                            let pair = binary_value::evaluate(
+                            let pair = value::evaluate(
                                 self.operator,
                                 lhs.value,
                                 rhs.value,

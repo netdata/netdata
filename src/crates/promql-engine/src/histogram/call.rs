@@ -7,8 +7,8 @@ use crate::{
         ast::{Expr, NodeId, ParsedExpression},
         float,
     },
-    histogram::classic::mutation::{self as classic_mutation, Mutation},
-    histogram::classic::replay::{self as classic_replay, Bound, Replay},
+    histogram::classic::mutation::{self, Mutation},
+    histogram::classic::replay::{self, Bound, Replay},
     histogram::functions::Distribution as Operation,
     model::annotations::{AnnotationBuilder, AnnotationKind, Monotonicity},
     model::label_hash,
@@ -1316,7 +1316,7 @@ impl<'a> Step<'a> {
                             account.work(1);
                             Ok::<_, Interrupted>(())
                         })? {
-                        classic_replay::Action::Count(row) => {
+                        replay::Action::Count(row) => {
                             if row >= self.plan.rows.len() {
                                 let value = *self.producers.get(row - self.plan.rows.len()).ok_or(
                                     EvaluationError::Invalid(
@@ -1340,7 +1340,7 @@ impl<'a> Step<'a> {
                                 ordinal: Some(&self.plan.rows[row].ordinal),
                             });
                         }
-                        classic_replay::Action::Done(parts) => {
+                        replay::Action::Done(parts) => {
                             let result = parts.result;
                             if result.forced_monotonicity
                                 && let Some(notes) = &mut self.notes
@@ -1389,7 +1389,7 @@ impl<'a> Step<'a> {
                             Ok(())
                         },
                     )? {
-                        classic_mutation::Action::Count(row) => {
+                        mutation::Action::Count(row) => {
                             if row >= self.plan.rows.len() {
                                 let value = *self.producers.get(row - self.plan.rows.len()).ok_or(
                                     EvaluationError::Invalid(
@@ -1413,7 +1413,7 @@ impl<'a> Step<'a> {
                                 ordinal: Some(&self.plan.rows[row].ordinal),
                             });
                         }
-                        classic_mutation::Action::Done { length, result } => {
+                        mutation::Action::Done { length, result } => {
                             self.prepared_length = length;
                             self.replay = Some(Replay::from_prepared(
                                 self.parameters[self.quantile].unwrap(),

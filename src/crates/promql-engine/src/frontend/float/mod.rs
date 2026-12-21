@@ -4,7 +4,7 @@ mod decimal;
 mod powers;
 pub(crate) mod scale;
 
-use super::{float::decimal as float_decimal, float::scale as float_scale, work::Work};
+use super::work::Work;
 use crate::{
     base::accounting::{AllocationContext, QueryAccounting},
     storage::{Control, Interrupted},
@@ -186,15 +186,15 @@ fn decimal(input: &[u8], sign: usize, work: Work<'_>) -> Result<ParsedFloat, Int
     if !truncated && let Some(value) = exact_decimal(mantissa, power as i32, negative) {
         return Ok(ParsedFloat { value, error: None });
     }
-    let parsed = float_scale::parse(mantissa, power as i32, sign_bits);
+    let parsed = scale::parse(mantissa, power as i32, sign_bits);
     if !truncated {
         return Ok(parsed);
     }
     work.step(1)?;
-    if parsed.value == float_scale::parse(mantissa + 1, power as i32, sign_bits).value {
+    if parsed.value == scale::parse(mantissa + 1, power as i32, sign_bits).value {
         return Ok(parsed);
     }
-    float_decimal::parse(&input[sign..mantissa_end], exponent, sign_bits, work)
+    decimal::parse(&input[sign..mantissa_end], exponent, sign_bits, work)
 }
 
 fn underscore_ok(input: &[u8], start: usize, work: Work<'_>) -> Result<bool, Interrupted> {

@@ -245,7 +245,7 @@ impl Mutation {
 pub fn fixture(request: &serde_json::Value) -> serde_json::Value {
     use crate::{
         base::accounting::{EngineAccounting, MemoryKind},
-        histogram::classic::replay::{self as classic_replay, Replay},
+        histogram::classic::replay::{self, Replay},
         storage::Control,
     };
     use serde_json::json;
@@ -300,7 +300,7 @@ pub fn fixture(request: &serde_json::Value) -> serde_json::Value {
             let mut replay = Replay::from_prepared(q, &bounds[..length], result);
             loop {
                 match replay.next(&bounds[..length], &mut poll).unwrap() {
-                    classic_replay::Action::Count(reference) => {
+                    replay::Action::Count(reference) => {
                         let value = if reference < inputs.len() {
                             reads += 1;
                             number(&inputs[reference]["count"])
@@ -312,7 +312,7 @@ pub fn fixture(request: &serde_json::Value) -> serde_json::Value {
                             Some(crate::base::statistics::OwnedSamples::new(&account, 1)),
                         );
                     }
-                    classic_replay::Action::Done(result) => break result.result,
+                    replay::Action::Done(result) => break result.result,
                 }
             }
         }));
@@ -369,7 +369,7 @@ mod tests {
     use super::*;
     use crate::{
         base::accounting::{EngineAccounting, MemoryKind},
-        histogram::classic::replay::{self as classic_replay, Replay},
+        histogram::classic::replay::{self, Replay},
     };
 
     #[test]
@@ -395,7 +395,7 @@ mod tests {
             drop(mutation);
             let mut replay = Replay::from_prepared(q, &bounds[..length], result);
             assert_eq!(account.current_samples(), 1);
-            let classic_replay::Action::Done(result) =
+            let replay::Action::Done(result) =
                 replay.next(&bounds[..length], || Ok::<_, ()>(())).unwrap()
             else {
                 panic!("no count request")
@@ -447,7 +447,7 @@ mod tests {
                 .next(&bounds[..length], || Ok::<_, EvaluationError>(()))
                 .unwrap()
             {
-                classic_replay::Action::Count(key) => {
+                replay::Action::Count(key) => {
                     let value = if key < raw.len() {
                         raw[key]
                     } else {
@@ -461,7 +461,7 @@ mod tests {
                         )),
                     );
                 }
-                classic_replay::Action::Done(result) => return result.result,
+                replay::Action::Done(result) => return result.result,
             }
         }
     }

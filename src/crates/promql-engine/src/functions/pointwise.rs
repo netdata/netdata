@@ -3,7 +3,6 @@
 use crate::{
     base::accounting::{MemoryKind, QueryAccounting},
     functions::float::FloatFunction,
-    histogram::functions as histogram_functions,
     histogram::stats::Projection,
     histogram::work::HistogramWork,
     model::result::OwnedValue,
@@ -99,11 +98,11 @@ impl PointwiseFunction {
             }
         };
         Ok(Some(match self {
-            Self::HistogramCount => histogram_functions::histogram_count(histogram),
-            Self::HistogramSum => histogram_functions::histogram_sum(histogram),
-            Self::HistogramAvg => histogram_functions::histogram_avg(histogram),
+            Self::HistogramCount => crate::histogram::functions::histogram_count(histogram),
+            Self::HistogramSum => crate::histogram::functions::histogram_sum(histogram),
+            Self::HistogramAvg => crate::histogram::functions::histogram_avg(histogram),
             Self::HistogramStdVar | Self::HistogramStdDev => {
-                let variance = histogram_functions::histogram_stdvar_with(
+                let variance = crate::histogram::functions::histogram_stdvar_with(
                     histogram,
                     HistogramWork::new(control, account),
                     || {
