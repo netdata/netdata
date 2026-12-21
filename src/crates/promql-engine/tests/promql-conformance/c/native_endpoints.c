@@ -13,11 +13,9 @@ typedef struct {
     double buckets[4][8];
 } native_fixture;
 
-static uint32_t native_next(void *context, void *handle, int64_t until_ms,
-                            const netdata_promql_callback_control_t *control,
-                            netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
-    native_fixture *source = (native_fixture *)context;
-    uint32_t status = cursor_next(&source->source, handle, until_ms, control, out, error);
+/* The provider contract requires the replay of a window (window_next) to return the bits that next returned, so
+ * both callbacks serve the same histograms. */
+static uint32_t native_point(native_fixture *source, uint32_t status, netdata_promql_point_t *out) {
     if (status != NETDATA_PROMQL_OK) return status;
     uint64_t index = (uint64_t)out->sample.time_ms / 1000 - 1;
     assert(index < 4);
@@ -39,6 +37,20 @@ static uint32_t native_next(void *context, void *handle, int64_t until_ms,
     out->sample.value.kind = NETDATA_PROMQL_VALUE_FLOAT_HISTOGRAM;
     out->sample.value.payload.float_histogram = histogram;
     return status;
+}
+
+static uint32_t native_next(void *context, void *handle, int64_t until_ms,
+                            const netdata_promql_callback_control_t *control,
+                            netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
+    native_fixture *source = (native_fixture *)context;
+    return native_point(source, cursor_next(&source->source, handle, until_ms, control, out, error), out);
+}
+
+static uint32_t native_window_next(void *context, void *handle, int64_t until_ms,
+                                   const netdata_promql_callback_control_t *control,
+                                   netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
+    native_fixture *source = (native_fixture *)context;
+    return native_point(source, cursor_window_next(&source->source, handle, until_ms, control, out, error), out);
 }
 
 int main(void) {
@@ -71,6 +83,7 @@ int main(void) {
                         netdata_promql_provider_t input = provider(&source.source);
                         input.context = &source;
                         input.cursor_next = native_next;
+                        input.cursor_window_next = native_window_next;
                         netdata_promql_query_t *query = compile(engine, expressions[expression]);
                         netdata_promql_request_t request = instant(4000);
                         netdata_promql_result_t *result = NULL;

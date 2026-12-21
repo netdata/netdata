@@ -58,12 +58,7 @@ PROGRAMS = [
                    "succeeds instead of failing",
             symptom=assertion("status == expected[arm]")),
     Program("literal_rate", summary="literal_rate"),
-    Program("native_endpoints", summary="native_endpoints",
-            broken="it serves its histograms only through cursor_next; the engine also reads a point through "
-                   "cursor_window_next, which serves the fixture's float, so it counts 37 where Prometheus counts 48 "
-                   "for four histograms (the query helper gives 48 with the same histograms)",
-            symptom=assertion("observed.statistics.samples.total_queryable_samples == 4 * ((176 + 8 + 8 * "
-                              "source.width) / 16)")),
+    Program("native_endpoints", summary="native_endpoints"),
     Program("rank_completion", summary="rank_completion_embedding",
             broken="it expects the same workspace peak for 2048 and 4096 rows; the engine now keeps each ambiguous "
                    "rank as one float in the window, so the peak grows with the rows (c_embedding.c asserts that)",
