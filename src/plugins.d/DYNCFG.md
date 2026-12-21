@@ -108,8 +108,8 @@ FUNCTION_PAYLOAD_END
 
 Used for commands like: `update`, `add`, `test` that require additional data.
 
-`add`, `test` and `userconfig` take the job name as one more word (`config <id> add <name>`). Netdata refuses a
-command with any other word after it.
+`add` and `userconfig` take the job name as one more word (`config <id> add <name>`); `test` may take it too.
+Netdata refuses a command with any other word after it.
 
 Example:
 
