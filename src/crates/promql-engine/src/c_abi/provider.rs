@@ -46,7 +46,7 @@ fn bounds(value: TimeBounds) -> types::Bounds {
     }
 }
 
-// Internal HTTP binding in provider.h. ABI5 providers always use the full typed point.
+// Internal HTTP binding in provider.h. ABI6 providers always use the full typed point.
 #[repr(C)]
 #[derive(Default)]
 pub struct Scalar {
@@ -96,19 +96,6 @@ impl<'a> Provider<'a> {
             || table.cursor_window.is_none()
         {
             return Err(Invalid("missing provider callback"));
-        }
-        let temporary = [
-            table.temporary_create.is_some(),
-            table.temporary_read.is_some(),
-            table.temporary_write.is_some(),
-            table.temporary_resources.is_some(),
-            table.temporary_close.is_some(),
-        ]
-        .into_iter()
-        .filter(|present| *present)
-        .count();
-        if temporary != 0 && temporary != 5 {
-            return Err(Invalid("incomplete temporary storage callbacks"));
         }
         Ok(Self {
             table,
@@ -802,7 +789,7 @@ impl Drop for Cursor<'_> {
     }
 }
 
-/// Temporary frozen comparison adapter over ABI5 points. It owns no sample timeline.
+/// Temporary frozen comparison adapter over ABI6 points. It owns no sample timeline.
 impl storage::SampleCursor for Cursor<'_> {
     type Owner = storage::TrackResources;
     fn resources(&self) -> ProviderResources {

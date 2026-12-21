@@ -134,15 +134,7 @@ bool promql_output_resources(PROMQL_BODY *body, const netdata_promql_query_obser
            !promql_json_string(body, promql_bytes(names[i]), PROMQL_JSON_ENVELOPE, frame, error) ||
            !promql_json_text(body, ":", frame, error) || !resource_memory(body, &o->memory[i], frame, error)) return false;
     }
-    const netdata_promql_temporary_storage_observations_t *t = &o->temporary_storage;
-    if(!promql_json_text(body, "},\"temporaryStorage\":{\"extentBytes\":", frame, error) ||
-       !resource_memory(body, &t->extent, frame, error) ||
-       !resource_number(body, ",\"readCalls\":", t->read_calls, frame, error) ||
-       !resource_number(body, ",\"writeCalls\":", t->write_calls, frame, error) ||
-       !resource_number(body, ",\"readBytes\":", t->read_bytes, frame, error) ||
-       !resource_number(body, ",\"writtenBytes\":", t->written_bytes, frame, error) ||
-       !resource_number(body, ",\"counterOverflowed\":", t->counter_overflowed, frame, error) ||
-       !promql_json_text(body, "}", frame, error)) return false;
+    if(!promql_json_text(body, "}", frame, error)) return false;
     if(storage.tiers) {
         if(!promql_json_text(body, ",\"storage\":{\"tiers\":[", frame, error)) return false;
         for(size_t i = 0; i < storage.tiers; i++) {

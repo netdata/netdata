@@ -166,12 +166,7 @@ def run(programs, name, arguments, tmp_path, summary, symptom=""):
     if isinstance(binary, str):
         failure, output = binary, binary
     else:
-        scratch = tmp_path / "scratch"
-        scratch.mkdir()
-        # The fixture's temporary-storage callback needs an absolute directory.
-        env = dict(os.environ, NETDATA_PROMQL_FIXTURE_SCRATCH=str(scratch))
-        done = subprocess.run([str(binary), *arguments], cwd=tmp_path, env=env, capture_output=True, text=True,
-                              timeout=600)
+        done = subprocess.run([str(binary), *arguments], cwd=tmp_path, capture_output=True, text=True, timeout=600)
         output = done.stdout + done.stderr
         lines = done.stdout.strip().splitlines()
         try:
@@ -195,10 +190,7 @@ def checked_mode(binary, mode, lines, tmp_path):
 
     A failed check aborts the program (assert), which is a nonzero exit.
     """
-    scratch = tmp_path / "scratch"
-    scratch.mkdir()
-    env = dict(os.environ, NETDATA_PROMQL_FIXTURE_SCRATCH=str(scratch))
-    done = subprocess.run([str(binary), mode], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=600)
+    done = subprocess.run([str(binary), mode], cwd=tmp_path, capture_output=True, text=True, timeout=600)
     tail = "\n".join((done.stdout + done.stderr).strip().splitlines()[-10:])
     if done.returncode:
         pytest.fail(f"{binary.name} {mode} exited {done.returncode}\n{tail}", pytrace=False)

@@ -276,8 +276,7 @@ def instant_set_records(name, values):
 def native_records(name, output):
     values = records(output)
     tail = [
-        {"unused_temporary_callbacks": "pass", "cases": 11, "callback_phases": 0},
-        {"completed_count_windows": "pass", "cases": 42},
+        {"completed_count_windows": "pass", "cases": 6},
         {"basic_statistics": "pass", "cases": 21, "page_sizes": 3},
         {
             "foreign_accounting": "pass",
@@ -360,16 +359,16 @@ def native_records(name, output):
     tail[at:at] = empty
     expected = [(rows, size) for size in (1, 7, 1024) for rows in (8192, 65536)]
     actual = [(value.get("rows"), value.get("page_size")) for value in values[:6]]
-    temporary = [
-        (value.get("temporary_rows"), value.get("page_size")) for value in values[6:12]
+    quantile = [
+        (value.get("quantile_rows"), value.get("page_size")) for value in values[6:12]
     ]
-    temporary_expected = [
+    quantile_expected = [
         (rows, size) for size in (1, 17, 1024) for rows in (2048, 100000)
     ]
     if (
         len(values) != 12 + len(tail)
         or actual != expected
-        or temporary != temporary_expected
+        or quantile != quantile_expected
         or values[12:] != tail
     ):
         raise ValueError(name + ": incomplete native witnesses")
@@ -507,7 +506,7 @@ class Qualification:
         self.library = library
         self.task = directory(task)
         self.root = directory(layout.CRATE)
-        self.env = dict(os.environ, NETDATA_PROMQL_FIXTURE_SCRATCH=str(self.task))
+        self.env = dict(os.environ)
         self.runner = list(runner)
         self.tools = dict(tools or {})
         self.rust_target = list(rust_target)
@@ -622,7 +621,7 @@ class Qualification:
         if previous != [{
             "old_header_rejected": "pass",
             "caller_abi": 3,
-            "library_abi": 5,
+            "library_abi": 6,
             "engine_options": "rejected",
         }]:
             raise ValueError(previous_name + ": incomplete previous-header rejection")
@@ -679,7 +678,7 @@ def qualify(library, sanitizers, abort_check, cross_target=None):
     print(json.dumps({"evidence": str(task)}), flush=True)
     sources = source_hashes(root, crate)
     (task / "source-sha256.json").write_text(json.dumps(sources, indent=2) + "\n")
-    env = dict(os.environ, NETDATA_PROMQL_FIXTURE_SCRATCH=str(task))
+    env = dict(os.environ)
     compilers = COMPILERS
     runner = []
     rust_target = []

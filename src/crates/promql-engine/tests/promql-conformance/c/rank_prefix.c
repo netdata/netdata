@@ -56,7 +56,6 @@ static netdata_promql_query_observations_t adjacent_window(netdata_promql_engine
     assert(observed.statistics.samples.total_queryable_samples == rows && observed.output_samples == 1);
     assert(observed.statistics.samples.samples_read <= observed.samples_fetched);
     assert(observed.samples_fetched == f.samples_returned);
-    assert(observed.temporary_storage.extent.peak == 0 && observed.temporary_storage.stores.peak == 0);
     assert(observed.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].current == 0);
     assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
     assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].peak == sizeof(netdata_promql_sample_t));

@@ -8,7 +8,7 @@ use crate::{
 use std::cell::Cell;
 
 #[cfg(target_pointer_width = "64")]
-type Abi5Reader<'a> = SeriesReader<
+type Abi6Reader<'a> = SeriesReader<
     CursorSource<
         crate::storage::observed::ObservedVectorCursor<
             'a,
@@ -23,8 +23,8 @@ type Abi5Reader<'a> = SeriesReader<
 
 #[test]
 #[cfg(target_pointer_width = "64")]
-fn abi5_c_reader_layout_is_240_bytes() {
-    assert_eq!(std::mem::size_of::<Abi5Reader<'static>>(), 240);
+fn abi6_c_reader_layout_is_240_bytes() {
+    assert_eq!(std::mem::size_of::<Abi6Reader<'static>>(), 240);
 }
 
 struct StrictCursor {

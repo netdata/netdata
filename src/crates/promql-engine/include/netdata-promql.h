@@ -23,7 +23,7 @@ _Static_assert(sizeof(double) == 8 && DBL_MANT_DIG == 53 && DBL_MAX_EXP == 1024,
  * Shape/version checks cannot establish pointer liveness or prevent caller memory corruption.
  * Ordinary Rust unwind panics return INTERNAL_ERROR; abort/OOM/invalid-pointer faults are not recovered.
  */
-#define NETDATA_PROMQL_ABI_VERSION UINT32_C(5)
+#define NETDATA_PROMQL_ABI_VERSION UINT32_C(6)
 #define NETDATA_PROMQL_OK UINT32_C(0)
 #define NETDATA_PROMQL_INVALID_ARGUMENT UINT32_C(1)
 #define NETDATA_PROMQL_PARSE_ERROR UINT32_C(2)
@@ -309,12 +309,6 @@ typedef void (*netdata_promql_tier_plan_callback_t)(void *, int64_t, int64_t, bo
 
 typedef netdata_promql_selector_span_t (*netdata_promql_selector_span_callback_t)(void *);
 
-typedef uint32_t (*netdata_promql_temporary_create_callback_t)(void *, void *, uint64_t, const netdata_promql_callback_control_t *, void * *, netdata_promql_bytes_t *);
-
-typedef uint32_t (*netdata_promql_temporary_read_callback_t)(void *, void *, uint64_t, uint64_t *, uint64_t, const netdata_promql_callback_control_t *, uint64_t *, netdata_promql_bytes_t *);
-
-typedef uint32_t (*netdata_promql_temporary_write_callback_t)(void *, void *, uint64_t, const uint64_t *, uint64_t, const netdata_promql_callback_control_t *, uint64_t *, netdata_promql_bytes_t *);
-
 typedef struct netdata_promql_provider_t {
     netdata_promql_header_t header;
     void * context;
@@ -336,11 +330,6 @@ typedef struct netdata_promql_provider_t {
     netdata_promql_next_callback_t cursor_window_next;
     netdata_promql_tier_plan_callback_t query_tier_plan;
     netdata_promql_selector_span_callback_t series_selector_span;
-    netdata_promql_temporary_create_callback_t temporary_create;
-    netdata_promql_temporary_read_callback_t temporary_read;
-    netdata_promql_temporary_write_callback_t temporary_write;
-    netdata_promql_resource_callback_t temporary_resources;
-    netdata_promql_close_t temporary_close;
 } netdata_promql_provider_t;
 
 /* no_step_subquery_interval_ms must be at least 1. The options initializer
@@ -470,17 +459,6 @@ typedef struct netdata_promql_cancellation_references_t {
     netdata_promql_reference_observation_t external;
 } netdata_promql_cancellation_references_t;
 
-typedef struct netdata_promql_temporary_storage_observations_t {
-    netdata_promql_memory_observation_t extent;
-    netdata_promql_reference_observation_t stores;
-    uint64_t read_calls;
-    uint64_t write_calls;
-    uint64_t read_bytes;
-    uint64_t written_bytes;
-    uint32_t counter_overflowed;
-    uint32_t reserved;
-} netdata_promql_temporary_storage_observations_t;
-
 typedef struct netdata_promql_statistics_timings_t {
     netdata_promql_duration_t eval_total_time;
     netdata_promql_duration_t result_sort_time;
@@ -508,7 +486,6 @@ typedef struct netdata_promql_query_observations_t {
     netdata_promql_statistics_t statistics;
     netdata_promql_memory_observation_t memory[NETDATA_PROMQL_MEMORY_KINDS];
     netdata_promql_cancellation_references_t cancellation_references;
-    netdata_promql_temporary_storage_observations_t temporary_storage;
     uint64_t provider_calls;
     uint64_t samples_fetched;
     uint64_t work;
@@ -521,7 +498,6 @@ typedef struct netdata_promql_query_observations_t {
 typedef struct netdata_promql_engine_observations_t {
     netdata_promql_memory_observation_t memory[NETDATA_PROMQL_MEMORY_KINDS];
     netdata_promql_cancellation_references_t cancellation_references;
-    netdata_promql_temporary_storage_observations_t temporary_storage;
     uint64_t active_executions;
     uint64_t peak_executions;
     uint64_t completed_executions;
@@ -635,9 +611,8 @@ static inline double netdata_promql_double_from_bits(uint64_t bits) {
  * Returned error bytes stay live until the next callback; the engine copies them first.
  * Callback control is borrowed only for that callback. Poll it cooperatively during blocking work.
  * Resource/close callbacks receive the same actual-query accounting capability without a cancellation contract.
- * temporary_create/read/write/resources/close are reserved: this engine version never calls them. Registration
- * still requires them all present or all absent. quantile_over_time and mad_over_time sort the current window's
- * float values in accounted engine memory instead. The temporary_storage observations therefore stay zero.
+ * The provider supplies no storage for evaluation: quantile_over_time and mad_over_time rank the current window
+ * in replay passes and sort its float values in accounted engine memory when ranks cannot select the value.
  */
 
 /* Output contract:
@@ -651,8 +626,8 @@ static inline double netdata_promql_double_from_bits(uint64_t bits) {
  */
 
 uint32_t netdata_promql_abi_version(void);
-/* Every caller must check ABI_VERSION before using tables or observation outputs; ABI2/ABI3/ABI4 callers must rebuild.
- * Observation outputs have no size prefix and require the complete ABI5 layout.
+/* Every caller must check ABI_VERSION before using tables or observation outputs; ABI2 to ABI5 callers must rebuild.
+ * Observation outputs have no size prefix and require the complete ABI6 layout.
  */
 uint32_t netdata_promql_engine_options_default(netdata_promql_engine_options_t *out);
 uint32_t netdata_promql_control_options_default(netdata_promql_control_options_t *out);

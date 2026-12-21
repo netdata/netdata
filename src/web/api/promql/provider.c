@@ -115,9 +115,6 @@ typedef struct promql_cursor {
     PROMQL_SPAN_STATE spans[];
 } PROMQL_CURSOR;
 
-static uint32_t temporary_failure(PROMQL_PROVIDER_CONTEXT *context, PROMQL_READ_FRAME *frame, int cause,
-                                   netdata_promql_bytes_t *error);
-
 uint32_t promql_storage_error(PROMQL_PROVIDER_CONTEXT *context, const PROMQL_READ_FRAME *frame,
                               RRDENG_READ_ERROR failure, netdata_promql_bytes_t *error) {
     if(failure.code == RRDENG_READ_CANCELLED && frame->interrupted != NETDATA_PROMQL_OK)
@@ -1100,68 +1097,6 @@ static uint32_t cursor_window_next(void *context __maybe_unused, void *handle, i
     return status == NETDATA_PROMQL_BEFORE_NEXT ? NETDATA_PROMQL_END : status;
 }
 
-static uint32_t temporary_failure(PROMQL_PROVIDER_CONTEXT *context, PROMQL_READ_FRAME *frame, int cause,
-                                   netdata_promql_bytes_t *error) {
-    if(cause == ECANCELED && frame->interrupted != NETDATA_PROMQL_OK) return frame->interrupted;
-    snprintfz(context->error, sizeof(context->error) - 1, "PromQL temporary backing: %s", strerror(cause));
-    *error = promql_bytes(context->error);
-    return NETDATA_PROMQL_PROVIDER_ERROR;
-}
-
-static uint32_t temporary_create(void *context, void *query __maybe_unused, uint64_t values,
-                                  const netdata_promql_callback_control_t *control, void **out,
-                                  netdata_promql_bytes_t *error) {
-    PROMQL_READ_FRAME frame;
-    promql_read_operation(&frame, control);
-    if(!promql_read_poll(&frame)) return frame.interrupted;
-    if(values > UINT64_MAX / sizeof(uint64_t)) return temporary_failure(context, &frame, EOVERFLOW, error);
-    int cause;
-    PROMQL_FILE *file = promql_file_open(((PROMQL_PROVIDER_CONTEXT *)context)->backing_directory,
-                                        frame.account, NETDATA_PROMQL_MEMORY_PROVIDER_HELD, &cause);
-    if(!file) return temporary_failure(context, &frame, cause, error);
-    if(!promql_file_size(file, values * sizeof(uint64_t), &cause)) {
-        promql_file_close(file);
-        return temporary_failure(context, &frame, cause, error);
-    }
-    *out = file;
-    return NETDATA_PROMQL_OK;
-}
-
-static uint32_t temporary_read(void *context, void *handle, uint64_t offset, uint64_t *data, uint64_t values,
-                                const netdata_promql_callback_control_t *control, uint64_t *transferred,
-                                netdata_promql_bytes_t *error) {
-    *transferred = 0;
-    PROMQL_READ_FRAME frame;
-    promql_read_operation(&frame, control);
-    if(offset > UINT64_MAX / sizeof(uint64_t) || values > SIZE_MAX / sizeof(uint64_t))
-        return temporary_failure(context, &frame, EOVERFLOW, error);
-    int cause;
-    if(!promql_file_read(handle, offset * sizeof(uint64_t), data, (size_t)values * sizeof(uint64_t), &frame, &cause))
-        return temporary_failure(context, &frame, cause, error);
-    *transferred = values;
-    return NETDATA_PROMQL_OK;
-}
-
-static uint32_t temporary_write(void *context, void *handle, uint64_t offset, const uint64_t *data, uint64_t values,
-                                 const netdata_promql_callback_control_t *control, uint64_t *transferred,
-                                 netdata_promql_bytes_t *error) {
-    *transferred = 0;
-    PROMQL_READ_FRAME frame;
-    promql_read_operation(&frame, control);
-    if(offset > UINT64_MAX / sizeof(uint64_t) || values > SIZE_MAX / sizeof(uint64_t))
-        return temporary_failure(context, &frame, EOVERFLOW, error);
-    int cause;
-    if(!promql_file_write(handle, offset * sizeof(uint64_t), data, (size_t)values * sizeof(uint64_t), &frame, &cause))
-        return temporary_failure(context, &frame, cause, error);
-    *transferred = values;
-    return NETDATA_PROMQL_OK;
-}
-
-static void temporary_close(void *context __maybe_unused, void *handle,
-                             const netdata_promql_accounting_context_t *account __maybe_unused) {
-    promql_file_close(handle);
-}
-
 netdata_promql_provider_t promql_provider(PROMQL_PROVIDER_CONTEXT *context) {
     const netdata_promql_resource_callback_t resources = netdata_promql_accounted_resources;
     return (netdata_promql_provider_t){
@@ -1173,7 +1108,5 @@ netdata_promql_provider_t promql_provider(PROMQL_PROVIDER_CONTEXT *context) {
         .cursor_next = cursor_next, .cursor_release = cursor_release,
         .cursor_window = cursor_window, .cursor_window_next = cursor_window_next,
         .query_tier_plan = set_tier_plan,
-        .temporary_create = temporary_create, .temporary_read = temporary_read, .temporary_write = temporary_write,
-        .temporary_resources = resources, .temporary_close = temporary_close,
     };
 }

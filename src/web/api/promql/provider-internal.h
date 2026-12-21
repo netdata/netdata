@@ -4,7 +4,6 @@
 #define NETDATA_PROMQL_PROVIDER_INTERNAL_H
 
 #include "provider.h"
-#include "backing.h"
 #include "checkpoint.h"
 #include "database/contexts/rrdcontext-promql.h"
 #include "database/engine/demand.h"

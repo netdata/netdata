@@ -14,7 +14,6 @@ mod ownership;
 mod pages;
 mod precision;
 mod protocol;
-mod temporary;
 
 struct Fixture {
     points: Vec<types::Sample>,
@@ -94,11 +93,6 @@ impl Fixture {
             cursor_window_next: Some(cursor_window_next),
             query_tier_plan: None,
             series_selector_span: None,
-            temporary_create: None,
-            temporary_read: None,
-            temporary_write: None,
-            temporary_resources: None,
-            temporary_close: None,
         }
     }
     fn opened(&self, index: usize) {
@@ -687,6 +681,43 @@ fn legacy_callback_prefixes_reject_before_table_access() {
         assert_eq!(netdata_promql_engine_release(engine), types::OK);
         account.snapshot().assert_memory_released();
     }
+}
+
+#[test]
+fn provider_tables_of_older_versions_and_short_tables_are_rejected() {
+    let engine = crate::base::accounting::EngineAccounting::default();
+    let account = engine.query();
+    #[repr(align(16))]
+    struct Prefix(types::Header);
+    for (version, size) in [
+        (1, u32::MAX),
+        (2, u32::MAX),
+        (3, u32::MAX),
+        (4, u32::MAX),
+        (5, u32::MAX),
+        (
+            types::ABI_VERSION,
+            (size_of::<types::Provider>() - size_of::<usize>()) as u32,
+        ),
+    ] {
+        let prefix = Prefix(types::Header {
+            abi_version: version,
+            struct_size: size,
+        });
+        assert!(
+            unsafe {
+                provider::Provider::new((&prefix.0 as *const types::Header).cast(), &account)
+            }
+            .is_err()
+        );
+    }
+    let mut fixture = Fixture::new(7);
+    let table = fixture.table();
+    assert!(unsafe { provider::Provider::new(&table, &account) }.is_ok());
+    assert_eq!(fixture.opened[0].get(), 0);
+    account.snapshot().assert_memory_released();
+    drop(account);
+    engine.snapshot().assert_memory_released();
 }
 
 #[test]

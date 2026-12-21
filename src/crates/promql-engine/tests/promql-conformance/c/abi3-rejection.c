@@ -6,7 +6,7 @@
 int main(void) {
     /* Keep the previous declaration independent of the current header. */
     assert(NETDATA_PROMQL_ABI_VERSION == 3);
-    assert(netdata_promql_abi_version() == 5);
+    assert(netdata_promql_abi_version() == 6);
     netdata_promql_engine_options_t options;
     memset(&options, 0, sizeof(options));
     options.header.abi_version = NETDATA_PROMQL_ABI_VERSION;
@@ -16,6 +16,6 @@ int main(void) {
     netdata_promql_engine_t *engine = NULL;
     assert(netdata_promql_engine_create(&options, &engine) == NETDATA_PROMQL_INVALID_ARGUMENT);
     assert(engine == NULL);
-    puts("{\"old_header_rejected\":\"pass\",\"caller_abi\":3,\"library_abi\":5,\"engine_options\":\"rejected\"}");
+    puts("{\"old_header_rejected\":\"pass\",\"caller_abi\":3,\"library_abi\":6,\"engine_options\":\"rejected\"}");
     return 0;
 }

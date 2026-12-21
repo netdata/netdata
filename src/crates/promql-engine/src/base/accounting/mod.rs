@@ -315,7 +315,7 @@ impl QueryAccounting {
     pub fn provider_call(&self) {
         self.count(|s| &mut s.provider_calls, 1);
     }
-    /// Frozen/test page adapters retain this entry point; ABI5 providers charge one point at a time.
+    /// Frozen/test page adapters retain this entry point; ABI6 providers charge one point at a time.
     pub fn page(&self, samples: usize) {
         self.samples_fetched(samples);
     }
