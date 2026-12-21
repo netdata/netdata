@@ -230,15 +230,33 @@ func TestCollector_StaticHostWithLease(t *testing.T) {
 }
 
 func TestCollector_LeaseRewriteWithSameModTime(t *testing.T) {
-	// Dnsmasq rewrites its lease file in place, truncating it first, and both steps can get the same coarse
-	// modification time. A count taken from the truncated file must not outlive the rewrite.
+	// A rewritten lease file can have the modification time of the settled file that was counted, for example after
+	// the clock is set back. The size tells them apart.
 	c := newFileCollector(t, testRange, "")
+	settled := time.Now().Add(-time.Hour)
+	require.NoError(t, os.Chtimes(c.LeasesPath, settled, settled))
 	require.NoError(t, c.Check(t.Context()))
-	truncated, err := os.Stat(c.LeasesPath)
-	require.NoError(t, err)
 
 	require.NoError(t, os.WriteFile(c.LeasesPath, []byte(testLease), 0600))
-	require.NoError(t, os.Chtimes(c.LeasesPath, truncated.ModTime(), truncated.ModTime()))
+	require.NoError(t, os.Chtimes(c.LeasesPath, settled, settled))
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Equal(t, float64(1), got[`dhcp_range_allocated_leases{dhcp_range="192.0.2.1-192.0.2.3"}`])
+}
+
+func TestCollector_RecentLeaseFileIsCountedAgain(t *testing.T) {
+	// A read that overlaps a Dnsmasq rewrite counts other content than the file ends up with, and the rewritten file
+	// can keep the modification time and size seen before the read. The count of a recently modified file is not
+	// reused.
+	const leaseOutsideRange = "1560300536 02:00:00:00:00:01 192.0.2.9 host *\n"
+	require.Len(t, leaseOutsideRange, len(testLease))
+	c := newFileCollector(t, testRange, leaseOutsideRange)
+	recent := time.Now()
+	require.NoError(t, os.Chtimes(c.LeasesPath, recent, recent))
+	require.NoError(t, c.Check(t.Context()))
+
+	require.NoError(t, os.WriteFile(c.LeasesPath, []byte(testLease), 0600))
+	require.NoError(t, os.Chtimes(c.LeasesPath, recent, recent))
 	got, err := collecttest.CollectScalarSeries(c)
 	require.NoError(t, err)
 	assert.Equal(t, float64(1), got[`dhcp_range_allocated_leases{dhcp_range="192.0.2.1-192.0.2.3"}`])

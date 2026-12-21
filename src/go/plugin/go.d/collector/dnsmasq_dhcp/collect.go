@@ -16,8 +16,14 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/iprange"
 )
 
-// configRereadInterval is how often the Dnsmasq configuration is read again to find changed ranges and static hosts.
-const configRereadInterval = time.Minute
+const (
+	// configRereadInterval is how often the Dnsmasq configuration is read again to find changed ranges and static
+	// hosts.
+	configRereadInterval = time.Minute
+	// leaseFileSettleTime is how long the lease file must stay unmodified before its count is kept for reuse. It
+	// covers the coarsest file modification times, 2 seconds on FAT.
+	leaseFileSettleTime = 2 * time.Second
+)
 
 // dhcpRange is a dynamic address range of the Dnsmasq configuration with its allocation count.
 type dhcpRange struct {
@@ -43,23 +49,22 @@ func (c *Collector) collect(ctx context.Context) error {
 	return nil
 }
 
-// refresh brings the ranges, static hosts and allocation counts up to date. The lease file is read again only when
-// its modification time or the configuration changes.
+// refresh brings the ranges, static hosts and allocation counts up to date. The lease file is read again when its
+// modification time, its size or the configuration changes, and on every refresh while it has changed recently.
 func (c *Collector) refresh(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
+	now := time.Now()
 	f, fi, err := openRegularFile(c.LeasesPath)
 	if err != nil {
 		return fmt.Errorf("read lease file: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 
-	c.rereadConfigWhenDue(time.Now())
+	c.rereadConfigWhenDue(now)
 
-	// Dnsmasq rewrites the lease file in place, truncating it first, and both steps can get the same coarse
-	// modification time. The size tells a file read between them from the rewritten one.
 	if c.countedModTime.Equal(fi.ModTime()) && c.countedSize == fi.Size() {
 		return ctx.Err()
 	}
@@ -69,8 +74,16 @@ func (c *Collector) refresh(ctx context.Context) error {
 		return fmt.Errorf("read lease file: %w", err)
 	}
 	c.countAllocations(leases)
-	c.countedModTime = fi.ModTime()
-	c.countedSize = fi.Size()
+
+	// Dnsmasq rewrites the lease file in place: it truncates the file, then writes it again. A read that overlaps a
+	// rewrite counts other content than the file ends up with, and the rewritten file can keep the modification time
+	// and size seen before the read, because file modification times are coarse. The count is kept for reuse only
+	// when the file has not changed for leaseFileSettleTime, so that any later write gives it a later modification
+	// time.
+	c.countedModTime, c.countedSize = time.Time{}, 0
+	if now.Sub(fi.ModTime()) > leaseFileSettleTime {
+		c.countedModTime, c.countedSize = fi.ModTime(), fi.Size()
+	}
 
 	return ctx.Err()
 }

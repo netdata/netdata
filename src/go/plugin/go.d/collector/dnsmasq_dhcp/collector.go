@@ -57,8 +57,8 @@ type Collector struct {
 	ipv6Ranges   int
 	ipv6Hosts    int
 
-	// The modification time and size of the lease file that the allocation counts of ranges come from. A zero time
-	// makes the next refresh count again.
+	// The modification time and size of the lease file that the allocation counts of ranges come from, kept only
+	// once the file has settled. A zero time makes the next refresh count again.
 	countedModTime time.Time
 	countedSize    int64
 }
