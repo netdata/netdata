@@ -424,6 +424,15 @@ func preparePromHistory(b *testing.B) ([]string, []string) {
 	return hosts, ids
 }
 
+// The expected answers are per-second arithmetic on the generated history. Without an explicit tier the Agent
+// answers the longer grids from minute records, so every stored-history request reads tier 0.
+func promFineRequest(req *http.Request) *http.Request {
+	params := req.URL.Query()
+	params.Set("tier", "0")
+	req.URL.RawQuery = params.Encode()
+	return req
+}
+
 func BenchmarkPromQLStoredHistory(b *testing.B) {
 	hosts, ids := preparePromHistory(b)
 	for _, grid := range []struct{ history, step int }{{900, 30}, {6 * 3600, 60}, {86400, 300}, {7 * 86400, 1800}} {
@@ -431,8 +440,8 @@ func BenchmarkPromQLStoredHistory(b *testing.B) {
 			b.Run(fmt.Sprintf("%s/%d-series/%ds", shape, len(hosts), grid.history), func(b *testing.B) {
 				first := promHistoryEnd - grid.history
 				want := promHistoryRows(shape, hosts, first, grid.step)
-				req := promBenchRequest(b, shape, hosts, first, promHistoryEnd, grid.step, "25s")
-				extended := promBenchRequest(b, shape, hosts, first, promHistoryEnd, grid.step, "300s")
+				req := promFineRequest(promBenchRequest(b, shape, hosts, first, promHistoryEnd, grid.step, "25s"))
+				extended := promFineRequest(promBenchRequest(b, shape, hosts, first, promHistoryEnd, grid.step, "300s"))
 				firstAttempt := "timed"
 				if *promHistoryReference {
 					req = extended
