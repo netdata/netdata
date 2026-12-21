@@ -576,7 +576,7 @@ int do_hw_intcnt(int update_every, usec_t dt) {
 
             common_interrupts(totalintr, update_every, "hw.intrcnt");
 
-            size_t size;
+            size_t size = 0;
             static int mib_hw_intrnames[2] = {0, 0};
             static char *intrnames = NULL;
 
