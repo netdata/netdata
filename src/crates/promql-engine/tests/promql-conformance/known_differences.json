@@ -25,8 +25,8 @@
    "example": "sum by(id)(m) and sum by(id)(m @ end()) as a range query, where m mixes floats and histograms"
   },
   "N8": {
-   "description": "With storage faults injected into two selectors, both fail, but with different errors: Prometheus reports the fault it meets first in its evaluation order (arguments left to right, a subquery argument first). The engine reports another selector's fault. Without the faults both answers are equal.",
-   "example": null
+   "description": "Two errors can occur in one query: storage faults injected into two selectors, or one fault and an error of the query itself (two equal label sets in an operand, or a parenthesized raw matrix inside a parameter of a range query, which Prometheus refuses with \"cannot do range evaluation\"). Both fail, but they return different errors. Prometheus evaluates each operand over the whole range before the next (an aggregation's parameter before its expression, a real subquery argument before the other arguments), meets a selector's storage error only when it reaches that selector, and returns the first error it meets. The engine expands every selector when the query opens and then evaluates all operands step by step, so it returns a later operand's selection error, the error at the earliest step, or \"cannot do range evaluation\" instead. Without the faults both answers are equal.",
+   "example": "a + on(job) b as a range query, with an iterator fault on a at 1 s and a selection fault on b: Prometheus returns a's fault, the engine b's"
   },
   "R": {
    "description": "Prometheus's own answer changes from one run to the next, because it follows Go's random map iteration order, and the verdict of the engine's answer changes with it. These cases are left out of the verdict.",
@@ -837,7 +837,45 @@
   "native_matrix[unvisited-supplement]": {
    "N8": [
     "unvisited-supplement-0117-lexical-quantile-ordinary-derived-matrix-iterator-q-selection-server-default-range",
-    "unvisited-supplement-0119-lexical-quantile-ordinary-derived-matrix-iterator-q-selection-upstream-tests-range"
+    "unvisited-supplement-0119-lexical-quantile-ordinary-derived-matrix-iterator-q-selection-upstream-tests-range",
+    "unvisited-supplement-1220-reported-error-selection-first-vector-iterator-1s-vector-selection-server-default-range",
+    "unvisited-supplement-1221-reported-error-selection-first-vector-iterator-5s-vector-selection-server-default-range",
+    "unvisited-supplement-1222-reported-error-selection-first-vector-iterator-5s-rate-selection-server-default-instant",
+    "unvisited-supplement-1223-reported-error-selection-first-rate-iterator-5s-vector-selection-server-default-instant",
+    "unvisited-supplement-1224-reported-error-selection-first-subquery-iterator-1s-vector-selection-server-default-instant",
+    "unvisited-supplement-1225-reported-error-selection-first-vector-iterator-1s-subquery-selection-server-default-instant",
+    "unvisited-supplement-1226-reported-error-selection-first-rate-iterator-1s-rate-selection-server-default-range",
+    "unvisited-supplement-1227-reported-error-selection-first-subquery-iterator-5s-subquery-selection-server-default-instant",
+    "unvisited-supplement-1228-reported-error-selection-first-duplicates-vector-selection-server-default-instant",
+    "unvisited-supplement-1229-reported-error-selection-first-duplicates-rate-selection-server-default-range",
+    "unvisited-supplement-1230-reported-error-selection-first-duplicates-subquery-selection-server-default-instant",
+    "unvisited-supplement-1231-reported-error-selection-first-quantile-over-time-parameter-iterator-5s-matrix-selection-upstream-tests-range",
+    "unvisited-supplement-1232-reported-error-selection-first-topk-parameter-iterator-5s-vector-selection-server-default-range",
+    "unvisited-supplement-1233-reported-error-selection-first-quantile-parameter-iterator-5s-rate-selection-server-default-range",
+    "unvisited-supplement-1234-reported-error-step-order-vector-iterator-5s-vector-iterator-1s-server-default-range",
+    "unvisited-supplement-1235-reported-error-step-order-vector-iterator-5s-rate-iterator-1s-server-default-range",
+    "unvisited-supplement-1236-reported-error-step-order-vector-iterator-5s-subquery-iterator-1s-server-default-range",
+    "unvisited-supplement-1237-reported-error-step-order-rate-iterator-5s-vector-iterator-1s-server-default-range",
+    "unvisited-supplement-1238-reported-error-step-order-rate-iterator-5s-rate-iterator-1s-server-default-range",
+    "unvisited-supplement-1239-reported-error-step-order-subquery-iterator-5s-subquery-iterator-1s-server-default-range",
+    "unvisited-supplement-1240-reported-error-step-order-duplicates-3s-vector-iterator-1s-server-default-range",
+    "unvisited-supplement-1241-reported-error-step-order-duplicates-3s-rate-iterator-1s-server-default-range",
+    "unvisited-supplement-1242-reported-error-step-order-quantile-over-time-parameter-iterator-5s-matrix-iterator-1s-upstream-tests-range",
+    "unvisited-supplement-1243-reported-error-step-order-predict-parameter-iterator-5s-matrix-iterator-1s-upstream-tests-range",
+    "unvisited-supplement-1244-reported-error-step-order-topk-parameter-iterator-5s-vector-iterator-1s-server-default-range",
+    "unvisited-supplement-1245-reported-error-step-order-quantile-subquery-parameter-iterator-5s-rate-iterator-1s-server-default-range",
+    "unvisited-supplement-1246-reported-error-step-order-quantile-over-time-subquery-iterator-5s-parameter-iterator-1s-upstream-tests-range",
+    "unvisited-supplement-1247-reported-error-raw-matrix-in-range-parameter-iterator-1s-upstream-tests-range",
+    "unvisited-supplement-1248-reported-error-raw-matrix-in-range-parameter-iterator-5s-upstream-tests-range",
+    "unvisited-supplement-1249-reported-error-raw-matrix-in-range-parameter-iterator-1s-matrix-selection-upstream-tests-range",
+    "unvisited-supplement-1250-reported-error-raw-matrix-in-range-parameter-iterator-5s-matrix-selection-upstream-tests-range",
+    "unvisited-supplement-1251-reported-error-raw-matrix-in-range-parameter-iterator-1s-matrix-iterator-1s-upstream-tests-range",
+    "unvisited-supplement-1252-reported-error-raw-matrix-in-range-parameter-iterator-5s-matrix-iterator-1s-upstream-tests-range",
+    "unvisited-supplement-1253-reported-error-raw-matrix-in-range-parameter-iterator-1s-matrix-iterator-5s-upstream-tests-range",
+    "unvisited-supplement-1254-reported-error-raw-matrix-in-range-parameter-iterator-5s-matrix-iterator-5s-upstream-tests-range",
+    "unvisited-supplement-1255-reported-error-raw-matrix-in-range-topk-parameter-iterator-1s-upstream-tests-range",
+    "unvisited-supplement-1256-reported-error-raw-matrix-in-range-topk-parameter-iterator-5s-upstream-tests-range",
+    "unvisited-supplement-1257-reported-error-raw-matrix-in-range-subquery-parameter-iterator-5s-upstream-tests-instant"
    ]
   },
   "quantile_aggregate": {
