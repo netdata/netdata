@@ -27,7 +27,6 @@ int api_v1_alarm_log(RRDHOST *host, struct web_client *w, char *url);
 int api_v1_variable(RRDHOST *host, struct web_client *w, char *url);
 int api_v1_alarm_variables(RRDHOST *host, struct web_client *w, char *url);
 
-int api_v1_dbengine_stats(RRDHOST *host, struct web_client *w, char *url);
 int api_v1_ml_info(RRDHOST *host, struct web_client *w, char *url);
 int api_v1_aclk(RRDHOST *host, struct web_client *w, char *url);
 
