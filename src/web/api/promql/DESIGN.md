@@ -46,6 +46,8 @@ Alertmanager remains outside this work.
   There is no metric-name prefix. Both aliases have distinct logical identities and share one physical reader.
 - Eight built-in `netdata_*` labels identify host, context, chart, dimension and units. Host labels use
   `netdata_host_label_`. Chart keys beginning with `netdata_`, and `__name__`, use `netdata_chart_label_`.
+- A chart can have empty units. The provider passes the empty value on and the engine drops it, so such a series
+  has no `netdata_units` label, as Prometheus stores no label with an empty value.
 - Values retain Netdata's native unit magnitude. KiB remains KiB; counter integration converts retained rates
   back to their corresponding cumulative unit. Gauges retain their decoded stored values.
 - The live provider emits float samples. Language support for native histograms in the engine does not change

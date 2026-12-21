@@ -14,7 +14,7 @@ typedef struct {
     STRING *chart_name, *label_name, *label_value;
     uint64_t rows, pointer_checks, sql_reads;
     int errors;
-    bool frozen, names_only, bounded;
+    bool frozen, names_only, no_units, bounded;
     netdata_promql_bounds_t bounds;
 } REFERENCE_RESULT;
 
@@ -59,6 +59,10 @@ static uint32_t reference_chunk(void *context, const netdata_promql_chunk_t *chu
         STRING *context_name = result->chart ? result->chart->context : result->instance->rc->id;
         check_pointer(result, labels, "netdata_context", string2str(context_name));
         result->errors += labels.len != 2 || !find_label(labels, "__name__");
+    }
+    else if(result->no_units) {
+        check_pointer(result, labels, "netdata_context", string2str(result->chart->context));
+        result->errors += find_label(labels, "netdata_units") != NULL;
     }
     else if(result->frozen) {
         check_pointer(result, labels, "netdata_context", string2str(result->chart->context));
@@ -242,6 +246,32 @@ static int names_retention_fixture(netdata_promql_engine_t *engine) {
             REFERENCE_RESULT result = {.chart = chart, .names_only = true, .bounded = true, .bounds = {when, when}};
             errors += reference_discover(engine, selector, &result, cases[i].name, cases[i].rows, 0);
         }
+        netdata_promql_selector_release(selector);
+    }
+    rrdset_free(chart);
+    return errors;
+}
+
+// A collector can create a chart with empty units. Its series then have no netdata_units label.
+static int empty_units_fixture(netdata_promql_engine_t *engine) {
+    RRDSET *chart = rrdset_create(localhost, "promql_fixture", "empty_units", NULL, "fixture", "fixture.empty_units",
+        "Empty units fixture", "", "fixture", "fixture", 1, 1, RRDSET_TYPE_LINE);
+    if(!chart) return 1;
+    RRDDIM *dimension = rrddim_add(chart, "value", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+    if(!dimension) { rrdset_free(chart); return 1; }
+    rrddim_store_metric(dimension, (REFERENCE_BASE + 1) * USEC_PER_SEC, 5, SN_FLAG_NOT_ANOMALOUS);
+    rrddim_finalize_collection_and_check_retention(dimension);
+    const struct { const char *name, *selector; uint64_t rows; } cases[] = {
+        {"empty-units", "fixture_empty_units", 1},
+        {"empty-units-matched-as-absent", "fixture_empty_units{netdata_units=\"\"}", 1},
+        {"empty-units-not-matched-as-present", "fixture_empty_units{netdata_units!=\"\"}", 0},
+    };
+    int errors = string_strlen(chart->units) != 0;
+    for(size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        netdata_promql_selector_t *selector = reference_selector(engine, cases[i].selector);
+        if(!selector) { errors++; continue; }
+        REFERENCE_RESULT result = {.chart = chart, .no_units = true};
+        errors += reference_discover(engine, selector, &result, cases[i].name, cases[i].rows, 0);
         netdata_promql_selector_release(selector);
     }
     rrdset_free(chart);
@@ -577,6 +607,7 @@ int promql_metadata_reference_fixture(netdata_promql_engine_t *engine, RRDSET *c
     rrdinstance_release(instance_owner);
     rrdcontext_release(context_owner);
     errors += names_retention_fixture(engine);
+    errors += empty_units_fixture(engine);
     RRDSET *description = rrdset_create(localhost, "promql_fixture", "description", NULL, "fixture", "fixture.description",
         "Description without samples", "MiB", "fixture", "fixture", 1, 1, RRDSET_TYPE_LINE);
     if(!description) return errors + 1;

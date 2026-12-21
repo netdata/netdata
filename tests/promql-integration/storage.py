@@ -106,6 +106,9 @@ METADATA_REF_CASES = {
     "names-later-tier-witness",
     "names-retention-hole",
     "names-no-retention",
+    "empty-units",
+    "empty-units-matched-as-absent",
+    "empty-units-not-matched-as-present",
 }
 REQUEST_CASES = {"body-first", "escaped-separators", "embedded-nul", "empty-first", "invalid-field", "semicolon-order",
                  "escaped-semicolon", "non-form-body", "mime-error-first", "mime-duplicate-same",
