@@ -6,14 +6,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
+	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/stm"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/oldmetrix"
 )
 
 const (
@@ -22,262 +21,135 @@ const (
 	urlPathIndicesStats   = "/_cat/indices"
 	urlPathClusterHealth  = "/_cluster/health"
 	urlPathClusterStats   = "/_cluster/stats"
+
+	// indicesStatsQuery asks for every index of the cluster, as JSON with sizes in bytes. local=true answers from the
+	// cluster state of the node in url instead of asking the elected master.
+	indicesStatsQuery = "local=true&format=json&bytes=b"
 )
 
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
-	if c.clusterName == "" {
-		name, err := c.getClusterName(ctx)
-		if err != nil {
-			return nil, err
-		}
-		c.clusterName = name
+func (c *Collector) collect(ctx context.Context) (*esStats, error) {
+	if err := c.ensureClusterName(ctx); err != nil {
+		return nil, err
 	}
-
-	ms := c.scrapeElasticsearch(ctx)
-	if ms.empty() {
-		return nil, nil
+	stats := c.fetchStats(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-
-	mx := make(map[string]int64)
-
-	c.collectNodesStats(mx, ms)
-	c.collectClusterHealth(mx, ms)
-	c.collectClusterStats(mx, ms)
-	c.collectLocalIndicesStats(mx, ms)
-
-	return mx, nil
+	if stats.empty() {
+		return nil, errors.New("no metrics collected from the enabled Elasticsearch APIs")
+	}
+	return stats, nil
 }
 
-func (c *Collector) collectNodesStats(mx map[string]int64, ms *esMetrics) {
-	if !ms.hasNodesStats() {
-		return
+// ensureClusterName reads the cluster name once per job: every chart has it as a label.
+func (c *Collector) ensureClusterName(ctx context.Context) error {
+	if c.inventory.clusterName != "" {
+		return nil
 	}
-
-	seen := make(map[string]bool)
-
-	for nodeID, node := range ms.NodesStats.Nodes {
-		seen[nodeID] = true
-
-		if !c.nodes[nodeID] {
-			c.nodes[nodeID] = true
-			c.addNodeCharts(nodeID, node)
-		}
-
-		merge(mx, stm.ToMap(node), "node_"+nodeID)
-	}
-
-	for nodeID := range c.nodes {
-		if !seen[nodeID] {
-			delete(c.nodes, nodeID)
-			c.removeNodeCharts(nodeID)
-		}
-	}
-}
-
-func (c *Collector) collectClusterHealth(mx map[string]int64, ms *esMetrics) {
-	if !ms.hasClusterHealth() {
-		return
-	}
-
-	c.addClusterHealthChartsOnce.Do(c.addClusterHealthCharts)
-
-	merge(mx, stm.ToMap(ms.ClusterHealth), "cluster")
-
-	mx["cluster_status_green"] = oldmetrix.Bool(ms.ClusterHealth.Status == "green")
-	mx["cluster_status_yellow"] = oldmetrix.Bool(ms.ClusterHealth.Status == "yellow")
-	mx["cluster_status_red"] = oldmetrix.Bool(ms.ClusterHealth.Status == "red")
-}
-
-func (c *Collector) collectClusterStats(mx map[string]int64, ms *esMetrics) {
-	if !ms.hasClusterStats() {
-		return
-	}
-
-	c.addClusterStatsChartsOnce.Do(c.addClusterStatsCharts)
-
-	merge(mx, stm.ToMap(ms.ClusterStats), "cluster")
-}
-
-func (c *Collector) collectLocalIndicesStats(mx map[string]int64, ms *esMetrics) {
-	if !ms.hasLocalIndicesStats() {
-		return
-	}
-
-	seen := make(map[string]bool)
-
-	for _, v := range ms.LocalIndicesStats {
-		seen[v.Index] = true
-
-		if !c.indices[v.Index] {
-			c.indices[v.Index] = true
-			c.addIndexCharts(v.Index)
-		}
-
-		px := fmt.Sprintf("node_index_%s_stats_", v.Index)
-
-		mx[px+"health_green"] = oldmetrix.Bool(v.Health == "green")
-		mx[px+"health_yellow"] = oldmetrix.Bool(v.Health == "yellow")
-		mx[px+"health_red"] = oldmetrix.Bool(v.Health == "red")
-		mx[px+"shards_count"] = strToInt(v.Rep)
-		mx[px+"docs_count"] = strToInt(v.DocsCount)
-		mx[px+"store_size_in_bytes"] = convertIndexStoreSizeToBytes(v.StoreSize)
-	}
-
-	for index := range c.indices {
-		if !seen[index] {
-			delete(c.indices, index)
-			c.removeIndexCharts(index)
-		}
-	}
-}
-
-func (c *Collector) scrapeElasticsearch(ctx context.Context) *esMetrics {
-	ms := &esMetrics{}
-	wg := &sync.WaitGroup{}
-
-	if c.DoNodeStats {
-		wg.Go(func() { c.scrapeNodesStats(ctx, ms) })
-	}
-	if c.DoClusterHealth {
-		wg.Go(func() { c.scrapeClusterHealth(ctx, ms) })
-	}
-	if c.DoClusterStats {
-		wg.Go(func() { c.scrapeClusterStats(ctx, ms) })
-	}
-	if !c.ClusterMode && c.DoIndicesStats {
-		wg.Go(func() { c.scrapeLocalIndicesStats(ctx, ms) })
-	}
-	wg.Wait()
-
-	return ms
-}
-
-func (c *Collector) scrapeNodesStats(ctx context.Context, ms *esMetrics) {
-	var p string
-	if c.ClusterMode {
-		p = urlPathNodesStats
-	} else {
-		p = urlPathLocalNodeStats
-	}
-
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, p)
+	name, err := c.fetchClusterName(ctx)
 	if err != nil {
-		c.Warning(err)
-		return
+		return fmt.Errorf("get cluster name: %w", err)
 	}
-
-	var stats esNodesStats
-	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &stats); err != nil {
-		c.Warning(err)
-		return
-	}
-
-	ms.NodesStats = &stats
+	c.inventory.setCluster(c.metrics.meter, name)
+	return nil
 }
 
-func (c *Collector) scrapeClusterHealth(ctx context.Context, ms *esMetrics) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathClusterHealth)
-	if err != nil {
-		c.Warning(err)
-		return
-	}
-
-	var health esClusterHealth
-	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &health); err != nil {
-		c.Warning(err)
-		return
-	}
-
-	ms.ClusterHealth = &health
-}
-
-func (c *Collector) scrapeClusterStats(ctx context.Context, ms *esMetrics) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathClusterStats)
-	if err != nil {
-		c.Warning(err)
-		return
-	}
-
-	var stats esClusterStats
-	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &stats); err != nil {
-		c.Warning(err)
-		return
-	}
-
-	ms.ClusterStats = &stats
-}
-
-func (c *Collector) scrapeLocalIndicesStats(ctx context.Context, ms *esMetrics) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathIndicesStats)
-	if err != nil {
-		c.Warning(err)
-		return
-	}
-	req.URL.RawQuery = "local=true&format=json"
-
-	var stats []esIndexStats
-	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &stats); err != nil {
-		c.Warning(err)
-		return
-	}
-
-	ms.LocalIndicesStats = removeSystemIndices(stats)
-}
-
-func (c *Collector) getClusterName(ctx context.Context) (string, error) {
+func (c *Collector) fetchClusterName(ctx context.Context) (string, error) {
 	req, err := web.NewHTTPRequest(ctx, c.RequestConfig)
 	if err != nil {
 		return "", err
 	}
-
 	var info struct {
 		ClusterName string `json:"cluster_name"`
 	}
 	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &info); err != nil {
 		return "", err
 	}
-
 	if info.ClusterName == "" {
 		return "", errors.New("empty cluster name")
 	}
-
 	return info.ClusterName, nil
 }
 
-func convertIndexStoreSizeToBytes(size string) int64 {
-	var num float64
-	switch {
-	case strings.HasSuffix(size, "kb"):
-		num, _ = strconv.ParseFloat(size[:len(size)-2], 64)
-		num *= 1024
-	case strings.HasSuffix(size, "mb"):
-		num, _ = strconv.ParseFloat(size[:len(size)-2], 64)
-		num *= 1024 * 1024
-	case strings.HasSuffix(size, "gb"):
-		num, _ = strconv.ParseFloat(size[:len(size)-2], 64)
-		num *= 1024 * 1024 * 1024
-	case strings.HasSuffix(size, "tb"):
-		num, _ = strconv.ParseFloat(size[:len(size)-2], 64)
-		num *= 1024 * 1024 * 1024 * 1024
-	case strings.HasSuffix(size, "b"):
-		num, _ = strconv.ParseFloat(size[:len(size)-1], 64)
+// fetchStats sends the enabled requests concurrently. Each request owns one field of the result, which stays empty
+// when the request fails, so a partly decoded reply is never written.
+func (c *Collector) fetchStats(ctx context.Context) *esStats {
+	var stats esStats
+	var wg sync.WaitGroup
+	if c.CollectNodeStats {
+		wg.Go(func() { stats.nodes = c.fetchNodeStats(ctx) })
 	}
-	return int64(num)
-}
-
-func strToInt(s string) int64 {
-	v, _ := strconv.Atoi(s)
-	return int64(v)
-}
-
-func removeSystemIndices(indices []esIndexStats) []esIndexStats {
-	return slices.DeleteFunc(indices, func(stats esIndexStats) bool {
-		return strings.HasPrefix(stats.Index, ".")
-	})
-}
-
-func merge(dst, src map[string]int64, prefix string) {
-	for k, v := range src {
-		dst[prefix+"_"+k] = v
+	if c.CollectClusterHealth {
+		wg.Go(func() { stats.clusterHealth = c.fetchClusterHealth(ctx) })
 	}
+	if c.CollectClusterStats {
+		wg.Go(func() { stats.clusterStats = c.fetchClusterStats(ctx) })
+	}
+	if c.collectIndicesStats() {
+		wg.Go(func() { stats.indices = c.fetchIndicesStats(ctx) })
+	}
+	wg.Wait()
+	return &stats
+}
+
+// fetchNodeStats returns the statistics of the local node, or of every node in cluster mode, by node ID.
+func (c *Collector) fetchNodeStats(ctx context.Context) map[string]*esNodeStats {
+	path := urlPathLocalNodeStats
+	if c.ClusterMode {
+		path = urlPathNodesStats
+	}
+	var resp esNodesStats
+	if !c.getJSON(ctx, path, "", &resp) {
+		return nil
+	}
+	maps.DeleteFunc(resp.Nodes, func(_ string, node *esNodeStats) bool { return node == nil })
+	return resp.Nodes
+}
+
+func (c *Collector) fetchClusterHealth(ctx context.Context) *esClusterHealth {
+	var health *esClusterHealth
+	if !c.getJSON(ctx, urlPathClusterHealth, "", &health) {
+		return nil
+	}
+	return health
+}
+
+func (c *Collector) fetchClusterStats(ctx context.Context) *esClusterStats {
+	var stats *esClusterStats
+	if !c.getJSON(ctx, urlPathClusterStats, "", &stats) {
+		return nil
+	}
+	return stats
+}
+
+// fetchIndicesStats returns the statistics of the indices, without those whose names start with a dot: system and
+// internal indices, and the backing indices of data streams.
+func (c *Collector) fetchIndicesStats(ctx context.Context) []esIndexStats {
+	var indices []esIndexStats
+	if !c.getJSON(ctx, urlPathIndicesStats, indicesStatsQuery, &indices) {
+		return nil
+	}
+	return slices.DeleteFunc(indices, func(idx esIndexStats) bool { return strings.HasPrefix(idx.Index, ".") })
+}
+
+// getJSON decodes the reply to a GET of path into dst and reports whether the request succeeded. Failures are logged
+// once an hour per path, except those of a cancelled poll.
+func (c *Collector) getJSON(ctx context.Context, path, rawQuery string, dst any) bool {
+	err := c.requestJSON(ctx, path, rawQuery, dst)
+	if err != nil && ctx.Err() == nil {
+		c.Limit("elasticsearch:"+path, 1, time.Hour).Warningf("request %s: %v", path, err)
+	}
+	return err == nil
+}
+
+// requestJSON sends a GET of path, relative to the job URL. A nonempty rawQuery replaces the query of the job URL.
+func (c *Collector) requestJSON(ctx context.Context, path, rawQuery string, dst any) error {
+	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, path)
+	if err != nil {
+		return err
+	}
+	if rawQuery != "" {
+		req.URL.RawQuery = rawQuery
+	}
+	return web.DoHTTP(c.httpClient).RequestJSON(req, dst)
 }
