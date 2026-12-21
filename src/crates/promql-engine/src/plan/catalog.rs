@@ -9,7 +9,7 @@ use crate::{
     plan::rules::{EvaluationError, EvaluationOptions},
     storage::{
         Control, QueryProvider, ResourceOwner, ResourcePolicy, SelectionRequest, Series,
-        SeriesSelection, StorageError, matches_checked, validate_labels_checked,
+        SeriesSelection, StorageError, matches_checked,
     },
 };
 use std::cell::{Cell, OnceCell, RefCell};
@@ -304,11 +304,9 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
                     }
                     let result = value
                         .value
-                        .label_views_checked(account, control)
-                        .map_err(StorageError::from)
+                        .accept_labels(account, control)
                         .map_err(EvaluationError::from)
                         .and_then(|labels| {
-                            validate_labels_checked(&labels, account, control)?;
                             if let Some(matchers) = matchers {
                                 matches_checked(&labels, matchers, Some(account), control)
                                     .map_err(EvaluationError::from)

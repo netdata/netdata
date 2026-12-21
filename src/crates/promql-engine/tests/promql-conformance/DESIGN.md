@@ -143,8 +143,9 @@ of the repository.
 ### Grouping labels
 
 - **Rule.** Aggregation grouping keeps a label when `by` names it, or when `without` does not name it; `without`
-  always drops `__name__`, and `by` keeps it only when named. A grouping key keeps raw empty values and the source
-  order of its labels.
+  always drops `__name__`, and `by` keeps it only when named. A grouping key keeps the source order of its labels.
+  Its code keeps an empty value too, but no query gives it one: an input series has none (see
+  [What the provider decides](#what-the-provider-decides)), and label functions delete a label they set to "".
 - **Code.** One predicate, `keep_name` (`model/label_sets.rs`), serves grouping in place and the copied keys of
   groups that own their key (`copy_group_key`, `plan/descriptors.rs`), so the two cannot differ.
 - **Pinned by** `grouping_keeps_raw_empty_keys` and
@@ -262,6 +263,14 @@ of the repository.
 - The same-input contract covers the samples the provider delivers. What those samples are (retained values,
   tiers, counter reconstruction, metric names and labels) is the provider's decision. Retained-data approximation
   belongs to the provider, never to the engine. Not pinned by a test.
+- **A label with an empty value is no label.** The engine drops such labels from each series a provider delivers,
+  for evaluation and for metadata discovery, as Prometheus's storage does on append (`tsdb/head_append.go`,
+  `getOrCreate`). It first validates the labels as they were delivered, so an empty value hides no unsorted,
+  repeated, empty or too long name. A provider MUST NOT deliver two series that differ only in such labels.
+  - **Code.** `ObservedSeries::accept_labels` (`storage/observed.rs`): the first read of every series' labels, and
+    the only place that holds the rule.
+  - **Pinned by** `a_label_with_an_empty_value_is_no_label`,
+    `metadata_discovery_drops_labels_with_an_empty_value` and the case list `empty_label`.
 - For the Agent's provider these decisions are in [its integration design](../../../../web/api/promql/DESIGN.md):
   exact and underscore names, the `netdata_*` labels, counter pages, paged dbengine reads and their accounting.
 

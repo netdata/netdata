@@ -61,11 +61,18 @@ func (*seriesSet) Warnings() annotations.Annotations { return nil }
 
 type Source struct{ Dataset }
 
+// stored returns the labels under which a TSDB holds the series: appending drops labels with an empty value
+// (tsdb/head_append.go, getOrCreate).
+func (s Series) stored() (labels.Labels, error) {
+	ls, err := s.Labels.Decode()
+	return ls.WithoutEmpty(), err
+}
+
 func (q Source) Querier(mint, maxt int64) (storage.Querier, error) {
 	return &storage.MockQuerier{SelectMockFunction: func(sorted bool, _ *storage.SelectHints, ms ...*labels.Matcher) storage.SeriesSet {
 		out := []storage.Series{}
 		for _, s := range q.Series {
-			ls, err := s.Labels.Decode()
+			ls, err := s.stored()
 			if err != nil {
 				panic(err)
 			}

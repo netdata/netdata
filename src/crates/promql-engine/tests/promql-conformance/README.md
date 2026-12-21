@@ -430,7 +430,6 @@ The classes, in short. The description in the file is the full text.
 |---|---|
 | `E3` | Label sets built to share one 64-bit hash. |
 | `E4` | A failed selection in a function's matrix argument after an earlier argument warned: Prometheus also returns that warning. |
-| `N4` | An input label with an empty value. |
 | `N5` | The position in the expression that a warning names. |
 | `N8` | Two errors in one query (storage faults, equal label sets, a parenthesized raw matrix in a range query): both fail, but with different errors. |
 | `N11` | The order of the groups of an aggregation over several steps, when a series has no point on the grid. |
@@ -438,8 +437,8 @@ The classes, in short. The description in the file is the full text.
 | `R` | Prometheus's own answer changes from run to run. These cases are not part of the verdict. |
 
 The `E` and `N` classes are engine differences of one kind: the letter and the number only identify a class, and
-there is no `E1`, `E2`, `E5`, `N1`, `N2`, `N3`, `N6`, `N7`, `N9` or `N10`. They wait for a fix in the engine. Class `F` is a limit of
-the harness: its faults are keyed to the storage calls of Prometheus. Class `R` comes from Prometheus.
+there is no `E1`, `E2`, `E5`, `N1`, `N2`, `N3`, `N4`, `N6`, `N7`, `N9` or `N10`. They wait for a fix in the engine. Class `F` is a
+limit of the harness: its faults are keyed to the storage calls of Prometheus. Class `R` comes from Prometheus.
 
 The `statistics` record has no class now: every compared total is equal to the total of Prometheus. As for the
 answer classes, the letter and the number only identify a class. The names `S1` and `S2` were used before. Do not
@@ -497,7 +496,7 @@ case lists send it to the query helper. `oracle/wire/types.go` defines it; `orac
 | `request.subquery_step_ms` | Optional: the step of a subquery without one. 0 or absent means 1 minute. |
 | `request.delayed_name_removal` | Optional. Absent means the profile's setting: on for `upstream-tests`, off for `server-default`. |
 | `dataset.schema_version` | `1`. |
-| `dataset.series` | A list of series, each with `labels` (a list of `{name, value}`, both base64) and `points`. Two series must not have the same labels. |
+| `dataset.series` | A list of series, each with `labels` (a list of `{name, value}`, both base64) and `points`. A label may have an empty value; the oracle then drops it, as a TSDB does on append. Without such labels, two series must not have the same labels. |
 | point | `time_ms`, `kind` (`float`, `histogram` or `float_histogram`) and one payload of that kind. The times of a series increase strictly. |
 | `float` | 16 hexadecimal digits: the bits of the binary64 value. |
 | `faults` | Storage faults, keyed by selector name, or by `name/<value of label z>` for one series; `caseFault` in `oracle/cases.go` lists the fields. |

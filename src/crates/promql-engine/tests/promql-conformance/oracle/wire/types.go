@@ -169,10 +169,11 @@ func (d Dataset) Validate() error {
 	}
 	seen := map[string]bool{}
 	for _, s := range d.Series {
-		ls, err := s.Labels.Decode()
+		ls, err := s.stored()
 		if err != nil {
 			return err
 		}
+		// Two series that differ only in empty labels are one series of a TSDB.
 		key := string(ls.Bytes(nil))
 		if seen[key] {
 			return fmt.Errorf("duplicate input labelset")

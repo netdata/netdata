@@ -7598,84 +7598,92 @@ fn raw_count_and_group_empty_and_disappearing_membership() {
 
 #[test]
 fn publication_group_keys_preserve_the_name_mode_and_point_overlap() {
-    // engine.go:1645-1667 groups before builder cleanup. An empty label and a missing
-    // label can produce distinct groups with identical output labels. Only delayed
-    // cleanup merges disjoint series or rejects their overlap (4316-4328, 4345-4396).
+    // Grouping by a name whose removal is delayed gives distinct groups with identical output labels
+    // (engine.go:1645-1667). Cleanup then merges disjoint series or rejects their overlap (4316-4328, 4345-4396).
+    // Without the delay the map's own output is merged or rejected, with the same answer.
     let control = Control::default();
     let engine = Engine::default();
     for operator in ["count", "group"] {
-        for delayed in [false, true] {
-            let expression = format!("{operator} by(job,instance)(counter_total)");
-            let options = EngineOptions {
-                delayed_name_removal: delayed,
-                lookback_ms: 1000,
-                ..EngineOptions::default()
-            };
-            let query = engine
-                .compile(expression.as_bytes(), options, &control)
-                .unwrap();
-            for disjoint in [false, true] {
-                let mut provider = FixtureProvider::new(1, 1, 2);
-                provider.series[0]
-                    .labels
-                    .retain(|(name, _)| name != b"instance");
-                provider.series[1]
-                    .labels
-                    .iter_mut()
-                    .find(|(name, _)| name == b"instance")
-                    .expect("instance label")
-                    .1
-                    .clear();
-                if disjoint {
-                    provider.series[1].source.sample = |_| Sample {
-                        time_ms: 4000,
-                        start_time_ms: 0,
-                        value: SampleValue::Float(1.0),
-                    };
-                }
-                let request = if disjoint {
-                    range(1000, 4000, 1000)
-                } else {
-                    QueryRequest::Instant { time_ms: 1000 }
+        for (operand, mapped) in [("", false), ("+0", true)] {
+            for delayed in [false, true] {
+                let expression =
+                    format!("{operator} by(__name__,job)({{__name__=~\"a|b\"}}{operand})");
+                let options = EngineOptions {
+                    delayed_name_removal: delayed,
+                    lookback_ms: 1000,
+                    ..EngineOptions::default()
                 };
-                let report = query.collect_reported(&provider, request, &control);
-                if delayed && !disjoint {
-                    assert!(matches!(
-                        report.result,
-                        Err(ExecutionError::Evaluation(EvaluationError::Invalid(
-                            "vector cannot contain metrics with the same labelset"
-                        )))
-                    ));
-                } else {
-                    let result = report.result.unwrap();
-                    assert_eq!(
-                        result.series.len(),
-                        if delayed { 1 } else { 2 },
-                        "{expression}, {delayed}, {disjoint}"
-                    );
-                    for series in &result.series {
-                        assert_eq!(series.labels.0.len(), 1);
-                        assert_eq!(&*series.labels.0[0].name, b"job");
-                        assert_eq!(&*series.labels.0[0].value, b"worker");
+                let query = engine
+                    .compile(expression.as_bytes(), options, &control)
+                    .unwrap();
+                for disjoint in [false, true] {
+                    let mut provider = FixtureProvider::new(1, 1, 2);
+                    for (series, name) in provider.series.iter_mut().zip([b"a", b"b"]) {
+                        series.labels = vec![
+                            (b"__name__".to_vec(), name.to_vec()),
+                            (b"job".to_vec(), b"worker".to_vec()),
+                        ];
                     }
-                    let points: Vec<_> = result.series.iter().flat_map(floats).collect();
-                    assert_eq!(
-                        points,
-                        [
-                            (1000, 1f64.to_bits()),
-                            (if disjoint { 4000 } else { 1000 }, 1f64.to_bits())
-                        ]
-                    );
-                    assert_eq!(
-                        report
-                            .observations
-                            .statistics
-                            .samples
-                            .total_queryable_samples,
-                        2
-                    );
+                    if disjoint {
+                        provider.series[1].source.sample = |_| Sample {
+                            time_ms: 4000,
+                            start_time_ms: 0,
+                            value: SampleValue::Float(1.0),
+                        };
+                    }
+                    let request = if disjoint {
+                        range(1000, 4000, 1000)
+                    } else {
+                        QueryRequest::Instant { time_ms: 1000 }
+                    };
+                    let report = query.collect_reported(&provider, request, &control);
+                    if mapped && !disjoint {
+                        assert!(matches!(
+                            report.result,
+                            Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+                                "vector cannot contain metrics with the same labelset"
+                            )))
+                        ));
+                    } else {
+                        let result = report.result.unwrap();
+                        let labels: Vec<Vec<_>> = result
+                            .series
+                            .iter()
+                            .map(|series| {
+                                let labels = series.labels.0.iter();
+                                labels.map(|label| (&*label.name, &*label.value)).collect()
+                            })
+                            .collect();
+                        let job = (&b"job"[..], &b"worker"[..]);
+                        let named = |name| vec![(&b"__name__"[..], name), job];
+                        assert_eq!(
+                            labels,
+                            if mapped {
+                                vec![vec![job]]
+                            } else {
+                                vec![named(&b"a"[..]), named(&b"b"[..])]
+                            },
+                            "{expression}, {delayed}, {disjoint}"
+                        );
+                        let points: Vec<_> = result.series.iter().flat_map(floats).collect();
+                        assert_eq!(
+                            points,
+                            [
+                                (1000, 1f64.to_bits()),
+                                (if disjoint { 4000 } else { 1000 }, 1f64.to_bits())
+                            ]
+                        );
+                        assert_eq!(
+                            report
+                                .observations
+                                .statistics
+                                .samples
+                                .total_queryable_samples,
+                            2
+                        );
+                    }
+                    provider.assert_closed();
                 }
-                provider.assert_closed();
             }
         }
     }

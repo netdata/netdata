@@ -168,7 +168,8 @@ def derived_kind_cases():
         "native-then-float": [
             series(labels, [(time, value, "histogram" if time < 8000 else "float") for time, value, _ in dense])
         ],
-        "aliases": [series(labels, dense), series(labels | {"empty": ""}, dense)],
+        # Equal points in one job. Storage drops the empty label; without "id" the two would be one series.
+        "empty-label": [series(labels, dense), series(labels | {"empty": "", "id": "2"}, dense)],
         "plural-late": [series(labels, dense), series(labels | {"job": "two"}, dense[8:])],
         "negative-clock": [series(labels, [(time - 20000, value, kind) for time, value, kind in dense])],
     }

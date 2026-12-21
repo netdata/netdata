@@ -8,7 +8,7 @@ use crate::{
     storage::observed::ObservedQuery,
     storage::{
         Provider, QueryProvider, SelectionHints, SelectionRequest, Series, SeriesSelection,
-        TimeBounds, matches_checked, validate_labels_checked,
+        TimeBounds, matches_checked,
     },
 };
 
@@ -61,8 +61,7 @@ fn enumerate(
                 account.provider_call();
                 match selected.next(control) {
                     Ok(Some(series)) => {
-                        let labels = series.label_views_checked(account, control)?;
-                        validate_labels_checked(&labels, account, control)?;
+                        let labels = series.accept_labels(account, control)?;
                         if !matches_checked(&labels, matchers, Some(account), control)? {
                             continue;
                         }

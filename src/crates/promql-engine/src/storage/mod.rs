@@ -556,7 +556,8 @@ pub trait Series {
     type Vector<'a>: VectorCursor
     where
         Self: 'a;
-    /// Label names are unique and sorted by raw bytes until this handle is released.
+    /// Label names are unique and sorted by raw bytes until this handle is released. A provider may deliver a label
+    /// with an empty value; `accept_labels` drops it.
     fn label_count(&self) -> usize;
     fn label(&self, index: usize) -> LabelRef<'_>;
     /// Already resident descriptors in label order. Walking them must not call the
@@ -578,6 +579,17 @@ pub trait Series {
         }
         control.check()?;
         Ok(views)
+    }
+    /// The first walk of a series' labels: validates them as the provider delivered them and returns the ones the
+    /// engine uses. Evaluation and discovery accept a series before they read its labels in any other way.
+    fn accept_labels<'a>(
+        &'a self,
+        account: &QueryAccounting,
+        control: &Control,
+    ) -> Result<crate::base::accounting::AccountedVec<LabelRef<'a>>, StorageError> {
+        let labels = self.label_views_checked(account, control)?;
+        validate_labels_checked(&labels, account, control)?;
+        Ok(labels)
     }
     fn resources(&self) -> ProviderResources;
     /// Open the bounded-point cursor that the series readers use.

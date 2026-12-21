@@ -600,6 +600,8 @@ static inline double netdata_promql_double_from_bits(uint64_t bits) {
  * independently of selection_close. Successful selection_next transfers a retained series.
  * Each materialized label name/value is less than 16777216 bytes; this explicitly excludes
  * the pinned stringlabels encoder's broken equality boundary. Total labelset bytes are not capped.
+ * A label with an empty value is no label: after validation Rust drops it, for execution and for discovery, as
+ * Prometheus's storage does. A provider may send such labels, but must not send two series that differ only in them.
  * Terminal diagnostics are returned only with END/error and live until selection_close.
  * Each cursor owns inclusive [from,to] anchors and strictly increasing samples. next(until_ms) returns
  * POINT only for a stored point at or before until_ms, consuming it as the new to. BEFORE_NEXT is interior-empty:

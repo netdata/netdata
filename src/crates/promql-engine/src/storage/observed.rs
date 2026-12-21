@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Reconcile owner snapshots at callbacks and releases without inventing transfer peaks.
 use crate::{
-    base::accounting::{AllocationContext, MemoryKind, QueryAccounting},
+    base::accounting::{
+        AccountedBox, AccountedVec, AllocationContext, MemoryKind, QueryAccounting,
+    },
     base::shared::Strong,
     storage::*,
 };
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 
 pub(crate) struct ObservedQuery<Q: QueryProvider> {
     value: Q,
@@ -86,6 +88,8 @@ pub(crate) struct ObservedSelection<'a, Q: QueryProvider, S> {
 }
 pub(crate) struct ObservedSeries<'a, Q: QueryProvider, S, P: SeriesSelection> {
     value: Option<S>,
+    /// The positions of the provider's labels that have a value, when some label has none (`accept_labels`).
+    kept: OnceCell<AccountedBox<AccountedVec<usize>>>,
     lease: RefCell<ResourceLease>,
     query: &'a ObservedQuery<Q>,
     parent: Strong<SelectionOwner<P>>,
@@ -212,6 +216,7 @@ impl<'a, Q: QueryProvider, S: SeriesSelection + 'a> SeriesSelection
                 let resources = value.resources();
                 let series = ObservedSeries {
                     value: Some(value),
+                    kept: OnceCell::new(),
                     lease: RefCell::new(ResourceLease::new(
                         &self.query.account,
                         ProviderResources::default(),
@@ -312,17 +317,61 @@ impl<'q, Q: QueryProvider, S: Series, P: SeriesSelection> Series for ObservedSer
     fn resources(&self) -> ProviderResources {
         ProviderResources::default()
     }
+    /// Every series of an evaluation or a discovery is accepted here, so this is the one place that drops labels
+    /// with an empty value. Prometheus's storage does so when it appends (tsdb/head_append.go, getOrCreate).
+    fn accept_labels<'a>(
+        &'a self,
+        account: &QueryAccounting,
+        control: &Control,
+    ) -> Result<AccountedVec<LabelRef<'a>>, StorageError> {
+        let labels = self.label_views_checked(account, control)?;
+        validate_labels_checked(&labels, account, control)?;
+        let mut stride = ControlStride::new(control);
+        let mut position = 0;
+        while labels
+            .get(position)
+            .is_some_and(|label| !label.value.is_empty())
+        {
+            stride.tick()?;
+            position += 1;
+        }
+        if position == labels.len() {
+            return Ok(labels);
+        }
+        let context = AllocationContext::new(account, MemoryKind::Workspace);
+        let mut kept = AccountedVec::new(account, MemoryKind::Workspace);
+        let mut views = AccountedVec::new(account, MemoryKind::Workspace);
+        for (position, &label) in labels.iter().enumerate() {
+            stride.tick()?;
+            if !label.value.is_empty() {
+                kept.push(position);
+                views.push(label);
+            }
+        }
+        assert!(
+            self.kept.set(AccountedBox::new(kept, &context)).is_ok(),
+            "accepted labels all have a value"
+        );
+        Ok(views)
+    }
     fn label_count(&self) -> usize {
+        if let Some(kept) = self.kept.get() {
+            return kept.len();
+        }
         let count = self.value.as_ref().expect("live series").label_count();
         self.observe();
         count
     }
     fn label(&self, index: usize) -> LabelRef<'_> {
+        let index = self.kept.get().map_or(index, |kept| kept[index]);
         let label = self.value.as_ref().expect("live series").label(index);
         self.observe();
         label
     }
     fn borrowed_labels(&self) -> Option<LabelsRef<'_>> {
+        if self.kept.get().is_some() {
+            return None;
+        }
         let labels = self
             .value
             .as_ref()

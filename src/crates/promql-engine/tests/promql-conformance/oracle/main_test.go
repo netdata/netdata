@@ -189,9 +189,31 @@ func TestRejectsAmbiguousInput(t *testing.T) {
 	if d.Validate() == nil {
 		t.Fatal("duplicate labelset accepted")
 	}
+	// Without its empty label the second series is the first one again.
+	d.Series[1].Labels = append(d.Series[0].Labels[:2:2], labelset{{[]byte("zone"), nil}}...)
+	if d.Validate() == nil {
+		t.Fatal("labelsets that differ only in an empty label accepted")
+	}
 	f := binary64(0)
 	if json.Unmarshal([]byte(`"NaN"`), &f) == nil {
 		t.Fatal("lossy float input accepted")
+	}
+}
+func TestStorageDropsLabelsWithAnEmptyValue(t *testing.T) {
+	d := fixture("m", floatPoint(0, 1))
+	want := d.Series[0].Labels
+	d.Series[0].Labels = append(want[:2:2], labelset{{[]byte("zone"), nil}}...)
+	if err := d.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for q, rows := range map[string]int{"m": 1, `m{zone=""}`: 1, `m{zone!=""}`: 0} {
+		r := evaluate(d, instant(q, 0))
+		if r.Error != nil || len(r.Rows) != rows {
+			t.Fatalf("%s: %+v, want %d rows", q, r, rows)
+		}
+		if rows == 1 && !reflect.DeepEqual(r.Rows[0].Labels, want) {
+			t.Fatalf("%s: labels %v, want %v", q, r.Rows[0].Labels, want)
+		}
 	}
 }
 func TestDelayedNameRemovalFollowsRequest(t *testing.T) {

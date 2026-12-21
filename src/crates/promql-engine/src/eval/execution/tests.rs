@@ -15282,61 +15282,64 @@ fn histogram_hash_aliases_preserve_call_and_publication_boundaries() {
 }
 
 #[test]
-fn empty_group_keys_remain_distinct_until_source_label_projection() {
+fn a_label_with_an_empty_value_is_no_label() {
+    let label = |name: &[u8], value: &[u8]| (name.to_vec(), value.to_vec());
     let mut provider = FixtureProvider::new(1, 1, 2);
     provider.series[0].labels = vec![
-        (b"__name__".to_vec(), b"m".to_vec()),
-        (b"job".to_vec(), vec![]),
+        label(b"__name__", b"m"),
+        label(b"id", b"1"),
+        label(b"job", b""),
     ];
-    provider.series[1].labels = vec![(b"__name__".to_vec(), b"m".to_vec())];
+    provider.series[1].labels = vec![label(b"__name__", b"m"), label(b"id", b"2")];
     provider.series[1].source.sample = second_value;
     let engine = Engine::default();
     let control = Control::default();
+    let collect = |provider: &FixtureProvider, expression: &[u8], delayed| {
+        let query = engine
+            .compile(expression, options(delayed), &control)
+            .unwrap();
+        query
+            .collect(provider, QueryRequest::Instant { time_ms: 1000 }, &control)
+            .map(|(result, _)| {
+                let rows = result.series.iter().map(|row| {
+                    let labels = row.labels.0.iter();
+                    let labels = labels.map(|label| (label.name.to_vec(), label.value.to_vec()));
+                    (labels.collect::<Vec<_>>(), float_bits(&row.points[0]))
+                });
+                rows.collect::<Vec<_>>()
+            })
+    };
+    let both = vec![
+        (provider.series[0].labels[..2].to_vec(), 1.0f64.to_bits()),
+        (provider.series[1].labels.clone(), 2.0f64.to_bits()),
+    ];
+    let one_group = vec![(vec![], 3.0f64.to_bits())];
     for delayed in [false, true] {
-        for request in [
-            QueryRequest::Instant { time_ms: 1000 },
-            QueryRequest::Range {
-                start_ms: 1000,
-                end_ms: 1000,
-                step_ms: 1000,
-            },
-            QueryRequest::Range {
-                start_ms: 1000,
-                end_ms: 3000,
-                step_ms: 1000,
-            },
+        for (expression, expected) in [
+            (&b"m"[..], &both),
+            (b"m{job=\"\"}", &both),
+            (b"m{job!=\"\"}", &vec![]),
+            (b"sum by(job)(m)", &one_group),
+            (b"sum without(id)(m)", &one_group),
         ] {
-            for (expression, duplicate, bits) in [
-                (
-                    &b"sum by(job)(m)"[..],
-                    delayed,
-                    vec![1.0f64.to_bits(), 2.0f64.to_bits()],
-                ),
-                (&b"sum(sum by(job)(m))"[..], false, vec![3.0f64.to_bits()]),
-                (&b"sum by(job)(m)+0"[..], true, vec![]),
-                (&b"-sum by(job)(m)"[..], true, vec![]),
-            ] {
-                let query = engine
-                    .compile(expression, options(delayed), &control)
-                    .unwrap();
-                let result = query.collect(&provider, request, &control);
-                if duplicate {
-                    assert!(is_duplicate(&result.unwrap_err()));
-                } else {
-                    let (result, _) = result.unwrap();
-                    assert_eq!(result.series.len(), bits.len());
-                    assert_eq!(
-                        result
-                            .series
-                            .iter()
-                            .map(|row| float_bits(&row.points[0]))
-                            .collect::<Vec<_>>(),
-                        bits
-                    );
-                    assert!(result.series.iter().all(|row| row.labels.0.is_empty()));
-                }
-            }
+            assert_eq!(&collect(&provider, expression, delayed).unwrap(), expected);
         }
+    }
+    // The provider's labels are validated as it delivered them: an empty value hides no broken rule.
+    for (name, message) in [
+        (&b""[..], "empty label name"),
+        (b"id", "label names are not unique and sorted"),
+    ] {
+        let mut broken = FixtureProvider::new(1, 1, 1);
+        broken.series[0].labels = vec![label(b"__name__", b"m"), label(b"id", b"1")];
+        let position = if name.is_empty() { 0 } else { 2 };
+        broken.series[0].labels.insert(position, label(name, b""));
+        assert!(matches!(
+            collect(&broken, b"m", false),
+            Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Invalid(actual))))
+                if actual == message
+        ));
+        broken.assert_closed();
     }
     provider.assert_closed();
 }
@@ -18159,7 +18162,6 @@ fn mapped_ranges_keep_nested_map_materialization_on_the_owned_path() {
                         row.labels.extend([
                             (b"__type__".to_vec(), b"counter".to_vec()),
                             (b"__unit__".to_vec(), b"raw".to_vec()),
-                            (b"empty".to_vec(), Vec::new()),
                         ]);
                         row.labels.sort_by(|left, right| left.0.cmp(&right.0));
                     }
@@ -18228,7 +18230,6 @@ fn mapped_ranges_borrow_complete_labels_with_child_metadata_projection() {
                         row.labels.extend([
                             (b"__type__".to_vec(), b"counter".to_vec()),
                             (b"__unit__".to_vec(), b"KiB".to_vec()),
-                            (b"empty".to_vec(), Vec::new()),
                         ]);
                         row.labels.sort_by(|left, right| left.0.cmp(&right.0));
                     }
@@ -18267,16 +18268,11 @@ fn mapped_ranges_borrow_complete_labels_with_child_metadata_projection() {
                             .collect::<Vec<_>>();
                         assert_eq!(
                             labels.iter().map(|(key, _)| *key).collect::<Vec<_>>(),
-                            [
-                                b"empty".as_slice(),
-                                b"instance".as_slice(),
-                                b"member".as_slice()
-                            ]
+                            [b"instance".as_slice(), b"member".as_slice()]
                         );
-                        assert_eq!(labels[0].1, b"");
-                        assert!(matches!(labels[1].1, b"g0000" | b"g0001"));
-                        assert!(matches!(labels[2].1, b"0" | b"1"));
-                        let scale = if labels[1].1 == b"g0000" { 1.0 } else { 2.0 };
+                        assert!(matches!(labels[0].1, b"g0000" | b"g0001"));
+                        assert!(matches!(labels[1].1, b"0" | b"1"));
+                        let scale = if labels[0].1 == b"g0000" { 1.0 } else { 2.0 };
                         let expected = (3..=5)
                             .filter_map(|time| {
                                 let value = scale
@@ -18361,7 +18357,6 @@ fn mapped_reducers_borrow_labels_with_independent_values_and_membership() {
                             row.labels.extend([
                                 (b"__type__".to_vec(), b"gauge".to_vec()),
                                 (b"__unit__".to_vec(), b"KiB".to_vec()),
-                                (b"empty".to_vec(), Vec::new()),
                             ]);
                             row.labels.sort_by(|a, b| a.0.cmp(&b.0));
                         }
@@ -18420,7 +18415,6 @@ fn mapped_reducers_borrow_labels_with_independent_values_and_membership() {
                                     format!("g{group:04}").into_bytes(),
                                 )];
                                 if !aggregate {
-                                    labels.insert(0, (b"empty".to_vec(), Vec::new()));
                                     labels.push((
                                         b"member".to_vec(),
                                         member.to_string().into_bytes(),
@@ -18829,7 +18823,6 @@ fn comparison_maps_borrow_complete_labels_with_exact_membership_and_metadata() {
                                 row.labels.extend([
                                     (b"__type__".to_vec(), b"gauge".to_vec()),
                                     (b"__unit__".to_vec(), b"KiB".to_vec()),
-                                    (b"empty".to_vec(), Vec::new()),
                                 ]);
                                 row.labels.sort_by(|left, right| left.0.cmp(&right.0));
                             }
@@ -18853,7 +18846,6 @@ fn comparison_maps_borrow_complete_labels_with_exact_membership_and_metadata() {
                             for (index, row) in result.series.iter().enumerate() {
                                 let identity = index.to_string();
                                 let mut labels = vec![
-                                    (b"empty".as_slice(), b"".as_slice()),
                                     (b"instance".as_slice(), identity.as_bytes()),
                                     (b"job".as_slice(), b"worker".as_slice()),
                                 ];

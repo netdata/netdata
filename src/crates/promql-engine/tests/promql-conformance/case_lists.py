@@ -196,6 +196,7 @@ ROWS = [
         "dense_compaction_cases": (("dense_compaction_cases", "dense_compaction_performance_cases"), 332),
         "descriptor_hash_cases": (("descriptor_hash_cases", "descriptor_hash_performance_cases"), 192),
         "direct_rate_family_label_cases": (("cases",), 3870),
+        "empty_label_cases": (("empty_label_cases",), 196),
         "empty_merge_guard_cases": (("empty_merge_guard_cases",), 80),
         "fixed_ranking_cases": (("cases",), 464),
         "float_map_label_borrow_cases": (("cases",), 904),

@@ -280,6 +280,64 @@ fn metadata_discovery_streams_selector_union_without_cursor_calls_and_retains_bo
 }
 
 #[test]
+fn metadata_discovery_drops_labels_with_an_empty_value() {
+    for (source, found) in [
+        (None, true),
+        (Some(&b"m"[..]), true),
+        (Some(br#"{__name__="m",zone=""}"#), true),
+        (Some(br#"{zone!=""}"#), false),
+        (Some(br#"{zone=~".+"}"#), false),
+    ] {
+        unsafe {
+            let engine = engine();
+            let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
+            let selector = source.map(|source| selector(engine, source));
+            let raw: Vec<_> = selector.iter().map(|value| value.cast_const()).collect();
+            let mut fixture = Fixture::new();
+            assert_eq!(checked::bytes(fixture.labels[1].name).unwrap(), b"zone");
+            fixture.labels[1].value = types::Bytes::of(b"");
+            let mut expected: Vec<_> = fixture
+                .labels
+                .iter()
+                .map(|label| {
+                    (
+                        checked::bytes(label.name).unwrap().to_vec(),
+                        checked::bytes(label.value).unwrap().to_vec(),
+                    )
+                })
+                .collect();
+            expected.remove(1);
+            let table = provider(&mut fixture);
+            let mut output = Rows::default();
+            let sink = output.table();
+            let mut report = ptr::null_mut();
+            assert_eq!(
+                netdata_promql_discover(
+                    engine,
+                    &table,
+                    BOUNDS,
+                    raw.as_ptr(),
+                    raw.len() as u64,
+                    ptr::null(),
+                    &sink,
+                    &mut report
+                ),
+                types::OK
+            );
+            let rows = output.rows.borrow().clone();
+            assert_eq!(rows, if found { vec![expected] } else { vec![] });
+            if let Some(selector) = selector {
+                assert_eq!(netdata_promql_selector_release(selector), types::OK);
+            }
+            assert_eq!(netdata_promql_report_release(report), types::OK);
+            assert_eq!(netdata_promql_engine_release(engine), types::OK);
+            output.release_body();
+            account.snapshot().assert_memory_released();
+        }
+    }
+}
+
+#[test]
 fn metadata_early_stop_closes_current_series_and_does_not_turn_into_cancellation() {
     unsafe {
         let engine = engine();
