@@ -137,7 +137,7 @@ With the port closed, members cannot see each other: each shows its peers as fai
 
 #### Edit the group file on Windows
 
-On Windows, open the [bundled MSYS2 shell](https://github.com/netdata/netdata/blob/master/packaging/windows/WINDOWS_INSTALLER.md#editing-configuration-files) as administrator. Run `cd /etc/netdata`, then `./edit-config ha/group.conf` without `sudo`. Use a Windows drive path for the key as shown in the two-member example.
+On Windows, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\Netdata\usr\libexec\netdata\edit-config.ps1" ha/group.conf`. It asks for administrator approval and copies the stock file the first time. See [Working with Netdata on Windows](https://github.com/netdata/netdata/blob/master/packaging/windows/WINDOWS_INSTALLER.md#working-with-netdata-on-windows). Use a Windows drive path for the key as shown in the two-member example.
 
 
 
