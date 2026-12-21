@@ -211,7 +211,7 @@ another takes over when that Agent stops. Configure the same job on every Agent 
 The Agents treat jobs as the same when they have the same identity. A job whose `vnode` option names a virtual node is
 shared with that node: set `ha` on the virtual node instead. A job that creates its own node sets `ha` itself.
 `name` sets the identity yourself. Otherwise:
-A job is identified by the host and port of `url`. If `url` holds a secret reference, such as `${env+urienc:SUPERVISOR_PASSWORD}`, a job for a remote Supervisor is identified by its name instead.
+A job is identified by the host and port of `url`.
 
 
 A target on the Agent's own host (`localhost`, a loopback address or a Unix socket) is a different service on every

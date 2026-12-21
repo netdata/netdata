@@ -477,7 +477,7 @@ curl -w '%{time_total}\n' http://127.0.0.1:8108/health
 If it succeeds but slowly, increase `timeout`. If it never finishes, check the address and the firewall.
 
 
-#### request health: error on HTTP request to '`url`/health': Get "`url`/health": dial tcp: lookup `host`: no such host
+#### request health: error on HTTP request to '`url`/health': Get "`url`/health": dial tcp: lookup `host` on `resolver`: no such host
 
 **Cause**
 

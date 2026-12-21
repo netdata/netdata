@@ -526,7 +526,7 @@ NGINX closed the connection without an answer. The server block that received th
 Follow the steps under Prerequisites. The status page then has its own port, where the rules of your sites do not apply. Set `url` to the new address, and then restart Netdata.
 
 
-#### error on HTTP request to '`url`': Get "`url`": dial tcp: lookup `host`: no such host
+#### error on HTTP request to '`url`': Get "`url`": dial tcp: lookup `host` on `resolver`: no such host
 
 **Cause**
 
