@@ -1,8 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Kernel tests read one window of one series through the evaluator's streaming reader.
+//! A test driver for range kernels: one window of one series, read through the evaluator's
+//! streaming reader and fed to the kernel's own `receive` and `finish_pass`.
+//!
+//! What it pins: the kernel's values, annotations and errors, the number of passes the kernel
+//! asks for, and what the kernel itself owns (its sample leases and workspace, and their release).
+//!
+//! It is not the evaluator, so it pins no figure of the product's own sequence:
+//! - it credits no `samples_read` (the evaluator credits each forward member through its `Row`);
+//! - it opens one cursor per call, has no moving window and releases nothing before the end, so the
+//!   cursor counts and the pages it holds (`BorrowedView`, `ProviderHeld`, `SharedCacheReference`)
+//!   are its own;
+//! - the forward read is the kernel's first pass, while the evaluator reads the window forward and
+//!   then replays it for every pass, so `samples_fetched` differs;
+//! - the reader's `advance_to` and `replay` are test wrappers over the production `next_until` and
+//!   `window_row`, and pages come from the test storage's `PageVector` bridge.
+//!
+//! Its error order is the evaluator's: during the forward read a kernel error is kept, the kernel
+//! receives nothing more, and the read finishes, so a later reader or provider error wins; a replay
+//! pass stops at the first kernel error.
+//!
+//! Figures of the product belong in tests through `Engine` (`eval/execution/query/tests`).
 use crate::{
     base::accounting::QueryAccounting,
-    base::statistics::weight,
     eval::{execution::ExecutionError, matrix_reader::window_value, streaming::open_cursor},
     model::value::{SampleRef, SampleValueRef},
     plan::evaluator::EvaluationError,
@@ -27,9 +46,9 @@ pub(crate) trait WindowKernel {
     ) -> Result<Option<Self::Output>, StorageError>;
 }
 
-/// Read `bounds` once with the streaming reader, crediting each non-stale member, and replay
-/// the retained window for every further pass. A histogram older than the window end is seen
-/// in the representation a single-window evaluation retains.
+/// Read `bounds` once with the streaming reader and replay the retained window for every
+/// further pass. A histogram older than the window end is seen in the representation a
+/// single-window evaluation retains.
 pub(crate) fn evaluate<S: Series, K: WindowKernel>(
     series: &S,
     bounds: TimeBounds,
@@ -37,23 +56,36 @@ pub(crate) fn evaluate<S: Series, K: WindowKernel>(
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<K::Output, StorageError> {
+    evaluate_passes(series, bounds, kernel, control, account).map(|(output, _)| output)
+}
+
+/// As `evaluate`, with the number of passes the kernel asked for.
+pub(crate) fn evaluate_passes<S: Series, K: WindowKernel>(
+    series: &S,
+    bounds: TimeBounds,
+    kernel: &mut K,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<(K::Output, u64), StorageError> {
     let end_ms = bounds.end_ms;
     let mut reader = open_cursor(series, bounds, control, account)?;
     let mut failure = None;
     let forward = reader.advance_to(end_ms, control, account, |sample, _| {
-        let sample = view(sample, end_ms);
-        if !sample.value.is_stale() {
-            account.samples_read(weight(sample.value));
+        if failure.is_none() {
+            failure = kernel.receive(view(sample, end_ms), control, account).err();
         }
-        kernel
-            .receive(sample, control, account)
-            .map_err(|error| keep(&mut failure, error))
+        Ok(())
     });
-    finish(forward, &mut failure)?;
+    finish(forward, &mut None)?;
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    let mut passes = 1;
     loop {
         if let Some(output) = kernel.finish_pass(control, account)? {
-            return Ok(output);
+            return Ok((output, passes));
         }
+        passes += 1;
         let replay = reader.replay(bounds, control, account, |sample, _| {
             kernel
                 .receive(view(sample, end_ms), control, account)

@@ -455,7 +455,7 @@ mod tests {
     }
 
     #[test]
-    fn regression_acquisition_preserves_selection_warnings_and_time_origin() {
+    fn regression_preserves_selection_warnings_and_time_origin() {
         let bounds = TimeBounds {
             start_ms: 1,
             end_ms: 3000,
@@ -517,7 +517,7 @@ mod tests {
     }
 
     #[test]
-    fn regression_acquisition_provider_failures_release_provisional_state() {
+    fn regression_provider_failures_release_provisional_state() {
         for function in [
             NumericRangeFunction::Deriv,
             NumericRangeFunction::PredictLinear,
@@ -542,11 +542,6 @@ mod tests {
                     result,
                     Err(NumericRangeError::Storage(StorageError::Provider(_)))
                 ));
-                // The streaming reader credits each member it delivered before the failed page.
-                assert_eq!(
-                    account.snapshot().statistics.samples.samples_read,
-                    if mode == 0 { 0 } else { 2 }
-                );
                 if mode > 0 {
                     assert_eq!(
                         account.snapshot().statistics.samples.peak_samples,
@@ -560,7 +555,7 @@ mod tests {
     }
 
     #[test]
-    fn regression_acquisition_cancellation_discards_unfinished_work() {
+    fn regression_cancellation_discards_unfinished_work() {
         for function in [
             NumericRangeFunction::Deriv,
             NumericRangeFunction::PredictLinear,
@@ -668,7 +663,6 @@ mod tests {
                 assert_eq!(result.value.unwrap().to_bits(), 0x7ff8_0000_0000_0042);
                 assert_eq!(result.annotation, None);
             }
-            assert_eq!(source.counters.peak.load(Ordering::Relaxed), 1);
             assert_eq!(
                 source.counters.opened.load(Ordering::Relaxed),
                 source.counters.closed.load(Ordering::Relaxed)
@@ -741,8 +735,6 @@ mod tests {
                         assert_eq!(peak, previous);
                     }
                     previous_peak = Some(peak);
-                    assert!(snapshot.work > snapshot.samples_fetched);
-                    assert_eq!(source.counters.peak.load(Ordering::Relaxed), 1);
                     assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
                     assert_eq!(
                         source.counters.opened.load(Ordering::Relaxed),

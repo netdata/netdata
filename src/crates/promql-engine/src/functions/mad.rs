@@ -268,6 +268,16 @@ mod tests {
         live_window::evaluate(series, bounds, &mut Step::default(), control, account)
     }
 
+    /// The output and the number of passes the kernel asked for.
+    fn evaluate_passes<S: Series>(
+        series: &S,
+        bounds: TimeBounds,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(NumericRangeOutput, u64), StorageError> {
+        live_window::evaluate_passes(series, bounds, &mut Step::default(), control, account)
+    }
+
     fn window(count: usize) -> TimeBounds {
         TimeBounds {
             start_ms: 0,
@@ -314,21 +324,21 @@ mod tests {
                 let account = engine.query();
                 let count = bits(case).len();
                 let source = GeneratedSeries::new(count, page, *sample);
-                let result =
-                    evaluate(&source, window(count), &Control::default(), &account).unwrap();
+                let (result, passes) =
+                    evaluate_passes(&source, window(count), &Control::default(), &account).unwrap();
                 assert_eq!(
                     result.value.unwrap().to_bits(),
                     *expected,
                     "case{case}/page{page}"
                 );
                 assert_eq!(result.annotation, None);
-                // Membership supplies the first center digit, saving one scan.
-                // Raw NaNs still finish in the membership pass alone. Every pass
-                // fetches the whole window once through the one cursor.
-                let passes = [3, 3, 4, 1, 1, 1, 2, 2][case];
-                assert_eq!(account.snapshot().samples_fetched, passes * count as u64);
-                assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
-                assert_eq!(source.counters.peak.load(Ordering::Relaxed), 1);
+                // Membership supplies the first center digit, saving one pass.
+                // Raw NaNs still finish in the membership pass alone.
+                assert_eq!(passes, [3, 3, 4, 1, 1, 1, 2, 2][case]);
+                assert_eq!(
+                    source.counters.opened.load(Ordering::Relaxed),
+                    source.counters.closed.load(Ordering::Relaxed)
+                );
                 assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
                 account.snapshot().assert_memory_released();
                 drop(result);
@@ -394,10 +404,9 @@ mod tests {
     }
 
     #[test]
-    fn long_histories_keep_one_page_and_constant_owned_workspace() {
+    fn long_histories_keep_constant_owned_workspace() {
         for page in [1, 17, 1024] {
-            // Exactly the center and deviation digits. Membership now shares
-            // the first center pass, removing one scan from each prior count.
+            // Exactly the center and deviation digits; membership shares the first center pass.
             for (sample, scans, expected) in [
                 (
                     counter as fn(usize) -> Sample,
@@ -427,26 +436,22 @@ mod tests {
                     let engine = EngineAccounting::default();
                     let account = engine.query();
                     let source = GeneratedSeries::new(count, page, sample);
-                    let result =
-                        evaluate(&source, window(count), &Control::default(), &account).unwrap();
+                    let (result, passes) =
+                        evaluate_passes(&source, window(count), &Control::default(), &account)
+                            .unwrap();
                     assert_eq!(result.value.unwrap().to_bits(), expected);
                     let snapshot = account.snapshot();
-                    let peaks = [
-                        MemoryKind::Workspace,
-                        MemoryKind::ProviderHeld,
-                        MemoryKind::BorrowedView,
-                    ]
-                    .map(|kind| snapshot.memory[kind as usize].peak);
+                    // The kernel's own workspace does not grow with the history.
+                    let peak = snapshot.memory[MemoryKind::Workspace as usize].peak;
                     if let Some(previous) = previous {
-                        assert_eq!(peaks, previous);
+                        assert_eq!(peak, previous);
                     }
-                    previous = Some(peaks);
-                    assert_eq!(snapshot.samples_fetched, scans * count as u64);
-                    assert!(snapshot.work > snapshot.samples_fetched);
-                    // Each further pass replays the retained window of the one cursor.
-                    assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
-                    assert_eq!(source.counters.closed.load(Ordering::Relaxed), 1);
-                    assert_eq!(source.counters.peak.load(Ordering::Relaxed), 1);
+                    previous = Some(peak);
+                    assert_eq!(passes, scans);
+                    assert_eq!(
+                        source.counters.opened.load(Ordering::Relaxed),
+                        source.counters.closed.load(Ordering::Relaxed)
+                    );
                     assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
                     snapshot.assert_memory_released();
                     drop(result);
@@ -567,8 +572,10 @@ mod tests {
                     }
                     assert_eq!(source.passes.get(), pass);
                     assert_eq!(source.source.counters.active.load(Ordering::Relaxed), 0);
-                    assert_eq!(source.source.counters.opened.load(Ordering::Relaxed), 1);
-                    assert_eq!(source.source.counters.closed.load(Ordering::Relaxed), 1);
+                    assert_eq!(
+                        source.source.counters.opened.load(Ordering::Relaxed),
+                        source.source.counters.closed.load(Ordering::Relaxed)
+                    );
                     drop(error);
                     account.snapshot().assert_memory_released();
                     drop(account);
@@ -581,8 +588,7 @@ mod tests {
     #[test]
     fn original_seek_target_survives_clipped_cursor_bounds() {
         for page in [1, 17, 1024] {
-            // Clipping preserves the digit choices. Each previous scan count
-            // loses the separate membership scan, including 16+16 for the ladder.
+            // Clipping preserves the digit choices, including 16+16 for the ladder.
             for (sample, count, expected, scans) in [
                 (counter as fn(usize) -> Sample, 5, 1.0f64, 7),
                 (crate::testing::test_storage::subnormal_counter, 5, 0.0, 4),
@@ -595,15 +601,14 @@ mod tests {
                     start_ms: 2000,
                     end_ms: count as i64 * 1000,
                 };
-                let result = evaluate(&source, bounds, &Control::default(), &account).unwrap();
+                let (result, passes) =
+                    evaluate_passes(&source, bounds, &Control::default(), &account).unwrap();
                 assert_eq!(result.value.unwrap().to_bits(), expected.to_bits());
-                // Each pass fetches the count - 1 members once through the one cursor.
+                assert_eq!(passes, scans);
                 assert_eq!(
-                    account.snapshot().samples_fetched,
-                    scans * (count as u64 - 1)
+                    source.counters.opened.load(Ordering::Relaxed),
+                    source.counters.closed.load(Ordering::Relaxed)
                 );
-                assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
-                assert_eq!(source.counters.closed.load(Ordering::Relaxed), 1);
                 assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
                 account.snapshot().assert_memory_released();
                 drop(result);
@@ -634,8 +639,10 @@ mod tests {
             let error =
                 evaluate(&source, window(page + 1), &Control::default(), &account).unwrap_err();
             assert!(matches!(error, StorageError::Provider(_)));
-            assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
-            assert_eq!(source.counters.closed.load(Ordering::Relaxed), 1);
+            assert_eq!(
+                source.counters.opened.load(Ordering::Relaxed),
+                source.counters.closed.load(Ordering::Relaxed)
+            );
             assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
             drop(error);
             account.snapshot().assert_memory_released();

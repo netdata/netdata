@@ -2747,6 +2747,139 @@ fn failed_single_window_arithmetic_keeps_reads_and_stops_before_the_next_member(
 }
 
 #[test]
+fn single_windows_credit_each_live_member_once() {
+    use crate::histogram::{FloatHistogram, Span};
+    // The product figure that the kernel tests through `testing::live_window` do not pin: one
+    // window of eight points, the fourth a stale marker, read at its end.
+    fn float(index: usize) -> Sample {
+        Sample {
+            value: SampleValue::Float(if index == 3 {
+                f64::from_bits(STALE_NAN_BITS)
+            } else {
+                [1., 3., 2., 0., 5., 4., 6., 9.][index]
+            }),
+            ..crate::testing::test_storage::counter(index)
+        }
+    }
+    fn native(index: usize) -> Sample {
+        Sample {
+            value: SampleValue::FloatHistogram(FloatHistogram {
+                count: 3.0 * (index + 1) as f64,
+                sum: (index + 1) as f64,
+                positive_spans: Some(
+                    vec![Span {
+                        offset: 0,
+                        length: 2,
+                    }]
+                    .into(),
+                ),
+                positive_buckets: Some(vec![(index + 1) as f64, 2.0 * (index + 1) as f64].into()),
+                ..Default::default()
+            }),
+            ..crate::testing::test_storage::counter(index)
+        }
+    }
+    fn mixed(index: usize) -> Sample {
+        if index % 2 == 0 {
+            float(index)
+        } else {
+            native(index)
+        }
+    }
+    let live = |sample: fn(usize) -> Sample| -> u64 {
+        (0..8)
+            .map(sample)
+            .filter(|sample| !sample.as_ref().value.is_stale())
+            .map(|sample| crate::base::statistics::weight(sample.as_ref().value))
+            .sum()
+    };
+    let control = Control::default();
+    let options = EngineOptions {
+        parser: crate::frontend::ast::ParserOptions {
+            experimental_functions: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let floats = [
+        "sum_over_time",
+        "avg_over_time",
+        "count_over_time",
+        "present_over_time",
+        "min_over_time",
+        "max_over_time",
+        "last_over_time",
+        "first_over_time",
+        "stdvar_over_time",
+        "stddev_over_time",
+        "changes",
+        "resets",
+        "rate",
+        "increase",
+        "delta",
+        "irate",
+        "idelta",
+        "deriv",
+        "mad_over_time",
+    ]
+    .map(|function| {
+        (
+            format!("{function}(counter_total[8s])"),
+            float as fn(usize) -> Sample,
+        )
+    })
+    .into_iter()
+    .chain([
+        (
+            "predict_linear(counter_total[8s], 1)".to_owned(),
+            float as fn(usize) -> Sample,
+        ),
+        (
+            "quantile_over_time(0.5, counter_total[8s])".to_owned(),
+            float,
+        ),
+    ]);
+    let histograms = [
+        "sum_over_time",
+        "avg_over_time",
+        "count_over_time",
+        "last_over_time",
+        "rate",
+        "increase",
+    ]
+    .into_iter()
+    .flat_map(|function| {
+        [native as fn(usize) -> Sample, mixed]
+            .map(|sample| (format!("{function}(counter_total[8s])"), sample))
+    });
+    for (expression, sample) in floats.chain(histograms) {
+        let query = Engine::default()
+            .compile(expression.as_bytes(), options, &control)
+            .unwrap();
+        for page in [1, 17, 1024] {
+            let mut provider = FixtureProvider::new(8, page, 1);
+            provider.series[0].source.sample = sample;
+            let account = EngineAccounting::default().query();
+            let report = query.collect_request_reported_in(
+                &provider,
+                QueryRequest::Instant { time_ms: 8000 }.into(),
+                &control,
+                &account,
+            );
+            report.result.as_ref().unwrap();
+            assert_eq!(
+                report.observations.statistics.samples.samples_read,
+                live(sample),
+                "{expression} page={page}"
+            );
+            provider.assert_closed();
+            drop(report);
+            account.snapshot().assert_memory_released();
+        }
+    }
+}
+
+#[test]
 fn median_counts_overlap_once_per_window_and_opens_one_cursor_per_series() {
     let control = Control::default();
     let compiled = Engine::default()

@@ -995,10 +995,6 @@ mod tests {
                         assert!(output.annotations.iter().all(Option::is_none));
                         assert_eq!(output.nonempty, count != 0);
                         assert_eq!(
-                            account.snapshot().statistics.samples.samples_read,
-                            count as u64
-                        );
-                        assert_eq!(
                             account.snapshot().statistics.samples.peak_samples,
                             if count == 0 { 0 } else { 2 }
                         );
@@ -1291,7 +1287,7 @@ mod tests {
     }
 
     #[test]
-    fn last_float_owners_preserve_complete_results_before_acquisition_guard() {
+    fn first_and_last_float_owners_preserve_complete_results() {
         let mut guarded = Vec::new();
         for page in [1, 17, 1024] {
             for kind in [FoldKind::First, FoldKind::Last] {
@@ -1322,10 +1318,6 @@ mod tests {
                         assert_eq!(selected_float_bits(output.value.as_ref()), expected);
                         assert!(output.annotations.iter().all(Option::is_none));
                         assert_eq!(output.nonempty, count != 0);
-                        assert_eq!(
-                            account.snapshot().statistics.samples.samples_read,
-                            count as u64
-                        );
                         let peak = if kind == FoldKind::First {
                             u64::from(count != 0)
                         } else {
@@ -1821,11 +1813,11 @@ mod tests {
     }
 
     #[test]
-    fn extrema_acquisition_preserves_results_and_value_order() {
+    fn extrema_preserve_results_and_value_order() {
         for kind in [FoldKind::Min, FoldKind::Max] {
-            check_fold_complete_acquisition(kind);
+            check_fold_complete_results(kind);
             check_entirely_stale_histograms(kind);
-            check_extrema_and_changes_acquisition_values(kind);
+            check_extrema_and_changes_special_values(kind);
         }
     }
 
@@ -1850,31 +1842,31 @@ mod tests {
     }
 
     #[test]
-    fn variance_acquisition_preserves_complete_results() {
+    fn variance_preserves_complete_results() {
         for kind in [FoldKind::Stdvar, FoldKind::Stddev] {
-            check_fold_complete_acquisition(kind);
+            check_fold_complete_results(kind);
             check_entirely_stale_histograms(kind);
         }
     }
 
     #[test]
-    fn variance_acquisition_failures_and_cancellation_release_owners() {
+    fn variance_failures_and_cancellation_release_owners() {
         for kind in [FoldKind::Stdvar, FoldKind::Stddev] {
-            check_fold_acquisition_failures(kind);
+            check_fold_failures(kind);
         }
     }
 
     #[test]
-    fn variance_acquisition_keeps_fallback_geometry() {
+    fn variance_handles_float_mixed_and_native_windows() {
         for kind in [FoldKind::Stdvar, FoldKind::Stddev] {
             check_fold_fallbacks(kind);
         }
     }
 
     #[test]
-    fn variance_acquisition_keeps_long_histories_page_bounded() {
+    fn variance_long_histories_keep_constant_workspace_and_interrupt() {
         for kind in [FoldKind::Stdvar, FoldKind::Stddev] {
-            check_fold_bounded_history(kind);
+            check_fold_long_history(kind);
         }
     }
 
@@ -1892,36 +1884,36 @@ mod tests {
     }
 
     #[test]
-    fn endpoint_acquisition_preserves_complete_results() {
+    fn endpoint_preserves_complete_results() {
         for kind in [FoldKind::First, FoldKind::Last] {
-            check_fold_complete_acquisition(kind);
+            check_fold_complete_results(kind);
             check_entirely_stale_histograms(kind);
         }
     }
 
     #[test]
-    fn endpoint_acquisition_failures_and_cancellation_release_owners() {
+    fn endpoint_failures_and_cancellation_release_owners() {
         for kind in [FoldKind::First, FoldKind::Last] {
-            check_fold_acquisition_failures(kind);
+            check_fold_failures(kind);
         }
     }
 
     #[test]
-    fn endpoint_acquisition_keeps_fallback_geometry() {
+    fn endpoint_handles_float_mixed_and_native_windows() {
         for kind in [FoldKind::First, FoldKind::Last] {
             check_fold_fallbacks(kind);
         }
     }
 
     #[test]
-    fn endpoint_acquisition_keeps_long_histories_page_bounded() {
+    fn endpoint_long_histories_keep_constant_workspace_and_interrupt() {
         for kind in [FoldKind::First, FoldKind::Last] {
-            check_fold_bounded_history(kind);
+            check_fold_long_history(kind);
         }
     }
 
     #[test]
-    fn endpoint_acquisition_discards_partial_native_copies_and_late_failures() {
+    fn endpoint_discards_partial_native_copies_and_late_failures() {
         fn float_then_large(index: usize) -> Sample {
             if index == 0 {
                 average_pair(index)
@@ -1990,37 +1982,35 @@ mod tests {
             assert!(matches!(&result, Err(StorageError::Provider(message))
                 if message.as_ref() == b"average operation failed"));
             assert_eq!(account.snapshot().statistics.samples.peak_samples, 11);
-            // The reader credited the first member before the read of the second failed.
-            assert_eq!(account.snapshot().statistics.samples.samples_read, 11);
             drop(result);
             assert_average_closed(&source.source, &account);
         }
     }
 
     #[test]
-    fn changes_acquisition_preserves_complete_results_and_special_values() {
-        check_fold_complete_acquisition(FoldKind::Changes);
+    fn changes_preserves_complete_results_and_special_values() {
+        check_fold_complete_results(FoldKind::Changes);
         check_entirely_stale_histograms(FoldKind::Changes);
-        check_extrema_and_changes_acquisition_values(FoldKind::Changes);
+        check_extrema_and_changes_special_values(FoldKind::Changes);
     }
 
     #[test]
-    fn changes_acquisition_failures_and_cancellation_release_owners() {
-        check_fold_acquisition_failures(FoldKind::Changes);
+    fn changes_failures_and_cancellation_release_owners() {
+        check_fold_failures(FoldKind::Changes);
     }
 
     #[test]
-    fn changes_acquisition_keeps_fallback_geometry() {
+    fn changes_handles_float_mixed_and_native_windows() {
         check_fold_fallbacks(FoldKind::Changes);
     }
 
     #[test]
-    fn changes_acquisition_keeps_long_histories_page_bounded() {
-        check_fold_bounded_history(FoldKind::Changes);
+    fn changes_long_histories_keep_constant_workspace_and_interrupt() {
+        check_fold_long_history(FoldKind::Changes);
     }
 
     #[test]
-    fn changes_acquisition_discards_partial_previous_copies_and_late_failures() {
+    fn changes_discards_partial_previous_copies_and_late_failures() {
         fn float_then_large(index: usize) -> Sample {
             if index == 0 {
                 average_pair(index)
@@ -2089,13 +2079,11 @@ mod tests {
         assert!(matches!(&result, Err(StorageError::Provider(message))
             if message.as_ref() == b"average operation failed"));
         assert_eq!(account.snapshot().statistics.samples.peak_samples, 11);
-        // The reader credited the first member before the read of the second failed.
-        assert_eq!(account.snapshot().statistics.samples.samples_read, 11);
         drop(result);
         assert_average_closed(&source.source, &account);
     }
 
-    fn check_extrema_and_changes_acquisition_values(kind: FoldKind) {
+    fn check_extrema_and_changes_special_values(kind: FoldKind) {
         const STALE: u64 = crate::model::value::STALE_NAN_BITS;
         const NAN1: u64 = 0x7ff8_0000_0000_1234;
         const NAN2: u64 = 0x7ff8_0000_0000_5678;
@@ -2199,16 +2187,6 @@ mod tests {
                 assert_eq!(output.nonempty, expected[index].is_some());
                 assert_eq!(output.annotations, [None, None]);
                 assert_eq!(
-                    account.snapshot().statistics.samples.samples_read,
-                    if index == 8 {
-                        1
-                    } else if index == 9 {
-                        0
-                    } else {
-                        2
-                    }
-                );
-                assert_eq!(
                     account.current_samples(),
                     u64::from(expected[index].is_some())
                 );
@@ -2219,9 +2197,9 @@ mod tests {
     }
 
     #[test]
-    fn extrema_acquisition_failures_cancel_and_release_early_values() {
+    fn extrema_failures_cancel_and_release_early_values() {
         for kind in [FoldKind::Min, FoldKind::Max] {
-            check_fold_acquisition_failures(kind);
+            check_fold_failures(kind);
             let control = Control::default();
             let source = AverageSeries {
                 source: GeneratedSeries::new(2, 1, average_pair),
@@ -2244,31 +2222,30 @@ mod tests {
             );
             assert!(matches!(&output, Err(StorageError::Provider(message))
                 if message.as_ref() == b"average operation failed"));
-            // The first value was held and credited before the read of the second failed.
+            // The first value was held before the read of the second failed.
             assert_eq!(account.snapshot().statistics.samples.peak_samples, 1);
-            assert_eq!(account.snapshot().statistics.samples.samples_read, 1);
             drop(output);
             assert_average_closed(&source.source, &account);
         }
     }
 
     #[test]
-    fn extrema_acquisition_keeps_fallback_geometry() {
+    fn extrema_handle_float_mixed_and_native_windows() {
         for kind in [FoldKind::Min, FoldKind::Max] {
             check_fold_fallbacks(kind);
         }
     }
 
     #[test]
-    fn extrema_acquisition_keeps_long_histories_page_bounded() {
+    fn extrema_long_histories_keep_constant_workspace_and_interrupt() {
         for kind in [FoldKind::Min, FoldKind::Max] {
-            check_fold_bounded_history(kind);
+            check_fold_long_history(kind);
         }
     }
 
     #[test]
-    fn sum_acquisition_preserves_complete_results_before_cursor_guard() {
-        check_fold_complete_acquisition(FoldKind::Sum);
+    fn sum_preserves_complete_results() {
+        check_fold_complete_results(FoldKind::Sum);
     }
 
     #[test]
@@ -2307,7 +2284,6 @@ mod tests {
             .unwrap();
             assert!(output.value.is_none() && !output.nonempty);
             assert_eq!(output.annotations, [None, None]);
-            assert_eq!(account.snapshot().statistics.samples.samples_read, 0);
             assert_eq!(account.current_samples(), 0);
             drop(output);
             assert_average_closed(&source, &account);
@@ -2315,17 +2291,17 @@ mod tests {
     }
 
     #[test]
-    fn present_acquisition_preserves_complete_results_before_cursor_guard() {
-        check_fold_complete_acquisition(FoldKind::Present);
+    fn present_preserves_complete_results() {
+        check_fold_complete_results(FoldKind::Present);
     }
 
     #[test]
-    fn count_acquisition_preserves_complete_results_before_cursor_guard() {
-        check_fold_complete_acquisition(FoldKind::Count);
+    fn count_preserves_complete_results() {
+        check_fold_complete_results(FoldKind::Count);
     }
 
     #[test]
-    fn count_fallbacks_preserve_consumed_values_and_credits() {
+    fn count_handles_float_mixed_and_native_windows() {
         check_fold_fallbacks(FoldKind::Count);
     }
 
@@ -2334,10 +2310,10 @@ mod tests {
             // Float-only, mixed and native windows; the matrix fallback variants of the
             // float window are one window to the streaming reader.
             for mode in 2..5 {
-                let (sample, expected_read) = match mode {
-                    3 => (average_mixed as fn(usize) -> Sample, 12),
-                    4 => (average_native as fn(usize) -> Sample, 22),
-                    _ => (average_pair as fn(usize) -> Sample, 2),
+                let sample = match mode {
+                    3 => average_mixed as fn(usize) -> Sample,
+                    4 => average_native,
+                    _ => average_pair,
                 };
                 let source = GeneratedSeries::new(2, page, sample);
                 let account = EngineAccounting::default().query();
@@ -2400,17 +2376,13 @@ mod tests {
                         u64::from(expected.is_some())
                     }
                 );
-                assert_eq!(
-                    account.snapshot().statistics.samples.samples_read,
-                    expected_read
-                );
                 drop(output);
                 assert_average_closed(&source, &account);
             }
         }
     }
 
-    fn check_fold_complete_acquisition(kind: FoldKind) {
+    fn check_fold_complete_results(kind: FoldKind) {
         for page in [1, 17, 1024] {
             for count in [0, 1, 2, 128, 1024] {
                 for start_timestamps in [false, true] {
@@ -2449,10 +2421,6 @@ mod tests {
                     );
                     assert_eq!(result.nonempty, count != 0);
                     assert_eq!(result.annotations, [None, None]);
-                    assert_eq!(
-                        account.snapshot().statistics.samples.samples_read,
-                        count as u64
-                    );
                     assert_eq!(account.current_samples(), u64::from(count != 0));
                     drop(result);
                     assert_eq!(account.current_samples(), 0);
@@ -2463,34 +2431,33 @@ mod tests {
     }
 
     #[test]
-    fn average_acquisition_failures_and_native_consumption_keep_their_phases() {
-        check_fold_acquisition_failures(FoldKind::Avg);
+    fn average_failures_and_native_consumption_keep_their_phases() {
+        check_fold_failures(FoldKind::Avg);
     }
 
     #[test]
-    fn sum_acquisition_failures_and_native_consumption_keep_their_phases() {
-        check_fold_acquisition_failures(FoldKind::Sum);
+    fn sum_failures_and_native_consumption_keep_their_phases() {
+        check_fold_failures(FoldKind::Sum);
     }
 
     #[test]
-    fn present_acquisition_failures_and_native_consumption_keep_their_phases() {
-        check_fold_acquisition_failures(FoldKind::Present);
+    fn present_failures_and_native_consumption_keep_their_phases() {
+        check_fold_failures(FoldKind::Present);
     }
 
     #[test]
-    fn count_acquisition_failures_and_native_consumption_keep_their_phases() {
-        check_fold_acquisition_failures(FoldKind::Count);
+    fn count_failures_and_native_consumption_keep_their_phases() {
+        check_fold_failures(FoldKind::Count);
     }
 
-    fn check_fold_acquisition_failures(kind: FoldKind) {
+    fn check_fold_failures(kind: FoldKind) {
         let mut failures = 0;
         for page in [1, 17, 1024] {
-            // The forward read credits each live member once; a native replay does not.
-            for (sample, expected_read, expected_kind) in [
-                (average_pair as fn(usize) -> Sample, 2, 0),
-                (average_stale_histogram, 1, 1),
-                (average_mixed, 12, 2),
-                (average_native, 22, 3),
+            for (sample, expected_kind) in [
+                (average_pair as fn(usize) -> Sample, 0),
+                (average_stale_histogram, 1),
+                (average_mixed, 2),
+                (average_native, 3),
             ] {
                 let control = Control::default();
                 let normal = AverageSeries {
@@ -2611,10 +2578,6 @@ mod tests {
                 if expected_kind != 2 {
                     assert_eq!(output.annotations, [None, None]);
                 }
-                assert_eq!(
-                    account.snapshot().statistics.samples.samples_read,
-                    expected_read
-                );
                 drop(output);
                 assert_average_closed(&normal.source, &account);
                 let operations = normal.operations.into_inner();
@@ -2653,49 +2616,32 @@ mod tests {
             }
         }
         println!("{kind:?} acquisition operation failures: {failures}");
-        // Every Seek and Next of the one streaming cursor fails once per input shape.
-        assert!(
-            failures
-                >= if matches!(
-                    kind,
-                    FoldKind::Count
-                        | FoldKind::Present
-                        | FoldKind::Min
-                        | FoldKind::Max
-                        | FoldKind::Stdvar
-                        | FoldKind::Stddev
-                        | FoldKind::First
-                        | FoldKind::Last
-                        | FoldKind::Changes
-                ) {
-                    56
-                } else {
-                    64
-                }
-        );
+        // Each recorded Seek and Next of the driver's cursor fails once; how many there are is the
+        // driver's sequence, not a figure of the kernel. Every page size and input shape has some.
+        assert!(failures >= 3 * 4);
     }
 
     #[test]
-    fn average_reuse_preserves_overflow_nan_zero_and_stale_values() {
-        check_fold_acquisition_values(FoldKind::Avg);
+    fn average_preserves_overflow_nan_zero_and_stale_values() {
+        check_fold_special_values(FoldKind::Avg);
     }
 
     #[test]
-    fn sum_reuse_preserves_overflow_nan_zero_and_stale_values() {
-        check_fold_acquisition_values(FoldKind::Sum);
+    fn sum_preserves_overflow_nan_zero_and_stale_values() {
+        check_fold_special_values(FoldKind::Sum);
     }
 
     #[test]
-    fn present_reuse_counts_special_values_and_excludes_staleness() {
-        check_fold_acquisition_values(FoldKind::Present);
+    fn present_counts_special_values_and_excludes_staleness() {
+        check_fold_special_values(FoldKind::Present);
     }
 
     #[test]
-    fn count_reuse_counts_special_values_and_excludes_staleness() {
-        check_fold_acquisition_values(FoldKind::Count);
+    fn count_counts_special_values_and_excludes_staleness() {
+        check_fold_special_values(FoldKind::Count);
     }
 
-    fn check_fold_acquisition_values(kind: FoldKind) {
+    fn check_fold_special_values(kind: FoldKind) {
         fn overflow(index: usize) -> Sample {
             Sample {
                 value: SampleValue::Float(f64::MAX),
@@ -2735,7 +2681,7 @@ mod tests {
             }
         }
         for page in [1, 17, 1024] {
-            for (sample, expected, read) in [
+            for (sample, expected, live) in [
                 (
                     overflow as fn(usize) -> Sample,
                     Some(if kind == FoldKind::Sum {
@@ -2751,9 +2697,9 @@ mod tests {
                 (empty, None, 0),
             ] {
                 let expected = if kind == FoldKind::Present {
-                    (read != 0).then_some(1.0f64.to_bits())
+                    (live != 0).then_some(1.0f64.to_bits())
                 } else if kind == FoldKind::Count {
-                    (read != 0).then_some((read as f64).to_bits())
+                    (live != 0).then_some((live as f64).to_bits())
                 } else {
                     expected
                 };
@@ -2780,7 +2726,6 @@ mod tests {
                     }),
                     expected
                 );
-                assert_eq!(account.snapshot().statistics.samples.samples_read, read);
                 drop(output);
                 assert_average_closed(&source, &account);
             }
@@ -2788,21 +2733,21 @@ mod tests {
     }
 
     #[test]
-    fn average_reuse_keeps_long_histories_page_bounded_and_interruptible() {
-        check_fold_bounded_history(FoldKind::Avg);
+    fn average_long_histories_keep_constant_workspace_and_interrupt() {
+        check_fold_long_history(FoldKind::Avg);
     }
 
     #[test]
-    fn present_reuse_keeps_long_histories_page_bounded_and_interruptible() {
-        check_fold_bounded_history(FoldKind::Present);
+    fn present_long_histories_keep_constant_workspace_and_interrupt() {
+        check_fold_long_history(FoldKind::Present);
     }
 
     #[test]
-    fn count_reuse_keeps_long_histories_page_bounded_and_interruptible() {
-        check_fold_bounded_history(FoldKind::Count);
+    fn count_long_histories_keep_constant_workspace_and_interrupt() {
+        check_fold_long_history(FoldKind::Count);
     }
 
-    fn check_fold_bounded_history(kind: FoldKind) {
+    fn check_fold_long_history(kind: FoldKind) {
         for page in [1, 17, 1024] {
             let mut previous_peaks = None;
             for count in [2048, 100_000] {
@@ -2836,23 +2781,14 @@ mod tests {
                     .to_bits()
                 );
                 assert_eq!(output.annotations, [None, None]);
-                assert_eq!(
-                    account.snapshot().statistics.samples.samples_read,
-                    count as u64
-                );
                 drop(output);
                 assert_average_closed(&source, &account);
-                let snapshot = account.snapshot();
-                let peaks = [
-                    MemoryKind::Workspace,
-                    MemoryKind::ProviderHeld,
-                    MemoryKind::BorrowedView,
-                ]
-                .map(|kind| snapshot.memory[kind as usize].peak);
+                // The kernel's own workspace does not grow with the history.
+                let peak = account.snapshot().memory[MemoryKind::Workspace as usize].peak;
                 if let Some(previous) = previous_peaks {
-                    assert_eq!(peaks, previous);
+                    assert_eq!(peak, previous);
                 }
-                previous_peaks = Some(peaks);
+                previous_peaks = Some(peak);
             }
             let source = GeneratedSeries::new(100_000, page, crate::testing::test_storage::counter);
             let account = EngineAccounting::default().query();
@@ -3122,7 +3058,6 @@ mod tests {
                 series.counters.opened.load(Ordering::Relaxed),
                 series.counters.closed.load(Ordering::Relaxed)
             );
-            assert_eq!(series.counters.peak.load(Ordering::Relaxed), 1);
             account.snapshot().assert_memory_released();
             drop(account);
             engine.snapshot().assert_memory_released();

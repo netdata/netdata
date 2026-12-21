@@ -401,10 +401,21 @@ mod tests {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<RateResult, StorageError> {
+        rate_passes(series, window, kind, control, account).map(|(result, _)| result)
+    }
+
+    /// The result and the number of passes the kernel asked for.
+    fn rate_passes<S: Series>(
+        series: &S,
+        window: RateWindow,
+        kind: RateKind,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(RateResult, u64), StorageError> {
         let input = RateInput::from(window);
         let mut step = FloatStep::new(input, kind);
         let bounds = input.bounds().expect("nonempty test window");
-        live_window::evaluate(series, bounds, &mut step, control, account)
+        live_window::evaluate_passes(series, bounds, &mut step, control, account)
     }
 
     fn window(end_ms: i64) -> RateWindow {
@@ -452,11 +463,11 @@ mod tests {
     }
 
     #[test]
-    fn long_history_replays_one_page_and_one_cursor_at_a_time() {
+    fn long_counter_history_takes_one_reset_pass_and_releases_its_pages() {
         for page_size in [1, 17, 1024] {
             let source = GeneratedSeries::new(100_000, page_size, counter);
             let account = EngineAccounting::default().query();
-            let result = rate(
+            let (result, passes) = rate_passes(
                 &source,
                 window(100_000_000),
                 RateKind::Rate,
@@ -465,8 +476,9 @@ mod tests {
             )
             .unwrap();
             assert_eq!(result.value, RateValue::Float(1.0));
+            // The kernel asks for one reset pass after the forward read.
+            assert_eq!(passes, 2);
             let observations = account.snapshot();
-            assert_eq!(observations.samples_fetched, 200_000);
             assert_eq!(
                 observations.memory[MemoryKind::ProviderHeld as usize].current,
                 0
@@ -475,15 +487,10 @@ mod tests {
                 observations.memory[MemoryKind::BorrowedView as usize].current,
                 0
             );
-            // The reset pass replays the retained window through the one streaming cursor; the
-            // page bridge lends points without a separate borrowed-view charge.
             assert_eq!(
-                observations.memory[MemoryKind::BorrowedView as usize].peak,
-                0
+                source.counters.opened.load(Ordering::Relaxed),
+                source.counters.closed.load(Ordering::Relaxed)
             );
-            assert_eq!(source.counters.peak.load(Ordering::Relaxed), 1);
-            assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
-            assert_eq!(source.counters.closed.load(Ordering::Relaxed), 1);
         }
     }
 
