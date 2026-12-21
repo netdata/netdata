@@ -16,7 +16,7 @@ import pytest
 import build
 import compare
 import conftest
-from conftest import Broken, KnownFailure, Missing, Toolbox
+from conftest import Broken, Missing, Toolbox
 import layout
 import query
 from reference_json import MissingTestdata
@@ -81,8 +81,8 @@ class CallTests(unittest.TestCase):
                 self.assertIn(make().__class__.__name__, raised.exception.msg.splitlines()[-1])
 
     def test_a_test_failure_passes_through(self):
-        failure = KnownFailure("a recorded failure")
-        with self.assertRaises(KnownFailure) as raised:
+        failure = pytest.fail.Exception("a recorded failure")
+        with self.assertRaises(pytest.fail.Exception) as raised:
             Toolbox(Config()).call(raising(failure))
         self.assertIs(raised.exception, failure)
 

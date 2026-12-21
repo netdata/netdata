@@ -160,10 +160,6 @@ class Broken:
     reason: str
 
 
-class KnownFailure(pytest.fail.Exception):
-    """A check that is marked as broken failed with its recorded symptom."""
-
-
 class Toolbox:
     """Locates the inputs once per session and runs harness code with them."""
 

@@ -333,10 +333,6 @@ library, and runs it.
   types, one build per installed compiler (gcc, g++, clang, clang++) and a sanitizer build.
 - `test_panic_abort_does_not_compile` checks that the crate does not build with `panic=abort`.
 
-A program with `broken` set in `PROGRAMS` is an expected failure ("xfail"). Its failure must match its `symptom`,
-and `broken` states the engine difference it shows. No program has one now. When such a program passes, the test
-fails, so that you remove its `broken` mark.
-
 A fixture that replaces the values of the default C provider must replace them in every callback that returns a
 point: `cursor_next` and `cursor_window_next`. The header requires a replay to return the bits that `next` returned,
 and the engine reads points through both.

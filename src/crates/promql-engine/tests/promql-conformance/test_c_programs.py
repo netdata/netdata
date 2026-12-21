@@ -2,9 +2,7 @@
 """The C programs of the harness, built against the engine's static library and run.
 
 Every program except c_embedding.c is compiled once per session with the C compiler (`cc`), as C11 with warnings
-as errors, and must exit 0 and end with its summary line. A program listed with `broken`
-is expected to fail, for the reason given and with the `symptom` given: a regular expression that must match what
-the compiler or the program printed. When it starts passing, the run fails until the marker is removed.
+as errors, and must exit 0 and end with its summary line.
 
 c_embedding.c is checked through c_embedding.py: the library's exports, the Rust and C layouts, one test per
 installed compiler and the sanitizer build.
@@ -23,7 +21,7 @@ import subprocess
 import pytest
 
 import c_embedding
-from conftest import KnownFailure, together
+from conftest import together
 
 # One worker of a parallel run builds the library and compiles the programs, once.
 pytestmark = together("C programs")
@@ -46,8 +44,6 @@ class Program:
     name: str
     arguments: tuple = ()
     summary: str = ""    # key of the summary line, {"<summary>":"pass",...}; empty for a measurement
-    broken: str = ""     # why the program is expected to fail
-    symptom: str = ""    # what it prints when it fails for that reason
 
 
 PROGRAMS = [
@@ -96,10 +92,6 @@ MODES = [
 ]
 
 
-def marks(program):
-    return [pytest.mark.xfail(strict=True, raises=KnownFailure, reason=program.broken)] if program.broken else []
-
-
 class Programs:
     """Compiles the programs once per session, all at the first request, into this run's scratch directory."""
 
@@ -137,11 +129,11 @@ def programs(toolbox):
     return Programs(toolbox)
 
 
-def run(programs, name, arguments, tmp_path, summary, symptom=""):
+def run(programs, name, arguments, tmp_path, summary):
     """Build and run one program; fail unless it exits 0 and ends with its summary line."""
     binary = programs(name)
     if isinstance(binary, str):
-        failure, output = binary, binary
+        failure = binary
     else:
         done = subprocess.run([str(binary), *arguments], cwd=tmp_path, capture_output=True, text=True, timeout=600)
         output = done.stdout + done.stderr
@@ -157,8 +149,6 @@ def run(programs, name, arguments, tmp_path, summary, symptom=""):
             failure = f"{name} {' '.join(arguments)} did not end with its summary line\n{tail}"
         else:
             return last
-    if symptom and re.search(symptom, output):
-        raise KnownFailure(failure, pytrace=False)
     pytest.fail(failure, pytrace=False)
 
 
@@ -225,11 +215,10 @@ def test_mode(toolbox, programs, program, mode, lines, tmp_path):
     checked_mode(binary, mode, lines, tmp_path)
 
 
-@pytest.mark.parametrize("program", [pytest.param(program, id=program.name, marks=marks(program))
-                                     for program in PROGRAMS])
+@pytest.mark.parametrize("program", [pytest.param(program, id=program.name) for program in PROGRAMS])
 def test_program(toolbox, programs, program, tmp_path):
     toolbox.need("library", "cc")
-    run(programs, program.name, program.arguments, tmp_path, program.summary, program.symptom)
+    run(programs, program.name, program.arguments, tmp_path, program.summary)
 
 
 # -- c_embedding.c, through c_embedding.py ---------------------------------------------------------------------
