@@ -19,7 +19,6 @@ pub(crate) mod work;
 
 pub use crate::histogram::arithmetic::HistogramArithmetic;
 pub use crate::histogram::bounds::bucket_bound;
-pub use crate::histogram::classic::{BucketQuantileResult, ClassicBucket};
 pub use crate::histogram::counter::ZeroCount;
 pub use crate::histogram::functions::{
     HistogramFunctionResult, NativeHistogramInfo, histogram_avg, histogram_count, histogram_sum,
