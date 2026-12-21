@@ -471,7 +471,6 @@ typedef struct netdata_promql_cancellation_references_t {
 
 typedef struct netdata_promql_statistics_timings_t {
     netdata_promql_duration_t eval_total_time;
-    netdata_promql_duration_t result_sort_time;
     netdata_promql_duration_t query_preparation_time;
     netdata_promql_duration_t inner_eval_time;
     netdata_promql_duration_t exec_queue_time;

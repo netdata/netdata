@@ -520,7 +520,6 @@ pub struct CancellationReferences {
 #[derive(Clone, Copy, Default)]
 pub struct StatisticsTimings {
     pub eval_total_time: Duration,
-    pub result_sort_time: Duration,
     pub query_preparation_time: Duration,
     pub inner_eval_time: Duration,
     pub exec_queue_time: Duration,

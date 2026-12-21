@@ -520,11 +520,11 @@ static bool write_series(PROMQL_OUTPUT *output, OUTPUT_SERIES *series, bool matr
 }
 
 static bool write_stats(PROMQL_OUTPUT *output, const netdata_promql_query_observations_t *observations,
-                         PROMQL_READ_FRAME *frame) {
+                         netdata_promql_duration_t result_sort_time, PROMQL_READ_FRAME *frame) {
     if(!output->stats) return true;
     const netdata_promql_statistics_timings_t *times = &observations->statistics.timings;
     const char *names[] = {"evalTotalTime", "resultSortTime", "queryPreparationTime", "innerEvalTime", "execQueueTime", "execTotalTime"};
-    netdata_promql_duration_t values[] = {times->eval_total_time, times->result_sort_time, times->query_preparation_time,
+    netdata_promql_duration_t values[] = {times->eval_total_time, result_sort_time, times->query_preparation_time,
                                         times->inner_eval_time, times->exec_queue_time, times->exec_total_time};
     if(!promql_json_text(output->body, ",\"stats\":{\"timings\":{", frame, &output->failure)) return false;
     for(size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
@@ -576,12 +576,18 @@ static uint32_t commit(void *context, const netdata_promql_query_observations_t 
     }
     const size_t series_count = output->count;
     uint64_t *order = NULL;
+    // Prometheus reports its sort of a matrix result as resultSortTime; the engine's timings end before commit.
+    netdata_promql_duration_t sort_time = {0};
     if(type == NETDATA_PROMQL_TYPE_MATRIX && series_count) {
         if(series_count > SIZE_MAX / sizeof(*order)) { output->failure = EOVERFLOW; return output_failure(output, &frame, error); }
         order = promql_try_malloc(frame.account, NETDATA_PROMQL_MEMORY_WORKSPACE, series_count * sizeof(*order));
         if(!order) { output->failure = ENOMEM; return output_failure(output, &frame, error); }
         for(size_t i = 0; i < series_count; i++) order[i] = i;
+        usec_t sort_started = now_monotonic_high_precision_usec();
         uint32_t status = netdata_promql_callback_sort_indices(order, series_count, control, compare_series, output, &output->child_report);
+        usec_t sort_elapsed = now_monotonic_high_precision_usec() - sort_started;
+        sort_time.seconds = sort_elapsed / USEC_PER_SEC;
+        sort_time.nanoseconds = (uint32_t)(sort_elapsed % USEC_PER_SEC * NSEC_PER_USEC);
         if(status != NETDATA_PROMQL_OK) {
             netdata_promql_error_t child;
             if(output->child_report && netdata_promql_report_error(output->child_report, 0, &child) == NETDATA_PROMQL_OK) *error = child.message;
@@ -614,7 +620,7 @@ static uint32_t commit(void *context, const netdata_promql_query_observations_t 
     }
     promql_free(order);
     valid = valid && promql_notes_stats(&output->notes, output->stats_parameter, &frame, &output->failure) &&
-        write_stats(output, observations, &frame) &&
+        write_stats(output, observations, sort_time, &frame) &&
         promql_json_text(output->body, "}", &frame, &output->failure) && promql_notes_write(&output->notes, output->body, &frame, &output->failure) &&
         promql_json_text(output->body, "}", &frame, &output->failure) && promql_body_seal(output->body, &frame, &output->failure);
     if(!valid) return output_failure(output, &frame, error);

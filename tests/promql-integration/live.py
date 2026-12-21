@@ -303,6 +303,8 @@ def qualify(binary, codec, run, observe=None, runtime=None):
                         compressed=compressed,
                         inspect=lambda value, mode=mode: (
                             value["data"]["result"] == [base + 4, "12"]
+                            # Only a matrix result is sorted, so a scalar has no sort time.
+                            and value["data"]["stats"]["timings"]["resultSortTime"] == 0
                             and (
                                 resource_stats(value)
                                 if mode == "all"
@@ -328,9 +330,12 @@ def qualify(binary, codec, run, observe=None, runtime=None):
                 ("rate", f"rate({counter_leaf}[3s])", 1, 2), ("offset", gauge_leaf + " offset 1s", 0, 2),
                 ("timestamp", f"{gauge_leaf} @ {base + 3}", 0, 2), ("aggregation", f"sum({gauge_leaf})", 0, 1),
             ]:
+                # A sort of two series can take less than the microsecond the Agent measures in, so 0 is valid.
                 check("range-path-" + name, "query_range",
                       {"query": expr, "start": base + 3, "end": base + 5, "step": 1, "stats": "all"},
-                      inspect=lambda doc, expected=count: len(doc["data"]["result"]) == expected)
+                      inspect=lambda doc, expected=count: len(doc["data"]["result"]) == expected and
+                      type(doc["data"]["stats"]["timings"]["resultSortTime"]) in (int, float) and
+                      doc["data"]["stats"]["timings"]["resultSortTime"] >= 0)
             # Shifting both the evaluation clock and the storage offset by one second preserves the input.
             for name, leaf, direct, offset in [
                 ("selector", gauge_leaf, "{}", "{} offset 1s"),

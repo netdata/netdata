@@ -228,6 +228,14 @@ Exact `stats=all` adds `data.stats.netdata` to successful query/query_range resp
   `counterOverflowed` is a numeric flag: one of these counters reached its maximum. The existing standard `timings`
   and `samples` fields remain unchanged. On the forward path, `samplesRead` counts a sample once per physical series
   when used. The generic range path counts reads for each window acquisition.
+- `timings` (also with `stats=true`) has Prometheus's six fields, in seconds:
+  - `queryPreparationTime`: the engine prepares the query, opens the storage query and selects the series;
+  - `innerEvalTime`: the engine evaluates the expression;
+  - `evalTotalTime`: preparation and evaluation;
+  - `execTotalTime`: `evalTotalTime` plus the engine's checks and annotation output after evaluation;
+  - `execQueueTime`: always 0; the engine times no queue;
+  - `resultSortTime`: the Agent sorts the series of a matrix result (`query_range`, or an instant query of a range
+    vector), measured in microseconds; 0 for other results. Unlike Prometheus, the two totals end before this sort.
 - `storage.tiers` is ordered by tier index. Each entry reports `pageEncounters` and `points` across storage cursors;
   repeated encounters are counted and cache hits are not distinguished from physical I/O. `reconstructionPoints`
   reports additional counter reconstruction work. Overflow fields are numeric flags.

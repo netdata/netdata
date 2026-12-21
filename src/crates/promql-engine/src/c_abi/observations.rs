@@ -41,7 +41,6 @@ pub(crate) fn query(value: &accounting::QueryObservations) -> types::QueryObserv
         statistics: types::Statistics {
             timings: types::StatisticsTimings {
                 eval_total_time: duration(value.statistics.timings.eval_total_time),
-                result_sort_time: duration(value.statistics.timings.result_sort_time),
                 query_preparation_time: duration(value.statistics.timings.query_preparation_time),
                 inner_eval_time: duration(value.statistics.timings.inner_eval_time),
                 exec_queue_time: duration(value.statistics.timings.exec_queue_time),

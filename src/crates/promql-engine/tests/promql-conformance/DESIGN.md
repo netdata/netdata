@@ -3939,9 +3939,10 @@ integration, and Alertmanager remains excluded.
 
 ## Basic query statistics
 
-- **Choice:** expose the six pinned timing fields and three sample fields through execution observations and
-  ABI4. Timings measure actual Rust execution phases. Evaluation includes preparation and inner evaluation;
-  execution includes evaluation and result ordering. Queue time is zero while admission remains disabled.
+- **Choice:** expose five of the six pinned timing fields and three sample fields through execution observations
+  and the C interface. The sixth, `resultSortTime`, times the caller's sort of a matrix result: the Agent sorts and
+  times it. Timings measure actual Rust execution phases. Evaluation includes preparation and inner evaluation;
+  execution includes evaluation. Queue time is zero while admission remains disabled.
   Observations are finalized before the output commit callback. Per-step arrays and their optional feature remain off.
 - **Logical participation:** `totalQueryableSamples` counts source samples participating in the primary logical
   selector/windows, including overlaps and consumed subquery windows. Preparation carries compact counts through

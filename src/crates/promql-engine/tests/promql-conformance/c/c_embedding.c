@@ -66,29 +66,28 @@ static int duration_order(netdata_promql_duration_t a, netdata_promql_duration_t
 }
 static void statistics_valid(const netdata_promql_statistics_t *s) {
     const netdata_promql_duration_t phases[] = {
-        s->timings.eval_total_time, s->timings.result_sort_time, s->timings.query_preparation_time,
+        s->timings.eval_total_time, s->timings.query_preparation_time,
         s->timings.inner_eval_time, s->timings.exec_queue_time, s->timings.exec_total_time,
     };
-    for (unsigned i = 0; i < 6; i++) {
+    for (unsigned i = 0; i < sizeof(phases) / sizeof(phases[0]); i++) {
         assert(phases[i].nanoseconds < 1000000000 && phases[i].reserved == 0);
     }
     assert(s->timings.exec_queue_time.seconds == 0 && s->timings.exec_queue_time.nanoseconds == 0);
     assert(duration_order(s->timings.exec_total_time, s->timings.eval_total_time) >= 0);
     assert(duration_order(s->timings.eval_total_time, s->timings.query_preparation_time) >= 0);
     assert(duration_order(s->timings.eval_total_time, s->timings.inner_eval_time) >= 0);
-    assert(duration_order(s->timings.eval_total_time, s->timings.result_sort_time) >= 0);
 }
 static void statistics_equal(const netdata_promql_statistics_t *a, const netdata_promql_statistics_t *b) {
     statistics_valid(a); statistics_valid(b);
     const netdata_promql_duration_t left[] = {
-        a->timings.eval_total_time, a->timings.result_sort_time, a->timings.query_preparation_time,
+        a->timings.eval_total_time, a->timings.query_preparation_time,
         a->timings.inner_eval_time, a->timings.exec_queue_time, a->timings.exec_total_time,
     };
     const netdata_promql_duration_t right[] = {
-        b->timings.eval_total_time, b->timings.result_sort_time, b->timings.query_preparation_time,
+        b->timings.eval_total_time, b->timings.query_preparation_time,
         b->timings.inner_eval_time, b->timings.exec_queue_time, b->timings.exec_total_time,
     };
-    for (unsigned i = 0; i < 6; i++) assert(duration_order(left[i], right[i]) == 0);
+    for (unsigned i = 0; i < sizeof(left) / sizeof(left[0]); i++) assert(duration_order(left[i], right[i]) == 0);
     assert(a->samples.total_queryable_samples == b->samples.total_queryable_samples);
     assert(a->samples.samples_read == b->samples.samples_read);
     assert(a->samples.peak_samples == b->samples.peak_samples);

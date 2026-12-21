@@ -9,8 +9,6 @@ use std::time::Duration;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Timings {
     pub eval_total_time: Duration,
-    /// Prometheus times its result sort here; the engine sorts no result, so this stays zero.
-    pub result_sort_time: Duration,
     pub query_preparation_time: Duration,
     pub inner_eval_time: Duration,
     pub exec_queue_time: Duration,
