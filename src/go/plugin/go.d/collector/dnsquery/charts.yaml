@@ -1,0 +1,31 @@
+version: v1
+context_namespace: dns_query
+groups:
+  - chart_defaults:
+      instances:
+        by_labels: [server, record_type]
+      # Automatic promotion would also put the query time's internal measure_field label on its chart.
+      label_promotion: [network]
+    groups:
+      - family: query status
+        metrics: [query_status]
+        charts:
+          - context: query_status
+            title: DNS Query Status
+            units: status
+            dimensions:
+              - selector: query_status
+
+      - family: query time
+        chart_defaults:
+          priority: 70001
+        metrics: [query_time_nanoseconds]
+        charts:
+          - context: query_time
+            title: DNS Query Time
+            units: seconds
+            dimensions:
+              - selector: query_time_nanoseconds
+                name: query_time
+                options:
+                  divisor: 1000000000
