@@ -1180,7 +1180,6 @@ where
         &mut self,
         frames: &mut AccountedVec<Frame<'a>>,
         values: &mut AccountedVec<NodeId>,
-        diagnosed: bool,
     ) -> Result<bool, Interrupted> {
         let mut recovery = None;
         for (index, frame) in frames.iter().enumerate().rev() {
@@ -1199,25 +1198,23 @@ where
                 break;
             }
         }
-        if !diagnosed {
-            match recovery.map(|index| &frames[index]) {
-                Some(Frame::Range { .. }) => self.unexpected(
-                    "subquery or range selector",
-                    "number, duration, step(), or range()",
-                )?,
-                Some(Frame::RangeStep { .. }) => self.unexpected(
-                    "subquery selector",
-                    "number, duration, step(), range(), or \"]\"",
-                )?,
-                Some(Frame::Offset(_)) => {
-                    self.unexpected("offset", "number, duration, step(), or range()")?
-                }
-                Some(Frame::Arguments {
-                    callee: Callee::Aggregate { .. },
-                    ..
-                }) => self.unexpected("aggregation", "")?,
-                _ => self.unexpected("", "")?,
+        match recovery.map(|index| &frames[index]) {
+            Some(Frame::Range { .. }) => self.unexpected(
+                "subquery or range selector",
+                "number, duration, step(), or range()",
+            )?,
+            Some(Frame::RangeStep { .. }) => self.unexpected(
+                "subquery selector",
+                "number, duration, step(), range(), or \"]\"",
+            )?,
+            Some(Frame::Offset(_)) => {
+                self.unexpected("offset", "number, duration, step(), or range()")?
             }
+            Some(Frame::Arguments {
+                callee: Callee::Aggregate { .. },
+                ..
+            }) => self.unexpected("aggregation", "")?,
+            _ => self.unexpected("", "")?,
         }
         let Some(index) = recovery else {
             return Ok(false);
@@ -1374,7 +1371,7 @@ where
                         STEP | RANGE | MAX_OF | MIN_OF if mode != Mode::Normal => {
                             self.take()?;
                             if self.accept(LEFT_PAREN)?.is_none() {
-                                if !self.recover_prefix(&mut frames, &mut values, false)? {
+                                if !self.recover_prefix(&mut frames, &mut values)? {
                                     failed = true;
                                     break;
                                 }
@@ -1390,7 +1387,7 @@ where
                                         self.work.buffer(),
                                         close.span.end,
                                     )?);
-                                } else if !self.recover_prefix(&mut frames, &mut values, false)? {
+                                } else if !self.recover_prefix(&mut frames, &mut values)? {
                                     failed = true;
                                     break;
                                 }
@@ -1400,7 +1397,7 @@ where
                             }
                         }
                         _ => {
-                            if !self.recover_prefix(&mut frames, &mut values, false)? {
+                            if !self.recover_prefix(&mut frames, &mut values)? {
                                 failed = true;
                                 break;
                             }
@@ -1612,7 +1609,7 @@ where
                     if self.accept(COMMA)?.is_some() {
                         frames.push(Frame::DurationSecond(callee, first));
                         frames.push(Frame::Parse(0, Mode::Duration));
-                    } else if !self.recover_prefix(&mut frames, &mut values, false)? {
+                    } else if !self.recover_prefix(&mut frames, &mut values)? {
                         failed = true;
                         break;
                     }
@@ -1625,7 +1622,7 @@ where
                             AccountedVec::from_slice_in(&[first, second], self.work.context),
                             close.span.end,
                         )?);
-                    } else if !self.recover_prefix(&mut frames, &mut values, false)? {
+                    } else if !self.recover_prefix(&mut frames, &mut values)? {
                         failed = true;
                         break;
                     }

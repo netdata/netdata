@@ -1110,23 +1110,11 @@ pub(super) struct CollisionState {
 
 impl CollisionState {
     pub(super) fn empty(account: &QueryAccounting) -> Self {
-        Self::empty_with_growth(account, false)
-    }
-
-    fn empty_with_growth(account: &QueryAccounting, appendable: bool) -> Self {
         Self {
             by_ordinal: AccountedVec::new(account, MemoryKind::Workspace),
             stamps: AccountedVec::new(account, MemoryKind::Workspace),
             generation: 0,
-            growth: appendable.then(|| {
-                AccountedBox::new(
-                    CollisionGrowth {
-                        hashes: AccountedVec::new(account, MemoryKind::Workspace),
-                        positions: crate::support::position_index::PositionIndex::new(account),
-                    },
-                    &AllocationContext::new(account, MemoryKind::Workspace),
-                )
-            }),
+            growth: None,
         }
     }
 
