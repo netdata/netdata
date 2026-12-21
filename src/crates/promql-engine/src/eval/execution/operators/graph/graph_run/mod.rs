@@ -900,7 +900,7 @@ where
                                 control,
                                 account,
                             )?;
-                            RuntimeState::Rule(rules::State::new(
+                            RuntimeState::Rule(parameter_aggregates::State::new(
                                 rule_specs[index].take().expect("rule specification"),
                                 rows,
                                 node.fixed,

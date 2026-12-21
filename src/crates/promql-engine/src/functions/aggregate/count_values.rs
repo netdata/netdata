@@ -14,9 +14,9 @@ use crate::{
     model::result::{OwnedLabels, OwnedValue, append_bytes_checked},
     model::sample_labels::SampleLabels,
     plan::preparation::Prepared,
-    plan::preprocess,
     plan::rules::{EvaluatedSample, EvaluationError, EvaluationOptions},
     storage::{Control, Interrupted},
+    support::heap_sort,
     support::position_index::PositionIndex,
 };
 use std::cell::RefCell;
@@ -88,7 +88,7 @@ impl Plan {
             append_bytes_checked(&mut copy, &destination, account, control)?;
             names.push(copy);
         }
-        preprocess::sort_by_with(&mut names, Some(control), Some(account), |left, right| {
+        heap_sort::sort_by_with(&mut names, Some(control), Some(account), |left, right| {
             label_sets::compare(left, right, control, account)
         })?;
         Ok(Self {
@@ -385,7 +385,7 @@ impl<'a> Step<'a> {
             for group in &mut *self.groups {
                 group.full_hash = label_hash::full(&group.labels, control, account)?;
             }
-            preprocess::sort(&mut self.groups, control, account, |left, right| {
+            heap_sort::sort(&mut self.groups, control, account, |left, right| {
                 left.full_hash.cmp(&right.full_hash)
             })?;
             for pair in self.groups.windows(2) {
@@ -399,7 +399,7 @@ impl<'a> Step<'a> {
             }
         }
         if !options.delayed_name_removal || options.start_ms != options.end_ms {
-            preprocess::sort(&mut self.groups, control, account, |a, b| {
+            heap_sort::sort(&mut self.groups, control, account, |a, b| {
                 a.ordinal.cmp(&b.ordinal)
             })?;
         }

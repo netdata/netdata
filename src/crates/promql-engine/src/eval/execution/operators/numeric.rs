@@ -537,27 +537,26 @@ pub(super) fn finish_window(
                     Kernel::Mad(step) => step.backing_center(),
                     _ => None,
                 };
-                let value =
-                    crate::functions::temporal_quantile::temporary_float_bits::quantile_ram(
-                        backing.count,
-                        backing.plan,
-                        row,
-                        account,
-                        scratch,
-                        |writer| {
-                            replay(&mut |sample| {
-                                if let SampleValueRef::Float(value) = sample.value
-                                    && !sample.value.is_stale()
-                                {
-                                    let value = center.map_or(value, |median| {
-                                        crate::functions::mad::deviation(value, median)
-                                    });
-                                    writer.push_with(value.to_bits(), row)?;
-                                }
-                                Ok(())
-                            })
-                        },
-                    )?;
+                let value = crate::functions::quantile_ram(
+                    backing.count,
+                    backing.plan,
+                    row,
+                    account,
+                    scratch,
+                    |writer| {
+                        replay(&mut |sample| {
+                            if let SampleValueRef::Float(value) = sample.value
+                                && !sample.value.is_stale()
+                            {
+                                let value = center.map_or(value, |median| {
+                                    crate::functions::mad::deviation(value, median)
+                                });
+                                writer.push_with(value.to_bits(), row)?;
+                            }
+                            Ok(())
+                        })
+                    },
+                )?;
                 step.backed_pass(value, account)
             }
             pass => pass,

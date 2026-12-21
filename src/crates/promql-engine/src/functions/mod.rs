@@ -10,4 +10,6 @@ pub(crate) mod label_functions;
 pub(crate) mod mad;
 pub(crate) mod pointwise;
 pub mod range;
-pub(crate) mod temporal_quantile;
+mod temporal_quantile;
+
+pub(crate) use temporal_quantile::temporary_float_bits::quantile_ram;

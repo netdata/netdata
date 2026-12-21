@@ -16,10 +16,10 @@ use crate::{
     model::result::{OwnedLabels, OwnedValue},
     plan::descriptors::Descriptor,
     plan::preparation::Prepared,
-    plan::preprocess,
     plan::rules::{EvaluatedSample, EvaluationError, EvaluationOptions, drop_reserved, metadata},
     storage::{Control, Interrupted},
     support::float_text::{FloatTextStyle, float_text},
+    support::heap_sort,
     support::position_index::{PositionIndex, SignatureIndex},
 };
 use std::{cell::RefCell, cmp::Ordering, ops::Range};
@@ -928,7 +928,7 @@ impl<'a> Step<'a> {
         account: &QueryAccounting,
     ) -> Result<(), Interrupted> {
         // Freeze each source enumeration before its emitted groups drop metadata.
-        preprocess::sort_by_with(
+        heap_sort::sort_by_with(
             &mut self.groups,
             Some(control),
             Some(account),

@@ -4,8 +4,8 @@ use crate::{
     base::accounting::{AccountedVec, MemoryKind, QueryAccounting},
     model::label_hash,
     model::result::OwnedLabels,
-    plan::preprocess,
     storage::{Control, Interrupted, LabelRef},
+    support::heap_sort,
 };
 
 pub(crate) struct GroupDescriptor {
@@ -48,7 +48,7 @@ impl MergeGuard {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, Interrupted> {
-        preprocess::sort(&mut hashes, control, account, u64::cmp)?;
+        heap_sort::sort(&mut hashes, control, account, u64::cmp)?;
         let (mut position, mut end) = (0, 0);
         while position < hashes.len() {
             let hash = hashes[position];

@@ -378,7 +378,7 @@ impl FirstSeen {
             previous = Some(rank);
         }
         if !sorted {
-            crate::plan::preprocess::sort(&mut row.samples, control, account, |a, b| {
+            crate::support::heap_sort::sort(&mut row.samples, control, account, |a, b| {
                 if self.ranks.is_empty() {
                     a.ordinal.cmp(&b.ordinal)
                 } else {
@@ -402,7 +402,7 @@ struct Node<'q> {
     prepare_label: bool,
     label_operation: Option<AccountedBox<crate::functions::label_functions::LabelOperation<'q>>>,
     histogram: Option<HistogramSpec<'q>>,
-    rule: Option<rules::Spec>,
+    rule: Option<parameter_aggregates::Spec>,
     dynamic: bool,
     evaluation_time_ms: Option<i64>,
 }
@@ -917,7 +917,7 @@ where
     Stored(stored_window::StoredState<'r, 'q, Q>),
     Aggregate(group::AggregateState<'d, 'r>),
     ComputedAggregate(group::ComputedAggregateState),
-    Rule(rules::State),
+    Rule(parameter_aggregates::State),
     Map(MapState),
     Info(info::State<<crate::plan::catalog::SelectedSeries<'q, Q> as Series>::Vector<'r>>),
     Binary(graph_run::BinaryState),
@@ -3123,7 +3123,8 @@ impl<'q> Graph<'q> {
                 )
                 .into());
             };
-            let rule = rules::Spec::prepare(root, query, prepared, control, account)?;
+            let rule =
+                parameter_aggregates::Spec::prepare(root, query, prepared, control, account)?;
             if rule.is_none() && !crate::functions::aggregate::aggregation::ordinary(*operator) {
                 return Err(EvaluationError::Unsupported(
                     "streaming evaluator does not cover this expression",
@@ -3411,7 +3412,11 @@ impl<'q> Graph<'q> {
                 .is_some_and(|child| nodes[*child].dynamic);
             nodes[index].dynamic = match &nodes[index].operation {
                 Operation::Rule => {
-                    nodes[index].rule.as_ref().is_some_and(rules::Spec::dynamic) || child_dynamic
+                    nodes[index]
+                        .rule
+                        .as_ref()
+                        .is_some_and(parameter_aggregates::Spec::dynamic)
+                        || child_dynamic
                 }
                 Operation::Map(MapOperator::HistogramCall(_)) => true,
                 Operation::Info | Operation::Binary | Operation::Subquery => true,

@@ -25,7 +25,7 @@ mod maps;
 mod matrix;
 use maps::{Map, MapEffects, map_labels, projection_collisions};
 mod numeric;
-mod rules;
+mod parameter_aggregates;
 use numeric::NumericWindow;
 mod stored_window;
 use stored_window::StoredWindow;

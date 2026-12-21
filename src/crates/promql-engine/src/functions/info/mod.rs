@@ -16,12 +16,12 @@ use crate::{
     plan::catalog::Catalog,
     plan::descriptors::Descriptor,
     plan::preparation::{Prepared, SelectorReference},
-    plan::preprocess,
     plan::rules::{EvaluationError, EvaluationOptions},
     storage::{
         Control, Interrupted, QueryProvider, SelectionHints, SelectionRequest, Series,
         StorageError, TimeBounds,
     },
+    support::heap_sort,
 };
 use std::fmt::Write;
 
@@ -311,7 +311,7 @@ impl Plan {
         }
         let mut matchers = AccountedVec::new(account, MemoryKind::Workspace);
         for (name, values) in IDS.into_iter().zip(&mut values) {
-            preprocess::sort_by_with(values, Some(control), Some(account), |a, b| {
+            heap_sort::sort_by_with(values, Some(control), Some(account), |a, b| {
                 label_sets::compare(a, b, control, account)
             })?;
             let mut pattern = AccountedVec::new(account, MemoryKind::Workspace);
@@ -716,7 +716,7 @@ impl<'a> Step<'a> {
                 }
             }
         }
-        preprocess::sort_by_with(&mut self.matches, Some(control), Some(account), |a, b| {
+        heap_sort::sort_by_with(&mut self.matches, Some(control), Some(account), |a, b| {
             self.plan.info[*a]
                 .labels
                 .compare_checked(&self.plan.info[*b].labels, account, control)
