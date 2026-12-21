@@ -140,7 +140,7 @@ ROWS = [
         validator=checked_answers("info_cases"), cases=255),
     Row("histogram_call", "histogram_call_cases", ("cases", "provider_fault_cases", "fixed_window_cases"),
         **SCRIPTED | {"exact_numeric": False}, cases=114),
-    Row("plural_histogram", "plural_histogram_cases", ("cases",), **SCRIPTED | {"ordered": False}, cases=474),
+    Row("plural_histogram", "plural_histogram_cases", ("cases",), **SCRIPTED | {"ordered": False}, cases=504),
     Row("default_profile", "default_profile_cases", ("cases",), arguments=default_profile,
         inputs=("upstream_evaluation",), **SCRIPTED, cases=42),
     Row("streaming_identity", "streaming_identity_cases", ("cases",), **SCRIPTED | {"ordered": False}, cases=124),

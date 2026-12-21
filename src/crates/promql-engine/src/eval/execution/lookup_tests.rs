@@ -1727,7 +1727,10 @@ fn label_heavy_join_discards_output_with_exact_series_and_statistics() {
 }
 
 #[test]
-fn projected_derived_empty_name_errors_before_on_can_remove_it() {
+fn projected_derived_empty_name_is_no_failure_when_on_removes_it() {
+    // Go's vector-vector labels delete the reserved names through its builder (engine.go
+    // 3439-3442), never through `DropReserved`: the empty name is no failure, and `on` keeps only
+    // the instance. Expected answer: Prometheus v0.315.0 through the oracle.
     for page_size in [1, 17, 1024] {
         for delayed in [false, true] {
             let mut provider = FixtureProvider::new(2, page_size, 2);
@@ -1758,16 +1761,24 @@ fn projected_derived_empty_name_errors_before_on_can_remove_it() {
                 QueryRequest::Instant { time_ms: 2000 },
                 &control,
             );
-            let Err(ExecutionError::Evaluation(
-                crate::plan::evaluator::EvaluationError::WrappedRuntime(message),
-            )) = &report.result
-            else {
-                panic!("derived empty name must retain its reserved-removal failure");
+            let Ok(output) = &report.result else {
+                panic!("a derived empty name is no failure: {:?}", report.result);
             };
-            assert_eq!(
-                &**message,
-                b"unexpected error: runtime error: index out of range [0] with length 0"
-            );
+            assert_eq!(output.series.len(), 1);
+            let labels: Vec<_> = output.series[0]
+                .labels
+                .0
+                .iter()
+                .map(|label| (label.name.to_vec(), label.value.to_vec()))
+                .collect();
+            assert_eq!(labels, [(b"instance".to_vec(), b"same".to_vec())]);
+            let [point] = &output.series[0].points[..] else {
+                panic!("one point expected");
+            };
+            assert!(matches!(
+                point.value,
+                crate::model::result::OwnedValue::Float(value) if value == 1.0
+            ));
             provider.assert_closed();
             drop((report, query));
             engine.accounting.snapshot().assert_memory_released();

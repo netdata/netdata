@@ -81,6 +81,11 @@ def cases():
     child = 'histogram_quantiles(m,"",.25,.75)'
     queries.extend([f'abs({child})', f'-{child}', f'{child}*2', f'timestamp({child})', f'{child}>.5',
                     f'sort({child})', f'topk(1,abs({child}))', f'sum without(q)(abs({child}))'])
+    # Go's Labels.Get("") reads "" (labels_stringlabels.go 192-195), and a binary operation between
+    # vectors deletes reserved labels without DropReserved (engine.go 3439-3442): no empty-name failure.
+    queries.extend([f'label_replace({child},"__name__","x","","")', f'label_replace({child},"a","$1","","(.*)")',
+                    f'{child}+{child}', f'{child}*on(role) group_left sum by(role)({child})',
+                    f'max without(role)(label_replace(abs({child}),"__name__","x","",""))'])
     requests = []
     for delayed in [False, True]:
         for index, text in enumerate(queries):

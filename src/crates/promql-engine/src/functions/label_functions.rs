@@ -208,6 +208,9 @@ impl<'a> LabelOperation<'a> {
                 regex,
             } => {
                 let original = labels.get_checked(source, account, control)?;
+                // Go's `Labels.Get("")` returns "" without looking (labels_stringlabels.go 192-195),
+                // also when an empty name was written by `histogram_quantiles`.
+                let original = if source.is_empty() { &[][..] } else { original };
                 account.work(original.len() as u64);
                 let captures = regex.captures_checked(original, Some(&context), control)?;
                 control.check()?;

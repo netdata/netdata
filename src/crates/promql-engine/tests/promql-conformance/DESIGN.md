@@ -4170,9 +4170,11 @@ integration, and Alertmanager remains excluded.
 - **Ownership:** the existing accounted label vector grows with output fields rather than discarded input fields.
   A shared private field-copy helper preserves exact byte capacities and checked copy checkpoints. Public label
   types, complete pair keys, first-writer cache identities and independently owned output copies are unchanged.
-- **Compatibility:** virtual reset precedes the original reserved-name preflight. A surviving empty name still
-  reports its wrapped runtime error before matching can remove it. Existing reserved-removal callers share that
-  same authority. Source order, cancellation/deadlines and partial-owner cleanup remain checked.
+- **Compatibility:** Go's `resultMetric` deletes the reserved names through its label builder (engine.go
+  3439-3442), never through `DropReserved`, so an empty first name (`histogram_quantiles(m, "", ...)`) is no
+  failure here, on either cardinality path; the reserved-name preflight this section first kept was removed on
+  2026-12-21 (Prometheus v0.315.0 through the oracle). Source order, cancellation/deadlines and partial-owner cleanup
+  remain checked.
 - **Boundaries:** contexts/catalog/provider metadata ownership and raw paging are unchanged. This targets retained
   projection capacity; input metadata, cache keys and collected output remain separate cardinality-dependent costs.
 - **Evidence:** projection memory/error/cancellation controls, complete matching/include cases, actual derived

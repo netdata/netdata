@@ -399,21 +399,10 @@ pub(crate) fn projected(
             .as_ref()
             .is_none_or(|fields| fields.is_empty())
     {
+        // Go deletes the reserved labels through its builder (`resultMetric`, engine.go 3439-3442),
+        // never through `DropReserved`: an empty first label name is no failure here.
         let remove_reserved =
             drop_name || crate::functions::binary::value::changes_metadata(operator);
-        if remove_reserved {
-            let mut first = None;
-            for label in &*left.0 {
-                control.check()?;
-                account.work(1);
-                if !label.value.is_empty() {
-                    first = Some(&*label.name);
-                    break;
-                }
-            }
-            // Reset precedes the reserved-name error; matching must not hide it.
-            crate::plan::evaluator::check_reserved_name(first, account, control)?;
-        }
         return left
             .copy_filtered_checked(account, MemoryKind::Workspace, control, |label| {
                 if label.value.is_empty()
@@ -434,7 +423,9 @@ pub(crate) fn projected(
     let mut result = left.copy_checked(account, MemoryKind::Workspace, control)?;
     result.reset_checked(account, control)?;
     if drop_name || crate::functions::binary::value::changes_metadata(operator) {
-        crate::plan::evaluator::drop_reserved(&mut result, false, account, control)?;
+        result.retain_labels_checked(account, control, |label| {
+            Ok::<_, Interrupted>(!crate::plan::evaluator::metadata(&label.name))
+        })?;
     }
     if matching.cardinality == Cardinality::OneToOne {
         result.retain_labels_checked(account, control, |label| {
@@ -1168,7 +1159,9 @@ mod projection_tests {
     }
 
     #[test]
-    fn one_to_one_projection_preserves_reset_and_reserved_error_order() {
+    fn one_to_one_projection_removes_reserved_and_empty_labels_without_failing() {
+        // Go deletes reserved labels through its builder (engine.go 3439-3442): an empty first
+        // name is no failure, and the builder drops labels with an empty value.
         for operator in [TokenKind::DIV, TokenKind::EQLC] {
             for drop_name in [false, true] {
                 for empty_value in [false, true] {
@@ -1189,21 +1182,11 @@ mod projection_tests {
                     let outcome = projected(
                         &source, &source, operator, &matching, drop_name, &control, &account,
                     );
-                    if !empty_value && (drop_name || operator == TokenKind::DIV) {
-                        let EvaluationError::WrappedRuntime(message) = outcome.unwrap_err() else {
-                            panic!("reserved removal must report its original empty-name error");
-                        };
-                        assert_eq!(
-                            &*message,
-                            b"unexpected error: runtime error: index out of range [0] with length 0"
-                        );
-                    } else {
-                        let output = outcome.unwrap();
-                        assert_eq!(output.0.len(), 1);
-                        assert_eq!(&*output.0[0].name, b"instance");
-                        assert_eq!(&*output.0[0].value, b"a");
-                    }
-                    drop((matching, source));
+                    let output = outcome.unwrap();
+                    assert_eq!(output.0.len(), 1);
+                    assert_eq!(&*output.0[0].name, b"instance");
+                    assert_eq!(&*output.0[0].value, b"a");
+                    drop((output, matching, source));
                     account.snapshot().assert_memory_released();
                     drop(account);
                     engine.snapshot().assert_memory_released();

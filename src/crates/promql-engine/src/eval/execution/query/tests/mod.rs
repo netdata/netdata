@@ -10224,6 +10224,139 @@ fn histogram_functions_keep_a_type_that_a_label_call_wrote() {
 }
 
 #[test]
+fn an_empty_named_label_fails_no_label_call_or_binary_operation() {
+    // `histogram_quantiles(m, "", ...)` writes a label named "". Go's `Labels.Get("")` returns ""
+    // without looking (labels_stringlabels.go 192-195), and a binary operation between vectors
+    // deletes reserved labels through its builder (engine.go 3439-3442), never through the
+    // `DropReserved` that fails on an empty first name. m{le="1"|"2"|"+Inf",role="r"} is 1, 2, 4
+    // at 1s to 3s. Expected values: Prometheus v0.315.0 through the oracle.
+    const ONE: u64 = 0x3ff0_0000_0000_0000;
+    const TWO: u64 = 0x4000_0000_0000_0000;
+    const THREE: u64 = 0x4008_0000_0000_0000;
+    const FOUR: u64 = 0x4010_0000_0000_0000;
+    const SIX: u64 = 0x4018_0000_0000_0000;
+    fn bucket(value: f64) -> Sample {
+        Sample {
+            time_ms: 0,
+            start_time_ms: 0,
+            value: SampleValue::Float(value),
+        }
+    }
+    fn le_one(index: usize) -> Sample {
+        Sample {
+            time_ms: (index as i64 + 1) * 1000,
+            ..bucket(1.0)
+        }
+    }
+    fn le_two(index: usize) -> Sample {
+        Sample {
+            time_ms: (index as i64 + 1) * 1000,
+            ..bucket(2.0)
+        }
+    }
+    fn le_inf(index: usize) -> Sample {
+        Sample {
+            time_ms: (index as i64 + 1) * 1000,
+            ..bucket(4.0)
+        }
+    }
+    let quantiles = r#"histogram_quantiles(m, "", .25, .75)"#;
+    type Rows = &'static [(&'static [&'static str], &'static [(i64, u64)])];
+    // (query, rows with delayed removal (None: not asked), rows without it)
+    let cases: [(String, Option<Rows>, Rows); 4] = [
+        (
+            format!(r#"label_replace({quantiles}, "__name__", "x", "", "")"#),
+            Some(&[
+                (&["=0.25", "__name__=x", "role=r"], &[(3000, ONE)]),
+                (&["=0.75", "__name__=x", "role=r"], &[(3000, TWO)]),
+            ]),
+            &[
+                (&["=0.25", "__name__=x", "role=r"], &[(3000, ONE)]),
+                (&["=0.75", "__name__=x", "role=r"], &[(3000, TWO)]),
+            ],
+        ),
+        // Without delayed removal the call writes "" and the empty label goes.
+        (
+            format!(r#"label_replace({quantiles}, "a", "$1", "", "(.*)")"#),
+            None,
+            &[
+                (&["=0.25", "role=r"], &[(3000, ONE)]),
+                (&["=0.75", "role=r"], &[(3000, TWO)]),
+            ],
+        ),
+        (
+            format!("{quantiles} + {quantiles}"),
+            Some(&[
+                (&["=0.25", "role=r"], &[(3000, TWO)]),
+                (&["=0.75", "role=r"], &[(3000, FOUR)]),
+            ]),
+            &[
+                (&["=0.25", "role=r"], &[(3000, TWO)]),
+                (&["=0.75", "role=r"], &[(3000, FOUR)]),
+            ],
+        ),
+        (
+            format!("{quantiles} * on(role) group_left sum by(role)({quantiles})"),
+            Some(&[
+                (&["=0.25", "role=r"], &[(3000, THREE)]),
+                (&["=0.75", "role=r"], &[(3000, SIX)]),
+            ]),
+            &[
+                (&["=0.25", "role=r"], &[(3000, THREE)]),
+                (&["=0.75", "role=r"], &[(3000, SIX)]),
+            ],
+        ),
+    ];
+    let control = Control::default();
+    let engine = Engine::default();
+    for delayed in [false, true] {
+        let mut options = EngineOptions {
+            delayed_name_removal: delayed,
+            ..EngineOptions::default()
+        };
+        options.parser.experimental_functions = true;
+        for page in [1, 17, 1024] {
+            let mut provider = FixtureProvider::new(3, page, 3);
+            for (series, (le, sample)) in provider.series.iter_mut().zip([
+                (&b"1"[..], le_one as fn(usize) -> Sample),
+                (b"2", le_two),
+                (b"+Inf", le_inf),
+            ]) {
+                series.labels = vec![
+                    (b"__name__".to_vec(), b"m".to_vec()),
+                    (b"le".to_vec(), le.to_vec()),
+                    (b"role".to_vec(), b"r".to_vec()),
+                ];
+                series.source.sample = sample;
+            }
+            for (source, expected_delayed, expected) in &cases {
+                let expected = match (delayed, expected_delayed) {
+                    (false, _) => expected,
+                    (true, Some(rows)) => rows,
+                    (true, None) => continue,
+                };
+                let query = engine
+                    .compile(source.as_bytes(), options, &control)
+                    .unwrap();
+                let (answer, _, account) = collect_with_account(
+                    &query,
+                    &provider,
+                    QueryRequest::Instant { time_ms: 3000 },
+                );
+                assert_eq!(
+                    labelled_rows(&answer),
+                    expected_rows(expected),
+                    "{source}/{delayed}/{page}"
+                );
+                drop(answer);
+                account.snapshot().assert_memory_released();
+            }
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn a_parameter_lookup_past_the_stored_end_selects_nothing() {
     // An `@` selector in an aggregation parameter is not preprocessed, so its lookup moves with
     // the step (engine.go 4718-4748, 2603) and can pass the end of the data the query reads.
