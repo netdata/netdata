@@ -15561,7 +15561,7 @@ fn aggregate_parameter_subqueries_fixed_with_at_keep_their_matrix_on_every_tick(
             "scalar(sum_over_time(p[2s:500ms] @ 3)) / 100",
             [0x3ff1_9999_9999_999a; 3],
             false,
-            (18, 12),
+            (18, 11),
         ),
         (
             "scalar(rate(p[2s:500ms] @ 3)) / 10",
@@ -15571,7 +15571,7 @@ fn aggregate_parameter_subqueries_fixed_with_at_keep_their_matrix_on_every_tick(
                 0x3fd0_0000_0000_0000,
             ],
             true,
-            (18, 12),
+            (18, 11),
         ),
         (
             "scalar(delta(p[2s:1s] @ 3)) / 10",
@@ -15581,7 +15581,7 @@ fn aggregate_parameter_subqueries_fixed_with_at_keep_their_matrix_on_every_tick(
                 0x3fe0_0000_0000_0000,
             ],
             false,
-            (12, 12),
+            (12, 11),
         ),
     ] {
         let source = format!("quantile({parameter}, {body})");

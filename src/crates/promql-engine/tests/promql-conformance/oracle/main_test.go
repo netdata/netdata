@@ -216,6 +216,32 @@ func TestStorageDropsLabelsWithAnEmptyValue(t *testing.T) {
 		}
 	}
 }
+func TestStorageServesOnlyTheRangeOfTheSelector(t *testing.T) {
+	// The answers are those of a real TSDB. In both queries the evaluator moves the lookup of the fixed selector with
+	// the step, so only the storage keeps the later samples from it.
+	d := fixture("m", floatPoint(8000, 1), floatPoint(9000, 2), floatPoint(10000, 3))
+	for _, c := range []struct {
+		query    string
+		lookback int64
+		want     []float64
+	}{{`quantile(scalar(m @ 8), m)`, 5000, []float64{1, 2, 3}}, {`timestamp(m @ 9 offset -1s) + m`, 500, nil}} {
+		q := instant(c.query, 0)
+		q.Mode, q.Start, q.End, q.Step, q.Lookback = "range", 8000, 10000, 1000, c.lookback
+		r := evaluate(d, q)
+		if r.Error != nil {
+			t.Fatalf("%s: %+v", c.query, r.Error)
+		}
+		var got []float64
+		for _, row := range r.Rows {
+			for _, p := range row.Points {
+				got = append(got, p.Float.Value())
+			}
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Fatalf("%s: got %v, want %v", c.query, got, c.want)
+		}
+	}
+}
 func TestDelayedNameRemovalFollowsRequest(t *testing.T) {
 	// The metric name is visible to label_replace only while its removal is delayed.
 	d := fixture("m", floatPoint(0, 1))

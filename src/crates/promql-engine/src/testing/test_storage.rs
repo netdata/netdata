@@ -526,6 +526,9 @@ pub(crate) struct CursorCounts {
     pub samples_returned: AtomicUsize,
     #[cfg(test)]
     pub peak_pinned_pages: AtomicUsize,
+    /// The bounds of every cursor, in the order of their openings.
+    #[cfg(test)]
+    pub bounds: std::sync::Mutex<Vec<TimeBounds>>,
 }
 
 pub(crate) struct GeneratedSeries {
@@ -603,6 +606,7 @@ impl GeneratedSeries {
 /// Bounded-point owner with PGC-style page identities and no decoded page array.
 pub(crate) struct GeneratedVector<'a> {
     source: &'a GeneratedSeries,
+    opening_start: i64,
     opening_end: i64,
     /// Permanent lower bound; nothing below it stays retained.
     from_ms: i64,
@@ -738,6 +742,14 @@ impl GeneratedVector<'_> {
         });
     }
 
+    /// The engine asks a cursor for no time outside its opening bounds; a real provider can refuse one.
+    fn within_opening(&self, time_ms: i64) -> Result<(), StorageError> {
+        if time_ms < self.opening_start || time_ms > self.opening_end {
+            return Err(StorageError::Invalid("time outside the opening bounds"));
+        }
+        Ok(())
+    }
+
     fn point(&self) -> CursorNext<'_> {
         CursorNext::Point(Point {
             sample: self.current.as_ref().expect("decoded point").as_ref(),
@@ -760,6 +772,7 @@ impl GeneratedVector<'_> {
         control: &Control,
         work: &mut dyn FnMut(u64),
     ) -> Result<CursorNext<'_>, StorageError> {
+        self.within_opening(until_ms)?;
         let Some(time_ms) = self.time_at(self.forward) else {
             self.probe_end()?;
             return self.terminal();
@@ -792,6 +805,8 @@ impl GeneratedVector<'_> {
         if from_ms < self.from_ms {
             return Ok(());
         }
+        // The release of everything is at one past the end.
+        self.within_opening(from_ms.saturating_sub(1).max(self.opening_start))?;
         // An identical release still advances a forward decoder that lags the lower bound.
         let target = self.lower_bound(from_ms);
         // The point at from_ms stays unconsumed; unread points below it are discarded.
@@ -823,6 +838,7 @@ impl GeneratedVector<'_> {
         if first_ms < self.from_ms {
             return Err(StorageError::Invalid("replay before retained lower bound"));
         }
+        self.within_opening(first_ms)?;
         self.replay = self.from;
         self.replay_first = first_ms;
         Ok(())
@@ -834,6 +850,7 @@ impl GeneratedVector<'_> {
         control: &Control,
         work: &mut dyn FnMut(u64),
     ) -> Result<CursorNext<'_>, StorageError> {
+        self.within_opening(until_ms)?;
         let Some(to) = self.to else {
             return Ok(CursorNext::End);
         };
@@ -972,8 +989,11 @@ impl Series for GeneratedSeries {
             ));
         }
         let acquisition = self.opened();
+        #[cfg(test)]
+        self.counters.bounds.lock().unwrap().push(bounds);
         let mut vector = GeneratedVector {
             source: self,
+            opening_start: bounds.start_ms,
             opening_end: bounds.end_ms,
             from_ms: bounds.start_ms,
             from: 0,

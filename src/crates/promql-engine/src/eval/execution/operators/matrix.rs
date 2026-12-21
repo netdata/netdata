@@ -553,7 +553,8 @@ mod tests {
     fn an_empty_or_stale_matrix_has_no_output_rows() {
         let control = Control::default();
         for (source, count, opens) in [
-            (b"counter_total[0.0005]".as_slice(), 1, 1),
+            // A range below one millisecond selects no time, so the provider opens no cursor.
+            (b"counter_total[0.0005]".as_slice(), 1, 0),
             (b"counter_total[2s]", 0, 1),
             (b"counter_total[2s]", 1, 1),
             (b"missing[2s]", 1, 0),

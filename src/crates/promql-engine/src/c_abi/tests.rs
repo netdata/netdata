@@ -14,6 +14,7 @@ mod ownership;
 mod pages;
 mod precision;
 mod protocol;
+mod selector_range;
 
 struct Fixture {
     points: Vec<types::Sample>,
@@ -22,6 +23,8 @@ struct Fixture {
     borrowed_before_mutation: RefCell<Vec<(u8, u64)>>,
     opened: [Cell<usize>; 4],
     closed: [Cell<usize>; 4],
+    /// The bounds of every cursor, in the order of their openings.
+    cursor_bounds: RefCell<Vec<(i64, i64)>>,
     failure: usize,
     cancel_stage: usize,
     cancellation: *const types::Control,
@@ -60,6 +63,7 @@ impl Fixture {
             borrowed_before_mutation: RefCell::new(Vec::new()),
             opened: std::array::from_fn(|_| Cell::new(0)),
             closed: std::array::from_fn(|_| Cell::new(0)),
+            cursor_bounds: RefCell::new(Vec::new()),
             failure: 0,
             cancel_stage: 0,
             cancellation: ptr::null(),
@@ -117,6 +121,12 @@ struct Cursor {
     to: Option<i64>,
     replay: usize,
     replay_first: i64,
+}
+impl Cursor {
+    /// The engine asks a cursor for no time outside its opening bounds; a real provider can refuse one.
+    fn within_opening(&self, time_ms: i64) -> bool {
+        (self.bounds.start_ms..=self.bounds.end_ms).contains(&time_ms)
+    }
 }
 unsafe fn fixture<'a>(context: *mut c_void) -> &'a Fixture {
     unsafe { &*context.cast::<Fixture>() }
@@ -265,6 +275,10 @@ unsafe extern "C" fn cursor_open(
 ) -> u32 {
     let fixture = unsafe { fixture(context) };
     fixture.opened(3);
+    fixture
+        .cursor_bounds
+        .borrow_mut()
+        .push((bounds.start_ms, bounds.end_ms));
     if unsafe { failure(context, 4, error) } {
         return types::PROVIDER_ERROR;
     }
@@ -328,6 +342,9 @@ unsafe fn cursor_point(
     }
     let fixture = unsafe { fixture(context) };
     let cursor = unsafe { &mut *value.cast::<Cursor>() };
+    if !cursor.within_opening(until_ms) {
+        return types::PROVIDER_ERROR;
+    }
     if replay {
         if cursor.to.is_none() {
             return types::END;
@@ -416,7 +433,8 @@ unsafe extern "C" fn cursor_release(
     }
     let fixture = unsafe { fixture(context) };
     let cursor = unsafe { &mut *value.cast::<Cursor>() };
-    if from_ms < cursor.from_ms {
+    // The release of everything is at one past the end.
+    if from_ms < cursor.from_ms || from_ms > cursor.bounds.end_ms.saturating_add(1) {
         return types::PROVIDER_ERROR;
     }
     let target = unsafe { cursor_lower_bound(fixture, from_ms) };
@@ -448,7 +466,7 @@ unsafe extern "C" fn cursor_window(
     }
     let fixture = unsafe { fixture(context) };
     let cursor = unsafe { &mut *value.cast::<Cursor>() };
-    if first_ms < cursor.from_ms {
+    if first_ms < cursor.from_ms || !cursor.within_opening(first_ms) {
         return types::PROVIDER_ERROR;
     }
     cursor.replay = cursor.from;

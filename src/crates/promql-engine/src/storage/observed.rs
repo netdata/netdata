@@ -84,12 +84,16 @@ impl<S: SeriesSelection> SelectionObservation for SelectionOwner<S> {
 }
 pub(crate) struct ObservedSelection<'a, Q: QueryProvider, S> {
     owner: Strong<SelectionOwner<S>>,
+    /// The selector's own time range.
+    range: TimeBounds,
     query: &'a ObservedQuery<Q>,
 }
 pub(crate) struct ObservedSeries<'a, Q: QueryProvider, S, P: SeriesSelection> {
     value: Option<S>,
     /// The positions of the provider's labels that have a value, when some label has none (`accept_labels`).
     kept: OnceCell<AccountedBox<AccountedVec<usize>>>,
+    /// The selector's range, which a cursor of this series never leaves (`vector_cursor`).
+    range: TimeBounds,
     lease: RefCell<ResourceLease>,
     query: &'a ObservedQuery<Q>,
     parent: Strong<SelectionOwner<P>>,
@@ -101,7 +105,10 @@ where
     P: SeriesSelection,
     V: VectorCursor,
 {
+    /// None also while live, when the reader's bounds and the selector's range share no time.
     value: Option<V>,
+    /// The current replay starts after the selector's range.
+    replays_nothing: bool,
     lease: RefCell<ResourceLease>,
     parent: &'a ObservedSeries<'q, Q, S, P>,
 }
@@ -179,6 +186,7 @@ impl<Q: QueryProvider> QueryProvider for ObservedQuery<Q> {
                             MemoryKind::Workspace,
                         )),
                     ),
+                    range: request.bounds,
                     query: self,
                 };
                 self.pair(&selection.owner.lease, resources);
@@ -214,9 +222,16 @@ impl<'a, Q: QueryProvider, S: SeriesSelection + 'a> SeriesSelection
         match result {
             Ok(Some(value)) => {
                 let resources = value.resources();
+                let mut range = self.range;
+                let span = value.native_selector_span();
+                if span.widest_ms > 0 {
+                    // A record wider than the lookback can end before the range and still be the selected one.
+                    range.start_ms = range.start_ms.min(span.first_ms);
+                }
                 let series = ObservedSeries {
                     value: Some(value),
                     kept: OnceCell::new(),
+                    range,
                     lease: RefCell::new(ResourceLease::new(
                         &self.query.account,
                         ProviderResources::default(),
@@ -380,22 +395,35 @@ impl<'q, Q: QueryProvider, S: Series, P: SeriesSelection> Series for ObservedSer
         self.observe();
         Some(labels)
     }
+    /// The cursor serves only the samples in the selector's own range, as a TSDB does (tsdb/querier.go,
+    /// selectSeriesSet). The readers open every series with the bounds of the whole query, and Prometheus's evaluator
+    /// can look past the range of a selector: a fixed `@` below an aggregation's parameter moves with the step.
     fn vector_cursor(
         &self,
         bounds: TimeBounds,
         control: &Control,
     ) -> Result<Self::Vector<'_>, StorageError> {
-        let result = self
-            .value
-            .as_ref()
-            .expect("live series")
-            .vector_cursor(bounds, control)
+        let bounds = TimeBounds {
+            start_ms: bounds.start_ms.max(self.range.start_ms),
+            end_ms: bounds.end_ms.min(self.range.end_ms),
+        };
+        let result = (bounds.start_ms <= bounds.end_ms)
+            .then(|| {
+                self.value
+                    .as_ref()
+                    .expect("live series")
+                    .vector_cursor(bounds, control)
+            })
+            .transpose()
             .map_err(|error| error.accounted(&self.query.account));
         match result {
             Ok(value) => {
-                let resources = value.resources();
+                let resources = value
+                    .as_ref()
+                    .map_or_else(ProviderResources::default, VectorCursor::resources);
                 let cursor = ObservedVectorCursor {
-                    value: Some(value),
+                    value,
+                    replays_nothing: false,
                     lease: RefCell::new(ResourceLease::new(
                         &self.query.account,
                         ProviderResources::default(),
@@ -420,16 +448,18 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection, V: VectorCursor> VectorCur
     fn resources(&self) -> ProviderResources {
         self.parent.reconcile(
             &self.lease,
-            self.value.as_ref().expect("live cursor").resources(),
+            self.value
+                .as_ref()
+                .map_or_else(ProviderResources::default, VectorCursor::resources),
         );
         ProviderResources::default()
     }
 
     fn next(&mut self, until_ms: i64, control: &Control) -> Result<CursorNext<'_>, StorageError> {
-        self.value
-            .as_mut()
-            .expect("live cursor")
-            .next(until_ms, control)
+        match self.forward(until_ms) {
+            Ok((value, until_ms)) => value.next(until_ms, control),
+            Err(outside) => Ok(outside),
+        }
     }
 
     fn next_with(
@@ -437,17 +467,17 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection, V: VectorCursor> VectorCur
         until_ms: i64,
         row: &mut crate::model::point::Row,
     ) -> Result<CursorNext<'_>, StorageError> {
-        self.value
-            .as_mut()
-            .expect("live cursor")
-            .next_with(until_ms, row)
+        match self.forward(until_ms) {
+            Ok((value, until_ms)) => value.next_with(until_ms, row),
+            Err(outside) => Ok(outside),
+        }
     }
 
     fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {
+        let from_ms = self.release_from(from_ms);
         self.value
             .as_mut()
-            .expect("live cursor")
-            .release(from_ms, control)
+            .map_or(Ok(()), |value| value.release(from_ms, control))
     }
 
     fn release_with(
@@ -455,17 +485,17 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection, V: VectorCursor> VectorCur
         from_ms: i64,
         row: &mut crate::model::point::Row,
     ) -> Result<(), StorageError> {
+        let from_ms = self.release_from(from_ms);
         self.value
             .as_mut()
-            .expect("live cursor")
-            .release_with(from_ms, row)
+            .map_or(Ok(()), |value| value.release_with(from_ms, row))
     }
 
     fn window(&mut self, first_ms: i64, control: &Control) -> Result<(), StorageError> {
-        self.value
-            .as_mut()
-            .expect("live cursor")
-            .window(first_ms, control)
+        match self.replay_from(first_ms) {
+            Some((value, first_ms)) => value.window(first_ms, control),
+            None => Ok(()),
+        }
     }
 
     fn window_with(
@@ -473,10 +503,10 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection, V: VectorCursor> VectorCur
         first_ms: i64,
         row: &mut crate::model::point::Row,
     ) -> Result<(), StorageError> {
-        self.value
-            .as_mut()
-            .expect("live cursor")
-            .window_with(first_ms, row)
+        match self.replay_from(first_ms) {
+            Some((value, first_ms)) => value.window_with(first_ms, row),
+            None => Ok(()),
+        }
     }
 
     fn window_next(
@@ -484,10 +514,10 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection, V: VectorCursor> VectorCur
         until_ms: i64,
         control: &Control,
     ) -> Result<CursorNext<'_>, StorageError> {
-        self.value
-            .as_mut()
-            .expect("live cursor")
-            .window_next(until_ms, control)
+        match self.replay(until_ms) {
+            Some((value, until_ms)) => value.window_next(until_ms, control),
+            None => Ok(CursorNext::End),
+        }
     }
 
     fn window_next_with(
@@ -495,10 +525,54 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection, V: VectorCursor> VectorCur
         until_ms: i64,
         row: &mut crate::model::point::Row,
     ) -> Result<CursorNext<'_>, StorageError> {
+        match self.replay(until_ms) {
+            Some((value, until_ms)) => value.window_next_with(until_ms, row),
+            None => Ok(CursorNext::End),
+        }
+    }
+}
+/// A reader's bounds can be wider than the selector's range. These turn its times into times of the provider's cursor;
+/// what lies outside the range holds no sample.
+impl<Q: QueryProvider, S: Series, P: SeriesSelection, V: VectorCursor>
+    ObservedVectorCursor<'_, '_, Q, S, P, V>
+{
+    #[inline(always)]
+    fn forward(&mut self, until_ms: i64) -> Result<(&mut V, i64), CursorNext<'static>> {
+        let range = self.parent.range;
+        let Some(value) = self.value.as_mut() else {
+            return Err(CursorNext::End);
+        };
+        if until_ms < range.start_ms {
+            return Err(CursorNext::BeforeNext);
+        }
+        Ok((value, until_ms.min(range.end_ms)))
+    }
+
+    #[inline(always)]
+    fn release_from(&self, from_ms: i64) -> i64 {
+        from_ms.min(self.parent.range.end_ms.saturating_add(1))
+    }
+
+    fn replay_from(&mut self, first_ms: i64) -> Option<(&mut V, i64)> {
+        let range = self.parent.range;
+        self.replays_nothing = first_ms > range.end_ms;
+        if self.replays_nothing {
+            return None;
+        }
         self.value
             .as_mut()
-            .expect("live cursor")
-            .window_next_with(until_ms, row)
+            .map(|value| (value, first_ms.max(range.start_ms)))
+    }
+
+    #[inline(always)]
+    fn replay(&mut self, until_ms: i64) -> Option<(&mut V, i64)> {
+        let range = self.parent.range;
+        if self.replays_nothing || until_ms < range.start_ms {
+            return None;
+        }
+        self.value
+            .as_mut()
+            .map(|value| (value, until_ms.min(range.end_ms)))
     }
 }
 impl<Q: QueryProvider, S> Drop for ObservedSelection<'_, Q, S> {
@@ -551,6 +625,7 @@ mod tests {
         fail_next: bool,
         named: bool,
         pool: bool,
+        span: SelectorSpan,
     }
     struct Source {
         held: RefCell<Vec<u8>>,
@@ -663,6 +738,9 @@ mod tests {
                     as u64,
                 ..ProviderResources::default()
             }
+        }
+        fn native_selector_span(&self) -> SelectorSpan {
+            self.query.mode.span
         }
         fn vector_cursor(
             &self,
@@ -1101,5 +1179,168 @@ mod tests {
             drop(query);
             assert_eq!(held(&account), 0);
         }
+    }
+
+    fn select_all<'a, Q: QueryProvider>(
+        query: &'a ObservedQuery<Q>,
+        bounds: TimeBounds,
+        control: &Control,
+    ) -> <ObservedQuery<Q> as QueryProvider>::Selection<'a> {
+        query
+            .select(
+                SelectionRequest {
+                    accounting: None,
+                    matchers: &[],
+                    hints: Default::default(),
+                    bounds,
+                },
+                control,
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn a_cursor_with_wider_bounds_serves_only_the_range_of_its_selector() {
+        fn times(mut read: impl FnMut() -> Option<i64>) -> Vec<i64> {
+            std::iter::from_fn(&mut read).collect()
+        }
+        fn time(next: CursorNext<'_>) -> Option<i64> {
+            match next {
+                CursorNext::Point(point) => Some(point.sample.time_ms),
+                CursorNext::BeforeNext | CursorNext::End => None,
+            }
+        }
+        // The provider has a sample at each second and refuses a time outside the bounds of its cursor.
+        let provider = crate::testing::test_storage::FixtureProvider::new(10, 1, 1);
+        let account = EngineAccounting::default().query();
+        let control = Control::default();
+        let wide = TimeBounds {
+            start_ms: 1000,
+            end_ms: 9000,
+        };
+        let query = ObservedQuery::new(provider.open(wide, &control).unwrap(), &account);
+        let mut selection = select_all(
+            &query,
+            TimeBounds {
+                start_ms: 3000,
+                end_ms: 6000,
+            },
+            &control,
+        );
+        let series = selection.next(&control).unwrap().unwrap();
+        let mut cursor = series.vector_cursor(wide, &control).unwrap();
+        assert!(matches!(
+            cursor.next(2999, &control).unwrap(),
+            CursorNext::BeforeNext
+        ));
+        assert_eq!(
+            times(|| time(cursor.next(9000, &control).unwrap())),
+            [3000, 4000, 5000, 6000]
+        );
+        assert!(matches!(
+            cursor.next(9000, &control).unwrap(),
+            CursorNext::End
+        ));
+        for (first, until, expected) in [
+            (1000, 9000, &[3000, 4000, 5000, 6000][..]),
+            (1000, 2999, &[]),
+            (5000, 9000, &[5000, 6000]),
+            (6001, 9000, &[]),
+            // A replay after the range leaves nothing behind for the next one.
+            (4000, 4999, &[4000]),
+        ] {
+            cursor.window(first, &control).unwrap();
+            assert_eq!(
+                times(|| time(cursor.window_next(until, &control).unwrap())),
+                expected,
+                "{first}..{until}"
+            );
+        }
+        cursor.release(8000, &control).unwrap();
+        cursor.window(8000, &control).unwrap();
+        assert!(matches!(
+            cursor.window_next(9000, &control).unwrap(),
+            CursorNext::End
+        ));
+        assert!(matches!(
+            cursor.next(9000, &control).unwrap(),
+            CursorNext::End
+        ));
+        drop(cursor);
+
+        // Bounds that share no time with the range open nothing.
+        let opened = || {
+            provider.series[0]
+                .source
+                .counters
+                .opened
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        assert_eq!(opened(), 1);
+        let late = TimeBounds {
+            start_ms: 6001,
+            end_ms: 9000,
+        };
+        let mut cursor = series.vector_cursor(late, &control).unwrap();
+        assert!(matches!(
+            cursor.next(9000, &control).unwrap(),
+            CursorNext::End
+        ));
+        cursor.release(7000, &control).unwrap();
+        cursor.window(7000, &control).unwrap();
+        assert!(matches!(
+            cursor.window_next(9000, &control).unwrap(),
+            CursorNext::End
+        ));
+        assert_eq!(opened(), 1);
+        drop(cursor);
+        drop(series);
+        drop(selection);
+        drop(query);
+        provider.assert_closed();
+        account.snapshot().assert_memory_released();
+    }
+
+    #[test]
+    fn a_record_wider_than_the_lookback_is_served_before_the_range() {
+        let control = Control::default();
+        let account = EngineAccounting::default().query();
+        for (span, served) in [
+            (SelectorSpan::default(), false),
+            (
+                SelectorSpan {
+                    first_ms: 0,
+                    widest_ms: 100,
+                },
+                true,
+            ),
+        ] {
+            let source = SourceProvider(Mode {
+                span,
+                ..Mode::default()
+            })
+            .open(
+                TimeBounds {
+                    start_ms: 0,
+                    end_ms: 5,
+                },
+                &control,
+            )
+            .unwrap();
+            let query = ObservedQuery::new(source, &account);
+            let bounds = |start_ms| TimeBounds {
+                start_ms,
+                end_ms: 5,
+            };
+            let mut selection = select_all(&query, bounds(4), &control);
+            let series = selection.next(&control).unwrap().unwrap();
+            let mut cursor = series.vector_cursor(bounds(0), &control).unwrap();
+            // The only record is at 0.
+            assert_eq!(
+                matches!(cursor.next(0, &control).unwrap(), CursorNext::Point(_)),
+                served
+            );
+        }
+        account.snapshot().assert_memory_released();
     }
 }

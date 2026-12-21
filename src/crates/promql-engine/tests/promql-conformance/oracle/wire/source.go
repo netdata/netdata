@@ -68,8 +68,17 @@ func (s Series) stored() (labels.Labels, error) {
 	return ls.WithoutEmpty(), err
 }
 
+// Querier serves the samples as a TSDB does (tsdb/querier.go, selectSeriesSet and blockBaseSeriesSet.Next): the
+// range of a selector's hints replaces the range of the query, and no sample outside it is delivered. The engine
+// always gives hints and never sets DisableTrimming, with which a TSDB would deliver whole chunks. A matching series
+// without a sample in the range stays in the set, as it does in a TSDB while one of its chunks overlaps the range;
+// the engine drops such a series.
 func (q Source) Querier(mint, maxt int64) (storage.Querier, error) {
-	return &storage.MockQuerier{SelectMockFunction: func(sorted bool, _ *storage.SelectHints, ms ...*labels.Matcher) storage.SeriesSet {
+	return &storage.MockQuerier{SelectMockFunction: func(sorted bool, hints *storage.SelectHints, ms ...*labels.Matcher) storage.SeriesSet {
+		start, end := mint, maxt
+		if hints != nil {
+			start, end = hints.Start, hints.End
+		}
 		out := []storage.Series{}
 		for _, s := range q.Series {
 			ls, err := s.stored()
@@ -88,7 +97,7 @@ func (q Source) Querier(mint, maxt int64) (storage.Querier, error) {
 			}
 			points := []chunks.Sample{}
 			for _, p := range s.Points {
-				if p.Time >= mint && p.Time <= maxt {
+				if p.Time >= start && p.Time <= end {
 					points = append(points, sample{p})
 				}
 			}

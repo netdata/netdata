@@ -271,6 +271,21 @@ of the repository.
     the only place that holds the rule.
   - **Pinned by** `a_label_with_an_empty_value_is_no_label`,
     `metadata_discovery_drops_labels_with_an_empty_value` and the case list `empty_label`.
+- **A selector sees only its own time range.** No sample outside the range of a selector reaches its readers, as a TSDB
+  gives none (`promql/engine.go`, `getTimeRangesForSelector`; `tsdb/querier.go`, `selectSeriesSet`). The bounds of the
+  whole query are wider when another selector reads more, and Prometheus's evaluator can look past the range of a
+  selector: a fixed `@` below the parameter of an aggregation moves with the step, and `timestamp()` of a selector
+  with `@` ignores its offset. The provider's cursor opens with the common part of the reader's bounds and the
+  selector's range; where they share no time, no cursor opens.
+  - A series whose records are wider than the lookback (`series_selector_span`) keeps the wider start: a record that
+    ends before the range can still be the selected one.
+  - **Code.** `selection_sites` (`plan/bounds.rs`) computes the ranges; `ObservedSeries::vector_cursor`
+    (`storage/observed.rs`) is the only place that opens a provider's cursor, and holds the rule.
+  - **Pinned by** `eval/execution/selector_range_tests.rs`, `a_foreign_cursor_opens_with_the_range_of_its_selector`
+    (the C interface), `a_cursor_with_wider_bounds_serves_only_the_range_of_its_selector`,
+    `a_record_wider_than_the_lookback_is_served_before_the_range`,
+    `a_sample_before_the_window_gives_no_reset_warning_when_another_selector_reaches_it` and the case lists, whose
+    oracle serves the same ranges (`oracle/wire/source.go`, `Querier`).
 - For the Agent's provider these decisions are in [its integration design](../../../../web/api/promql/DESIGN.md):
   exact and underscore names, the `netdata_*` labels, counter pages, paged dbengine reads and their accounting.
 

@@ -11315,11 +11315,7 @@ fn raw_initialization_is_series_major_even_when_eof_precedes_scalar_errors() {
                 ];
             }
             let query = engine
-                .compile(
-                    b"predict_linear(m[0.0005],time())",
-                    options(delayed),
-                    &control,
-                )
+                .compile(b"predict_linear(m[1ms],time())", options(delayed), &control)
                 .unwrap();
             let report = query.collect_reported(
                 &provider,
@@ -12535,7 +12531,9 @@ fn nested_count_values_reads_each_child_once_per_activation() {
 }
 
 #[test]
-fn fixed_direct_clocks_copy_productive_first_steps_across_wrapped_time() {
+fn a_fixed_clock_whose_lookup_wraps_selects_nothing() {
+    // The evaluator's nanosecond clock wraps to 0, where a sample lies and which the anchor keeps in the bounds of the
+    // query. The range of the selector does not wrap, so the storage gives no sample for it.
     use crate::testing::samples::{Sample, SampleValue};
     fn sample(_: usize) -> Sample {
         Sample {
@@ -12583,18 +12581,7 @@ fn fixed_direct_clocks_copy_productive_first_steps_across_wrapped_time() {
                                 &control,
                             )
                             .unwrap();
-                        assert_eq!(result.series.len(), 1, "{source}");
-                        assert!(result.series[0].labels.0.is_empty());
-                        assert_eq!(result.series[0].points.len(), 2);
-                        for (point, time_ms) in result.series[0].points.iter().zip([0, 1000]) {
-                            assert_eq!(point.time_ms, time_ms);
-                            let value = if function == "timestamp" {
-                                0.0_f64
-                            } else {
-                                -1.0
-                            };
-                            assert_eq!(float_bits(point), value.to_bits(), "{source}");
-                        }
+                        assert!(result.series.is_empty(), "{source}");
                         assert!(result.string.is_none());
                         assert!(result.annotations.is_empty());
                         for kind in [
@@ -12614,7 +12601,8 @@ fn fixed_direct_clocks_copy_productive_first_steps_across_wrapped_time() {
 }
 
 #[test]
-fn extreme_fixed_time_uses_source_query_bounds_and_timestamp_offset_arithmetic() {
+fn a_fixed_time_at_the_first_millisecond_has_an_empty_range() {
+    // The start of the range wraps to the far future. Prometheus's storage has nothing in a reversed range.
     use crate::testing::samples::{Sample, SampleValue};
     fn sample(_: usize) -> Sample {
         Sample {
@@ -12631,12 +12619,9 @@ fn extreme_fixed_time_uses_source_query_bounds_and_timestamp_offset_arithmetic()
         start_timestamps: true,
         ..EngineOptions::default()
     };
-    for (expression, expected) in [
-        (
-            b"count_over_time(counter_total[10s] @start())".as_slice(),
-            1.0_f64,
-        ),
-        (b"timestamp(counter_total @start())".as_slice(), 0.0),
+    for expression in [
+        b"count_over_time(counter_total[10s] @start())".as_slice(),
+        b"timestamp(counter_total @start())",
     ] {
         let query = engine.compile(expression, options, &control).unwrap();
         let (output, _) = query
@@ -12646,16 +12631,10 @@ fn extreme_fixed_time_uses_source_query_bounds_and_timestamp_offset_arithmetic()
                 &control,
             )
             .unwrap();
-        assert_eq!(
-            output.series.len(),
-            1,
+        assert!(
+            output.series.is_empty(),
             "{}",
             String::from_utf8_lossy(expression)
-        );
-        assert_eq!(output.series[0].points.len(), 1);
-        assert_eq!(output.series[0].points[0].time_ms, 0);
-        assert!(
-            matches!(output.series[0].points[0].value, OwnedValue::Float(value) if value.to_bits() == expected.to_bits())
         );
     }
     engine.accounting.snapshot().assert_memory_released();
@@ -13181,7 +13160,7 @@ fn fixed_timestamp_offsets_preserve_lookup_and_original_storage_scopes() {
                 ),
                 (
                     "timestamp(counter_total @ end() offset (step()+1ms)) + scalar(counter_total @ end()) * 0",
-                    Some(4.0),
+                    None,
                 ),
                 (
                     "timestamp((counter_total @ end() offset (step()+1ms))*1)",
@@ -16283,12 +16262,9 @@ fn histogram_statistics_decoding_detects_resets_only_on_safe_paths() {
 }
 
 #[test]
-fn range_statistics_decode_an_available_excluded_boundary_for_reset_warnings() {
+fn a_sample_before_the_window_gives_no_reset_warning_when_another_selector_reaches_it() {
+    use crate::histogram::{FloatHistogram, NOT_RESET};
     use crate::testing::samples::{Sample, SampleValue};
-    use crate::{
-        histogram::{FloatHistogram, NOT_RESET},
-        model::annotations::{AnnotationKind, HistogramOperation},
-    };
     fn sample(index: usize) -> Sample {
         let count = [8.0, 16.0, 4.0][index];
         Sample {
@@ -16339,16 +16315,8 @@ fn range_statistics_decode_an_available_excluded_boundary_for_reset_warnings() {
                         float_bits(&result.series[0].points[0]),
                         (count + f64::from(sibling)).to_bits()
                     );
-                    let notes: Vec<_> = result.annotations.iter().collect();
-                    assert_eq!(notes.len(), usize::from(sibling), "{expression}");
-                    if sibling {
-                        assert_eq!(
-                            notes[0].kind,
-                            AnnotationKind::HistogramCounterResetCollision(
-                                HistogramOperation::Aggregation
-                            )
-                        );
-                    }
+                    // The sibling puts the histogram at 1000 ms inside the query's bounds, not inside m's range.
+                    assert!(result.annotations.is_empty(), "{expression}");
                 }
             }
         }
