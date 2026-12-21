@@ -3,112 +3,81 @@
 package bind
 
 import (
-	"context"
-	"fmt"
+	"encoding/xml"
+	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
-type xml3Stats struct {
-	Server xml3Server `xml:"server"`
-	Views  []xml3View `xml:"views>view"`
+type xmlStats struct {
+	XMLName xml.Name          `xml:"statistics"`
+	Version string            `xml:"version,attr"`
+	Server  []xmlCounterGroup `xml:"server>counters"`
+	Views   []struct {
+		Name   string            `xml:"name,attr"`
+		Groups []xmlCounterGroup `xml:"counters"`
+	} `xml:"views>view"`
 }
 
-type xml3Server struct {
-	CounterGroups []xml3CounterGroup `xml:"counters"`
-}
-
-type xml3CounterGroup struct {
+type xmlCounterGroup struct {
 	Type     string `xml:"type,attr"`
 	Counters []struct {
 		Name  string `xml:"name,attr"`
-		Value int64  `xml:",chardata"`
+		Value uint64 `xml:",chardata"`
 	} `xml:"counter"`
 }
 
-type xml3View struct {
-	Name          string             `xml:"name,attr"`
-	CounterGroups []xml3CounterGroup `xml:"counters"`
-}
-
-func newXML3Client(client *http.Client, request web.RequestConfig) *xml3Client {
-	return &xml3Client{httpClient: client, request: request}
-}
-
-type xml3Client struct {
-	httpClient *http.Client
-	request    web.RequestConfig
-}
-
-func (c xml3Client) serverStats(ctx context.Context) (*serverStats, error) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.request, "/server")
-	if err != nil {
-		return nil, fmt.Errorf("failed to create HTTP request: %v", err)
+func (g xmlCounterGroup) values() counters {
+	values := make(counters, len(g.Counters))
+	for _, counter := range g.Counters {
+		values[counter.Name] = counter.Value
 	}
+	return values
+}
 
-	var stats xml3Stats
-
-	if err := web.DoHTTP(c.httpClient).RequestXML(req, &stats); err != nil {
+func readXMLStats(client *http.Client, req *http.Request) (*serverStats, error) {
+	var data xmlStats
+	if err := web.DoHTTP(client).RequestXML(req, &data); err != nil {
 		return nil, err
 	}
-
-	return convertXML(stats), nil
-}
-
-func convertXML(xmlStats xml3Stats) *serverStats {
-	stats := serverStats{
-		OpCodes:   make(map[string]int64),
-		NSStats:   make(map[string]int64),
-		QTypes:    make(map[string]int64),
-		SockStats: make(map[string]int64),
-		Views:     make(map[string]jsonView),
+	if !strings.HasPrefix(data.Version, "3.") {
+		return nil, errors.New("expected BIND XML v3 statistics")
 	}
 
-	var m map[string]int64
-
-	for _, group := range xmlStats.Server.CounterGroups {
+	stats := &serverStats{
+		Views: make(map[string]viewStats, len(data.Views)),
+	}
+	for _, group := range data.Server {
 		switch group.Type {
-		default:
-			continue
 		case "opcode":
-			m = stats.OpCodes
+			stats.OpCodes = group.values()
+		case "rcode":
+			stats.RCodes = group.values()
 		case "qtype":
-			m = stats.QTypes
+			stats.QTypes = group.values()
 		case "nsstat":
-			m = stats.NSStats
-		case "sockstat":
-			m = stats.SockStats
-		}
-
-		for _, v := range group.Counters {
-			m[v.Name] = v.Value
+			stats.NSStats = group.values()
+		case "zonestat":
+			stats.ZoneStats = group.values()
 		}
 	}
-
-	for _, view := range xmlStats.Views {
-		stats.Views[view.Name] = jsonView{
-			Resolver: jsonViewResolver{
-				Stats:      make(map[string]int64),
-				QTypes:     make(map[string]int64),
-				CacheStats: make(map[string]int64),
-			},
-		}
-		for _, viewGroup := range view.CounterGroups {
-			switch viewGroup.Type {
-			default:
-				continue
-			case "resqtype":
-				m = stats.Views[view.Name].Resolver.QTypes
+	for _, view := range data.Views {
+		var r resolverStats
+		for _, group := range view.Groups {
+			switch group.Type {
 			case "resstats":
-				m = stats.Views[view.Name].Resolver.Stats
+				r.Stats = group.values()
+			case "resqtype":
+				r.QTypes = group.values()
 			case "cachestats":
-				m = stats.Views[view.Name].Resolver.CacheStats
-			}
-			for _, viewCounter := range viewGroup.Counters {
-				m[viewCounter.Name] = viewCounter.Value
+				r.CacheStats = group.values()
 			}
 		}
+		stats.Views[view.Name] = viewStats{
+			Resolver: r,
+		}
 	}
-	return &stats
+	return stats, nil
 }

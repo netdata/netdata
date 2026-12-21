@@ -1,0 +1,537 @@
+plugin_name: go.d.plugin
+modules:
+  - meta:
+      id: collector-go.d.plugin-bind
+      plugin_name: go.d.plugin
+      module_name: bind
+      monitored_instance:
+        name: BIND 9
+        description: Monitor BIND 9 DNS traffic, response codes, zone transfers, resolver latency, DNSSEC validation, and cache efficiency by view.
+        link: https://www.isc.org/bind/
+        icon_filename: network-wired.svg
+        categories:
+          - data-collection.networking
+      keywords:
+        - BIND 9
+        - bind9
+        - ISC
+        - named
+        - dns
+        - dnssec
+        - resolver
+      related_resources:
+        integrations:
+          list:
+            - plugin_name: go.d.plugin
+              module_name: dns_query
+      info_provided_to_referring_integrations:
+        description: ""
+    overview:
+      data_collection:
+        metrics_description: |
+          Monitor DNS traffic, errors, and resolver performance on BIND 9 name servers.
+
+          Check how many queries reach the server, how it answers them, and whether it drops or refuses requests. On authoritative servers, follow dynamic updates and zone transfers.
+
+          On recursive servers, compare upstream response times, retries, DNSSEC validation failures, and cache hits across views. A view lets BIND answer different groups of clients with different DNS data.
+        method_description: |
+          Netdata reads the [BIND statistics channel](https://bind9.readthedocs.io/en/stable/reference.html#statistics-channels-block-definition-and-usage) over HTTP. Each poll requests `/json/v1/server` or `/xml/v3/server` once for the server and all its views.
+
+          To measure the response time a client experiences, use the [DNS query collector](/src/go/plugin/go.d/collector/dnsquery/README.md).
+      default_behavior:
+        auto_detection:
+          description: |
+            The stock configuration defines no jobs. The `net_listeners` discoverer creates a `local` job when a process named `named` or `bind` listens on port 8653. It uses HTTP and the JSON statistics channel at the discovered address.
+
+            The rule is in `go.d/sd/net_listeners.conf`. Add a job yourself for XML, a different port, or a remote server.
+        limits:
+          description: |
+            Server totals include all views. BIND reports zone transfers and updates for the whole server. There are no per-zone charts.
+
+            Views that share a cache can show the same cache counters. Avoid summing those counters across views.
+        performance_impact:
+          description: |
+            BIND locks parts of the server while it gathers statistics. Increase `update_every` if polling every second affects query processing. Filtering views reduces the number of charts, but BIND still sends all views.
+      additional_permissions:
+        description: |
+          Allow the Netdata Agent's address in the BIND statistics channel. The `netdata` user also needs read access to any token, certificate, or key files you configure.
+      multi_instance: true
+      supported_platforms:
+        include: []
+        exclude: []
+    setup:
+      prerequisites:
+        list:
+          - title: Enable the statistics channel
+            description: |
+              BIND needs JSON support through json-c or XML support through libxml2. If a statistics channel already exists, use its address and port.
+
+              For an Agent running on the same host, add this block at the top level of `named.conf`. Keep access restricted because statistics can reveal internal information.
+
+              ```text
+              statistics-channels {
+                  inet 127.0.0.1 port 8653 allow { 127.0.0.1; };
+              };
+              ```
+
+              Check the configuration and reload BIND.
+
+              ```bash
+              sudo named-checkconf && sudo rndc reconfig
+              ```
+          - title: Verify access from the Agent
+            description: |
+              Run this command where Netdata runs. The response should include `json-stats-version` and `opcodes`.
+
+              ```bash
+              curl -fsS http://127.0.0.1:8653/json/v1/server
+              ```
+
+              For XML, try `/xml/v3/server` instead. Omit the final `/server` when you set the job URL.
+      configuration:
+        file:
+          name: go.d/bind.conf
+        options:
+          description: |
+            You can set `update_every` and `autodetection_retry` for all jobs in this file.
+          folding:
+            title: Config options
+            enabled: true
+          list:
+            - name: url
+              description: URL of the BIND statistics channel, ending in `/json/v1` or `/xml/v3`.
+              default_value: http://127.0.0.1:8653/json/v1
+              required: true
+              group: Target
+            - name: permit_view
+              description: Space-separated simple patterns that select views for resolver and cache charts. Leave empty for server charts only.
+              default_value: "!_bind *"
+              required: false
+              group: Target
+              detailed_description: |
+                Use the view names from `named.conf`. A server with no explicit views reports ordinary traffic under `_default`. The built-in `_bind` view handles special queries such as `version.bind`.
+
+                Patterns match from left to right. The first match decides whether to include a view.
+
+                - `internal external` selects two views.
+                - `!guest* *` excludes views whose names start with `guest`.
+                - `*` includes every view, including `_bind`.
+                - `permit_view: ""` disables all view charts. Server totals still include every view.
+            - name: timeout
+              description: HTTP request timeout, in seconds.
+              default_value: 1
+              required: false
+              group: Target
+
+            - name: headers
+              description: HTTP headers to add to the request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.
+              default_value: ""
+              required: false
+              group: Request
+              detailed_description: |
+                Use a map of header names and values. See [secrets](/src/collectors/SECRETS.md) for ways to pass credentials.
+            - name: not_follow_redirects
+              description: Treat a redirect as an error instead of following it.
+              default_value: no
+              required: false
+              group: Request
+            - name: force_http2
+              description: Use HTTP/2 for every request. Enable this only for an HTTP/2 reverse proxy in front of BIND.
+              default_value: no
+              required: false
+              group: Request
+              detailed_description: |
+                These requests bypass `proxy_url` and the proxy environment variables.
+
+            - name: username
+              description: Username for HTTP basic authentication.
+              default_value: ""
+              required: false
+              group: Auth
+            - name: password
+              description: Password for HTTP basic authentication.
+              default_value: ""
+              required: false
+              group: Auth
+            - name: bearer_token_file
+              description: Path to a file with a bearer token for HTTP authentication. It takes priority over the username and password.
+              default_value: ""
+              required: false
+              group: Auth
+
+            - name: tls_skip_verify
+              description: Skip verification of the server certificate chain and hostname.
+              default_value: no
+              required: false
+              group: TLS
+            - name: tls_ca
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
+              default_value: ""
+              required: false
+              group: TLS
+            - name: tls_cert
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
+              default_value: ""
+              required: false
+              group: TLS
+            - name: tls_key
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
+              default_value: ""
+              required: false
+              group: TLS
+
+            - name: proxy_url
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
+              default_value: ""
+              required: false
+              group: Proxy
+            - name: proxy_username
+              description: Username for proxy authentication.
+              default_value: ""
+              required: false
+              group: Proxy
+            - name: proxy_password
+              description: Password for proxy authentication.
+              default_value: ""
+              required: false
+              group: Proxy
+
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+
+            - name: vnode
+              description: Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              default_value: ""
+              required: false
+              group: Virtual Node
+            - name: ha
+              description: "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group."
+              default_value: ""
+              required: false
+              group: Virtual Node
+              detailed_description: |
+                Netdata identifies the server by the host and port of `url`. Use the same settings on each Agent that can collect the job.
+        examples:
+          folding:
+            title: Config
+            enabled: true
+          list:
+            - name: Local JSON channel
+              description: Monitor the default view and any configured views, excluding the internal BIND view.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:8653/json/v1
+            - name: Selected views over XML
+              description: Collect server totals and limit resolver and cache charts to two views.
+              config: |
+                jobs:
+                  - name: branch
+                    url: http://192.0.2.1:8653/xml/v3
+                    permit_view: "internal external"
+            - name: Authoritative server
+              description: Collect only server charts when the server does no recursion.
+              config: |
+                jobs:
+                  - name: authoritative
+                    url: http://127.0.0.1:8053/json/v1
+                    permit_view: ""
+    troubleshooting:
+      errors:
+        list:
+          - error: "invalid BIND configuration: url must end in /json/v1 or /xml/v3"
+            cause: |
+              The URL points to the channel root or includes the final `/server` path.
+            fix: |
+              Set `url` to the format and version, for example `http://127.0.0.1:8653/json/v1`. Netdata appends `/server`.
+          - error: "read BIND server statistics: GET '`url`' returned HTTP status code: 404"
+            cause: |
+              The server does not serve the selected format or the reverse proxy routes the request to another path.
+            fix: |
+              Test both `/json/v1/server` and `/xml/v3/server` with `curl` from the Agent host. Set `url` to the working path without `/server`.
+          - error: "read BIND server statistics: error on HTTP request to '`url`': Get \"`url`\": dial tcp `address`: connect: connection refused"
+            cause: |
+              The statistics channel is disabled or listens on another address or port.
+            fix: |
+              Check the `statistics-channels` block in `named.conf`. Use the HTTP listener's address and port in `url`. Port 53 handles DNS queries.
+          - error: "No resolver or cache charts for a view"
+            cause: |
+              The view does not match `permit_view` or BIND omits its resolver statistics.
+            fix: |
+              Check the view names in the statistics response. Set `permit_view` to the exact name, such as `_default`, or use `"*"` to select all views.
+    metrics:
+      folding:
+        title: Metrics
+        enabled: false
+      description: |
+        Query counts cover DNS queries. Request and response counts also include operations such as updates and notifications.
+
+        `NOERROR` can mean a positive answer or an empty answer. `NXDOMAIN` means the requested name does not exist. Use the separate error chart to investigate server failures (`SERVFAIL`) and policy refusals (`REFUSED`).
+
+        The resolver time bands show how many queries per second fell into each range. For example, `10-100` covers at least 10 ms and less than 100 ms. Cache percentages use hits and misses during the collection interval.
+      availability: []
+      scopes:
+        - name: global
+          description: The BIND server monitored by this job, across all views.
+          labels: []
+          metrics:
+            - name: bind.queries
+              description: Incoming DNS Queries
+              unit: queries/s
+              chart_type: line
+              dimensions:
+                - name: queries
+            - name: bind.responses
+              description: DNS Responses Sent
+              unit: responses/s
+              chart_type: line
+              dimensions:
+                - name: responses
+            - name: bind.response_errors
+              description: DNS Error Responses by Code
+              unit: responses/s
+              chart_type: stacked
+              dimensions:
+                - name: SERVFAIL
+                - name: REFUSED
+                - name: FORMERR
+                - name: other
+            - name: bind.dropped_and_duplicate_queries
+              description: Dropped and Duplicate Queries
+              unit: queries/s
+              chart_type: line
+              dimensions:
+                - name: dropped
+                - name: duplicates
+            - name: bind.requests_by_ip_version
+              description: Requests by IP Version
+              unit: requests/s
+              chart_type: stacked
+              dimensions:
+                - name: IPv4
+                - name: IPv6
+            - name: bind.queries_by_transport
+              description: Queries by Transport
+              unit: queries/s
+              chart_type: stacked
+              dimensions:
+                - name: UDP
+                - name: TCP
+            - name: bind.query_types
+              description: Incoming Queries by Record Type
+              unit: queries/s
+              chart_type: stacked
+              dimensions:
+                - name: A
+                - name: AAAA
+                - name: PTR
+                - name: MX
+                - name: TXT
+                - name: NS
+                - name: SOA
+                - name: SRV
+                - name: HTTPS
+                - name: ANY
+                - name: other
+            - name: bind.query_rejections
+              description: Rejected Queries
+              unit: queries/s
+              chart_type: stacked
+              dimensions:
+                - name: authoritative
+                - name: recursive
+            - name: bind.response_codes
+              description: NOERROR and NXDOMAIN Responses
+              unit: responses/s
+              chart_type: stacked
+              dimensions:
+                - name: NOERROR
+                - name: NXDOMAIN
+            - name: bind.answer_types
+              description: Query Answers by Result
+              unit: queries/s
+              chart_type: stacked
+              dimensions:
+                - name: positive
+                - name: no_data
+                - name: NXDOMAIN
+                - name: referrals
+            - name: bind.answer_authority
+              description: Answers by Authority
+              unit: queries/s
+              chart_type: stacked
+              dimensions:
+                - name: authoritative
+                - name: non_authoritative
+            - name: bind.truncated_responses
+              description: Truncated Responses
+              unit: responses/s
+              chart_type: line
+              dimensions:
+                - name: truncated
+            - name: bind.rate_limiting
+              description: Response Rate Limiting
+              unit: responses/s
+              chart_type: stacked
+              dimensions:
+                - name: dropped
+                - name: slipped
+            - name: bind.recursive_queries
+              description: Queries Triggering Recursion
+              unit: queries/s
+              chart_type: line
+              dimensions:
+                - name: queries
+            - name: bind.recursive_clients
+              description: Clients Waiting for Recursion
+              unit: clients
+              chart_type: line
+              dimensions:
+                - name: clients
+            - name: bind.zone_requests
+              description: Incoming Zone Maintenance Requests
+              unit: requests/s
+              chart_type: stacked
+              dimensions:
+                - name: NOTIFY
+                - name: UPDATE
+            - name: bind.dynamic_updates
+              description: Dynamic DNS Updates
+              unit: updates/s
+              chart_type: line
+              dimensions:
+                - name: completed
+                - name: failed
+                - name: rejected
+            - name: bind.outgoing_transfers
+              description: Outgoing Zone Transfers
+              unit: transfers/s
+              chart_type: stacked
+              dimensions:
+                - name: completed
+                - name: rejected
+            - name: bind.incoming_transfers
+              description: Incoming Zone Transfers
+              unit: transfers/s
+              chart_type: stacked
+              dimensions:
+                - name: completed
+                - name: failed
+        - name: view
+          description: A BIND view selected by `permit_view` for which BIND provides resolver or cache statistics.
+          labels:
+            - name: view
+              description: View name, such as `_default`, with special characters such as dots and spaces percent-encoded.
+          metrics:
+            - name: bind.resolver_fetches
+              description: Active Resolver Fetches
+              unit: fetches
+              chart_type: line
+              dimensions:
+                - name: fetches
+            - name: bind.resolver_queries
+              description: Upstream Queries Sent
+              unit: queries/s
+              chart_type: stacked
+              dimensions:
+                - name: IPv4
+                - name: IPv6
+            - name: bind.resolver_responses
+              description: Upstream Responses Received
+              unit: responses/s
+              chart_type: stacked
+              dimensions:
+                - name: IPv4
+                - name: IPv6
+            - name: bind.resolver_record_types
+              description: Upstream Queries by Record Type
+              unit: queries/s
+              chart_type: stacked
+              dimensions:
+                - name: A
+                - name: AAAA
+                - name: PTR
+                - name: MX
+                - name: TXT
+                - name: NS
+                - name: SOA
+                - name: SRV
+                - name: HTTPS
+                - name: ANY
+                - name: other
+            - name: bind.resolver_rtt
+              description: Upstream Query Round-Trip Time in Milliseconds
+              unit: queries/s
+              chart_type: stacked
+              dimensions:
+                - name: 0-10
+                - name: 10-100
+                - name: 100-500
+                - name: 500-800
+                - name: 800-1600
+                - name: 1600+
+            - name: bind.resolver_retries
+              description: Upstream Query Timeouts and Retries
+              unit: queries/s
+              chart_type: line
+              dimensions:
+                - name: timeouts
+                - name: retries
+            - name: bind.resolver_errors
+              description: Upstream Error Responses
+              unit: responses/s
+              chart_type: stacked
+              dimensions:
+                - name: SERVFAIL
+                - name: REFUSED
+                - name: FORMERR
+                - name: other
+            - name: bind.resolver_negative_responses
+              description: Upstream NXDOMAIN Responses
+              unit: responses/s
+              chart_type: line
+              dimensions:
+                - name: NXDOMAIN
+            - name: bind.dnssec_validations
+              description: DNSSEC Validation Outcomes
+              unit: validations/s
+              chart_type: stacked
+              dimensions:
+                - name: positive
+                - name: negative
+                - name: failed
+            - name: bind.cache_lookups
+              description: Query Cache Lookups
+              unit: lookups/s
+              chart_type: stacked
+              dimensions:
+                - name: hits
+                - name: misses
+            - name: bind.cache_efficiency
+              description: Query Cache Hit and Miss Percentages
+              unit: percentage
+              chart_type: stacked
+              dimensions:
+                - name: hits
+                - name: misses
+            - name: bind.cache_nodes
+              description: Cache Nodes
+              unit: nodes
+              chart_type: line
+              dimensions:
+                - name: nodes
+            - name: bind.cache_deletions
+              description: Cache Record Deletions
+              unit: records/s
+              chart_type: stacked
+              dimensions:
+                - name: memory_pressure
+                - name: expired

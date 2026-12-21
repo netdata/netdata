@@ -5,131 +5,91 @@ package bind
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"net/http"
-	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/matcher"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
-//go:embed "config_schema.json"
+//go:embed config_schema.json
 var configSchema string
 
 func init() {
 	collectorapi.Register("bind", collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
-		Config: Config{
-			HTTPConfig: web.HTTPConfig{
-				RequestConfig: web.RequestConfig{
-					URL: "http://127.0.0.1:8653/json/v1",
-				},
-				ClientConfig: web.ClientConfig{
-					Timeout: confopt.Duration(time.Second),
-				},
-			},
-		},
-		charts: &Charts{},
+		Config:  defaultConfig(),
+		store:   store,
+		metrics: newCollectorMetrics(store),
 	}
 }
 
-type Config struct {
-	Vnode              string `yaml:"vnode,omitempty"               json:"vnode"`
-	UpdateEvery        int    `yaml:"update_every,omitempty"        json:"update_every"`
-	AutoDetectionRetry int    `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	web.HTTPConfig     `       yaml:",inline"                       json:""`
-	PermitView         string `yaml:"permit_view,omitempty"         json:"permit_view"`
+type Collector struct {
+	collectorapi.Base
+	Config `yaml:",inline" json:""`
+
+	store   metrix.CollectorStore
+	metrics collectorMetrics
+
+	httpClient *http.Client
+	permitView matcher.Matcher
+	useXML     bool
 }
 
-type (
-	Collector struct {
-		collectorapi.Base
-		Config `yaml:",inline" json:""`
-
-		charts *Charts
-
-		httpClient *http.Client
-		bindAPIClient
-
-		permitView matcher.Matcher
-	}
-
-	bindAPIClient interface {
-		serverStats(context.Context) (*serverStats, error)
-	}
-)
-
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
-	if err := c.validateConfig(); err != nil {
-		return fmt.Errorf("config verification: %v", err)
+	if err := c.initEndpoint(); err != nil {
+		return fmt.Errorf("invalid BIND configuration: %w", err)
 	}
-
-	pvm, err := c.initPermitViewMatcher()
+	views, err := matcher.NewSimplePatternsMatcher(c.PermitView)
 	if err != nil {
-		return fmt.Errorf("init permit view matcher: %v", err)
+		return fmt.Errorf("invalid permit_view: %w", err)
 	}
-	if pvm != nil {
-		c.permitView = pvm
-	}
-
-	httpClient, err := web.NewHTTPClient(ctx, c.ClientConfig)
+	client, err := web.NewHTTPClient(ctx, c.ClientConfig)
 	if err != nil {
-		return fmt.Errorf("creating http client : %v", err)
+		return fmt.Errorf("create HTTP client: %w", err)
 	}
-	c.httpClient = httpClient
-
-	bindClient, err := c.initBindApiClient(httpClient)
-	if err != nil {
-		return fmt.Errorf("init bind api client: %v", err)
-	}
-	c.bindAPIClient = bindClient
-
+	c.httpClient = client
+	c.permitView = views
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	mx, err := c.collect(ctx)
+	_, err := c.serverStats(ctx)
+	return err
+}
+
+func (c *Collector) Collect(ctx context.Context) error {
+	stats, err := c.serverStats(ctx)
 	if err != nil {
 		return err
 	}
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-
+	c.metrics.observeServer(stats)
+	for name, view := range stats.Views {
+		if name != "" && c.permitView.MatchString(name) {
+			c.metrics.observeView(name, view.Resolver, stats.sparse)
+		}
 	}
-	return nil
+	return ctx.Err()
 }
 
-func (c *Collector) Charts() *Charts {
-	return c.charts
-}
-
-func (c *Collector) Collect(ctx context.Context) map[string]int64 {
-	mx, err := c.collect(ctx)
-
-	if err != nil {
-		c.Error(err)
-		return nil
-	}
-
-	return mx
-}
-
-func (c *Collector) Cleanup(ctx context.Context) {
+func (c *Collector) Cleanup(context.Context) {
 	if c.httpClient != nil {
 		c.httpClient.CloseIdleConnections()
 	}
 }
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }

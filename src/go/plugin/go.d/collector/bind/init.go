@@ -4,34 +4,27 @@ package bind
 
 import (
 	"errors"
-	"fmt"
-	"net/http"
 	"strings"
 
-	"github.com/netdata/netdata/go/plugins/pkg/matcher"
+	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
-func (c *Collector) validateConfig() error {
-	if c.URL == "" {
-		return errors.New("url not set")
+func (c *Collector) initEndpoint() error {
+	u, err := web.ParseURL(c.URL)
+	if err != nil {
+		return err
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("use an HTTP or HTTPS statistics channel URL without a query or fragment")
+	}
+	path := strings.TrimSuffix(u.Path, "/")
+	switch {
+	case strings.HasSuffix(path, "/json/v1"):
+		c.useXML = false
+	case strings.HasSuffix(path, "/xml/v3"):
+		c.useXML = true
+	default:
+		return errors.New("url must end in /json/v1 or /xml/v3")
 	}
 	return nil
-}
-
-func (c *Collector) initPermitViewMatcher() (matcher.Matcher, error) {
-	if c.PermitView == "" {
-		return nil, nil
-	}
-	return matcher.NewSimplePatternsMatcher(c.PermitView)
-}
-
-func (c *Collector) initBindApiClient(httpClient *http.Client) (bindAPIClient, error) {
-	switch {
-	case strings.HasSuffix(c.URL, "/xml/v3"): // BIND 9.9+
-		return newXML3Client(httpClient, c.RequestConfig), nil
-	case strings.HasSuffix(c.URL, "/json/v1"): // BIND 9.10+
-		return newJSONClient(httpClient, c.RequestConfig), nil
-	default:
-		return nil, fmt.Errorf("URL %s is wrong, supported endpoints: `/xml/v3`, `/json/v1`", c.RedactedURL())
-	}
 }
