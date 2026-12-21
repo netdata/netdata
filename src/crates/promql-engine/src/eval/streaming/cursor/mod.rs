@@ -519,19 +519,28 @@ pub(crate) fn visit_extended_once<'a, S: Series>(
     Ok(Some(reader))
 }
 
-/// Reads a matrix window and counts its samples without keeping it. `histograms`, a wider interval
-/// that holds `interval`, is read as well and reports whether it holds a histogram sample.
+/// Reads a matrix window and counts its samples without keeping it. `widened`, the wider interval
+/// of an anchored or smoothed selector that holds `interval` (with true for smoothed), is read as
+/// well: it reports whether it holds a histogram sample, and the count is then that of the extended
+/// matrix, as the main route emits it (`ExtendedPoints`; Go's matrixSelector, engine.go 2934-2941).
 pub(crate) fn discard_matrix<S: Series>(
     series: &S,
     physical: TimeBounds,
     interval: MatrixInterval,
-    histograms: Option<MatrixInterval>,
+    widened: Option<(MatrixInterval, bool)>,
     statistics: bool,
     row: &mut Row,
 ) -> Result<(u64, bool), ExecutionError> {
-    let read = histograms.unwrap_or(interval);
+    let read = widened.map_or(interval, |(wide, _)| wide);
     debug_assert!(read.lower_ms <= interval.lower_ms && interval.end_ms <= read.end_ms);
     let mut decoder = statistics.then(crate::histogram::stats::StatisticsDecoder::default);
+    let mut extended = widened.map(|(_, smoothed)| {
+        crate::functions::range::extended::ExtendedPoints::new(
+            interval.lower_ms,
+            interval.end_ms,
+            smoothed,
+        )
+    });
     let mut units = 0;
     let mut histogram = false;
     // Priming may leave its first point available on the forward cursor.
@@ -543,9 +552,23 @@ pub(crate) fn discard_matrix<S: Series>(
         visited = Some(point.time_ms);
         // Go keeps the histogram slice of a window that met a histogram, also a stale one
         // (engine.go 3067-3077, 3121-3133).
-        histogram |= histograms.is_some()
+        histogram |= widened.is_some()
             && point.time_ms > read.lower_ms
             && !matches!(point.value, SampleValueRef::Float(_));
+        if let Some(extended) = extended.as_mut()
+            && point.time_ms > read.lower_ms
+        {
+            // As the main route reads an extended matrix (query/matrix.rs, ExtendedMatrix::visit).
+            if !point.value.is_stale() {
+                let value = crate::eval::matrix_reader::window_value(
+                    point.value,
+                    point.time_ms,
+                    read.end_ms,
+                );
+                row.samples_read(weight(value));
+            }
+            extended.receive(point);
+        }
         if point.time_ms > interval.end_ms {
             return Ok(());
         }
@@ -558,7 +581,7 @@ pub(crate) fn discard_matrix<S: Series>(
                 )
             })
             .transpose()?;
-        if point.time_ms > interval.lower_ms && !point.value.is_stale() {
+        if extended.is_none() && point.time_ms > interval.lower_ms && !point.value.is_stale() {
             let value = header
                 .as_ref()
                 .map_or(point.value, |(value, _)| value.as_ref());
@@ -591,6 +614,9 @@ pub(crate) fn discard_matrix<S: Series>(
         }
         row.absorb(&traversal);
         matrix.release(row)?;
+    }
+    if let Some(extended) = extended {
+        units = extended.count();
     }
     Ok((units, histogram))
 }

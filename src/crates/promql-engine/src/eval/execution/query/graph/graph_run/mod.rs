@@ -481,8 +481,9 @@ where
             let width = scope.prepared.range(plan.argument, range) / 1_000_000;
             let interval =
                 crate::eval::streaming::MatrixInterval::new(end.wrapping_sub(width), end);
-            // Go's matrixSelector widens an anchored or smoothed window by the lookback and
-            // fails on the first series whose window met a histogram (engine.go 2906-2942).
+            // Go's matrixSelector widens an anchored or smoothed window by the lookback, fails on
+            // the first series whose window met a histogram and counts the extended matrix,
+            // boundary points included (engine.go 2906-2942).
             let modifier = (selector.anchored || selector.smoothed).then(|| {
                 let lookback = scope.prepared.lookback_ms(compiled.options.lookback_ms);
                 let wide = crate::eval::streaming::MatrixInterval::new(
@@ -509,7 +510,7 @@ where
                     &member.value,
                     scope.data_bounds,
                     interval,
-                    modifier.map(|(wide, _)| wide),
+                    modifier.map(|(wide, _)| (wide, selector.smoothed)),
                     plan.statistics_only,
                     &mut row,
                 )?;

@@ -130,6 +130,10 @@ class KnownDifferenceTests(unittest.TestCase):
         with patch("pathlib.Path.read_text", return_value=json.dumps(
                 answers | {"statistics": {"lists": {"topk": {"S1": ["x"]}}, "classes": described}})):
             self.assertEqual(case_lists.statistics_differences(), {"topk": {"S1": ["x"]}})
+        # A record without classes is valid: every compared total is equal.
+        with patch("pathlib.Path.read_text", return_value=json.dumps(
+                answers | {"statistics": {"lists": {}, "classes": {}}})):
+            self.assertEqual(case_lists.statistics_differences(), {})
 
     def test_the_stored_statistics_record_is_valid(self):
         self.assertLessEqual(set(case_lists.statistics_differences()), set(case_lists.BY_NAME))

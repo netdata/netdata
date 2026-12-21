@@ -10881,6 +10881,98 @@ fn parenthesized_extended_matrices_in_parameters_reject_histograms_in_the_widene
 }
 
 #[test]
+fn parenthesized_extended_matrices_in_parameters_count_the_extended_window() {
+    // Inside an aggregation parameter Go's matrixSelector counts len(extendFloats(...)): the
+    // points strictly inside the window and its two boundary points, a real point at the end
+    // replaced by one (engine.go 2934-2941, 4946-4993). m and n hold 1..6 at 1s..6s; lookback 1s.
+    // A step-invariant query (n @ 4) counts its single evaluation at every step (engine.go
+    // 2621-2644). Totals: Prometheus v0.315.0 through the oracle.
+    let mut settings = EngineOptions::default();
+    settings.parser.extended_range_selectors = true;
+    settings.lookback_ms = 1000;
+    let instant = |time_ms| QueryRequest::Instant { time_ms };
+    let range = QueryRequest::Range {
+        start_ms: 3000,
+        end_ms: 5000,
+        step_ms: 1000,
+    };
+    let cases = [
+        // A sample at the window end: one boundary point replaces it.
+        (
+            "quantile(scalar(sum_over_time((m[2s] anchored))), n)",
+            instant(4000),
+            4,
+        ),
+        (
+            "quantile(scalar(sum_over_time((m[2s] anchored))), n)",
+            instant(4500),
+            5,
+        ),
+        (
+            "quantile(scalar(sum_over_time((m[2s] smoothed))), n)",
+            instant(4000),
+            4,
+        ),
+        (
+            "quantile(scalar(sum_over_time((m[2s] smoothed))), n)",
+            instant(4500),
+            5,
+        ),
+        (
+            "quantile(scalar(sum_over_time((m[2s] anchored))), n @ 4)",
+            range,
+            12,
+        ),
+        (
+            "quantile(scalar(sum_over_time((m[2s] smoothed))), n @ 4)",
+            range,
+            12,
+        ),
+        // Without a modifier the plain window counts.
+        (
+            "quantile(scalar(sum_over_time((m[2s]))), n)",
+            instant(4500),
+            3,
+        ),
+    ];
+    let engine = Engine::default();
+    let control = Control::default();
+    for page in [1, 17, 1024] {
+        let mut provider = FixtureProvider::new(6, page, 2);
+        provider.filter_selectors = true;
+        provider.series[0].labels = vec![
+            (b"__name__".to_vec(), b"m".to_vec()),
+            (b"job".to_vec(), b"a".to_vec()),
+        ];
+        provider.series[1].labels = vec![(b"__name__".to_vec(), b"n".to_vec())];
+        for (source, request, total) in cases {
+            let query = engine
+                .compile(source.as_bytes(), settings, &control)
+                .unwrap();
+            let report = query.collect_reported(&provider, request, &control);
+            assert!(
+                report.result.is_ok(),
+                "{source}/{page}: {:?}",
+                report.result
+            );
+            assert_eq!(
+                report
+                    .observations
+                    .statistics
+                    .samples
+                    .total_queryable_samples,
+                total,
+                "{source}/{page}"
+            );
+            provider.assert_closed();
+            drop(report);
+            drop(query);
+            engine.accounting.snapshot().assert_memory_released();
+        }
+    }
+}
+
+#[test]
 fn extended_rates_keep_constant_history_workspace_and_release_cancelled_queries() {
     fn native(index: usize) -> crate::model::value::Sample {
         let mut sample = crate::testing::test_storage::counter(index);

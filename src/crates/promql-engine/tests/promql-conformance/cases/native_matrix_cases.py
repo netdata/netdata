@@ -476,6 +476,41 @@ def _unvisited_supplement():
                     source=["promql/engine.go:2906", "promql/engine.go:2934"],
                     claim="The widened window, not the selector's range, decides the histogram rejection.",
                 )
+    # What the widened window counts: the points strictly inside the original window and two
+    # boundary points (a point at the end is replaced), none when nothing follows the window's start.
+    # `n @ 2` makes the query step-invariant, so a range query runs it once and counts it per step.
+    half = [(t, float(t // 500), "float") for t in range(0, 3001, 500)]
+    counted = (
+        ("end-sample", [series({"__name__": "h", "job": "a"}, half), base[-1]], None),
+        ("no-end-sample", [series({"__name__": "h", "job": "a"}, half), base[-1]],
+         {"time_ms": 2250, "start_ms": 250, "end_ms": 2250}),
+        ("long-lookback", [series({"__name__": "h", "job": "a"}, half), base[-1]], {"lookback_ms": 2500}),
+        ("stale-inside", [series({"__name__": "h", "job": "a"},
+                                 [(t, STALE if t == 1500 else v, k) for t, v, k in half]), base[-1]], None),
+        ("stale-at-end", [series({"__name__": "h", "job": "a"},
+                                 [(t, STALE if t == 2000 else v, k) for t, v, k in half]), base[-1]], None),
+        ("before-window", [series({"__name__": "h", "job": "a"}, [(-500, 1.0, "float"), (0, 2.0, "float")]),
+                           base[-1]], None),
+        ("two-series", [series({"__name__": "h", "job": "a"}, half),
+                        series({"__name__": "h", "job": "b"}, [(500, 1.0, "float"), (1500, 2.0, "float")]),
+                        base[-1]], None),
+        ("histogram-inside", [series({"__name__": "h", "job": "a"},
+                                     [(t, v, "float_histogram" if t == 1500 else k) for t, v, k in half]),
+                              base[-1]], None),
+    )
+    for modifier in ("anchored", "smoothed"):
+        for fn in ("sum_over_time", "count_over_time"):
+            for state, records, context in counted:
+                add(
+                    "extended-count",
+                    modifier + "-" + fn + "-" + state,
+                    f"quantile(scalar({fn}((h[2s] {modifier}))),n @ 2)",
+                    records,
+                    profiles=("upstream-tests",),
+                    context=context,
+                    source=["promql/engine.go:2934", "promql/engine.go:4946"],
+                    claim="The total counts the extended matrix: its boundary points and its interior.",
+                )
     assert len({row["request"]["id"] for row in rows}) == len(rows)
     assert all(row["request"]["profile"] in PROFILES for row in rows)
     return rows
@@ -1324,8 +1359,8 @@ _INPUTS = {
         "2d87ed65e4cdc9709c6c11f8551927af92b64ce04fcd5ab561717f01ba4f2513",
     ),
     "unvisited-supplement": (
-        1092,
-        "df7a8ecd524efd2309a05037f0c10ab1793acd00e99ca858c6a1a56d08aba736",
+        1156,
+        "47dd11c3e69fff9ba72f677ebc291a66a4ba20cc2a255b11a1b5429dcc62c973",
     ),
     "unvisited-phases": (
         336,

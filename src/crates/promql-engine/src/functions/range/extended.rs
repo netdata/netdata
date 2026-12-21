@@ -854,12 +854,63 @@ pub(crate) enum MatrixOutput {
     Floats(MatrixPoints),
 }
 
+/// The original-window points between the two boundary points (extendFloats' filter, engine.go:4972-4983).
+fn interior(input: RateInput, selected: Selected) -> std::ops::Range<u64> {
+    let first = selected.first + u64::from(selected.first_time <= input.range_start_ms);
+    let end = selected.last + u64::from(selected.last_time < input.range_end_ms);
+    first..end
+}
+
+/// Counts the points that `ForwardRange::matrix` emits for an anchored or smoothed matrix,
+/// without computing them: Go's `len(extendFloats(...))` (engine.go:4946-4993). Used where Go
+/// reads such a matrix only to count it, as inside an aggregation parameter.
+pub(crate) struct ExtendedPoints {
+    input: RateInput,
+    smoothed: bool,
+    description: Description,
+}
+
+impl ExtendedPoints {
+    /// `lower_ms` and `end_ms` bound the original window; the samples come from the widened one.
+    pub(crate) fn new(lower_ms: i64, end_ms: i64, smoothed: bool) -> Self {
+        let window = crate::functions::range::float::RateWindow {
+            start_ms: lower_ms,
+            end_ms,
+            range_ns: 0,
+            start_timestamps: false,
+        };
+        Self {
+            input: RateInput::from(window),
+            smoothed,
+            description: Description::default(),
+        }
+    }
+
+    /// Takes the widened window's samples in order. matrixIterSlice drops stale markers.
+    pub(crate) fn receive(&mut self, sample: SampleRef<'_>) {
+        if !sample.value.is_stale() {
+            self.description
+                .observe(self.description.count, sample, self.input);
+        }
+    }
+
+    /// The interior points and both boundary points; none when the window yields no float matrix.
+    /// A window holding a histogram fails the query before Go counts it.
+    pub(crate) fn count(&self) -> u64 {
+        self.description
+            .matrix_ends(self.input, self.smoothed)
+            .map_or(0, |selected| {
+                let points = interior(self.input, selected);
+                // Go fails on reversed bounds (MatrixOutput::checked); no count is reported then.
+                points.end.saturating_sub(points.start).saturating_add(2)
+            })
+    }
+}
+
 impl MatrixOutput {
     fn floats(input: RateInput, selected: Selected, left: f64, right: f64) -> Self {
-        let first = selected.first + u64::from(selected.first_time <= input.range_start_ms);
-        let end = selected.last + u64::from(selected.last_time < input.range_end_ms);
         Self::Floats(MatrixPoints {
-            interior: first..end,
+            interior: interior(input, selected),
             left,
             right,
         })

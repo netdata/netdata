@@ -416,13 +416,9 @@ The `E` and `N` classes are engine differences of one kind: the letter and the n
 there is no `E1`, `E2`, `E5`, `N1`, `N2`, `N3`, `N6`, `N7`, `N9` or `N10`. They wait for a fix in the engine. Class `F` is a limit of
 the harness: its faults are keyed to the storage calls of Prometheus. Class `R` comes from Prometheus.
 
-The statistics classes, in short:
-
-| Class | Where the totals differ | Kind |
-|---|---|---|
-| `S2` | An anchored or smoothed range selector in parentheses, in the parameter of an aggregation. Prometheus counts the window with its boundary points. The engine counts one sample less for each series and step. | engine defect |
-
-As for the answer classes, the letter and the number only identify a class: there is no `S1`.
+The `statistics` record has no class now: every compared total is equal to the total of Prometheus. As for the
+answer classes, the letter and the number only identify a class. The names `S1` and `S2` were used before. Do not
+use them again.
 
 When a case starts or stops failing, the replay asks the oracle again for that case, up to 24 times
 (`RECHECKS` in `case_lists.py`). A case that passes against one answer of Prometheus and fails against another is
