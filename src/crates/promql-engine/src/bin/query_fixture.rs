@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Test-only immutable snapshots; engine reads remain bounded borrowed pages.
+//! Test-only immutable snapshots; the engine reads them one bounded borrowed point at a time.
 use std::{
     collections::BTreeSet,
     io::{self, BufRead, Write},
@@ -18,9 +18,9 @@ use netdata_promql_engine::{
     model::value::{Sample, SampleValue},
     plan::rules::EvaluationError,
     storage::{
-        Control, CursorNext, LabelRef, PageSamples, Provider, ProviderDiagnosticRef,
-        ProviderResources, QueryProvider, SampleCursor, SamplePage, SelectionRequest, Series,
-        SeriesSelection, StorageError, TimeBounds, VectorCursor,
+        Control, CursorNext, LabelRef, Provider, ProviderDiagnosticRef, ProviderResources,
+        QueryProvider, SelectionRequest, Series, SeriesSelection, StorageError, TimeBounds,
+        VectorCursor,
     },
 };
 use serde_json::{Value, json};
@@ -200,15 +200,6 @@ struct FixtureHandle<'a> {
     page_size: usize,
     fault: Option<&'a Fault>,
 }
-struct FixtureCursor<'a> {
-    points: &'a [Sample],
-    index: usize,
-    page_size: usize,
-    fault: Option<&'a Fault>,
-    failed: Option<&'a [u8]>,
-    seek_landing: bool,
-}
-
 /// Bounded-point owner. It retains page identities, never a decoded page array.
 struct FixtureVector<'a> {
     points: &'a [Sample],
@@ -401,10 +392,6 @@ impl<'a> SeriesSelection for FixtureSelection<'a> {
 }
 impl Series for FixtureHandle<'_> {
     type Owner = netdata_promql_engine::storage::TrackResources;
-    type Cursor<'a>
-        = FixtureCursor<'a>
-    where
-        Self: 'a;
     type Vector<'a>
         = FixtureVector<'a>
     where
@@ -419,25 +406,6 @@ impl Series for FixtureHandle<'_> {
     fn resources(&self) -> ProviderResources {
         ProviderResources::default()
     }
-    fn cursor(
-        &self,
-        bounds: TimeBounds,
-        control: &Control,
-    ) -> Result<Self::Cursor<'_>, StorageError> {
-        control.check()?;
-        let points = &self.series.points;
-        let start = points.partition_point(|p| p.time_ms < bounds.start_ms);
-        let end = points.partition_point(|p| p.time_ms <= bounds.end_ms);
-        Ok(FixtureCursor {
-            points: &points[start..end.max(start)],
-            index: 0,
-            page_size: self.page_size,
-            fault: self.fault,
-            failed: None,
-            seek_landing: false,
-        })
-    }
-
     fn vector_cursor(
         &self,
         bounds: TimeBounds,
@@ -463,91 +431,6 @@ impl Series for FixtureHandle<'_> {
         })
     }
 }
-impl SampleCursor for FixtureCursor<'_> {
-    type Owner = netdata_promql_engine::storage::TrackResources;
-    fn resources(&self) -> ProviderResources {
-        ProviderResources::default()
-    }
-    fn max_page_samples(&self) -> usize {
-        self.page_size
-    }
-    fn seek(&mut self, time_ms: i64, control: &Control) -> Result<(), StorageError> {
-        control.check()?;
-        if let Some(message) = &self.failed {
-            return Err(StorageError::Provider(message.to_vec().into()));
-        }
-        self.index = self.points.partition_point(|p| p.time_ms < time_ms);
-        self.seek_landing = true;
-        if let Some(fault) = self.fault.and_then(|fault| fault.phase.as_ref())
-            && (fault.seek_targets.contains(&time_ms)
-                || fault.seek_eof && self.index == self.points.len())
-        {
-            self.failed = Some(&fault.message);
-            return Err(StorageError::Provider(fault.message.clone().into()));
-        }
-        Ok(())
-    }
-    fn next(
-        &mut self,
-        control: &Control,
-        resources: &mut ProviderResources,
-    ) -> Result<Option<SamplePage<'_>>, StorageError> {
-        *resources = self.resources();
-        control.check()?;
-        if let Some(message) = &self.failed {
-            return Err(StorageError::Provider(message.to_vec().into()));
-        }
-        let seek_landing = std::mem::take(&mut self.seek_landing);
-        if self.index == self.points.len() {
-            if !seek_landing
-                && let Some(fault) = self.fault.and_then(|fault| fault.phase.as_ref())
-                && fault.next_eof
-            {
-                self.failed = Some(&fault.message);
-                return Err(StorageError::Provider(fault.message.clone().into()));
-            }
-            return Ok(None);
-        }
-        let start = self.index;
-        self.index = self.points.len().min(start.saturating_add(self.page_size));
-        if let Some(fault) = self.fault.filter(|fault| fault.iterator_error.is_some()) {
-            let good = self.points[start..self.index]
-                .partition_point(|point| point.time_ms < fault.fail_at);
-            self.index = start + good;
-            if good == 0 {
-                self.failed = fault.iterator_error.as_deref();
-                return Err(StorageError::Provider(
-                    fault
-                        .iterator_error
-                        .as_ref()
-                        .expect("synthetic iterator error")
-                        .clone()
-                        .into(),
-                ));
-            }
-        }
-        if let Some(fault) = self.fault.and_then(|fault| fault.phase.as_ref())
-            && let Some(offset) =
-                self.points[start..self.index]
-                    .iter()
-                    .enumerate()
-                    .position(|(offset, point)| {
-                        !(seek_landing && offset == 0) && fault.next_times.contains(&point.time_ms)
-                    })
-        {
-            self.index = start + offset;
-            if offset == 0 {
-                self.failed = Some(&fault.message);
-                return Err(StorageError::Provider(fault.message.clone().into()));
-            }
-        }
-        Ok(Some(SamplePage {
-            samples: PageSamples::Samples(&self.points[start..self.index]),
-            resources: *resources,
-        }))
-    }
-}
-
 impl VectorCursor for FixtureVector<'_> {
     type Owner = netdata_promql_engine::storage::TrackResources;
 

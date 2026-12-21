@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Prefix replay derives from pinned MemoizedSeriesIterator and vectorSelectorSingle; see NOTICE.
-#[cfg(any(test, feature = "fixtures"))]
-use crate::storage::{Series, WalkStart, walk_scheduled_pages};
 use crate::{
     base::accounting::QueryAccounting,
     model::value::{SampleRef, SampleValueRef},
@@ -139,27 +137,6 @@ pub(crate) trait ScheduledInput<E> {
         account: &QueryAccounting,
         visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, E>,
     ) -> Result<std::ops::ControlFlow<()>, E>;
-}
-
-#[cfg(any(test, feature = "fixtures"))]
-impl<S: Series, E: From<StorageError> + From<Interrupted>> ScheduledInput<E> for &S {
-    fn walk(
-        self,
-        bounds: TimeBounds,
-        seek: Option<i64>,
-        control: &Control,
-        account: &QueryAccounting,
-        visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, E>,
-    ) -> Result<std::ops::ControlFlow<()>, E> {
-        walk_scheduled_pages(
-            self,
-            bounds,
-            seek.map_or(WalkStart::Next, WalkStart::Seek),
-            control,
-            account,
-            visit,
-        )
-    }
 }
 
 pub(crate) trait Projector {

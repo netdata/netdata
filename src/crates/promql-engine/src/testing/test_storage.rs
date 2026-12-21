@@ -5,8 +5,8 @@ use crate::{
     model::point::Point,
     model::value::{Sample, SampleValue},
     storage::{
-        Control, CursorNext, LabelRef, PageSamples, ProviderResources, SampleCursor, SamplePage,
-        Series, StorageError, TimeBounds, VectorCursor, matches_checked,
+        Control, CursorNext, LabelRef, ProviderResources, Series, StorageError, TimeBounds,
+        VectorCursor, matches_checked,
     },
 };
 use std::{
@@ -532,27 +532,23 @@ pub(crate) struct GeneratedSeries {
     pub count: usize,
     pub page_size: usize,
     pub sample: fn(usize) -> Sample,
-    pub seek_index: Option<fn(i64) -> usize>,
     pub counters: Arc<CursorCounts>,
-    /// Lifetime next-operation fault used by the original cursor tests.
+    /// The page acquisition of a cursor with this ordinal (from 0) fails; so does the read that finds the
+    /// end of the data when it comes at this ordinal.
     pub fail_page: Option<usize>,
-    /// Physical page fault that remains stable when a vector replays an earlier interval.
+    /// Physical page fault that remains stable when a vector replays an earlier interval; the page after
+    /// the last stands for the read that finds the end of the data.
     pub fail_position: Option<usize>,
     #[cfg(test)]
     pub cancel_position: Option<usize>,
     #[cfg(test)]
     pub fail_acquisition: Option<usize>,
-    #[cfg(test)]
-    pub fail_seek_ms: Option<i64>,
     /// A replay of the vector that starts at this bound fails.
     #[cfg(test)]
     pub fail_window_ms: Option<i64>,
     /// The n-th replay of a vector (from 1) cancels the control it is given.
     #[cfg(test)]
     pub cancel_replay: Option<usize>,
-    /// The deadline expires while this page loads; the provider itself does not report it.
-    #[cfg(test)]
-    pub expire_position: Option<usize>,
     pub failure_message: Option<&'static [u8]>,
     pub fail_open: bool,
     /// Terminal next fails after the opening interval has been consumed.
@@ -565,7 +561,6 @@ impl GeneratedSeries {
             count,
             page_size,
             sample,
-            seek_index: None,
             counters: Arc::new(CursorCounts::default()),
             fail_page: None,
             fail_position: None,
@@ -574,13 +569,9 @@ impl GeneratedSeries {
             #[cfg(test)]
             fail_acquisition: None,
             #[cfg(test)]
-            fail_seek_ms: None,
-            #[cfg(test)]
             fail_window_ms: None,
             #[cfg(test)]
             cancel_replay: None,
-            #[cfg(test)]
-            expire_position: None,
             failure_message: None,
             fail_open: false,
             fail_terminal: false,
@@ -611,16 +602,6 @@ impl GeneratedSeries {
         }
         low
     }
-}
-
-pub(crate) struct GeneratedCursor<'a> {
-    source: &'a GeneratedSeries,
-    bounds: TimeBounds,
-    index: usize,
-    pages: usize,
-    values: Vec<Sample>,
-    #[cfg(test)]
-    acquisition: usize,
 }
 
 /// Bounded-point owner with PGC-style page identities and no decoded page array.
@@ -978,7 +959,6 @@ impl Drop for GeneratedVector<'_> {
 
 impl Series for GeneratedSeries {
     type Owner = crate::storage::TrackResources;
-    type Cursor<'a> = GeneratedCursor<'a>;
     type Vector<'a> = GeneratedVector<'a>;
     fn label_count(&self) -> usize {
         0
@@ -988,28 +968,6 @@ impl Series for GeneratedSeries {
     }
     fn resources(&self) -> ProviderResources {
         ProviderResources::default()
-    }
-    fn cursor(
-        &self,
-        bounds: TimeBounds,
-        control: &Control,
-    ) -> Result<Self::Cursor<'_>, StorageError> {
-        control.check()?;
-        if self.fail_open {
-            return Err(StorageError::Provider(
-                self.failure_message().to_vec().into(),
-            ));
-        }
-        let acquisition = self.opened();
-        Ok(GeneratedCursor {
-            source: self,
-            bounds,
-            index: 0,
-            pages: 0,
-            values: Vec::with_capacity(self.page_size),
-            #[cfg(test)]
-            acquisition,
-        })
     }
     fn vector_cursor(
         &self,
@@ -1048,115 +1006,6 @@ impl Series for GeneratedSeries {
     }
 }
 
-impl SampleCursor for GeneratedCursor<'_> {
-    type Owner = crate::storage::TrackResources;
-    fn resources(&self) -> ProviderResources {
-        let mut bytes = self.values.capacity() * size_of::<Sample>();
-        for (index, sample) in self.values.iter().enumerate() {
-            let (buffers, bounds) = histogram_buffers(&sample.value);
-            bytes += buffers;
-            if let Some(bounds) = bounds
-                && !self.values[..index].iter().any(|previous| {
-                    histogram_buffers(&previous.value)
-                        .1
-                        .is_some_and(|other| std::ptr::eq(bounds, other))
-                })
-            {
-                bytes += size_of_val(bounds);
-            }
-        }
-        ProviderResources {
-            held_bytes: bytes as u64,
-            shared_cache_bytes: 0,
-        }
-    }
-    fn max_page_samples(&self) -> usize {
-        self.source.page_size
-    }
-    fn seek(&mut self, time_ms: i64, control: &Control) -> Result<(), StorageError> {
-        control.check()?;
-        #[cfg(test)]
-        if self.source.fail_seek_ms == Some(time_ms) {
-            return Err(StorageError::Provider(
-                self.source.failure_message().to_vec().into(),
-            ));
-        }
-        self.values.clear();
-        if let Some(seek_index) = self.source.seek_index {
-            self.index = seek_index(time_ms).min(self.source.count);
-            return Ok(());
-        }
-        self.index = self.source.landing(0, time_ms);
-        Ok(())
-    }
-    fn next(
-        &mut self,
-        control: &Control,
-        resources: &mut ProviderResources,
-    ) -> Result<Option<SamplePage<'_>>, StorageError> {
-        *resources = self.resources();
-        control.check()?;
-        self.source
-            .counters
-            .next_calls
-            .fetch_add(1, Ordering::Relaxed);
-        self.values.clear();
-        *resources = self.resources();
-        let position = if self.index == self.source.count {
-            self.index.div_ceil(self.source.page_size)
-        } else {
-            self.index / self.source.page_size
-        };
-        #[cfg(test)]
-        if self.source.cancel_position == Some(position) {
-            control.cancellation.cancel();
-            control.check()?;
-        }
-        #[cfg(test)]
-        if self.source.expire_position == Some(position) {
-            crate::storage::clock_reads::expire_after(0);
-        }
-        let fail_page = self.source.fail_page == Some(self.pages)
-            || self.source.fail_position == Some(position);
-        #[cfg(test)]
-        let fail_page = fail_page
-            || (self.pages == 0 && self.source.fail_acquisition == Some(self.acquisition));
-        if fail_page {
-            return Err(StorageError::Provider(
-                self.source.failure_message().to_vec().into(),
-            ));
-        }
-        while self.index < self.source.count && self.values.len() < self.source.page_size {
-            let sample = (self.source.sample)(self.index);
-            self.index += 1;
-            if sample.time_ms > self.bounds.end_ms {
-                break;
-            }
-            if sample.time_ms >= self.bounds.start_ms {
-                self.values.push(sample);
-            }
-        }
-        if self.values.is_empty() {
-            if self.source.fail_terminal {
-                return Err(StorageError::Provider(
-                    self.source.failure_message().to_vec().into(),
-                ));
-            }
-            return Ok(None);
-        }
-        self.pages += 1;
-        self.source
-            .counters
-            .samples_returned
-            .fetch_add(self.values.len(), Ordering::Relaxed);
-        *resources = self.resources();
-        Ok(Some(SamplePage {
-            resources: self.resources(),
-            samples: PageSamples::Samples(&self.values),
-        }))
-    }
-}
-
 fn histogram_buffers(value: &SampleValue) -> (usize, Option<&[f64]>) {
     let (positive_spans, negative_spans, positive, negative, bounds) = match value {
         SampleValue::Float(_) => return (0, None),
@@ -1180,13 +1029,6 @@ fn histogram_buffers(value: &SampleValue) -> (usize, Option<&[f64]>) {
         spans * size_of::<crate::histogram::Span>() + (positive + negative) * size_of::<f64>(),
         bounds,
     )
-}
-
-impl Drop for GeneratedCursor<'_> {
-    fn drop(&mut self) {
-        self.source.counters.closed.fetch_add(1, Ordering::Relaxed);
-        self.source.counters.active.fetch_sub(1, Ordering::Relaxed);
-    }
 }
 
 /// A provider operation of a `ScriptedSeries` cursor: cursors are numbered from 1 in opening order, the
@@ -1372,7 +1214,6 @@ impl Drop for ScriptedVector<'_> {
 #[cfg(test)]
 impl Series for ScriptedSeries {
     type Owner = crate::storage::TrackResources;
-    type Cursor<'a> = GeneratedCursor<'a>;
     type Vector<'a> = ScriptedVector<'a>;
     fn label_count(&self) -> usize {
         0
@@ -1382,13 +1223,6 @@ impl Series for ScriptedSeries {
     }
     fn resources(&self) -> ProviderResources {
         ProviderResources::default()
-    }
-    fn cursor(
-        &self,
-        bounds: TimeBounds,
-        control: &Control,
-    ) -> Result<Self::Cursor<'_>, StorageError> {
-        self.source.cursor(bounds, control)
     }
     fn vector_cursor(
         &self,
@@ -1634,10 +1468,6 @@ impl<'a> crate::storage::SeriesSelection for FixtureSelection<'a> {
 }
 impl Series for FixtureHandle<'_> {
     type Owner = crate::storage::TrackResources;
-    type Cursor<'a>
-        = GeneratedCursor<'a>
-    where
-        Self: 'a;
     type Vector<'a>
         = GeneratedVector<'a>
     where
@@ -1660,13 +1490,6 @@ impl Series for FixtureHandle<'_> {
     }
     fn resources(&self) -> ProviderResources {
         ProviderResources::default()
-    }
-    fn cursor(
-        &self,
-        bounds: TimeBounds,
-        control: &Control,
-    ) -> Result<Self::Cursor<'_>, StorageError> {
-        self.data.source.cursor(bounds, control)
     }
     fn vector_cursor(
         &self,

@@ -956,7 +956,6 @@ mod tests {
         let last = (COUNT as i64) * 1000;
         for page_size in [1, 17, 1024] {
             let mut series = GeneratedSeries::new(COUNT, page_size, counter);
-            series.seek_index = Some(|_| panic!("a consuming selector requested a seek"));
             series.fail_page = Some(COUNT.div_ceil(page_size));
             let account = EngineAccounting::default().query();
             let mut seen = 0;

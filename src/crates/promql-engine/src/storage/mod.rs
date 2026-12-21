@@ -2,11 +2,6 @@
 //! Query-scoped, repeatable typed storage. Providers own their handles and pages.
 pub(crate) mod observed;
 
-#[cfg(any(test, feature = "fixtures"))]
-use crate::{
-    base::accounting::MemoryLease,
-    model::value::{Sample, SampleRef, SampleValueRef},
-};
 use crate::{
     base::accounting::{
         AccountedVec, EngineAccounting, MemoryKind, MemoryTarget, QueryAccounting, ReferenceLease,
@@ -448,66 +443,6 @@ pub struct SelectionRequest<'a> {
     )]
     pub accounting: Option<&'a QueryAccounting>,
 }
-#[cfg(any(test, feature = "fixtures"))]
-#[derive(Debug)]
-pub struct SamplePage<'a> {
-    pub samples: PageSamples<'a>,
-    /// Snapshot of the cursor owner's resources after producing this page.
-    pub resources: ProviderResources,
-}
-
-#[cfg(any(test, feature = "fixtures"))]
-#[derive(Clone, Copy, Debug)]
-pub enum PageSamples<'a> {
-    Samples(&'a [Sample]),
-    Adapted(AdaptedPage<'a>),
-}
-
-#[cfg(any(test, feature = "fixtures"))]
-pub(crate) trait SampleAccess:
-    std::fmt::Debug + Send + Sync + std::panic::RefUnwindSafe + std::panic::UnwindSafe
-{
-    fn len(&self) -> usize;
-    fn sample(&self, index: usize) -> SampleRef<'_>;
-}
-
-#[cfg(any(test, feature = "fixtures"))]
-/// The complete foreign page is validated and observed before cancellable publication.
-#[derive(Clone, Copy, Debug)]
-pub struct AdaptedPage<'a> {
-    pub(crate) samples: &'a dyn SampleAccess,
-    pub(crate) observation: &'a MemoryLease,
-    pub(crate) rollup_interval_s: u32,
-}
-
-#[cfg(any(test, feature = "fixtures"))]
-impl<'a> PageSamples<'a> {
-    pub(crate) fn rollup_interval_ms(self) -> i64 {
-        match self {
-            Self::Adapted(page) => i64::from(page.rollup_interval_s) * 1000,
-            _ => 0,
-        }
-    }
-
-    pub fn len(self) -> usize {
-        match self {
-            Self::Samples(samples) => samples.len(),
-            Self::Adapted(page) => page.samples.len(),
-        }
-    }
-
-    pub fn is_empty(self) -> bool {
-        self.len() == 0
-    }
-
-    pub fn sample(self, index: usize) -> SampleRef<'a> {
-        match self {
-            Self::Samples(samples) => samples[index].as_ref(),
-            Self::Adapted(page) => page.samples.sample(index),
-        }
-    }
-}
-
 /// Each successful scope, selection, series or cursor releases its resource on Drop.
 pub trait Provider {
     type Query<'a>: QueryProvider
@@ -618,10 +553,6 @@ pub trait Series {
     fn qualification_handle(&self) -> *const std::ffi::c_void {
         std::ptr::null()
     }
-    #[cfg(any(test, feature = "fixtures"))]
-    type Cursor<'a>: SampleCursor
-    where
-        Self: 'a;
     type Vector<'a>: VectorCursor
     where
         Self: 'a;
@@ -649,12 +580,6 @@ pub trait Series {
         Ok(views)
     }
     fn resources(&self) -> ProviderResources;
-    #[cfg(any(test, feature = "fixtures"))]
-    fn cursor(
-        &self,
-        bounds: TimeBounds,
-        control: &Control,
-    ) -> Result<Self::Cursor<'_>, StorageError>;
     /// Open the bounded-point cursor that the series readers use.
     fn vector_cursor(
         &self,
@@ -662,23 +587,6 @@ pub trait Series {
         control: &Control,
     ) -> Result<Self::Vector<'_>, StorageError>;
 }
-#[cfg(any(test, feature = "fixtures"))]
-pub trait SampleCursor {
-    #[doc(hidden)]
-    type Owner: ResourcePolicy;
-    fn resources(&self) -> ProviderResources;
-    fn max_page_samples(&self) -> usize;
-    /// The following batch begins at the first timestamp at or after this value.
-    fn seek(&mut self, time_ms: i64, control: &Control) -> Result<(), StorageError>;
-    /// Nested views expire at the next cursor operation; EOF is distinct from an error.
-    /// Publish the post-call resource snapshot for success, EOF and returned errors.
-    fn next(
-        &mut self,
-        control: &Control,
-        resources: &mut ProviderResources,
-    ) -> Result<Option<SamplePage<'_>>, StorageError>;
-}
-
 /// One bounded result from the C-owned disk-vector position.
 #[doc(hidden)]
 pub enum CursorNext<'a> {
@@ -687,8 +595,7 @@ pub enum CursorNext<'a> {
     End,
 }
 
-/// Bounded-point cursor contract of the series readers (`eval::series`). `SampleCursor` above is the
-/// page contract of page walks (`walk_scheduled_pages`), compiled only for tests and the helper programs.
+/// Bounded-point cursor contract of the series readers (`eval::series`).
 #[doc(hidden)]
 pub trait VectorCursor {
     type Owner: ResourcePolicy;
@@ -848,7 +755,7 @@ pub(crate) struct ResourceOwner<T, P = TrackResources> {
     pub(crate) value: T,
     pub(crate) lease: P,
 }
-#[cfg(any(test, feature = "fixtures"))]
+#[cfg(test)]
 impl<T> ResourceOwner<T> {
     pub(crate) fn new(value: T, resources: ProviderResources, account: &QueryAccounting) -> Self {
         Self::with_policy(value, resources, account)
@@ -1031,114 +938,11 @@ impl Drop for ResourceLease {
     }
 }
 
-#[cfg(any(test, feature = "fixtures"))]
-#[derive(Clone, Copy)]
-struct ByteRange {
-    start: usize,
-    end: usize,
-}
-#[cfg(any(test, feature = "fixtures"))]
-fn expose<T>(
-    ranges: &mut crate::base::accounting::AccountedVec<ByteRange>,
-    values: Option<&[T]>,
-) -> Result<(), StorageError> {
-    let values = values.unwrap_or(&[]);
-    let bytes = values
-        .len()
-        .checked_mul(size_of::<T>())
-        .ok_or(StorageError::Invalid("slice size overflow"))?;
-    if bytes != 0 {
-        let start = values.as_ptr() as usize;
-        let end = start
-            .checked_add(bytes)
-            .ok_or(StorageError::Invalid("slice address overflow"))?;
-        ranges.push(ByteRange { start, end });
-    }
-    Ok(())
-}
-#[cfg(any(test, feature = "fixtures"))]
-pub(crate) fn page_bytes(
-    samples: PageSamples<'_>,
-    account: &QueryAccounting,
-    borrow: &mut MemoryLease,
-) -> Result<u64, StorageError> {
-    if let PageSamples::Adapted(page) = samples {
-        return Ok(page.observation.bytes());
-    }
-    let header_bytes = samples
-        .len()
-        .checked_mul(match samples {
-            PageSamples::Samples(_) => size_of::<Sample>(),
-            PageSamples::Adapted(_) => unreachable!("already observed foreign page"),
-        })
-        .ok_or(StorageError::Invalid("slice size overflow"))?;
-    borrow.resize(header_bytes as u64);
-    let mut ranges = crate::base::accounting::AccountedVec::new(account, MemoryKind::Workspace);
-    match samples {
-        PageSamples::Samples(samples) => expose(&mut ranges, Some(samples))?,
-        PageSamples::Adapted(_) => unreachable!("already observed foreign page"),
-    }
-    // Observe the complete bounded page before a pending cancellation discards its borrow.
-    for index in 0..samples.len() {
-        let sample = samples.sample(index);
-        match sample.value {
-            SampleValueRef::Float(_) => (),
-            SampleValueRef::FloatHistogram(h) => {
-                expose(&mut ranges, h.positive_spans)?;
-                expose(&mut ranges, h.negative_spans)?;
-                expose(&mut ranges, h.positive_buckets)?;
-                expose(&mut ranges, h.negative_buckets)?;
-                expose(&mut ranges, h.custom_values)?;
-            }
-            SampleValueRef::IntegerHistogram(h) => {
-                expose(&mut ranges, h.positive_spans)?;
-                expose(&mut ranges, h.negative_spans)?;
-                expose(&mut ranges, h.positive_buckets)?;
-                expose(&mut ranges, h.negative_buckets)?;
-                expose(&mut ranges, h.custom_values)?;
-            }
-        };
-    }
-    ranges.sort_unstable_by_key(|range| range.start);
-    let mut bytes = 0u64;
-    let mut end = 0;
-    for range in ranges.iter() {
-        // Each range is a whole owned buffer: two are disjoint, or equal when a sample shares its bounds.
-        if range.end > end {
-            debug_assert!(range.start >= end, "partially overlapping page slices");
-            bytes = bytes
-                .checked_add((range.end - range.start) as u64)
-                .ok_or(StorageError::Invalid("page size overflow"))?;
-            end = range.end;
-        }
-    }
-    borrow.resize(bytes);
-    Ok(bytes)
-}
-
 #[derive(Clone, Copy)]
 pub(crate) enum CursorAction {
     Next,
     Seek(i64),
     Stop,
-}
-
-#[cfg(any(test, feature = "fixtures"))]
-pub(crate) enum WalkStart {
-    Next,
-    Seek(i64),
-}
-
-#[cfg(test)]
-pub(crate) fn walk_scheduled<S: Series, E: From<StorageError> + From<Interrupted>>(
-    series: &S,
-    bounds: TimeBounds,
-    start: WalkStart,
-    control: &Control,
-    account: &QueryAccounting,
-    mut visit: impl for<'a> FnMut(SampleRef<'a>) -> Result<CursorAction, E>,
-) -> Result<std::ops::ControlFlow<()>, E> {
-    walk_scheduled_pages(series, bounds, start, control, account, |s, _| visit(s))
 }
 
 fn validate_sample_fields<E: From<StorageError>>(
@@ -1159,22 +963,6 @@ fn validate_sample_fields<E: From<StorageError>>(
     Ok(())
 }
 
-#[cfg(any(test, feature = "fixtures"))]
-pub(crate) fn validate_walk_sample<E: From<StorageError> + From<Interrupted>>(
-    sample: SampleRef<'_>,
-    bounds: TimeBounds,
-    minimum: i64,
-    previous: &mut Option<i64>,
-    stride: &mut ControlStride<'_>,
-    account: &QueryAccounting,
-) -> Result<(), E> {
-    stride.tick()?;
-    validate_sample_fields::<E>(sample.time_ms, bounds, minimum, *previous)?;
-    *previous = Some(sample.time_ms);
-    account.work(1);
-    Ok(())
-}
-
 pub(crate) fn validate_stream_sample(
     time_ms: i64,
     bounds: TimeBounds,
@@ -1189,175 +977,6 @@ pub(crate) fn validate_stream_sample(
     )?;
     row.work(1);
     Ok(())
-}
-
-#[cfg(any(test, feature = "fixtures"))]
-/// Validation and seek state of one scheduled page walk.
-pub(crate) struct PageWalk {
-    bounds: TimeBounds,
-    minimum: i64,
-    previous: Option<i64>,
-}
-
-#[cfg(any(test, feature = "fixtures"))]
-impl PageWalk {
-    pub(crate) fn new(bounds: TimeBounds) -> Self {
-        Self {
-            bounds,
-            minimum: bounds.start_ms,
-            previous: None,
-        }
-    }
-
-    pub(crate) fn after_seek(&mut self, time_ms: i64) {
-        self.minimum = time_ms.max(self.bounds.start_ms);
-    }
-
-    /// A seek inside the returned page lands on its first sample at or after the target.
-    pub(crate) fn visit<E: From<StorageError> + From<Interrupted>>(
-        &mut self,
-        samples: PageSamples<'_>,
-        control: &Control,
-        account: &QueryAccounting,
-        mut visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, E>,
-    ) -> Result<CursorAction, E> {
-        if samples.is_empty() {
-            return Err(StorageError::Invalid("invalid cursor page range").into());
-        }
-        let mut stride = ControlStride::new(control);
-        let mut action = CursorAction::Next;
-        let rollup_interval_ms = samples.rollup_interval_ms();
-        let mut consumed = None;
-        let mut tail_validated = false;
-        for index in 0..samples.len() {
-            let sample = samples.sample(index);
-            if tail_validated {
-                stride.tick()?;
-                account.work(1);
-            } else {
-                validate_walk_sample::<E>(
-                    sample,
-                    self.bounds,
-                    self.minimum,
-                    &mut self.previous,
-                    &mut stride,
-                    account,
-                )?;
-            }
-            if let CursorAction::Seek(target) = action
-                && sample.time_ms >= target
-            {
-                action = CursorAction::Next;
-            }
-            if matches!(action, CursorAction::Next) {
-                action = visit(sample, rollup_interval_ms)?;
-                consumed = Some(sample.time_ms);
-                if let CursorAction::Seek(target) = action
-                    && target <= sample.time_ms
-                {
-                    return Err(StorageError::Invalid("nonadvancing cursor seek").into());
-                }
-                if matches!(action, CursorAction::Seek(_)) && !tail_validated {
-                    // Preserve tail validation before advancing to another logical point.
-                    for remaining in index + 1..samples.len() {
-                        validate_walk_sample::<E>(
-                            samples.sample(remaining),
-                            self.bounds,
-                            self.minimum,
-                            &mut self.previous,
-                            &mut stride,
-                            account,
-                        )?;
-                    }
-                    tail_validated = true;
-                }
-            }
-        }
-        // A seek may revisit the validated but semantically unread tail.
-        if let CursorAction::Seek(_) = action {
-            self.previous = consumed;
-        }
-        Ok(action)
-    }
-}
-
-#[cfg(any(test, feature = "fixtures"))]
-pub(crate) fn walk_scheduled_pages<S: Series, E: From<StorageError> + From<Interrupted>>(
-    series: &S,
-    bounds: TimeBounds,
-    start: WalkStart,
-    control: &Control,
-    account: &QueryAccounting,
-    mut visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, E>,
-) -> Result<std::ops::ControlFlow<()>, E> {
-    let _control_observation = control.observe(account);
-    control.check_now()?;
-    account.provider_call();
-    let cursor = series
-        .cursor(bounds, control)
-        .map_err(|error| error.accounted(account))?;
-    let resources = cursor.resources();
-    let mut cursor = ResourceOwner::new(cursor, resources, account);
-    let maximum = cursor.value.max_page_samples();
-    if maximum == 0 {
-        return Err(StorageError::Invalid("zero cursor page size").into());
-    }
-    let mut walk = PageWalk::new(bounds);
-    let mut seek = match start {
-        WalkStart::Next => None,
-        WalkStart::Seek(target) => Some(target),
-    };
-    loop {
-        if let Some(target) = seek.take() {
-            control.check_now()?;
-            account.provider_call();
-            let outcome = cursor
-                .value
-                .seek(target, control)
-                .map_err(|error| error.accounted(account));
-            cursor.lease.update(cursor.value.resources());
-            outcome?;
-            walk.after_seek(target);
-        }
-        control.check_now()?;
-        account.provider_call();
-        let mut resources = cursor.value.resources();
-        let page = match cursor
-            .value
-            .next(control, &mut resources)
-            .map_err(|error| error.accounted(account))
-        {
-            Ok(Some(page)) => page,
-            Ok(None) => {
-                cursor.lease.update(resources);
-                break;
-            }
-            Err(error) => {
-                cursor.lease.update(resources);
-                return Err(error.into());
-            }
-        };
-        cursor.lease.update(resources);
-        if page.resources != resources {
-            return Err(StorageError::Invalid("inconsistent page resource snapshot").into());
-        }
-        if page.samples.is_empty() || page.samples.len() > maximum {
-            return Err(StorageError::Invalid("invalid cursor page size").into());
-        }
-        if !matches!(page.samples, PageSamples::Adapted(_)) {
-            account.page(page.samples.len());
-        }
-        let mut borrow = account.hold(MemoryKind::BorrowedView, 0);
-        page_bytes(page.samples, account, &mut borrow)?;
-        match walk.visit(page.samples, control, account, &mut visit)? {
-            CursorAction::Next => (),
-            CursorAction::Seek(target) => seek = Some(target),
-            CursorAction::Stop => {
-                return Ok(std::ops::ControlFlow::Break(()));
-            }
-        }
-    }
-    Ok(std::ops::ControlFlow::Continue(()))
 }
 
 #[cfg(test)]
@@ -1597,262 +1216,6 @@ mod tests {
         engine.snapshot().assert_memory_released();
     }
     #[test]
-    fn scheduled_seeks_reuse_the_page_and_preserve_physical_boundary_errors() {
-        use crate::{
-            model::value::{Sample, SampleValue},
-            testing::test_storage::{GeneratedCursor, GeneratedSeries},
-        };
-        use std::sync::atomic::AtomicUsize;
-        struct Source {
-            inner: GeneratedSeries,
-            seeks: AtomicUsize,
-            fail_seek: bool,
-        }
-        struct Cursor<'a> {
-            inner: GeneratedCursor<'a>,
-            seeks: &'a AtomicUsize,
-            fail_seek: bool,
-        }
-        impl Series for Source {
-            type Owner = crate::storage::TrackResources;
-            type Cursor<'a> = Cursor<'a>;
-            type Vector<'a> = crate::testing::test_storage::GeneratedVector<'a>;
-            fn label_count(&self) -> usize {
-                self.inner.label_count()
-            }
-            fn label(&self, index: usize) -> LabelRef<'_> {
-                self.inner.label(index)
-            }
-            fn resources(&self) -> ProviderResources {
-                self.inner.resources()
-            }
-            fn cursor(
-                &self,
-                bounds: TimeBounds,
-                control: &Control,
-            ) -> Result<Cursor<'_>, StorageError> {
-                Ok(Cursor {
-                    inner: self.inner.cursor(bounds, control)?,
-                    seeks: &self.seeks,
-                    fail_seek: self.fail_seek,
-                })
-            }
-            fn vector_cursor(
-                &self,
-                bounds: TimeBounds,
-                control: &Control,
-            ) -> Result<Self::Vector<'_>, StorageError> {
-                self.inner.vector_cursor(bounds, control)
-            }
-        }
-        impl SampleCursor for Cursor<'_> {
-            type Owner = crate::storage::TrackResources;
-            fn resources(&self) -> ProviderResources {
-                self.inner.resources()
-            }
-            fn max_page_samples(&self) -> usize {
-                self.inner.max_page_samples()
-            }
-            fn seek(&mut self, target: i64, control: &Control) -> Result<(), StorageError> {
-                self.seeks.fetch_add(1, Ordering::Relaxed);
-                control.check()?;
-                if self.fail_seek {
-                    return Err(StorageError::Provider(
-                        b"injected seek failure".to_vec().into(),
-                    ));
-                }
-                self.inner.seek(target, control)
-            }
-            fn next(
-                &mut self,
-                control: &Control,
-                resources: &mut ProviderResources,
-            ) -> Result<Option<SamplePage<'_>>, StorageError> {
-                self.inner.next(control, resources)
-            }
-        }
-        fn sample(index: usize) -> Sample {
-            Sample {
-                time_ms: 10 * (index as i64 + 1),
-                start_time_ms: 0,
-                value: SampleValue::Float(index as f64),
-            }
-        }
-        for page in [1, 17, 1024] {
-            for target in [20, 40, 50] {
-                for failure in [None, Some("seek"), Some("next")] {
-                    let mut source = Source {
-                        inner: GeneratedSeries::new(4, page, sample),
-                        seeks: AtomicUsize::new(0),
-                        fail_seek: failure == Some("seek"),
-                    };
-                    if failure == Some("next") {
-                        source.inner.fail_page = Some(1);
-                    }
-                    let account = EngineAccounting::default().query();
-                    let control = Control::default();
-                    let mut visited = Vec::new();
-                    let visit = |point: SampleRef<'_>| {
-                        visited.push(point.time_ms);
-                        Ok(if point.time_ms == 10 {
-                            CursorAction::Seek(target)
-                        } else {
-                            CursorAction::Stop
-                        })
-                    };
-                    let bounds = TimeBounds {
-                        start_ms: 0,
-                        end_ms: 100,
-                    };
-                    let outcome = walk_scheduled::<_, StorageError>(
-                        &source,
-                        bounds,
-                        WalkStart::Next,
-                        &control,
-                        &account,
-                        visit,
-                    );
-                    let physical = page == 1 || target == 50;
-                    if physical && failure.is_some() {
-                        let Err(StorageError::Provider(bytes)) = &outcome else {
-                            panic!("physical operation must return its error")
-                        };
-                        assert_eq!(
-                            &**bytes,
-                            if failure == Some("seek") {
-                                b"injected seek failure".as_slice()
-                            } else {
-                                b"injected page failure".as_slice()
-                            }
-                        );
-                        assert_eq!(visited, [10]);
-                    } else {
-                        assert_eq!(outcome.as_ref().unwrap().is_continue(), target == 50);
-                        assert_eq!(
-                            visited,
-                            if target == 50 {
-                                vec![10]
-                            } else {
-                                vec![10, target]
-                            }
-                        );
-                    }
-                    assert_eq!(source.seeks.load(Ordering::Relaxed), usize::from(physical));
-                    assert_eq!(
-                        source.inner.counters.next_calls.load(Ordering::Relaxed),
-                        1 + usize::from(physical && failure != Some("seek"))
-                    );
-                    assert_eq!(source.inner.counters.active.load(Ordering::Relaxed), 0);
-                    assert_eq!(
-                        source.inner.counters.opened.load(Ordering::Relaxed),
-                        source.inner.counters.closed.load(Ordering::Relaxed)
-                    );
-                    drop(outcome);
-                    account.snapshot().assert_memory_released();
-                }
-            }
-        }
-    }
-    #[test]
-    fn scheduled_page_advancement_checks_cancellation_and_releases_its_borrow() {
-        use crate::testing::test_storage::{GeneratedSeries, counter, interrupt_during};
-        let source = GeneratedSeries::new(10000, 1024, counter);
-        let account = EngineAccounting::default().query();
-        let control = Control::default();
-        let mut visited = 0;
-        let outcome = interrupt_during(&account, &control, || {
-            walk_scheduled::<_, StorageError>(
-                &source,
-                TimeBounds {
-                    start_ms: 0,
-                    end_ms: 10_000_000,
-                },
-                WalkStart::Next,
-                &control,
-                &account,
-                |point| {
-                    visited += 1;
-                    Ok(CursorAction::Seek(point.time_ms + 1))
-                },
-            )
-        });
-        assert!(matches!(
-            outcome,
-            Err(StorageError::Interrupted(Interrupted::Cancelled))
-        ));
-        assert!(visited > 1 && visited < 10000);
-        assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-        assert_eq!(
-            source.counters.opened.load(Ordering::Relaxed),
-            source.counters.closed.load(Ordering::Relaxed)
-        );
-        account.snapshot().assert_memory_released();
-    }
-    #[test]
-    fn unread_tail_validation_preserves_earlier_visitor_errors() {
-        use crate::{
-            model::value::{Sample, SampleValue},
-            testing::test_storage::GeneratedSeries,
-        };
-        fn sample(index: usize) -> Sample {
-            Sample {
-                time_ms: [1, 2, 2][index],
-                start_time_ms: 0,
-                value: SampleValue::Float(1.0),
-            }
-        }
-        for mode in 0..3 {
-            let source = GeneratedSeries::new(3, 17, sample);
-            let account = EngineAccounting::default().query();
-            let mut visited = 0;
-            let result = walk_scheduled_pages::<_, StorageError>(
-                &source,
-                TimeBounds {
-                    start_ms: 0,
-                    end_ms: 10,
-                },
-                WalkStart::Next,
-                &Control::default(),
-                &account,
-                |_, _| {
-                    visited += 1;
-                    match mode {
-                        0 => Ok(CursorAction::Stop),
-                        1 => Ok(CursorAction::Seek(2)),
-                        _ => {
-                            let mut bytes = AccountedVec::new(&account, MemoryKind::Workspace);
-                            bytes.extend_from_slice(b"earlier semantic failure");
-                            Err(StorageError::Provider(bytes))
-                        }
-                    }
-                },
-            );
-            if mode == 2 {
-                let Err(StorageError::Provider(bytes)) = result else {
-                    panic!("the semantic error must precede the malformed tail")
-                };
-                assert_eq!(&*bytes, b"earlier semantic failure");
-                assert_eq!(
-                    account.snapshot().memory[MemoryKind::Workspace as usize].current,
-                    bytes.capacity() as u64
-                );
-            } else {
-                assert_eq!(
-                    result,
-                    Err(StorageError::Invalid(
-                        "sample timestamps are not strictly increasing"
-                    ))
-                );
-            }
-            assert_eq!(visited, 1);
-            assert_eq!(source.counters.next_calls.load(Ordering::Relaxed), 1);
-            assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
-            assert_eq!(source.counters.closed.load(Ordering::Relaxed), 1);
-            assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-            account.snapshot().assert_memory_released();
-        }
-    }
-    #[test]
     fn cross_engine_and_external_controls_keep_creation_attribution() {
         use crate::eval::execution::Engine;
         let creator = Engine::default();
@@ -1955,71 +1318,6 @@ mod tests {
         engine.accounting.snapshot().assert_memory_released();
     }
     #[test]
-    fn shared_page_slices_are_exposed_once() {
-        use crate::{
-            histogram::FloatHistogram,
-            model::value::{Sample, SampleValue},
-        };
-        // Owned samples share custom bounds by reference; the page exposes them once.
-        let bounds: crate::histogram::HistogramBounds = vec![1.0, 2.0, 3.0].into();
-        let samples = [0, 1].map(|time_ms| Sample {
-            time_ms,
-            start_time_ms: 0,
-            value: SampleValue::FloatHistogram(FloatHistogram {
-                schema: -53,
-                count: 13.0,
-                sum: 20.0,
-                custom_values: Some(bounds.clone()),
-                ..FloatHistogram::default()
-            }),
-        });
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let mut borrow = account.hold(MemoryKind::BorrowedView, 0);
-        let bytes = page_bytes(PageSamples::Samples(&samples), &account, &mut borrow).unwrap();
-        assert_eq!(
-            bytes,
-            size_of_val(&samples) as u64 + 3 * size_of::<f64>() as u64
-        );
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Workspace as usize].current,
-            0
-        );
-        assert!(account.snapshot().memory[MemoryKind::Workspace as usize].peak > 0);
-    }
-
-    #[test]
-    fn page_types_are_shareable_across_unwinding_and_covariant() {
-        use super::{AdaptedPage, PageSamples, SamplePage};
-        use std::panic::{RefUnwindSafe, UnwindSafe};
-        // The auto traits `SampleAccess` requires of a foreign page hold for every page type.
-        fn copy_traits<
-            T: Copy + Clone + std::fmt::Debug + Send + Sync + RefUnwindSafe + UnwindSafe,
-        >() {
-        }
-        fn page_traits<T: std::fmt::Debug + Send + Sync + RefUnwindSafe + UnwindSafe>() {}
-        // A page borrowed for a long lifetime can be passed where a shorter one is expected.
-        // The exhaustive match makes a new variant extend this check.
-        fn narrow<'short, 'long: 'short>(page: PageSamples<'long>) -> PageSamples<'short> {
-            match page {
-                PageSamples::Samples(samples) => PageSamples::Samples(samples),
-                PageSamples::Adapted(page) => PageSamples::Adapted(page),
-            }
-        }
-        fn narrow_adapted<'short, 'long: 'short>(page: AdaptedPage<'long>) -> AdaptedPage<'short> {
-            page
-        }
-        fn narrow_page<'short, 'long: 'short>(page: SamplePage<'long>) -> SamplePage<'short> {
-            page
-        }
-        copy_traits::<PageSamples<'_>>();
-        copy_traits::<AdaptedPage<'_>>();
-        page_traits::<SamplePage<'_>>();
-        assert!(narrow(PageSamples::Samples(&[])).is_empty());
-        let _ = (narrow_adapted, narrow_page);
-    }
-
-    #[test]
     fn clock_budget_is_64_checks() {
         // The latency bound documented in CONTROL_POLLING.md (64 times the longest stretch between two
         // checks) and the measured cost of the budget (about 0.35 ns per check) both rest on this value.
@@ -2117,7 +1415,7 @@ mod tests {
     }
 
     #[test]
-    fn deadline_expiring_in_a_page_load_stops_the_walk_at_the_next_page() {
+    fn deadline_expiring_before_a_cursor_open_is_noticed_at_the_open() {
         use crate::testing::test_storage::{GeneratedSeries, counter};
         let engine = EngineAccounting::default();
         let account = engine.query();
@@ -2125,70 +1423,26 @@ mod tests {
             deadline: Some(Instant::now() + Duration::from_secs(3600)),
             ..Control::default()
         };
-        let mut source = GeneratedSeries::new(16 * 200, 16, counter);
-        source.expire_position = Some(3);
-        let bounds = TimeBounds {
-            start_ms: 1000,
-            end_ms: 16 * 200 * 1000,
-        };
-        let mut visited = 0;
-        let result = walk_scheduled::<_, StorageError>(
+        let source = GeneratedSeries::new(16, 16, counter);
+        // This check fills the budget: the next 63 budgeted checks would not read the clock.
+        control.check().unwrap();
+        clock_reads::expire_after(0);
+        let result = crate::eval::series::open_cursor(
             &source,
-            bounds,
-            WalkStart::Seek(bounds.start_ms),
+            TimeBounds {
+                start_ms: 1000,
+                end_ms: 16_000,
+            },
             &control,
             &account,
-            |_| {
-                visited += 1;
-                Ok(CursorAction::Next)
-            },
         );
-        assert_eq!(
+        assert!(matches!(
             result,
             Err(StorageError::Interrupted(Interrupted::Deadline))
-        );
-        // Pages 0 to 3 load; the unconditional check before page 4 sees the expiry.
-        assert_eq!(source.counters.next_calls.load(Ordering::Relaxed), 4);
-        assert_eq!(visited, 4 * 16);
-        clock_reads::notice_latency().unwrap();
-        account.snapshot().assert_memory_released();
-    }
-
-    #[test]
-    fn deadline_expiring_in_a_long_page_stops_the_walk_at_the_stride() {
-        use crate::testing::test_storage::{GeneratedSeries, counter};
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let control = Control {
-            deadline: Some(Instant::now() + Duration::from_secs(3600)),
-            ..Control::default()
-        };
-        let size = 4 * CONTROL_STRIDE as usize;
-        let mut source = GeneratedSeries::new(size, size, counter);
-        source.expire_position = Some(0);
-        let bounds = TimeBounds {
-            start_ms: 1000,
-            end_ms: size as i64 * 1000,
-        };
-        let mut visited = 0;
-        let result = walk_scheduled::<_, StorageError>(
-            &source,
-            bounds,
-            WalkStart::Seek(bounds.start_ms),
-            &control,
-            &account,
-            |_| {
-                visited += 1;
-                Ok(CursorAction::Next)
-            },
-        );
-        assert_eq!(
-            result,
-            Err(StorageError::Interrupted(Interrupted::Deadline))
-        );
-        // Per-sample ticks check only cancellation; the stride boundary reads the clock.
-        assert_eq!(visited, CONTROL_STRIDE as usize - 1);
+        ));
+        // The open reads the clock itself, before it calls the provider.
         assert_eq!(clock_reads::notice_latency(), Some(1));
+        assert_eq!(source.counters.opened.load(Ordering::Relaxed), 0);
         account.snapshot().assert_memory_released();
     }
 

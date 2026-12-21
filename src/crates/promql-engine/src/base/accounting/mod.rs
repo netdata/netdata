@@ -301,12 +301,6 @@ impl QueryAccounting {
     pub fn provider_call(&self) {
         self.count(|s| &mut s.provider_calls, 1);
     }
-    /// The page walk (`walk_scheduled_pages`, compiled only for tests and the helper programs) charges
-    /// each owned page here; it skips C pages, and the series readers charge one point at a time.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub fn page(&self, samples: usize) {
-        self.samples_fetched(samples);
-    }
     pub fn samples_fetched(&self, samples: usize) {
         let mut observations = lock(&self.0.observations);
         let mut overflowed = observations.counter_overflowed;
@@ -1210,7 +1204,7 @@ mod tests {
             if was_overflowed {
                 query.statistics_overflow();
             }
-            query.page(3);
+            query.samples_fetched(3);
             query.output(2);
             let mut expected = query.snapshot();
             expected.work = start.saturating_add(amount);
@@ -1234,7 +1228,7 @@ mod tests {
                 handles.push(scope.spawn(move || {
                     for _ in 0..2048 {
                         query.work(2);
-                        query.page(1);
+                        query.samples_fetched(1);
                         query.output(1);
                     }
                 }));
@@ -1372,7 +1366,7 @@ mod tests {
             let mut expected = query.snapshot();
             expected.samples_fetched = next_fetched;
             expected.counter_overflowed = next_overflowed;
-            query.page(samples);
+            query.samples_fetched(samples);
             assert_eq!(query.snapshot(), expected);
             query.snapshot().assert_memory_released();
             drop(query);
@@ -1663,7 +1657,7 @@ mod tests {
             19
         );
         assert_eq!(query.snapshot().cancellation_references.external.current, 1);
-        query.page(3);
+        query.samples_fetched(3);
         let observed = query.snapshot();
         assert_eq!(observed.samples_fetched, 3);
         assert!(!observed.counter_overflowed);

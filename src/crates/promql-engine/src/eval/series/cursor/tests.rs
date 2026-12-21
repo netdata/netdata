@@ -23,8 +23,8 @@ type CReader<'a> = SeriesReader<
 
 #[test]
 #[cfg(target_pointer_width = "64")]
-fn c_reader_layout_is_240_bytes() {
-    assert_eq!(std::mem::size_of::<CReader<'static>>(), 240);
+fn c_reader_layout_is_200_bytes() {
+    assert_eq!(std::mem::size_of::<CReader<'static>>(), 200);
 }
 
 struct StrictCursor {

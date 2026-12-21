@@ -4,8 +4,6 @@ use super::{
     checked::{self, Footprint, Invalid},
     types,
 };
-#[cfg(any(test, feature = "fixtures"))]
-use crate::storage::{AdaptedPage, PageSamples, SampleAccess, SamplePage};
 use crate::{
     base::accounting::{AccountedVec, MemoryKind, MemoryLease, QueryAccounting},
     histogram::{FloatHistogramRef, IntegerHistogramRef},
@@ -166,76 +164,12 @@ pub(crate) struct Cursor<'a> {
     owner: Owner<'a>,
     point: ValidatedPoint,
     borrowed: MemoryLease,
-    // State of the page-cursor (`SampleCursor`) view only; the `VectorCursor` methods do not read it. The
-    // fields stay in every build so that the reader has one size, which its accounting charges.
-    #[cfg_attr(
-        not(any(test, feature = "fixtures")),
-        expect(
-            dead_code,
-            reason = "read by the page-cursor view of tests and helper programs"
-        )
-    )]
-    bounds: TimeBounds,
-    #[cfg_attr(
-        not(any(test, feature = "fixtures")),
-        expect(
-            dead_code,
-            reason = "read by the page-cursor view of tests and helper programs"
-        )
-    )]
-    to: Option<i64>,
-    #[cfg_attr(
-        not(any(test, feature = "fixtures")),
-        expect(
-            dead_code,
-            reason = "read by the page-cursor view of tests and helper programs"
-        )
-    )]
-    replay: bool,
 }
 
 #[derive(Default)]
 struct ValidatedPoint {
     point: types::Point,
     valid: bool,
-}
-
-// The ABI keeps this point and its nested arrays immutable until cursor mutation.
-#[cfg(any(test, feature = "fixtures"))]
-unsafe impl Send for ValidatedPoint {}
-#[cfg(any(test, feature = "fixtures"))]
-unsafe impl Sync for ValidatedPoint {}
-
-#[cfg(any(test, feature = "fixtures"))]
-impl SampleAccess for ValidatedPoint {
-    fn len(&self) -> usize {
-        usize::from(self.valid)
-    }
-    fn sample(&self, index: usize) -> SampleRef<'_> {
-        assert_eq!(index, 0);
-        assert!(self.valid);
-        let sample = self.point.sample;
-        let value = if sample.value.kind == types::VALUE_FLOAT {
-            SampleValueRef::Float(f64::from_bits(unsafe { sample.value.payload.float_bits }))
-        } else {
-            unsafe { histogram_value(sample.value, None) }
-                .expect("validated immutable foreign histogram")
-        };
-        SampleRef {
-            time_ms: sample.time_ms,
-            start_time_ms: sample.start_time_ms,
-            value,
-        }
-    }
-}
-#[cfg(any(test, feature = "fixtures"))]
-impl std::fmt::Debug for ValidatedPoint {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_list()
-            .entries((0..self.len()).map(|index| self.sample(index)))
-            .finish()
-    }
 }
 
 impl storage::Provider for Provider<'_> {
@@ -511,11 +445,6 @@ impl storage::Series for Series<'_> {
     fn qualification_handle(&self) -> *const std::ffi::c_void {
         self.owner.handle
     }
-    #[cfg(any(test, feature = "fixtures"))]
-    type Cursor<'a>
-        = Cursor<'a>
-    where
-        Self: 'a;
     type Vector<'a>
         = Cursor<'a>
     where
@@ -532,15 +461,6 @@ impl storage::Series for Series<'_> {
     fn resources(&self) -> ProviderResources {
         self.owner.resources()
     }
-    #[cfg(any(test, feature = "fixtures"))]
-    fn cursor(
-        &self,
-        bounds: TimeBounds,
-        control: &Control,
-    ) -> Result<Self::Cursor<'_>, StorageError> {
-        self.open_cursor(bounds, control)
-    }
-
     fn vector_cursor(
         &self,
         bounds: TimeBounds,
@@ -578,22 +498,10 @@ impl Series<'_> {
             owner,
             point: ValidatedPoint::default(),
             borrowed: provider.account.hold(MemoryKind::BorrowedView, 0),
-            bounds: time,
-            to: None,
-            replay: false,
         })
     }
 }
 impl Cursor<'_> {
-    #[cfg(any(test, feature = "fixtures"))]
-    fn page_samples(&self) -> PageSamples<'_> {
-        PageSamples::Adapted(AdaptedPage {
-            samples: &self.point,
-            observation: &self.borrowed,
-            rollup_interval_s: self.point.point.rollup_interval_s,
-        })
-    }
-
     fn invalidate(&mut self) {
         self.point.valid = false;
         if self.borrowed.bytes() != 0 {
@@ -770,106 +678,11 @@ impl Cursor<'_> {
         };
         unsafe { provider.status(status, error) }
     }
-
-    #[cfg(any(test, feature = "fixtures"))]
-    fn frozen_next(
-        &mut self,
-        callback: &checked::Callback<'_>,
-        snapshot: &mut ProviderResources,
-    ) -> Result<Option<SamplePage<'_>>, StorageError> {
-        let result = if self.replay {
-            let until = self.to.unwrap_or(self.bounds.end_ms);
-            match self.next_impl::<true>(until, callback, None) {
-                Ok(storage::CursorNext::Point(_)) => Ok(Some(())),
-                Ok(storage::CursorNext::End) => {
-                    // A replay ending at `to` is not terminal: resume with the first unread point.
-                    self.replay = false;
-                    return self.frozen_next(callback, snapshot);
-                }
-                Ok(storage::CursorNext::BeforeNext) => {
-                    Err(StorageError::Invalid("replay returned BEFORE_NEXT"))
-                }
-                Err(error) => Err(error),
-            }
-        } else {
-            self.replay = false;
-            match self.next_impl::<false>(self.bounds.end_ms, callback, None) {
-                Ok(storage::CursorNext::Point(point)) => {
-                    self.to = Some(point.sample.time_ms);
-                    Ok(Some(()))
-                }
-                Ok(storage::CursorNext::End) => {
-                    self.to = Some(self.bounds.end_ms);
-                    Ok(None)
-                }
-                Ok(storage::CursorNext::BeforeNext) => {
-                    Err(StorageError::Invalid("opening cursor returned BEFORE_NEXT"))
-                }
-                Err(error) => Err(error),
-            }
-        };
-        // Publish the post-call owner snapshot before borrowing the returned point view.
-        *snapshot = self.owner.resources();
-        let Some(()) = result? else {
-            return Ok(None);
-        };
-        Ok(Some(SamplePage {
-            samples: self.page_samples(),
-            resources: *snapshot,
-        }))
-    }
 }
 
 impl Drop for Cursor<'_> {
     fn drop(&mut self) {
         self.invalidate();
-    }
-}
-
-/// Page-cursor view of the C cursor for page walks, compiled only for tests and the helper programs: one
-/// point per page, and a seek at or before the examined position replays through `cursor_window`. It
-/// owns no sample timeline.
-#[cfg(any(test, feature = "fixtures"))]
-impl storage::SampleCursor for Cursor<'_> {
-    type Owner = storage::TrackResources;
-    fn resources(&self) -> ProviderResources {
-        self.owner.resources()
-    }
-    fn max_page_samples(&self) -> usize {
-        1
-    }
-    fn seek(&mut self, time_ms: i64, control: &Control) -> Result<(), StorageError> {
-        let target = time_ms.max(self.bounds.start_ms);
-        if self.to.is_some_and(|to| target <= to) {
-            self.window_impl(target, control)?;
-            self.replay = true;
-            return Ok(());
-        }
-        self.replay = false;
-        let through = target.saturating_sub(1);
-        let callback = checked::Callback::new(control, self.owner.provider.account);
-        while self.to.is_none_or(|to| to < through) {
-            match self.next_impl::<false>(through, &callback, None)? {
-                storage::CursorNext::Point(point) => self.to = Some(point.sample.time_ms),
-                storage::CursorNext::BeforeNext => {
-                    self.to = Some(through);
-                    break;
-                }
-                storage::CursorNext::End => {
-                    self.to = Some(self.bounds.end_ms);
-                    break;
-                }
-            }
-        }
-        Ok(())
-    }
-    fn next(
-        &mut self,
-        control: &Control,
-        snapshot: &mut ProviderResources,
-    ) -> Result<Option<SamplePage<'_>>, StorageError> {
-        let callback = checked::Callback::new(control, self.owner.provider.account);
-        self.frozen_next(&callback, snapshot)
     }
 }
 

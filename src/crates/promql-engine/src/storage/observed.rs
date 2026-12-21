@@ -90,17 +90,6 @@ pub(crate) struct ObservedSeries<'a, Q: QueryProvider, S, P: SeriesSelection> {
     query: &'a ObservedQuery<Q>,
     parent: Strong<SelectionOwner<P>>,
 }
-#[cfg(any(test, feature = "fixtures"))]
-pub(crate) struct ObservedCursor<'a, 'q, Q, S, P, C>
-where
-    Q: QueryProvider,
-    S: Series,
-    P: SeriesSelection,
-{
-    value: Option<C>,
-    lease: RefCell<ResourceLease>,
-    parent: &'a ObservedSeries<'q, Q, S, P>,
-}
 pub(crate) struct ObservedVectorCursor<'a, 'q, Q, S, P, V>
 where
     Q: QueryProvider,
@@ -287,10 +276,6 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection> ObservedSeries<'_, Q, S, P
             self.value.as_ref().expect("live series").resources(),
         );
     }
-    #[cfg(any(test, feature = "fixtures"))]
-    fn account(&self) -> &QueryAccounting {
-        &self.query.account
-    }
     fn reconcile(&self, cursor: &RefCell<ResourceLease>, resources: ProviderResources) {
         let selection = self.parent.snapshot();
         self.query.four(
@@ -320,11 +305,6 @@ impl<'q, Q: QueryProvider, S: Series, P: SeriesSelection> Series for ObservedSer
             .qualification_handle()
     }
 
-    #[cfg(any(test, feature = "fixtures"))]
-    type Cursor<'a>
-        = ObservedCursor<'a, 'q, Q, S, P, S::Cursor<'a>>
-    where
-        Self: 'a;
     type Vector<'a>
         = ObservedVectorCursor<'a, 'q, Q, S, P, S::Vector<'a>>
     where
@@ -350,38 +330,6 @@ impl<'q, Q: QueryProvider, S: Series, P: SeriesSelection> Series for ObservedSer
             .borrowed_labels()?;
         self.observe();
         Some(labels)
-    }
-    #[cfg(any(test, feature = "fixtures"))]
-    fn cursor(
-        &self,
-        bounds: TimeBounds,
-        control: &Control,
-    ) -> Result<Self::Cursor<'_>, StorageError> {
-        let result = self
-            .value
-            .as_ref()
-            .expect("live series")
-            .cursor(bounds, control)
-            .map_err(|error| error.accounted(&self.query.account));
-        match result {
-            Ok(value) => {
-                let resources = value.resources();
-                let cursor = ObservedCursor {
-                    value: Some(value),
-                    lease: RefCell::new(ResourceLease::new(
-                        &self.query.account,
-                        ProviderResources::default(),
-                    )),
-                    parent: self,
-                };
-                self.reconcile(&cursor.lease, resources);
-                Ok(cursor)
-            }
-            Err(error) => {
-                self.observe();
-                Err(error)
-            }
-        }
     }
     fn vector_cursor(
         &self,
@@ -412,69 +360,6 @@ impl<'q, Q: QueryProvider, S: Series, P: SeriesSelection> Series for ObservedSer
                 self.observe();
                 Err(error)
             }
-        }
-    }
-}
-#[cfg(any(test, feature = "fixtures"))]
-impl<Q: QueryProvider, S: Series, P: SeriesSelection, C: SampleCursor>
-    ObservedCursor<'_, '_, Q, S, P, C>
-{
-    fn observe(&self) {
-        self.parent.reconcile(
-            &self.lease,
-            self.value.as_ref().expect("live cursor").resources(),
-        );
-    }
-}
-#[cfg(any(test, feature = "fixtures"))]
-impl<Q: QueryProvider, S: Series, P: SeriesSelection, C: SampleCursor> SampleCursor
-    for ObservedCursor<'_, '_, Q, S, P, C>
-{
-    type Owner = SelfAccounting;
-
-    fn resources(&self) -> ProviderResources {
-        ProviderResources::default()
-    }
-    fn max_page_samples(&self) -> usize {
-        let count = self.value.as_ref().expect("live cursor").max_page_samples();
-        self.observe();
-        count
-    }
-    fn seek(&mut self, time_ms: i64, control: &Control) -> Result<(), StorageError> {
-        let result = self
-            .value
-            .as_mut()
-            .expect("live cursor")
-            .seek(time_ms, control)
-            .map_err(|error| error.accounted(self.parent.account()));
-        self.observe();
-        result
-    }
-    fn next(
-        &mut self,
-        control: &Control,
-        resources: &mut ProviderResources,
-    ) -> Result<Option<SamplePage<'_>>, StorageError> {
-        let mut snapshot = self.value.as_ref().expect("live cursor").resources();
-        let result = self
-            .value
-            .as_mut()
-            .expect("live cursor")
-            .next(control, &mut snapshot)
-            .map_err(|error| error.accounted(self.parent.account()));
-        self.parent.reconcile(&self.lease, snapshot);
-        *resources = ProviderResources::default();
-        match result {
-            Ok(Some(mut page)) => {
-                if page.resources != snapshot {
-                    return Err(StorageError::Invalid(
-                        "page resource snapshot differs from cursor",
-                    ));
-                }
-                page.resources = ProviderResources::default();
-                Ok(Some(page))
-            }
-            other => other,
         }
     }
 }
@@ -600,26 +485,12 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection, V: VectorCursor> Drop
     }
 }
 
-#[cfg(any(test, feature = "fixtures"))]
-impl<Q: QueryProvider, S: Series, P: SeriesSelection, C> Drop
-    for ObservedCursor<'_, '_, Q, S, P, C>
-{
-    fn drop(&mut self) {
-        drop(self.value.take());
-        if !std::thread::panicking() {
-            self.parent
-                .reconcile(&self.lease, ProviderResources::default());
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
         base::accounting::{EngineAccounting, MemoryKind},
         model::value::{Sample, SampleValue},
-        plan::rules::EvaluationError,
         storage::Provider,
     };
     use std::{cell::Cell, rc::Rc, sync::OnceLock};
@@ -630,10 +501,7 @@ mod tests {
         transfer_drop: bool,
         fail_seek: bool,
         fail_next: bool,
-        mismatched_page: bool,
-        transient_page: bool,
         named: bool,
-        cancel_page: bool,
         pool: bool,
     }
     struct Source {
@@ -724,10 +592,6 @@ mod tests {
     }
     impl Series for Handle<'_> {
         type Owner = crate::storage::TrackResources;
-        type Cursor<'a>
-            = Cursor<'a>
-        where
-            Self: 'a;
         type Vector<'a>
             = Cursor<'a>
         where
@@ -752,14 +616,14 @@ mod tests {
                 ..ProviderResources::default()
             }
         }
-        fn cursor(&self, _: TimeBounds, _: &Control) -> Result<Self::Cursor<'_>, StorageError> {
+        fn vector_cursor(
+            &self,
+            _: TimeBounds,
+            _: &Control,
+        ) -> Result<Self::Vector<'_>, StorageError> {
             Ok(Cursor {
                 query: self.query,
-                held: if self.query.mode.transient_page {
-                    vec![]
-                } else {
-                    vec![0; 16]
-                },
+                held: vec![0; 16],
                 returned: false,
                 samples: [Sample {
                     time_ms: 0,
@@ -767,13 +631,6 @@ mod tests {
                     value: SampleValue::Float(1.0),
                 }],
             })
-        }
-        fn vector_cursor(
-            &self,
-            bounds: TimeBounds,
-            control: &Control,
-        ) -> Result<Self::Vector<'_>, StorageError> {
-            self.cursor(bounds, control)
         }
     }
     impl Drop for Selection<'_> {
@@ -795,61 +652,6 @@ mod tests {
             if !self.held.is_empty() {
                 *self.query.held.borrow_mut() = std::mem::take(&mut self.held);
             }
-        }
-    }
-    impl SampleCursor for Cursor<'_> {
-        type Owner = crate::storage::TrackResources;
-        fn resources(&self) -> ProviderResources {
-            ProviderResources {
-                held_bytes: self.held.capacity() as u64,
-                ..ProviderResources::default()
-            }
-        }
-        fn max_page_samples(&self) -> usize {
-            1
-        }
-        fn seek(&mut self, _: i64, _: &Control) -> Result<(), StorageError> {
-            if self.query.mode.transient_page {
-                self.held = Vec::new();
-            }
-            if self.query.mode.fail_seek {
-                self.query.held.borrow_mut().resize(128, 0);
-                return Err(StorageError::Provider(vec![1].into()));
-            }
-            Ok(())
-        }
-        fn next(
-            &mut self,
-            control: &Control,
-            resources: &mut ProviderResources,
-        ) -> Result<Option<SamplePage<'_>>, StorageError> {
-            if self.query.mode.transient_page && !self.returned {
-                self.held = vec![0; 16];
-            }
-            if self.query.mode.transfer_next {
-                self.transfer();
-            }
-            *resources = SampleCursor::resources(self);
-            if self.query.mode.fail_next {
-                return Err(StorageError::Provider(vec![2].into()));
-            }
-            if self.returned {
-                self.query.held.borrow_mut().resize(128, 0);
-                *resources = SampleCursor::resources(self);
-                return Ok(None);
-            }
-            self.returned = true;
-            if self.query.mode.cancel_page {
-                control.cancellation.cancel();
-            }
-            Ok(Some(SamplePage {
-                samples: PageSamples::Samples(&self.samples),
-                resources: if self.query.mode.mismatched_page {
-                    ProviderResources::default()
-                } else {
-                    *resources
-                },
-            }))
         }
     }
     impl VectorCursor for Cursor<'_> {
@@ -1113,79 +915,6 @@ mod tests {
             drop(query);
             assert_eq!(held(&account), 0);
         }
-    }
-    fn scheduled_walk_fixture(
-        mode: Mode,
-    ) -> (
-        Result<std::ops::ControlFlow<()>, EvaluationError>,
-        crate::base::accounting::QueryObservations,
-    ) {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let control = Control::default();
-        let bounds = TimeBounds {
-            start_ms: 0,
-            end_ms: 0,
-        };
-        let observed = {
-            let raw = SourceProvider(mode).open(bounds, &control).unwrap();
-            let query = ObservedQuery::new(raw, &account);
-            let mut selection = query
-                .select(
-                    SelectionRequest {
-                        matchers: &[],
-                        bounds,
-                        hints: Default::default(),
-                        accounting: Some(&account),
-                    },
-                    &control,
-                )
-                .unwrap();
-            let series = selection.next(&control).unwrap().unwrap();
-            crate::storage::walk_scheduled(
-                &series,
-                bounds,
-                crate::storage::WalkStart::Next,
-                &control,
-                &account,
-                |_| panic!("invalid or cancelled page must not be delivered"),
-            )
-        };
-        (observed, account.snapshot())
-    }
-
-    #[test]
-    fn observed_execution_rejects_inconsistent_page_snapshots_and_releases_owners() {
-        let (result, observed) = scheduled_walk_fixture(Mode {
-            mismatched_page: true,
-            ..Mode::default()
-        });
-        assert!(matches!(
-            result,
-            Err(EvaluationError::Storage(StorageError::Invalid(
-                "page resource snapshot differs from cursor"
-            )))
-        ));
-        // Cursor::next claims a 16-byte allocation before reporting its inconsistent page.
-        assert_eq!(observed.memory[MemoryKind::ProviderHeld as usize].peak, 16);
-        observed.assert_memory_released();
-    }
-
-    #[test]
-    fn cancellation_after_a_returned_page_keeps_exposure_and_received_counters() {
-        let (result, observed) = scheduled_walk_fixture(Mode {
-            cancel_page: true,
-            ..Mode::default()
-        });
-        assert!(matches!(result, Err(EvaluationError::Interrupted(_))));
-        // The returned fixture page exposes one Sample before the cancellation is polled.
-        assert_eq!(observed.samples_fetched, 1);
-        assert_eq!(
-            observed.memory[MemoryKind::BorrowedView as usize].peak,
-            size_of::<Sample>() as u64
-        );
-        assert_eq!(observed.output_samples, 0);
-        observed.assert_memory_released();
     }
     #[test]
     fn lazy_metadata_and_callback_or_release_transfers_are_one_observation() {

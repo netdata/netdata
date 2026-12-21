@@ -140,16 +140,66 @@ fn returned_c_points_are_counted_before_conversion_cancellation() {
     }
 }
 
+unsafe extern "C" fn observed_point_release(
+    context: *mut c_void,
+    handle: *mut c_void,
+    from_ms: i64,
+    control: *const types::CallbackControl,
+    error: *mut types::Bytes,
+) -> u32 {
+    let account = unsafe { checked::callback(control) }.unwrap().account;
+    unsafe { observe_invalidation(context, checked::accounting_context(account), 4) };
+    unsafe { cursor_release(context, handle, from_ms, control, error) }
+}
+
 #[test]
-fn foreign_page_borrows_end_before_mutation_end_failure_and_unwind_close() {
-    use crate::storage::{Provider, QueryProvider, SampleCursor, Series, SeriesSelection};
+fn foreign_point_views_end_before_mutation_failure_and_unwind_close() {
+    use crate::storage::{
+        CursorNext, Provider, QueryProvider, Series, SeriesSelection, VectorCursor,
+    };
+    let spans = [types::Span {
+        offset: 0,
+        length: 2,
+    }];
+    let buckets = [1.0f64, 2.0];
+    let histogram = types::FloatHistogram {
+        count_bits: 3.0f64.to_bits(),
+        sum_bits: 3.0f64.to_bits(),
+        positive_spans: types::SpanArray {
+            data: spans.as_ptr(),
+            len: 1,
+            present: 1,
+            reserved: 0,
+        },
+        positive_buckets: types::F64Array {
+            data: buckets.as_ptr(),
+            len: 2,
+            present: 1,
+            reserved: 0,
+        },
+        ..types::FloatHistogram::default()
+    };
     for mode in 0..3 {
         let accounting = crate::base::accounting::EngineAccounting::default();
         let account = accounting.query();
         let control = CoreControl::default();
         let mut fixture = Fixture::new();
+        fixture.points = [0, 1000]
+            .map(|time_ms| types::Sample {
+                time_ms,
+                start_time_ms: 0,
+                value: types::Value {
+                    kind: types::VALUE_FLOAT_HISTOGRAM,
+                    reserved: 0,
+                    payload: types::ValuePayload {
+                        float_histogram: &histogram,
+                    },
+                },
+            })
+            .to_vec();
         let mut table = fixture.table();
         table.cursor_next = Some(observed_point_next);
+        table.cursor_release = Some(observed_point_release);
         table.cursor_window = Some(observed_point_window);
         table.cursor_window_next = Some(observed_point_window_next);
         table.cursor_close = Some(observed_page_close);
@@ -172,66 +222,51 @@ fn foreign_page_borrows_end_before_mutation_end_failure_and_unwind_close() {
             .unwrap();
         let series = selection.next(&control).unwrap().unwrap();
         drop(selection);
+        let borrowed = || account.snapshot().memory[MemoryKind::BorrowedView as usize].current;
         if mode == 2 {
             let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let mut cursor = series.cursor(bounds, &control).unwrap();
-                let page = cursor
-                    .next(&control, &mut crate::storage::ProviderResources::default())
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(page.samples.sample(0).time_ms, 0);
-                panic!("owned cursor unwind fixture");
+                let mut cursor = series.vector_cursor(bounds, &control).unwrap();
+                let next = cursor.next(1000, &control).unwrap();
+                assert!(matches!(next, CursorNext::Point(point) if point.sample.time_ms == 0));
+                assert!(borrowed() > 0);
+                panic!("held point view unwind fixture");
             }));
             assert!(unwind.is_err());
         } else {
-            let mut cursor = series.cursor(bounds, &control).unwrap();
-            let mut resources = crate::storage::ProviderResources::default();
-            assert_eq!(
-                cursor
-                    .next(&control, &mut resources)
-                    .unwrap()
-                    .unwrap()
-                    .samples
-                    .sample(0)
-                    .time_ms,
-                0
-            );
+            let mut cursor = series.vector_cursor(bounds, &control).unwrap();
+            let next = cursor.next(1000, &control).unwrap();
+            assert!(matches!(next, CursorNext::Point(point) if point.sample.time_ms == 0));
+            // The histogram view stays borrowed until the next cursor operation.
+            assert!(borrowed() > 0);
             if mode == 1 {
                 // Mutate through the foreign context token without invalidating its pointer provenance.
                 unsafe { ptr::addr_of_mut!((*table.context.cast::<Fixture>()).failure).write(6) };
-                assert!(cursor.next(&control, &mut resources).is_err());
+                assert!(cursor.next(1000, &control).is_err());
             } else {
-                cursor.seek(1000, &control).unwrap();
-                assert_eq!(
-                    cursor
-                        .next(&control, &mut resources)
-                        .unwrap()
-                        .unwrap()
-                        .samples
-                        .sample(0)
-                        .time_ms,
-                    1000
-                );
-                assert!(cursor.next(&control, &mut resources).unwrap().is_none());
+                cursor.release(1, &control).unwrap();
+                let next = cursor.next(1000, &control).unwrap();
+                assert!(matches!(next, CursorNext::Point(point) if point.sample.time_ms == 1000));
+                assert!(borrowed() > 0);
+                cursor.window(1, &control).unwrap();
+                let next = cursor.window_next(1000, &control).unwrap();
+                assert!(matches!(next, CursorNext::Point(point) if point.sample.time_ms == 1000));
+                assert!(borrowed() > 0);
             }
         }
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::BorrowedView as usize].current,
-            0
-        );
+        assert_eq!(borrowed(), 0);
         drop(series);
         drop(query);
+        let observed = fixture.borrowed_before_mutation.borrow();
         assert_eq!(
-            fixture.borrowed_before_mutation.borrow().last(),
-            Some(&(3, 0))
+            observed.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(),
+            match mode {
+                0 => vec![1, 4, 1, 2, 2, 3],
+                1 => vec![1, 1, 3],
+                _ => vec![1, 3],
+            }
         );
-        assert!(
-            fixture
-                .borrowed_before_mutation
-                .borrow()
-                .iter()
-                .all(|(_, bytes)| *bytes == 0)
-        );
+        assert!(observed.iter().all(|(_, bytes)| *bytes == 0));
+        drop(observed);
         for (opened, closed) in fixture.opened.iter().zip(&fixture.closed) {
             assert_eq!(opened.get(), closed.get());
         }

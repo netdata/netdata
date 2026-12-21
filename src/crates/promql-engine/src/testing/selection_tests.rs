@@ -9,9 +9,7 @@ use crate::{
         Control, LabelRef, Provider, ProviderDiagnosticRef, ProviderResources, QueryProvider,
         SelectionRequest, Series, SeriesSelection, StorageError, TimeBounds,
     },
-    testing::test_storage::{
-        FixtureHandle, FixtureProvider, FixtureQuery, FixtureSelection, GeneratedCursor,
-    },
+    testing::test_storage::{FixtureHandle, FixtureProvider, FixtureQuery, FixtureSelection},
 };
 use std::cell::RefCell;
 
@@ -222,10 +220,6 @@ impl<'a> SeriesSelection for Selection<'a> {
 }
 impl Series for Handle<'_> {
     type Owner = crate::storage::TrackResources;
-    type Cursor<'a>
-        = GeneratedCursor<'a>
-    where
-        Self: 'a;
     type Vector<'a>
         = crate::testing::test_storage::GeneratedVector<'a>
     where
@@ -238,13 +232,6 @@ impl Series for Handle<'_> {
     }
     fn resources(&self) -> ProviderResources {
         self.inner.resources()
-    }
-    fn cursor(
-        &self,
-        bounds: TimeBounds,
-        control: &Control,
-    ) -> Result<Self::Cursor<'_>, StorageError> {
-        self.inner.cursor(bounds, control)
     }
     fn vector_cursor(
         &self,

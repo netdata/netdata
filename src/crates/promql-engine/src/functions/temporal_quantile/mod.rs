@@ -534,9 +534,6 @@ mod tests {
             eval::execution::{Engine, QueryRequest},
             testing::test_storage::FixtureProvider,
         };
-        fn seek_index(time_ms: i64) -> usize {
-            usize::try_from(time_ms.saturating_sub(1).max(0) / 1000).unwrap()
-        }
         for computed in [false, true] {
             for page in [1, 17, 1024] {
                 for count in [2048, 100_000] {
@@ -558,7 +555,6 @@ mod tests {
                         .unwrap();
                     let mut provider = FixtureProvider::new(count, page, 1);
                     provider.series[0].source.sample = mixed_zeros;
-                    provider.series[0].source.seek_index = Some(seek_index);
                     let report = query.collect_reported(
                         &provider,
                         QueryRequest::Instant {

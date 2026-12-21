@@ -20585,15 +20585,11 @@ fn subquery_count_keeps_fixed_float_and_native_children_in_one_slot() {
 
 #[test]
 fn subquery_keeps_one_computed_ring_and_bounded_raw_history() {
-    fn seek_index(time_ms: i64) -> usize {
-        usize::try_from(time_ms.saturating_sub(1).max(0) / 1000).unwrap()
-    }
     for body in ["counter_total", "(counter_total*1)"] {
         let mut peaks = vec![];
         for count in [1024, 100_000] {
             let engine = Engine::default();
-            let mut provider = FixtureProvider::new(count, 1, 1);
-            provider.series[0].source.seek_index = Some(seek_index);
+            let provider = FixtureProvider::new(count, 1, 1);
             let control = Control::default();
             let query = engine
                 .compile(
