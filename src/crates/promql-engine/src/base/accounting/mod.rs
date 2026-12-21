@@ -301,8 +301,9 @@ impl QueryAccounting {
     pub fn provider_call(&self) {
         self.count(|s| &mut s.provider_calls, 1);
     }
-    /// Page walks (`walk_scheduled_pages`, reached only by tests) charge each page here; the series
-    /// readers charge one point at a time.
+    /// The page walk (`walk_scheduled_pages`, compiled only for tests and the helper programs) charges
+    /// each owned page here; it skips C pages, and the series readers charge one point at a time.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn page(&self, samples: usize) {
         self.samples_fetched(samples);
     }
@@ -879,6 +880,7 @@ impl<T> AccountedVec<T> {
     pub fn remove(&mut self, index: usize) -> T {
         self.values.remove(index)
     }
+    #[cfg(test)]
     pub fn append(&mut self, other: &mut Self) {
         self.reserve(other.len());
         self.values.append(&mut other.values);

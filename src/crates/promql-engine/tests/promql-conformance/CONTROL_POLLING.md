@@ -36,9 +36,9 @@ these rules are in the git history of this file and in the commit messages of th
   and no poll (`provider.c:804-862`). For the next page, `project_next` gives dbengine the read operation whose
   `poll` is `promql_read_poll` (`provider.c:555`); dbengine polls it when it opens, positions or advances a reader
   window and when it loads a page (`rrdeng_read_operation_poll` in `src/database/engine/demand.c`).
-- **Page walks.** `walk_scheduled_pages` (`storage/mod.rs`), which only tests reach, keeps the same cadence: a
-  per-page `ControlStride` makes a full check every 1,024 samples, and the walk reads the clock at its entry and
-  before each page and seek.
+- **Page walks.** `walk_scheduled_pages` (`storage/mod.rs`), compiled only for tests and the helper programs,
+  keeps the same cadence: a per-page `ControlStride` makes a full check every 1,024 samples, and the walk reads
+  the clock at its entry and before each page and seek.
 - **Accepted consequences.** An expired deadline can be noticed up to 1,024 samples later; C cancellation, up to one
   page later. An invalid sample after a mid-page expiry can report its storage error instead of `Deadline`.
 - **Tests.** Test builds count deadline clock reads by call site (`clock_reads` in `storage/mod.rs`).

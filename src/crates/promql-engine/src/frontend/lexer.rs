@@ -930,6 +930,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
     }
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 impl<'a, 'w> Iterator for Lexer<'a, 'w> {
     type Item = Item<'a>;
     fn next(&mut self) -> Option<Self::Item> {

@@ -161,6 +161,7 @@ impl<'a> FloatBucketIterator<'a> {
         }
     }
 
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn advance(&mut self) -> bool {
         self.advance_with(crate::histogram::work::HistogramWork::default())
             .unwrap_or_else(|error| panic!("{}", error.arithmetic()))
@@ -281,6 +282,7 @@ impl<'a> FloatBucketIterator<'a> {
         Ok(Some(position))
     }
 
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn at(&self) -> Bucket {
         self.at_with(HistogramWork::default())
             .unwrap_or_else(|error| panic!("{}", error.arithmetic()))
@@ -364,6 +366,7 @@ impl ProductiveReverse<'_> {
     }
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 impl Iterator for FloatBucketIterator<'_> {
     type Item = Bucket;
 
@@ -437,6 +440,7 @@ impl<'a> ReverseFloatBucketIterator<'a> {
         })
     }
 
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn advance(&mut self) -> bool {
         self.advance_with(HistogramWork::default())
             .expect("inert histogram work")
@@ -469,6 +473,7 @@ impl<'a> ReverseFloatBucketIterator<'a> {
         Ok(true)
     }
 
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn at(&self) -> Bucket {
         self.at_with(HistogramWork::default())
             .unwrap_or_else(|error| panic!("{}", error.arithmetic()))
@@ -486,6 +491,7 @@ impl<'a> ReverseFloatBucketIterator<'a> {
     }
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 impl Iterator for ReverseFloatBucketIterator<'_> {
     type Item = Bucket;
 
@@ -522,6 +528,7 @@ impl<'a> AllFloatBucketIterator<'a> {
         })
     }
 
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn advance(&mut self) -> bool {
         self.advance_with(HistogramWork::default())
             .unwrap_or_else(|error| panic!("{}", error.arithmetic()))
@@ -585,6 +592,7 @@ impl<'a> AllFloatBucketIterator<'a> {
     }
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 impl Iterator for AllFloatBucketIterator<'_> {
     type Item = Bucket;
 

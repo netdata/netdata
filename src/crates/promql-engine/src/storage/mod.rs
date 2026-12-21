@@ -2,14 +2,18 @@
 //! Query-scoped, repeatable typed storage. Providers own their handles and pages.
 pub(crate) mod observed;
 
+#[cfg(any(test, feature = "fixtures"))]
+use crate::{
+    base::accounting::MemoryLease,
+    model::value::{Sample, SampleRef, SampleValueRef},
+};
 use crate::{
     base::accounting::{
-        AccountedVec, EngineAccounting, MemoryKind, MemoryLease, MemoryTarget, QueryAccounting,
-        ReferenceLease, reconcile_memory, resize_memory,
+        AccountedVec, EngineAccounting, MemoryKind, MemoryTarget, QueryAccounting, ReferenceLease,
+        reconcile_memory, resize_memory,
     },
     base::shared::Strong,
     frontend::ast::Matcher,
-    model::value::{Sample, SampleRef, SampleValueRef},
 };
 use std::{
     sync::atomic::{AtomicBool, Ordering},
@@ -444,6 +448,7 @@ pub struct SelectionRequest<'a> {
     )]
     pub accounting: Option<&'a QueryAccounting>,
 }
+#[cfg(any(test, feature = "fixtures"))]
 #[derive(Debug)]
 pub struct SamplePage<'a> {
     pub samples: PageSamples<'a>,
@@ -451,19 +456,14 @@ pub struct SamplePage<'a> {
     pub resources: ProviderResources,
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 #[derive(Clone, Copy, Debug)]
 pub enum PageSamples<'a> {
-    #[cfg_attr(
-        not(any(test, feature = "fixtures")),
-        expect(
-            dead_code,
-            reason = "built by the test storage and the query helper's provider; the C adapter builds Adapted pages"
-        )
-    )]
     Samples(&'a [Sample]),
     Adapted(AdaptedPage<'a>),
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 pub(crate) trait SampleAccess:
     std::fmt::Debug + Send + Sync + std::panic::RefUnwindSafe + std::panic::UnwindSafe
 {
@@ -471,6 +471,7 @@ pub(crate) trait SampleAccess:
     fn sample(&self, index: usize) -> SampleRef<'_>;
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 /// The complete foreign page is validated and observed before cancellable publication.
 #[derive(Clone, Copy, Debug)]
 pub struct AdaptedPage<'a> {
@@ -479,6 +480,7 @@ pub struct AdaptedPage<'a> {
     pub(crate) rollup_interval_s: u32,
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 impl<'a> PageSamples<'a> {
     pub(crate) fn rollup_interval_ms(self) -> i64 {
         match self {
@@ -616,6 +618,7 @@ pub trait Series {
     fn qualification_handle(&self) -> *const std::ffi::c_void {
         std::ptr::null()
     }
+    #[cfg(any(test, feature = "fixtures"))]
     type Cursor<'a>: SampleCursor
     where
         Self: 'a;
@@ -646,6 +649,7 @@ pub trait Series {
         Ok(views)
     }
     fn resources(&self) -> ProviderResources;
+    #[cfg(any(test, feature = "fixtures"))]
     fn cursor(
         &self,
         bounds: TimeBounds,
@@ -667,6 +671,7 @@ pub fn legacy_vector_cursor<'a, S: Series>(
     Ok(PageVector::new(series.cursor(bounds, control)?, bounds))
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 pub trait SampleCursor {
     #[doc(hidden)]
     type Owner: ResourcePolicy;
@@ -986,7 +991,7 @@ impl<C: SampleCursor> VectorCursor for PageVector<C> {
 }
 
 /// Bounded-point cursor contract of the series readers (`eval::series`). `SampleCursor` above is the
-/// page contract of page walks (`walk_scheduled_pages`), which only tests reach.
+/// page contract of page walks (`walk_scheduled_pages`), compiled only for tests and the helper programs.
 #[doc(hidden)]
 pub trait VectorCursor {
     type Owner: ResourcePolicy;
@@ -1146,6 +1151,7 @@ pub(crate) struct ResourceOwner<T, P = TrackResources> {
     pub(crate) value: T,
     pub(crate) lease: P,
 }
+#[cfg(any(test, feature = "fixtures"))]
 impl<T> ResourceOwner<T> {
     pub(crate) fn new(value: T, resources: ProviderResources, account: &QueryAccounting) -> Self {
         Self::with_policy(value, resources, account)
@@ -1328,11 +1334,13 @@ impl Drop for ResourceLease {
     }
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 #[derive(Clone, Copy)]
 struct ByteRange {
     start: usize,
     end: usize,
 }
+#[cfg(any(test, feature = "fixtures"))]
 fn expose<T>(
     ranges: &mut crate::base::accounting::AccountedVec<ByteRange>,
     values: Option<&[T]>,
@@ -1351,6 +1359,7 @@ fn expose<T>(
     }
     Ok(())
 }
+#[cfg(any(test, feature = "fixtures"))]
 pub(crate) fn page_bytes(
     samples: PageSamples<'_>,
     account: &QueryAccounting,
@@ -1417,6 +1426,7 @@ pub(crate) enum CursorAction {
     Stop,
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 pub(crate) enum WalkStart {
     Next,
     Seek(i64),
@@ -1452,6 +1462,7 @@ fn validate_sample_fields<E: From<StorageError>>(
     Ok(())
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 pub(crate) fn validate_walk_sample<E: From<StorageError> + From<Interrupted>>(
     sample: SampleRef<'_>,
     bounds: TimeBounds,
@@ -1483,6 +1494,7 @@ pub(crate) fn validate_stream_sample(
     Ok(())
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 /// Validation and seek state of one scheduled page walk.
 pub(crate) struct PageWalk {
     bounds: TimeBounds,
@@ -1490,6 +1502,7 @@ pub(crate) struct PageWalk {
     previous: Option<i64>,
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 impl PageWalk {
     pub(crate) fn new(bounds: TimeBounds) -> Self {
         Self {
@@ -1571,6 +1584,7 @@ impl PageWalk {
     }
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 pub(crate) fn walk_scheduled_pages<S: Series, E: From<StorageError> + From<Interrupted>>(
     series: &S,
     bounds: TimeBounds,

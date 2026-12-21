@@ -14,6 +14,7 @@ impl fmt::Display for SyntaxError {
         f.write_str("invalid syntax")
     }
 }
+#[cfg(any(test, feature = "fixtures"))]
 impl std::error::Error for SyntaxError {}
 
 fn hex(byte: u8) -> Result<u32, SyntaxError> {

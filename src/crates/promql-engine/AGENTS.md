@@ -43,6 +43,9 @@ Use the Netdata root's review and approval rules; source moves do not requalify 
     private item a unit test reads, the condition is `not(test)`.
   - a function written before its caller: add the caller in the same change, or keep the function out of the
     tree until then. There is no escape hatch, on purpose.
+  - The guard cannot see an impl of a trait that product code uses generically (the impl counts as used even if
+    no product type reaches it), nor the code only such an impl calls. Gate a new impl that only tests or
+    helpers instantiate like a function. To find such code, remove one impl at a time and run the plain check.
   - The one exemption: `abi_layout` in `lib.rs` exports `c_abi::types` and `MEMORY_KINDS` to the C programs'
     layout probe, which compares them with the header in the plain library. Export nothing else there.
 

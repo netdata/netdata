@@ -37,6 +37,7 @@ use crate::{
     base::accounting::{AccountedVec, AllocationContext},
     base::shared::Strong,
 };
+#[cfg(any(test, feature = "fixtures"))]
 use std::sync::Arc;
 
 pub const CUSTOM_BUCKETS_SCHEMA: i32 = -53;
@@ -51,7 +52,14 @@ pub struct HistogramBounds(BoundsOwner);
 #[derive(Clone, Debug)]
 enum BoundsOwner {
     Owned(Strong<AccountedVec<f64>>),
-    External(Arc<[f64]>),
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "built only by unit tests, through `From<Arc<[f64]>>`"
+        )
+    )]
+    External(std::sync::Arc<[f64]>),
 }
 impl HistogramBounds {
     pub(crate) fn from_slice_in(values: &[f64], context: Option<&AllocationContext>) -> Self {
@@ -94,6 +102,7 @@ impl std::ops::Deref for HistogramBounds {
         }
     }
 }
+#[cfg(test)]
 impl From<Arc<[f64]>> for HistogramBounds {
     fn from(values: Arc<[f64]>) -> Self {
         Self(BoundsOwner::External(values))
@@ -180,6 +189,7 @@ pub struct FloatHistogramRef<'a> {
     pub custom_values: Option<&'a [f64]>,
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 #[derive(Debug, Default)]
 pub struct IntegerHistogram {
     pub reset_hint: u8,
@@ -620,6 +630,7 @@ impl<'a> FloatHistogramRef<'a> {
     }
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 impl IntegerHistogram {
     pub fn as_ref(&self) -> IntegerHistogramRef<'_> {
         IntegerHistogramRef {

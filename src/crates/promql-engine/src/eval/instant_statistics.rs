@@ -42,6 +42,7 @@ impl OwnedProjection {
     }
 }
 
+#[cfg(test)]
 impl Projector for StatisticsDecoder {
     type Value = OwnedProjection;
     type Error = StorageError;

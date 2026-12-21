@@ -1,33 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use crate::histogram::{FloatHistogram, FloatHistogramRef, IntegerHistogram, IntegerHistogramRef};
+#[cfg(any(test, feature = "fixtures"))]
+use crate::histogram::{FloatHistogram, IntegerHistogram};
+use crate::histogram::{FloatHistogramRef, IntegerHistogramRef};
 
 pub const STALE_NAN_BITS: u64 = 0x7ff0_0000_0000_0002;
 
+#[cfg(any(test, feature = "fixtures"))]
 #[derive(Debug)]
 pub enum SampleValue {
-    #[cfg_attr(
-        not(any(test, feature = "fixtures")),
-        expect(
-            dead_code,
-            reason = "owned samples are built by the test storage and the query helper; C pages are read in place"
-        )
-    )]
     Float(f64),
-    #[cfg_attr(
-        not(any(test, feature = "fixtures")),
-        expect(
-            dead_code,
-            reason = "owned samples are built by the test storage and the query helper; C pages are read in place"
-        )
-    )]
     IntegerHistogram(IntegerHistogram),
-    #[cfg_attr(
-        not(any(test, feature = "fixtures")),
-        expect(
-            dead_code,
-            reason = "owned samples are built by the test storage and the query helper; C pages are read in place"
-        )
-    )]
     FloatHistogram(FloatHistogram),
 }
 
@@ -38,6 +20,7 @@ pub enum SampleValueRef<'a> {
     FloatHistogram(FloatHistogramRef<'a>),
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 #[derive(Debug)]
 pub struct Sample {
     pub time_ms: i64,
@@ -52,6 +35,7 @@ pub struct SampleRef<'a> {
     pub value: SampleValueRef<'a>,
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 impl Sample {
     pub fn as_ref(&self) -> SampleRef<'_> {
         SampleRef {

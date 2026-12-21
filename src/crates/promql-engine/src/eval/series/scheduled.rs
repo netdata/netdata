@@ -3,6 +3,7 @@
 use super::*;
 use crate::storage::CursorAction;
 
+#[cfg(test)]
 impl<S: SeriesSource> crate::eval::instant_select::ScheduledInput<ExecutionError>
     for SeriesReader<S>
 {

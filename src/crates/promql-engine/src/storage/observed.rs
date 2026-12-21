@@ -90,6 +90,7 @@ pub(crate) struct ObservedSeries<'a, Q: QueryProvider, S, P: SeriesSelection> {
     query: &'a ObservedQuery<Q>,
     parent: Strong<SelectionOwner<P>>,
 }
+#[cfg(any(test, feature = "fixtures"))]
 pub(crate) struct ObservedCursor<'a, 'q, Q, S, P, C>
 where
     Q: QueryProvider,
@@ -286,6 +287,7 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection> ObservedSeries<'_, Q, S, P
             self.value.as_ref().expect("live series").resources(),
         );
     }
+    #[cfg(any(test, feature = "fixtures"))]
     fn account(&self) -> &QueryAccounting {
         &self.query.account
     }
@@ -318,6 +320,7 @@ impl<'q, Q: QueryProvider, S: Series, P: SeriesSelection> Series for ObservedSer
             .qualification_handle()
     }
 
+    #[cfg(any(test, feature = "fixtures"))]
     type Cursor<'a>
         = ObservedCursor<'a, 'q, Q, S, P, S::Cursor<'a>>
     where
@@ -348,6 +351,7 @@ impl<'q, Q: QueryProvider, S: Series, P: SeriesSelection> Series for ObservedSer
         self.observe();
         Some(labels)
     }
+    #[cfg(any(test, feature = "fixtures"))]
     fn cursor(
         &self,
         bounds: TimeBounds,
@@ -411,6 +415,7 @@ impl<'q, Q: QueryProvider, S: Series, P: SeriesSelection> Series for ObservedSer
         }
     }
 }
+#[cfg(any(test, feature = "fixtures"))]
 impl<Q: QueryProvider, S: Series, P: SeriesSelection, C: SampleCursor>
     ObservedCursor<'_, '_, Q, S, P, C>
 {
@@ -421,6 +426,7 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection, C: SampleCursor>
         );
     }
 }
+#[cfg(any(test, feature = "fixtures"))]
 impl<Q: QueryProvider, S: Series, P: SeriesSelection, C: SampleCursor> SampleCursor
     for ObservedCursor<'_, '_, Q, S, P, C>
 {
@@ -598,6 +604,7 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection, V: VectorCursor> Drop
     }
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 impl<Q: QueryProvider, S: Series, P: SeriesSelection, C> Drop
     for ObservedCursor<'_, '_, Q, S, P, C>
 {

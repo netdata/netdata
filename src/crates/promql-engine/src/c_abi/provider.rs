@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Foreign owners retain one bounded borrowed page and close successful opens exactly once.
+//! Foreign owners retain one borrowed point view and close successful opens exactly once.
 use super::{
     checked::{self, Footprint, Invalid},
     types,
 };
+#[cfg(any(test, feature = "fixtures"))]
+use crate::storage::{AdaptedPage, PageSamples, SampleAccess, SamplePage};
 use crate::{
     base::accounting::{AccountedVec, MemoryKind, MemoryLease, QueryAccounting},
     histogram::{FloatHistogramRef, IntegerHistogramRef},
     model::value::{SampleRef, SampleValueRef},
     storage::{
-        self, AdaptedPage, Control, Interrupted, LabelRef, PageSamples, ProviderDiagnosticRef,
-        ProviderResources, SampleAccess, SamplePage, StorageError, TimeBounds,
+        self, Control, Interrupted, LabelRef, ProviderDiagnosticRef, ProviderResources,
+        StorageError, TimeBounds,
     },
 };
 use std::ffi::c_void;
@@ -165,8 +167,11 @@ pub(crate) struct Cursor<'a> {
     point: ValidatedPoint,
     borrowed: MemoryLease,
     // State of the page-cursor (`SampleCursor`) view only; the `VectorCursor` methods do not read it.
+    #[cfg(any(test, feature = "fixtures"))]
     bounds: TimeBounds,
+    #[cfg(any(test, feature = "fixtures"))]
     to: Option<i64>,
+    #[cfg(any(test, feature = "fixtures"))]
     replay: bool,
 }
 
@@ -177,9 +182,12 @@ struct ValidatedPoint {
 }
 
 // The ABI keeps this point and its nested arrays immutable until cursor mutation.
+#[cfg(any(test, feature = "fixtures"))]
 unsafe impl Send for ValidatedPoint {}
+#[cfg(any(test, feature = "fixtures"))]
 unsafe impl Sync for ValidatedPoint {}
 
+#[cfg(any(test, feature = "fixtures"))]
 impl SampleAccess for ValidatedPoint {
     fn len(&self) -> usize {
         usize::from(self.valid)
@@ -201,6 +209,7 @@ impl SampleAccess for ValidatedPoint {
         }
     }
 }
+#[cfg(any(test, feature = "fixtures"))]
 impl std::fmt::Debug for ValidatedPoint {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -483,6 +492,7 @@ impl storage::Series for Series<'_> {
     fn qualification_handle(&self) -> *const std::ffi::c_void {
         self.owner.handle
     }
+    #[cfg(any(test, feature = "fixtures"))]
     type Cursor<'a>
         = Cursor<'a>
     where
@@ -503,11 +513,25 @@ impl storage::Series for Series<'_> {
     fn resources(&self) -> ProviderResources {
         self.owner.resources()
     }
+    #[cfg(any(test, feature = "fixtures"))]
     fn cursor(
         &self,
-        time: TimeBounds,
+        bounds: TimeBounds,
         control: &Control,
     ) -> Result<Self::Cursor<'_>, StorageError> {
+        self.open_cursor(bounds, control)
+    }
+
+    fn vector_cursor(
+        &self,
+        bounds: TimeBounds,
+        control: &Control,
+    ) -> Result<Self::Vector<'_>, StorageError> {
+        self.open_cursor(bounds, control)
+    }
+}
+impl Series<'_> {
+    fn open_cursor(&self, time: TimeBounds, control: &Control) -> Result<Cursor<'_>, StorageError> {
         let provider = self.owner.provider;
         let table = &provider.table;
         let close = table.cursor_close.expect("validated cursor close");
@@ -535,21 +559,17 @@ impl storage::Series for Series<'_> {
             owner,
             point: ValidatedPoint::default(),
             borrowed: provider.account.hold(MemoryKind::BorrowedView, 0),
+            #[cfg(any(test, feature = "fixtures"))]
             bounds: time,
+            #[cfg(any(test, feature = "fixtures"))]
             to: None,
+            #[cfg(any(test, feature = "fixtures"))]
             replay: false,
         })
     }
-
-    fn vector_cursor(
-        &self,
-        bounds: TimeBounds,
-        control: &Control,
-    ) -> Result<Self::Vector<'_>, StorageError> {
-        self.cursor(bounds, control)
-    }
 }
 impl Cursor<'_> {
+    #[cfg(any(test, feature = "fixtures"))]
     fn page_samples(&self) -> PageSamples<'_> {
         PageSamples::Adapted(AdaptedPage {
             samples: &self.point,
@@ -735,6 +755,7 @@ impl Cursor<'_> {
         unsafe { provider.status(status, error) }
     }
 
+    #[cfg(any(test, feature = "fixtures"))]
     fn frozen_next(
         &mut self,
         callback: &checked::Callback<'_>,
@@ -789,8 +810,10 @@ impl Drop for Cursor<'_> {
     }
 }
 
-/// Page-cursor view of the C cursor for page walks, which only tests reach: one point per page, and a
-/// seek at or before the examined position replays through `cursor_window`. It owns no sample timeline.
+/// Page-cursor view of the C cursor for page walks, compiled only for tests and the helper programs: one
+/// point per page, and a seek at or before the examined position replays through `cursor_window`. It
+/// owns no sample timeline.
+#[cfg(any(test, feature = "fixtures"))]
 impl storage::SampleCursor for Cursor<'_> {
     type Owner = storage::TrackResources;
     fn resources(&self) -> ProviderResources {

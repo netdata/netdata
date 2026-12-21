@@ -42,9 +42,20 @@ pub(crate) struct NumericRangeOutput {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum NumericRangeError {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "built only by unit tests, through `From<StorageError>`"
+        )
+    )]
     Storage(StorageError),
-    Factor { trend: bool, value: f64 },
+    Factor {
+        trend: bool,
+        value: f64,
+    },
 }
+#[cfg(test)]
 impl From<StorageError> for NumericRangeError {
     fn from(error: StorageError) -> Self {
         Self::Storage(error)

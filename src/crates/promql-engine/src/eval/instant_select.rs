@@ -2,13 +2,12 @@
 // Prefix replay derives from pinned MemoizedSeriesIterator and vectorSelectorSingle; see NOTICE.
 #[cfg(test)]
 use crate::storage::PageSamples;
+#[cfg(any(test, feature = "fixtures"))]
+use crate::storage::{Series, WalkStart, walk_scheduled_pages};
 use crate::{
     base::accounting::QueryAccounting,
     model::value::{SampleRef, SampleValueRef},
-    storage::{
-        Control, CursorAction, Interrupted, SelectorSpan, Series, StorageError, TimeBounds,
-        WalkStart, walk_scheduled_pages,
-    },
+    storage::{Control, CursorAction, Interrupted, SelectorSpan, StorageError, TimeBounds},
 };
 
 #[derive(Clone, Copy)]
@@ -144,6 +143,7 @@ pub(crate) trait ScheduledInput<E> {
     ) -> Result<std::ops::ControlFlow<()>, E>;
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 impl<S: Series, E: From<StorageError> + From<Interrupted>> ScheduledInput<E> for &S {
     fn walk(
         self,
