@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{
     base::accounting::{AccountedVec, MemoryKind, QueryAccounting},
+    model::label_hash,
     storage::{Control, Interrupted},
-    support::label_hash,
 };
 
 /// Lookup metadata never determines the owner's traversal or equality rule.

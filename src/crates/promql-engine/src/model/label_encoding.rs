@@ -2,7 +2,7 @@
 //! Reject the pinned stringlabels encoder's truncated equality boundary.
 use crate::{
     base::accounting::QueryAccounting,
-    functions::binary::labels as binary_labels,
+    model::label_sets,
     model::result::OwnedLabels,
     plan::evaluator::EvaluationError,
     storage::{Control, Interrupted},
@@ -44,7 +44,7 @@ pub(crate) fn too_long(
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<EvaluationError, Interrupted> {
-    Ok(EvaluationError::Runtime(binary_labels::formatted(
+    Ok(EvaluationError::Runtime(label_sets::formatted(
         format_args!("{TOO_LONG}"),
         control,
         account,

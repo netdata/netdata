@@ -119,7 +119,7 @@ impl<'a> HistogramWork<'a> {
     ) -> Result<AccountedVec<u8>, Interrupted> {
         match (self.control, self.account) {
             (Some(control), Some(account)) => {
-                crate::functions::binary::labels::formatted(arguments, control, account)
+                crate::model::label_sets::formatted(arguments, control, account)
             }
             (None, None) => {
                 use std::fmt::Write;

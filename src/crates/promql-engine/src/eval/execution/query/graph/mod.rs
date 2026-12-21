@@ -547,7 +547,7 @@ impl<'q> SelectionLabels<'q> {
                                             Some(&context),
                                         ));
                                     }
-                                    hashes[check].push(crate::support::label_hash::full(
+                                    hashes[check].push(crate::model::label_hash::full(
                                         row, control, account,
                                     )?);
                                     check += 1;
@@ -556,7 +556,7 @@ impl<'q> SelectionLabels<'q> {
                             },
                         );
                         match result {
-                            Err(error) if crate::support::label_encoding::is_too_long(&error) => {
+                            Err(error) if crate::model::label_encoding::is_too_long(&error) => {
                                 let rows = failed.get_or_insert_with(|| {
                                     AccountedBox::new(
                                         AccountedVec::new_in(Some(&context)),
@@ -1957,7 +1957,7 @@ impl AbsenceState {
             output.samples.clear();
             if input.samples.is_empty() {
                 // Duplicate matchers may have removed a provisional label before this point.
-                crate::support::label_encoding::finalized(&self.labels, control, account)?;
+                crate::model::label_encoding::finalized(&self.labels, control, account)?;
                 let mut sample = TickSample::synthetic_float(0, 1.0, time);
                 sample.drop_name = drop_name;
                 output.samples.push(sample);
@@ -4369,7 +4369,7 @@ impl<'q> Graph<'q> {
             )?;
             let owned =
                 OwnedLabels::copy_from_checked(&labels, account, MemoryKind::Workspace, control)?;
-            let hash = crate::support::label_hash::full(&owned, control, account)?;
+            let hash = crate::model::label_hash::full(&owned, control, account)?;
             rows.push(crate::plan::evaluator_roster::Descriptor {
                 labels: owned,
                 ordinal,
@@ -4553,7 +4553,7 @@ impl<'q> Graph<'q> {
                     false,
                     valid,
                     |ordinal| {
-                        crate::support::label_hash::full(&rewrite(ordinal)?, control, account)
+                        crate::model::label_hash::full(&rewrite(ordinal)?, control, account)
                             .map_err(Into::into)
                     },
                     |left, right| Ok(rewrite(left)?.same(&rewrite(right)?)),
@@ -4643,7 +4643,7 @@ impl<'q> Graph<'q> {
                 OwnedLabels::copy_from_checked(&child, account, MemoryKind::Workspace, control)?;
             if let Some(operation) = &label_operation {
                 let rewrote_name = match operation.apply(&mut output, account, control) {
-                    Err(error) if crate::support::label_encoding::is_too_long(&error) => {
+                    Err(error) if crate::model::label_encoding::is_too_long(&error) => {
                         state.exclude(ordinal, account);
                         labels.push(OwnedLabels::new(account, MemoryKind::Workspace));
                         continue;
@@ -4676,7 +4676,7 @@ impl<'q> Graph<'q> {
             state.fixed_complete = false;
         }
         let hash = |ordinal| {
-            crate::support::label_hash::full(&labels[ordinal], control, account).map_err(Into::into)
+            crate::model::label_hash::full(&labels[ordinal], control, account).map_err(Into::into)
         };
         let available =
             |ordinal| !state.excludes(ordinal) && Self::available(nodes, inputs, input, ordinal);

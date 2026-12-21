@@ -2,10 +2,10 @@
 //! Whole-query descriptors retain labels and ordinals, never raw sample timelines.
 use crate::{
     base::accounting::{AccountedVec, MemoryKind, QueryAccounting},
+    model::label_hash,
     model::result::OwnedLabels,
     plan::evaluator_order,
     storage::{Control, Interrupted, LabelRef},
-    support::label_hash,
 };
 
 pub(crate) struct GroupDescriptor {
@@ -99,13 +99,7 @@ pub(crate) fn group_key(
     account: &QueryAccounting,
 ) -> Result<(), Interrupted> {
     labels.retain_labels_checked(account, control, |label| {
-        crate::functions::binary::labels::keep_name(
-            &label.name,
-            grouping,
-            without,
-            control,
-            account,
-        )
+        crate::model::label_sets::keep_name(&label.name, grouping, without, control, account)
     })
 }
 
@@ -118,13 +112,7 @@ pub(crate) fn copy_group_key(
 ) -> Result<OwnedLabels, Interrupted> {
     let result =
         labels.copy_filtered_checked(account, MemoryKind::Workspace, control, |label| {
-            crate::functions::binary::labels::keep_name(
-                &label.name,
-                grouping,
-                without,
-                control,
-                account,
-            )
+            crate::model::label_sets::keep_name(&label.name, grouping, without, control, account)
         })?;
     control.check()?;
     Ok(result)
@@ -273,9 +261,8 @@ fn group_hash_with<'a>(
         return Ok(0);
     }
     label_hash::grouping_filtered(labels, control, account, |label| {
-        let keep = crate::functions::binary::labels::keep_name(
-            label.name, grouping, without, control, account,
-        )?;
+        let keep =
+            crate::model::label_sets::keep_name(label.name, grouping, without, control, account)?;
         selected(keep);
         Ok(keep)
     })

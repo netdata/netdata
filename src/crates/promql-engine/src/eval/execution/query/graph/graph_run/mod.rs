@@ -421,7 +421,7 @@ where
             return Err(error.evaluation_error(control, account).into());
         }
         if !blocked_before_input && generic_raw && plan.map_grid.start_ms != plan.map_grid.end_ms {
-            let text = crate::functions::binary::labels::formatted(
+            let text = crate::model::label_sets::formatted(
                 format_args!("cannot do range evaluation of matrix selector"),
                 control,
                 account,
@@ -518,7 +518,7 @@ where
                     && histogram
                 {
                     row.end();
-                    let text = crate::functions::binary::labels::formatted(
+                    let text = crate::model::label_sets::formatted(
                         format_args!("{name} modifier is not supported with histograms"),
                         control,
                         account,
@@ -1390,7 +1390,7 @@ where
                 RuntimeState::Binary(state) => state.finish(runs, &mut self.run)?,
                 RuntimeState::Map(state) => {
                     if state.encoding_failed {
-                        return Err(crate::support::label_encoding::too_long(
+                        return Err(crate::model::label_encoding::too_long(
                             self.run.control,
                             self.run.account,
                         )?
@@ -1659,7 +1659,7 @@ where
         drop_reserved: bool,
     ) -> Result<usize, ExecutionError> {
         let (control, account) = (self.run.control, self.run.account);
-        let hash = crate::support::label_hash::full_views(
+        let hash = crate::model::label_hash::full_views(
             self.publication_views(runs, ordinal, drop_reserved)?
                 .iter()
                 .copied(),

@@ -19,15 +19,16 @@ Use the Netdata root's review and approval rules; source moves do not requalify 
 `src/` is arranged by role.
 
 - `frontend/`: lexer, parser, AST, validation, float literals, regex and selector programs.
-- `model/`: values, points, owned results and output, sample labels, annotations.
+- `model/`: values, points, owned results and output, sample labels, label sets with their hashing and encoding,
+  annotations.
 - `plan/`: query time, bounds, catalog, preparation and scopes; evaluation rules, roster and order.
 - `eval/`: `execution/` (the `Engine`, the planner and operator graph under `query/`, scalar operators),
   `streaming/` (series readers and cursors), instant selection, matrix reading.
 - `functions/`: kernels by kind: `aggregate/`, `binary/`, `range/`, `info/`, `temporal_quantile/`.
 - `histogram/`: native and classic histogram values and kernels.
 - `storage/`: the provider interface, control, paging, observed ownership.
-- `base/`: accounting, shared ownership, statistics. `support/`: Go-compatible sorting and text, numerics, label
-  hashing, position index.
+- `base/`: accounting, shared ownership, statistics. `support/`: Go-compatible sorting and text, numerics, position
+  index.
 - `c_abi/`: the C boundary. `testing/`: test storage and fixtures. `bin/`: the harness helper programs.
 - A test file sits beside the module whose private items it uses; crate-level tests are in `testing/`.
 - Visibility: modules are private; `fixtures` (the helper programs) makes them public; `testing` is public in

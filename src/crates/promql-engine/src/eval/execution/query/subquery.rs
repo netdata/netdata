@@ -574,7 +574,7 @@ impl SubqueryState {
             .position(|label| label.name == b"__name__")
             .unwrap_or(usize::MAX);
         drop(source);
-        let hash = crate::support::label_hash::full(&labels, control, account)?;
+        let hash = crate::model::label_hash::full(&labels, control, account)?;
         let row = if let Some(row) = self.identities.find(
             hash,
             |prior| Ok(self.rows[prior].labels.same(&labels)),
@@ -971,7 +971,7 @@ impl ProjectedRows {
         account: &QueryAccounting,
     ) -> Result<bool, ExecutionError> {
         let labels = &rows[ring].labels;
-        let hash = crate::support::label_hash::full_filtered(labels, control, account, |label| {
+        let hash = crate::model::label_hash::full_filtered(labels, control, account, |label| {
             Ok(SeriesCheck::kept(label))
         })?;
         if self

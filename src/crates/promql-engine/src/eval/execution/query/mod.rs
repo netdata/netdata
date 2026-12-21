@@ -256,7 +256,7 @@ impl MatrixCall {
     ) -> Result<(), ExecutionError> {
         match self {
             Self::Generic(RangeFunction::Rate(RateFunction::Extrapolated(_))) => {
-                let text = crate::functions::binary::labels::formatted(
+                let text = crate::model::label_sets::formatted(
                     format_args!(
                         "unexpected error: interface conversion: parser.Expr is *parser.ParenExpr, not *parser.MatrixSelector"
                     ),
@@ -1556,7 +1556,7 @@ fn projected_hash(
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<u64, EvaluationError> {
-    crate::support::label_hash::full_views(
+    crate::model::label_hash::full_views(
         (0..series.label_count())
             .map(|index| series.label(index))
             .filter(|label| projection.keeps(label.name)),

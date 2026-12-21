@@ -3,7 +3,7 @@
 use crate::{
     base::accounting::{AccountedVec, MemoryKind, QueryAccounting},
     frontend::ast::{Expr, NodeId, ParsedExpression},
-    functions::binary::labels as binary_labels,
+    model::label_sets,
     model::result::{LabelSet, label_position},
     plan::evaluator::EvaluationError,
     plan::query_preparation::Prepared,
@@ -128,7 +128,7 @@ impl Order {
             };
             let a = label_value(left, name, account, control)?;
             let b = label_value(right, name, account, control)?;
-            if binary_labels::equal(a, b, control, account)? {
+            if label_sets::equal(a, b, control, account)? {
                 continue;
             }
             let before = natural_before(a, b, control, account)?;
@@ -179,11 +179,11 @@ fn compare_full_labels(
         };
         control.check()?;
         account.work(1);
-        let order = binary_labels::compare(a.name, b.name, control, account)?;
+        let order = label_sets::compare(a.name, b.name, control, account)?;
         if !order.is_eq() {
             return Ok(order);
         }
-        let order = binary_labels::compare(a.value, b.value, control, account)?;
+        let order = label_sets::compare(a.value, b.value, control, account)?;
         if !order.is_eq() {
             return Ok(order);
         }
@@ -248,7 +248,7 @@ fn natural_before(
             chunk_integer(b_chunk, control, account)?,
         ) {
             (Some(a), Some(b)) => a.cmp(&b),
-            _ => binary_labels::compare(a_chunk, b_chunk, control, account)?,
+            _ => label_sets::compare(a_chunk, b_chunk, control, account)?,
         };
         if !order.is_eq() {
             return Ok(order.is_lt());

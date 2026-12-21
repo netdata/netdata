@@ -133,8 +133,8 @@ impl Digest {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
-        crate::support::label_encoding::field(bytes, control, account)?;
-        let (prefix, length) = crate::support::label_encoding::prefix(bytes.len());
+        crate::model::label_encoding::field(bytes, control, account)?;
+        let (prefix, length) = crate::model::label_encoding::prefix(bytes.len());
         self.write(&prefix[..length]);
         self.field(bytes, control, account)?;
         Ok(())

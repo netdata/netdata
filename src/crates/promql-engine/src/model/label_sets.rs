@@ -174,7 +174,7 @@ impl<'a> MatchingLabels<'a> {
         account: &QueryAccounting,
     ) -> Result<(Self, u64), EvaluationError> {
         let (mut position, mut first, mut end, mut count) = (0, 0, 0, 0);
-        let hash = crate::support::label_hash::full_filtered(labels, control, account, |label| {
+        let hash = crate::model::label_hash::full_filtered(labels, control, account, |label| {
             let keep = keep_name(
                 &label.name,
                 matching.labels.as_deref(),
@@ -275,7 +275,7 @@ fn equal_encoded_with(
             control.check()?;
             work(1);
             for field in [&*label.name, &*label.value] {
-                let (prefix, length) = crate::support::label_encoding::prefix(field.len());
+                let (prefix, length) = crate::model::label_encoding::prefix(field.len());
                 for part in [&prefix[..length], field] {
                     let Some((head, tail)) = stored.split_at_checked(part.len()) else {
                         work(1);
@@ -306,8 +306,8 @@ fn field(
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<(), EvaluationError> {
-    crate::support::label_encoding::field(value, control, account)?;
-    let (prefix, length) = crate::support::label_encoding::prefix(value.len());
+    crate::model::label_encoding::field(value, control, account)?;
+    let (prefix, length) = crate::model::label_encoding::prefix(value.len());
     target.extend_from_slice(&prefix[..length]);
     append_bytes_checked(target, value, account, control)?;
     Ok(())
@@ -647,7 +647,7 @@ mod projection_tests {
                         MatchingLabels::new(source, &matching, &control, &account).unwrap();
                     assert_eq!(
                         hash,
-                        crate::support::label_hash::bytes(key, &control, &account).unwrap()
+                        crate::model::label_hash::bytes(key, &control, &account).unwrap()
                     );
                     view
                 })
@@ -747,7 +747,7 @@ mod projection_tests {
         let matching = matching(b"keep", &account);
         let base = labels(&[(b"keep", b"value")], &account);
         let (expected, hash) = MatchingLabels::new(&base, &matching, &control, &account).unwrap();
-        let bytes = vec![b'x'; crate::support::label_encoding::FIELD_BOUNDARY];
+        let bytes = vec![b'x'; crate::model::label_encoding::FIELD_BOUNDARY];
         for oversized_name in [false, true] {
             let source = labels(
                 &[
@@ -769,7 +769,7 @@ mod projection_tests {
             let result =
                 MatchingLabels::new(&source, &VectorMatching::default(), &control, &account);
             assert!(matches!(result, Err(EvaluationError::Runtime(ref message))
-                if &**message == crate::support::label_encoding::TOO_LONG.as_bytes()));
+                if &**message == crate::model::label_encoding::TOO_LONG.as_bytes()));
             drop(result);
             assert_eq!(
                 account.snapshot().memory[MemoryKind::Workspace as usize].current,
@@ -815,9 +815,9 @@ mod projection_tests {
             expected.extend_from_slice(&value);
             expected.extend_from_slice(&[4, b't', b'a', b'i', b'l', 2, 0, 255]);
             assert_eq!(&*encoded, &expected);
-            let hash = crate::support::label_hash::bytes(&expected, &control, &account).unwrap();
+            let hash = crate::model::label_hash::bytes(&expected, &control, &account).unwrap();
             assert_eq!(
-                crate::support::label_hash::full(&source, &control, &account).unwrap(),
+                crate::model::label_hash::full(&source, &control, &account).unwrap(),
                 hash
             );
             let mut trailing = expected.clone();
@@ -830,8 +830,7 @@ mod projection_tests {
                 let operands = [&left, &right];
                 let before = account.snapshot().memory;
                 assert_eq!(
-                    crate::support::label_hash::full_pair(&left, &right, &control, &account)
-                        .unwrap(),
+                    crate::model::label_hash::full_pair(&left, &right, &control, &account).unwrap(),
                     hash
                 );
                 let start = account.snapshot().work;

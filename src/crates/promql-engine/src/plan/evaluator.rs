@@ -75,7 +75,7 @@ impl MatrixModifierError {
         control: &Control,
         account: &QueryAccounting,
     ) -> EvaluationError {
-        crate::functions::binary::labels::formatted(
+        crate::model::label_sets::formatted(
             format_args!(
                 "{} modifier can only be used with: {} - not with {}",
                 self.modifier, self.allowed, self.function
@@ -224,7 +224,7 @@ pub(crate) fn check_reserved_name(
     // Pinned DropReserved indexes the first sorted name before calling its predicate.
     if first.is_some_and(|name| name.is_empty()) {
         return Err(EvaluationError::WrappedRuntime(
-            crate::functions::binary::labels::formatted(
+            crate::model::label_sets::formatted(
                 format_args!("{RESERVED_NAME_FAILURE}"),
                 control,
                 account,
@@ -275,7 +275,7 @@ pub(crate) fn scalar_binary(
         LTE => f64::from(left <= right),
         TRIM_LOWER | TRIM_UPPER => {
             return Err(EvaluationError::Runtime(
-                crate::functions::binary::labels::formatted(
+                crate::model::label_sets::formatted(
                     format_args!(
                         "operator {:?} not allowed for Scalar operations",
                         operator.text().expect("typed trim operator")

@@ -9,15 +9,15 @@ use crate::{
         token::TokenKind,
     },
     functions::aggregate::FirstPresent,
-    functions::binary::labels as binary_labels,
     model::annotations::{AnnotationBuilder, AnnotationKind},
+    model::label_hash,
+    model::label_sets,
     model::result::OwnedValue,
     plan::evaluator::{EvaluatedSample, EvaluationError, EvaluationOptions},
     plan::evaluator_roster::{Descriptor, group_hash},
     storage::{Control, Interrupted},
     support::float_text::{FloatTextStyle, float_text},
     support::go_sort_program::{Operation, Program, physical_index},
-    support::label_hash,
     support::numerical,
     support::position_index::PositionIndex,
 };
@@ -180,12 +180,12 @@ impl Parameters {
             SelectionParameter::Empty => return Ok(false),
             SelectionParameter::Productive => return Ok(true),
             SelectionParameter::Nan => {
-                binary_labels::formatted(format_args!("Parameter value is NaN"), control, account)?
+                label_sets::formatted(format_args!("Parameter value is NaN"), control, account)?
             }
             SelectionParameter::RatioNan => {
-                binary_labels::formatted(format_args!("Ratio value is NaN"), control, account)?
+                label_sets::formatted(format_args!("Ratio value is NaN"), control, account)?
             }
-            SelectionParameter::Underflow(value) => binary_labels::formatted(
+            SelectionParameter::Underflow(value) => label_sets::formatted(
                 format_args!(
                     "Scalar value {} underflows int64",
                     float_text(value, FloatTextStyle::Shortest)
@@ -193,7 +193,7 @@ impl Parameters {
                 control,
                 account,
             )?,
-            SelectionParameter::Overflow(value) => binary_labels::formatted(
+            SelectionParameter::Overflow(value) => label_sets::formatted(
                 format_args!(
                     "Scalar value {} overflows int64",
                     float_text(value, FloatTextStyle::Shortest)
@@ -469,7 +469,7 @@ impl<'a> Step<'a> {
         let input = self.expected.expect("requested selection input");
         let row = &self.plan.inputs[input];
         if row.ordinal != sample.ordinal
-            || !binary_labels::same(&row.labels, &sample.labels, control, account)?
+            || !label_sets::same(&row.labels, &sample.labels, control, account)?
         {
             return Ok(());
         }

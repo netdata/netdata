@@ -5,8 +5,8 @@ use crate::{
     base::shared::Strong,
     frontend::ast::{Expr, NodeId, ParsedExpression},
     functions::aggregate::FirstPresent,
-    functions::binary::labels as binary_labels,
     model::annotations::AnnotationKind,
+    model::label_sets,
     model::result::OwnedValue,
     plan::evaluator::{EvaluatedSample, EvaluationError, EvaluationOptions},
     plan::evaluator_roster::{Descriptor, GroupDescriptor, PreparedGroupKey},
@@ -268,7 +268,7 @@ impl<'a> Step<'a> {
         let input = self.expected.expect("requested quantile input");
         let row = &self.plan.inputs[input];
         if row.ordinal != sample.ordinal
-            || !binary_labels::same(&row.labels, &sample.labels, control, account)?
+            || !label_sets::same(&row.labels, &sample.labels, control, account)?
         {
             return Ok(());
         }
@@ -546,8 +546,8 @@ mod tests {
     use super::*;
     use crate::testing::test_storage::group_preparation as fixture;
     use crate::{
-        base::accounting::EngineAccounting, model::result::OwnedLabels,
-        model::sample_labels::SampleLabels, storage::LabelRef, support::label_hash,
+        base::accounting::EngineAccounting, model::label_hash, model::result::OwnedLabels,
+        model::sample_labels::SampleLabels, storage::LabelRef,
     };
 
     #[test]

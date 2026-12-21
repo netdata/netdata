@@ -382,7 +382,7 @@ impl CallbackAnnotations {
                 let mut inherited = false;
                 for child in &outer.entries {
                     if child.kind == entry.kind
-                        && crate::functions::binary::labels::equal(
+                        && crate::model::label_sets::equal(
                             &child.raw_message,
                             &entry.raw_message,
                             control,
@@ -439,7 +439,7 @@ impl AnnotationBuilder {
         } = kind
         {
             let operation = operator.text().expect("binary operator text");
-            crate::functions::binary::labels::quoted(
+            crate::model::label_sets::quoted(
                 &mut raw_message,
                 operation.as_bytes(),
                 control,
@@ -482,7 +482,7 @@ impl AnnotationBuilder {
             kind,
             AnnotationKind::MixedFloatsHistogramsAggregation | AnnotationKind::SortInRangeQuery
         ) {
-            crate::functions::binary::labels::quoted(&mut raw_message, metric, control, account)?;
+            crate::model::label_sets::quoted(&mut raw_message, metric, control, account)?;
         }
         self.add_generated(kind, raw_message, span, query, control, account, None)
     }
@@ -541,7 +541,7 @@ impl AnnotationBuilder {
         let mut raw = AccountedVec::new(account, MemoryKind::Result);
         append(&mut raw, kind.prefix().as_bytes(), Some(control), account)?;
         append(&mut raw, b" of ", Some(control), account)?;
-        crate::functions::binary::labels::quoted(&mut raw, label, control, account)?;
+        crate::model::label_sets::quoted(&mut raw, label, control, account)?;
         write_metric_name(metric, &mut raw, control, account)?;
         self.add_generated(kind, raw, span, query, control, account, None)
     }
@@ -638,7 +638,7 @@ impl AnnotationBuilder {
             }
             account.work(1);
             let equal = if let Some(control) = control {
-                crate::functions::binary::labels::equal(
+                crate::model::label_sets::equal(
                     &entry.raw_message,
                     &incoming.raw_message,
                     control,
@@ -745,9 +745,9 @@ fn write_with(
     out: &mut AccountedVec<u8>,
     control: Option<&Control>,
     account: &QueryAccounting,
-    write: impl FnOnce(&mut crate::functions::binary::labels::Writer<'_>) -> fmt::Result,
+    write: impl FnOnce(&mut crate::model::label_sets::Writer<'_>) -> fmt::Result,
 ) -> Result<(), Interrupted> {
-    crate::functions::binary::labels::write_with_control(out, control, account, write)
+    crate::model::label_sets::write_with_control(out, control, account, write)
 }
 fn write_metric_name(
     metric: &[u8],
@@ -757,7 +757,7 @@ fn write_metric_name(
 ) -> Result<(), Interrupted> {
     if !metric.is_empty() {
         append(raw, b" for metric name ", Some(control), account)?;
-        crate::functions::binary::labels::quoted(raw, metric, control, account)?;
+        crate::model::label_sets::quoted(raw, metric, control, account)?;
     }
     Ok(())
 }

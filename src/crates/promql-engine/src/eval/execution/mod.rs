@@ -667,9 +667,7 @@ impl CompiledQuery {
         account: &QueryAccounting,
     ) -> Result<bool, Interrupted> {
         for name in [b"__name__".as_slice(), b"__type__", b"__unit__"] {
-            if crate::functions::binary::labels::keep_name(
-                name, grouping, without, control, account,
-            )? {
+            if crate::model::label_sets::keep_name(name, grouping, without, control, account)? {
                 return Ok(false);
             }
         }

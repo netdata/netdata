@@ -62,7 +62,7 @@ pub(crate) fn label_position(
         control.check()?;
         let middle = left + (right - left) / 2;
         account.work(1);
-        match crate::functions::binary::labels::compare(
+        match crate::model::label_sets::compare(
             labels.label_at(middle).name,
             name,
             control,
@@ -345,8 +345,7 @@ impl OwnedLabels {
     ) -> Result<std::cmp::Ordering, Interrupted> {
         for (left, right) in self.0.iter().zip(other.0.iter()) {
             for (left, right) in [(&left.name, &right.name), (&left.value, &right.value)] {
-                let order =
-                    crate::functions::binary::labels::compare(left, right, control, account)?;
+                let order = crate::model::label_sets::compare(left, right, control, account)?;
                 if !order.is_eq() {
                     return Ok(order);
                 }

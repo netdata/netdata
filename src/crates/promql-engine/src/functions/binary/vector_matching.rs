@@ -8,14 +8,14 @@ use crate::{
         ast::{Cardinality, VectorMatching},
         token::TokenKind,
     },
-    functions::binary::labels as binary_labels,
     functions::binary::value::{self as binary_value, Diagnostic},
+    model::label_hash,
+    model::label_sets,
     model::result::{OwnedLabels, OwnedValue, append_bytes_checked},
     model::sample_labels::SampleLabels,
     plan::evaluator::{EvaluationError, EvaluationOptions},
     plan::evaluator_roster::Descriptor,
     storage::{Control, Interrupted},
-    support::label_hash,
     support::position_index::{PositionIndex, SignatureIndex},
 };
 pub(crate) struct Side {
@@ -23,7 +23,7 @@ pub(crate) struct Side {
     signatures: AccountedVec<usize>,
 }
 struct Key<'a> {
-    labels: binary_labels::MatchingLabels<'a>,
+    labels: label_sets::MatchingLabels<'a>,
     hash: u64,
 }
 enum CacheKey {
@@ -69,7 +69,7 @@ impl Cache {
                         if rows == Some(*stored) {
                             return Ok(true);
                         }
-                        binary_labels::same_pair(
+                        label_sets::same_pair(
                             [
                                 &sides[many].rows[stored[many]].labels,
                                 &sides[1 - many].rows[stored[1 - many]].labels,
@@ -80,7 +80,7 @@ impl Cache {
                         )
                     }
                     CacheKey::Encoded(stored) => {
-                        binary_labels::equal_encoded(stored, operands, control, account)
+                        label_sets::equal_encoded(stored, operands, control, account)
                     }
                 }
             },
@@ -119,12 +119,8 @@ impl Plan {
                         signatures.push(usize::MAX);
                         continue;
                     }
-                    let (labels, hash) = binary_labels::MatchingLabels::new(
-                        &row.labels,
-                        matching,
-                        control,
-                        account,
-                    )?;
+                    let (labels, hash) =
+                        label_sets::MatchingLabels::new(&row.labels, matching, control, account)?;
                     let found = index.find(
                         hash,
                         |position| {
@@ -358,7 +354,7 @@ impl<'a> Step<'a> {
     ) -> Result<SampleLabels<'a>, Interrupted> {
         let labels = &self.plan.sides[operand.side].rows[operand.row].labels;
         Ok(if operand.fill.is_some() {
-            SampleLabels::Owned(binary_labels::matched(
+            SampleLabels::Owned(label_sets::matched(
                 labels,
                 self.matching,
                 control,
@@ -393,14 +389,14 @@ impl<'a> Step<'a> {
         } else {
             let mut bytes = AccountedVec::new(account, MemoryKind::Workspace);
             for labels in operands {
-                binary_labels::append(&mut bytes, labels, None, control, account)?;
+                label_sets::append(&mut bytes, labels, None, control, account)?;
             }
             CacheKey::Encoded(AccountedBox::new(
                 bytes,
                 &AllocationContext::new(account, MemoryKind::Workspace),
             ))
         };
-        let labels = binary_labels::projected(
+        let labels = label_sets::projected(
             operands[0],
             operands[1],
             self.operator,
@@ -555,11 +551,11 @@ impl<'a> Step<'a> {
             account.work(1);
             let row = &self.plan.sides[side].rows[active.row].labels;
             let prior = &self.plan.sides[side].rows[previous.row].labels;
-            let group = binary_labels::matched(row, self.matching, control, account)?;
-            let group = binary_labels::render(&group, control, account)?;
-            let mut a = binary_labels::render(row, control, account)?;
-            let mut b = binary_labels::render(prior, control, account)?;
-            if binary_labels::compare(&a, &b, control, account)?.is_gt() {
+            let group = label_sets::matched(row, self.matching, control, account)?;
+            let group = label_sets::render(&group, control, account)?;
+            let mut a = label_sets::render(row, control, account)?;
+            let mut b = label_sets::render(prior, control, account)?;
+            if label_sets::compare(&a, &b, control, account)?.is_gt() {
                 std::mem::swap(&mut a, &mut b);
             }
             let mut message = AccountedVec::new(account, MemoryKind::Workspace);
@@ -1142,7 +1138,7 @@ mod tests {
         assert_eq!(&*plan.sides[0].signatures, &[0, 0, 1]);
         assert_eq!(&*plan.sides[1].signatures, &[0, 2, 0]);
         drop(plan);
-        let bytes = vec![b'x'; crate::support::label_encoding::FIELD_BOUNDARY];
+        let bytes = vec![b'x'; crate::model::label_encoding::FIELD_BOUNDARY];
         let invalid = [
             base[0],
             LabelRef {
@@ -1158,7 +1154,7 @@ mod tests {
             &account,
         );
         assert!(matches!(result, Err(EvaluationError::Runtime(ref message))
-            if &**message == crate::support::label_encoding::TOO_LONG.as_bytes()));
+            if &**message == crate::model::label_encoding::TOO_LONG.as_bytes()));
         drop((result, matching));
         account.snapshot().assert_memory_released();
     }

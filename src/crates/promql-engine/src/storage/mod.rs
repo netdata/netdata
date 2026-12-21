@@ -36,7 +36,7 @@ pub fn matches_checked(
         while begin < end {
             control.check()?;
             let middle = begin + (end - begin) / 2;
-            match crate::functions::binary::labels::compare_with(
+            match crate::model::label_sets::compare_with(
                 labels[middle].name,
                 &matcher.name,
                 control,
@@ -1069,18 +1069,18 @@ fn validate_labels_with(
     }
     for label in labels {
         poll()?;
-        if !crate::support::label_encoding::fits(label.name.len())
-            || !crate::support::label_encoding::fits(label.value.len())
+        if !crate::model::label_encoding::fits(label.name.len())
+            || !crate::model::label_encoding::fits(label.value.len())
         {
             return Err(StorageError::Invalid(
-                crate::support::label_encoding::TOO_LONG,
+                crate::model::label_encoding::TOO_LONG,
             ));
         }
     }
     for pair in labels.windows(2) {
         poll()?;
         let order = if let Some((account, control)) = observation {
-            crate::functions::binary::labels::compare_with(
+            crate::model::label_sets::compare_with(
                 pair[0].name,
                 pair[1].name,
                 control,

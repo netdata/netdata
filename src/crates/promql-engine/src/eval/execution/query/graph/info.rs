@@ -165,7 +165,7 @@ fn instant<Q: QueryProvider>(
     for sample in &base.samples {
         let labels = base_labels(sample.ordinal, control, account)?;
         descriptors.push(crate::plan::evaluator_roster::Descriptor {
-            hash: crate::support::label_hash::full(&labels, control, account)?,
+            hash: crate::model::label_hash::full(&labels, control, account)?,
             labels,
             ordinal: sample.ordinal,
             drop_name: sample.drop_name,

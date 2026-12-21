@@ -9701,7 +9701,7 @@ fn oversized_label_calls_preserve_the_other_members_dense_ordinals() {
             if live {
                 assert!(
                     matches!(report.result, Err(ExecutionError::Evaluation(ref error))
-                    if crate::support::label_encoding::is_too_long(error)),
+                    if crate::model::label_encoding::is_too_long(error)),
                     "{outer}: {:?}",
                     report.result
                 );

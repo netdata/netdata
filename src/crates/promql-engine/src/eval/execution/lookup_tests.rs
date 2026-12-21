@@ -547,7 +547,7 @@ fn quantile_group_keys_do_not_retain_discarded_label_capacity() {
                 MemoryKind::Workspace,
             );
         }
-        let hash = crate::support::label_hash::full(&labels, &control, &account).unwrap();
+        let hash = crate::model::label_hash::full(&labels, &control, &account).unwrap();
         let mut rows = AccountedVec::new(&account, MemoryKind::Workspace);
         rows.push(crate::plan::evaluator_roster::Descriptor {
             labels,
@@ -562,7 +562,7 @@ fn quantile_group_keys_do_not_retain_discarded_label_capacity() {
             expected.push(name, value, &account, MemoryKind::Workspace);
         }
         let expected_hash =
-            crate::support::label_hash::grouping(&expected, &control, &account).unwrap();
+            crate::model::label_hash::grouping(&expected, &control, &account).unwrap();
         let groups = plan
             .prepare_rows(
                 rows,

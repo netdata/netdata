@@ -928,7 +928,7 @@ impl MatrixOutput {
             Self::Histograms => {
                 let modifier = if smoothed { "smoothed" } else { "anchored" };
                 return Err(EvaluationError::Runtime(
-                    crate::functions::binary::labels::formatted(
+                    crate::model::label_sets::formatted(
                         format_args!("{modifier} modifier is not supported with histograms"),
                         control,
                         account,
@@ -946,7 +946,7 @@ impl MatrixOutput {
         prepared.slice_capacity(capacity, control, account)?;
         if first > end {
             return Err(EvaluationError::WrappedRuntime(
-                crate::functions::binary::labels::formatted(
+                crate::model::label_sets::formatted(
                     format_args!(
                         "unexpected error: runtime error: slice bounds out of range [{first}:{end}]"
                     ),

@@ -8,8 +8,9 @@ use crate::{
         number,
         selector::Selector,
     },
-    functions::binary::labels as binary_labels,
     model::annotations::AnnotationBuilder,
+    model::label_hash,
+    model::label_sets,
     model::result::{OwnedLabels, append_bytes_checked},
     model::value::SampleValueRef,
     plan::evaluator::{EvaluationError, EvaluationOptions},
@@ -21,7 +22,6 @@ use crate::{
         Control, Interrupted, QueryProvider, SelectionHints, SelectionRequest, Series,
         StorageError, TimeBounds,
     },
-    support::label_hash,
 };
 use std::fmt::Write;
 
@@ -126,7 +126,7 @@ impl Plan {
                 control.check()?;
                 account.work(1);
                 let copy = Some(matcher.copy_for(Some(account), MemoryKind::Workspace, control)?);
-                if binary_labels::equal(&matcher.name, NAME, control, account)? {
+                if label_sets::equal(&matcher.name, NAME, control, account)? {
                     name_matchers.push(copy);
                 } else {
                     result.data_matchers.push(copy);
@@ -299,7 +299,7 @@ impl Plan {
             }
             found = true;
             for (set, value) in values.iter_mut().zip([instance, job]) {
-                if !value.is_empty() && !binary_labels::named(value, set, control, account)? {
+                if !value.is_empty() && !label_sets::named(value, set, control, account)? {
                     let mut copy = AccountedVec::new(account, MemoryKind::Workspace);
                     append_bytes_checked(&mut copy, value, account, control)?;
                     set.push(copy);
@@ -312,7 +312,7 @@ impl Plan {
         let mut matchers = AccountedVec::new(account, MemoryKind::Workspace);
         for (name, values) in IDS.into_iter().zip(&mut values) {
             evaluator_order::sort_by_with(values, Some(control), Some(account), |a, b| {
-                binary_labels::compare(a, b, control, account)
+                label_sets::compare(a, b, control, account)
             })?;
             let mut pattern = AccountedVec::new(account, MemoryKind::Workspace);
             for (index, value) in values.iter().enumerate() {
@@ -343,7 +343,7 @@ impl Plan {
         let key = signature(&row.labels, name, control, account)?;
         let mut id = self.signatures.len();
         for (index, existing) in self.signatures.iter().enumerate() {
-            if binary_labels::equal(existing, &key, control, account)? {
+            if label_sets::equal(existing, &key, control, account)? {
                 id = index;
                 break;
             }
@@ -355,7 +355,7 @@ impl Plan {
         let name = self.info[position]
             .labels
             .get_checked(NAME, account, control)?;
-        if !binary_labels::named(name, &self.names, control, account)? {
+        if !label_sets::named(name, &self.names, control, account)? {
             let mut copy = AccountedVec::new(account, MemoryKind::Workspace);
             append_bytes_checked(&mut copy, name, account, control)?;
             self.names.push(copy);
@@ -371,8 +371,8 @@ impl Plan {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<EvaluationError, EvaluationError> {
-        let existing = binary_labels::render(&self.info[existing_row].labels, control, account)?;
-        let new = binary_labels::render(&self.info[new_row].labels, control, account)?;
+        let existing = label_sets::render(&self.info[existing_row].labels, control, account)?;
+        let new = label_sets::render(&self.info[new_row].labels, control, account)?;
         let mut message = AccountedVec::new(account, MemoryKind::Workspace);
         append_bytes_checked(
             &mut message,
@@ -435,7 +435,7 @@ fn info_type_error(
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<EvaluationError, EvaluationError> {
-    let rendered = binary_labels::render(labels, control, account)?;
+    let rendered = label_sets::render(labels, control, account)?;
     let mut error = AccountedVec::new(account, MemoryKind::Workspace);
     append_bytes_checked(
         &mut error,
@@ -531,7 +531,7 @@ fn signature(
         selected.set(id, value, account, MemoryKind::Workspace, control)?;
     }
     let mut result = AccountedVec::new(account, MemoryKind::Workspace);
-    binary_labels::append(&mut result, &selected, None, control, account)?;
+    label_sets::append(&mut result, &selected, None, control, account)?;
     Ok(result)
 }
 
@@ -705,7 +705,7 @@ impl<'a> Step<'a> {
         for name in &*self.plan.names {
             let signature = signature(owner, name, control, account)?;
             for winner in &*self.winners {
-                if binary_labels::equal(
+                if label_sets::equal(
                     &signature,
                     &self.plan.signatures[self.plan.info[winner.row].signature],
                     control,
@@ -726,23 +726,21 @@ impl<'a> Step<'a> {
             for label in &*self.plan.info[*matched].labels.0 {
                 control.check()?;
                 account.work(1);
-                if binary_labels::equal(&label.name, NAME, control, account)? {
+                if label_sets::equal(&label.name, NAME, control, account)? {
                     continue;
                 }
                 if !self.plan.data_matchers.is_empty() {
                     let mut selected = false;
                     for matcher in self.plan.data_matchers.iter().flatten() {
                         selected |=
-                            binary_labels::equal(&matcher.name, &label.name, control, account)?;
+                            label_sets::equal(&matcher.name, &label.name, control, account)?;
                     }
                     if !selected {
                         continue;
                     }
                 }
                 let value = added.get_checked(&label.name, account, control)?;
-                if !value.is_empty()
-                    && !binary_labels::equal(value, &label.value, control, account)?
-                {
+                if !value.is_empty() && !label_sets::equal(value, &label.value, control, account)? {
                     let mut message = AccountedVec::new(account, MemoryKind::Workspace);
                     append_bytes_checked(&mut message, b"conflicting label: ", account, control)?;
                     append_bytes_checked(&mut message, &label.name, account, control)?;

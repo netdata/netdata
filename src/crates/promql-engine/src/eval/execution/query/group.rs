@@ -513,7 +513,7 @@ fn selector_collisions<'r, 'q, Q: QueryProvider + 'q>(
                 run.control,
                 run.account,
             )?;
-            crate::support::label_hash::full_views(labels.iter().copied(), run.control, run.account)
+            crate::model::label_hash::full_views(labels.iter().copied(), run.control, run.account)
                 .map_err(Into::into)
         },
         |left, right| {
@@ -568,7 +568,7 @@ fn collisions_at<Q: QueryProvider>(
     super::graph::CollisionState::new(
         roster.len(),
         |ordinal| {
-            crate::support::label_hash::full_views(
+            crate::model::label_hash::full_views(
                 projected[ordinal].iter().copied(),
                 control,
                 account,
@@ -2499,7 +2499,7 @@ impl<'d, 'r> AggregateState<'d, 'r> {
                 super::graph::CollisionState::new(
                     descriptors.len(),
                     |ordinal| {
-                        crate::support::label_hash::full(
+                        crate::model::label_hash::full(
                             &descriptors[ordinal].labels,
                             run.control,
                             run.account,
@@ -3409,7 +3409,7 @@ impl Plan {
             let hash = group_hash_refs(&labels, grouping.as_deref(), *without, control, account)?;
             projected.clear();
             for label in &*labels {
-                if crate::functions::binary::labels::keep_name(
+                if crate::model::label_sets::keep_name(
                     label.name,
                     grouping.as_deref(),
                     *without,

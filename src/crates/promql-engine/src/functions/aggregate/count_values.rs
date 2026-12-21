@@ -8,15 +8,15 @@ use crate::{
         ast::{Expr, NodeId, ParsedExpression},
         token::TokenKind,
     },
-    functions::binary::labels as binary_labels,
     functions::label_functions,
+    model::label_hash,
+    model::label_sets,
     model::result::{OwnedLabels, OwnedValue, append_bytes_checked},
     model::sample_labels::SampleLabels,
     plan::evaluator::{EvaluatedSample, EvaluationError, EvaluationOptions},
     plan::evaluator_order,
     plan::query_preparation::Prepared,
     storage::{Control, Interrupted},
-    support::label_hash,
     support::position_index::PositionIndex,
 };
 use std::cell::RefCell;
@@ -72,7 +72,7 @@ impl Plan {
         if !label_functions::valid_name(name, account, control)? {
             let mut message = AccountedVec::new(account, MemoryKind::Workspace);
             append_bytes_checked(&mut message, b"invalid label name ", account, control)?;
-            binary_labels::quoted(&mut message, name, control, account)?;
+            label_sets::quoted(&mut message, name, control, account)?;
             return Err(EvaluationError::Runtime(message));
         }
         let mut destination = AccountedVec::new(account, MemoryKind::Workspace);
@@ -89,7 +89,7 @@ impl Plan {
             names.push(copy);
         }
         evaluator_order::sort_by_with(&mut names, Some(control), Some(account), |left, right| {
-            binary_labels::compare(left, right, control, account)
+            label_sets::compare(left, right, control, account)
         })?;
         Ok(Self {
             destination,
@@ -140,7 +140,7 @@ impl Cache {
         if let Some(lookup) = &self.lookup {
             return lookup.find(
                 hash,
-                |prior| binary_labels::same(&self.entries[prior].labels, labels, control, account),
+                |prior| label_sets::same(&self.entries[prior].labels, labels, control, account),
                 control,
                 account,
             );
@@ -148,7 +148,7 @@ impl Cache {
         for (ordinal, candidate) in self.entries.iter().enumerate() {
             control.check()?;
             account.work(1);
-            if binary_labels::same(&candidate.labels, labels, control, account)? {
+            if label_sets::same(&candidate.labels, labels, control, account)? {
                 return Ok(Some(ordinal));
             }
         }
@@ -254,9 +254,9 @@ impl<'a> Step<'a> {
                     control,
                 )?;
                 // Builder encodes the modified metric before grouping can remove a destination.
-                crate::support::label_encoding::finalized(&labels, control, account)?;
+                crate::model::label_encoding::finalized(&labels, control, account)?;
                 labels.retain_labels_checked(account, control, |label| {
-                    binary_labels::keep_name(
+                    label_sets::keep_name(
                         &label.name,
                         Some(&self.plan.grouping),
                         self.plan.without,
@@ -330,29 +330,29 @@ impl<'a> Step<'a> {
             if label.value.is_empty() {
                 continue;
             }
-            let order = binary_labels::compare(destination, &label.name, control, account)?;
+            let order = label_sets::compare(destination, &label.name, control, account)?;
             if !inserted && !order.is_gt() {
-                crate::support::label_encoding::field(destination, control, account)?;
-                crate::support::label_encoding::field(value, control, account)?;
+                crate::model::label_encoding::field(destination, control, account)?;
+                crate::model::label_encoding::field(value, control, account)?;
                 inserted = true;
             }
             if !order.is_eq() {
-                crate::support::label_encoding::field(&label.name, control, account)?;
-                crate::support::label_encoding::field(&label.value, control, account)?;
+                crate::model::label_encoding::field(&label.name, control, account)?;
+                crate::model::label_encoding::field(&label.value, control, account)?;
             }
         }
         if !inserted {
-            crate::support::label_encoding::field(destination, control, account)?;
-            crate::support::label_encoding::field(value, control, account)?;
+            crate::model::label_encoding::field(destination, control, account)?;
+            crate::model::label_encoding::field(value, control, account)?;
         }
         let mut labels =
             source.copy_filtered_checked(account, MemoryKind::Workspace, control, |label| {
                 if label.value.is_empty()
-                    || binary_labels::equal(&label.name, destination, control, account)?
+                    || label_sets::equal(&label.name, destination, control, account)?
                 {
                     return Ok(false);
                 }
-                binary_labels::keep_name(
+                label_sets::keep_name(
                     &label.name,
                     Some(&self.plan.grouping),
                     self.plan.without,
@@ -360,7 +360,7 @@ impl<'a> Step<'a> {
                     account,
                 )
             })?;
-        if binary_labels::keep_name(
+        if label_sets::keep_name(
             destination,
             Some(&self.plan.grouping),
             self.plan.without,
@@ -448,7 +448,7 @@ fn ordered_after_reset(
             continue;
         }
         if let Some(previous) = previous
-            && !binary_labels::compare(previous, &label.name, control, account)?.is_lt()
+            && !label_sets::compare(previous, &label.name, control, account)?.is_lt()
         {
             // Private raw inputs can retain duplicate or unordered binary-search behavior.
             return Ok(false);
@@ -579,7 +579,7 @@ mod tests {
             assert_eq!(step.groups.len(), 17);
             let collided = step.groups.iter().find(|group| group.hash == hash).unwrap();
             assert_eq!(collided.count, 2);
-            assert!(binary_labels::same(&collided.labels, &first, &control, &account).unwrap());
+            assert!(label_sets::same(&collided.labels, &first, &control, &account).unwrap());
             step.finish_in_order(options(), Preparation { cache: &cache }, &control, &account)
                 .unwrap();
             assert!(step.lookup.is_none());
@@ -840,7 +840,7 @@ mod tests {
                 &*message,
                 b"histograms with custom buckets have no zero bucket"
             );
-            let oversized = vec![b'x'; crate::support::label_encoding::FIELD_BOUNDARY];
+            let oversized = vec![b'x'; crate::model::label_encoding::FIELD_BOUNDARY];
             let error = step
                 .receive(
                     sample(
@@ -854,10 +854,7 @@ mod tests {
             let EvaluationError::Runtime(message) = error else {
                 panic!("field boundary error")
             };
-            assert_eq!(
-                &*message,
-                crate::support::label_encoding::TOO_LONG.as_bytes()
-            );
+            assert_eq!(&*message, crate::model::label_encoding::TOO_LONG.as_bytes());
             assert_eq!(step.groups.len(), 9);
             assert!(step.groups.iter().all(|group| group.count == 1));
         }
@@ -1372,7 +1369,7 @@ mod tests {
                 .unwrap();
             }
             assert!(step.lookup.is_some());
-            let oversized = vec![b'x'; crate::support::label_encoding::FIELD_BOUNDARY];
+            let oversized = vec![b'x'; crate::model::label_encoding::FIELD_BOUNDARY];
             let source = labels(&[(b"id", b"0"), (b"padding", &oversized)], &account);
             let original = group_preparation::raw(&source);
             let histogram = FloatHistogram {
@@ -1411,10 +1408,7 @@ mod tests {
             let EvaluationError::Runtime(message) = error else {
                 panic!("discarded field still validates")
             };
-            assert_eq!(
-                &*message,
-                crate::support::label_encoding::TOO_LONG.as_bytes()
-            );
+            assert_eq!(&*message, crate::model::label_encoding::TOO_LONG.as_bytes());
             assert_eq!(group_preparation::raw(&source), original);
             assert_eq!(step.groups.len(), 9);
             assert!(step.groups.iter().all(|group| group.count == 1));

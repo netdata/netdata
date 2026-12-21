@@ -7,11 +7,12 @@ use crate::{
         ast::{Expr, NodeId, ParsedExpression},
         float,
     },
-    functions::binary::labels as binary_labels,
     histogram::classic::mutation::{self as classic_mutation, Mutation},
     histogram::classic::replay::{self as classic_replay, Bound, Replay},
     histogram::functions::Distribution as Operation,
     model::annotations::{AnnotationBuilder, AnnotationKind, Monotonicity},
+    model::label_hash,
+    model::label_sets,
     model::result::{OwnedLabels, OwnedValue},
     plan::evaluator::{
         EvaluatedSample, EvaluationError, EvaluationOptions, drop_reserved, metadata,
@@ -21,7 +22,6 @@ use crate::{
     plan::query_preparation::Prepared,
     storage::{Control, Interrupted},
     support::float_text::{FloatTextStyle, float_text},
-    support::label_hash,
     support::position_index::{PositionIndex, SignatureIndex},
 };
 use std::{cell::RefCell, cmp::Ordering, ops::Range};
@@ -203,7 +203,7 @@ fn lookup_group(
     // Tiny sets avoid a full hash walk and a table allocation.
     if keys.len() <= 2 {
         for (position, prior) in keys.iter().enumerate() {
-            if binary_labels::equal(key, prior, control, account)? {
+            if label_sets::equal(key, prior, control, account)? {
                 return Ok((Some(position), 0));
             }
         }
@@ -212,7 +212,7 @@ fn lookup_group(
     let hash = label_hash::bytes(key, control, account)?;
     let group = index.find(
         hash,
-        |position| binary_labels::equal(key, &keys[position], control, account),
+        |position| label_sets::equal(key, &keys[position], control, account),
         control,
         account,
     )?;
@@ -255,7 +255,7 @@ impl Plan {
         let pending = self.native_pending_index.find(
             hash,
             |position| {
-                binary_labels::equal(
+                label_sets::equal(
                     &self.keys[group],
                     &self.native_pending[position].key,
                     control,
@@ -294,7 +294,7 @@ impl Plan {
         let hash = label_hash::bytes(&key, control, account)?;
         let pending = self.native_pending_index.find(
             hash,
-            |prior| binary_labels::equal(&key, &self.native_pending[prior].key, control, account),
+            |prior| label_sets::equal(&key, &self.native_pending[prior].key, control, account),
             control,
             account,
         )?;
@@ -344,7 +344,7 @@ impl Plan {
                 if parsed.error.is_none() {
                     bound = Some(parsed.value);
                     let mut key = AccountedVec::new(account, MemoryKind::Workspace);
-                    binary_labels::append_without(&mut key, &row.labels, b"le", control, account)?;
+                    label_sets::append_without(&mut key, &row.labels, b"le", control, account)?;
                     let (found, hash) =
                         lookup_group(&self.keys, &self.key_index, &key, control, account)?;
                     group = found;
@@ -394,7 +394,7 @@ impl Plan {
                 continue;
             }
             let mut key = AccountedVec::new(account, MemoryKind::Workspace);
-            binary_labels::append(&mut key, &row.labels, None, control, account)?;
+            label_sets::append(&mut key, &row.labels, None, control, account)?;
             self.record_native(position, key, control, account)?;
         }
         control.check()?;
@@ -452,7 +452,7 @@ impl Plan {
                 break;
             }
             if row.ordinal == sample.ordinal
-                && binary_labels::same(&row.labels, &sample.labels, control, account)?
+                && label_sets::same(&row.labels, &sample.labels, control, account)?
             {
                 return Ok(position);
             }
@@ -1009,7 +1009,7 @@ impl<'a> Step<'a> {
                 MemoryKind::Workspace,
                 control,
             )?;
-            crate::support::label_encoding::finalized(&result, control, account)?;
+            crate::model::label_encoding::finalized(&result, control, account)?;
         }
         Ok(result)
     }
@@ -1035,7 +1035,7 @@ impl<'a> Step<'a> {
                 self.parameters[self.quantile].unwrap(),
                 FloatTextStyle::OpenMetrics,
             );
-            return binary_labels::equal(
+            return label_sets::equal(
                 entry.labels.get_checked(destination, account, control)?,
                 text.as_bytes(),
                 control,
@@ -1498,7 +1498,7 @@ fn compare_stored(
         match (left.next(), right.next()) {
             (Some(left), Some(right)) => {
                 for (left, right) in [(&left.name, &right.name), (&left.value, &right.value)] {
-                    let order = binary_labels::compare(left, right, control, account)?;
+                    let order = label_sets::compare(left, right, control, account)?;
                     if !order.is_eq() {
                         return Ok(order);
                     }
@@ -1556,7 +1556,7 @@ mod tests {
                         let mut labels = OwnedLabels::new(&account, MemoryKind::Workspace);
                         labels.push(b"a", value, &account, MemoryKind::Workspace);
                         let mut key = AccountedVec::new(&account, MemoryKind::Workspace);
-                        binary_labels::append(&mut key, &labels, None, &control, &account).unwrap();
+                        label_sets::append(&mut key, &labels, None, &control, &account).unwrap();
                         assert_eq!(
                             label_hash::bytes(&key, &control, &account).unwrap(),
                             0x9c71_0b2e_3747_e3bd
@@ -1779,7 +1779,7 @@ mod tests {
                     MemoryKind::Workspace,
                 );
                 let mut key = AccountedVec::new(&account, MemoryKind::Workspace);
-                binary_labels::append(&mut key, &labels, None, &control, &account).unwrap();
+                label_sets::append(&mut key, &labels, None, &control, &account).unwrap();
                 keys.push(key);
             }
             let key = keys.last().map_or(b"".as_slice(), |key| &**key);

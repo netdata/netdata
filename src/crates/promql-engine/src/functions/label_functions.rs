@@ -50,7 +50,7 @@ pub(crate) fn string_literal_error(
     account: &QueryAccounting,
 ) -> Result<EvaluationError, EvaluationError> {
     Ok(EvaluationError::WrappedRuntime(
-        crate::functions::binary::labels::formatted(
+        crate::model::label_sets::formatted(
             format_args!(
                 "unexpected error: interface conversion: parser.Expr is *parser.ParenExpr, not *parser.StringLiteral"
             ),
@@ -224,7 +224,7 @@ impl<'a> LabelOperation<'a> {
                     &captures,
                     Some(&context),
                     control,
-                    |length| crate::support::label_encoding::field_length(length, control, account),
+                    |length| crate::model::label_encoding::field_length(length, control, account),
                 )?;
                 control.check()?;
                 (*destination, value)
@@ -243,7 +243,7 @@ impl<'a> LabelOperation<'a> {
                     length =
                         length.saturating_add(labels.get_checked(source, account, control)?.len());
                 }
-                crate::support::label_encoding::field_length(length, control, account)?;
+                crate::model::label_encoding::field_length(length, control, account)?;
                 let mut value = AccountedVec::with_capacity_in(length, Some(&context));
                 for (index, source) in sources.iter().enumerate() {
                     control.check()?;
@@ -258,11 +258,11 @@ impl<'a> LabelOperation<'a> {
             }
         };
         if !value.is_empty() {
-            crate::support::label_encoding::field_length(destination.len(), control, account)?;
+            crate::model::label_encoding::field_length(destination.len(), control, account)?;
         }
         labels.reset_checked(account, control)?;
         labels.set(destination, &value, account, MemoryKind::Workspace, control)?;
-        crate::support::label_encoding::finalized(labels, control, account)?;
+        crate::model::label_encoding::finalized(labels, control, account)?;
         Ok(self.targets_metric_name())
     }
 }
