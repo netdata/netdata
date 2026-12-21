@@ -11,7 +11,7 @@ fn descending_literal_sample(index: usize) -> crate::model::value::Sample {
 }
 
 #[test]
-fn literal_filter_reuses_completed_folds_with_fresh_final_reads() {
+fn literal_filters_on_rates_keep_matches_and_read_each_point_once() {
     fn constant(index: usize) -> crate::model::value::Sample {
         crate::model::value::Sample {
             value: crate::model::value::SampleValue::Float(5.0),
@@ -4430,7 +4430,7 @@ fn composed_float_map_join_avoids_repeated_all_row_reads() {
 }
 
 #[test]
-fn grouped_float_joins_reuse_completed_pairs_without_repeated_all_row_reads() {
+fn grouped_float_joins_keep_results_without_repeated_all_row_reads() {
     fn point<const BASE: u32, const STEP: u32>(index: usize) -> crate::model::value::Sample {
         crate::model::value::Sample {
             time_ms: (index as i64 + 1) * 1000,
@@ -6221,7 +6221,7 @@ fn grouped_selector_clocks_completion() {
 }
 
 #[test]
-fn grouped_fixed_map_clocks_failures() {
+fn value_mapped_grouped_clocks_failures() {
     for wrapper in ["round({child},1)", "-({child})"] {
         grouped_subquery_clocks_preserve_every_required_delivery_read_failure_case(
             "sum",
@@ -6237,7 +6237,7 @@ fn grouped_fixed_map_clocks_failures() {
 }
 
 #[test]
-fn grouped_fixed_map_clocks_completion() {
+fn value_mapped_grouped_clocks_completion() {
     for wrapper in ["round({child},1)", "+({child})", "-({child})"] {
         grouped_subquery_clocks_do_not_credit_truncated_endpoints_case("sum", false, Some(wrapper));
     }
@@ -6257,7 +6257,7 @@ fn grouped_fixed_map_clocks_completion() {
 }
 
 #[test]
-fn grouped_fixed_map_clocks_filtering() {
+fn value_mapped_grouped_clocks_filtering() {
     for page in [1, 17, 1024] {
         for ratio in [false, true] {
             for (template, empty) in [
@@ -6326,7 +6326,7 @@ fn grouped_fixed_map_clocks_filtering() {
 }
 
 #[test]
-fn grouped_fixed_map_clocks_results() {
+fn value_mapped_grouped_clocks_results() {
     // Pinned Go final-value results for direct 6/12 and quadratic-ratio 45/180.
     let cases: &[(&str, [u64; 4])] = &[
         (
@@ -8778,7 +8778,7 @@ fn mapped_completed_windows_preserve_actual_final_read_errors_and_cancellation()
 }
 
 #[test]
-fn computed_group_reuse_preserves_cold_final_and_next_clock_errors_before_sink_failure() {
+fn computed_groups_keep_first_and_next_clock_read_errors_before_sink_failure() {
     for expression in [
         "sum by(instance)(counter_total)/on() group_left sum(counter_total)",
         "time()-max by(instance)(timestamp(counter_total))",
@@ -11572,7 +11572,7 @@ fn range_helper_errors_follow_series_before_step_order() {
 }
 
 #[test]
-fn grouped_count_set_discovery_keeps_required_final_acquisitions() {
+fn grouped_count_and_reports_every_cursor_open_failure() {
     set_discovery_final_acquisitions_with_count(
         "count by(instance)(count_over_time(m_total[2s])) and on(instance) count by(instance)(n_total)",
         4,
@@ -11580,7 +11580,7 @@ fn grouped_count_set_discovery_keeps_required_final_acquisitions() {
 }
 
 #[test]
-fn grouped_count_set_discovery_native_results_and_cancellation() {
+fn grouped_count_and_native_results_and_cancellation() {
     let expression = "count by(instance)(count_over_time(counter_total[2s])) and on(instance) count by(instance)(counter_total)";
     let request = QueryRequest::Range {
         start_ms: 2000,
@@ -17274,7 +17274,7 @@ fn selection_preserves_forward_sum_conservation_with_bounded_workspace() {
 }
 
 #[test]
-fn nested_selection_reuses_ready_parameters_without_the_known_cardinality_factor() {
+fn nested_selection_reads_grow_below_the_known_cardinality_factor() {
     fn one(_: usize) -> crate::model::value::Sample {
         crate::model::value::Sample {
             time_ms: 1000,
@@ -19518,7 +19518,7 @@ fn selector_group_labels_borrow_only_direct_float_inputs() {
 }
 
 #[test]
-fn count_group_labels_borrow_completed_float_results_from_native_and_mixed_inputs() {
+fn count_over_time_group_sums_native_and_mixed_inputs() {
     fn sample<const KIND: u8>(index: usize) -> crate::model::value::Sample {
         let mut value = if KIND == 1 || KIND >= 2 && index.is_multiple_of(2) {
             native_range_sample(index)
@@ -19595,7 +19595,7 @@ fn count_group_labels_borrow_completed_float_results_from_native_and_mixed_input
 }
 
 #[test]
-fn selector_group_labels_resolve_multiple_keys_and_keep_full_label_fallbacks() {
+fn selector_sums_keep_multi_key_without_and_nameless_group_labels() {
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             for (source, full) in [

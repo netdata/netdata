@@ -462,7 +462,7 @@ mod tests {
     }
 
     #[test]
-    fn borrowed_group_hash_preserves_zero_empty_and_delimiter_identity() {
+    fn group_hash_preserves_zero_empty_and_delimiter_identity() {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();

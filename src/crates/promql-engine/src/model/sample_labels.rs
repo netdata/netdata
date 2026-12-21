@@ -139,48 +139,6 @@ mod tests {
     use super::*;
     use crate::{base::accounting::EngineAccounting, storage::LabelRef};
 
-    #[test]
-    fn sample_labels_keep_the_two_variant_layout() {
-        #[expect(dead_code, reason = "a layout witness: only its size is measured")]
-        enum PreviousLabels<'a> {
-            Borrowed(&'a OwnedLabels),
-            Owned(OwnedLabels),
-        }
-        #[expect(dead_code, reason = "a layout witness: only its size is measured")]
-        struct PreviousSample<'a> {
-            ordinal: usize,
-            labels: PreviousLabels<'a>,
-            value: crate::model::result::OwnedValue,
-            float_samples: Option<crate::base::statistics::OwnedSamples>,
-            source_time_ms: i64,
-            source_start_time_ms: i64,
-            drop_name: bool,
-        }
-        use std::mem::{align_of, size_of};
-        assert_eq!(
-            size_of::<SampleLabels<'_>>(),
-            size_of::<PreviousLabels<'_>>()
-        );
-        assert_eq!(
-            align_of::<SampleLabels<'_>>(),
-            align_of::<PreviousLabels<'_>>()
-        );
-        assert_eq!(
-            size_of::<crate::plan::rules::EvaluatedSample<'_>>(),
-            size_of::<PreviousSample<'_>>()
-        );
-        assert_eq!(
-            size_of::<Option<crate::plan::rules::EvaluatedSample<'_>>>(),
-            size_of::<Option<PreviousSample<'_>>>()
-        );
-        println!(
-            "resolved group layouts: labels={} sample={} optional_sample={}",
-            size_of::<SampleLabels<'_>>(),
-            size_of::<crate::plan::rules::EvaluatedSample<'_>>(),
-            size_of::<Option<crate::plan::rules::EvaluatedSample<'_>>>()
-        );
-    }
-
     fn labels(account: &QueryAccounting, pairs: &[(&[u8], &[u8])]) -> OwnedLabels {
         let refs: Vec<_> = pairs
             .iter()

@@ -1145,7 +1145,7 @@ fn ordered_literal_histograms_do_not_restart_for_every_group() {
 }
 
 #[test]
-fn nested_set_prefix_reuses_successful_operands() {
+fn nested_set_prefix_reads_stay_linear_in_the_row_count() {
     let mut reads = Vec::new();
     for page_size in [1, 17, 1024] {
         for count in [16, 32, 64] {
@@ -1162,7 +1162,7 @@ fn nested_set_prefix_reuses_successful_operands() {
 }
 
 #[test]
-fn nested_set_prefix_reuses_canonical_label_hashes() {
+fn nested_set_prefix_work_stays_linear_with_large_labels() {
     let mut work = Vec::new();
     for page_size in [1, 17, 1024] {
         let observations =
@@ -1442,7 +1442,7 @@ fn range_preparation_uniqueness_avoids_scanning_every_prior_hash() {
 }
 
 #[test]
-fn raw_float_average_reuses_validated_acquisition_without_extra_reads() {
+fn raw_float_average_reads_each_point_once_across_overlapping_windows() {
     let steps = 8;
     let mut measured = Vec::new();
     for page_size in [1, 17, 1024] {
@@ -1841,7 +1841,7 @@ fn instant_root_numeric_fold_avoids_a_second_complete_quantile_scan() {
 }
 
 #[test]
-fn instant_root_numeric_fold_reuses_absent_physical_series() {
+fn instant_root_numeric_fold_bounds_reads_of_the_dropped_native_series() {
     fn histogram(index: usize) -> crate::model::value::Sample {
         let mut sample = crate::testing::test_storage::counter(index);
         sample.value = crate::model::value::SampleValue::FloatHistogram(Default::default());
@@ -2060,7 +2060,7 @@ fn grouped_join_work(expression: &str, page_size: usize, reversed: bool) -> u64 
 }
 
 #[test]
-fn grouped_aggregate_joins_reuse_discovery_and_selected_contributors() {
+fn grouped_aggregate_joins_return_unit_ratios_under_a_work_ceiling() {
     let mut work = Vec::new();
     for operator in [
         "sum", "avg", "count", "min", "max", "group", "stdvar", "stddev",
@@ -2099,7 +2099,7 @@ fn grouped_aggregate_joins_reuse_discovery_and_selected_contributors() {
 }
 
 #[test]
-fn wrapped_group_joins_reuse_input_discovery_and_processed_pairs() {
+fn wrapped_group_joins_return_unit_ratios_under_a_work_ceiling() {
     let mut work = Vec::new();
     for operator in [
         "sum", "avg", "count", "min", "max", "group", "stdvar", "stddev",

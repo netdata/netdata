@@ -105,7 +105,7 @@ fn check_reference(
 }
 
 #[test]
-fn mapped_subqueries_complete_each_cold_clock_before_reuse() {
+fn mapped_subqueries_match_go_reference_and_open_each_source_once() {
     for page in [1, 17, 1024] {
         for inner in [1, 2, 4] {
             for body in [
@@ -168,7 +168,7 @@ fn mapped_subqueries_complete_each_cold_clock_before_reuse() {
 }
 
 #[test]
-fn fixed_scalar_subquery_windows_preserve_results_and_reuse_completed_values() {
+fn scalar_operand_subquery_windows_match_go_reference_with_special_values() {
     fn sparse(index: usize) -> crate::model::value::Sample {
         let value = match index {
             9 => f64::from_bits(crate::model::value::STALE_NAN_BITS),
@@ -289,7 +289,7 @@ fn fixed_scalar_windows_preserve_name_projection_and_native_fallback() {
 }
 
 #[test]
-fn grouped_subqueries_finish_each_cold_producer_before_reuse() {
+fn grouped_subqueries_return_exact_averages_for_many_sources() {
     for sources in [32, 128, 512] {
         let engine = Engine::default();
         let control = Control::default();
@@ -536,7 +536,7 @@ fn completed_windows_materialize_exact_nan_and_zero_bits_for_temporal_sort() {
 }
 
 #[test]
-fn computed_groups_reuse_final_cells_and_preserve_complete_fallback_results() {
+fn computed_groups_match_go_reference_across_pages_and_name_modes() {
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             for expression in [
@@ -627,7 +627,7 @@ fn dry_progress_preserves_sparse_stale_windows_and_annotations() {
 }
 
 #[test]
-fn root_timestamp_group_reuses_preparation_and_previous_final_selector_cells() {
+fn root_timestamp_group_returns_each_step_time_for_every_group() {
     for delayed in [false, true] {
         let engine = Engine::default();
         let control = Control::default();

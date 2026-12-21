@@ -1172,7 +1172,7 @@ mod tests {
     }
 
     #[test]
-    fn exceptional_mad_preserves_exact_nan_without_provider_backing() {
+    fn exceptional_mad_with_infinite_values_returns_exact_nan() {
         let account = EngineAccounting::default().query();
         let control = Control::default();
         let bounds = TimeBounds {

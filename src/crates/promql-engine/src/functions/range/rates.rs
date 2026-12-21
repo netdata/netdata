@@ -2266,7 +2266,7 @@ mod tests {
     }
 
     #[test]
-    fn uncertified_float_rate_windows_keep_chronological_reset_replay() {
+    fn float_rate_windows_return_exact_rate_and_increase_without_notes() {
         for page in [1, 17, 1024] {
             for kind in [RateKind::Rate, RateKind::Increase] {
                 for wider_start in [false, true] {
@@ -2637,7 +2637,7 @@ mod tests {
     }
 
     #[test]
-    fn instant_float_rate_counts_the_output_while_both_endpoints_are_borrowed() {
+    fn instant_float_rate_counts_the_output_and_both_held_endpoints() {
         for page in [1, 17, 1024] {
             for counter in [false, true] {
                 let account = EngineAccounting::default().query();

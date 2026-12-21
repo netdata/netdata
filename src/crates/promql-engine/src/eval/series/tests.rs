@@ -584,7 +584,7 @@ fn a_failed_replay_closes_only_its_reader_and_reports_the_error() {
 }
 
 #[test]
-fn borrowed_cursor_reuses_one_open_handle_across_clipped_pages_and_replay() {
+fn series_cursor_keeps_one_open_handle_across_page_sizes_and_replay() {
     use crate::testing::test_storage::GeneratedSeries;
     use std::sync::atomic::Ordering;
     let mut held = Vec::new();

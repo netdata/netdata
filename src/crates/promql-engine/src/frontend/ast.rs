@@ -390,7 +390,7 @@ mod checked_matcher_tests {
         }
     }
     #[test]
-    fn legacy_callback_interruption_is_not_negated_into_a_match() {
+    fn not_regex_interruption_is_not_negated_into_a_match() {
         let control = Control::default();
         let allocation: Box<crate::base::shared::Allocation<dyn CompiledMatcher>> = Box::new(
             crate::base::shared::Allocation::new(Legacy(control.cancellation.clone())),
