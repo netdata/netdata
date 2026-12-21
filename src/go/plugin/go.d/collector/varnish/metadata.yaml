@@ -158,6 +158,10 @@ modules:
             when: The previous error appears too, usually more often than this one.
             cause: An earlier `varnishstat` timed out and has not exited yet. Netdata does not run it again until it exits, which usually takes about a second.
             fix: Fix the cause of the previous error. If only this message repeats, find the command with `pgrep -a varnishstat` and stop it with `sudo kill` and its process ID.
+          - error: "run varnishstat: RunNDSudo: `ndsudo` varnishstat-stats --instanceName `path`: exit status 2 (stderr: invalid command parameters: varnishstat-stats: --instanceName `message`)"
+            when: The job collects from Varnish on the host and `instance_name` is not a plain name.
+            cause: "`instance_name` is a relative path, `.` or `..`, a path that does not exist or that the `netdata` user cannot search (`cannot be resolved`), or a working directory that `ndsudo` does not accept (`is not trusted`, followed by the directory and the reason). See `instance_name` for the rules."
+            fix: Set `instance_name` to the name of the instance or to the absolute path of its working directory. If the message says `is not trusted`, make the directory it names, and each directory above it, owned by root or by the Varnish user and not writable by the `netdata` user, for example with `sudo chown root:root dir` and `sudo chmod 755 dir`.
           - error: "run varnishstat: RunNDSudo: `ndsudo` varnishstat-stats --instanceName `name`: exit status 7 (stderr: ndsudo: failed to acquire root privileges (is the binary setuid-root?): `error`)"
             cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
             fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service.

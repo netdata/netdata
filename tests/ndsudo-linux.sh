@@ -385,7 +385,8 @@ if [[ "${EUID}" -eq 0 ]] && command -v setpriv >/dev/null 2>&1; then
     # and so does a long directory: only its end is shown
     long_dir="${root_fixtures}"
     for _ in 1 2 3 4 5; do long_dir="${long_dir}/$(printf 'd%.0s' {1..250})"; done
-    mkdir -p -m 0755 "${long_dir}"
+    # umask 022: mkdir -p creates the intermediate directories with the umask, not with -m
+    (umask 022 && mkdir -p "${long_dir}")
     mkdir -m 0777 "${long_dir}/writable"
     expect_exit 2 --message "/writable' is writable by the calling user" \
         varnishstat-stats --instanceName "${long_dir}/writable"
