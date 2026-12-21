@@ -24,34 +24,6 @@ pub(crate) fn window_value(
     }
 }
 
-// Interim: kept only so that the never-read progress fields keep their size until their own patch.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct Geometry {
-    first_end_ms: i64,
-    range_ms: i64,
-    buffer_ms: Option<i64>,
-    step_ms: i64,
-    data_bounds: [i64; 2],
-    statistics: bool,
-    reduce_delta: bool,
-}
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct Start {
-    target_ms: i64,
-    histograms_allocated: bool,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct Progress {
-    geometry: Geometry,
-    end_ms: i64,
-    last_time_ms: i64,
-    current_time_ms: Option<i64>,
-    histograms_allocated: bool,
-    start: Option<Start>,
-    pub(crate) sample_units: u64,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

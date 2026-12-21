@@ -48,7 +48,6 @@ pub(crate) struct RateOutput {
     pub(crate) value: Option<OwnedValue>,
     pub(crate) annotations: [Option<AnnotationKind>; 6],
     pub(crate) nonempty: bool,
-    pub(crate) progress: Option<crate::eval::matrix_reader::Progress>,
 }
 impl RateOutput {
     pub(crate) fn from_float(result: RateResult, nonempty: bool) -> Self {

@@ -702,7 +702,6 @@ fn interpolate_histogram(
 
 #[derive(Default)]
 struct Description {
-    progress: Option<crate::eval::matrix_reader::Progress>,
     count: u64,
     floats: bool,
     histograms: bool,
@@ -1161,7 +1160,6 @@ where
     ) -> Result<RateOutput, E> {
         let mut output = RateOutput {
             nonempty: description.count != 0,
-            progress: description.progress,
             ..RateOutput::default()
         };
         // Classification covers the complete acquired window, including distant neighbors.
@@ -1240,7 +1238,6 @@ mod tests {
         };
         // A completed-lane descriptor exercises the boundary without retaining its history.
         let description = Description {
-            progress: None,
             count: boundary + 4,
             floats: true,
             histograms: false,
