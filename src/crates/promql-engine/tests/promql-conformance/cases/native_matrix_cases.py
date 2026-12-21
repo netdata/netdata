@@ -33,6 +33,7 @@ def _unvisited_supplement():
         profiles=PROFILES,
         modes=MODES,
         context=None,
+        range_context=None,
         source=None,
         claim=None,
     ):
@@ -40,18 +41,22 @@ def _unvisited_supplement():
         for profile in profiles:
             for mode in modes:
                 ident = f"unvisited-supplement-{len(rows):04d}-{family}-{witness}-{profile}-{mode}"
-                request = {
-                    "id": ident,
-                    "query": query,
-                    "profile": profile,
-                    "mode": mode,
-                    "time_ms": 2000,
-                    "start_ms": 0,
-                    "end_ms": 2000,
-                    "step_ms": 1000,
-                    "lookback_ms": 1000,
-                    "subquery_step_ms": 500,
-                } | (context or {})
+                request = (
+                    {
+                        "id": ident,
+                        "query": query,
+                        "profile": profile,
+                        "mode": mode,
+                        "time_ms": 2000,
+                        "start_ms": 0,
+                        "end_ms": 2000,
+                        "step_ms": 1000,
+                        "lookback_ms": 1000,
+                        "subquery_step_ms": 500,
+                    }
+                    | (context or {})
+                    | ((range_context or {}) if mode == "range" else {})
+                )
                 rows.append(
                     {
                         "request": request,
@@ -478,7 +483,8 @@ def _unvisited_supplement():
                 )
     # What the widened window counts: the points strictly inside the original window and two
     # boundary points (a point at the end is replaced), none when nothing follows the window's start.
-    # `n @ 2` makes the query step-invariant, so a range query runs it once and counts it per step.
+    # `n @ 2` makes the query step-invariant, so a range query runs it once, at its start, and counts
+    # it per step. The range therefore starts at the instant time, where each named state is.
     half = [(t, float(t // 500), "float") for t in range(0, 3001, 500)]
     counted = (
         ("end-sample", [series({"__name__": "h", "job": "a"}, half), base[-1]], None),
@@ -501,6 +507,7 @@ def _unvisited_supplement():
     for modifier in ("anchored", "smoothed"):
         for fn in ("sum_over_time", "count_over_time"):
             for state, records, context in counted:
+                time = (context or {}).get("time_ms", 2000)
                 add(
                     "extended-count",
                     modifier + "-" + fn + "-" + state,
@@ -508,6 +515,7 @@ def _unvisited_supplement():
                     records,
                     profiles=("upstream-tests",),
                     context=context,
+                    range_context={"start_ms": time, "end_ms": time + 2000},
                     source=["promql/engine.go:2934", "promql/engine.go:4946"],
                     claim="The total counts the extended matrix: its boundary points and its interior.",
                 )
@@ -1360,7 +1368,7 @@ _INPUTS = {
     ),
     "unvisited-supplement": (
         1156,
-        "47dd11c3e69fff9ba72f677ebc291a66a4ba20cc2a255b11a1b5429dcc62c973",
+        "3ef727513bc5d0d39456605fa14b104859789296a6d0eb376656977d7a3e6bd0",
     ),
     "unvisited-phases": (
         336,
