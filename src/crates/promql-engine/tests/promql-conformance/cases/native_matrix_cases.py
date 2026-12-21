@@ -34,13 +34,15 @@ def _unvisited_supplement():
         modes=MODES,
         context=None,
         range_context=None,
+        range_witness=None,
         source=None,
         claim=None,
     ):
         ids = []
         for profile in profiles:
             for mode in modes:
-                ident = f"unvisited-supplement-{len(rows):04d}-{family}-{witness}-{profile}-{mode}"
+                named = range_witness if mode == "range" and range_witness else witness
+                ident = f"unvisited-supplement-{len(rows):04d}-{family}-{named}-{profile}-{mode}"
                 request = (
                     {
                         "id": ident,
@@ -86,9 +88,9 @@ def _unvisited_supplement():
     def selection(metric):
         return {"set_error": metric + " selection fault"}
 
-    def iteration(metric):
+    def iteration(metric, at=2000):
         return {
-            "next_times": [2000],
+            "next_times": [at],
             "message": metric + " iterator fault",
         }
 
@@ -520,7 +522,9 @@ def _unvisited_supplement():
                     claim="The total counts the extended matrix: its boundary points and its interior.",
                 )
     # A parenthesized matrix or subquery stays parenthesized inside a parameter, so the call has no
-    # matrix argument: its arguments run in source order, the first failure wins.
+    # matrix argument: its arguments run in source order, the first failure wins. A parenthesized raw
+    # matrix in a range query fails with "cannot do range evaluation" before any fault; the ids say so.
+    raw_matrices = ("predict-generic-offset", "smoothing-generic-swapped")
     for name, call, profiles in (
         ("predict-generic-subquery", "predict_linear(((m+1)[2s:500ms]),scalar(q))", PROFILES),
         ("predict-generic-bare-subquery", "predict_linear((m[1s:500ms]),scalar(q))", PROFILES),
@@ -534,9 +538,11 @@ def _unvisited_supplement():
         ("smoothing-generic-bare-subquery", "double_exponential_smoothing((m[1s:500ms]),scalar(q),scalar(r))",
          ("upstream-tests",)),
     ):
+        # With offset 1s the window at 2 s is (-1 s, 1 s]: a fault at 2 s would never be read.
+        matrix_fault = iteration("m", 1000) if "offset" in call else iteration("m")
         injected = [
             ("both-selections", {"m": selection("m"), "q": selection("q")}),
-            ("matrix-iterator-q-selection", {"m": iteration("m"), "q": selection("q")}),
+            ("matrix-iterator-q-selection", {"m": matrix_fault, "q": selection("q")}),
         ]
         if call.startswith("double"):
             injected += [
@@ -551,6 +557,7 @@ def _unvisited_supplement():
                 base,
                 faults,
                 profiles=profiles,
+                range_witness=name + "-" + fault_name + "-cannot-range-evaluate" if name in raw_matrices else None,
                 source=["promql/engine.go:2184", "promql/engine.go:2229", "promql/engine.go:1458"],
                 claim="A call without a matrix argument evaluates its arguments left to right.",
             )
@@ -1403,7 +1410,7 @@ _INPUTS = {
     ),
     "unvisited-supplement": (
         1220,
-        "9563af9a38aa28bbed6099fa4d571006be24261e26e479dcdff514e08586f61e",
+        "e5bf8b72b9559df530a482e363b28013b75241d693be039212c268875f0e4216",
     ),
     "unvisited-phases": (
         336,
