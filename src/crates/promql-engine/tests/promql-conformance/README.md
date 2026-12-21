@@ -556,7 +556,7 @@ The topic notes describe one engine change each:
 
 | Note | Engine change |
 |---|---|
-| `CONTROL_POLLING.md` | The C control-state exports read the clock once for each check. |
+| `CONTROL_POLLING.md` | The C control-state exports read the clock once for each check; the evaluator's control checks and their deadline clock budget. |
 | `COUNT_GROUP_LABELS.md` | A direct `count` aggregate reuses the labels of its groups. |
 | `COUNT_SET_DISCOVERY.md` | Grouped counts on both sides of a set operator reuse a completed discovery. |
 | `INTERMEDIATE_REUSE.md` | Completed intermediate values are kept in storage that the provider owns. |
