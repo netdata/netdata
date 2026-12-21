@@ -1,4 +1,6 @@
-/* Generated paged inputs; deadline-enabled label comparison workload. */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Series with 17 labels each from a custom selection callback; every label is checked in the result. With
+ * long values (width) and operations 1-3 it is a workload of label-matching joins over long labels. */
 #define main retained_embedding_main
 #include "c_embedding.c"
 #undef main

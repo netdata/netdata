@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Generated counters exercise sparse and overlapping range windows. */
+/* Range queries over one generated counter: the selector itself (operation 0), range windows, a ratio and a
+ * subquery over them. */
 #define main retained_embedding_main
 #include "c_embedding.c"
 #undef main

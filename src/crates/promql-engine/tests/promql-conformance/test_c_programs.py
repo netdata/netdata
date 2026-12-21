@@ -74,8 +74,8 @@ PROGRAMS = [
             symptom=assertion("first == second && first_samples == second_samples")),
     Program("single_reset", summary="single_reset"),
     # Measurements: one run with small arguments checks their assertions. Nothing judges the numbers they print.
-    Program("label_comparison", ("8", "16", "0", "0", "1", "17")),
-    Program("matrix_page_reuse", ("1025", "17", "1", "0", "1", "0")),
+    Program("many_label_series", ("8", "16", "0", "0", "1", "17")),
+    Program("counter_range_query", ("1025", "17", "1", "0", "1", "0")),
     Program("control_poll", ("1", "100000")),
     Program("output_label_capacity", ("4", "16", "query")),
     Program("adapter_page_cost", ("1025", "17", "sum_over_time", "1", "2"),
