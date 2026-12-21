@@ -166,12 +166,31 @@ pub(crate) struct Cursor<'a> {
     owner: Owner<'a>,
     point: ValidatedPoint,
     borrowed: MemoryLease,
-    // State of the page-cursor (`SampleCursor`) view only; the `VectorCursor` methods do not read it.
-    #[cfg(any(test, feature = "fixtures"))]
+    // State of the page-cursor (`SampleCursor`) view only; the `VectorCursor` methods do not read it. The
+    // fields stay in every build so that the reader has one size, which its accounting charges.
+    #[cfg_attr(
+        not(any(test, feature = "fixtures")),
+        expect(
+            dead_code,
+            reason = "read by the page-cursor view of tests and helper programs"
+        )
+    )]
     bounds: TimeBounds,
-    #[cfg(any(test, feature = "fixtures"))]
+    #[cfg_attr(
+        not(any(test, feature = "fixtures")),
+        expect(
+            dead_code,
+            reason = "read by the page-cursor view of tests and helper programs"
+        )
+    )]
     to: Option<i64>,
-    #[cfg(any(test, feature = "fixtures"))]
+    #[cfg_attr(
+        not(any(test, feature = "fixtures")),
+        expect(
+            dead_code,
+            reason = "read by the page-cursor view of tests and helper programs"
+        )
+    )]
     replay: bool,
 }
 
@@ -559,11 +578,8 @@ impl Series<'_> {
             owner,
             point: ValidatedPoint::default(),
             borrowed: provider.account.hold(MemoryKind::BorrowedView, 0),
-            #[cfg(any(test, feature = "fixtures"))]
             bounds: time,
-            #[cfg(any(test, feature = "fixtures"))]
             to: None,
-            #[cfg(any(test, feature = "fixtures"))]
             replay: false,
         })
     }
