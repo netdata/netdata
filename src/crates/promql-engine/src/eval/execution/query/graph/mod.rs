@@ -2124,7 +2124,6 @@ impl HistogramState {
             end_ms: scope_end(run),
             step_ms: run.plan.schedule.step_ms,
             lookback_ms: compiled.options.lookback_ms,
-            start_timestamps: compiled.options.start_timestamps,
             delayed_name_removal: compiled.options.delayed_name_removal,
         };
         let plan = self.plan.as_ref().expect("initialized histogram plan");

@@ -241,7 +241,6 @@ impl BinaryState {
             end_ms: scope_end(run),
             step_ms: run.plan.schedule.step_ms,
             lookback_ms: run.compiled.options.lookback_ms,
-            start_timestamps: run.compiled.options.start_timestamps,
             delayed_name_removal: run.compiled.options.delayed_name_removal,
         };
         let mut step = crate::functions::binary::vector_matching::Step::new(

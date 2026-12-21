@@ -446,7 +446,6 @@ pub struct SamplePage<'a> {
 
 #[derive(Clone, Copy, Debug)]
 pub enum PageSamples<'a> {
-    Views(&'a [SampleRef<'a>]),
     Samples(&'a [Sample]),
     Adapted(AdaptedPage<'a>),
 }
@@ -476,7 +475,6 @@ impl<'a> PageSamples<'a> {
 
     pub fn len(self) -> usize {
         match self {
-            Self::Views(samples) => samples.len(),
             Self::Samples(samples) => samples.len(),
             Self::Adapted(page) => page.samples.len(),
         }
@@ -488,7 +486,6 @@ impl<'a> PageSamples<'a> {
 
     pub fn sample(self, index: usize) -> SampleRef<'a> {
         match self {
-            Self::Views(samples) => samples[index],
             Self::Samples(samples) => samples[index].as_ref(),
             Self::Adapted(page) => page.samples.sample(index),
         }
@@ -1345,7 +1342,6 @@ pub(crate) fn page_bytes(
     let header_bytes = samples
         .len()
         .checked_mul(match samples {
-            PageSamples::Views(_) => size_of::<SampleRef<'_>>(),
             PageSamples::Samples(_) => size_of::<Sample>(),
             PageSamples::Adapted(_) => unreachable!("already observed foreign page"),
         })
@@ -1353,7 +1349,6 @@ pub(crate) fn page_bytes(
     borrow.resize(header_bytes as u64);
     let mut ranges = crate::base::accounting::AccountedVec::new(account, MemoryKind::Workspace);
     match samples {
-        PageSamples::Views(samples) => expose(&mut ranges, Some(samples))?,
         PageSamples::Samples(samples) => expose(&mut ranges, Some(samples))?,
         PageSamples::Adapted(_) => unreachable!("already observed foreign page"),
     }
@@ -1751,10 +1746,7 @@ mod tests {
         account.snapshot().assert_memory_released();
     }
     use super::*;
-    use crate::{
-        base::accounting::EngineAccounting,
-        histogram::{FloatHistogramRef, Span},
-    };
+    use crate::base::accounting::EngineAccounting;
 
     #[test]
     fn accounted_page_cursor_resumes_forward_after_a_replay() {
@@ -2283,51 +2275,31 @@ mod tests {
         engine.accounting.snapshot().assert_memory_released();
     }
     #[test]
-    fn shared_and_overlapping_page_slices_are_exposed_once() {
-        let bounds = [1.0, 2.0, 3.0, 4.0];
-        let buckets = [6.0, 7.0];
-        let spans = [Span {
-            offset: 0,
-            length: 2,
-        }];
-        let histogram = FloatHistogramRef {
-            reset_hint: 0,
-            schema: -53,
-            zero_threshold: 0.0,
-            zero_count: 0.0,
-            count: 13.0,
-            sum: 20.0,
-            positive_spans: Some(&spans),
-            negative_spans: None,
-            positive_buckets: Some(&buckets),
-            negative_buckets: None,
-            custom_values: Some(&bounds[..3]),
+    fn shared_page_slices_are_exposed_once() {
+        use crate::{
+            histogram::FloatHistogram,
+            model::value::{Sample, SampleValue},
         };
-        let views = [
-            SampleRef {
-                time_ms: 0,
-                start_time_ms: 0,
-                value: SampleValueRef::FloatHistogram(histogram),
-            },
-            SampleRef {
-                time_ms: 1,
-                start_time_ms: 0,
-                value: SampleValueRef::FloatHistogram(FloatHistogramRef {
-                    custom_values: Some(&bounds[1..]),
-                    ..histogram
-                }),
-            },
-        ];
+        // Owned samples share custom bounds by reference; the page exposes them once.
+        let bounds: crate::histogram::HistogramBounds = vec![1.0, 2.0, 3.0].into();
+        let samples = [0, 1].map(|time_ms| Sample {
+            time_ms,
+            start_time_ms: 0,
+            value: SampleValue::FloatHistogram(FloatHistogram {
+                schema: -53,
+                count: 13.0,
+                sum: 20.0,
+                custom_values: Some(bounds.clone()),
+                ..FloatHistogram::default()
+            }),
+        });
         let engine = EngineAccounting::default();
         let account = engine.query();
         let mut borrow = account.hold(MemoryKind::BorrowedView, 0);
-        let bytes = page_bytes(PageSamples::Views(&views), &account, &mut borrow).unwrap();
+        let bytes = page_bytes(PageSamples::Samples(&samples), &account, &mut borrow).unwrap();
         assert_eq!(
             bytes,
-            size_of_val(&views) as u64
-                + size_of_val(&bounds) as u64
-                + size_of_val(&buckets) as u64
-                + size_of_val(&spans) as u64
+            size_of_val(&samples) as u64 + 3 * size_of::<f64>() as u64
         );
         assert_eq!(
             account.snapshot().memory[MemoryKind::Workspace as usize].current,

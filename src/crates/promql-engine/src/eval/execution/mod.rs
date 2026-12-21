@@ -714,7 +714,6 @@ impl CompiledQuery {
             end_ms: header.end_ms,
             step_ms: header.step_ms,
             lookback_ms: prepared.lookback_ms(self.options.lookback_ms),
-            start_timestamps: self.options.start_timestamps,
             delayed_name_removal: self.options.delayed_name_removal,
         }
     }

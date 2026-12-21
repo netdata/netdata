@@ -895,7 +895,6 @@ mod emission_tests {
             end_ms: 2000,
             step_ms: 1000,
             lookback_ms: 1,
-            start_timestamps: true,
             delayed_name_removal: false,
         }
     }

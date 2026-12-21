@@ -406,7 +406,6 @@ mod tests {
             end_ms: 1_850_000,
             step_ms: 300_000,
             lookback_ms: 240_000,
-            start_timestamps: false,
             delayed_name_removal: false,
         };
         for (query, expected) in [
@@ -557,7 +556,6 @@ mod tests {
                     end_ms,
                     step_ms: 1000,
                     lookback_ms: 2000,
-                    start_timestamps: false,
                     delayed_name_removal: false,
                 },
                 &prepared,
@@ -580,7 +578,6 @@ mod tests {
             end_ms: 5007,
             step_ms: 4000,
             lookback_ms: 500,
-            start_timestamps: false,
             delayed_name_removal: false,
         };
         for (query, start_ms, end_ms) in [

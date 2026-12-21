@@ -177,7 +177,6 @@ pub struct EvaluationOptions {
     pub end_ms: i64,
     pub step_ms: i64,
     pub lookback_ms: i64,
-    pub start_timestamps: bool,
     pub delayed_name_removal: bool,
 }
 

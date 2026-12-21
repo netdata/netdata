@@ -23,7 +23,6 @@ pub enum TokenKind {
     RIGHT_BRACE = 57362,
     RIGHT_BRACKET = 57363,
     RIGHT_PAREN = 57364,
-    SEMICOLON = 57365,
     SPACE = 57366,
     STRING = 57367,
     TIMES = 57368,
@@ -96,10 +95,6 @@ pub enum TokenKind {
     COUNTER_RESET = 57446,
     NOT_COUNTER_RESET = 57447,
     GAUGE_TYPE = 57448,
-    START_METRIC = 57451,
-    START_SERIES_DESCRIPTION = 57452,
-    START_EXPRESSION = 57453,
-    START_METRIC_SELECTOR = 57454,
 }
 
 impl TokenKind {
@@ -217,7 +212,6 @@ impl TokenKind {
             Self::COMMA => Some(","),
             Self::EQL => Some("="),
             Self::COLON => Some(":"),
-            Self::SEMICOLON => Some(";"),
             Self::BLANK => Some("_"),
             Self::TIMES => Some("x"),
             Self::SPACE => Some("<space>"),
@@ -300,7 +294,6 @@ impl TokenKind {
             Self::RIGHT_BRACE => "RIGHT_BRACE",
             Self::RIGHT_BRACKET => "RIGHT_BRACKET",
             Self::RIGHT_PAREN => "RIGHT_PAREN",
-            Self::SEMICOLON => "SEMICOLON",
             Self::SPACE => "SPACE",
             Self::STRING => "STRING",
             Self::TIMES => "TIMES",
@@ -373,10 +366,6 @@ impl TokenKind {
             Self::COUNTER_RESET => "COUNTER_RESET",
             Self::NOT_COUNTER_RESET => "NOT_COUNTER_RESET",
             Self::GAUGE_TYPE => "GAUGE_TYPE",
-            Self::START_METRIC => "START_METRIC",
-            Self::START_SERIES_DESCRIPTION => "START_SERIES_DESCRIPTION",
-            Self::START_EXPRESSION => "START_EXPRESSION",
-            Self::START_METRIC_SELECTOR => "START_METRIC_SELECTOR",
         }
     }
 }

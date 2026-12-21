@@ -183,8 +183,8 @@ def probes(task, shapes, callbacks, constants):
         "std::panic::UnwindSafe>() {}",
         "fn page_traits<T: std::fmt::Debug + Send + Sync + std::panic::RefUnwindSafe + std::panic::UnwindSafe>() {}",
         "fn narrow<'short, 'long: 'short>(page: PageSamples<'long>) -> PageSamples<'short> {",
-        " match page { PageSamples::Views(v) => PageSamples::Views(v), "
-        "PageSamples::Samples(v) => PageSamples::Samples(v), PageSamples::Adapted(v) => PageSamples::Adapted(v) }",
+        " match page { PageSamples::Samples(v) => PageSamples::Samples(v), "
+        "PageSamples::Adapted(v) => PageSamples::Adapted(v) }",
         "}",
         "fn narrow_adapted<'short, 'long: 'short>(page: AdaptedPage<'long>) -> AdaptedPage<'short> { page }",
         "fn narrow_page<'short, 'long: 'short>(page: SamplePage<'long>) -> SamplePage<'short> { page }",
@@ -197,7 +197,7 @@ def probes(task, shapes, callbacks, constants):
         "}",
         "fn main() {",
         " copy_traits::<PageSamples<'_>>(); copy_traits::<AdaptedPage<'_>>(); page_traits::<SamplePage<'_>>();",
-        " let samples = narrow(PageSamples::Views(&[])); assert!(samples.is_empty());",
+        " let samples = narrow(PageSamples::Samples(&[])); assert!(samples.is_empty());",
         " let _ = (narrow_adapted, narrow_page);",
     ]
     c = [

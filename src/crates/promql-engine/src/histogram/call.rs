@@ -1853,7 +1853,6 @@ mod tests {
             end_ms: 2000,
             step_ms: 1000,
             lookback_ms: 300000,
-            start_timestamps: false,
             delayed_name_removal: false,
         }
     }
