@@ -153,7 +153,7 @@ mod tests {
         let keys: Vec<_> = (0..193).map(|i| ((i * 37) % 13) as u64).collect();
         let mut expected: Vec<_> = (0..keys.len() as u64).collect();
         let trace = std::cell::RefCell::new(Vec::new());
-        crate::support::go_sort::sort_by(&mut expected, |left, right| {
+        crate::testing::helper_api::sort_by(&mut expected, |left, right| {
             trace.borrow_mut().push((*left, *right));
             keys[*left as usize].cmp(&keys[*right as usize])
         });

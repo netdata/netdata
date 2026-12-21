@@ -143,13 +143,3 @@ pub fn encoded_query_float_ref(mut value: FloatHistogramRef<'_>) -> Value {
     value.negative_spans = value.negative_spans.filter(|spans| !spans.is_empty());
     encoded_float_ref(value)
 }
-
-pub fn encoded_integer(value: &IntegerHistogram) -> Value {
-    json!({"reset_hint": value.reset_hint, "schema": value.schema,
-        "zero_threshold": format!("{:016x}", value.zero_threshold.to_bits()),
-        "zero_count": value.zero_count, "count": value.count, "sum": format!("{:016x}", value.sum.to_bits()),
-        "positive_spans": encoded_spans(value.positive_spans.as_deref()),
-        "negative_spans": encoded_spans(value.negative_spans.as_deref()),
-        "positive_buckets": value.positive_buckets, "negative_buckets": value.negative_buckets,
-        "custom_values": encoded_numbers(value.custom_values.as_deref())})
-}

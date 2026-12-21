@@ -112,13 +112,6 @@ pub fn result(id: &str, input: &[u8]) -> Result<Value, Box<dyn std::error::Error
                             .map(|name| bytes(name))
                             .collect::<Vec<_>>()
                     );
-                    let lookups = byte_list(&request["lookups"])?;
-                    expected["indices"] = json!(
-                        lookups
-                            .iter()
-                            .map(|name| regex.subexp_index(name).map_or(-1, |index| index as i64))
-                            .collect::<Vec<_>>()
-                    );
                     if matches!(mode, "find" | "label_replace") {
                         let first = regex.captures(&subject);
                         expected["match_string"] = json!(first.is_some());

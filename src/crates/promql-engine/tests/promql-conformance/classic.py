@@ -1,4 +1,5 @@
-"""Compare in-place classic kernels with independent Go helper sequences."""
+"""Compare almost.Equal with the Go original; the classic bucket sequences of the same capture are the inputs of
+classic_replay and classic_mutation, which run them through the engine's classic kernels."""
 import json
 from pathlib import Path
 import subprocess
@@ -75,8 +76,14 @@ def compare_outcomes(cases, output):
 
 
 def check(capture, binary, *, output):
-    """Replay a classic capture through the kernel helper; bit differences are reported apart from failures."""
-    cases, counts = load(capture)
+    """Replay the almost.Equal cases of a classic capture through the kernel helper.
+
+    Its classic-buckets steps are not replayed here: Go's BucketQuantile and BucketFraction have no single engine
+    counterpart. classic_replay runs every step through the engine's replay kernel from Go's state before it, and
+    classic_mutation every run of quantiles through its mutating kernel.
+    """
+    loaded, counts = load(capture)
+    cases = [row for row in loaded if row["mode"] == "almost-equal"]
     binary = Path(binary).resolve(strict=True)
     task = directory(tempfile.mkdtemp(prefix="classic-compare-", dir=output))
     inputs = [{key: row[key] for key in ("id", "mode", "request")} | {"borrowed": True} for row in cases]
@@ -89,7 +96,7 @@ def check(capture, binary, *, output):
         raise RuntimeError(f"classic candidate failed ({result.returncode}); evidence: {task}")
     report = compare_outcomes(cases, [json.loads(line) for line in result.stdout.splitlines()])
     report["source_counts"], report["declared_bit_differences"] = counts, []
-    for row in cases:
+    for row in loaded:
         if row["mode"] == "classic-buckets" and row["declared"] is not None:
             compare_value(
                 row["declared"]["value"],

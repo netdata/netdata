@@ -758,16 +758,6 @@ fn write_metric_name(
 #[cfg(feature = "fixtures")]
 pub mod fixture;
 
-pub(crate) fn write_position_suffix(
-    query: &[u8],
-    start: isize,
-    out: &mut impl Write,
-) -> fmt::Result {
-    render_position(
-        position(query, start, None, None).expect("uncontrolled position"),
-        out,
-    )
-}
 fn position(
     query: &[u8],
     start: isize,

@@ -10,24 +10,9 @@ use std::fmt;
 #[derive(Debug, Eq, PartialEq)]
 pub enum HistogramError {
     IncompatibleSchema,
-    CustomSource,
-    CustomTarget,
-    NonReducing { origin: i32, target: i32 },
     NegativeOffset { span: usize, offset: i32 },
     TooFewBuckets { have: usize },
     TooManyBuckets { need: usize, have: usize },
-}
-
-impl HistogramError {
-    pub fn is_data_error(&self) -> bool {
-        matches!(
-            self,
-            Self::IncompatibleSchema
-                | Self::NegativeOffset { .. }
-                | Self::TooFewBuckets { .. }
-                | Self::TooManyBuckets { .. }
-        )
-    }
 }
 
 impl fmt::Display for HistogramError {
@@ -35,16 +20,6 @@ impl fmt::Display for HistogramError {
         match self {
             Self::IncompatibleSchema => out.write_str(
                 "cannot apply this operation on histograms with a mix of exponential and custom bucket schemas",
-            ),
-            Self::CustomSource => {
-                out.write_str("cannot reduce resolution when there are custom buckets")
-            }
-            Self::CustomTarget => {
-                out.write_str("cannot reduce resolution to custom buckets schema")
-            }
-            Self::NonReducing { origin, target } => write!(
-                out,
-                "cannot reduce resolution from schema {origin} to {target}"
             ),
             Self::NegativeOffset { span, offset } => write!(
                 out,
@@ -235,16 +210,6 @@ fn reduce_float_layout(
         .into());
     }
     Ok((written_spans, written_buckets))
-}
-
-pub(crate) fn reduce_float_in_place(
-    spans: &mut Option<AccountedVec<Span>>,
-    buckets: &mut Option<AccountedVec<f64>>,
-    origin: i32,
-    target: i32,
-) -> Result<(), HistogramError> {
-    reduce_float_in_place_with(spans, buckets, origin, target, HistogramWork::default())
-        .map_err(HistogramEvaluationError::arithmetic)
 }
 
 pub(crate) fn reduce_float_in_place_with(

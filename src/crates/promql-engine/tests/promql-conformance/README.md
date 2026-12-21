@@ -254,6 +254,13 @@ Notes on some groups:
   [How answers are compared](#how-answers-are-compared)).
 - `generated_regex_tables` and `generated_histogram_bounds` compare the generated files under `src/` with what
   their generators make now. `refresh.py` writes them.
+- Some captures record Go functions that the engine does not have, because PromQL does not use them. The checks
+  do not replay these cases:
+  - `classic` compares only `almost.Equal`. `classic_replay` and `classic_mutation` replay the classic bucket
+    steps of its capture through the classic kernels of the engine.
+  - `histogram` does not replay the copies of integer histograms, or the targets that `ReduceResolution`
+    refuses.
+  - `regex_cases` does not compare `SubexpIndex`.
 
 ### Case lists
 

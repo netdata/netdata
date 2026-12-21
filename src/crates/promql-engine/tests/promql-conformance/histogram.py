@@ -8,12 +8,11 @@ from build import directory
 from histogram_reference import compare_declared, compare_value, fields, load
 from verdict import Verdict
 
+CUSTOM_BUCKETS_SCHEMA = -53
+
 BORROWED = {
     "float-copy",
     "float-copy-to",
-    "integer-copy",
-    "integer-copy-to",
-    "integer-to-float",
     "float-copy-to-schema",
     "float-iterator-set",
     "float-zero-bucket",
@@ -24,9 +23,26 @@ BORROWED = {
 }
 
 
+# The engine never copies an integer histogram: it converts one to float on read (`integer-to-float`).
+UNUSED_MODES = {"integer-copy", "integer-copy-to"}
+
+
+def engine_reduction(case):
+    """A resolution reduction the engine makes: to a coarser exponential schema, from an exponential one.
+
+    Go's ReduceResolution also rejects other targets; the engine never asks for them, so they are not replayed.
+    """
+    if case["mode"] != "float-reduce-resolution":
+        return True
+    schema, target = case["request"]["input"]["schema"], case["request"]["target_schema"]
+    return schema != CUSTOM_BUCKETS_SCHEMA and target != CUSTOM_BUCKETS_SCHEMA and target < schema
+
+
 def requests(data):
     inputs, expected = [], {}
     for case in data["cases"]:
+        if case["mode"] in UNUSED_MODES or not engine_reduction(case):
+            continue
         for borrowed in ([False, True] if case["mode"] in BORROWED else [False]):
             identity = case["id"] + (":borrowed" if borrowed else "")
             if identity in expected:

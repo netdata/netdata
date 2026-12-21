@@ -548,9 +548,33 @@ mod tests {
 
     #[test]
     fn unrepaired_quantiles_keep_complete_results_with_direct_probe_read_bounds() {
+        // Pinned Prometheus BucketQuantile value bits per length and quantile: the replay repairs nothing here.
+        let expected_values = [
+            [
+                0,
+                0x3fc3333333333334,
+                0x3ff8000000000000,
+                0x4000000000000000,
+                0x4000000000000000,
+            ],
+            [
+                0,
+                0x3ff8000000000000,
+                0x402e000000000000,
+                0x403c800000000000,
+                0x403d000000000000,
+            ],
+            [
+                0,
+                0x401999999999999a,
+                0x4050000000000000,
+                0x405e666666666666,
+                0x405fc00000000000,
+            ],
+        ];
         let mut measurements = Vec::new();
-        for length in [3usize, 30, 128] {
-            for q in [0.0, 0.05, 0.5, 0.95, 1.0] {
+        for (length, values) in [3usize, 30, 128].into_iter().zip(expected_values) {
+            for (q, value) in [0.0, 0.05, 0.5, 0.95, 1.0].into_iter().zip(values) {
                 let engine = EngineAccounting::default();
                 let account = engine.query();
                 let buckets: Vec<_> = (1..=length)
@@ -564,7 +588,14 @@ mod tests {
                         count: index as f64,
                     })
                     .collect();
-                let expected = crate::histogram::classic::bucket_quantile(q, &mut buckets.clone());
+                let expected = (
+                    value,
+                    false,
+                    false,
+                    f64::INFINITY.to_bits(),
+                    f64::NEG_INFINITY.to_bits(),
+                    0,
+                );
                 let mut bounds: Vec<_> = buckets
                     .iter()
                     .enumerate()
@@ -590,7 +621,7 @@ mod tests {
                         Action::Done(result) => break result,
                     }
                 };
-                assert_eq!(result_bits(&result.result), result_bits(&expected));
+                assert_eq!(result_bits(&result.result), expected);
                 assert_eq!(result.samples.units(), 1);
                 drop((result, replay));
                 assert_eq!(account.current_samples(), 0);
@@ -610,20 +641,39 @@ mod tests {
 
     #[test]
     fn repaired_and_coalesced_quantiles_retain_generic_prefix_replay() {
-        for (upper, counts) in [
-            (vec![1.0, 2.0, f64::INFINITY], vec![2.0, 1.0, 4.0]),
-            (vec![1.0, 2.0, f64::INFINITY], vec![2.0, 2.0 - 1e-13, 4.0]),
-            (vec![1.0, 1.0, 2.0, f64::INFINITY], vec![1.0, 1.0, 3.0, 4.0]),
-            (vec![1.0, 2.0, f64::INFINITY], vec![1.0, 3.0, 2.0]),
+        let (inf, neg_inf) = (f64::INFINITY.to_bits(), f64::NEG_INFINITY.to_bits());
+        // Expected (value, forced, fixed, min, max, decrease) bits of the pinned Prometheus BucketQuantile.
+        for (upper, counts, expected) in [
+            (
+                vec![1.0, 2.0, f64::INFINITY],
+                vec![2.0, 1.0, 4.0],
+                (
+                    2f64.to_bits(),
+                    true,
+                    false,
+                    2f64.to_bits(),
+                    2f64.to_bits(),
+                    1f64.to_bits(),
+                ),
+            ),
+            (
+                vec![1.0, 2.0, f64::INFINITY],
+                vec![2.0, 2.0 - 1e-13, 4.0],
+                (2f64.to_bits(), false, true, inf, neg_inf, 0),
+            ),
+            (
+                vec![1.0, 1.0, 2.0, f64::INFINITY],
+                vec![1.0, 1.0, 3.0, 4.0],
+                (2f64.to_bits(), false, false, inf, neg_inf, 0),
+            ),
+            (
+                vec![1.0, 2.0, f64::INFINITY],
+                vec![1.0, 3.0, 2.0],
+                (1.625f64.to_bits(), true, false, inf, inf, 1f64.to_bits()),
+            ),
         ] {
             let engine = EngineAccounting::default();
             let account = engine.query();
-            let mut original: Vec<_> = upper
-                .iter()
-                .zip(&counts)
-                .map(|(&upper_bound, &count)| ClassicBucket { upper_bound, count })
-                .collect();
-            let expected = crate::histogram::classic::bucket_quantile(0.75, &mut original);
             let mut bounds: Vec<_> = upper
                 .iter()
                 .enumerate()
@@ -644,7 +694,7 @@ mod tests {
                     Action::Done(result) => break result,
                 }
             };
-            assert_eq!(result_bits(&result.result), result_bits(&expected));
+            assert_eq!(result_bits(&result.result), expected);
             assert!(!replay.prepared);
             drop((replay, result));
             assert_eq!(account.current_samples(), 0);

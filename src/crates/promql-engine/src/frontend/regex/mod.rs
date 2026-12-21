@@ -214,13 +214,6 @@ impl GoRegex {
         &self.names
     }
 
-    pub fn subexp_index(&self, name: &[u8]) -> Option<usize> {
-        if name.is_empty() {
-            return None;
-        }
-        self.names.iter().position(|candidate| candidate == name)
-    }
-
     pub fn captures(&self, original: &[u8]) -> Option<Vec<Option<Range<usize>>>> {
         self.captures_in(original, None)
             .map(Buffer::into_unobserved)

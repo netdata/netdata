@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Native histogram kernels derive from Prometheus promql/{quantile,functions}.go; see NOTICE.
 use crate::base::accounting::QueryAccounting;
-use crate::frontend::quote;
 use crate::histogram::work::HistogramWork;
 use crate::histogram::{AllFloatBucketIterator, Bucket, CUSTOM_BUCKETS_SCHEMA, FloatHistogramRef};
 use crate::model::annotations::AnnotationKind;
@@ -54,14 +53,6 @@ impl NativeHistogramInfo {
         }
     }
 
-    pub fn identity(self) -> &'static str {
-        match self {
-            Self::QuantileNaNResult => "NativeHistogramQuantileNaNResultInfo",
-            Self::QuantileNaNSkew => "NativeHistogramQuantileNaNSkewInfo",
-            Self::FractionNaNs => "NativeHistogramFractionNaNsInfo",
-        }
-    }
-
     pub(crate) fn prefix(self) -> &'static str {
         match self {
             Self::QuantileNaNResult => {
@@ -74,22 +65,6 @@ impl NativeHistogramInfo {
                 "PromQL info: input to histogram_fraction has NaN observations, which are excluded from all fractions"
             }
         }
-    }
-
-    pub fn raw_message(self, metric_name: &[u8]) -> String {
-        let mut result = String::from(self.prefix());
-        if !metric_name.is_empty() {
-            result.push_str(" for metric name ");
-            result.push_str(&quote::bytes(metric_name));
-        }
-        result
-    }
-
-    pub fn formatted_message(self, metric_name: &[u8], query: &[u8], start: isize) -> String {
-        let mut result = self.raw_message(metric_name);
-        crate::model::annotations::write_position_suffix(query, start, &mut result)
-            .expect("string writer");
-        result
     }
 }
 

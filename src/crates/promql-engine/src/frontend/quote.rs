@@ -113,8 +113,3 @@ pub(crate) fn write_bytes(mut bytes: &[u8], out: &mut impl std::fmt::Write) -> s
     }
     out.write_char('"')
 }
-pub(crate) fn bytes(bytes: &[u8]) -> String {
-    let mut out = String::new();
-    write_bytes(bytes, &mut out).expect("string writer");
-    out
-}

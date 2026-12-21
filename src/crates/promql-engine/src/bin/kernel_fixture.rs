@@ -3,10 +3,9 @@
 use std::io::{self, BufRead, Write};
 
 use netdata_promql_engine::histogram::{
-    Bucket, ClassicBucket, FloatHistogram, HistogramArithmetic, HistogramError, IntegerHistogram,
-    bucket_bound, bucket_fraction, bucket_quantile, custom_bounds_match, histogram_avg,
-    histogram_count, histogram_fraction, histogram_quantile, histogram_stddev, histogram_stdvar,
-    histogram_sum,
+    Bucket, FloatHistogram, HistogramArithmetic, HistogramError, bucket_bound, custom_bounds_match,
+    histogram_avg, histogram_count, histogram_fraction, histogram_quantile, histogram_stddev,
+    histogram_stdvar, histogram_sum,
 };
 use netdata_promql_engine::support::numerical::{
     almost_equal, compensated_add, compensated_sub, exp, exp_dispatch, exp2, frexp, ldexp, log,
@@ -16,81 +15,15 @@ use netdata_promql_engine::support::numerical::{
     atan2, calendar_fixture, float_function_fixture, float_function_time_fixture,
     hyperbolic_dispatch, log1p,
 };
+use netdata_promql_engine::testing::helper_api::{
+    native_histogram_annotation, reduce_float_in_place,
+};
 use serde_json::{Value, json};
 
 pub mod fixture_codec;
 use fixture_codec::{
-    Error, array, decoded_bytes, encoded_bytes, encoded_float, encoded_integer, float, integer,
-    number,
+    Error, array, decoded_bytes, encoded_bytes, encoded_float, float, integer, number,
 };
-
-fn classic_buckets(input: &Value) -> Result<Option<Vec<ClassicBucket>>, Error> {
-    array(input, |bucket| {
-        Ok(ClassicBucket {
-            upper_bound: number(&bucket["upper_bound"])?,
-            count: number(&bucket["count"])?,
-        })
-    })
-}
-
-fn encoded_classic(input: Option<&[ClassicBucket]>) -> Value {
-    input.map_or(Value::Null, |buckets| {
-        json!(
-            buckets
-                .iter()
-                .map(|bucket| json!({
-                    "upper_bound": format!("{:016x}", bucket.upper_bound.to_bits()),
-                    "count": format!("{:016x}", bucket.count.to_bits()),
-                }))
-                .collect::<Vec<_>>()
-        )
-    })
-}
-
-fn classic_result(request: &Value) -> Result<Value, Error> {
-    let mut input = classic_buckets(&request["buckets"])?;
-    let mut steps = Vec::new();
-    for operation in request["operations"]
-        .as_array()
-        .ok_or("expected classic operations")?
-    {
-        let kind = operation["kind"]
-            .as_str()
-            .ok_or("missing classic operation")?;
-        let mut quantile = None;
-        let (left, right) = if kind == "quantile" {
-            (number(&operation["quantile"])?, 0.0)
-        } else if kind == "fraction" {
-            (number(&operation["lower"])?, number(&operation["upper"])?)
-        } else {
-            return Err("unknown classic operation".into());
-        };
-        let value = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let buckets = input.as_deref_mut().unwrap_or(&mut []);
-            if kind == "quantile" {
-                let result = bucket_quantile(left, buckets);
-                quantile = Some(json!({"forced_monotonicity": result.forced_monotonicity,
-                    "fixed_precision": result.fixed_precision, "min_bound": format!("{:016x}", result.min_bound.to_bits()),
-                    "max_bound": format!("{:016x}", result.max_bound.to_bits()),
-                    "max_decrease": format!("{:016x}", result.max_decrease.to_bits())}));
-                result.value
-            } else {
-                bucket_fraction(left, right, buckets)
-            }
-        }));
-        let result = value.as_ref().ok().map(|value| {
-            let reciprocal = 1.0 / value;
-            json!({"value": format!("{:016x}", value.to_bits()),
-                "reciprocal": format!("{:016x}", reciprocal.to_bits()),
-                "negative_reciprocal_infinite": reciprocal == f64::NEG_INFINITY,
-                "positive_reciprocal_infinite": reciprocal == f64::INFINITY,
-                "less_than_positive_infinity": *value < f64::INFINITY, "quantile": quantile})
-        });
-        steps.push(json!({"panicked": value.is_err(), "result": result,
-            "input_after": encoded_classic(input.as_deref())}));
-    }
-    Ok(json!({"steps": steps}))
-}
 
 fn encoded_bucket(bucket: Bucket) -> Value {
     json!({"lower": format!("{:016x}", bucket.lower.to_bits()),
@@ -236,7 +169,8 @@ fn arithmetic_checkpoint(
         "counter_reset_collision": flags.counter_reset_collision,
         "nhcb_bounds_reconciled": flags.nhcb_bounds_reconciled,
         "error": outcome.as_ref().err().map_or_else(String::new, ToString::to_string),
-        "histogram_error": outcome.as_ref().err().is_some_and(|error| error.is_data_error())})
+        // Every error of the engine's histogram kernels is a Go histogram.Error.
+        "histogram_error": outcome.is_err()})
 }
 
 fn arithmetic_result(operation: &Value) -> Result<Value, Error> {
@@ -337,7 +271,6 @@ fn result(input: &Value) -> Result<Value, Error> {
                 netdata_promql_engine::ratio_sampler_fixture(hash, number(&request["ratio"])?);
             json!({"offset": format!("{:016x}", offset.to_bits()), "selected": selected})
         }
-        "classic-buckets" => classic_result(request)?,
         "classic-replay" => netdata_promql_engine::classic_replay_fixture(request),
         "classic-mutating-replay" => netdata_promql_engine::classic_mutation_fixture(request),
         "almost-equal" => json!(almost_equal(
@@ -384,9 +317,11 @@ fn result(input: &Value) -> Result<Value, Error> {
             request["position"]["end"]
                 .as_i64()
                 .ok_or("invalid annotation end")?;
-            let annotations = result.info.map(|info| json!([{"identity": info.identity(), "severity": "info",
-                "raw": encoded_bytes(info.raw_message(&metric).as_bytes()),
-                "formatted": encoded_bytes(info.formatted_message(&metric, &query, start).as_bytes())}]));
+            let annotations = result.info.map(|info| {
+                let (raw, formatted) = native_histogram_annotation(info, &metric, &query, start);
+                json!([{"identity": info.identity(), "severity": "info", "raw": encoded_bytes(&raw),
+                    "formatted": encoded_bytes(&formatted)}])
+            });
             let reciprocal = 1.0 / result.value;
             json!({"value": format!("{:016x}", result.value.to_bits()), "input_after": encoded_float(&histogram),
                 "annotations": annotations, "reciprocal": format!("{:016x}", reciprocal.to_bits()),
@@ -663,9 +598,26 @@ fn result(input: &Value) -> Result<Value, Error> {
                 .as_i64()
                 .ok_or("invalid target schema")?
                 .try_into()?;
-            let error = value.reduce_resolution(target).err();
+            // The arithmetic's route: positive then negative layout, then the schema; the harness sends only
+            // reductions to a coarser exponential schema, the only ones the engine makes.
+            let error = reduce_float_in_place(
+                &mut value.positive_spans,
+                &mut value.positive_buckets,
+                value.schema,
+                target,
+            )
+            .and_then(|()| {
+                reduce_float_in_place(
+                    &mut value.negative_spans,
+                    &mut value.negative_buckets,
+                    value.schema,
+                    target,
+                )
+            })
+            .map(|()| value.schema = target)
+            .err();
             json!({"result": encoded_float(&value), "error": error.as_ref().map_or_else(String::new, ToString::to_string),
-                "histogram_error": error.as_ref().is_some_and(|error| error.is_data_error())})
+                "histogram_error": error.is_some()})
         }
         "float-mul" | "float-div" => {
             let mut value = float(&request["input"])?;
@@ -697,26 +649,6 @@ fn result(input: &Value) -> Result<Value, Error> {
             }
             encoded_float(&destination)
         }
-        "integer-copy" | "integer-copy-to" => {
-            let value = integer(&request["input"])?;
-            let mut destination = if request["destination"].is_null() {
-                IntegerHistogram::default()
-            } else {
-                integer(&request["destination"])?
-            };
-            if mode == "integer-copy" {
-                destination = if borrowed {
-                    value.as_ref().to_owned()
-                } else {
-                    value.copy()
-                };
-            } else if borrowed {
-                value.as_ref().copy_to(&mut destination);
-            } else {
-                value.copy_to(&mut destination);
-            }
-            encoded_integer(&destination)
-        }
         "integer-to-float" => {
             let value = integer(&request["input"])?;
             let mut destination = if request["destination"].is_null() {
@@ -724,11 +656,7 @@ fn result(input: &Value) -> Result<Value, Error> {
             } else {
                 float(&request["destination"])?
             };
-            if borrowed {
-                value.as_ref().to_float_into(&mut destination);
-            } else {
-                value.to_float_into(&mut destination);
-            }
+            value.as_ref().to_float_into(&mut destination);
             encoded_float(&destination)
         }
         "compensated-add" | "compensated-sub" => {

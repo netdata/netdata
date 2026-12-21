@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Sorting derives from Go 1.27.1 sort/{sort,zsortinterface}.go; see NOTICE.
 use crate::support::go_sort_program::{Operation, Program, physical_index};
-use std::{cmp::Ordering, convert::Infallible};
-
-pub(crate) fn sort_by<T, F: Fn(&T, &T) -> Ordering>(data: &mut [T], compare: F) {
-    sort_by_with(data, compare, || Ok::<_, Infallible>(())).unwrap_or_else(|error| match error {});
-}
+use std::cmp::Ordering;
 
 pub(crate) fn sort_by_with<T, E>(
     data: &mut [T],
@@ -58,7 +54,7 @@ pub fn fixture(bounds: Vec<u64>) -> serde_json::Value {
 
     let mut items: Vec<_> = bounds.into_iter().zip(0usize..).collect();
     let (comparisons, trace) = (Cell::new(0u64), Cell::new(14695981039346656037u64));
-    sort_by(&mut items, |a, b| {
+    crate::testing::helper_api::sort_by(&mut items, |a, b| {
         comparisons.set(comparisons.get() + 1);
         let mut hash = trace.get();
         for ordinal in [a.1, b.1] {

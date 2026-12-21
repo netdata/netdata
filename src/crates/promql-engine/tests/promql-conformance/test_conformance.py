@@ -100,7 +100,7 @@ GROUPS = [
           capture=lambda run: module("histogram_annotations").capture(run.modcache, output=run.output)),
 
     # Value kernels, compared one function at a time.
-    kernel("histogram", "histogram_capture", cases=6440),
+    kernel("histogram", "histogram_capture", cases=6410),
     kernel("trim", "trim_capture", cases=1661),
     kernel("histogram_functions", "histogram_functions_capture", cases=7611),
     kernel("histogram_statistics", "histogram_statistics_capture", cases=1270),
@@ -110,7 +110,7 @@ GROUPS = [
           check=lambda run: module("numerical").check(run.captured("numerical"), run.helper("kernel"),
                                                       output=run.output),
           uses=("numerical",), strict_bits=True, needs=REFERENCES),
-    kernel("classic", "classic_capture", cases=4176),
+    kernel("classic", "classic_capture", cases=2602),
     Group("classic_mutation", cases=690,
           check=lambda run: module("classic_mutation").check(run.captured("classic"), run.helper("kernel"),
                                                              output=run.output),

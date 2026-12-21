@@ -11,7 +11,7 @@ mod equality;
 pub(crate) mod functions;
 pub(crate) mod instant_statistics;
 pub(crate) mod iterator;
-mod layout;
+pub(crate) mod layout;
 pub(crate) mod stats;
 pub(crate) mod text;
 mod trim;
@@ -19,9 +19,7 @@ pub(crate) mod work;
 
 pub use crate::histogram::arithmetic::HistogramArithmetic;
 pub use crate::histogram::bounds::bucket_bound;
-pub use crate::histogram::classic::{
-    BucketQuantileResult, ClassicBucket, bucket_fraction, bucket_quantile,
-};
+pub use crate::histogram::classic::{BucketQuantileResult, ClassicBucket};
 pub use crate::histogram::counter::{ZeroCount, custom_bounds_match};
 pub use crate::histogram::functions::{
     HistogramFunctionResult, NativeHistogramInfo, histogram_avg, histogram_count,
@@ -31,9 +29,7 @@ pub use crate::histogram::iterator::{
     AllFloatBucketIterator, Bucket, FloatBucketIterator, ReverseFloatBucketIterator,
 };
 pub use crate::histogram::layout::HistogramError;
-use crate::histogram::layout::{
-    compact_float, compact_float_pair_with, reduce_float_copy_with, reduce_float_in_place,
-};
+use crate::histogram::layout::{compact_float, compact_float_pair_with, reduce_float_copy_with};
 use crate::histogram::work::{HistogramEvaluationError, HistogramWork};
 use crate::storage::Interrupted;
 use crate::support::numerical::{source_div, source_mul};
@@ -257,14 +253,6 @@ impl<T: Copy> CopyBuffer<T> for AccountedVec<T> {
         AccountedVec::extend_from_slice(self, source);
     }
 }
-fn overwrite<T: Copy, B: CopyBuffer<T>>(
-    destination: &mut Option<B>,
-    source: Option<&[T]>,
-    context: Option<&AllocationContext>,
-) {
-    overwrite_with(destination, source, context, HistogramWork::default())
-        .expect("inert histogram work");
-}
 fn overwrite_with<T: Copy, B: CopyBuffer<T>>(
     destination: &mut Option<B>,
     source: Option<&[T]>,
@@ -421,35 +409,6 @@ impl FloatHistogram {
             return self.copy();
         }
         self.as_ref().copy_to_schema(target)
-    }
-
-    pub fn reduce_resolution(&mut self, target: i32) -> Result<(), HistogramError> {
-        if self.uses_custom_buckets() {
-            return Err(HistogramError::CustomSource);
-        }
-        if target == CUSTOM_BUCKETS_SCHEMA {
-            return Err(HistogramError::CustomTarget);
-        }
-        if target >= self.schema {
-            return Err(HistogramError::NonReducing {
-                origin: self.schema,
-                target,
-            });
-        }
-        reduce_float_in_place(
-            &mut self.positive_spans,
-            &mut self.positive_buckets,
-            self.schema,
-            target,
-        )?;
-        reduce_float_in_place(
-            &mut self.negative_spans,
-            &mut self.negative_buckets,
-            self.schema,
-            target,
-        )?;
-        self.schema = target;
-        Ok(())
     }
 
     /// Copy only the fields that upstream uses for this schema.
@@ -860,30 +819,6 @@ impl IntegerHistogram {
             custom_values: self.custom_values.as_deref(),
         }
     }
-
-    pub fn copy(&self) -> Self {
-        let mut result = Self::default();
-        self.copy_to(&mut result);
-        result
-    }
-
-    pub fn copy_to(&self, destination: &mut Self) {
-        self.as_ref().copy_fields_to(destination);
-        destination.custom_values = if self.schema == CUSTOM_BUCKETS_SCHEMA {
-            self.custom_values.clone()
-        } else {
-            None
-        };
-    }
-
-    pub fn to_float_into(&self, destination: &mut FloatHistogram) {
-        self.as_ref().convert_fields_to(destination, None);
-        destination.custom_values = if self.schema == CUSTOM_BUCKETS_SCHEMA {
-            self.custom_values.clone().map(Into::into)
-        } else {
-            None
-        };
-    }
 }
 
 fn decode_deltas(
@@ -911,57 +846,6 @@ fn decode_deltas(
 }
 
 impl IntegerHistogramRef<'_> {
-    fn copy_fields_to(self, destination: &mut IntegerHistogram) {
-        destination.reset_hint = self.reset_hint;
-        destination.schema = self.schema;
-        destination.count = self.count;
-        destination.sum = self.sum;
-        if self.schema == CUSTOM_BUCKETS_SCHEMA {
-            destination.zero_threshold = 0.0;
-            destination.zero_count = 0;
-            clear_if_present(&mut destination.negative_spans);
-            clear_if_present(&mut destination.negative_buckets);
-        } else {
-            destination.zero_threshold = self.zero_threshold;
-            destination.zero_count = self.zero_count;
-            overwrite(&mut destination.negative_spans, self.negative_spans, None);
-            overwrite(
-                &mut destination.negative_buckets,
-                self.negative_buckets,
-                None,
-            );
-        }
-        overwrite(&mut destination.positive_spans, self.positive_spans, None);
-        overwrite(
-            &mut destination.positive_buckets,
-            self.positive_buckets,
-            None,
-        );
-    }
-
-    pub fn copy_to(self, destination: &mut IntegerHistogram) {
-        self.copy_fields_to(destination);
-        destination.custom_values = if self.schema == CUSTOM_BUCKETS_SCHEMA {
-            self.custom_values.map(Arc::from)
-        } else {
-            None
-        };
-    }
-
-    pub fn to_owned(self) -> IntegerHistogram {
-        let mut result = IntegerHistogram::default();
-        self.copy_to(&mut result);
-        result
-    }
-
-    fn convert_fields_to(
-        self,
-        destination: &mut FloatHistogram,
-        context: Option<&AllocationContext>,
-    ) {
-        self.convert_fields_to_with(destination, context, HistogramWork::default())
-            .expect("inert histogram work");
-    }
     fn convert_fields_to_with(
         self,
         destination: &mut FloatHistogram,
@@ -1326,10 +1210,15 @@ mod tests {
             positive_buckets: Some(vec![3.0].into()),
             ..FloatHistogram::default()
         };
-        let result =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| value.reduce_resolution(-1)));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::testing::helper_api::reduce_float_in_place(
+                &mut value.positive_spans,
+                &mut value.positive_buckets,
+                value.schema,
+                -1,
+            )
+        }));
         assert!(result.is_err());
-        assert_eq!(value.schema, i32::MAX);
         assert_eq!(
             value.positive_spans.as_deref(),
             Some(
@@ -1376,31 +1265,11 @@ mod tests {
             copied.positive_buckets.as_ref().unwrap()[0].to_bits(),
             (-0.0f64).to_bits()
         );
-
-        let mut source = IntegerHistogram {
-            schema: CUSTOM_BUCKETS_SCHEMA,
-            positive_spans: Some(vec![Span {
-                offset: 0,
-                length: 1,
-            }]),
-            positive_buckets: Some(vec![3]),
-            custom_values: Some(Arc::from([2.0])),
-            ..IntegerHistogram::default()
-        };
-        let copied = source.copy();
-        assert!(Arc::ptr_eq(
-            source.custom_values.as_ref().unwrap(),
-            copied.custom_values.as_ref().unwrap()
-        ));
-        source.positive_spans.as_mut().unwrap()[0].length = 2;
-        source.positive_buckets.as_mut().unwrap()[0] = 7;
-        assert_eq!(copied.positive_spans.as_ref().unwrap()[0].length, 1);
-        assert_eq!(copied.positive_buckets.as_deref(), Some([3].as_slice()));
     }
 
     #[test]
     fn retained_cursor_views_survive_release_of_every_provider_array() {
-        let (copied, integer_copy, converted) = {
+        let (copied, converted) = {
             let positive_spans = vec![Span {
                 offset: 0,
                 length: 2,
@@ -1440,7 +1309,7 @@ mod tests {
                 negative_buckets: Some(&negative_deltas),
                 custom_values: Some(&bounds),
             };
-            (float.to_owned(), integer.to_owned(), integer.to_float())
+            (float.to_owned(), integer.to_float())
         };
         assert_eq!(
             copied.positive_buckets.as_ref().unwrap()[0].to_bits(),
@@ -1451,14 +1320,6 @@ mod tests {
         assert_eq!(copied.sum.to_bits(), (-0.0f64).to_bits());
         assert!(copied.negative_spans.is_none() && copied.negative_buckets.is_none());
         assert_eq!(copied.zero_threshold, 0.0);
-        assert_eq!(
-            integer_copy.positive_buckets.as_deref(),
-            Some([3, 1].as_slice())
-        );
-        assert_eq!(
-            integer_copy.custom_values.as_deref(),
-            Some([1.0, 2.0].as_slice())
-        );
         assert_eq!(
             converted.positive_buckets.as_deref(),
             Some([3.0, 4.0].as_slice())
