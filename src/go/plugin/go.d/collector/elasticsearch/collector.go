@@ -10,6 +10,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/pkg/web"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/elasticsearch/elasticsearchfunc"
 )
@@ -29,7 +30,13 @@ func init() {
 		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
 		SharedFunctions: elasticsearchfunc.Methods,
-		MethodHandler:   functionHandler,
+		MethodHandler: func(job collectorapi.RuntimeJob) funcapi.MethodHandler {
+			c, ok := job.Collector().(*Collector)
+			if !ok {
+				return nil
+			}
+			return c.funcRouter
+		},
 	})
 }
 
@@ -46,15 +53,11 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
+	httpClient *http.Client
+	funcRouter funcapi.MethodHandler
 	store      metrix.CollectorStore
 	metrics    metrics
-	httpClient *http.Client
-	handler    funcapi.MethodHandler
-
-	clusterName           string
-	clusterLabels         metrix.LabelSet
-	seenHealth, seenStats bool
-	nodes, indices        map[string]metrix.LabelSet
+	inventory  inventory
 }
 
 func (c *Collector) Configuration() any                 { return c.Config }
@@ -65,37 +68,37 @@ func (c *Collector) Init(ctx context.Context) error {
 	if err := c.validateConfig(ctx); err != nil {
 		return fmt.Errorf("check configuration: %w", err)
 	}
-	client, err := c.initHTTPClient(ctx)
+	client, err := web.NewHTTPClient(ctx, c.ClientConfig)
 	if err != nil {
 		return fmt.Errorf("init HTTP client: %w", err)
 	}
 	c.httpClient = client
-	c.handler = elasticsearchfunc.New(functionDeps{c})
+	c.funcRouter = c.newFuncRouter()
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	ms, err := c.collect(ctx)
+	stats, err := c.collect(ctx)
 	if err != nil {
 		return err
 	}
-	c.updateInventory(ms)
+	c.updateInventory(stats)
 	return nil
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	ms, err := c.collect(ctx)
+	stats, err := c.collect(ctx)
 	if err != nil {
 		return err
 	}
-	c.updateInventory(ms)
-	c.writeMetrics(ms)
+	c.updateInventory(stats)
+	c.writeMetrics(stats)
 	return nil
 }
 
 func (c *Collector) Cleanup(ctx context.Context) {
-	if c.handler != nil {
-		c.handler.Cleanup(ctx)
+	if c.funcRouter != nil {
+		c.funcRouter.Cleanup(ctx)
 	}
 	if c.httpClient != nil {
 		c.httpClient.CloseIdleConnections()

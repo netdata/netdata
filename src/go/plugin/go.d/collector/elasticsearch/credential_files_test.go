@@ -18,7 +18,7 @@ func TestMissingBearerFileStopsScrapes(t *testing.T) {
 	for _, clusterMode := range []bool{false, true} {
 		c := New()
 		c.ClusterMode = clusterMode
-		c.DoIndicesStats = true
+		c.CollectIndicesStats = true
 		var blocked atomic.Bool
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if blocked.Load() {

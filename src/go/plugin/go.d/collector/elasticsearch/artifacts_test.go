@@ -55,7 +55,7 @@ func TestArtifacts(t *testing.T) {
 				ModuleID:      id,
 				Module:        "elasticsearch",
 				Methods:       creator.SharedFunctions(),
-				Handler:       c.handler,
+				Handler:       c.funcRouter,
 				JobSelectable: true,
 			})
 		})
@@ -63,8 +63,18 @@ func TestArtifacts(t *testing.T) {
 }
 
 func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
-	// Only the form enables automatic detection retries by default.
-	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["elasticsearch"], New().Config, "autodetection_retry")
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["elasticsearch"], New().Config)
+}
+
+func TestConfigSchemaMatchesMetadata(t *testing.T) {
+	collecttest.AssertConfigSchemaMatchesMetadataWith(
+		t,
+		"config_schema.json",
+		"metadata.yaml",
+		collecttest.ConfigSchemaCheck{
+			Defaults: true,
+		},
+	)
 }
 
 func TestChartLabelsMatchMetadata(t *testing.T) {
@@ -82,7 +92,7 @@ func TestChartLabelsMatchMetadata(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, yaml.Unmarshal(raw, &doc))
 	c := New()
-	c.DoIndicesStats = true
+	c.CollectIndicesStats = true
 	testServer(t, c, serveStats)
 	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
 	for _, module := range doc.Modules {

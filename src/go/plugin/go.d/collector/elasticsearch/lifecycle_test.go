@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -19,15 +18,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
-
-func testServer(t *testing.T, c *Collector, handler http.HandlerFunc) {
-	t.Helper()
-	srv := httptest.NewServer(handler)
-	t.Cleanup(srv.Close)
-	c.URL = srv.URL
-	require.NoError(t, c.Init(t.Context()))
-	t.Cleanup(func() { c.Cleanup(t.Context()) })
-}
 
 func TestCollector_EndpointGaps(t *testing.T) {
 	// The same engine must keep definitions discovered by Check, even if an endpoint
@@ -41,7 +31,7 @@ func TestCollector_EndpointGaps(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := New()
-			c.DoIndicesStats = true
+			c.CollectIndicesStats = true
 			var partial atomic.Bool
 			var infoCalls atomic.Int32
 			testServer(t, c, func(w http.ResponseWriter, r *http.Request) {
@@ -138,9 +128,9 @@ func TestCollector_Inventory(t *testing.T) {
 			body.Store(tt.both)
 			c := New()
 			c.ClusterMode = tt.path == urlPathNodesStats
-			c.DoNodeStats = c.ClusterMode
-			c.DoIndicesStats = true
-			c.DoClusterStats = false
+			c.CollectNodeStats = c.ClusterMode
+			c.CollectIndicesStats = true
+			c.CollectClusterStats = false
 			testServer(t, c, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/":
@@ -250,8 +240,8 @@ func TestCollector_HealthAndIndexValues(t *testing.T) {
 	} {
 		t.Run(status, func(t *testing.T) {
 			c := New()
-			c.DoNodeStats = false
-			c.DoIndicesStats = true
+			c.CollectNodeStats = false
+			c.CollectIndicesStats = true
 			testServer(t, c, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/":
@@ -261,14 +251,20 @@ func TestCollector_HealthAndIndexValues(t *testing.T) {
 				case urlPathClusterStats:
 					_, _ = fmt.Fprint(w, `{"indices":{"shards":{"replication":1.75}}}`)
 				case urlPathIndicesStats:
-					_, _ = fmt.Fprintf(w, `[{"health":%q,"index":"events","rep":"2","docs.count":"3","store.size":"1.5kb"}]`, status)
+					_, _ = fmt.Fprintf(
+						w,
+						`[{"health":%q,"index":"events","rep":"2","docs.count":"3","store.size":"1.5kb"}]`,
+						status,
+					)
 				default:
 					t.Errorf("unexpected request %s", r.URL.Path)
 				}
 			})
 			collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
 			values := map[string]float64{}
-			c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(name string, _ metrix.LabelView, v float64) { values[name] = v })
+			c.MetricStore().
+				Read(metrix.ReadFlatten()).
+				ForEachSeries(func(name string, _ metrix.LabelView, v float64) { values[name] = v })
 			for _, prefix := range []string{"cluster_health_status_", "index_health_"} {
 				for i, color := range []string{"green", "red", "yellow"} {
 					require.Contains(t, values, prefix+color)
@@ -278,6 +274,37 @@ func TestCollector_HealthAndIndexValues(t *testing.T) {
 			assert.Equal(t, 1536.0, values["index_store_size_in_bytes"])
 			assert.Equal(t, 2.0, values["index_shards_count"])
 			assert.Equal(t, 1.0, values["cluster_stats_indices_shards_replication"])
+		})
+	}
+}
+
+func TestCollector_InFlightRequestsBreaker(t *testing.T) {
+	// The products name the breaker differently in the node statistics.
+	for product, key := range map[string]string{
+		"Elasticsearch": "inflight_requests",
+		"OpenSearch":    "in_flight_requests",
+	} {
+		t.Run(product, func(t *testing.T) {
+			c := New()
+			c.CollectClusterHealth = false
+			c.CollectClusterStats = false
+			testServer(t, c, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/":
+					_, _ = w.Write(dataVer842Info)
+				case urlPathLocalNodeStats:
+					_, _ = fmt.Fprintf(w, `{"nodes":{"n1":{"name":"node-1","breakers":{%q:{"tripped":3}}}}}`, key)
+				default:
+					t.Errorf("unexpected request %s", r.URL.Path)
+				}
+			})
+			collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+			values := map[string]float64{}
+			c.MetricStore().
+				Read(metrix.ReadFlatten()).
+				ForEachSeries(func(name string, _ metrix.LabelView, v float64) { values[name] = v })
+			require.Contains(t, values, "node_breakers_in_flight_requests_tripped")
+			assert.Equal(t, 3.0, values["node_breakers_in_flight_requests_tripped"])
 		})
 	}
 }

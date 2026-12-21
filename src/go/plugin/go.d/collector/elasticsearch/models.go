@@ -2,19 +2,21 @@
 
 package elasticsearch
 
-type esMetrics struct {
+// esStats holds the responses of one poll. A nil or empty field is an endpoint that is disabled, failed or returned
+// nothing.
+type esStats struct {
 	// https://www.elastic.co/guide/en/elasticsearch/reference/current/cluster-nodes-stats.html
-	NodesStats *esNodesStats
+	nodes map[string]*esNodeStats
 	// https://www.elastic.co/guide/en/elasticsearch/reference/current/cluster-health.html
-	ClusterHealth *esClusterHealth
+	clusterHealth *esClusterHealth
 	// https://www.elastic.co/guide/en/elasticsearch/reference/current/cluster-stats.html
-	ClusterStats *esClusterStats
+	clusterStats *esClusterStats
 	// https://www.elastic.co/guide/en/elasticsearch/reference/current/cat-indices.html
-	LocalIndicesStats []esIndexStats
+	indices []esIndexStats
 }
 
-func (m *esMetrics) empty() bool {
-	return m.NodesStats == nil && m.ClusterHealth == nil && m.ClusterStats == nil && len(m.LocalIndicesStats) == 0
+func (s *esStats) empty() bool {
+	return len(s.nodes) == 0 && s.clusterHealth == nil && s.clusterStats == nil && len(s.indices) == 0
 }
 
 type (
@@ -183,7 +185,11 @@ type (
 			FieldData struct {
 				Tripped float64
 			}
+			// Elasticsearch names this breaker "inflight_requests", OpenSearch "in_flight_requests".
 			InFlightRequests struct {
+				Tripped float64
+			} `json:"inflight_requests"`
+			InFlightRequestsOpenSearch struct {
 				Tripped float64
 			} `json:"in_flight_requests"`
 			ModelInference struct {

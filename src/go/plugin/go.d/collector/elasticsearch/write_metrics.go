@@ -10,41 +10,43 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-func (c *Collector) writeMetrics(ms *esMetrics) {
-	m := &c.metrics
-	if ms.NodesStats != nil {
-		for id, node := range ms.NodesStats.Nodes {
-			m.writeNodeStats(node, c.nodes[id])
+func (c *Collector) writeMetrics(stats *esStats) {
+	m, inv := &c.metrics, &c.inventory
+	if len(stats.nodes) > 0 {
+		for id, node := range stats.nodes {
+			m.nodes.ObserveFields(nodeFields(node), inv.nodes[id])
 		}
 	} else {
-		for _, labels := range c.nodes {
-			m.nodes.ObservePoint(m.nodes.gap, labels)
+		for _, labels := range inv.nodes {
+			m.nodes.observeGap(labels)
 		}
 	}
-	if ms.ClusterHealth != nil {
-		m.writeClusterHealth(ms.ClusterHealth, c.clusterLabels)
-	} else if c.seenHealth {
-		m.health.ObservePoint(m.health.gap, c.clusterLabels)
+	if stats.clusterHealth != nil {
+		m.health.ObserveFields(clusterHealthFields(stats.clusterHealth), inv.cluster)
+	} else if inv.seenHealth {
+		m.health.observeGap(inv.cluster)
 	}
-	if ms.ClusterStats != nil {
-		m.writeClusterStats(ms.ClusterStats, c.clusterLabels)
-	} else if c.seenStats {
-		m.stats.ObservePoint(m.stats.gap, c.clusterLabels)
+	if stats.clusterStats != nil {
+		m.stats.ObserveFields(clusterStatsFields(stats.clusterStats), inv.cluster)
+	} else if inv.seenStats {
+		m.stats.observeGap(inv.cluster)
 	}
-	if len(ms.LocalIndicesStats) > 0 {
-		for i := range ms.LocalIndicesStats {
-			idx := &ms.LocalIndicesStats[i]
-			m.writeIndexStats(idx, c.indices[idx.Index])
+	if len(stats.indices) > 0 {
+		for i := range stats.indices {
+			idx := &stats.indices[i]
+			m.indices.ObserveFields(indexFields(idx), inv.indices[idx.Index])
 		}
 	} else {
-		for _, labels := range c.indices {
-			m.indices.ObservePoint(m.indices.gap, labels)
+		for _, labels := range inv.indices {
+			m.indices.observeGap(labels)
 		}
 	}
 }
 
-func (m *metrics) writeNodeStats(s *esNodeStats, labels metrix.LabelSet) {
-	m.nodes.ObserveFields(map[string]metrix.SampleValue{
+// nodeFields returns the values of the node measure set; newMetrics declares its fields from the keys.
+func nodeFields(s *esNodeStats) map[string]metrix.SampleValue {
+	inFlightTripped := s.Breakers.InFlightRequests.Tripped + s.Breakers.InFlightRequestsOpenSearch.Tripped
+	return map[string]metrix.SampleValue{
 		"indices_indexing_index_total":                      s.Indices.Indexing.IndexTotal,
 		"indices_indexing_index_current":                    s.Indices.Indexing.IndexCurrent,
 		"indices_indexing_index_time_in_millis":             s.Indices.Indexing.IndexTimeInMillis,
@@ -126,15 +128,15 @@ func (m *metrics) writeNodeStats(s *esNodeStats, labels metrix.LabelSet) {
 		"http_current_open":                                 s.HTTP.CurrentOpen,
 		"breakers_request_tripped":                          s.Breakers.Request.Tripped,
 		"breakers_fielddata_tripped":                        s.Breakers.FieldData.Tripped,
-		"breakers_in_flight_requests_tripped":               s.Breakers.InFlightRequests.Tripped,
+		"breakers_in_flight_requests_tripped":               inFlightTripped,
 		"breakers_model_inference_tripped":                  s.Breakers.ModelInference.Tripped,
 		"breakers_accounting_tripped":                       s.Breakers.Accounting.Tripped,
 		"breakers_parent_tripped":                           s.Breakers.Parent.Tripped,
-	}, labels)
+	}
 }
 
-func (m *metrics) writeClusterHealth(s *esClusterHealth, labels metrix.LabelSet) {
-	m.health.ObserveFields(map[string]metrix.SampleValue{
+func clusterHealthFields(s *esClusterHealth) map[string]metrix.SampleValue {
+	return map[string]metrix.SampleValue{
 		"status_green":              flag(s.Status == "green"),
 		"status_red":                flag(s.Status == "red"),
 		"status_yellow":             flag(s.Status == "yellow"),
@@ -148,11 +150,11 @@ func (m *metrics) writeClusterHealth(s *esClusterHealth, labels metrix.LabelSet)
 		"delayed_unassigned_shards": s.DelayedUnassignedShards,
 		"number_of_pending_tasks":   s.NumOfPendingTasks,
 		"number_of_in_flight_fetch": s.NumOfInFlightFetch,
-	}, labels)
+	}
 }
 
-func (m *metrics) writeClusterStats(s *esClusterStats, labels metrix.LabelSet) {
-	m.stats.ObserveFields(map[string]metrix.SampleValue{
+func clusterStatsFields(s *esClusterStats) map[string]metrix.SampleValue {
+	return map[string]metrix.SampleValue{
 		"indices_count":                     s.Indices.Count,
 		"indices_shards_total":              s.Indices.Shards.Total,
 		"indices_shards_primaries":          s.Indices.Shards.Primaries,
@@ -173,18 +175,18 @@ func (m *metrics) writeClusterStats(s *esClusterStats, labels metrix.LabelSet) {
 		"nodes_count_ml":                    s.Nodes.Count.ML,
 		"nodes_count_remote_cluster_client": s.Nodes.Count.RemoteClusterClient,
 		"nodes_count_voting_only":           s.Nodes.Count.VotingOnly,
-	}, labels)
+	}
 }
 
-func (m *metrics) writeIndexStats(s *esIndexStats, labels metrix.LabelSet) {
-	m.indices.ObserveFields(map[string]metrix.SampleValue{
+func indexFields(s *esIndexStats) map[string]metrix.SampleValue {
+	return map[string]metrix.SampleValue{
 		"health_green":        flag(s.Health == "green"),
 		"health_red":          flag(s.Health == "red"),
 		"health_yellow":       flag(s.Health == "yellow"),
-		"shards_count":        float64(strToInt(s.Rep)),
-		"docs_count":          float64(strToInt(s.DocsCount)),
-		"store_size_in_bytes": float64(convertIndexStoreSizeToBytes(s.StoreSize)),
-	}, labels)
+		"shards_count":        parseCount(s.Rep),
+		"docs_count":          parseCount(s.DocsCount),
+		"store_size_in_bytes": parseStoreSize(s.StoreSize),
+	}
 }
 
 func flag(active bool) float64 {
@@ -194,28 +196,32 @@ func flag(active bool) float64 {
 	return 0
 }
 
-func convertIndexStoreSizeToBytes(size string) int64 {
-	var num float64
-	switch {
-	case strings.HasSuffix(size, "kb"):
-		num, _ = strconv.ParseFloat(size[:len(size)-2], 64)
-		num *= 1024
-	case strings.HasSuffix(size, "mb"):
-		num, _ = strconv.ParseFloat(size[:len(size)-2], 64)
-		num *= 1024 * 1024
-	case strings.HasSuffix(size, "gb"):
-		num, _ = strconv.ParseFloat(size[:len(size)-2], 64)
-		num *= 1024 * 1024 * 1024
-	case strings.HasSuffix(size, "tb"):
-		num, _ = strconv.ParseFloat(size[:len(size)-2], 64)
-		num *= 1024 * 1024 * 1024 * 1024
-	case strings.HasSuffix(size, "b"):
-		num, _ = strconv.ParseFloat(size[:len(size)-1], 64)
-	}
-	return int64(num)
+// storeSizeUnits are the size units of the CAT API, by suffix. Longer suffixes come first: every one ends with "b".
+var storeSizeUnits = []struct {
+	suffix string
+	bytes  float64
+}{
+	{"kb", 1 << 10},
+	{"mb", 1 << 20},
+	{"gb", 1 << 30},
+	{"tb", 1 << 40},
+	{"b", 1},
 }
 
-func strToInt(s string) int64 {
+// parseStoreSize returns the bytes of a CAT API size such as "1.5kb", truncated to an integer; 0 for a size it cannot
+// parse.
+func parseStoreSize(size string) float64 {
+	for _, unit := range storeSizeUnits {
+		if num, ok := strings.CutSuffix(size, unit.suffix); ok {
+			v, _ := strconv.ParseFloat(num, 64)
+			return math.Trunc(v * unit.bytes)
+		}
+	}
+	return 0
+}
+
+// parseCount returns a CAT API count; 0 for a count it cannot parse.
+func parseCount(s string) float64 {
 	v, _ := strconv.Atoi(s)
-	return int64(v)
+	return float64(v)
 }

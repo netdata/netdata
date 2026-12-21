@@ -3,13 +3,14 @@
 package elasticsearch
 
 import (
+	"context"
+	"errors"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/elasticsearch/elasticsearchfunc"
 )
-
-const defaultTopQueriesLimit = 500
 
 func defaultConfig() Config {
 	return Config{
@@ -21,15 +22,14 @@ func defaultConfig() Config {
 				Timeout: confopt.Duration(time.Second * 2),
 			},
 		},
-		ClusterMode: false,
-
-		DoNodeStats:     true,
-		DoClusterStats:  true,
-		DoClusterHealth: true,
-		DoIndicesStats:  false,
-		Functions: FunctionsConfig{
-			TopQueries: TopQueriesConfig{
-				Limit: defaultTopQueriesLimit,
+		ClusterMode:          false,
+		CollectNodeStats:     true,
+		CollectClusterHealth: true,
+		CollectClusterStats:  true,
+		CollectIndicesStats:  false,
+		Functions: elasticsearchfunc.FunctionsConfig{
+			TopQueries: elasticsearchfunc.TopQueriesConfig{
+				Limit: elasticsearchfunc.DefaultTopQueriesLimit,
 			},
 		},
 	}
@@ -39,35 +39,31 @@ type Config struct {
 	Vnode              string `yaml:"vnode,omitempty"               json:"vnode"`
 	UpdateEvery        int    `yaml:"update_every,omitempty"        json:"update_every"`
 	AutoDetectionRetry int    `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	web.HTTPConfig     `                yaml:",inline"                       json:""`
-	ClusterMode        bool            `yaml:"cluster_mode"                  json:"cluster_mode"`
-	DoNodeStats        bool            `yaml:"collect_node_stats"            json:"collect_node_stats"`
-	DoClusterHealth    bool            `yaml:"collect_cluster_health"        json:"collect_cluster_health"`
-	DoClusterStats     bool            `yaml:"collect_cluster_stats"         json:"collect_cluster_stats"`
-	DoIndicesStats     bool            `yaml:"collect_indices_stats"         json:"collect_indices_stats"`
-	Functions          FunctionsConfig `yaml:"functions,omitempty"           json:"functions"`
+	web.HTTPConfig     `yaml:",inline" json:""`
+	// ClusterMode collects the statistics of every node in the cluster instead of only the local node.
+	// Index statistics are not collected in cluster mode.
+	ClusterMode          bool                              `yaml:"cluster_mode"                  json:"cluster_mode"`
+	CollectNodeStats     bool                              `yaml:"collect_node_stats"            json:"collect_node_stats"`
+	CollectClusterHealth bool                              `yaml:"collect_cluster_health"        json:"collect_cluster_health"`
+	CollectClusterStats  bool                              `yaml:"collect_cluster_stats"         json:"collect_cluster_stats"`
+	CollectIndicesStats  bool                              `yaml:"collect_indices_stats"         json:"collect_indices_stats"`
+	Functions            elasticsearchfunc.FunctionsConfig `yaml:"functions,omitempty"           json:"functions"`
 }
 
-type FunctionsConfig struct {
-	TopQueries TopQueriesConfig `yaml:"top_queries,omitempty" json:"top_queries"`
-}
-
-type TopQueriesConfig struct {
-	Disabled bool             `yaml:"disabled"          json:"disabled"`
-	Timeout  confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	Limit    int              `yaml:"limit,omitempty"   json:"limit"`
-}
-
-func (c Config) topQueriesTimeout() time.Duration {
-	if c.Functions.TopQueries.Timeout == 0 {
-		return c.Timeout.Duration()
+func (c *Collector) validateConfig(ctx context.Context) error {
+	if c.URL == "" {
+		return errors.New("URL not set")
 	}
-	return c.Functions.TopQueries.Timeout.Duration()
+	if !c.CollectNodeStats && !c.CollectClusterHealth && !c.CollectClusterStats && !c.collectIndicesStats() {
+		return errors.New("all API calls are disabled")
+	}
+	if _, err := web.NewHTTPRequest(ctx, c.RequestConfig); err != nil {
+		return err
+	}
+	return nil
 }
 
-func (c Config) topQueriesLimit() int {
-	if c.Functions.TopQueries.Limit <= 0 {
-		return defaultTopQueriesLimit
-	}
-	return c.Functions.TopQueries.Limit
+// collectIndicesStats reports whether index statistics are collected: never in cluster mode.
+func (c *Config) collectIndicesStats() bool {
+	return c.CollectIndicesStats && !c.ClusterMode
 }

@@ -3,26 +3,36 @@
 package elasticsearch
 
 import (
+	"context"
 	"net/http"
-	"time"
+	"net/url"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/elasticsearch/elasticsearchfunc"
 )
 
-func functionHandler(job collectorapi.RuntimeJob) funcapi.MethodHandler {
-	c, ok := job.Collector().(*Collector)
-	if !ok {
-		return nil
+func (c *Collector) newFuncRouter() funcapi.MethodHandler {
+	cfg := c.Functions
+	cfg.Timeout = c.Timeout
+	deps := funcDeps{
+		client:  c.httpClient,
+		request: c.RequestConfig,
 	}
-	return c.handler
+	return elasticsearchfunc.NewRouter(deps, cfg)
 }
 
-type functionDeps struct{ c *Collector }
+// funcDeps sends the requests of the Functions with the HTTP client, credentials and headers of the job.
+type funcDeps struct {
+	client  *http.Client
+	request web.RequestConfig
+}
 
-func (d functionDeps) TopQueriesEnabled() bool          { return !d.c.Functions.TopQueries.Disabled }
-func (d functionDeps) TopQueriesLimit() int             { return d.c.topQueriesLimit() }
-func (d functionDeps) TopQueriesTimeout() time.Duration { return d.c.topQueriesTimeout() }
-func (d functionDeps) HTTPClient() *http.Client         { return d.c.httpClient }
-func (d functionDeps) RequestConfig() web.RequestConfig { return d.c.RequestConfig }
+func (d funcDeps) GetJSON(ctx context.Context, path string, query url.Values, dest any) error {
+	req, err := web.NewHTTPRequestWithPath(ctx, d.request, path)
+	if err != nil {
+		return err
+	}
+	req.URL.RawQuery = query.Encode()
+	return web.DoHTTP(d.client).RequestJSON(req, dest)
+}

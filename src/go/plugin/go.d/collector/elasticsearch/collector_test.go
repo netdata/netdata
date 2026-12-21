@@ -3,7 +3,6 @@
 package elasticsearch
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,8 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/pkg/tlscfg"
-	"github.com/netdata/netdata/go/plugins/pkg/web"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
@@ -51,73 +48,60 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
-		config   Config
-		wantFail bool
+		set     func(cfg *Config)
+		wantErr string
 	}{
 		"default": {
-			config: New().Config,
+			set: func(*Config) {},
 		},
 		"all stats": {
-			config: Config{
-				HTTPConfig: web.HTTPConfig{
-					RequestConfig: web.RequestConfig{URL: "http://127.0.0.1:38001"},
-				},
-				DoNodeStats:     true,
-				DoClusterHealth: true,
-				DoClusterStats:  true,
-				DoIndicesStats:  true,
-			},
+			set: func(cfg *Config) { cfg.CollectIndicesStats = true },
 		},
-		"only node_stats": {
-			config: Config{
-				HTTPConfig: web.HTTPConfig{
-					RequestConfig: web.RequestConfig{URL: "http://127.0.0.1:38001"},
-				},
-				DoNodeStats:     true,
-				DoClusterHealth: false,
-				DoClusterStats:  false,
-				DoIndicesStats:  false,
+		"only node stats": {
+			set: func(cfg *Config) {
+				cfg.CollectClusterHealth = false
+				cfg.CollectClusterStats = false
 			},
 		},
 		"URL not set": {
-			wantFail: true,
-			config: Config{
-				HTTPConfig: web.HTTPConfig{
-					RequestConfig: web.RequestConfig{URL: ""},
-				}},
+			set:     func(cfg *Config) { cfg.URL = "" },
+			wantErr: "URL not set",
 		},
-		"invalid TLSCA": {
-			wantFail: true,
-			config: Config{
-				HTTPConfig: web.HTTPConfig{
-					ClientConfig: web.ClientConfig{
-						TLSConfig: tlscfg.TLSConfig{TLSCA: "testdata/tls"},
-					},
-				}},
+		"invalid TLS CA": {
+			set:     func(cfg *Config) { cfg.TLSCA = "testdata/tls" },
+			wantErr: "init HTTP client",
 		},
 		"all API calls are disabled": {
-			wantFail: true,
-			config: Config{
-				HTTPConfig: web.HTTPConfig{
-					RequestConfig: web.RequestConfig{URL: "http://127.0.0.1:38001"},
-				},
-				DoNodeStats:     false,
-				DoClusterHealth: false,
-				DoClusterStats:  false,
-				DoIndicesStats:  false,
+			set: func(cfg *Config) {
+				cfg.CollectNodeStats = false
+				cfg.CollectClusterHealth = false
+				cfg.CollectClusterStats = false
 			},
+			wantErr: "all API calls are disabled",
+		},
+		"only index stats in cluster mode": {
+			set: func(cfg *Config) {
+				cfg.ClusterMode = true
+				cfg.CollectNodeStats = false
+				cfg.CollectClusterHealth = false
+				cfg.CollectClusterStats = false
+				cfg.CollectIndicesStats = true
+			},
+			wantErr: "all API calls are disabled",
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
+			c := New()
+			test.set(&c.Config)
 
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
+			err := c.Init(t.Context())
+
+			if test.wantErr != "" {
+				assert.ErrorContains(t, err, test.wantErr)
 			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+				assert.NoError(t, err)
 			}
 		})
 	}
@@ -125,24 +109,43 @@ func TestCollector_Init(t *testing.T) {
 
 func TestCollector_Check(t *testing.T) {
 	tests := map[string]struct {
-		prepare  func(*testing.T) (collr *Collector, cleanup func())
+		handler  http.HandlerFunc // nil: the server is gone
 		wantFail bool
 	}{
-		"valid data":         {prepare: prepareElasticsearchValidData},
-		"invalid data":       {prepare: prepareElasticsearchInvalidData, wantFail: true},
-		"404":                {prepare: prepareElasticsearch404, wantFail: true},
-		"connection refused": {prepare: prepareElasticsearchConnectionRefused, wantFail: true},
+		"valid data": {
+			handler: serveStats,
+		},
+		"invalid data": {
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte("hello and\n goodbye"))
+			},
+			wantFail: true,
+		},
+		"404": {
+			handler:  http.NotFound,
+			wantFail: true,
+		},
+		"connection refused": {
+			wantFail: true,
+		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare(t)
-			defer cleanup()
+			c := New()
+			if test.handler != nil {
+				testServer(t, c, test.handler)
+			} else {
+				srv := httptest.NewServer(http.NotFoundHandler())
+				srv.Close()
+				c.URL = srv.URL
+				require.NoError(t, c.Init(t.Context()))
+			}
 
 			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
+				assert.Error(t, c.Check(t.Context()))
 			} else {
-				assert.NoError(t, collr.Check(context.Background()))
+				assert.NoError(t, c.Check(t.Context()))
 			}
 		})
 	}
@@ -599,33 +602,32 @@ func TestCollector_Collect(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			c, cleanup := prepareElasticsearch(t, func() *Collector {
-				c := New()
-				c.ClusterMode = tt.clusterMode
-				c.DoNodeStats = tt.nodes
-				c.DoClusterHealth = tt.health
-				c.DoClusterStats = tt.stats
-				c.DoIndicesStats = tt.indices
-				return c
-			})
-			defer cleanup()
+			c := New()
+			c.ClusterMode = tt.clusterMode
+			c.CollectNodeStats = tt.nodes
+			c.CollectClusterHealth = tt.health
+			c.CollectClusterStats = tt.stats
+			c.CollectIndicesStats = tt.indices
+			testServer(t, c, serveStats)
 			engine := collecttest.NewChartEngine(t, c)
 			for range 2 {
 				collecttest.CollectPlan(t, c, engine)
 				got := make(map[string]map[string]float64)
-				c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(name string, labels metrix.LabelView, value float64) {
-					id, ok := labels.Get("node_id")
-					if !ok {
-						id, ok = labels.Get("index")
+				c.MetricStore().
+					Read(metrix.ReadFlatten()).
+					ForEachSeries(func(name string, labels metrix.LabelView, value float64) {
+						id, ok := labels.Get("node_id")
 						if !ok {
-							id = "cluster"
+							id, ok = labels.Get("index")
+							if !ok {
+								id = "cluster"
+							}
 						}
-					}
-					if got[id] == nil {
-						got[id] = make(map[string]float64)
-					}
-					got[id][name] = value
-				})
+						if got[id] == nil {
+							got[id] = make(map[string]float64)
+						}
+						got[id][name] = value
+					})
 				assert.Equal(t, tt.want, got)
 			}
 			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
@@ -633,60 +635,17 @@ func TestCollector_Collect(t *testing.T) {
 	}
 }
 
-func prepareElasticsearch(t *testing.T, createES func() *Collector) (collr *Collector, cleanup func()) {
+// testServer points c at a server with the handler and initializes c.
+func testServer(t *testing.T, c *Collector, handler http.HandlerFunc) {
 	t.Helper()
-	srv := prepareElasticsearchEndpoint()
-
-	collr = createES()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	c.URL = srv.URL
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(t.Context()) })
 }
 
-func prepareElasticsearchValidData(t *testing.T) (es *Collector, cleanup func()) {
-	return prepareElasticsearch(t, New)
-}
-
-func prepareElasticsearchInvalidData(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte("hello and\n goodbye"))
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
-}
-
-func prepareElasticsearch404(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusNotFound)
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
-}
-
-func prepareElasticsearchConnectionRefused(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	collr := New()
-	collr.URL = "http://127.0.0.1:38001"
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, func() {}
-}
-
-func prepareElasticsearchEndpoint() *httptest.Server {
-	return httptest.NewServer(http.HandlerFunc(serveStats))
-}
-
+// serveStats answers every endpoint with the 8.4.2 test data.
 func serveStats(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case urlPathNodesStats:
