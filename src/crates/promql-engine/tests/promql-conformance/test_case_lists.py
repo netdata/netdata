@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The case table: its shape adapters, its id rule, its record of known differences and its verdict."""
 import base64
+import dataclasses
 import json
 import shutil
 import struct
@@ -306,18 +307,44 @@ class StatisticsTests(unittest.TestCase):
 
     def test_figures_on_one_side_only_fail(self):
         self.prometheus["b"] = None
-        del self.outcomes["c"]["observations"]
         summary, differences = self.verdict()
-        self.assertEqual(summary["new_failures"], ["b", "c"])
-        self.assertEqual([(d["prometheus"], d["engine"]) for d in differences], [(None, (5, 5, 5)), ((5, 5, 5), None)])
+        self.assertEqual(summary["new_failures"], ["b"])
+        self.assertEqual([(d["prometheus"], d["engine"]) for d in differences], [(None, (5, 5, 5))])
+
+    def test_a_list_that_compares_no_case_fails_unless_it_says_why(self):
+        for ident in "abcef":
+            self.error(ident)
+        summary, differences = self.verdict()
+        self.assertEqual((summary["compared"], summary["new_failures"], differences), (0, [], []))
+        self.assertIn("compares the statistics of no case", summary["coverage"])
+        text = case_lists.statistics_message(self.rows, summary, differences)
+        self.assertTrue(text.startswith("statistics: the list compares the statistics of no case"), text)
 
     def test_an_exempt_list_compares_nothing(self):
-        self.engine("b", 7)
-        row = case_lists.Row("test", "test_module", (), statistics_exempt="its helper runs another request",
-                             cases=None)
+        for ident in "abcef":
+            self.error(ident)
+        row = case_lists.Row("test", "test_module", (), statistics_exempt="every case is an error answer", cases=None)
         summary, differences = self.verdict(row=row)
-        self.assertEqual((summary["compared"], summary["new_failures"], differences, summary["exempt"]),
-                         (0, [], [], "its helper runs another request"))
+        self.assertEqual((summary["compared"], summary["new_failures"], differences, summary["coverage"],
+                          summary["exempt"]), (0, [], [], None, "every case is an error answer"))
+
+    def test_an_exemption_that_is_no_longer_true_fails(self):
+        row = case_lists.Row("test", "test_module", (), statistics_exempt="every case is an error answer", cases=None)
+        self.error("a")
+        summary, _ = self.verdict(row=row)
+        self.assertEqual(summary["compared"], 4)
+        self.assertIn("compares 4 cases now: remove statistics_exempt", summary["coverage"])
+        with self.assertRaisesRegex(ValueError, "never compares"):
+            self.verdict(row=row, statistics={"S1": ["b"]})
+
+    def test_logical_bucket_compares_nothing_and_says_why(self):
+        # Every case of the row is an error answer; without its exemption the row would pass with nothing compared.
+        row = case_lists.BY_NAME["logical_bucket"]
+        self.assertIn("error answer", row.statistics_exempt)
+        for ident in "abcdef":
+            self.error(ident)
+        self.assertIsNone(self.verdict(row=row)[0]["coverage"])
+        self.assertIn("no case", self.verdict(row=dataclasses.replace(row, statistics_exempt=""))[0]["coverage"])
 
     def test_a_record_the_list_can_never_check_is_refused(self):
         self.error("e")
@@ -330,6 +357,39 @@ class StatisticsTests(unittest.TestCase):
         del self.outcomes["a"]["observations"]["statistics"]
         with self.assertRaisesRegex(ValueError, "prints no sample statistics"):
             self.verdict()
+
+    def test_every_answer_of_a_query_that_ran_must_hold_statistics(self):
+        # Also where nothing is compared: a failing answer, a fault, an execution error, "unsupported", an exempt
+        # list, and a construction error found while the query ran (it has observations).
+        exempt = case_lists.Row("test", "test_module", (), statistics_exempt="no case is compared", cases=None)
+        old = {"id": "x", "result": {"kind": "error", "error": {"phase": "execution"}}, "observations": {}}
+        cases = [
+            ("a", {"failing": {"a"}}, None),
+            ("d", {}, None),
+            ("b", {}, old | {"id": "b"}),
+            ("b", {}, {"id": "b", "result": {"kind": "error", "error": {"phase": "execution"}}}),
+            ("c", {}, {"id": "c", "unsupported": "x", "observations": {}}),
+            ("e", {}, {"id": "e", "result": {"kind": "error", "error": {"phase": "construction"}},
+                       "observations": {}}),
+            ("a", {"row": exempt}, None),
+        ]
+        for ident, options, outcome in cases:
+            with self.subTest(ident=ident, options=options, outcome=outcome):
+                self.setUp()
+                if outcome is None:
+                    del self.outcomes[ident]["observations"]["statistics"]
+                else:
+                    self.outcomes[ident] = outcome
+                    self.answers[ident]["kind"] = "error"
+                with self.assertRaisesRegex(ValueError, f"{ident}: the query helper prints no sample statistics"):
+                    self.verdict(**options)
+        # A parse or construction error before the query runs has no observations, so no statistics.
+        self.setUp()
+        self.outcomes["b"] = {"id": "b", "result": {"kind": "error", "error": {"phase": "parse"}}}
+        self.answers["b"]["kind"] = "error"
+        self.prometheus["b"] = None
+        summary, _ = self.verdict()
+        self.assertEqual(summary["not_compared"]["error"], 1)
 
     def test_the_message_shows_the_query_the_figures_and_the_dataset(self):
         self.engine("b", 7)

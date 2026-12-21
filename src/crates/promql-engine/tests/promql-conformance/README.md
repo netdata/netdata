@@ -379,11 +379,22 @@ helper. When the answer passes, both have the same error. The run does not compa
 because each engine counts the samples until it stops, and the two engines stop at different points. The Agent
 also gives statistics only with a successful answer: an error response of its PromQL API has no `stats`.
 
-This applies at each page size. A row of `ROWS` can stop the comparison with `statistics_exempt`, which gives the
-reason. No row uses it now.
+This applies at each page size.
+
+Each answer of a query that ran must have its statistics, also when the run does not compare them. A query ran
+when its answer is a success, "unsupported" or an execution error. In the answers of the oracle, a construction
+error has no `stats`. In the answers of the query helper, a parse error and a range query of a wrong type have no
+`observations`, because the query did not run. A construction error that the engine finds while the query runs has
+`observations`, so it must have the statistics too. An answer without them stops the test with an error: the
+helper program or the oracle is older than the harness.
 
 A test fails when the total of a compared case is not equal and `known_differences.json` does not record the case
 for its statistics. A test also fails when a recorded case is now equal.
+
+A case list must compare at least one case at each page size. When it can compare none, its row in `ROWS` gives
+the reason in `statistics_exempt`. A test fails when a list without this reason compares no case, and when a list
+with this reason compares cases. `logical_bucket` is the only row with a reason: each of its cases is an error
+answer.
 
 ## Known differences
 

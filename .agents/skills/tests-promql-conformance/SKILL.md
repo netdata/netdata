@@ -66,6 +66,8 @@ Enforced by the harness (a run fails):
   record, or a recorded id that passes.
 - A case whose answer is a passing success and whose total queryable samples differ from Prometheus's, unless the
   `statistics` record of that file lists it; or a listed id that is equal now.
+- A case list that compares the statistics of no case and has no `statistics_exempt` reason, or that has one and
+  compares cases.
 - An "unsupported" answer fails its case, as a different answer does.
 - A bit difference in a test group or case list with strict bits.
 

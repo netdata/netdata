@@ -13,7 +13,8 @@ A failing id is a case whose answer differs, a case the helper answers "unsuppor
 
 Each replay also compares the engine's sample statistics with Prometheus's for the cases whose answer is a success
 that passes (statistics_verdict): the total queryable samples must be equal, apart from the ids recorded in the
-"statistics" object of `known_differences.json`; read and peak samples are only counted.
+"statistics" object of `known_differences.json`; read and peak samples are only counted. A list compares at least
+one case, unless its row gives the reason why it compares none (`statistics_exempt`).
 """
 import base64
 import hashlib
@@ -63,7 +64,8 @@ class Row:
     comparator: Callable = None         # (cases, expected, outcomes) -> report shaped like qualify_outputs
     # The later producers take the first one's cases as `seed` instead of producing them again.
     seeded: bool = False
-    # Why the list does not compare the sample statistics; empty when it does (see statistics_verdict).
+    # Why the list compares the sample statistics of no case; empty when it compares some. A list that compares none
+    # without a reason fails, and so does a list with a reason that compares some (see statistics_verdict).
     statistics_exempt: str = ""
     # The cases the list compares (at every page size); None only where the count varies. A changed count fails.
     cases: int = field(kw_only=True)
@@ -148,7 +150,9 @@ ROWS = [
     Row("temporary_quantile", "temporary_quantile_cases", ("cases",), **SCRIPTED, cases=84),
     Row("scheduled_selector", "scheduled_selector_cases", ("cases",), **SCRIPTED | {"ordered": scheduled_order},
         cases=560),
-    Row("logical_bucket", "logical_bucket_cases", ("cases",), **SCRIPTED, construction_errors=False, cases=96),
+    Row("logical_bucket", "logical_bucket_cases", ("cases",), **SCRIPTED, construction_errors=False,
+        statistics_exempt="every case is an error answer (histograms with malformed spans), and an error "
+                          "answer is not compared", cases=96),
     Row("output_label", "output_label_cases", ("cases",), **SCRIPTED, construction_errors=False, cases=200),
     Row("scalar_trim", "scalar_trim_cases", ("cases",), **SCRIPTED, cases=32),
     Row("info", "info_cases", ("cases", "fixed_window_cases"), **SCRIPTED | {"ordered": False, "exact_numeric": False},
@@ -611,12 +615,21 @@ def decide(row, judge, recheck, stored, outcomes, recorded):
 
 
 def engine_statistics(outcome):
-    """The engine's sample statistics (total, read, peak) in a query helper answer; None for a query that never ran."""
-    if "observations" not in outcome:
+    """The engine's sample statistics (total, read, peak) in a query helper answer; None for a query that never ran.
+
+    A query ran when its answer is a success, "unsupported" or an execution error, or when the answer has
+    observations (a construction error found while the query ran). Its answer must hold the statistics. A parse
+    error and a range query of a type that cannot run stop before the query runs: their answers have no observations.
+    """
+    result = outcome.get("result") or {}
+    ran = ("observations" in outcome or "unsupported" in outcome or result.get("kind") != "error"
+           or (result.get("error") or {}).get("phase") == "execution")
+    if not ran:
         return None
-    if "statistics" not in outcome["observations"]:
-        raise ValueError("the query helper prints no sample statistics (observations.statistics): it is older than "
-                         "this harness; build it again or give a newer one with --promql-helpers")
+    if type(outcome.get("observations")) is not dict or "statistics" not in outcome["observations"]:
+        raise ValueError(f"{outcome.get('id')}: the query helper prints no sample statistics "
+                         "(observations.statistics) for a query that ran: it is older than this harness; build it "
+                         "again or give a newer one with --promql-helpers")
     return case_capture.checked_statistics(outcome["observations"]["statistics"])
 
 
@@ -629,21 +642,24 @@ def statistics_verdict(row, rows, answers, prometheus, outcomes, failing, varyin
     query that stopped at an error describe each engine's own order of work, and the Agent prints statistics only
     with a successful answer. `prometheus` holds the oracle's figures by id, `outcomes` the helper's answers by id.
     Returns the summary, with the cases whose total differs and that `recorded_statistics` ({class: [ids]}) does not
-    list, and the listed ones that are equal now. A case with figures on one side only differs too.
+    list, and the listed ones that are equal now. A case with figures on one side only differs too. Every helper
+    answer of a query that ran must hold the statistics (engine_statistics), compared or not. The summary's
+    `coverage` names a list that compares no case without `statistics_exempt`, or one that has it and compares some.
     """
     by_id = {case["request"]["id"]: case for case in rows}
     listed = {ident: name for name, members in recorded_statistics.items() for ident in members}
-    stale = [ident for ident in listed if ident not in by_id or by_id[ident]["faults"]
+    stale = [ident for ident in listed if ident not in by_id or by_id[ident]["faults"] or row.statistics_exempt
              or answers[ident]["kind"] == "error" or any(ident in members for members in recorded.values())]
     if stale:
         raise ValueError(f"{row.name}: the statistics record names ids that the list never compares (no such case, "
-                         f"a storage fault, an error answer, or an answer difference): {sorted(stale)[:10]}")
+                         f"a storage fault, an error answer, an answer difference, or an exempt list): "
+                         f"{sorted(stale)[:10]}")
+    # A helper that prints no statistics must fail also where nothing is compared.
+    engine = {case["request"]["id"]: engine_statistics(outcomes[case["request"]["id"]]) for case in rows}
     summary = {"compared": 0, "equal": dict.fromkeys(STATISTICS, 0), "exempt": row.statistics_exempt or None,
                "not_compared": {"answer": 0, "fault": 0, "R": 0, "error": 0}, "new_failures": [],
-               "now_passing": {}}
+               "now_passing": {}, "coverage": None}
     differences = []
-    if row.statistics_exempt:
-        return summary, differences
     varies = set(recorded.get("R", ())) | set(varying)
     for case in rows:
         ident = case["request"]["id"]
@@ -657,7 +673,7 @@ def statistics_verdict(row, rows, answers, prometheus, outcomes, failing, varyin
         if reason is not None:
             summary["not_compared"][reason] += 1
             continue
-        expected, actual = prometheus[ident], engine_statistics(outcomes[ident])
+        expected, actual = prometheus[ident], engine[ident]
         summary["compared"] += 1
         if expected is not None and actual is not None:
             for figure, mine, theirs in zip(STATISTICS, actual, expected):
@@ -668,6 +684,13 @@ def statistics_verdict(row, rows, answers, prometheus, outcomes, failing, varyin
                 summary["new_failures"].append(ident)
         elif ident in listed:
             summary["now_passing"][ident] = listed[ident]
+    if row.statistics_exempt and summary["compared"]:
+        summary["coverage"] = (f"the row's statistics_exempt says \"{row.statistics_exempt}\", but the list compares "
+                               f"{summary['compared']} cases now: remove statistics_exempt from the row")
+    elif not row.statistics_exempt and not summary["compared"]:
+        summary["coverage"] = (f"the list compares the statistics of no case (not compared: "
+                               f"{summary['not_compared']}): find why, or give the reason in the row's "
+                               f"statistics_exempt")
     return summary, differences
 
 
@@ -680,9 +703,11 @@ def _query_text(request):
 def statistics_message(rows, statistics, differences, shown=10):
     """The statistics part of a failure message: every id, and the first `shown` new ones with their figures."""
     new, now_passing = statistics["new_failures"], statistics["now_passing"]
-    message = (f"statistics: {len(new)} cases whose {JUDGED} differs from Prometheus's that the \"statistics\" "
-               f"record of known_differences.json does not list: {new}; {len(now_passing)} listed cases are now "
-               f"equal: {now_passing}. ")
+    message = f"statistics: {statistics['coverage']}. " if statistics["coverage"] else ""
+    if new or now_passing or not message:
+        message += (f"statistics: {len(new)} cases whose {JUDGED} differs from Prometheus's that the \"statistics\" "
+                    f"record of known_differences.json does not list: {new}; {len(now_passing)} listed cases are "
+                    f"now equal: {now_passing}. ")
     if new:
         datasets = {rows[index]["request"]["id"]: f"dataset-{number}"
                     for number, members in enumerate(case_capture.dataset_groups(rows)) for index in members}
@@ -799,7 +824,8 @@ def replay(row, reference, binary, oracle, page_sizes, output, keep=False, optio
         failing, report, new, fixed, varying = decide(row, judge, recheck, stored, outcomes, recorded)
         statistics, differences = statistics_verdict(row, rows, stored, prometheus, outcomes, failing, varying,
                                                      recorded, recorded_statistics)
-        changed = bool(new or fixed or statistics["new_failures"] or statistics["now_passing"])
+        changed = bool(new or fixed or statistics["new_failures"] or statistics["now_passing"]
+                       or statistics["coverage"])
         summary = {"list": row.name, "page_size": page_size, "cases": len(rows), "failing": len(failing),
                    "recorded": len(set(classes) - set(recorded.get("R", ()))), "new_failures": sorted(new),
                    "now_passing": {ident: classes[ident] for ident in sorted(fixed)},
@@ -813,7 +839,7 @@ def replay(row, reference, binary, oracle, page_sizes, output, keep=False, optio
             summary["message"] = failure_message(
                 row.name, page_size, new, summary["now_passing"], page, keep, options,
                 statistics_message(rows, statistics, differences)
-                if statistics["new_failures"] or statistics["now_passing"] else "")
+                if statistics["new_failures"] or statistics["now_passing"] or statistics["coverage"] else "")
         (page / "report.json").write_text(json.dumps(summary | {"failing_ids": sorted(failing),
                                                                 "semantic_failures": report["semantic_failures"],
                                                                 "open": report["open"],
