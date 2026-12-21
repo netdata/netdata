@@ -56,10 +56,6 @@ PROGRAMS = [
     Program("histogram_quantile_subquery", summary="histogram_quantile_subquery"),
     Program("literal_rate", summary="literal_rate"),
     Program("native_endpoints", summary="native_endpoints"),
-    Program("rank_completion", summary="rank_completion_embedding",
-            broken="it expects the same workspace peak for 2048 and 4096 rows; the engine now keeps each ambiguous "
-                   "rank as one float in the window, so the peak grows with the rows (c_embedding.c asserts that)",
-            symptom=assertion("first == second && first_samples == second_samples")),
     Program("single_reset", summary="single_reset"),
     # Measurements: one run with small arguments checks their assertions. Nothing judges the numbers they print.
     Program("many_label_series", ("8", "16", "0", "0", "1", "17")),
