@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//go:build linux
+
 package ethtool
 
 import (
@@ -270,7 +272,7 @@ func TestCollector_CanceledPoll(t *testing.T) {
 	cycle.AbortCycle()
 	assert.Empty(t, readings(c))
 
-	// The interface read during the cancellation stays enabled.
+	// The interface whose read failed during the cancellation stays enabled.
 	_, err := collecttest.CollectScalarSeries(c)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]map[string]float64{
@@ -297,7 +299,8 @@ func fixture(t *testing.T, name string) []byte {
 	return data
 }
 
-// mockEthtool returns the report of each interface, or an error for an interface without one.
+// mockEthtool returns the report of each interface, or an error for an interface without one. The read of cancelOn
+// calls cancel and fails, once.
 type mockEthtool struct {
 	reports  map[string][]byte
 	calls    []string
@@ -308,7 +311,9 @@ type mockEthtool struct {
 func (m *mockEthtool) moduleEEPROM(iface string) ([]byte, error) {
 	m.calls = append(m.calls, iface)
 	if iface == m.cancelOn {
+		m.cancelOn = ""
 		m.cancel()
+		return nil, errors.New("ethtool interrupted")
 	}
 	if data := m.reports[iface]; data != nil {
 		return data, nil

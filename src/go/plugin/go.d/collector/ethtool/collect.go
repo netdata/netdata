@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//go:build linux
+
 package ethtool
 
 import (
@@ -21,8 +23,8 @@ func (c *Collector) pollModules(ctx context.Context) (map[string]moduleDDM, erro
 		}
 
 		ddm, err := c.readModule(mod.iface)
-		// A running ethtool cannot be canceled: its own timeout bounds it. A read that fails because the poll was
-		// canceled must not disable the module.
+		// ethtool runs until it exits or reaches its own timeout, whatever the poll's context. When the poll was
+		// canceled meanwhile, the result is dropped and the module stays enabled, even if the read failed.
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}

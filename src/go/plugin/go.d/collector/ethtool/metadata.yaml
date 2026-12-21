@@ -148,41 +148,48 @@ modules:
               The module's interface could not be read once and is not read again until the job restarts: Netdata logged the reason as `interface "`iface`": `error` (not read again until the job restarts)`. Gaps on only some charts of a module mean that it stopped reporting those readings, or reported zero optical power (`-inf dBm`).
             fix: Fix the cause in the logged error, then restart the job, or restart Netdata.
           - error: no interface reported DDM readings
-            when: Netdata logs it as `check failed` when a job you configured starts, or at each collection once none of the job's interfaces can be read.
+            when: Netdata logs it as `check failed` when a job you configured starts, and as `collect failed` at each collection once none of the job's interfaces can be read.
             cause: None of the configured interfaces has a module that reports DDM readings. Netdata logs the reason for each interface in a line of its own before this one.
             fix: Fix the cause given for each interface, using the entries below, then restart the job, or restart Netdata.
           - error: "config validation: 'optical_interfaces' lists no interfaces"
             cause: The job has no interface names in `optical_interfaces`. The job does not start and does not try again.
             fix: Set `optical_interfaces` to the names of the interfaces to monitor, separated by spaces, and restart Netdata.
-          - error: "interface \"`iface`\": RunNDSudo: `ndsudo` ethtool-module-info --devname `iface`: exit status 1 (stderr: netlink error: Operation not supported)"
+          - error: "interface \"`iface`\": RunNDSudo: `ndsudo` ethtool-module-info --devname `iface`: exit status 1 (stderr: netlink error: Operation not supported) (not read again until the job restarts)"
             cause: The interface has no pluggable module, or its driver cannot read module data. Built-in copper ports and virtual interfaces, such as bridges, bonds, and VLANs, report this.
             fix: Remove the interface from `optical_interfaces`. For a VLAN or a bond, list the physical interface that holds the module.
-          - error: "interface \"`iface`\": RunNDSudo: `ndsudo` ethtool-module-info --devname `iface`: exit status 1 (stderr: netlink error: no device matches name (offset 24) ...)"
+          - error: "interface \"`iface`\": RunNDSudo: `ndsudo` ethtool-module-info --devname `iface`: exit status 1 (stderr: netlink error: no device matches name (offset 24) ...) (not read again until the job restarts)"
             cause: The host has no interface with this name. The name may be misspelled, or the names may be separated by commas instead of spaces. If Netdata runs in a container, the container does not use the host network.
             fix: Check the names with `ip -br link` and correct `optical_interfaces`. In a container, use the host network as described in Prerequisites.
-          - error: "interface \"`iface`\": RunNDSudo: `ndsudo` ethtool-module-info --devname `iface`: exit status 1 (stderr: netlink error: Operation not permitted)"
+          - error: "interface \"`iface`\": RunNDSudo: `ndsudo` ethtool-module-info --devname `iface`: exit status 1 (stderr: netlink error: Operation not permitted) (not read again until the job restarts)"
             when: Netdata runs in a container.
             cause: The container does not have the `NET_ADMIN` capability, which reading a module EEPROM requires.
             fix: Add `--cap-add NET_ADMIN` (`cap_add` in Docker Compose) as described in Prerequisites, and recreate the container.
-          - error: "interface \"`iface`\": RunNDSudo: `ndsudo` ethtool-module-info --devname `iface`: exit status 4 (stderr: ethtool : not available in PATH.)"
+          - error: "interface \"`iface`\": RunNDSudo: `ndsudo` ethtool-module-info --devname `iface`: exit status 1 (stderr: Cannot get module EEPROM information: `reason`) (not read again until the job restarts)"
+            when: "`ethtool` or the kernel is older than version 5.13: `ethtool` then reads the module through the older ioctl interface, which reports errors in this form."
+            cause: |
+              - `Operation not supported`: the interface has no pluggable module, or its driver cannot read module data.
+              - `No such device`: the host has no interface with this name.
+              - `Operation not permitted`: Netdata runs in a container that does not have the `NET_ADMIN` capability.
+            fix: Apply the fix of the matching `netlink error` entry above.
+          - error: "interface \"`iface`\": RunNDSudo: `ndsudo` ethtool-module-info --devname `iface`: exit status 4 (stderr: ethtool : not available in PATH.) (not read again until the job restarts)"
             cause: "`ethtool` is not installed, or is in a directory where Netdata does not look. If Netdata runs in a container, `ethtool` is missing in the container."
             fix: Install the `ethtool` package, or add it to the Netdata container, as described in Prerequisites. Then restart Netdata.
-          - error: "interface \"`iface`\": RunNDSudo: `ndsudo` ethtool-module-info --devname `iface`: exit status 2 (stderr: invalid characters in parameters: command line argument No 3 includes invalid character '`character`')"
-            cause: The name contains a character that `ndsudo` does not pass on. Interface names consist of letters, digits, and `-`, `_`, `.`, or `:`. For a VLAN, `ip link` shows `name@parent`, where only `name` is the interface name.
-            fix: Correct the name in `optical_interfaces`.
-          - error: "interface \"`iface`\": RunNDSudo: `ndsudo` ethtool-module-info --devname `iface`: exit status 7 (stderr: ndsudo: failed to acquire root privileges (is the binary setuid-root?): `error`)"
+          - error: "interface \"`iface`\": RunNDSudo: `ndsudo` ethtool-module-info --devname `iface`: exit status 2 (stderr: invalid characters in parameters: command line argument No 3 includes invalid character '`character`') (not read again until the job restarts)"
+            cause: "The name contains a character that `ndsudo` does not pass on: it accepts letters, digits, and `-`, `_`, `.`, `/`, `,`, `:`, `=`. For a VLAN, `ip link` shows `name@parent`, where only `name` is the interface name."
+            fix: Correct the name in `optical_interfaces`. The collector cannot monitor an interface whose actual name contains another character, such as `@` or `+`.
+          - error: "interface \"`iface`\": RunNDSudo: `ndsudo` ethtool-module-info --devname `iface`: exit status 7 (stderr: ndsudo: failed to acquire root privileges (is the binary setuid-root?): `error`) (not read again until the job restarts)"
             cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
             fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service.
-          - error: "interface \"`iface`\": RunNDSudo: `ndsudo` ethtool-module-info --devname `iface`: context deadline exceeded (stderr: )"
+          - error: "interface \"`iface`\": RunNDSudo: `ndsudo` ethtool-module-info --devname `iface`: context deadline exceeded (stderr: ) (not read again until the job restarts)"
             cause: "`ethtool` did not finish within `timeout`. Some network adapters read module EEPROMs slowly, and an overloaded host slows every command."
             fix: Run `time sudo ethtool -m` with the interface name to see how long it takes, set `timeout` to a higher value, and restart the job.
-          - error: "interface \"`iface`\": RunNDSudo: `ndsudo` ethtool-module-info --devname `iface`: a previous run that timed out has not exited (stderr: )"
+          - error: "interface \"`iface`\": RunNDSudo: `ndsudo` ethtool-module-info --devname `iface`: a previous run that timed out has not exited (stderr: ) (not read again until the job restarts)"
             cause: An earlier `ethtool` command for this interface timed out and still runs, for example after the job restarted. It runs as root, so Netdata cannot stop it, and does not start the command again until it exits.
             fix: Find the command with `pgrep -a ethtool`. If it does not exit on its own, run `sudo kill` with its process ID. Then restart the job.
-          - error: "interface \"`iface`\": module has no DDM readings"
+          - error: "interface \"`iface`\": module has no DDM readings (not read again until the job restarts)"
             cause: The module does not support DDM. In the `ethtool -m` output of such a module, the `Optical diagnostics support` line says `No`, or no line has a reading. Copper direct attach cables and some low-cost modules have no DDM.
             fix: Remove the interface from `optical_interfaces`. There is nothing to monitor on this module.
-          - error: "interface \"`iface`\": parse `reading`: `details`"
+          - error: "interface \"`iface`\": parse `reading`: `details` (not read again until the job restarts)"
             cause: "`ethtool` printed a reading in a format that the collector does not recognize."
             fix: Open a [GitHub issue](https://github.com/netdata/netdata/issues) with the `ethtool --version` and `ethtool -m` output of the interface.
     metrics:
@@ -190,7 +197,7 @@ modules:
         title: Metrics
         enabled: false
       description: |
-        A module has a chart for each reading it reports when the job starts. A reading that the module stops reporting, and an optical power of zero (`-inf dBm`), leave a gap in its chart.
+        A reading that the module stops reporting, and an optical power of zero (`-inf dBm`), leave a gap in its chart.
       availability: []
       scopes:
         - name: optical module
