@@ -26,9 +26,8 @@ modules:
           The collector queries the Docker Hub API for each configured repository in parallel. It uses the cumulative
           pull count for both the total and the rate of pulls per second.
 
-          Each repository gets charts after its first successful poll. The total appears after the first poll
-          that succeeds for every repository. A failed request leaves a gap for that repository and the total.
-          Other repositories continue to report.
+          Each chart appears when its first measurement arrives. Missing values leave gaps. The total requires a
+          pull count from every repository in the same poll. If a request fails, other repositories continue to report.
       supported_platforms:
         include: []
         exclude: []

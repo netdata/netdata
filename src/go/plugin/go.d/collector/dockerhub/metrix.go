@@ -30,21 +30,27 @@ func newRepositoryMetrics(meter metrix.SnapshotMeter, name string) repositoryMet
 
 func (c *Collector) writeMetrics(results []repositoryResult) {
 	var sum int64
-	complete := true
+	var pullCounts int
 	now := time.Now()
 	for i, r := range results {
 		if r.err != nil {
-			complete = false
 			continue
 		}
 		m := c.targets[i].metrics
-		m.pulls.ObserveTotal(float64(r.repo.PullCount))
-		m.stars.Observe(float64(r.repo.StarCount))
-		m.status.Observe(float64(r.repo.Status))
+		if n := r.repo.PullCount; n != nil {
+			m.pulls.ObserveTotal(float64(*n))
+			sum += *n
+			pullCounts++
+		}
+		if n := r.repo.StarCount; n != nil {
+			m.stars.Observe(float64(*n))
+		}
+		if status := r.repo.Status; status != nil {
+			m.status.Observe(float64(*status))
+		}
 		m.lastUpdated.Observe(float64(now.Sub(r.repo.LastUpdated) / time.Second))
-		sum += r.repo.PullCount
 	}
-	if complete {
+	if pullCounts == len(c.targets) {
 		c.pullSum.Observe(float64(sum))
 	}
 }

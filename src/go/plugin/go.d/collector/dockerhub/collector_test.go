@@ -213,6 +213,40 @@ func updatedCharts(t *testing.T, plan chartengine.Plan) []string {
 	return ids
 }
 
+func TestCollector_MissingMeasurements(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body string
+		want map[string]float64
+	}{
+		"missing pull count": {
+			body: `{"last_updated":"2025-01-02T03:04:05Z","star_count":0,"status":null}`,
+			want: map[string]float64{`star_count{repository="org/app"}`: 0},
+		},
+		"null pull count": {
+			body: `{"last_updated":"2025-01-02T03:04:05Z","pull_count":null,"status":1}`,
+			want: map[string]float64{`status{repository="org/app"}`: 1},
+		},
+		"zero pull count": {
+			body: `{"last_updated":"2025-01-02T03:04:05Z","pull_count":0,"star_count":null,"status":0}`,
+			want: map[string]float64{
+				`pull_count{repository="org/app"}`: 0,
+				`status{repository="org/app"}`:     0,
+				"pull_sum":                         0,
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := testCollector(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}, "org/app")
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			delete(got, `last_updated{repository="org/app"}`)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
 func TestCollector_FailedCycle(t *testing.T) {
 	for name, tc := range map[string]struct {
 		status int

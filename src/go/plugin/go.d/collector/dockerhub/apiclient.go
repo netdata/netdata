@@ -12,9 +12,9 @@ import (
 )
 
 type repository struct {
-	Status      int64     `json:"status"`
-	StarCount   int64     `json:"star_count"`
-	PullCount   int64     `json:"pull_count"`
+	Status      *int64    `json:"status"`
+	StarCount   *int64    `json:"star_count"`
+	PullCount   *int64    `json:"pull_count"`
 	LastUpdated time.Time `json:"last_updated"`
 }
 
