@@ -167,6 +167,7 @@ API_HANDLER_CASES = {
     "caller-keeps-uri-deadline",
     "cancel-on-registration",
     "pooled-release",
+    "interface-version",
     "metadata-alias",
     "metadata-exact",
     "metadata-missing",
@@ -219,7 +220,7 @@ API_HANDLER_CASES |= {
     'names-regex',
     'names-original',
 }
-API_ROUTE_CASES = API_HANDLER_CASES - {"pooled-release"}
+API_ROUTE_CASES = API_HANDLER_CASES - {"pooled-release", "interface-version"}
 
 
 def sha256(path):

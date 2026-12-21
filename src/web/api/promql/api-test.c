@@ -102,6 +102,17 @@ static int cache_release_case(void) {
     return errors;
 }
 
+static int interface_case(void) {
+    static const char message[] = "PromQL engine interface version mismatch";
+    PROMQL_API_ERROR failure = {0};
+    int errors = promql_api_interface(NETDATA_PROMQL_ABI_VERSION, &failure) != NETDATA_PROMQL_OK || failure.code;
+    errors += promql_api_interface(NETDATA_PROMQL_ABI_VERSION + 1, &failure) != NETDATA_PROMQL_INTERNAL_ERROR ||
+              failure.code != HTTP_RESP_INTERNAL_SERVER_ERROR || strcmp(failure.type, "internal") ||
+              failure.message.len != sizeof(message) - 1 || memcmp(failure.message.data, message, sizeof(message) - 1);
+    printf("{\"api_handler_case\":\"interface-version\",\"errors\":%d}\n", errors);
+    return errors;
+}
+
 int promql_api_fixture(void) {
     static const API_CASE tests[] = {
         {"metadata-alias", "/api/v1/metadata?metric=fixture_provider", NULL, NULL, "{\"status\":\"success\",\"data\":{\"fixture_provider\":[{\"type\":\"counter\",\"help\":\"Provider fixture\",\"unit\":\"KiB\"},{\"type\":\"gauge\",\"help\":\"Provider fixture\",\"unit\":\"KiB\"}]}}", PROMQL_API_METADATA, 200},
@@ -252,5 +263,6 @@ int promql_api_fixture(void) {
         errors += handler_case(&tests[i], true);
     }
     errors += cache_release_case();
+    errors += interface_case();
     return errors;
 }

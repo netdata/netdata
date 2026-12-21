@@ -9,6 +9,7 @@ static netdata_promql_engine_t *api_engine;
 static size_t api_users;
 static bool api_stopping, api_pin_window_pages;
 static int64_t api_lookback;
+static bool api_interface_logged;
 
 static bool configured_duration(netdata_promql_engine_t *engine, const char *name, const char *fallback, int64_t *out) {
     const char *value = inicfg_get(&netdata_config, "promql", name, fallback);
@@ -20,12 +21,28 @@ static bool configured_duration(netdata_promql_engine_t *engine, const char *nam
     return false;
 }
 
+// The library is linked from the same source tree, so another version means a stale or mixed build. Its
+// observation outputs carry no size and would not match this Agent's structures.
+uint32_t promql_api_interface(uint32_t library_version, PROMQL_API_ERROR *failure) {
+    if(library_version == NETDATA_PROMQL_ABI_VERSION) return NETDATA_PROMQL_OK;
+    *failure = (PROMQL_API_ERROR){.code = HTTP_RESP_INTERNAL_SERVER_ERROR, .type = "internal",
+        .message = promql_bytes("PromQL engine interface version mismatch")};
+    return NETDATA_PROMQL_INTERNAL_ERROR;
+}
+
 static uint32_t engine_acquire(PROMQL_API_REQUEST *request) {
     pthread_mutex_lock(&api_lock);
     uint32_t status = api_stopping ? NETDATA_PROMQL_CANCELLED : NETDATA_PROMQL_OK;
     if(status == NETDATA_PROMQL_OK && !api_engine) {
+        uint32_t library = netdata_promql_abi_version();
+        status = promql_api_interface(library, &request->failure);
+        if(status != NETDATA_PROMQL_OK && !api_interface_logged) {
+            api_interface_logged = true;
+            netdata_log_error("PromQL engine library has interface version %" PRIu32 ", the Agent was built for %" PRIu32
+                              "; PromQL queries are refused", library, NETDATA_PROMQL_ABI_VERSION);
+        }
         netdata_promql_engine_options_t options;
-        status = netdata_promql_engine_options_default(&options);
+        if(status == NETDATA_PROMQL_OK) status = netdata_promql_engine_options_default(&options);
         const struct { const char *name; uint32_t flag; } switches[] = {
             {"experimental functions", NETDATA_PROMQL_EXPERIMENTAL_FUNCTIONS},
             {"binary fill modifiers", NETDATA_PROMQL_BINOP_FILL_MODIFIERS},
@@ -486,7 +503,9 @@ static int dispatch(struct web_client *client, PROMQL_API_KIND kind) {
     }
     if(status == NETDATA_PROMQL_OK) status = promql_operation_begin(&request.operation, request.engine,
         web_client_check_conn_tcp(client) || web_client_check_conn_unix(client) ? client->fd : -1, &caller);
-    if(status != NETDATA_PROMQL_OK) promql_api_report_failure(&request, status, NULL, (netdata_promql_bytes_t){0});
+    if(status != NETDATA_PROMQL_OK) {
+        if(!request.failure.code) promql_api_report_failure(&request, status, NULL, (netdata_promql_bytes_t){0});
+    }
     else {
         client->promql_operation_id = request.operation.id;
         if(client->promql_operation_hook)

@@ -53,6 +53,7 @@ bool promql_api_before(netdata_promql_timestamp_t a, netdata_promql_timestamp_t 
 bool promql_api_limit(PROMQL_API_REQUEST *request);
 void promql_api_replace_report(PROMQL_API_REQUEST *request, netdata_promql_report_t *report);
 uint32_t promql_api_observations(netdata_promql_engine_observations_t *out);
+uint32_t promql_api_interface(uint32_t library_version, PROMQL_API_ERROR *failure);
 bool promql_api_discovery(PROMQL_API_REQUEST *request, PROMQL_API_KIND kind);
 bool promql_api_metadata(PROMQL_API_REQUEST *request);
 

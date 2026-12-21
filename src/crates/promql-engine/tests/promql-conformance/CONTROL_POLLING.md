@@ -193,7 +193,7 @@ a median 26% and up to 66%, with identical answers and work.
       also serve the responses outside a query.
   - Outside a query, with the call control of the request:
     - request parsing (`request.c:19`, `44`, `48`, `198`, `215`, `229`, `239`) and the label name of the URL
-      (`api.c:262`);
+      (`api.c:279`);
     - the metadata endpoint: `promql_metadata_describe` for each host (`metadata.c:641`), each catalogue step
       (657), while it loads a description (600) and before each description it reports (620); then the sort and
       the write of the descriptions (`discovery.c:343`, `360`), after the gzip (423) and in the limit parameters
