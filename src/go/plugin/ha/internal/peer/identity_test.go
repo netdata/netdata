@@ -73,6 +73,55 @@ func TestAlternateAddressDNS(t *testing.T) {
 	assert.Greater(t, g.net.Dials(first), dials, "rediscovered address verified again")
 }
 
+// The returning member can ask for proof while the survivor still sees it as left. Both directions
+// should verify on readmission, even when the next scheduled join is several seconds away.
+func TestAlternateAddressGracefulRestart(t *testing.T) {
+	for name, broken := range map[string]bool{"reachable": false, "former address unreachable": true} {
+		t.Run(name, func(t *testing.T) {
+			g := newTestGroup(t, "g", "a", "b")
+			toA, toB := peertest.FreeAddr(t), peertest.FreeAddr(t)
+			g.net.ForwardTCP(toA, g.addrs["a"])
+			g.net.ForwardTCP(toB, g.addrs["b"])
+			const interval = 5 * time.Second
+			g.cfgs["a"].FailureTimeout = interval
+			g.cfgs["b"].FailureTimeout = interval
+			g.cfgs["a"].Peers = []string{toB}
+			g.cfgs["b"].Peers = nil
+			g.start(t, "b")
+			g.start(t, "a")
+			g.waitFormed(t)
+
+			g.members["b"].Stop(true)
+			g.waitViewOf(t, []string{"a"}, "b left", testWait, func(_ string, v View) bool {
+				p, ok := peerByID(v, "b")
+				return ok && p.State == Left && len(v.Unmatched()) == 0
+			})
+			if broken {
+				g.net.ForwardTCP(toB, peertest.FreeAddr(t))
+			}
+			dials := g.net.Dials(toB)
+			g.cfgs["b"].Peers = []string{toA}
+			g.restart(t, "b")
+			g.waitViewOf(t, g.ids, "fresh address verification before the next join", interval/2,
+				func(id string, v View) bool {
+					if len(v.Peers) != 1 || v.Peers[0].State != Alive {
+						return false
+					}
+					if broken && id == "a" {
+						return g.net.Dials(toB) > dials && slices.Equal(v.Unmatched(), []string{toB})
+					}
+					return slices.Equal(v.ConfiguredPeers[0].Members, []string{v.Peers[0].ID})
+				})
+			if broken {
+				dials = g.net.Dials(toB)
+				g.members["a"].rejoin(t.Context())
+				assert.Greater(t, g.net.Dials(toB), dials, "failed verification must not suppress a join")
+				assert.Equal(t, []string{toB}, g.members["a"].View().Unmatched())
+			}
+		})
+	}
+}
+
 // A member with the original delegate understands joins but cannot answer identity requests.
 type legacyDelegate struct {
 	memberlist.Delegate

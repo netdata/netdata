@@ -59,6 +59,8 @@ type record struct {
 	since     time.Time
 	// leaving is set by the member's leaving notice, so its departure shows as left rather than failed.
 	leaving bool
+	// A restarting member can ask for proof before memberlist reports it alive again.
+	identityRequest *identityMessage
 }
 
 // receivedUnits is the newest unit list received from a member, kept also before the member is known: a list that

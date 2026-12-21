@@ -1015,8 +1015,13 @@ identifies its sender, but its callback has no dial address and handles concurre
    and join address with its own ID and advertised address over UDP to the requester's known advertised address.
 3. The joining Agent accepts only the current token for that address, once, within one `failure_timeout`.
    The responder must have been alive when the request was sent and still be in the same live membership
-   record at the advertised address. A lost reply, a request that beats admission or an older peer that cannot
-   answer leaves the address unverified. The next join tries again.
+   record at the advertised address. If verification fails or the peer cannot answer, the next join tries again.
+
+A restarting member can send its request while the other Agent still sees it as `left` or `failed`. That Agent
+keeps the latest matching request on the departed record. When the same ID returns at the same advertised address,
+the Agent answers the request. It also sends a fresh challenge to each previously verified alternate address of
+the returning member. Neither side has to wait for a scheduled join to finish this exchange. Until verification
+completes, an unmatched entry can still appear as failed. Scheduled joins continue normally.
 
 The resulting match belongs to this group runtime. The member's ID links status, charts and retry decisions.
 Failure or leave immediately permits rejoining on the next round. The retained record still explains the
@@ -1339,7 +1344,8 @@ A group with a listener adds:
 
 - one `ha.peer_state` chart per `peers` entry;
 - at most one verification record per alternate address in the current lookup results after each rejoin round,
-  with one extra TCP request and a UDP reply for a successful join that still needs verification;
+  plus at most one outstanding request per departed member. Verification uses one TCP request and one UDP reply
+  per address after a successful unmatched join or when its previous member returns.
 - memberlist traffic: per member one probe per probe interval and gossip to up to three members per gossip interval,
   small UDP packets, plus a TCP push/pull every 30 s.
 

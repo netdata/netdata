@@ -107,7 +107,8 @@ func (m *Membership) nodeAlive(n *memberlist.Node) {
 	}
 	addr := net.JoinHostPort(n.Addr.String(), strconv.Itoa(int(n.Port)))
 	m.mu.Lock()
-	r := m.records[n.Name]
+	previous := m.records[n.Name]
+	r := previous
 	becameAlive := r == nil || r.state != Alive
 	var since time.Time
 	if becameAlive || r.meta.Role != meta.Role {
@@ -127,6 +128,9 @@ func (m *Membership) nodeAlive(n *memberlist.Node) {
 	}
 	r.since = since
 	r.state, r.meta, r.address, r.leaving = Alive, meta, addr, false
+	if becameAlive && previous != nil {
+		m.verifyReadmission(previous, r)
+	}
 	// A departed member whose address another member now uses is gone for good.
 	for id, other := range m.records {
 		if id != n.Name && other.address == addr && other.state != Alive {

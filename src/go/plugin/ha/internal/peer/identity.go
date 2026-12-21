@@ -32,6 +32,27 @@ func (m *Membership) verifyAddress(addr string) {
 		a = &addressAlias{}
 		m.aliases[addr] = a
 	}
+	m.requestIdentity(addr, a)
+}
+
+// Finish both sides of verification when a member returns, without waiting for the next join round.
+// The old record only tells us where to ask. It cannot prove who answers there now. The caller holds mu.
+func (m *Membership) verifyReadmission(previous, current *record) {
+	if m.stopped || m.ml == nil {
+		return
+	}
+	if req := previous.identityRequest; req != nil && req.address == current.address {
+		m.replyIdentity(current, *req)
+	}
+	for addr, a := range m.aliases {
+		if a.member == previous {
+			m.requestIdentity(addr, a)
+		}
+	}
+}
+
+// The caller holds mu.
+func (m *Membership) requestIdentity(addr string, a *addressAlias) {
 	if a.sending {
 		return
 	}
@@ -75,21 +96,18 @@ func (m *Membership) receiveIdentity(b []byte, kind byte) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r := m.records[msg.member]
-	if m.stopped || r == nil || r.state != Alive || r.address != msg.address {
-		// The join can finish on the caller before we admit it. A later round will try again.
+	if m.stopped || r == nil || r.address != msg.address {
+		return
+	}
+	if r.state != Alive {
+		if kind == kindIdentityRequest {
+			// Keep only the latest request on the departed record. The sender checks token expiry.
+			r.identityRequest = &msg
+		}
 		return
 	}
 	if kind == kindIdentityRequest {
-		if m.ml == nil {
-			return
-		}
-		// Reply only to an admitted member at its advertised address. Never dial an address from a message.
-		to := memberlist.Address{
-			Name: r.id,
-			Addr: r.address,
-		}
-		msg.member, msg.address = m.cfg.ID, m.address
-		go m.ml.SendToAddress(to, msg.encode(kindIdentityReply))
+		m.replyIdentity(r, msg)
 		return
 	}
 	a := m.aliases[msg.via]
@@ -102,6 +120,19 @@ func (m *Membership) receiveIdentity(b []byte, kind byte) {
 		a.member = r
 		notify(m.changes)
 	}
+}
+
+// Reply only to an admitted member at its advertised address. The caller holds mu.
+func (m *Membership) replyIdentity(r *record, msg identityMessage) {
+	if m.ml == nil {
+		return
+	}
+	to := memberlist.Address{
+		Name: r.id,
+		Addr: r.address,
+	}
+	msg.member, msg.address = m.cfg.ID, m.address
+	go m.ml.SendToAddress(to, msg.encode(kindIdentityReply))
 }
 
 // A record lasts for one admission, including the time it remains visible as failed or left.
