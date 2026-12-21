@@ -167,9 +167,19 @@ a median 26% and up to 66%, with identical answers and work.
   units. The known exceptions above are stretches between checks: a repeated one is multiplied by up to 64 (for
   example 64 label-hash chunks of 32 KiB); a single long stretch is followed by at most 63 checks.
 - **Not changed.** The C exports `netdata_promql_control_state` and `netdata_promql_callback_control_state` read the
-  clock at every call. The Agent's provider calls them at the entry of its query-open, selection-open,
-  selection-next, cursor-open and temporary-create callbacks (`src/web/api/promql/provider.c`) and before each page
-  acquisition, not at each per-point `cursor_next`.
+  clock at every call. The Agent's provider (`src/web/api/promql/`) calls them through `promql_read_poll`
+  (`memory.h`), not at each per-point `cursor_next`. It polls:
+  - at the entry of its query-open, selection-open, selection-next, cursor-open and temporary-create callbacks
+    (`provider.c`), and for each matcher that selection-open reads to decide whether only names are needed;
+  - before each page acquisition (the dbengine read operation, `metadata.c:482`);
+  - for each 64 KiB part of a temporary read or write (`backing.c:72`), and at each step of the checkpoint store,
+    its binary search included (`checkpoint.c`);
+  - in the metadata loops of selection-next (`promql_metadata_next`): at each pass over hosts and metrics
+    (`metadata.c:698`), for each metric it examines (391), for each host or chart label it reads (237) and while it loads
+    archived chart labels (411);
+  - in the metric description (`promql_metadata_describe`): while it loads a description (601) and before each
+    description it reports (621).
+
   Checks without a deadline read only the flag. No work, sample or memory figure changes.
 - **Tests.** `clock_budget_reads_once_per_budget_and_cancellation_at_every_check` and
   `clock_budget_notices_expiry_within_the_budget_and_then_at_every_check` pin the budget;

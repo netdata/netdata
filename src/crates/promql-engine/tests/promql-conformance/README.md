@@ -369,6 +369,11 @@ query again on the same dataset that the engine gets. The query helper gives the
 
 The engine defines the samples read and the peak samples in its own way, so the run does not judge them.
 
+The other test groups do not compare statistics. Most of them do not run queries. Six groups run queries, but
+their references do not have the statistics of Prometheus. `precision`, `public_hour`, `netdata_composition` and
+`netdata_nesting` compare with stored references. `portable_arithmetic` and `preprocessing_flags` compare with the
+output of capture programs of their own, which do not write statistics.
+
 The run compares the statistics of a case only when all of these are true:
 
 - the answer of the case passes;
