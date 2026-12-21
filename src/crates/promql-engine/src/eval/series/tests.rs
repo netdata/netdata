@@ -662,9 +662,7 @@ fn error_after_last_sample_is_observed_before_the_stream_advances() {
 
 #[test]
 fn computed_replay_uses_its_own_live_outputs_and_reuses_released_slots() {
-    use crate::{
-        functions::float_functions::FloatFunction, testing::test_storage::GeneratedSeries,
-    };
+    use crate::{functions::float::FloatFunction, testing::test_storage::GeneratedSeries};
     use std::sync::atomic::Ordering;
     let input = GeneratedSeries::new(9, 3, |i| Sample {
         time_ms: i as i64,
@@ -797,7 +795,7 @@ fn ignoring_a_rejected_publication_cannot_commit_a_partial_interval() {
 #[test]
 fn counter_reset_replay_and_computed_rate_use_independent_anchors() {
     use crate::{
-        functions::float_functions::FloatFunction,
+        functions::float::FloatFunction,
         functions::range::float::{FloatStep, RateKind, RateValue, RateWindow},
         testing::test_storage::GeneratedSeries,
     };

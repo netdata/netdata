@@ -7,4 +7,3 @@ pub(crate) mod go_sort;
 pub(crate) mod go_sort_program;
 pub mod numerical;
 pub(crate) mod position_index;
-pub(crate) mod temporary_float_bits;

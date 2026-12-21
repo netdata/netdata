@@ -9,7 +9,7 @@ use crate::{
         ast::{Expr, NodeId, ValueType},
         token::TokenKind,
     },
-    functions::float_functions::FloatFunction,
+    functions::float::FloatFunction,
     model::result::{OutputChunk, OutputSink, OwnedValue},
     model::value::{SampleRef, SampleValueRef},
     plan::preparation::Prepared,

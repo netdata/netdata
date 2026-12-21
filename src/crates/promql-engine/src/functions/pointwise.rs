@@ -2,7 +2,7 @@
 //! Pointwise functions over a borrowed PromQL sample.
 use crate::{
     base::accounting::{MemoryKind, QueryAccounting},
-    functions::float_functions::FloatFunction,
+    functions::float::FloatFunction,
     histogram::functions as histogram_functions,
     histogram::stats::Projection,
     histogram::work::HistogramWork,

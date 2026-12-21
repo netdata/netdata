@@ -1383,10 +1383,8 @@ fn number_leaf(query: &CompiledQuery, node: NodeId) -> bool {
             arguments,
         } if arguments.is_empty()
             && matches!(
-                crate::functions::float_functions::FloatFunction::parse(function.name),
-                Some(crate::functions::float_functions::FloatFunction::Calendar(
-                    _
-                ))
+                crate::functions::float::FloatFunction::parse(function.name),
+                Some(crate::functions::float::FloatFunction::Calendar(_))
             ) =>
         {
             true

@@ -17,8 +17,8 @@ pub use crate::support::numerical::trigonometric::{acos, asin, atan, atan2, cos,
 pub use crate::support::numerical::{exponential::ldexp, hyperbolic::log1p, math::frexp};
 #[cfg(feature = "fixtures")]
 pub use crate::{
-    functions::float_functions::fixture as float_function_fixture,
-    functions::float_functions::time_fixture as float_function_time_fixture,
+    functions::float::fixture as float_function_fixture,
+    functions::float::time_fixture as float_function_time_fixture,
     support::calendar::fixture as calendar_fixture,
     support::numerical::hyperbolic::hyperbolic_dispatch,
 };

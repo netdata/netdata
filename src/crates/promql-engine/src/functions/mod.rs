@@ -4,10 +4,10 @@
 pub(crate) mod absence;
 pub(crate) mod aggregate;
 pub(crate) mod binary;
-pub(crate) mod float_functions;
+pub(crate) mod float;
 pub(crate) mod info;
 pub(crate) mod label_functions;
 pub(crate) mod mad;
 pub(crate) mod pointwise;
 pub mod range;
-mod temporal_quantile;
+pub(crate) mod temporal_quantile;

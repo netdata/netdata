@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pinned promql/functions.go:1652-1673 and quantile.go:717-738; see NOTICE.
 mod sort;
+pub(crate) mod temporary_float_bits;
 
 use crate::{
     base::accounting::QueryAccounting,

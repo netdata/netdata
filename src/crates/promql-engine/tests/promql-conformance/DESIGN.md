@@ -373,7 +373,7 @@ Single-argument float functions can consume each fold or rate output immediately
 with its default quantum of one and calendar functions with an explicit input vector. Each additional map
 uses one function slot per query. Mapping does not open a cursor or retain another copy of the input series.
 The private coverage here is for exact-name float inputs and the existing window and name-removal conditions.
-[Planner](../../src/eval/execution/operators/mod.rs) · [Numeric folds](../../src/functions/range/reduce.rs) · [Float functions](../../src/functions/float_functions.rs)
+[Planner](../../src/eval/execution/operators/mod.rs) · [Numeric folds](../../src/functions/range/reduce.rs) · [Float functions](../../src/functions/float.rs)
 
 A six-hour query summed one stored gauge in 60-second windows. Native Netdata and both PromQL evaluators
 each read 21,600 tier-0 positions and returned all 360 generated integer sums exactly. The repeat medians
@@ -3560,7 +3560,7 @@ five-day working weeks. Re-estimate from those two checkpoints. The first workin
 - **Consequence:** the scratch holds one current window, never the whole query history; it is Workspace memory
   and the query's memory controls apply to it. The engine creates no files.
 - **Interface:** the provider supplies no storage for it.
-- **Evidence:** [RAM sort](../../src/support/temporary_float_bits.rs),
+- **Evidence:** [RAM sort](../../src/functions/temporal_quantile/temporary_float_bits.rs),
   [window passes](../../src/eval/execution/operators/numeric.rs).
 
 The C page adapter retains a validated immutable pointer/count rather than an owned sample-descriptor array.

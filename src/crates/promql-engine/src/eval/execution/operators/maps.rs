@@ -494,7 +494,7 @@ pub(super) fn request_map_depth(
                 Some(Map::Function(
                     PointwiseFunction::Timestamp { .. }
                         | PointwiseFunction::Float(
-                            crate::functions::float_functions::FloatFunction::Calendar(_),
+                            crate::functions::float::FloatFunction::Calendar(_),
                             _
                         )
                 ))
