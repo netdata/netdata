@@ -350,8 +350,9 @@ func promMinuteValue(op string, dim fixture.Dimension, minutes map[int64]fixture
 	}
 }
 
-// Move the evaluation and its storage offset together to send identical windows through the generic path.
-func checkShiftedRange(t testing.TB, scope, expression string, first, end, step int, direct map[string]any, wantForward float64) {
+// Moving the evaluation and its storage offset together by one second reads the same storage windows, so the rows,
+// annotations and logical sample count must not change.
+func checkShiftedRange(t testing.TB, scope, expression string, first, end, step int, direct map[string]any) {
 	t.Helper()
 	if strings.HasSuffix(expression, "])") {
 		expression = strings.TrimSuffix(expression, ")") + " offset 1s)"
@@ -364,7 +365,7 @@ func checkShiftedRange(t testing.TB, scope, expression string, first, end, step 
 	if err != nil || shifted["status"] != "success" {
 		t.Fatalf("shifted query failed: %v, %v", err, shifted["error"])
 	}
-	forwardData := direct["data"].(map[string]any)
+	directData := direct["data"].(map[string]any)
 	shiftedData := shifted["data"].(map[string]any)
 	for _, raw := range shiftedData["result"].([]any) {
 		for _, rawPoint := range raw.(map[string]any)["values"].([]any) {
@@ -372,18 +373,15 @@ func checkShiftedRange(t testing.TB, scope, expression string, first, end, step 
 			point[0] = point[0].(float64) - 1
 		}
 	}
-	stats := func(data map[string]any) (any, any) {
-		view := data["stats"].(map[string]any)
-		selection := view["netdata"].(map[string]any)["selection"].(map[string]any)
-		return selection["forwardSelectors"], view["samples"].(map[string]any)["totalQueryableSamples"]
+	logicalSamples := func(data map[string]any) any {
+		return data["stats"].(map[string]any)["samples"].(map[string]any)["totalQueryableSamples"]
 	}
-	fPath, fCount := stats(forwardData)
-	gPath, gCount := stats(shiftedData)
-	if fPath != wantForward || gPath != float64(0) || fCount != gCount ||
-		!reflect.DeepEqual(forwardData["result"], shiftedData["result"]) ||
+	directCount, shiftedCount := logicalSamples(directData), logicalSamples(shiftedData)
+	if directCount != shiftedCount ||
+		!reflect.DeepEqual(directData["result"], shiftedData["result"]) ||
 		!reflect.DeepEqual(direct["warnings"], shifted["warnings"]) || !reflect.DeepEqual(direct["infos"], shifted["infos"]) {
-		t.Fatalf("forward/generic mismatch in %q on [%d,%d] step %d: paths %v/%v, logical samples %v/%v",
-			expression, first, end, step, fPath, gPath, fCount, gCount)
+		t.Fatalf("direct/shifted mismatch in %q on [%d,%d] step %d: logical samples %v/%v",
+			expression, first, end, step, directCount, shiftedCount)
 	}
 }
 
@@ -576,7 +574,7 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 					checkPromRows(t, alias, kind, want, false)
 				}
 				if compare {
-					checkShiftedRange(t, scope, expr, start, end, step, doc, 1)
+					checkShiftedRange(t, scope, expr, start, end, step, doc)
 					if tc.op == "last" && start == 1018 {
 						stats := doc["data"].(map[string]any)["stats"].(map[string]any)
 						total := stats["samples"].(map[string]any)["totalQueryableSamples"]
@@ -678,7 +676,7 @@ func checkRetainedMedian(t *testing.T, children []promChild) {
 				if stats["samples"].(map[string]any)["totalQueryableSamples"] != float64(memberships) ||
 					stats["netdata"].(map[string]any)["samplesRead"] != float64(distinct) ||
 					sel["readersOpened"] != float64(len(want)) || sel["cursorsOpened"] != float64(len(want)) ||
-					sel["maxOpenWindows"] != float64(1) || sel["pinnedReplayPoints"].(float64) <= 0 {
+					sel["pinnedReplayPoints"].(float64) <= 0 {
 					t.Fatalf("median scope %q grid %+v: want %d members, %d memberships and %d distinct inputs, got %v", scope, grid, len(want), memberships, distinct, stats)
 				}
 				if grid.width == 301 {

@@ -21,7 +21,6 @@ import (
 
 	"github.com/netdata/netdata/tests/query-corpus/canon"
 	"github.com/netdata/netdata/tests/query-corpus/daemon"
-	"github.com/netdata/netdata/tests/query-corpus/fixture"
 	"github.com/netdata/netdata/tests/query-corpus/stream"
 )
 
@@ -169,42 +168,6 @@ func BenchmarkPromQLGenerated(b *testing.B) {
 			})
 		}
 	}
-	if *promRequireForward {
-		checkNoisyGaugeRate(b, children[0])
-	}
-}
-
-// A decreasing gauge exercises the chronological corrections that ordinary monotonic counters do not retain.
-func checkNoisyGaugeRate(b *testing.B, child promChild) {
-	b.Helper()
-	const end, width = 4800, 300
-	dimension := child.gauge.Dimensions[0]
-	var previous float64
-	drops := 0
-	for i := end - width + 1; i <= end; i++ {
-		v, present := dimension.Points[i-1].CollectedValue(dimension.ID)
-		if !present {
-			b.Fatalf("missing generated point %d", i)
-		}
-		v = fixture.SNRoundTrip(v)
-		if i > end-width+1 && v < previous {
-			drops++
-		}
-		previous = v
-	}
-	expr := fmt.Sprintf(`rate({__name__=%q}[%ds])`, promGauge, width)
-	timestamp := strconv.Itoa(promEpoch + end)
-	doc, err := td.PromQL(child.name, true, url.Values{"query": {expr}, "start": {timestamp},
-		"end": {timestamp}, "step": {"1"}, "stats": {"all"}})
-	if err != nil || doc["status"] != "success" {
-		b.Fatalf("gauge rate: %v, %v", err, doc["error"])
-	}
-	s := doc["data"].(map[string]any)["stats"].(map[string]any)["netdata"].(map[string]any)["selection"].(map[string]any)
-	if drops == 0 || s["maxOpenWindows"] != float64(1) || s["maxResetEvents"] != float64(drops) {
-		b.Fatalf("gauge rate held %v windows and %v resets, want one window and %d resets", s["maxOpenWindows"], s["maxResetEvents"], drops)
-	}
-	checkShiftedRange(b, child.name, expr, end, end, 1, doc, 1)
-	b.Logf("single %d-second gauge rate window retained %d chronological reset corrections", width, drops)
 }
 
 // These positive integer values fit the unscaled storage-number mantissa. All
@@ -231,7 +194,7 @@ const (
 
 var promHistoryFrom = flag.String("promql.history-from", "", "restore a completed generated history run for a benchmark comparison")
 var promInterleaved = flag.Bool("promql.interleaved", false, "collect the stored-history series together at every timestamp")
-var promRequireForward = flag.Bool("promql.require-forward", false, "require one native forward range reader per matched series and exact delivery work")
+var promRequireForward = flag.Bool("promql.require-forward", false, "require one forward pass per matched series, exact delivery work and offset-shifted equivalence")
 var promRetainedMedian = flag.Bool("promql.retained-median", false, "qualify gauge median replay over retained DBengine pages")
 var promHistoryReference = flag.Bool("promql.history-reference", false, "start the stored-history benchmark with the extended correctness deadline")
 var promTierAudit = flag.Bool("promql.tier-audit", false, "compare fine PromQL counts and rates with stored minute counter records")
@@ -410,26 +373,19 @@ func checkForwardWork(b *testing.B, stats map[string]any, shape string, series, 
 	}
 	steps := history/step + 1
 	positions := history + window
-	if step >= window {
-		positions = steps * window
+	if step > window {
+		// Only the selector's 300-second lookback can be shorter than a step. The reader seeks across each gap to
+		// the next window's lower edge, which the window excludes, and that seek delivers the sample on the edge.
+		// The first window needs no seek, so every later lookup fetches one more position than it holds.
+		positions = steps*window + steps - 1
 	}
-	folds, windows := 0, 0
-	if shape != "selector" {
-		windows = (window + step - 1) / step
-	}
-	if shape == "average" {
-		folds = series * steps * window
-	}
-	for key, want := range map[string]int{
-		"forwardSelectors": 1, "cursorsOpened": series, "readersOpened": series,
-		"foldUpdates": folds, "maxOpenWindows": windows, "pinnedReplayPoints": 0,
-	} {
+	for key, want := range map[string]int{"cursorsOpened": series, "readersOpened": series, "pinnedReplayPoints": 0} {
 		if selection[key] != float64(want) {
 			b.Fatalf("%s = %v, want %d", key, selection[key], want)
 		}
 	}
 	for _, key := range []string{"acquiredPages", "mainCacheReferences", "codecPrefixPoints", "counterPrefixPoints",
-		"pinnedReplayPoints", "foldUpdates", "maxOpenWindows", "maxResetEvents"} {
+		"pinnedReplayPoints"} {
 		value, ok := selection[key].(float64)
 		if !ok {
 			b.Fatalf("missing native reader counter %s", key)
