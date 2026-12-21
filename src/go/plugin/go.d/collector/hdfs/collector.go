@@ -91,13 +91,14 @@ func (c *Collector) Check(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if beans.processName != nameNodeType && beans.processName != dataNodeType {
+	nodeType := beans.processName()
+	if nodeType != nameNodeType && nodeType != dataNodeType {
 		return errors.New("expected a NameNode or DataNode in JvmMetrics")
 	}
-	if _, err := c.decodeMetrics(beans, beans.processName); err != nil {
+	if _, err := c.decodeMetrics(beans, nodeType); err != nil {
 		return err
 	}
-	c.nodeType = beans.processName
+	c.nodeType = nodeType
 	return nil
 }
 

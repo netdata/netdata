@@ -56,10 +56,14 @@ func TestCollector_Check(t *testing.T) {
 		"unsupported process": string(readFile(t, "testdata/unknownnode.json")),
 		"no JVM":              `{"beans":[{"modelerType":"FSNamesystem","CapacityTotal":1}]}`,
 		"no process name":     `{"beans":[{"modelerType":"JvmMetrics"}]}`,
-		"no usable metrics":   `{"beans":[{"modelerType":"JvmMetrics","tag.ProcessName":"DataNode","GcCount":"bad"}]}`,
-		"empty":               `{"beans":[]}`,
-		"invalid JSON":        "error",
-		"HTTP error":          "",
+		"malformed first JVM process": `{"beans":[
+            {"modelerType":"JvmMetrics","tag.ProcessName":5},
+            {"modelerType":"JvmMetrics","tag.ProcessName":"DataNode"}
+        ]}`,
+		"no usable metrics": `{"beans":[{"modelerType":"JvmMetrics","tag.ProcessName":"DataNode","GcCount":"bad"}]}`,
+		"empty":             `{"beans":[]}`,
+		"invalid JSON":      "error",
+		"HTTP error":        "",
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, _ := newTestCollector(t, body)
@@ -167,6 +171,19 @@ func TestCollector_Collect(t *testing.T) {
 			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
+}
+
+func TestCollector_FirstRPCPort(t *testing.T) {
+	// Only the JVM bean uses tag.ProcessName. Other beans can have unrelated tags of any type.
+	c, _ := newTestCollector(t, `{"beans":[
+        {"modelerType":"JvmMetrics","tag.ProcessName":"NameNode"},
+        {"modelerType":"RpcActivityForPort9000","tag.ProcessName":5,"ReceivedBytes":17},
+        {"modelerType":"RpcActivityForPort9001","ReceivedBytes":42}
+    ]}`)
+	require.NoError(t, c.Check(t.Context()))
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Equal(t, 17.0, got["rpc_received_bytes"])
 }
 
 func TestCollector_AbortAndRecover(t *testing.T) {
