@@ -46,6 +46,8 @@ modules:
           description: |
             Server totals include all views. BIND reports active upstream queries, socket failures, mismatched replies, stale answers, prefetches, and zone maintenance for the whole server. There are no per-zone charts.
 
+            Older BIND releases may omit some counters. BIND 9.18.39 exposes the query abort counter but does not increment it. Use the per-view resolver quota events to check for limits.
+
             Views that share a cache can show the same cache counters. Avoid summing those counters across views.
         performance_impact:
           description: |

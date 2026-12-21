@@ -246,6 +246,60 @@ func TestCollector_ViewFilter(t *testing.T) {
 	}
 }
 
+// The verbose XML from BIND 9.11.3 confirms these counters are unsupported,
+// even though JSON 1.2 looks like an idle server with zero-valued counters.
+func TestCollector_UnsupportedCounters(t *testing.T) {
+	for _, format := range []struct{ path, file string }{
+		{"/json/v1", "query-server.json"}, {"/xml/v3", "query-server.xml"},
+	} {
+		t.Run(format.file, func(t *testing.T) {
+			c := newTestCollector(t, format.path, respond(fixture(t, format.file)))
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			for _, name := range []string{
+				"recursive_client_limit_drops_total", "stale_answer_attempts_total",
+				"stale_answers_total", "cache_prefetches_total",
+				`resolver_client_quota_total{view="_default"}`,
+			} {
+				_, found := got[name]
+				assert.False(t, found, "unexpected measurement for %s", name)
+			}
+		})
+	}
+}
+
+func TestCollector_JSONCounterAvailability(t *testing.T) {
+	for version, tc := range map[string]struct {
+		stale, limit, quota bool
+	}{
+		"unknown":       {},
+		"9.12.0":        {stale: true},
+		"9.16.0":        {stale: true, limit: true},
+		"9.18.15":       {stale: true, limit: true},
+		"9.18.16-1+deb": {stale: true, limit: true, quota: true},
+		"9.20.11":       {stale: true, limit: true, quota: true},
+	} {
+		t.Run(version, func(t *testing.T) {
+			body := `{"json-stats-version":"1.7","version":"` + version + `","opcodes":{"QUERY":0},
+				"views":{"office":{"resolver":{"stats":{}}}}}`
+			c := newTestCollector(t, "/json/v1", respond([]byte(body)))
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			for name, want := range map[string]bool{
+				"stale_answer_attempts_total":                tc.stale,
+				"stale_answers_total":                        tc.stale,
+				"cache_prefetches_total":                     tc.stale,
+				"recursive_client_limit_drops_total":         tc.limit,
+				`resolver_client_quota_total{view="office"}`: tc.quota,
+			} {
+				v, found := got[name]
+				assert.Equal(t, want, found, name)
+				assert.Zero(t, v, name)
+			}
+		})
+	}
+}
+
 func TestCollector_SparseStats(t *testing.T) {
 	const body = `{"json-stats-version":"1.7","opcodes":{"QUERY":0},
         "qtypes":{"A":2,"TYPE115":5,"Others":7},"rcodes":{"NOTAUTH":3,"REFUSED":1},
@@ -564,14 +618,16 @@ func TestMetadataDocumentsChartLabels(t *testing.T) {
 			documented[metric.Name] = keys
 		}
 	}
-	c := newTestCollector(t, "/json/v1", respond(fixture(t, "query-server.json")))
-	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
 	created := make(map[string][]string)
-	for _, action := range plan.Actions {
-		if a, ok := action.(chartengine.CreateChartAction); ok {
-			labels := slices.Sorted(maps.Keys(a.Labels))
-			assert.Equal(t, documented[a.Meta.Context], labels, a.ChartID)
-			created[a.Meta.Context] = labels
+	for _, file := range []string{"query-server.json", "authoritative.json"} {
+		c := newTestCollector(t, "/json/v1", respond(fixture(t, file)))
+		plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+		for _, action := range plan.Actions {
+			if a, ok := action.(chartengine.CreateChartAction); ok {
+				labels := slices.Sorted(maps.Keys(a.Labels))
+				assert.Equal(t, documented[a.Meta.Context], labels, a.ChartID)
+				created[a.Meta.Context] = labels
+			}
 		}
 	}
 	assert.Equal(t, documented, created)

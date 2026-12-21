@@ -11,19 +11,22 @@ import (
 type collectorMetrics struct {
 	meter metrix.SnapshotMeter
 
-	opcode        counterGroup
-	ns            counterGroup
-	zone          counterGroup
-	clients       metrix.SnapshotGauge
-	uptime        metrix.SnapshotGauge
-	dispatch      counterGroup
-	activeQueries gaugeGroup
-	rcode         counterGroup
-	otherCodes    metrix.SnapshotCounter
-	incomingTypes counterGroup
-	otherIncoming metrix.SnapshotCounter
+	opcode              counterGroup
+	ns                  counterGroup
+	staleAndPrefetch    counterGroup
+	recursiveLimitDrops metrix.SnapshotCounter
+	zone                counterGroup
+	clients             metrix.SnapshotGauge
+	uptime              metrix.SnapshotGauge
+	dispatch            counterGroup
+	activeQueries       gaugeGroup
+	rcode               counterGroup
+	otherCodes          metrix.SnapshotCounter
+	incomingTypes       counterGroup
+	otherIncoming       metrix.SnapshotCounter
 
 	resolver       counterGroup
+	clientQuota    metrix.SnapshotCounter
 	fetches        metrix.SnapshotGauge
 	outgoingTypes  counterGroup
 	otherOutgoing  metrix.SnapshotCounter
@@ -66,7 +69,9 @@ func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 
 	queryTypes := func(prefix string) counterGroup {
 		group := make(counterGroup)
-		for _, name := range []string{"A", "AAAA", "CNAME", "PTR", "MX", "TXT", "NS", "SOA", "DS", "DNSKEY", "SRV", "HTTPS", "ANY"} {
+		for _, name := range []string{
+			"A", "AAAA", "CNAME", "PTR", "MX", "TXT", "NS", "SOA", "DS", "DNSKEY", "SRV", "HTTPS", "ANY",
+		} {
 			group[name] = meter.Counter(prefix + strings.ToLower(name) + "_total")
 		}
 		return group
@@ -96,37 +101,39 @@ func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 		otherOutgoing: meter.Counter("resolver_qtype_other_total"),
 		otherCodes:    meter.Counter("rcode_other_total"),
 		ns: counterGroup{
-			"Requestv4":       v4.Counter("requests_by_ip_total"),
-			"Requestv6":       v6.Counter("requests_by_ip_total"),
-			"QryUDP":          udp.Counter("queries_by_transport_total"),
-			"QryTCP":          tcp.Counter("queries_by_transport_total"),
-			"Response":        meter.Counter("responses_total"),
-			"QrySuccess":      meter.Counter("positive_answers_total"),
-			"QryNxrrset":      meter.Counter("empty_answers_total"),
-			"QryReferral":     meter.Counter("referrals_total"),
-			"QryNXDOMAIN":     meter.Counter("nonexistent_domains_total"),
-			"QryAuthAns":      meter.Counter("authoritative_answers_total"),
-			"QryNoauthAns":    meter.Counter("non_authoritative_answers_total"),
-			"QryDropped":      meter.Counter("dropped_queries_total"),
-			"QryDuplicate":    meter.Counter("duplicate_queries_total"),
-			"AuthQryRej":      meter.Counter("rejected_authoritative_total"),
-			"RecQryRej":       meter.Counter("rejected_recursive_total"),
-			"TruncatedResp":   meter.Counter("truncated_responses_total"),
-			"RateDropped":     meter.Counter("rate_dropped_total"),
-			"RateSlipped":     meter.Counter("rate_slipped_total"),
-			"RecLimitDropped": meter.Counter("recursive_client_limit_drops_total"),
-			"QryTryStale":     meter.Counter("stale_answer_attempts_total"),
-			"QryUsedStale":    meter.Counter("stale_answers_total"),
-			"Prefetch":        meter.Counter("cache_prefetches_total"),
-			"RPZRewrites":     meter.Counter("policy_rewrites_total"),
-			"ReqBadSIG":       meter.Counter("invalid_signatures_total"),
-			"ReqBadEDNSVer":   meter.Counter("unsupported_edns_versions_total"),
-			"QryRecursion":    meter.Counter("recursive_queries_total"),
-			"UpdateDone":      meter.Counter("updates_completed_total"),
-			"UpdateFail":      meter.Counter("updates_failed_total"),
-			"UpdateRej":       meter.Counter("updates_rejected_total"),
-			"XfrReqDone":      meter.Counter("transfers_served_total"),
-			"XfrRej":          meter.Counter("transfers_rejected_total"),
+			"Requestv4":     v4.Counter("requests_by_ip_total"),
+			"Requestv6":     v6.Counter("requests_by_ip_total"),
+			"QryUDP":        udp.Counter("queries_by_transport_total"),
+			"QryTCP":        tcp.Counter("queries_by_transport_total"),
+			"Response":      meter.Counter("responses_total"),
+			"QrySuccess":    meter.Counter("positive_answers_total"),
+			"QryNxrrset":    meter.Counter("empty_answers_total"),
+			"QryReferral":   meter.Counter("referrals_total"),
+			"QryNXDOMAIN":   meter.Counter("nonexistent_domains_total"),
+			"QryAuthAns":    meter.Counter("authoritative_answers_total"),
+			"QryNoauthAns":  meter.Counter("non_authoritative_answers_total"),
+			"QryDropped":    meter.Counter("dropped_queries_total"),
+			"QryDuplicate":  meter.Counter("duplicate_queries_total"),
+			"AuthQryRej":    meter.Counter("rejected_authoritative_total"),
+			"RecQryRej":     meter.Counter("rejected_recursive_total"),
+			"TruncatedResp": meter.Counter("truncated_responses_total"),
+			"RateDropped":   meter.Counter("rate_dropped_total"),
+			"RateSlipped":   meter.Counter("rate_slipped_total"),
+			"RPZRewrites":   meter.Counter("policy_rewrites_total"),
+			"ReqBadSIG":     meter.Counter("invalid_signatures_total"),
+			"ReqBadEDNSVer": meter.Counter("unsupported_edns_versions_total"),
+			"QryRecursion":  meter.Counter("recursive_queries_total"),
+			"UpdateDone":    meter.Counter("updates_completed_total"),
+			"UpdateFail":    meter.Counter("updates_failed_total"),
+			"UpdateRej":     meter.Counter("updates_rejected_total"),
+			"XfrReqDone":    meter.Counter("transfers_served_total"),
+			"XfrRej":        meter.Counter("transfers_rejected_total"),
+		},
+		recursiveLimitDrops: meter.Counter("recursive_client_limit_drops_total"),
+		staleAndPrefetch: counterGroup{
+			"QryTryStale":  meter.Counter("stale_answer_attempts_total"),
+			"QryUsedStale": meter.Counter("stale_answers_total"),
+			"Prefetch":     meter.Counter("cache_prefetches_total"),
 		},
 		zone: counterGroup{
 			"NotifyInv4":  v4.WithLabelSet(received).Counter("zone_notifications_total"),
@@ -155,7 +162,6 @@ func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 			"Responsev6":   v6.Counter("resolver_responses_total"),
 			"ZoneQuota":    meter.Counter("resolver_zone_quota_total"),
 			"ServerQuota":  meter.Counter("resolver_server_quota_total"),
-			"ClientQuota":  meter.Counter("resolver_client_quota_total"),
 			"Truncated":    meter.Counter("resolver_truncated_responses_total"),
 			"Lame":         meter.Counter("resolver_lame_delegations_total"),
 			"EDNS0Fail":    meter.Counter("resolver_edns_failures_total"),
@@ -176,6 +182,7 @@ func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 			"ValNegOk":     meter.Counter("validation_negative_total"),
 			"ValFail":      meter.Counter("validation_failed_total"),
 		},
+		clientQuota: meter.Counter("resolver_client_quota_total"),
 		cacheHits:   meter.Counter("cache_query_hits_total"),
 		cacheMisses: meter.Counter("cache_query_misses_total"),
 		cacheGauges: gaugeGroup{
@@ -224,34 +231,41 @@ func (m *collectorMetrics) observeServer(s *serverStats) {
 	}
 	// The server dispatch counters are sparse even in XML (resstat).
 	// These are independent of each view's resolver counters (resstats).
-	if s.Dispatch != nil || s.sparse {
+	if s.Dispatch != nil || s.zeros.base {
 		m.dispatch.observe(s.Dispatch, true)
 		m.activeQueries.observe(s.Dispatch, true)
 	}
 	m.opcode.observe(s.OpCodes, false)
-	m.ns.observe(s.NSStats, s.sparse)
-	m.zone.observe(s.ZoneStats, s.sparse)
-	if v, ok := s.NSStats["RecursClients"]; ok || s.sparse {
+	m.ns.observe(s.NSStats, s.zeros.base)
+	m.staleAndPrefetch.observe(s.NSStats, s.zeros.staleAndPrefetch)
+	if v, ok := s.NSStats["RecLimitDropped"]; ok || s.zeros.recursiveLimit {
+		m.recursiveLimitDrops.ObserveTotal(float64(v))
+	}
+	m.zone.observe(s.ZoneStats, s.zeros.base)
+	if v, ok := s.NSStats["RecursClients"]; ok || s.zeros.base {
 		m.clients.Observe(float64(v))
 	}
 	if len(s.RCodes) > 0 {
 		m.rcode.observe(s.RCodes, false)
 		m.otherCodes.ObserveTotal(m.rcode.other(s.RCodes))
 	}
-	if s.QTypes != nil || s.sparse {
+	if s.QTypes != nil || s.zeros.base {
 		m.incomingTypes.observe(s.QTypes, true)
 		m.otherIncoming.ObserveTotal(m.incomingTypes.other(s.QTypes))
 	}
 }
 
-func (m *collectorMetrics) observeView(name string, r resolverStats, sparse bool) {
+func (m *collectorMetrics) observeView(name string, r resolverStats, zeros implicitZeros) {
 	view := m.meter.LabelSet(metrix.Label{
 		Key:   "view",
 		Value: viewLabel(name),
 	})
 	if r.Stats != nil {
-		m.resolver.observe(r.Stats, sparse, view)
-		if v, ok := r.Stats["NumFetch"]; ok || sparse {
+		m.resolver.observe(r.Stats, zeros.base, view)
+		if v, ok := r.Stats["ClientQuota"]; ok || zeros.clientQuota {
+			m.clientQuota.ObserveTotal(float64(v), view)
+		}
+		if v, ok := r.Stats["NumFetch"]; ok || zeros.base {
 			m.fetches.Observe(float64(v), view)
 		}
 	}

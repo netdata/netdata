@@ -78,7 +78,7 @@ func (c *Collector) Collect(ctx context.Context) error {
 	c.metrics.observeServer(stats)
 	for name, view := range stats.Views {
 		if name != "" && c.permitView.MatchString(name) {
-			c.metrics.observeView(name, view.Resolver, stats.sparse)
+			c.metrics.observeView(name, view.Resolver, stats.zeros)
 		}
 	}
 	return ctx.Err()
