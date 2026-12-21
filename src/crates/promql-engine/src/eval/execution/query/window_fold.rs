@@ -211,6 +211,10 @@ impl PrimedWindow {
         let lower = tick - scan.schedule.width;
         // Ticks advance by one step: a sample at the previous tick is before this window.
         let mut forget = self.seeks == Some(true) && tick - scan.schedule.step_ms < lower;
+        // A read at the previous tick stopped the reader there.
+        debug_assert!(
+            self.seeks != Some(true) || reader.scanned_to() == Some(tick - scan.schedule.step_ms)
+        );
         let mut last_read = None;
         if let Some((time_ms, start_time_ms, value)) = self.initial.take_if(|seed| seed.0 <= tick) {
             released_seed = Some(time_ms);

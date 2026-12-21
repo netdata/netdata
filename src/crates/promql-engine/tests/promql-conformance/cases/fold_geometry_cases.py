@@ -285,7 +285,9 @@ def reset_hint_cases():
         return {'schema_version': 1, 'series': [record]}
 
     window = [h(4100, 4, 0), h(5000, 5, 2)]
-    # (name, points, step, range, offset, end): P is the predecessor of the window (4000, 5000] at the last tick.
+    # (name, points, step, range, offset, end): P, the histogram with count 8, precedes the window at the last
+    # tick: (4000, 5000] for a 1s range, (4500, 5000] for 500ms. In gap-histogram and wide-moving a histogram
+    # with count 7 lies between P and that window.
     geometries = [
         ('lookahead', [h(2600, 8, 2)] + window, 2000, '1s', '', 5000),
         ('endpoint', [h(3000, 8, 2)] + window, 2000, '1s', '', 5000),
