@@ -106,6 +106,11 @@ def scheduled_order(request):
     return not request["id"].startswith(unordered) or not request["id"].endswith(":fold")
 
 
+def plural_order(request):
+    # Prometheus defines the instant row order of sort_by_label; the other queries compare it only in range mode.
+    return request["query"].startswith("sort_by_label")
+
+
 # Lists that a dedicated script ran before this table keep its strictness: exact numbers, paired bits and row order.
 # Prometheus builds an instant result in a fixed order (groups by their first series present, topk and bottomk by
 # value), so these rows compare it. Rows that set ordered=False compare row order only where upstream's tests do.
@@ -140,7 +145,7 @@ ROWS = [
         validator=checked_answers("info_cases"), cases=255),
     Row("histogram_call", "histogram_call_cases", ("cases", "provider_fault_cases", "fixed_window_cases"),
         **SCRIPTED | {"exact_numeric": False}, cases=114),
-    Row("plural_histogram", "plural_histogram_cases", ("cases",), **SCRIPTED | {"ordered": False}, cases=504),
+    Row("plural_histogram", "plural_histogram_cases", ("cases",), **SCRIPTED | {"ordered": plural_order}, cases=516),
     Row("default_profile", "default_profile_cases", ("cases",), arguments=default_profile,
         inputs=("upstream_evaluation",), **SCRIPTED, cases=42),
     Row("streaming_identity", "streaming_identity_cases", ("cases",), **SCRIPTED | {"ordered": False}, cases=124),

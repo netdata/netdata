@@ -86,6 +86,9 @@ def cases():
     queries.extend([f'label_replace({child},"__name__","x","","")', f'label_replace({child},"a","$1","","(.*)")',
                     f'{child}+{child}', f'{child}*on(role) group_left sum by(role)({child})',
                     f'max without(role)(label_replace(abs({child}),"__name__","x","",""))'])
+    # sort_by_label reads the label named "" as "" too, so the order follows role and then the full labels.
+    child = 'histogram_quantiles(h,"",.25,.75)'
+    queries.extend([f'sort_by_label({child},"","role")', f'sort_by_label_desc({child},"","role")'])
     requests = []
     for delayed in [False, True]:
         for index, text in enumerate(queries):

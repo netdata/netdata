@@ -12174,6 +12174,113 @@ fn label_sort_orders_the_current_vector_by_effective_labels_and_keeps_histograms
 }
 
 #[test]
+fn label_sort_reads_an_empty_label_name_as_empty() {
+    // `histogram_quantiles(m, "", ...)` writes a label named "". Go's `Labels.Get("")` returns ""
+    // without looking (labels_stringlabels.go 192-195), so sort_by_label compares the next
+    // argument and then the full labels. m{instance="i0"|"i1",le="1"|"2"|"+Inf"} is 1, 2, 4 at
+    // 1s to 3s. Expected order and values: Prometheus v0.315.0 through the oracle.
+    const ONE: u64 = 0x3ff0_0000_0000_0000;
+    const TWO: u64 = 0x4000_0000_0000_0000;
+    fn le_one(index: usize) -> Sample {
+        float_sample(index, 1.0)
+    }
+    fn le_two(index: usize) -> Sample {
+        float_sample(index, 2.0)
+    }
+    fn le_inf(index: usize) -> Sample {
+        float_sample(index, 4.0)
+    }
+    fn float_sample(index: usize, value: f64) -> Sample {
+        Sample {
+            time_ms: (index as i64 + 1) * 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(value),
+        }
+    }
+    let quantiles = r#"histogram_quantiles(m, "", .25, .75)"#;
+    let low = |instance| {
+        (
+            vec!["=0.25".to_string(), format!("instance={instance}")],
+            ONE,
+        )
+    };
+    let high = |instance| {
+        (
+            vec!["=0.75".to_string(), format!("instance={instance}")],
+            TWO,
+        )
+    };
+    let cases = [
+        (
+            format!(r#"sort_by_label({quantiles}, "", "instance")"#),
+            [low("i0"), high("i0"), low("i1"), high("i1")],
+        ),
+        (
+            format!(r#"sort_by_label_desc({quantiles}, "", "instance")"#),
+            [high("i1"), low("i1"), high("i0"), low("i0")],
+        ),
+    ];
+    let control = Control::default();
+    let engine = Engine::default();
+    let mut options = EngineOptions::default();
+    options.parser.experimental_functions = true;
+    for page in [1, 17, 1024] {
+        let mut provider = FixtureProvider::new(3, page, 6);
+        let buckets = [
+            (&b"1"[..], le_one as fn(usize) -> Sample),
+            (b"2", le_two),
+            (b"+Inf", le_inf),
+        ];
+        for (series, (instance, (le, sample))) in provider.series.iter_mut().zip(
+            ["i0", "i1"]
+                .into_iter()
+                .flat_map(|instance| buckets.map(|bucket| (instance, bucket))),
+        ) {
+            series.labels = vec![
+                (b"__name__".to_vec(), b"m".to_vec()),
+                (b"instance".to_vec(), instance.as_bytes().to_vec()),
+                (b"le".to_vec(), le.to_vec()),
+            ];
+            series.source.sample = sample;
+        }
+        for (source, expected) in &cases {
+            let query = engine
+                .compile(source.as_bytes(), options, &control)
+                .unwrap();
+            let (answer, _, account) =
+                collect_with_account(&query, &provider, QueryRequest::Instant { time_ms: 3000 });
+            let rows: Vec<_> = answer
+                .series
+                .iter()
+                .map(|series| {
+                    let labels: Vec<_> = series
+                        .labels
+                        .0
+                        .iter()
+                        .map(|label| {
+                            format!(
+                                "{}={}",
+                                String::from_utf8_lossy(&label.name),
+                                String::from_utf8_lossy(&label.value)
+                            )
+                        })
+                        .collect();
+                    (labels, floats(series))
+                })
+                .collect();
+            let expected: Vec<_> = expected
+                .iter()
+                .map(|(labels, value)| (labels.clone(), vec![(3000, *value)]))
+                .collect();
+            assert_eq!(rows, expected, "{source}/{page}");
+            drop((answer, query));
+            account.snapshot().assert_memory_released();
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn empty_range_sort_warns_at_each_call_site() {
     let control = Control::default();
     let engine = Engine::default();

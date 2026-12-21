@@ -149,7 +149,9 @@ fn label_value<'a>(
     account: &QueryAccounting,
     control: &Control,
 ) -> Result<&'a [u8], Interrupted> {
-    if !labels.keeps_label(name) {
+    // Go's `Labels.Get("")` returns "" without looking (labels_stringlabels.go 192-195),
+    // also when an empty name was written by `histogram_quantiles`.
+    if name.is_empty() || !labels.keeps_label(name) {
         return Ok(b"");
     }
     Ok(label_position(labels, name, account, control)?
