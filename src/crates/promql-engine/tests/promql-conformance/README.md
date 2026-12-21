@@ -399,10 +399,11 @@ A test fails when the total of a compared case is not equal and `known_differenc
 for its statistics. A test also fails when a recorded case is now equal. `known_differences.json` has no record for
 `upstream_evaluation`: a different total fails its case, as a different answer does.
 
-A case list and `upstream_evaluation` must compare at least one case at each page size. When it can compare none, its row in `ROWS` gives
-the reason in `statistics_exempt`. A test fails when a list without this reason compares no case, and when a list
-with this reason compares cases. `logical_bucket` is the only row with a reason: each of its cases is an error
-answer.
+A case list and `upstream_evaluation` must compare at least one case at each page size. When a case list can
+compare none, its row in `ROWS` gives the reason in `statistics_exempt`. A test fails when a list without this
+reason compares no case, and when a list with this reason compares cases. `logical_bucket` is the only row with a
+reason: each of its cases is an error answer. `upstream_evaluation` has no row and no reason: when it compares no
+case, `query.statistics_verdict` raises an error and the test stops.
 
 ## Known differences
 
@@ -602,7 +603,8 @@ A failing test group gives the same command. Its evidence directory holds the fi
 
 Each test of a test group or case list writes the counts `cases`, `failing` and `bit_differences` to its JUnit
 properties. A case list and `upstream_evaluation` also write `statistics_compared`, and `total_equal`, `read_equal`
-and `peak_equal`: the number of compared cases where each number of its sample statistics is equal. Add `--junitxml FILE` to keep them.
+and `peak_equal`: the number of compared cases where each number of its sample statistics is equal. Add
+`--junitxml FILE` to keep them.
 
 ## Files
 
