@@ -52,7 +52,7 @@ Every series has these labels:
 | `netdata_context` | Exact context name |
 | `netdata_chart_id`, `netdata_chart_name` | Chart identity |
 | `netdata_dimension_id`, `netdata_dimension_name` | Dimension identity |
-| `netdata_units` | Netdata's stored unit magnitude |
+| `netdata_units` | Netdata's stored unit magnitude; absent when the chart has empty units |
 
 Host labels use `netdata_host_label_` followed by their original key. Chart labels keep their key, except keys
 starting with `netdata_` and the key `__name__`, which use `netdata_chart_label_` followed by the original key.

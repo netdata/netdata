@@ -125,8 +125,8 @@ Rules with no code owner:
      before size-dependent copies; an interrupted query publishes no partial output.
    - Reuse and borrowing: an optimization keeps its generic fallback, grants work credit only after validation, and
      returns freshly requested values, never a stale reused one.
-   - Labels: raw bytes, full-hash aliases and first-emitted identities stay as they are. A label with an empty value
-     is dropped at the provider boundary, and only there.
+   - Labels: raw bytes, full-hash aliases and first-emitted identities stay as they are. An input label with an empty
+     value is dropped at the provider boundary, and only there.
    - Inputs: native histograms, mixed float/histogram timelines and stale samples take part in every path.
    - Accounting: statistics describe actual paged ownership; counts are not RAM bytes.
 4. Run `cargo test --locked --features fixtures` from the crate directory for owned core behavior.

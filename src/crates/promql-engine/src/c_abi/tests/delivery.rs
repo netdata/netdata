@@ -664,3 +664,41 @@ fn cancellation_at_selection_end_skips_the_terminal_diagnostic_roster() {
         "a successful terminal callback cancellation must stop before diagnostic conversion"
     );
 }
+
+#[test]
+fn execution_drops_labels_with_an_empty_value_from_a_foreign_provider() {
+    // The C adapter lends its label slice to the row readers, so the drop must also reach that path.
+    unsafe {
+        let engine = engine();
+        let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
+        for (source, dropped) in [(&b"m"[..], 0), (b"avg_over_time(m[1s])", 1)] {
+            let query = compiled(engine, source);
+            let mut fixture = Fixture::new();
+            let mut delivery = Delivery {
+                expected_labels: Some(fixture.labels[dropped..].to_vec()),
+                ..Delivery::default()
+            };
+            fixture.labels.push(types::Label {
+                name: types::Bytes::of(b"zz"),
+                value: types::Bytes::of(b""),
+            });
+            let mut report = ptr::null_mut();
+            assert_eq!(
+                netdata_promql_execute(
+                    query,
+                    &fixture.table(),
+                    &instant(1000),
+                    ptr::null(),
+                    &delivery.table(),
+                    &mut report
+                ),
+                types::OK
+            );
+            assert_eq!(delivery.values.borrow().len(), 1);
+            assert_eq!(netdata_promql_report_release(report), types::OK);
+            assert_eq!(netdata_promql_query_release(query), types::OK);
+        }
+        assert_eq!(netdata_promql_engine_release(engine), types::OK);
+        account.snapshot().assert_memory_released();
+    }
+}
