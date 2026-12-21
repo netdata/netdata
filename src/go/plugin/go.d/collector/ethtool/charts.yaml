@@ -4,9 +4,6 @@ context_namespace: ethtool
 # those of the original charts. Readings are written in integer thousandths, hence the divisor.
 groups:
   - family: optical module
-    chart_defaults:
-      # Promote only iface: automatic promotion would also add the internal MeasureSet field label.
-      label_promotion: [iface]
     metrics:
       - module_rx_power
       - module_tx_power
