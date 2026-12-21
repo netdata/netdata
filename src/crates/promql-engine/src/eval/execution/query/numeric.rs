@@ -131,7 +131,6 @@ impl MovingRegression {
             annotation: (seen_float && completed.histograms)
                 .then_some(AnnotationKind::HistogramIgnoredInMixedRange),
             invalid_quantile: false,
-            progress: None,
         };
         (result.into(), completed.units)
     }

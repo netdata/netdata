@@ -1481,7 +1481,7 @@ mod tests {
             assert_eq!(held(&account), 0);
         }
     }
-    fn walk_observed_fixture(
+    fn scheduled_walk_fixture(
         mode: Mode,
     ) -> (
         Result<std::ops::ControlFlow<()>, EvaluationError>,
@@ -1509,7 +1509,7 @@ mod tests {
                 )
                 .unwrap();
             let series = selection.next(&control).unwrap().unwrap();
-            crate::storage::walk(
+            crate::storage::walk_scheduled(
                 &series,
                 bounds,
                 crate::storage::WalkStart::Next,
@@ -1577,7 +1577,7 @@ mod tests {
 
     #[test]
     fn observed_execution_rejects_inconsistent_page_snapshots_and_releases_owners() {
-        let (result, observed) = walk_observed_fixture(Mode {
+        let (result, observed) = scheduled_walk_fixture(Mode {
             mismatched_page: true,
             ..Mode::default()
         });
@@ -1594,7 +1594,7 @@ mod tests {
 
     #[test]
     fn cancellation_after_a_returned_page_keeps_exposure_and_received_counters() {
-        let (result, observed) = walk_observed_fixture(Mode {
+        let (result, observed) = scheduled_walk_fixture(Mode {
             cancel_page: true,
             ..Mode::default()
         });

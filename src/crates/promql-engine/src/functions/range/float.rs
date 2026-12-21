@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pinned Prometheus promql/functions.go:474–629,759–803; see NOTICE.
+#[cfg(test)]
+use crate::{base::accounting::QueryAccounting, storage::Control};
 use crate::{
-    base::accounting::QueryAccounting,
-    eval::matrix_reader::{MatrixWindow, Progress, scan as scan_matrix},
     model::value::{SampleRef, SampleValueRef},
-    storage::{Control, Series, StorageError, TimeBounds},
+    storage::{StorageError, TimeBounds},
     support::numerical::{source_add, source_mul, source_sub},
 };
 
@@ -51,6 +51,8 @@ impl RateInput {
         }
     }
 
+    /// Members of this window that a single-window test evaluation reads.
+    #[cfg(test)]
     pub(crate) fn bounds(self) -> Option<TimeBounds> {
         let mut bounds = TimeBounds {
             start_ms: self.window.start_ms.checked_add(1)?,
@@ -216,35 +218,6 @@ pub(crate) fn extrapolation_factor(
     Some(factor)
 }
 
-pub fn rate<S: Series>(
-    series: &S,
-    window: RateWindow,
-    kind: RateKind,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<RateResult, StorageError> {
-    let _control_observation = control.observe(account);
-    rate_with(series, window.into(), kind, None, control, account)
-}
-
-pub(crate) fn rate_with<S: Series>(
-    series: &S,
-    input: RateInput,
-    kind: RateKind,
-    mut matrix: Option<MatrixWindow>,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<RateResult, StorageError> {
-    let mut step = FloatStep::new(input, kind);
-    loop {
-        let progress = step.scan(series, matrix, control, account)?;
-        if let Some(result) = step.finish_pass() {
-            return Ok(result);
-        }
-        matrix = matrix.map(|window| window.with_progress(progress));
-    }
-}
-
 pub(crate) struct FloatStep {
     samples: Option<crate::base::statistics::OwnedSamples>,
     input: RateInput,
@@ -254,85 +227,11 @@ pub(crate) struct FloatStep {
     count: u64,
     histograms: bool,
     reset_pass: bool,
-    reset_correction_acquisition: bool,
     previous: Option<Point>,
     result: f64,
     overlap: bool,
 }
 impl FloatStep {
-    pub(crate) fn scan<S: Series>(
-        &mut self,
-        series: &S,
-        matrix: Option<MatrixWindow>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Option<Progress>, StorageError> {
-        self.reset_correction_acquisition = false;
-        let bounds = self.input.bounds();
-        let Some(window) =
-            matrix.filter(|window| !self.reset_pass && window.can_reuse_acquisition(bounds))
-        else {
-            return scan_matrix(series, bounds, matrix, control, account, |sample| {
-                self.receive(sample, control, account)
-            });
-        };
-        let mut reusable_correction = self.kind != RateKind::Delta
-            && !self.input.window.start_timestamps
-            && self.count == 0
-            && self.first.is_none()
-            && self.last.is_none()
-            && !self.histograms;
-        let acquisition = crate::eval::matrix_reader::probe(
-            series,
-            bounds,
-            window,
-            control,
-            account,
-            |sample| {
-                if reusable_correction
-                    && let (Some(previous), SampleValueRef::Float(value)) =
-                        (self.last, sample.value)
-                    && value < previous.value
-                {
-                    if self.previous.is_some() {
-                        self.previous = None;
-                        reusable_correction = false;
-                    } else {
-                        self.previous = Some(previous);
-                    }
-                    // Account the correction before receive can observe cancellation.
-                    self.samples
-                        .as_mut()
-                        .expect("existing float endpoints")
-                        .resize(2 + u64::from(self.previous.is_some()));
-                }
-                self.receive(sample, control, account)
-            },
-        )?;
-        let progress = if acquisition.populated && acquisition.histograms_allocated {
-            // Native and stale-histogram input retains the original consuming phase.
-            *self = Self::new(self.input, self.kind);
-            crate::eval::matrix_reader::consume(
-                series,
-                bounds,
-                window.with_progress(Some(acquisition.progress)),
-                control,
-                account,
-                |sample| self.receive(sample, control, account),
-            )?
-            .progress
-        } else {
-            // Only completed validation can eliminate the chronological reset replay.
-            self.reset_correction_acquisition = reusable_correction
-                && self.count > 1
-                && !self.histograms
-                && !acquisition.histograms_allocated;
-            account.samples_read(acquisition.progress.sample_units);
-            acquisition.progress
-        };
-        Ok(Some(progress))
-    }
-
     pub(crate) fn nonempty(&self) -> bool {
         self.count != 0 || self.histograms
     }
@@ -346,12 +245,12 @@ impl FloatStep {
             count: 0,
             histograms: false,
             reset_pass: false,
-            reset_correction_acquisition: false,
             previous: None,
             result: 0.0,
             overlap: false,
         }
     }
+    #[cfg(test)]
     pub(crate) fn receive(
         &mut self,
         sample: SampleRef<'_>,
@@ -425,15 +324,9 @@ impl FloatStep {
             };
             // Source subtraction precedes every chronological reset addition.
             self.result = source_sub(last.value, first.value);
-            if self.kind != RateKind::Delta && self.count > 1 && !self.reset_correction_acquisition
-            {
+            if self.kind != RateKind::Delta && self.count > 1 {
                 self.reset_pass = true;
                 return None;
-            }
-            if self.reset_correction_acquisition
-                && let Some(previous) = self.previous
-            {
-                self.result = source_add(self.result, previous.value);
             }
         }
         let first = self.first.expect("nonempty float endpoints");
@@ -479,7 +372,40 @@ mod tests {
         model::value::{Sample, SampleValue},
         testing::test_storage::{GeneratedSeries, counter},
     };
+    use crate::{storage::Series, testing::live_window};
     use std::sync::atomic::Ordering;
+
+    impl live_window::WindowKernel for FloatStep {
+        type Output = RateResult;
+        fn receive(
+            &mut self,
+            sample: SampleRef<'_>,
+            control: &Control,
+            account: &QueryAccounting,
+        ) -> Result<(), StorageError> {
+            FloatStep::receive(self, sample, control, account)
+        }
+        fn finish_pass(
+            &mut self,
+            _: &Control,
+            _: &QueryAccounting,
+        ) -> Result<Option<RateResult>, StorageError> {
+            Ok(FloatStep::finish_pass(self))
+        }
+    }
+
+    fn rate<S: Series>(
+        series: &S,
+        window: RateWindow,
+        kind: RateKind,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<RateResult, StorageError> {
+        let input = RateInput::from(window);
+        let mut step = FloatStep::new(input, kind);
+        let bounds = input.bounds().expect("nonempty test window");
+        live_window::evaluate(series, bounds, &mut step, control, account)
+    }
 
     fn window(end_ms: i64) -> RateWindow {
         RateWindow {
@@ -549,13 +475,15 @@ mod tests {
                 observations.memory[MemoryKind::BorrowedView as usize].current,
                 0
             );
+            // The reset pass replays the retained window through the one streaming cursor; the
+            // page bridge lends points without a separate borrowed-view charge.
             assert_eq!(
                 observations.memory[MemoryKind::BorrowedView as usize].peak,
-                (page_size * size_of::<Sample>()) as u64
+                0
             );
             assert_eq!(source.counters.peak.load(Ordering::Relaxed), 1);
-            assert_eq!(source.counters.opened.load(Ordering::Relaxed), 2);
-            assert_eq!(source.counters.closed.load(Ordering::Relaxed), 2);
+            assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
+            assert_eq!(source.counters.closed.load(Ordering::Relaxed), 1);
         }
     }
 

@@ -320,10 +320,9 @@ mod tests {
     }
 
     #[test]
-    fn useful_reads_exclude_unused_instant_prefix_and_matrix_validation() {
+    fn useful_reads_exclude_unused_instant_prefix() {
         use crate::{
             eval::instant_select::InstantWindow,
-            eval::matrix_reader::{self, MatrixWindow},
             storage::{Control, TimeBounds},
             testing::test_storage::{GeneratedSeries, counter},
         };
@@ -346,36 +345,6 @@ mod tests {
             assert!(point.is_some());
             assert_eq!(account.snapshot().statistics.samples.samples_read, 1);
             drop(point);
-            let window = MatrixWindow {
-                first_end_ms: 10_000,
-                end_ms: 10_000,
-                range_ms: 3000,
-                buffer_ms: None,
-                step_ms: 1000,
-                data_bounds: bounds,
-                statistics: false,
-                reduce_delta: false,
-                resume: None,
-            };
-            let mut count = 0;
-            let acquisition = matrix_reader::acquire::<_, crate::storage::StorageError>(
-                &source,
-                Some(TimeBounds {
-                    start_ms: 7001,
-                    end_ms: 10_000,
-                }),
-                window,
-                &control,
-                &account,
-                |_| {
-                    count += 1;
-                    Ok(())
-                },
-            )
-            .unwrap();
-            assert_eq!(count, 3);
-            assert_eq!(acquisition.progress.sample_units, 3);
-            assert_eq!(account.snapshot().statistics.samples.samples_read, 4);
             assert_eq!(account.current_samples(), 0);
             assert_eq!(
                 source

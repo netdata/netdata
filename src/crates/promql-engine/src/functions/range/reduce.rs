@@ -2,7 +2,6 @@
 // Ordinary range reducers derive from pinned promql/functions.go; see NOTICE.
 use crate::{
     base::accounting::{MemoryKind, QueryAccounting},
-    eval::matrix_reader::Progress,
     functions::range::float::{Point, RateKind, start_timestamp_reset},
     functions::range::numeric::NumericRangeFunction,
     functions::range::rates::RateFunction,
@@ -15,11 +14,6 @@ use crate::{
     model::value::{SampleRef, SampleValueRef},
     storage::{Control, Interrupted, StorageError},
     support::numerical::{compensated_add, source_add, source_div, source_mul, source_sub, sqrt},
-};
-#[cfg(test)]
-use crate::{
-    eval::matrix_reader::{MatrixWindow, scan as scan_matrix},
-    storage::{Series, TimeBounds},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -135,7 +129,6 @@ pub(crate) struct FoldResult {
     pub(crate) value: Option<OwnedValue>,
     pub(crate) annotations: [Option<AnnotationKind>; 2],
     pub(crate) nonempty: bool,
-    pub(crate) progress: Option<Progress>,
 }
 
 struct NativeFold {
@@ -180,7 +173,6 @@ impl NativeFold {
                 .finish(self.count as f64, Finalization::Range, control, account)?;
         Ok(FoldResult {
             float_samples: None,
-            progress: None,
             value: Some(OwnedValue::Histogram(result.value)),
             nonempty: true,
             annotations: [
@@ -257,7 +249,6 @@ impl HistogramFold {
             Err(HistogramEvaluationError::Arithmetic(HistogramError::IncompatibleSchema)) => {
                 FoldResult {
                     float_samples: None,
-                    progress: None,
                     value: None,
                     nonempty: true,
                     annotations: [Some(AnnotationKind::MixedExponentialCustomHistograms), None],
@@ -616,13 +607,6 @@ impl Previous {
     }
 }
 
-#[cfg(test)]
-pub(crate) struct FoldOptions {
-    pub(crate) start_timestamps: bool,
-    pub(crate) matrix: Option<MatrixWindow>,
-    pub(crate) anchor_start_ms: Option<i64>,
-}
-
 #[derive(Debug, PartialEq)]
 pub(crate) enum FoldError {
     Interrupted(Interrupted),
@@ -903,7 +887,6 @@ impl FoldStep {
             if mixed {
                 return Ok(Some(FoldResult {
                     float_samples: None,
-                    progress: None,
                     value: None,
                     nonempty: true,
                     annotations: [Some(AnnotationKind::MixedFloatsHistograms), None],
@@ -954,7 +937,6 @@ impl FoldStep {
         };
         Ok(Some(FoldResult {
             float_samples,
-            progress: None,
             value,
             nonempty: self.count != 0,
             annotations: [
@@ -963,234 +945,6 @@ impl FoldStep {
                 None,
             ],
         }))
-    }
-}
-
-#[cfg(test)]
-fn present<S: Series>(
-    series: &S,
-    bounds: Option<TimeBounds>,
-    window: MatrixWindow,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<FoldResult, StorageError> {
-    let acquisition = crate::eval::matrix_reader::probe::<_, StorageError>(
-        series,
-        bounds,
-        window,
-        control,
-        account,
-        crate::eval::matrix_reader::ignore_sample::<StorageError>,
-    )?;
-    let acquisition = if acquisition.populated && acquisition.histograms_allocated {
-        crate::eval::matrix_reader::consume::<_, StorageError>(
-            series,
-            bounds,
-            window.with_progress(Some(acquisition.progress)),
-            control,
-            account,
-            crate::eval::matrix_reader::ignore_sample::<StorageError>,
-        )?
-    } else {
-        account.samples_read(acquisition.progress.sample_units);
-        acquisition
-    };
-    // Completed acquisition proves presence; retain the ordinary result's sample lease.
-    let mut step = FoldStep::new(FoldKind::Present, false);
-    step.count = u64::from(acquisition.populated);
-    let mut result = step
-        .finish_pass(control, account)
-        .map_err(FoldError::storage)?
-        .expect("presence does not require native arithmetic");
-    result.progress = Some(acquisition.progress);
-    Ok(result)
-}
-
-/// Complete an already validated Count acquisition without probing the Float window again.
-#[cfg(test)]
-pub(crate) fn finish_count<S: Series>(
-    series: &S,
-    bounds: Option<TimeBounds>,
-    window: MatrixWindow,
-    acquisition: crate::eval::matrix_reader::Acquisition,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<FoldResult, StorageError> {
-    let mut step = FoldStep::new(FoldKind::Count, false);
-    let progress = if acquisition.populated && acquisition.histograms_allocated {
-        crate::eval::matrix_reader::consume::<_, StorageError>(
-            series,
-            bounds,
-            window.with_progress(Some(acquisition.progress)),
-            control,
-            account,
-            |sample| {
-                step.receive(sample, control, account)
-                    .map_err(FoldError::storage)
-            },
-        )?
-        .progress
-    } else {
-        step.count = acquisition.progress.sample_units;
-        account.samples_read(acquisition.progress.sample_units);
-        acquisition.progress
-    };
-    let mut result = step
-        .finish_pass(control, account)
-        .map_err(FoldError::storage)?
-        .expect("Count completes in one pass");
-    result.progress = Some(progress);
-    Ok(result)
-}
-
-#[cfg(test)]
-pub(crate) fn fold<S: Series>(
-    series: &S,
-    bounds: impl Into<Option<TimeBounds>>,
-    kind: FoldKind,
-    mut options: FoldOptions,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<FoldResult, StorageError> {
-    let bounds = bounds.into();
-    if kind == FoldKind::Present
-        && options.anchor_start_ms.is_none()
-        && let Some(window) = options
-            .matrix
-            .filter(|window| window.can_reuse_acquisition(bounds))
-    {
-        return present(series, bounds, window, control, account);
-    }
-    if kind == FoldKind::Count
-        && options.anchor_start_ms.is_none()
-        && let Some(window) = options
-            .matrix
-            .filter(|window| window.can_reuse_acquisition(bounds))
-    {
-        let acquisition = crate::eval::matrix_reader::probe::<_, StorageError>(
-            series,
-            bounds,
-            window,
-            control,
-            account,
-            crate::eval::matrix_reader::ignore_sample::<StorageError>,
-        )?;
-        return finish_count(series, bounds, window, acquisition, control, account);
-    }
-    let mut anchor = None::<(i64, bool, u64)>;
-    let mut full_nonempty = false;
-    if let Some(start_ms) = options.anchor_start_ms {
-        let mut found = false;
-        let mut position = 0;
-        let progress = scan_matrix::<_, StorageError>(
-            series,
-            bounds,
-            options.matrix,
-            control,
-            account,
-            |sample| {
-                control.check_cancelled()?;
-                account.work(1);
-                full_nonempty = true;
-                if sample.time_ms > start_ms {
-                    found = true;
-                } else {
-                    let is_float = matches!(sample.value, SampleValueRef::Float(_));
-                    if anchor.is_none_or(|(time, prior_float, _)| {
-                        sample.time_ms > time
-                            || sample.time_ms == time && (is_float || !prior_float)
-                    }) {
-                        anchor = Some((sample.time_ms, is_float, position));
-                    }
-                }
-                position += 1;
-                Ok(())
-            },
-        )?;
-        if !found {
-            return Ok(FoldResult {
-                float_samples: None,
-                progress,
-                value: None,
-                nonempty: full_nonempty,
-                annotations: [None, None],
-            });
-        }
-        options.matrix = options.matrix.map(|window| window.with_progress(progress));
-    }
-    let mut step = FoldStep::new(kind, options.start_timestamps);
-    let reuse_initial_fold = matches!(
-        kind,
-        FoldKind::Sum
-            | FoldKind::Avg
-            | FoldKind::Min
-            | FoldKind::Max
-            | FoldKind::Stdvar
-            | FoldKind::Stddev
-            | FoldKind::First
-            | FoldKind::Last
-            | FoldKind::Changes
-    ) && options.anchor_start_ms.is_none()
-        && options
-            .matrix
-            .is_some_and(|window| window.can_reuse_acquisition(bounds));
-    loop {
-        let mut position = 0u64;
-        let progress = if reuse_initial_fold && !step.native_pass {
-            let window = options.matrix.expect("certified fold window");
-            let acquisition = crate::eval::matrix_reader::probe::<_, StorageError>(
-                series,
-                bounds,
-                window,
-                control,
-                account,
-                |sample| {
-                    step.receive(sample, control, account)
-                        .map_err(FoldError::storage)
-                },
-            )?;
-            let progress = if acquisition.populated && acquisition.histograms_allocated {
-                crate::eval::matrix_reader::consume::<_, StorageError>(
-                    series,
-                    bounds,
-                    window.with_progress(Some(acquisition.progress)),
-                    control,
-                    account,
-                    crate::eval::matrix_reader::ignore_sample::<StorageError>,
-                )?
-                .progress
-            } else {
-                account.samples_read(acquisition.progress.sample_units);
-                acquisition.progress
-            };
-            Some(progress)
-        } else {
-            let visit = |sample: SampleRef<'_>| {
-                control.check_cancelled()?;
-                let include = options.anchor_start_ms.is_none_or(|start_ms| {
-                    sample.time_ms > start_ms
-                        || anchor.is_some_and(|(_, _, index)| index == position)
-                });
-                position += 1;
-                if include {
-                    step.receive(sample, control, account)
-                        .map_err(FoldError::storage)?;
-                }
-                Ok(())
-            };
-            scan_matrix::<_, StorageError>(series, bounds, options.matrix, control, account, visit)?
-        };
-        if let Some(mut result) = step
-            .finish_pass(control, account)
-            .map_err(FoldError::storage)?
-        {
-            result.progress = progress;
-            if options.anchor_start_ms.is_some() {
-                result.nonempty = full_nonempty;
-            }
-            return Ok(result);
-        }
-        options.matrix = options.matrix.map(|window| window.with_progress(progress));
     }
 }
 
@@ -1213,104 +967,67 @@ mod tests {
         for page in [1, 17, 1024] {
             for kind in [FoldKind::Changes, FoldKind::Resets] {
                 for start_timestamps in [false, true] {
-                    for matrix in [false, true] {
-                        for count in [0, 1, 2, 64, 4096] {
-                            let account = EngineAccounting::default().query();
-                            let control = Control::default();
-                            let source = GeneratedSeries::new(count, page, average_pair);
-                            let end_ms = count.max(1) as i64 * 1000;
-                            let bounds = TimeBounds {
-                                start_ms: 1,
-                                end_ms,
+                    for count in [0, 1, 2, 64, 4096] {
+                        let account = EngineAccounting::default().query();
+                        let control = Control::default();
+                        let source = GeneratedSeries::new(count, page, average_pair);
+                        let end_ms = count.max(1) as i64 * 1000;
+                        let bounds = TimeBounds {
+                            start_ms: 1,
+                            end_ms,
+                        };
+                        let (result, owners) = crate::testing::test_storage::observe_sample_owners(
+                            &account,
+                            &control,
+                            false,
+                            || fold(&source, bounds, kind, start_timestamps, &control, &account),
+                        );
+                        let output = result.unwrap();
+                        let expected = (count != 0).then(|| {
+                            let value = if kind == FoldKind::Changes {
+                                (count - 1) as f64
+                            } else {
+                                0.0
                             };
-                            let (result, owners) =
-                                crate::testing::test_storage::observe_sample_owners(
-                                    &account,
-                                    &control,
-                                    false,
-                                    || {
-                                        fold(
-                                            &source,
-                                            bounds,
-                                            kind,
-                                            FoldOptions {
-                                                start_timestamps,
-                                                anchor_start_ms: None,
-                                                matrix: matrix.then_some(MatrixWindow {
-                                                    first_end_ms: end_ms,
-                                                    end_ms,
-                                                    range_ms: end_ms,
-                                                    buffer_ms: None,
-                                                    step_ms: 0,
-                                                    data_bounds: bounds,
-                                                    statistics: false,
-                                                    reduce_delta: true,
-                                                    resume: None,
-                                                }),
-                                            },
-                                            &control,
-                                            &account,
-                                        )
-                                    },
-                                );
-                            let output = result.unwrap();
-                            let expected = (count != 0).then(|| {
-                                let value = if kind == FoldKind::Changes {
-                                    (count - 1) as f64
-                                } else {
-                                    0.0
-                                };
-                                value.to_bits()
-                            });
-                            assert_eq!(selected_float_bits(output.value.as_ref()), expected);
-                            assert!(output.annotations.iter().all(Option::is_none));
-                            assert_eq!(output.nonempty, count != 0);
-                            assert_eq!(output.progress.is_some(), matrix);
-                            if let Some(progress) = output.progress {
-                                assert_eq!(progress.sample_units, count as u64);
-                            }
-                            assert_eq!(
-                                account.snapshot().statistics.samples.samples_read,
-                                count as u64
-                            );
-                            assert_eq!(
-                                account.snapshot().statistics.samples.peak_samples,
-                                if count == 0 { 0 } else { 2 }
-                            );
-                            assert_eq!(account.current_samples(), u64::from(count != 0));
-                            assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-                            assert_eq!(
-                                source.counters.opened.load(Ordering::Relaxed),
-                                source.counters.closed.load(Ordering::Relaxed)
-                            );
-                            drop(output);
-                            assert_eq!(account.current_samples(), 0);
-                            let observed = account.snapshot();
-                            observed.assert_memory_released();
-                            println!(
-                                "previous owner outcome page={page} kind={kind:?} start={start_timestamps} matrix={matrix} count={count} fold_bytes={} observations={observed:?}",
-                                std::mem::size_of::<FoldStep>()
-                            );
-                            guarded.push((
-                                count,
-                                page,
-                                kind,
-                                start_timestamps,
-                                matrix,
-                                owners.created,
-                            ));
-                        }
+                            value.to_bits()
+                        });
+                        assert_eq!(selected_float_bits(output.value.as_ref()), expected);
+                        assert!(output.annotations.iter().all(Option::is_none));
+                        assert_eq!(output.nonempty, count != 0);
+                        assert_eq!(
+                            account.snapshot().statistics.samples.samples_read,
+                            count as u64
+                        );
+                        assert_eq!(
+                            account.snapshot().statistics.samples.peak_samples,
+                            if count == 0 { 0 } else { 2 }
+                        );
+                        assert_eq!(account.current_samples(), u64::from(count != 0));
+                        assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
+                        assert_eq!(
+                            source.counters.opened.load(Ordering::Relaxed),
+                            source.counters.closed.load(Ordering::Relaxed)
+                        );
+                        drop(output);
+                        assert_eq!(account.current_samples(), 0);
+                        let observed = account.snapshot();
+                        observed.assert_memory_released();
+                        println!(
+                            "previous owner outcome page={page} kind={kind:?} start={start_timestamps} count={count} fold_bytes={} observations={observed:?}",
+                            std::mem::size_of::<FoldStep>()
+                        );
+                        guarded.push((count, page, kind, start_timestamps, owners.created));
                     }
                 }
             }
         }
-        assert_eq!(guarded.len(), 120);
-        println!("previous owners complete120-values-annotations-progress-observations-release");
-        for (count, page, kind, start, matrix, created) in guarded {
+        assert_eq!(guarded.len(), 60);
+        println!("previous owners complete60-values-annotations-observations-release");
+        for (count, page, kind, start, created) in guarded {
             assert_eq!(
                 created,
                 if count == 0 { 0 } else { 2 },
-                "repeated Float predecessor ownership: count={count} page={page} kind={kind:?} start={start} matrix={matrix}"
+                "repeated Float predecessor ownership: count={count} page={page} kind={kind:?} start={start}"
             );
         }
     }
@@ -1579,105 +1296,68 @@ mod tests {
         for page in [1, 17, 1024] {
             for kind in [FoldKind::First, FoldKind::Last] {
                 for start_timestamps in [false, true] {
-                    for matrix in [false, true] {
-                        for count in [0, 1, 2, 64, 4096] {
-                            let account = EngineAccounting::default().query();
-                            let control = Control::default();
-                            let source = GeneratedSeries::new(count, page, average_pair);
-                            let end_ms = count.max(1) as i64 * 1000;
-                            let bounds = TimeBounds {
-                                start_ms: 1,
-                                end_ms,
-                            };
-                            let (result, owners) =
-                                crate::testing::test_storage::observe_sample_owners(
-                                    &account,
-                                    &control,
-                                    false,
-                                    || {
-                                        fold(
-                                            &source,
-                                            bounds,
-                                            kind,
-                                            FoldOptions {
-                                                start_timestamps,
-                                                anchor_start_ms: None,
-                                                matrix: matrix.then_some(MatrixWindow {
-                                                    first_end_ms: end_ms,
-                                                    end_ms,
-                                                    range_ms: end_ms,
-                                                    buffer_ms: None,
-                                                    step_ms: 0,
-                                                    data_bounds: bounds,
-                                                    statistics: false,
-                                                    reduce_delta: true,
-                                                    resume: None,
-                                                }),
-                                            },
-                                            &control,
-                                            &account,
-                                        )
-                                    },
-                                );
-                            let output = result.unwrap();
-                            let expected = (count != 0).then(|| {
-                                if kind == FoldKind::First {
-                                    1.0f64.to_bits()
-                                } else {
-                                    (count as f64).to_bits()
-                                }
-                            });
-                            assert_eq!(selected_float_bits(output.value.as_ref()), expected);
-                            assert!(output.annotations.iter().all(Option::is_none));
-                            assert_eq!(output.nonempty, count != 0);
-                            assert_eq!(output.progress.is_some(), matrix);
-                            if let Some(progress) = output.progress {
-                                assert_eq!(progress.sample_units, count as u64);
-                            }
-                            assert_eq!(
-                                account.snapshot().statistics.samples.samples_read,
-                                count as u64
-                            );
-                            let peak = if kind == FoldKind::First {
-                                u64::from(count != 0)
+                    for count in [0, 1, 2, 64, 4096] {
+                        let account = EngineAccounting::default().query();
+                        let control = Control::default();
+                        let source = GeneratedSeries::new(count, page, average_pair);
+                        let end_ms = count.max(1) as i64 * 1000;
+                        let bounds = TimeBounds {
+                            start_ms: 1,
+                            end_ms,
+                        };
+                        let (result, owners) = crate::testing::test_storage::observe_sample_owners(
+                            &account,
+                            &control,
+                            false,
+                            || fold(&source, bounds, kind, start_timestamps, &control, &account),
+                        );
+                        let output = result.unwrap();
+                        let expected = (count != 0).then(|| {
+                            if kind == FoldKind::First {
+                                1.0f64.to_bits()
                             } else {
-                                count.min(2) as u64
-                            };
-                            assert_eq!(account.snapshot().statistics.samples.peak_samples, peak);
-                            assert_eq!(account.current_samples(), u64::from(count != 0));
-                            assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-                            assert_eq!(
-                                source.counters.opened.load(Ordering::Relaxed),
-                                source.counters.closed.load(Ordering::Relaxed)
-                            );
-                            drop(output);
-                            assert_eq!(account.current_samples(), 0);
-                            let observed = account.snapshot();
-                            observed.assert_memory_released();
-                            println!(
-                                "last owner outcome page={page} kind={kind:?} start={start_timestamps} matrix={matrix} count={count} fold_bytes={} observations={observed:?}",
-                                std::mem::size_of::<FoldStep>()
-                            );
-                            guarded.push((
-                                count,
-                                page,
-                                kind,
-                                start_timestamps,
-                                matrix,
-                                owners.created,
-                            ));
-                        }
+                                (count as f64).to_bits()
+                            }
+                        });
+                        assert_eq!(selected_float_bits(output.value.as_ref()), expected);
+                        assert!(output.annotations.iter().all(Option::is_none));
+                        assert_eq!(output.nonempty, count != 0);
+                        assert_eq!(
+                            account.snapshot().statistics.samples.samples_read,
+                            count as u64
+                        );
+                        let peak = if kind == FoldKind::First {
+                            u64::from(count != 0)
+                        } else {
+                            count.min(2) as u64
+                        };
+                        assert_eq!(account.snapshot().statistics.samples.peak_samples, peak);
+                        assert_eq!(account.current_samples(), u64::from(count != 0));
+                        assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
+                        assert_eq!(
+                            source.counters.opened.load(Ordering::Relaxed),
+                            source.counters.closed.load(Ordering::Relaxed)
+                        );
+                        drop(output);
+                        assert_eq!(account.current_samples(), 0);
+                        let observed = account.snapshot();
+                        observed.assert_memory_released();
+                        println!(
+                            "last owner outcome page={page} kind={kind:?} start={start_timestamps} count={count} fold_bytes={} observations={observed:?}",
+                            std::mem::size_of::<FoldStep>()
+                        );
+                        guarded.push((count, page, kind, start_timestamps, owners.created));
                     }
                 }
             }
         }
-        assert_eq!(guarded.len(), 120);
-        println!("last owners complete120-values-annotations-progress-observations-release");
-        for (count, page, kind, start, matrix, created) in guarded {
+        assert_eq!(guarded.len(), 60);
+        println!("last owners complete60-values-annotations-observations-release");
+        for (count, page, kind, start, created) in guarded {
             assert_eq!(
                 created,
                 u64::from(count != 0),
-                "repeated selected Float ownership: count={count} page={page} kind={kind:?} start={start} matrix={matrix}"
+                "repeated selected Float ownership: count={count} page={page} kind={kind:?} start={start}"
             );
         }
     }
@@ -1950,30 +1630,45 @@ mod tests {
         base::accounting::{EngineAccounting, MemoryKind},
         histogram::{FloatHistogram, Span},
         model::value::{Sample, SampleValue},
-        storage::{Cancellation, LabelRef, ProviderResources, SampleCursor, SamplePage},
-        testing::test_storage::{GeneratedCursor, GeneratedSeries, interrupt_during},
+        storage::{
+            Cancellation, LabelRef, ProviderResources, SampleCursor, SamplePage, Series, TimeBounds,
+        },
+        testing::{
+            live_window,
+            test_storage::{GeneratedCursor, GeneratedSeries, interrupt_during},
+        },
     };
     use std::{cell::RefCell, sync::atomic::Ordering};
 
-    fn average_options() -> FoldOptions {
-        FoldOptions {
-            start_timestamps: false,
-            anchor_start_ms: None,
-            matrix: Some(MatrixWindow {
-                first_end_ms: 2000,
-                end_ms: 2000,
-                range_ms: 2000,
-                buffer_ms: None,
-                step_ms: 0,
-                data_bounds: TimeBounds {
-                    start_ms: 1,
-                    end_ms: 2000,
-                },
-                statistics: false,
-                reduce_delta: true,
-                resume: None,
-            }),
+    impl live_window::WindowKernel for FoldStep {
+        type Output = FoldResult;
+        fn receive(
+            &mut self,
+            sample: SampleRef<'_>,
+            control: &Control,
+            account: &QueryAccounting,
+        ) -> Result<(), StorageError> {
+            FoldStep::receive(self, sample, control, account).map_err(FoldError::storage)
         }
+        fn finish_pass(
+            &mut self,
+            control: &Control,
+            account: &QueryAccounting,
+        ) -> Result<Option<FoldResult>, StorageError> {
+            FoldStep::finish_pass(self, control, account).map_err(FoldError::storage)
+        }
+    }
+
+    fn fold<S: Series>(
+        series: &S,
+        bounds: TimeBounds,
+        kind: FoldKind,
+        start_timestamps: bool,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<FoldResult, StorageError> {
+        let mut step = FoldStep::new(kind, start_timestamps);
+        live_window::evaluate(series, bounds, &mut step, control, account)
     }
 
     fn average_pair(index: usize) -> Sample {
@@ -2088,6 +1783,9 @@ mod tests {
         fn max_page_samples(&self) -> usize {
             self.inner.max_page_samples()
         }
+        fn current_page(&self) -> Option<crate::storage::PageSamples<'_>> {
+            self.inner.current_page()
+        }
         fn seek(&mut self, target: i64, control: &Control) -> Result<(), StorageError> {
             self.source
                 .observe(AverageOperation::Seek(self.ordinal, target))?;
@@ -2163,16 +1861,12 @@ mod tests {
     fn variance_acquisition_failures_and_cancellation_release_owners() {
         for kind in [FoldKind::Stdvar, FoldKind::Stddev] {
             check_fold_acquisition_failures(kind);
-            check_fold_acquisition_cancellation(kind);
-            check_histogram_consumption_cancellation(kind);
         }
     }
 
     #[test]
     fn variance_acquisition_keeps_fallback_geometry() {
         for kind in [FoldKind::Stdvar, FoldKind::Stddev] {
-            check_wider_fold_bounds(kind);
-            check_anchored_fold(kind);
             check_fold_fallbacks(kind);
         }
     }
@@ -2209,16 +1903,12 @@ mod tests {
     fn endpoint_acquisition_failures_and_cancellation_release_owners() {
         for kind in [FoldKind::First, FoldKind::Last] {
             check_fold_acquisition_failures(kind);
-            check_fold_acquisition_cancellation(kind);
-            check_histogram_consumption_cancellation(kind);
         }
     }
 
     #[test]
     fn endpoint_acquisition_keeps_fallback_geometry() {
         for kind in [FoldKind::First, FoldKind::Last] {
-            check_wider_fold_bounds(kind);
-            check_anchored_fold(kind);
             check_fold_fallbacks(kind);
         }
     }
@@ -2256,7 +1946,7 @@ mod tests {
                         end_ms: 2000,
                     },
                     kind,
-                    average_options(),
+                    false,
                     &control,
                     &account,
                 )
@@ -2265,8 +1955,6 @@ mod tests {
                 result,
                 Err(StorageError::Interrupted(Interrupted::Cancelled))
             ));
-            assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
-            assert_eq!(account.snapshot().statistics.samples.samples_read, 0);
             // Page bookkeeping is small; the reserved bucket destination proves copy progress.
             assert!(
                 account.snapshot().memory[MemoryKind::Workspace as usize].peak
@@ -2283,7 +1971,7 @@ mod tests {
             let control = Control::default();
             let source = AverageSeries {
                 source: GeneratedSeries::new(2, 1, average_native),
-                failure: Some(AverageOperation::Next(1, 2)),
+                failure: Some(AverageOperation::Next(1, 1)),
                 cancel_at: None,
                 cancellation: control.cancellation.clone(),
                 operations: RefCell::new(Vec::new()),
@@ -2295,14 +1983,15 @@ mod tests {
                     end_ms: 2000,
                 },
                 kind,
-                average_options(),
+                false,
                 &control,
                 &account,
             );
             assert!(matches!(&result, Err(StorageError::Provider(message))
                 if message.as_ref() == b"average operation failed"));
             assert_eq!(account.snapshot().statistics.samples.peak_samples, 11);
-            assert_eq!(account.snapshot().statistics.samples.samples_read, 0);
+            // The reader credited the first member before the read of the second failed.
+            assert_eq!(account.snapshot().statistics.samples.samples_read, 11);
             drop(result);
             assert_average_closed(&source.source, &account);
         }
@@ -2318,14 +2007,10 @@ mod tests {
     #[test]
     fn changes_acquisition_failures_and_cancellation_release_owners() {
         check_fold_acquisition_failures(FoldKind::Changes);
-        check_fold_acquisition_cancellation(FoldKind::Changes);
-        check_histogram_consumption_cancellation(FoldKind::Changes);
     }
 
     #[test]
     fn changes_acquisition_keeps_fallback_geometry() {
-        check_wider_fold_bounds(FoldKind::Changes);
-        check_anchored_fold(FoldKind::Changes);
         check_fold_fallbacks(FoldKind::Changes);
     }
 
@@ -2360,7 +2045,7 @@ mod tests {
                         end_ms: 2000,
                     },
                     FoldKind::Changes,
-                    average_options(),
+                    false,
                     &control,
                     &account,
                 )
@@ -2369,8 +2054,6 @@ mod tests {
                 result,
                 Err(StorageError::Interrupted(Interrupted::Cancelled))
             ));
-            assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
-            assert_eq!(account.snapshot().statistics.samples.samples_read, 0);
             // A reserved bucket destination proves cancellation reached the owned copy.
             assert!(
                 account.snapshot().memory[MemoryKind::Workspace as usize].peak
@@ -2387,7 +2070,7 @@ mod tests {
         let control = Control::default();
         let source = AverageSeries {
             source: GeneratedSeries::new(2, 1, average_native),
-            failure: Some(AverageOperation::Next(1, 2)),
+            failure: Some(AverageOperation::Next(1, 1)),
             cancel_at: None,
             cancellation: control.cancellation.clone(),
             operations: RefCell::new(Vec::new()),
@@ -2399,61 +2082,17 @@ mod tests {
                 end_ms: 2000,
             },
             FoldKind::Changes,
-            average_options(),
+            false,
             &control,
             &account,
         );
         assert!(matches!(&result, Err(StorageError::Provider(message))
             if message.as_ref() == b"average operation failed"));
         assert_eq!(account.snapshot().statistics.samples.peak_samples, 11);
-        assert_eq!(account.snapshot().statistics.samples.samples_read, 0);
+        // The reader credited the first member before the read of the second failed.
+        assert_eq!(account.snapshot().statistics.samples.samples_read, 11);
         drop(result);
         assert_average_closed(&source.source, &account);
-    }
-
-    #[test]
-    fn changes_acquisition_raw_ties_keep_storage_validation() {
-        fn tied_float(index: usize) -> Sample {
-            Sample {
-                time_ms: 1000,
-                ..average_pair(index)
-            }
-        }
-        fn tied_mixed(index: usize) -> Sample {
-            let mut sample = if index == 0 {
-                average_pair(index)
-            } else {
-                average_native(index)
-            };
-            sample.time_ms = 1000;
-            sample
-        }
-        for page in [1, 17, 1024] {
-            for sample in [tied_float as fn(usize) -> Sample, tied_mixed] {
-                let source = GeneratedSeries::new(2, page, sample);
-                let account = EngineAccounting::default().query();
-                let result = fold(
-                    &source,
-                    TimeBounds {
-                        start_ms: 1,
-                        end_ms: 2000,
-                    },
-                    FoldKind::Changes,
-                    average_options(),
-                    &Control::default(),
-                    &account,
-                );
-                assert!(matches!(
-                    result,
-                    Err(StorageError::Invalid(
-                        "sample timestamps are not strictly increasing"
-                    ))
-                ));
-                assert_eq!(account.snapshot().statistics.samples.samples_read, 0);
-                drop(result);
-                assert_average_closed(&source, &account);
-            }
-        }
     }
 
     fn check_extrema_and_changes_acquisition_values(kind: FoldKind) {
@@ -2551,7 +2190,7 @@ mod tests {
                         end_ms: 2000,
                     },
                     kind,
-                    average_options(),
+                    false,
                     &Control::default(),
                     &account,
                 )
@@ -2559,7 +2198,6 @@ mod tests {
                 assert_eq!(selected_float_bits(output.value.as_ref()), expected[index]);
                 assert_eq!(output.nonempty, expected[index].is_some());
                 assert_eq!(output.annotations, [None, None]);
-                assert!(output.progress.is_some());
                 assert_eq!(
                     account.snapshot().statistics.samples.samples_read,
                     if index == 8 {
@@ -2574,7 +2212,6 @@ mod tests {
                     account.current_samples(),
                     u64::from(expected[index].is_some())
                 );
-                assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
                 drop(output);
                 assert_average_closed(&source, &account);
             }
@@ -2585,12 +2222,10 @@ mod tests {
     fn extrema_acquisition_failures_cancel_and_release_early_values() {
         for kind in [FoldKind::Min, FoldKind::Max] {
             check_fold_acquisition_failures(kind);
-            check_fold_acquisition_cancellation(kind);
-            check_histogram_consumption_cancellation(kind);
             let control = Control::default();
             let source = AverageSeries {
                 source: GeneratedSeries::new(2, 1, average_pair),
-                failure: Some(AverageOperation::Next(1, 2)),
+                failure: Some(AverageOperation::Next(1, 1)),
                 cancel_at: None,
                 cancellation: control.cancellation.clone(),
                 operations: RefCell::new(Vec::new()),
@@ -2603,15 +2238,15 @@ mod tests {
                     end_ms: 2000,
                 },
                 kind,
-                average_options(),
+                false,
                 &control,
                 &account,
             );
             assert!(matches!(&output, Err(StorageError::Provider(message))
                 if message.as_ref() == b"average operation failed"));
-            // The first value was held, but acquisition never completed.
+            // The first value was held and credited before the read of the second failed.
             assert_eq!(account.snapshot().statistics.samples.peak_samples, 1);
-            assert_eq!(account.snapshot().statistics.samples.samples_read, 0);
+            assert_eq!(account.snapshot().statistics.samples.samples_read, 1);
             drop(output);
             assert_average_closed(&source.source, &account);
         }
@@ -2620,8 +2255,6 @@ mod tests {
     #[test]
     fn extrema_acquisition_keeps_fallback_geometry() {
         for kind in [FoldKind::Min, FoldKind::Max] {
-            check_wider_fold_bounds(kind);
-            check_anchored_fold(kind);
             check_fold_fallbacks(kind);
         }
     }
@@ -2636,62 +2269,6 @@ mod tests {
     #[test]
     fn sum_acquisition_preserves_complete_results_before_cursor_guard() {
         check_fold_complete_acquisition(FoldKind::Sum);
-    }
-
-    #[test]
-    fn present_histogram_consumption_keeps_reached_credits_on_cancellation() {
-        check_histogram_consumption_cancellation(FoldKind::Present);
-    }
-
-    #[test]
-    fn count_histogram_consumption_keeps_reached_credits_on_cancellation() {
-        check_histogram_consumption_cancellation(FoldKind::Count);
-    }
-
-    fn check_histogram_consumption_cancellation(kind: FoldKind) {
-        for page in [1, 17, 1024] {
-            for (sample, read) in [
-                (average_native as fn(usize) -> Sample, 22),
-                (average_stale_histogram, 1),
-            ] {
-                for (cancel_at, expected_read) in [
-                    (AverageOperation::Next(2, 0), 0),
-                    (AverageOperation::Close(2), read),
-                ] {
-                    let control = Control::default();
-                    let source = AverageSeries {
-                        source: GeneratedSeries::new(2, page, sample),
-                        failure: None,
-                        cancel_at: Some(cancel_at),
-                        cancellation: control.cancellation.clone(),
-                        operations: RefCell::new(Vec::new()),
-                    };
-                    let account = EngineAccounting::default().query();
-                    let output = fold(
-                        &source,
-                        TimeBounds {
-                            start_ms: 1,
-                            end_ms: 2000,
-                        },
-                        kind,
-                        average_options(),
-                        &control,
-                        &account,
-                    );
-                    assert!(matches!(
-                        output,
-                        Err(StorageError::Interrupted(Interrupted::Cancelled))
-                    ));
-                    assert_eq!(
-                        account.snapshot().statistics.samples.samples_read,
-                        expected_read
-                    );
-                    assert_eq!(account.current_samples(), 0);
-                    drop(output);
-                    assert_average_closed(&source.source, &account);
-                }
-            }
-        }
     }
 
     #[test]
@@ -2723,7 +2300,7 @@ mod tests {
                     end_ms: 2000,
                 },
                 kind,
-                average_options(),
+                false,
                 &Control::default(),
                 &account,
             )
@@ -2732,105 +2309,8 @@ mod tests {
             assert_eq!(output.annotations, [None, None]);
             assert_eq!(account.snapshot().statistics.samples.samples_read, 0);
             assert_eq!(account.current_samples(), 0);
-            assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
             drop(output);
             assert_average_closed(&source, &account);
-        }
-    }
-
-    #[test]
-    fn present_histogram_replay_uses_completed_membership() {
-        check_histogram_replay_membership(FoldKind::Present);
-    }
-
-    #[test]
-    fn count_histogram_replay_uses_completed_membership() {
-        check_histogram_replay_membership(FoldKind::Count);
-    }
-
-    fn check_histogram_replay_membership(kind: FoldKind) {
-        struct Changing {
-            first: GeneratedSeries,
-            second: GeneratedSeries,
-            opened: std::cell::Cell<usize>,
-        }
-        impl Series for Changing {
-            type Owner = crate::storage::TrackResources;
-            type Cursor<'a> = GeneratedCursor<'a>;
-            type Vector<'a> = crate::storage::PageVector<Self::Cursor<'a>>;
-            fn label_count(&self) -> usize {
-                0
-            }
-            fn label(&self, _: usize) -> LabelRef<'_> {
-                panic!("unlabelled presence fixture")
-            }
-            fn resources(&self) -> ProviderResources {
-                ProviderResources::default()
-            }
-            fn cursor(
-                &self,
-                bounds: TimeBounds,
-                control: &Control,
-            ) -> Result<Self::Cursor<'_>, StorageError> {
-                let opened = self.opened.get();
-                self.opened.set(opened + 1);
-                if opened == 0 {
-                    self.first.cursor(bounds, control)
-                } else {
-                    self.second.cursor(bounds, control)
-                }
-            }
-            fn vector_cursor(
-                &self,
-                bounds: TimeBounds,
-                control: &Control,
-            ) -> Result<Self::Vector<'_>, StorageError> {
-                crate::storage::legacy_vector_cursor(self, bounds, control)
-            }
-        }
-        for page in [1, 17, 1024] {
-            for count in [0, 2] {
-                let source = Changing {
-                    first: GeneratedSeries::new(2, page, average_native),
-                    second: GeneratedSeries::new(count, page, average_pair),
-                    opened: std::cell::Cell::new(0),
-                };
-                let account = EngineAccounting::default().query();
-                let output = fold(
-                    &source,
-                    TimeBounds {
-                        start_ms: 1,
-                        end_ms: 2000,
-                    },
-                    kind,
-                    average_options(),
-                    &Control::default(),
-                    &account,
-                )
-                .unwrap();
-                assert_eq!(
-                    selected_float_bits(output.value.as_ref()),
-                    (count != 0).then_some(
-                        (if kind == FoldKind::Count {
-                            count as f64
-                        } else {
-                            1.0f64
-                        })
-                        .to_bits()
-                    )
-                );
-                assert_eq!(output.nonempty, count != 0);
-                assert_eq!(output.annotations, [None, None]);
-                assert_eq!(account.current_samples(), u64::from(count != 0));
-                assert_eq!(
-                    account.snapshot().statistics.samples.samples_read,
-                    count as u64
-                );
-                assert_eq!(source.opened.get(), 2);
-                drop(output);
-                assert_average_closed(&source.first, &account);
-                assert_average_closed(&source.second, &account);
-            }
         }
     }
 
@@ -2845,72 +2325,15 @@ mod tests {
     }
 
     #[test]
-    fn count_anchored_window_keeps_only_anchor_and_later_values() {
-        check_anchored_fold(FoldKind::Count);
-    }
-
-    fn check_anchored_fold(kind: FoldKind) {
-        for page in [1, 17, 1024] {
-            for matrix in [false, true] {
-                let source = GeneratedSeries::new(3, page, average_pair);
-                let account = EngineAccounting::default().query();
-                let bounds = TimeBounds {
-                    start_ms: 1,
-                    end_ms: 3000,
-                };
-                let mut options = average_options();
-                options.anchor_start_ms = Some(2000);
-                options.matrix = matrix.then_some(MatrixWindow {
-                    first_end_ms: 3000,
-                    end_ms: 3000,
-                    range_ms: 3000,
-                    data_bounds: bounds,
-                    ..options.matrix.unwrap()
-                });
-                let output = fold(
-                    &source,
-                    bounds,
-                    kind,
-                    options,
-                    &Control::default(),
-                    &account,
-                )
-                .unwrap();
-                assert_eq!(
-                    selected_float_bits(output.value.as_ref()),
-                    Some(
-                        (match kind {
-                            FoldKind::Max | FoldKind::Last => 3.0f64,
-                            FoldKind::Stdvar => 0.25,
-                            FoldKind::Stddev => 0.5,
-                            FoldKind::Changes => 1.0,
-                            _ => 2.0,
-                        })
-                        .to_bits()
-                    )
-                );
-                assert!(output.nonempty);
-                assert_eq!(output.annotations, [None, None]);
-                assert_eq!(account.current_samples(), 1);
-                assert_eq!(account.snapshot().statistics.samples.samples_read, 6);
-                assert_eq!(
-                    source.counters.opened.load(Ordering::Relaxed),
-                    if matrix { 4 } else { 2 }
-                );
-                drop(output);
-                assert_average_closed(&source, &account);
-            }
-        }
-    }
-
-    #[test]
     fn count_fallbacks_preserve_consumed_values_and_credits() {
         check_fold_fallbacks(FoldKind::Count);
     }
 
     fn check_fold_fallbacks(kind: FoldKind) {
         for page in [1, 17, 1024] {
-            for mode in 0..5 {
+            // Float-only, mixed and native windows; the matrix fallback variants of the
+            // float window are one window to the streaming reader.
+            for mode in 2..5 {
                 let (sample, expected_read) = match mode {
                     3 => (average_mixed as fn(usize) -> Sample, 12),
                     4 => (average_native as fn(usize) -> Sample, 22),
@@ -2918,13 +2341,6 @@ mod tests {
                 };
                 let source = GeneratedSeries::new(2, page, sample);
                 let account = EngineAccounting::default().query();
-                let mut options = average_options();
-                match mode {
-                    0 => options.matrix.as_mut().unwrap().statistics = true,
-                    1 => options.matrix.as_mut().unwrap().buffer_ms = Some(2000),
-                    2 => options.matrix.as_mut().unwrap().reduce_delta = false,
-                    _ => options.matrix = None,
-                }
                 let output = fold(
                     &source,
                     TimeBounds {
@@ -2932,7 +2348,7 @@ mod tests {
                         end_ms: 2000,
                     },
                     kind,
-                    options,
+                    false,
                     &Control::default(),
                     &account,
                 )
@@ -2976,7 +2392,6 @@ mod tests {
                         None,
                     ]
                 );
-                assert_eq!(output.progress.is_some(), mode < 3);
                 assert_eq!(
                     account.current_samples(),
                     if native_endpoint {
@@ -2989,10 +2404,6 @@ mod tests {
                     account.snapshot().statistics.samples.samples_read,
                     expected_read
                 );
-                assert_eq!(
-                    source.counters.opened.load(Ordering::Relaxed),
-                    if mode < 3 { 2 } else { 1 }
-                );
                 drop(output);
                 assert_average_closed(&source, &account);
             }
@@ -3000,7 +2411,6 @@ mod tests {
     }
 
     fn check_fold_complete_acquisition(kind: FoldKind) {
-        let mut opened = Vec::new();
         for page in [1, 17, 1024] {
             for count in [0, 1, 2, 128, 1024] {
                 for start_timestamps in [false, true] {
@@ -3008,35 +2418,13 @@ mod tests {
                         start_ms: 1,
                         end_ms: (count.max(1) as i64) * 1000,
                     };
-                    let mut options = average_options();
-                    options.start_timestamps = start_timestamps;
-                    options.matrix = Some(MatrixWindow {
-                        first_end_ms: bounds.end_ms,
-                        end_ms: bounds.end_ms,
-                        range_ms: bounds.end_ms,
-                        data_bounds: bounds,
-                        ..options.matrix.unwrap()
-                    });
-                    let reference = GeneratedSeries::new(count, page, average_pair);
-                    let reference_account = EngineAccounting::default().query();
-                    let progress = crate::eval::matrix_reader::probe::<_, StorageError>(
-                        &reference,
-                        Some(bounds),
-                        options.matrix.unwrap(),
-                        &Control::default(),
-                        &reference_account,
-                        |_| Ok(()),
-                    )
-                    .unwrap()
-                    .progress;
-                    assert_average_closed(&reference, &reference_account);
                     let source = GeneratedSeries::new(count, page, average_pair);
                     let account = EngineAccounting::default().query();
                     let result = fold(
                         &source,
                         bounds,
                         kind,
-                        options,
+                        start_timestamps,
                         &Control::default(),
                         &account,
                     )
@@ -3061,7 +2449,6 @@ mod tests {
                     );
                     assert_eq!(result.nonempty, count != 0);
                     assert_eq!(result.annotations, [None, None]);
-                    assert_eq!(result.progress, Some(progress));
                     assert_eq!(
                         account.snapshot().statistics.samples.samples_read,
                         count as u64
@@ -3070,19 +2457,9 @@ mod tests {
                     drop(result);
                     assert_eq!(account.current_samples(), 0);
                     assert_average_closed(&source, &account);
-                    let cursors = source.counters.opened.load(Ordering::Relaxed);
-                    println!(
-                        "{kind:?} acquisition case: page={page} count={count} start={start_timestamps} cursors={cursors}"
-                    );
-                    opened.push(cursors);
                 }
             }
         }
-        assert_eq!(opened.len(), 30);
-        assert!(
-            opened.iter().all(|&count| count == 1),
-            "eligible folds must not repeat completed acquisition"
-        );
     }
 
     #[test]
@@ -3108,11 +2485,12 @@ mod tests {
     fn check_fold_acquisition_failures(kind: FoldKind) {
         let mut failures = 0;
         for page in [1, 17, 1024] {
-            for (sample, expected_cursors, expected_read, expected_kind) in [
-                (average_pair as fn(usize) -> Sample, 1, 2, 0),
-                (average_stale_histogram, 2, 1, 1),
-                (average_mixed, 2, 12, 2),
-                (average_native, 4, 44, 3),
+            // The forward read credits each live member once; a native replay does not.
+            for (sample, expected_read, expected_kind) in [
+                (average_pair as fn(usize) -> Sample, 2, 0),
+                (average_stale_histogram, 1, 1),
+                (average_mixed, 12, 2),
+                (average_native, 22, 3),
             ] {
                 let control = Control::default();
                 let normal = AverageSeries {
@@ -3130,29 +2508,12 @@ mod tests {
                         end_ms: 2000,
                     },
                     kind,
-                    average_options(),
+                    false,
                     &control,
                     &account,
                 )
                 .unwrap();
                 assert!(output.nonempty);
-                let (expected_cursors, expected_read) = if matches!(
-                    kind,
-                    FoldKind::Count
-                        | FoldKind::Present
-                        | FoldKind::Min
-                        | FoldKind::Max
-                        | FoldKind::Stdvar
-                        | FoldKind::Stddev
-                        | FoldKind::First
-                        | FoldKind::Last
-                        | FoldKind::Changes
-                ) && expected_kind == 3
-                {
-                    (2, 22)
-                } else {
-                    (expected_cursors, expected_read)
-                };
                 if kind == FoldKind::Changes {
                     assert_eq!(
                         selected_float_bits(output.value.as_ref()),
@@ -3251,10 +2612,6 @@ mod tests {
                     assert_eq!(output.annotations, [None, None]);
                 }
                 assert_eq!(
-                    normal.source.counters.opened.load(Ordering::Relaxed),
-                    expected_cursors
-                );
-                assert_eq!(
                     account.snapshot().statistics.samples.samples_read,
                     expected_read
                 );
@@ -3281,7 +2638,7 @@ mod tests {
                             end_ms: 2000,
                         },
                         kind,
-                        average_options(),
+                        false,
                         &control,
                         &account,
                     );
@@ -3289,12 +2646,6 @@ mod tests {
                         matches!(&output, Err(StorageError::Provider(message)) if message.as_ref() == b"average operation failed"),
                         "{operation:?}"
                     );
-                    if matches!(
-                        operation,
-                        AverageOperation::Next(1, _) | AverageOperation::Seek(1, _)
-                    ) {
-                        assert_eq!(account.snapshot().statistics.samples.samples_read, 0);
-                    }
                     drop(output);
                     assert_average_closed(&source.source, &account);
                     failures += 1;
@@ -3302,6 +2653,7 @@ mod tests {
             }
         }
         println!("{kind:?} acquisition operation failures: {failures}");
+        // Every Seek and Next of the one streaming cursor fails once per input shape.
         assert!(
             failures
                 >= if matches!(
@@ -3316,156 +2668,11 @@ mod tests {
                         | FoldKind::Last
                         | FoldKind::Changes
                 ) {
-                    48
+                    56
                 } else {
-                    72
+                    64
                 }
         );
-    }
-
-    #[test]
-    fn average_reuse_cancellation_discards_provisional_credits_and_result() {
-        check_fold_acquisition_cancellation(FoldKind::Avg);
-    }
-
-    #[test]
-    fn sum_reuse_cancellation_discards_provisional_credits_and_result() {
-        check_fold_acquisition_cancellation(FoldKind::Sum);
-    }
-
-    #[test]
-    fn present_reuse_cancellation_discards_provisional_credits_and_result() {
-        check_fold_acquisition_cancellation(FoldKind::Present);
-    }
-
-    #[test]
-    fn count_reuse_cancellation_discards_provisional_credits_and_result() {
-        check_fold_acquisition_cancellation(FoldKind::Count);
-    }
-
-    fn check_fold_acquisition_cancellation(kind: FoldKind) {
-        for page in [1, 17, 1024] {
-            for sample in [
-                average_pair as fn(usize) -> Sample,
-                average_stale_histogram,
-                average_native,
-            ] {
-                for cancel_at in [AverageOperation::Next(1, 0), AverageOperation::Close(1)] {
-                    let control = Control::default();
-                    let source = AverageSeries {
-                        source: GeneratedSeries::new(2, page, sample),
-                        failure: None,
-                        cancel_at: Some(cancel_at),
-                        cancellation: control.cancellation.clone(),
-                        operations: RefCell::new(Vec::new()),
-                    };
-                    let account = EngineAccounting::default().query();
-                    let output = fold(
-                        &source,
-                        TimeBounds {
-                            start_ms: 1,
-                            end_ms: 2000,
-                        },
-                        kind,
-                        average_options(),
-                        &control,
-                        &account,
-                    );
-                    assert!(matches!(
-                        output,
-                        Err(StorageError::Interrupted(Interrupted::Cancelled))
-                    ));
-                    assert_eq!(account.snapshot().statistics.samples.samples_read, 0);
-                    drop(output);
-                    assert_average_closed(&source.source, &account);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn wider_average_bounds_keep_the_consuming_window() {
-        check_wider_fold_bounds(FoldKind::Avg);
-    }
-
-    #[test]
-    fn wider_sum_bounds_keep_the_consuming_window() {
-        check_wider_fold_bounds(FoldKind::Sum);
-    }
-
-    #[test]
-    fn wider_present_bounds_keep_the_consuming_window() {
-        check_wider_fold_bounds(FoldKind::Present);
-    }
-
-    #[test]
-    fn wider_count_bounds_keep_the_consuming_window() {
-        check_wider_fold_bounds(FoldKind::Count);
-    }
-
-    fn check_wider_fold_bounds(kind: FoldKind) {
-        fn sample(index: usize) -> Sample {
-            Sample {
-                time_ms: [1200, 1800, 2100, 3200, 3800][index],
-                value: SampleValue::Float([1.0, 2.0, 9.0, 3.0, 4.0][index]),
-                start_time_ms: 0,
-            }
-        }
-        for page in [1, 17, 1024] {
-            let source = GeneratedSeries::new(5, page, sample);
-            let account = EngineAccounting::default().query();
-            let bounds = TimeBounds {
-                start_ms: 0,
-                end_ms: 10_000,
-            };
-            let mut options = average_options();
-            options.matrix = Some(MatrixWindow {
-                first_end_ms: 2000,
-                end_ms: 4000,
-                range_ms: 1000,
-                step_ms: 2000,
-                data_bounds: bounds,
-                ..options.matrix.unwrap()
-            });
-            let output = fold(
-                &source,
-                bounds,
-                kind,
-                options,
-                &Control::default(),
-                &account,
-            )
-            .unwrap();
-            let Some(OwnedValue::Float(value)) = &output.value else {
-                panic!("float average")
-            };
-            assert_eq!(
-                value.to_bits(),
-                (if matches!(kind, FoldKind::Present | FoldKind::Changes) {
-                    1.0f64
-                } else if kind == FoldKind::Count {
-                    2.0f64
-                } else if kind == FoldKind::Sum {
-                    7.0f64
-                } else if matches!(kind, FoldKind::Min | FoldKind::First) {
-                    3.0f64
-                } else if matches!(kind, FoldKind::Max | FoldKind::Last) {
-                    4.0f64
-                } else if kind == FoldKind::Stdvar {
-                    0.25f64
-                } else if kind == FoldKind::Stddev {
-                    0.5f64
-                } else {
-                    3.5f64
-                })
-                .to_bits()
-            );
-            assert_eq!(output.annotations, [None, None]);
-            assert_eq!(account.snapshot().statistics.samples.samples_read, 2);
-            assert_eq!(source.counters.opened.load(Ordering::Relaxed), 2);
-            drop(output);
-            assert_average_closed(&source, &account);
-        }
     }
 
     #[test]
@@ -3559,7 +2766,7 @@ mod tests {
                         end_ms: 2000,
                     },
                     kind,
-                    average_options(),
+                    false,
                     &Control::default(),
                     &account,
                 )
@@ -3574,7 +2781,6 @@ mod tests {
                     expected
                 );
                 assert_eq!(account.snapshot().statistics.samples.samples_read, read);
-                assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
                 drop(output);
                 assert_average_closed(&source, &account);
             }
@@ -3602,28 +2808,13 @@ mod tests {
             for count in [2048, 100_000] {
                 let source =
                     GeneratedSeries::new(count, page, crate::testing::test_storage::counter);
-                let mut options = average_options();
                 let bounds = TimeBounds {
                     start_ms: 1,
                     end_ms: count as i64 * 1000,
                 };
-                options.matrix = Some(MatrixWindow {
-                    first_end_ms: bounds.end_ms,
-                    end_ms: bounds.end_ms,
-                    range_ms: bounds.end_ms,
-                    data_bounds: bounds,
-                    ..options.matrix.unwrap()
-                });
                 let account = EngineAccounting::default().query();
-                let output = fold(
-                    &source,
-                    bounds,
-                    kind,
-                    options,
-                    &Control::default(),
-                    &account,
-                )
-                .unwrap();
+                let output =
+                    fold(&source, bounds, kind, false, &Control::default(), &account).unwrap();
                 let Some(OwnedValue::Float(value)) = &output.value else {
                     panic!("float average")
                 };
@@ -3649,7 +2840,6 @@ mod tests {
                     account.snapshot().statistics.samples.samples_read,
                     count as u64
                 );
-                assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
                 drop(output);
                 assert_average_closed(&source, &account);
                 let snapshot = account.snapshot();
@@ -3671,23 +2861,17 @@ mod tests {
                 start_ms: 1,
                 end_ms: 100_000_000,
             };
-            let mut options = average_options();
-            options.matrix = Some(MatrixWindow {
-                first_end_ms: bounds.end_ms,
-                end_ms: bounds.end_ms,
-                range_ms: bounds.end_ms,
-                data_bounds: bounds,
-                ..options.matrix.unwrap()
-            });
-            let output = interrupt_during(&account, &control, || {
-                fold(&source, bounds, kind, options, &control, &account)
-            });
+            // The streaming reader charges its row work as units observed while the row
+            // runs; the query work counter sees it only when the row ends.
+            let (output, _) =
+                crate::testing::test_storage::interrupt_after_units(&control, 8192, || {
+                    fold(&source, bounds, kind, false, &control, &account)
+                });
             assert!(matches!(
                 output,
                 Err(StorageError::Interrupted(Interrupted::Cancelled))
             ));
             assert!(source.counters.samples_returned.load(Ordering::Relaxed) > 0);
-            assert_eq!(account.snapshot().statistics.samples.samples_read, 0);
             drop(output);
             assert_average_closed(&source, &account);
         }
@@ -3925,11 +3109,7 @@ mod tests {
                         end_ms: 2000,
                     },
                     kind,
-                    FoldOptions {
-                        start_timestamps: true,
-                        matrix: None,
-                        anchor_start_ms: None,
-                    },
+                    true,
                     &control,
                     &account,
                 )

@@ -199,7 +199,6 @@ impl Step {
     fn output(&self, value: Option<f64>, account: &QueryAccounting) -> NumericRangeOutput {
         NumericRangeOutput {
             float_samples: value.map(|_| crate::base::statistics::OwnedSamples::new(account, 1)),
-            progress: None,
             value,
             invalid_quantile: self.membership.count > 0 && !(0.0..=1.0).contains(&self.quantile),
             annotation: (self.membership.histograms && self.membership.count > 0)

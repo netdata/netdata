@@ -102,20 +102,6 @@ pub(crate) struct StatisticsDecoder {
     last_is_current: bool,
 }
 impl StatisticsDecoder {
-    pub(crate) fn project_accounted(
-        &mut self,
-        value: SampleValueRef<'_>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(Projection, crate::base::statistics::OwnedSamples), StorageError> {
-        let value = self.project_with(value, HistogramWork::new(control, account))?;
-        let samples = crate::base::statistics::OwnedSamples::new(
-            account,
-            crate::base::statistics::weight(value.as_ref()),
-        );
-        Ok((value, samples))
-    }
-
     pub(crate) fn moved(&mut self) {
         self.last_is_current = false;
     }
@@ -316,11 +302,8 @@ mod tests {
     use super::*;
     use crate::{
         base::accounting::EngineAccounting,
-        eval::matrix_reader::{MatrixWindow, scan as scan_matrix},
         histogram::FloatHistogram,
         model::value::{STALE_NAN_BITS, Sample, SampleValue},
-        storage::TimeBounds,
-        testing::test_storage::GeneratedSeries,
     };
 
     fn histogram(time_ms: i64, count: f64, hint: u8) -> Sample {
@@ -335,79 +318,6 @@ mod tests {
                 zero_threshold: 0.001,
                 ..FloatHistogram::default()
             }),
-        }
-    }
-
-    #[test]
-    fn buffered_replay_preserves_lookahead_and_clears_moving_seeks() {
-        fn lookahead(index: usize) -> Sample {
-            histogram([900, 5000][index], [8.0, 4.0][index], [NOT_RESET, 0][index])
-        }
-        fn endpoint(index: usize) -> Sample {
-            histogram(
-                [1000, 5000][index],
-                [8.0, 4.0][index],
-                [NOT_RESET, 0][index],
-            )
-        }
-        for page in [1, 17, 1024] {
-            for (sample, expected) in [
-                (lookahead as fn(usize) -> Sample, COUNTER_RESET),
-                (endpoint, 0),
-            ] {
-                let source = GeneratedSeries::new(2, page, sample);
-                let engine = EngineAccounting::default();
-                let account = engine.query();
-                let mut hints = Vec::new();
-                scan_matrix::<_, StorageError>(
-                    &source,
-                    TimeBounds {
-                        start_ms: 4501,
-                        end_ms: 5000,
-                    },
-                    Some(MatrixWindow {
-                        first_end_ms: 1000,
-                        end_ms: 5000,
-                        statistics: true,
-                        reduce_delta: true,
-                        resume: None,
-                        range_ms: 500,
-                        buffer_ms: None,
-                        step_ms: 4000,
-                        data_bounds: TimeBounds {
-                            start_ms: 0,
-                            end_ms: 5000,
-                        },
-                    }),
-                    &Control::default(),
-                    &account,
-                    |sample| {
-                        let SampleValueRef::FloatHistogram(histogram) = sample.value else {
-                            unreachable!()
-                        };
-                        hints.push(histogram.reset_hint);
-                        assert_eq!(histogram.count, 4.0);
-                        assert_eq!(histogram.zero_count, 0.0);
-                        assert_eq!(histogram.zero_threshold, 0.0);
-                        assert!(histogram.positive_buckets.is_none());
-                        assert!(histogram.custom_values.is_none());
-                        Ok(())
-                    },
-                )
-                .unwrap();
-                assert_eq!(hints, [expected]);
-                account.snapshot().assert_memory_released();
-                assert_eq!(
-                    source
-                        .counters
-                        .opened
-                        .load(std::sync::atomic::Ordering::Relaxed),
-                    source
-                        .counters
-                        .closed
-                        .load(std::sync::atomic::Ordering::Relaxed)
-                );
-            }
         }
     }
 
@@ -432,41 +342,28 @@ mod tests {
                 _ => histogram(4000, 4.0, 0),
             }
         }
-        let source = GeneratedSeries::new(4, 1, sample);
+        // The reader decodes every sample it reads in source order; only 4000 is a member.
         let engine = EngineAccounting::default();
         let account = engine.query();
+        let control = Control::default();
+        let mut decoder = StatisticsDecoder::default();
         let mut hints = Vec::new();
-        scan_matrix::<_, StorageError>(
-            &source,
-            TimeBounds {
-                start_ms: 3001,
-                end_ms: 4000,
-            },
-            Some(MatrixWindow {
-                first_end_ms: 1000,
-                end_ms: 4000,
-                statistics: true,
-                reduce_delta: true,
-                resume: None,
-                range_ms: 1000,
-                buffer_ms: None,
-                step_ms: 1000,
-                data_bounds: TimeBounds {
-                    start_ms: 0,
-                    end_ms: 4000,
-                },
-            }),
-            &Control::default(),
-            &account,
-            |sample| {
-                let SampleValueRef::FloatHistogram(histogram) = sample.value else {
+        for index in 0..4 {
+            let sample = sample(index);
+            let (projection, _samples) = decoder
+                .next_with(
+                    sample.as_ref().value,
+                    HistogramWork::new(&control, &account),
+                )
+                .unwrap();
+            if sample.time_ms > 3000 {
+                let SampleValueRef::FloatHistogram(histogram) = projection.as_ref() else {
                     unreachable!()
                 };
                 hints.push(histogram.reset_hint);
-                Ok(())
-            },
-        )
-        .unwrap();
+            }
+        }
+        drop(decoder);
         assert_eq!(hints, [COUNTER_RESET]);
         account.snapshot().assert_memory_released();
     }

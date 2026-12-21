@@ -53,7 +53,7 @@ both revisions before alternating runs. A component gain does not establish that
 Raw-sample walks previously read the deadline clock about three times per sample: in walk validation, in the
 per-sample window and fold kernels, and through the C cursor's per-point dbengine poll.
 
-- **Walk stride:** `walk_observed_inner` owns the deadline cadence. A per-page `ControlStride` makes a full check
+- **Walk stride:** `walk_scheduled_pages` owns the deadline cadence. A per-page `ControlStride` makes a full check
   every 1024 samples. The existing full checks at walk entry, before each page and seek, and per output step remain;
   the first three read the clock at every call, the per-step checks within the clock budget below.
 - **Per-sample sites:** window loops, fold kernels, instant lookups and constant-time float copies call

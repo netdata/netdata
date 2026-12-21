@@ -3,7 +3,6 @@
 use crate::{
     base::accounting::{AccountedVec, AllocationContext, MemoryKind, QueryAccounting},
     base::shared::Strong,
-    eval::matrix_reader::Progress,
     functions::range::float::{
         Extrapolation, FloatStep, RateInput, RateKind, RateResult, RateValue, RateWindow,
         extrapolation_factor, start_time_overlap, start_timestamp_reset, uses_first_start,
@@ -15,11 +14,6 @@ use crate::{
     model::result::{OwnedHistogram, OwnedValue},
     model::value::{SampleRef, SampleValueRef},
     storage::{Control, StorageError},
-};
-#[cfg(test)]
-use crate::{
-    eval::matrix_reader::{MatrixWindow, scan as scan_matrix},
-    storage::{Series, TimeBounds},
 };
 
 pub(crate) fn possible_non_counter_name(name: &[u8]) -> bool {
@@ -54,7 +48,7 @@ pub(crate) struct RateOutput {
     pub(crate) value: Option<OwnedValue>,
     pub(crate) annotations: [Option<AnnotationKind>; 6],
     pub(crate) nonempty: bool,
-    pub(crate) progress: Option<Progress>,
+    pub(crate) progress: Option<crate::eval::matrix_reader::Progress>,
 }
 impl RateOutput {
     pub(crate) fn from_float(result: RateResult, nonempty: bool) -> Self {
@@ -104,38 +98,6 @@ impl RateOutput {
         let mut result = Self::default();
         result.note(kind);
         result
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn evaluate<S: Series>(
-    series: &S,
-    input: impl Into<RateInput>,
-    function: RateFunction,
-    mut matrix: Option<MatrixWindow>,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<RateOutput, StorageError> {
-    let input = input.into();
-    let mut step = Step::new(input, function);
-    loop {
-        let progress = match &mut step {
-            Step::Float { step, .. } => step.scan(series, matrix, control, account),
-            Step::Instant(step) => step.scan(series, input.bounds(), matrix, control, account),
-            other => scan_matrix::<_, StorageError>(
-                series,
-                input.bounds(),
-                matrix,
-                control,
-                account,
-                |sample| other.receive(sample, control, account),
-            ),
-        }?;
-        if let Some(mut output) = step.finish_pass(control, account)? {
-            output.progress = progress;
-            return Ok(output);
-        }
-        matrix = matrix.map(|window| window.with_progress(progress));
     }
 }
 
@@ -957,65 +919,6 @@ impl InstantStep {
     }
 
     #[cfg(test)]
-    fn scan<S: Series>(
-        &mut self,
-        series: &S,
-        bounds: Option<TimeBounds>,
-        matrix: Option<MatrixWindow>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Option<Progress>, StorageError> {
-        let Some(window) = matrix.filter(|window| {
-            window.can_reuse_acquisition(bounds)
-                && self.floats.iter().all(Option::is_none)
-                && self.histograms.iter().all(Option::is_none)
-        }) else {
-            return scan_matrix(series, bounds, matrix, control, account, |sample| {
-                self.receive(sample, control, account)
-            });
-        };
-        let mut histogram_delivered = false;
-        let acquisition = crate::eval::matrix_reader::probe(
-            series,
-            bounds,
-            window,
-            control,
-            account,
-            |sample| {
-                if matches!(sample.value, SampleValueRef::Float(_)) {
-                    if histogram_delivered {
-                        control.check_cancelled()?;
-                        Ok(())
-                    } else {
-                        self.receive(sample, control, account)
-                    }
-                } else {
-                    // A delivered histogram guarantees consumption will replace tentative floats.
-                    histogram_delivered = true;
-                    Ok(())
-                }
-            },
-        )?;
-        let progress = if acquisition.populated && acquisition.histograms_allocated {
-            // Native copies keep their original consuming phase, including stale history.
-            self.floats = [None, None];
-            crate::eval::matrix_reader::consume(
-                series,
-                bounds,
-                window.with_progress(Some(acquisition.progress)),
-                control,
-                account,
-                |sample| self.receive(sample, control, account),
-            )?
-            .progress
-        } else {
-            account.samples_read(acquisition.progress.sample_units);
-            acquisition.progress
-        };
-        Ok(Some(progress))
-    }
-
-    #[cfg(test)]
     fn receive(
         &mut self,
         sample: SampleRef<'_>,
@@ -1333,11 +1236,46 @@ mod tests {
         histogram::{NOT_RESET, Span},
         model::value::{Sample, SampleValue},
         storage::{
-            Cancellation, LabelRef, ProviderResources, SampleCursor, SamplePage, TimeBounds,
+            Cancellation, LabelRef, ProviderResources, SampleCursor, SamplePage, Series, TimeBounds,
         },
-        testing::test_storage::{GeneratedCursor, GeneratedSeries},
+        testing::{
+            live_window,
+            test_storage::{GeneratedCursor, GeneratedSeries},
+        },
     };
     use std::{cell::RefCell, sync::atomic::Ordering};
+
+    impl live_window::WindowKernel for Step {
+        type Output = RateOutput;
+        fn receive(
+            &mut self,
+            sample: SampleRef<'_>,
+            control: &Control,
+            account: &QueryAccounting,
+        ) -> Result<(), StorageError> {
+            Step::receive(self, sample, control, account)
+        }
+        fn finish_pass(
+            &mut self,
+            control: &Control,
+            account: &QueryAccounting,
+        ) -> Result<Option<RateOutput>, StorageError> {
+            Step::finish_pass(self, control, account)
+        }
+    }
+
+    fn evaluate<S: Series>(
+        series: &S,
+        input: impl Into<RateInput>,
+        function: RateFunction,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<RateOutput, StorageError> {
+        let input = input.into();
+        let mut step = Step::new(input, function);
+        let bounds = input.bounds().expect("nonempty test window");
+        live_window::evaluate(series, bounds, &mut step, control, account)
+    }
 
     #[test]
     fn native_second_owner_retirement_preserves_endpoint_results() {
@@ -1488,10 +1426,30 @@ mod tests {
     fn native_second_owner_replay_faults_and_retirement_cancellation_release_owners() {
         for kind in [RateKind::Rate, RateKind::Increase] {
             for page in [1, 17, 1024] {
+                let control = Control::default();
+                let normal = AcquisitionSeries {
+                    source: GeneratedSeries::new(3, page, native),
+                    failure: None,
+                    cancel_at: None,
+                    cancellation: control.cancellation.clone(),
+                    operations: RefCell::new(Vec::new()),
+                };
+                let account = EngineAccounting::default().query();
+                let output = evaluate(
+                    &normal,
+                    window(3),
+                    RateFunction::Extrapolated(kind),
+                    &control,
+                    &account,
+                )
+                .unwrap();
+                drop(output);
+                normal.assert_closed(&account);
+                let operations = normal.operations.into_inner();
                 for pass in [3, 4] {
                     for cancel in [false, true] {
                         let control = Control::default();
-                        let operation = AcquisitionOperation::Next(pass, 0);
+                        let operation = pass_first_next(&operations, 1, pass);
                         let source = AcquisitionSeries {
                             source: GeneratedSeries::new(3, page, native),
                             failure: (!cancel).then_some(operation),
@@ -1504,7 +1462,6 @@ mod tests {
                             &source,
                             window(3),
                             RateFunction::Extrapolated(kind),
-                            None,
                             &control,
                             &account,
                         );
@@ -2035,228 +1992,9 @@ mod tests {
         }
     }
 
-    fn acquisition_window(end_ms: i64) -> MatrixWindow {
-        MatrixWindow {
-            first_end_ms: end_ms,
-            end_ms,
-            range_ms: end_ms,
-            buffer_ms: None,
-            step_ms: 1000,
-            data_bounds: TimeBounds {
-                start_ms: 1,
-                end_ms,
-            },
-            statistics: false,
-            reduce_delta: true,
-            resume: None,
-        }
-    }
-
     fn reset_sensitive(index: usize) -> Sample {
         Sample {
             value: SampleValue::Float([1e16, 1.0, 1.0, 0.0][index]),
-            ..crate::testing::test_storage::counter(index)
-        }
-    }
-    fn exceptional_float(index: usize) -> Sample {
-        Sample {
-            value: SampleValue::Float(
-                [
-                    f64::from_bits(0x7ff8_0000_0000_0042),
-                    f64::INFINITY,
-                    -0.0,
-                    f64::NEG_INFINITY,
-                ][index],
-            ),
-            ..crate::testing::test_storage::counter(index)
-        }
-    }
-    fn start_reset(index: usize) -> Sample {
-        Sample {
-            start_time_ms: [500, 1500, 1500, 3500][index],
-            ..crate::testing::test_storage::counter(index)
-        }
-    }
-    fn stale_float(index: usize) -> Sample {
-        Sample {
-            value: SampleValue::Float(if index == 1 {
-                f64::from_bits(crate::model::value::STALE_NAN_BITS)
-            } else {
-                index as f64
-            }),
-            ..crate::testing::test_storage::counter(index)
-        }
-    }
-
-    type FloatCase = (&'static str, fn(usize) -> Sample, bool);
-
-    fn acquisition_float_cases() -> [FloatCase; 13] {
-        fn values(index: usize, points: [f64; 4]) -> Sample {
-            Sample {
-                value: SampleValue::Float(points[index]),
-                ..crate::testing::test_storage::counter(index)
-            }
-        }
-        [
-            ("monotone", crate::testing::test_storage::counter, true),
-            ("constant", |i| values(i, [7.0; 4]), true),
-            ("negative", |i| values(i, [-4.0, -3.0, -2.0, -1.0]), true),
-            (
-                "ordinary-nan",
-                |i| values(i, [100.0, f64::from_bits(0x7ff8_0000_0000_0042), 0.0, 10.0]),
-                true,
-            ),
-            ("signed-zero", |i| values(i, [-0.0, 0.0, -0.0, 0.0]), true),
-            ("infinity", |i| values(i, [f64::INFINITY; 4]), true),
-            ("stale-monotone", stale_float, true),
-            (
-                "interior-reset",
-                |i| values(i, [100.0, 0.0, 150.0, 160.0]),
-                true,
-            ),
-            ("reset-arithmetic", reset_sensitive, false),
-            ("exceptional-reset", exceptional_float, false),
-            (
-                "stale-reset",
-                |i| {
-                    values(
-                        i,
-                        [
-                            100.0,
-                            f64::from_bits(crate::model::value::STALE_NAN_BITS),
-                            0.0,
-                            10.0,
-                        ],
-                    )
-                },
-                true,
-            ),
-            ("start-reset", start_reset, true),
-            (
-                "start-overlap",
-                |i| Sample {
-                    start_time_ms: [500, 750, 750, 750][i],
-                    ..crate::testing::test_storage::counter(i)
-                },
-                true,
-            ),
-        ]
-    }
-
-    #[test]
-    fn completed_single_reset_windows_preserve_results_before_replay_guard() {
-        let shapes = acquisition_float_cases();
-        let mut guarded = Vec::new();
-        let mut completed = 0;
-        for page in [1, 17, 1024] {
-            for kind in [RateKind::Rate, RateKind::Increase, RateKind::Delta] {
-                for start_timestamps in [false, true] {
-                    for (name, sample, replay_free) in shapes {
-                        let source = GeneratedSeries::new(4, page, sample);
-                        let original = GeneratedSeries::new(4, page, sample);
-                        let account = EngineAccounting::default().query();
-                        let original_account = EngineAccounting::default().query();
-                        let mut input = window(4);
-                        input.start_timestamps = start_timestamps;
-                        let expected = crate::functions::range::float::rate(
-                            &original,
-                            input,
-                            kind,
-                            &Control::default(),
-                            &original_account,
-                        )
-                        .unwrap();
-                        let output = evaluate(
-                            &source,
-                            input,
-                            RateFunction::Extrapolated(kind),
-                            Some(acquisition_window(4000)),
-                            &Control::default(),
-                            &account,
-                        )
-                        .unwrap();
-                        let (RateValue::Float(expected_value), Some(OwnedValue::Float(actual))) =
-                            (expected.value, &output.value)
-                        else {
-                            panic!("complete four-point float output for {name}");
-                        };
-                        assert_eq!(
-                            actual.to_bits(),
-                            expected_value.to_bits(),
-                            "{name}, {kind:?}"
-                        );
-                        let notes: Vec<_> = output.annotations.iter().flatten().copied().collect();
-                        assert_eq!(
-                            notes,
-                            if expected.start_time_overlap {
-                                vec![AnnotationKind::StartTimeOverlap]
-                            } else {
-                                Vec::new()
-                            },
-                            "{name}, {kind:?}"
-                        );
-                        assert!(output.nonempty);
-                        let live = (0..4)
-                            .filter(|&i| !sample(i).as_ref().value.is_stale())
-                            .count() as u64;
-                        assert_eq!(output.progress.as_ref().unwrap().sample_units, live);
-                        assert_eq!(output.float_samples.as_ref().unwrap().units(), 1);
-                        assert_eq!(account.current_samples(), 1);
-                        let reads = account.snapshot().statistics.samples.samples_read;
-                        let walks = source.counters.opened.load(Ordering::Relaxed);
-                        assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-                        assert_eq!(source.counters.peak.load(Ordering::Relaxed), 1);
-                        let eligible = kind != RateKind::Delta && !start_timestamps && replay_free;
-                        if eligible {
-                            guarded.push((name, page, kind, walks, reads, live));
-                        } else {
-                            assert_eq!(walks, if kind == RateKind::Delta { 1 } else { 3 });
-                            assert_eq!(
-                                reads,
-                                original_account.snapshot().statistics.samples.samples_read
-                            );
-                        }
-                        drop(output);
-                        account.snapshot().assert_memory_released();
-                        original_account.snapshot().assert_memory_released();
-                        assert_eq!(original.counters.active.load(Ordering::Relaxed), 0);
-                        assert_eq!(
-                            original.counters.opened.load(Ordering::Relaxed),
-                            if kind == RateKind::Delta { 1 } else { 2 }
-                        );
-                        completed += 1;
-                    }
-                }
-            }
-        }
-        assert_eq!(completed, 234);
-        assert_eq!(guarded.len(), 66);
-        println!(
-            "single-reset complete234-values-annotations-progress-leases-release guarded66 float_step_bytes={} rate_step_bytes={}",
-            std::mem::size_of::<FloatStep>(),
-            std::mem::size_of::<Step>()
-        );
-        for &(name, page, kind, walks, reads, live) in &guarded {
-            println!(
-                "single-reset acquisition name={name} page={page} kind={kind:?} walks={walks} reads={reads} live={live}"
-            );
-        }
-        for (name, page, kind, walks, reads, live) in guarded {
-            assert_eq!(
-                walks, 1,
-                "completed single-reset acquisition replayed: {name}, {kind:?}, page={page}"
-            );
-            assert_eq!(reads, live, "removed reset reads must not be credited");
-        }
-    }
-
-    fn single_reset_sample(index: usize) -> Sample {
-        Sample {
-            value: SampleValue::Float(if index < 3 {
-                100.0 + index as f64
-            } else {
-                (index - 3) as f64
-            }),
             ..crate::testing::test_storage::counter(index)
         }
     }
@@ -2275,32 +2013,18 @@ mod tests {
                     [(one as fn(usize) -> Sample, true), (reset_sensitive, false)]
                 {
                     let account = EngineAccounting::default().query();
-                    let original_account = EngineAccounting::default().query();
                     let source = GeneratedSeries::new(4, page, sample);
-                    let original = GeneratedSeries::new(4, page, sample);
-                    let expected = crate::functions::range::float::rate(
-                        &original,
-                        window(4),
-                        kind,
-                        &Control::default(),
-                        &original_account,
-                    )
-                    .unwrap();
                     let output = evaluate(
                         &source,
                         window(4),
                         RateFunction::Extrapolated(kind),
-                        Some(acquisition_window(4000)),
                         &Control::default(),
                         &account,
                     )
                     .unwrap();
-                    let (RateValue::Float(expected), Some(OwnedValue::Float(actual))) =
-                        (expected.value, &output.value)
-                    else {
+                    let Some(OwnedValue::Float(actual)) = &output.value else {
                         panic!("complete Float correction")
                     };
-                    assert_eq!(actual.to_bits(), expected.to_bits());
                     if single {
                         assert_eq!(actual.to_bits(), 0.0_f64.to_bits());
                     } else {
@@ -2308,428 +2032,17 @@ mod tests {
                     }
                     assert!(output.annotations.iter().all(Option::is_none));
                     assert!(output.nonempty);
-                    assert_eq!(output.progress.as_ref().unwrap().sample_units, 4);
                     assert_eq!(account.current_samples(), 1);
                     assert_eq!(account.snapshot().statistics.samples.peak_samples, 4);
-                    assert_eq!(
-                        account.snapshot().statistics.samples.samples_read,
-                        if single { 4 } else { 8 }
-                    );
-                    assert_eq!(
-                        source.counters.opened.load(Ordering::Relaxed),
-                        if single { 1 } else { 3 }
-                    );
+                    // The forward read credits each member once; the reset replay does not.
+                    assert_eq!(account.snapshot().statistics.samples.samples_read, 4);
                     drop(output);
                     assert_eq!(account.current_samples(), 0);
                     assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
                     account.snapshot().assert_memory_released();
-                    original_account.snapshot().assert_memory_released();
                 }
             }
         }
-    }
-
-    #[test]
-    fn single_reset_predecessor_is_charged_before_receive_cancellation() {
-        fn two(index: usize) -> Sample {
-            Sample {
-                value: SampleValue::Float([100.0, 0.0, 50.0, 0.0][index]),
-                ..crate::testing::test_storage::counter(index)
-            }
-        }
-        for kind in [RateKind::Rate, RateKind::Increase] {
-            let account = EngineAccounting::default().query();
-            let source = GeneratedSeries::new(4, 1, two);
-            let mut step = FloatStep::new(window(4).into(), kind);
-            step.scan(
-                &source,
-                Some(acquisition_window(4000)),
-                &Control::default(),
-                &account,
-            )
-            .unwrap();
-            let work = account.snapshot().work;
-            drop(step);
-            assert_eq!(account.current_samples(), 0);
-            let mut first = Vec::new();
-            let mut second = Vec::new();
-            for budget in 1..=work {
-                let control = Control::default();
-                let account = EngineAccounting::default().query();
-                let source = GeneratedSeries::new(4, 1, two);
-                let mut step = FloatStep::new(window(4).into(), kind);
-                let result = crate::testing::test_storage::interrupt_after_work(
-                    &account,
-                    &control,
-                    budget,
-                    || step.scan(&source, Some(acquisition_window(4000)), &control, &account),
-                );
-                let snapshot = account.snapshot();
-                if matches!(
-                    result,
-                    Err(StorageError::Interrupted(
-                        crate::storage::Interrupted::Cancelled
-                    ))
-                ) {
-                    assert_eq!(snapshot.statistics.samples.samples_read, 0);
-                    if snapshot.samples_fetched == 3 && account.current_samples() == 3 {
-                        assert_eq!(snapshot.statistics.samples.peak_samples, 3);
-                        first.push(budget);
-                    }
-                    if snapshot.samples_fetched == 5
-                        && account.current_samples() == 2
-                        && snapshot.statistics.samples.peak_samples == 3
-                    {
-                        second.push(budget);
-                    }
-                }
-                assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-                drop(step);
-                assert_eq!(account.current_samples(), 0);
-                account.snapshot().assert_memory_released();
-            }
-            assert!(
-                !first.is_empty(),
-                "first correction must be charged before receive polls cancellation"
-            );
-            assert!(
-                second.contains(&(work - 1)),
-                "second reset must release the provisional correction before receive"
-            );
-            println!("single-reset cancellation kind={kind:?} first={first:?} second={second:?}");
-        }
-    }
-
-    #[test]
-    fn single_reset_acquisition_faults_preserve_required_consumption() {
-        fn one(index: usize) -> Sample {
-            Sample {
-                value: SampleValue::Float([100.0, 0.0, 1.0, 2.0][index]),
-                ..crate::testing::test_storage::counter(index)
-            }
-        }
-        fn mixed(index: usize) -> Sample {
-            if index == 3 {
-                native(index)
-            } else {
-                one(index)
-            }
-        }
-        fn stale_native(index: usize) -> Sample {
-            if index == 3 {
-                let mut sample = native(index);
-                let SampleValue::FloatHistogram(value) = &mut sample.value else {
-                    unreachable!()
-                };
-                value.sum = f64::from_bits(crate::model::value::STALE_NAN_BITS);
-                sample
-            } else {
-                one(index)
-            }
-        }
-        for page in [1, 17, 1024] {
-            for kind in [RateKind::Rate, RateKind::Increase] {
-                for (index, sample) in [
-                    one as fn(usize) -> Sample,
-                    reset_sensitive,
-                    mixed,
-                    stale_native,
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let control = Control::default();
-                    let source = AcquisitionSeries {
-                        source: GeneratedSeries::new(4, page, sample),
-                        failure: None,
-                        cancel_at: None,
-                        cancellation: control.cancellation.clone(),
-                        operations: RefCell::new(Vec::new()),
-                    };
-                    let account = EngineAccounting::default().query();
-                    let output = evaluate(
-                        &source,
-                        window(4),
-                        RateFunction::Extrapolated(kind),
-                        Some(acquisition_window(4000)),
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    assert_eq!(output.value.is_none(), index == 2);
-                    if index == 0 {
-                        assert_eq!(source.source.counters.opened.load(Ordering::Relaxed), 1);
-                    } else {
-                        assert!(
-                            source
-                                .operations
-                                .borrow()
-                                .contains(&AcquisitionOperation::Open(2))
-                        );
-                    }
-                    drop(output);
-                    source.assert_closed(&account);
-                    for operation in source.operations.into_inner() {
-                        for cancellation in [false, true] {
-                            if !cancellation && matches!(operation, AcquisitionOperation::Close(_))
-                            {
-                                continue;
-                            }
-                            let control = Control::default();
-                            let account = EngineAccounting::default().query();
-                            let source = AcquisitionSeries {
-                                source: GeneratedSeries::new(4, page, sample),
-                                failure: (!cancellation).then_some(operation),
-                                cancel_at: cancellation.then_some(operation),
-                                cancellation: control.cancellation.clone(),
-                                operations: RefCell::new(Vec::new()),
-                            };
-                            let result = evaluate(
-                                &source,
-                                window(4),
-                                RateFunction::Extrapolated(kind),
-                                Some(acquisition_window(4000)),
-                                &control,
-                                &account,
-                            );
-                            if cancellation {
-                                assert!(
-                                    matches!(
-                                        result,
-                                        Err(StorageError::Interrupted(
-                                            crate::storage::Interrupted::Cancelled
-                                        ))
-                                    ),
-                                    "{operation:?}"
-                                );
-                            } else {
-                                assert!(
-                                    matches!(result, Err(StorageError::Provider(_))),
-                                    "{operation:?}"
-                                );
-                            }
-                            drop(result);
-                            source.assert_closed(&account);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn single_reset_acquisition_retains_uncertified_paths() {
-        for page in [1, 17, 1024] {
-            for kind in [RateKind::Rate, RateKind::Increase, RateKind::Delta] {
-                for mode in 0..6 {
-                    let source = GeneratedSeries::new(8, page, single_reset_sample);
-                    let original = GeneratedSeries::new(8, page, single_reset_sample);
-                    let account = EngineAccounting::default().query();
-                    let original_account = EngineAccounting::default().query();
-                    let mut input = window(8);
-                    input.start_timestamps = mode == 5;
-                    let mut matrix = acquisition_window(8000);
-                    match mode {
-                        1 => matrix.statistics = true,
-                        2 => matrix.buffer_ms = Some(8000),
-                        3 => matrix.reduce_delta = false,
-                        4 => input.start_ms = -1,
-                        _ => (),
-                    }
-                    let expected = crate::functions::range::float::rate(
-                        &original,
-                        input,
-                        kind,
-                        &Control::default(),
-                        &original_account,
-                    )
-                    .unwrap();
-                    let output = evaluate(
-                        &source,
-                        input,
-                        RateFunction::Extrapolated(kind),
-                        (mode != 0).then_some(matrix),
-                        &Control::default(),
-                        &account,
-                    )
-                    .unwrap();
-                    let (RateValue::Float(expected), Some(OwnedValue::Float(actual))) =
-                        (expected.value, &output.value)
-                    else {
-                        panic!("fallback Float")
-                    };
-                    assert_eq!(actual.to_bits(), expected.to_bits(), "mode={mode}");
-                    assert!(output.annotations.iter().all(Option::is_none));
-                    if kind != RateKind::Delta {
-                        assert!(source.counters.opened.load(Ordering::Relaxed) > 1);
-                    }
-                    drop(output);
-                    assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-                    assert_eq!(account.current_samples(), 0);
-                    account.snapshot().assert_memory_released();
-                    original_account.snapshot().assert_memory_released();
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn single_reset_long_histories_keep_one_page_and_fixed_state() {
-        for page in [1, 17, 1024] {
-            for kind in [RateKind::Rate, RateKind::Increase] {
-                let mut peaks = None;
-                for count in [2048, 100000] {
-                    let source = GeneratedSeries::new(count, page, single_reset_sample);
-                    let original = GeneratedSeries::new(count, page, single_reset_sample);
-                    let account = EngineAccounting::default().query();
-                    let original_account = EngineAccounting::default().query();
-                    let expected = crate::functions::range::float::rate(
-                        &original,
-                        window(count),
-                        kind,
-                        &Control::default(),
-                        &original_account,
-                    )
-                    .unwrap();
-                    let output = evaluate(
-                        &source,
-                        window(count),
-                        RateFunction::Extrapolated(kind),
-                        Some(acquisition_window(count as i64 * 1000)),
-                        &Control::default(),
-                        &account,
-                    )
-                    .unwrap();
-                    let (RateValue::Float(expected), Some(OwnedValue::Float(actual))) =
-                        (expected.value, &output.value)
-                    else {
-                        panic!("long Float")
-                    };
-                    assert_eq!(actual.to_bits(), expected.to_bits());
-                    assert!(output.annotations.iter().all(Option::is_none));
-                    assert_eq!(output.progress.as_ref().unwrap().sample_units, count as u64);
-                    assert_eq!(
-                        account.snapshot().statistics.samples.samples_read,
-                        count as u64
-                    );
-                    assert_eq!(account.snapshot().statistics.samples.peak_samples, 4);
-                    assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
-                    assert_eq!(source.counters.peak.load(Ordering::Relaxed), 1);
-                    let current = account.snapshot().memory.map(|value| value.peak);
-                    if let Some(previous) = peaks {
-                        assert_eq!(current, previous);
-                    }
-                    peaks = Some(current);
-                    drop(output);
-                    assert_eq!(account.current_samples(), 0);
-                    assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-                    account.snapshot().assert_memory_released();
-                    original_account.snapshot().assert_memory_released();
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn float_rate_acquisition_reuses_completed_no_reset_windows() {
-        let mut completed = 0;
-        for page in [1, 17, 1024] {
-            for kind in [RateKind::Rate, RateKind::Increase, RateKind::Delta] {
-                for start_timestamps in [false, true] {
-                    for (shape, (count, sample)) in [
-                        (
-                            0,
-                            crate::testing::test_storage::counter as fn(usize) -> Sample,
-                        ),
-                        (1, crate::testing::test_storage::counter),
-                        (4, crate::testing::test_storage::counter),
-                        (4, reset_sensitive),
-                        (4, exceptional_float),
-                        (4, start_reset),
-                        (4, stale_float),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        let source = GeneratedSeries::new(count, page, sample);
-                        let original = GeneratedSeries::new(count, page, sample);
-                        let account = EngineAccounting::default().query();
-                        let original_account = EngineAccounting::default().query();
-                        let mut input = window(4);
-                        input.start_timestamps = start_timestamps;
-                        let expected = crate::functions::range::float::rate(
-                            &original,
-                            input,
-                            kind,
-                            &Control::default(),
-                            &original_account,
-                        )
-                        .unwrap();
-                        let output = evaluate(
-                            &source,
-                            input,
-                            RateFunction::Extrapolated(kind),
-                            Some(acquisition_window(4000)),
-                            &Control::default(),
-                            &account,
-                        )
-                        .unwrap();
-                        match (expected.value, &output.value) {
-                            (RateValue::Empty, None) => (),
-                            (RateValue::Float(expected), Some(OwnedValue::Float(actual))) => {
-                                assert_eq!(actual.to_bits(), expected.to_bits());
-                            }
-                            _ => panic!("complete float rate output"),
-                        }
-                        assert_eq!(
-                            output
-                                .annotations
-                                .contains(&Some(AnnotationKind::StartTimeOverlap)),
-                            expected.start_time_overlap
-                        );
-                        assert!(
-                            output
-                                .annotations
-                                .iter()
-                                .flatten()
-                                .all(|note| { *note == AnnotationKind::StartTimeOverlap })
-                        );
-                        let live = (0..count)
-                            .filter(|&i| !sample(i).as_ref().value.is_stale())
-                            .count();
-                        let no_reset = kind != RateKind::Delta
-                            && !start_timestamps
-                            && matches!(shape, 2 | 5 | 6);
-                        assert_eq!(
-                            account.snapshot().statistics.samples.samples_read,
-                            if no_reset {
-                                live as u64
-                            } else {
-                                original_account.snapshot().statistics.samples.samples_read
-                            }
-                        );
-                        assert_eq!(account.current_samples(), u64::from(output.value.is_some()));
-                        drop(output);
-                        account.snapshot().assert_memory_released();
-                        original_account.snapshot().assert_memory_released();
-                        assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-                        assert_eq!(source.counters.peak.load(Ordering::Relaxed), 1);
-                        let expected_walks = if kind != RateKind::Delta && live > 1 && !no_reset {
-                            3
-                        } else {
-                            1
-                        };
-                        assert_eq!(
-                            source.counters.opened.load(Ordering::Relaxed),
-                            expected_walks,
-                            "kind={kind:?}, count={count}, page={page}"
-                        );
-                        completed += 1;
-                    }
-                }
-            }
-        }
-        assert_eq!(completed, 126);
     }
 
     fn mixed_acquisition(index: usize) -> Sample {
@@ -2833,6 +2146,9 @@ mod tests {
         fn max_page_samples(&self) -> usize {
             self.inner.max_page_samples()
         }
+        fn current_page(&self) -> Option<crate::storage::PageSamples<'_>> {
+            self.inner.current_page()
+        }
         fn seek(&mut self, target: i64, control: &Control) -> Result<(), StorageError> {
             self.owner
                 .observe(AcquisitionOperation::Seek(self.ordinal, target))?;
@@ -2856,6 +2172,24 @@ mod tests {
                 .observe(AcquisitionOperation::Close(self.ordinal))
                 .unwrap();
         }
+    }
+
+    // The first page read of a pass. Every pass of the one cursor, the forward read and
+    // each replay, starts with a seek to the window start.
+    fn pass_first_next(
+        operations: &[AcquisitionOperation],
+        start_ms: i64,
+        pass: usize,
+    ) -> AcquisitionOperation {
+        let mut seeks = 0;
+        for &operation in operations {
+            match operation {
+                AcquisitionOperation::Seek(_, target) if target == start_ms => seeks += 1,
+                AcquisitionOperation::Next(..) if seeks == pass => return operation,
+                _ => {}
+            }
+        }
+        panic!("pass {pass} reads no page")
     }
 
     #[test]
@@ -2887,15 +2221,8 @@ mod tests {
                         operations: RefCell::new(Vec::new()),
                     };
                     let account = EngineAccounting::default().query();
-                    let output = evaluate(
-                        &normal,
-                        window(2),
-                        function,
-                        Some(acquisition_window(2000)),
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
+                    let output =
+                        evaluate(&normal, window(2), function, &control, &account).unwrap();
                     assert_eq!(
                         matches!(output.value, Some(OwnedValue::Histogram(_))),
                         index == 3
@@ -2906,16 +2233,6 @@ mod tests {
                         matches!(index, 1..=2),
                         "kind={function:?}, input={index}, page={page}"
                     );
-                    if index == 0 {
-                        assert_eq!(normal.source.counters.opened.load(Ordering::Relaxed), 1);
-                    } else {
-                        assert!(
-                            normal
-                                .operations
-                                .borrow()
-                                .contains(&AcquisitionOperation::Open(2))
-                        );
-                    }
                     drop(output);
                     normal.assert_closed(&account);
                     let operations = normal.operations.into_inner();
@@ -2932,27 +2249,12 @@ mod tests {
                             operations: RefCell::new(Vec::new()),
                         };
                         let account = EngineAccounting::default().query();
-                        let result = evaluate(
-                            &source,
-                            window(2),
-                            function,
-                            Some(acquisition_window(2000)),
-                            &control,
-                            &account,
-                        );
+                        let result = evaluate(&source, window(2), function, &control, &account);
                         assert!(
                             matches!(&result, Err(StorageError::Provider(message))
                             if message.as_ref() == b"rate acquisition failed"),
                             "{operation:?}"
                         );
-                        if matches!(
-                            operation,
-                            AcquisitionOperation::Open(1)
-                                | AcquisitionOperation::Next(1, _)
-                                | AcquisitionOperation::Seek(1, _)
-                        ) {
-                            assert_eq!(account.snapshot().statistics.samples.samples_read, 0);
-                        }
                         drop(result);
                         source.assert_closed(&account);
                         failures += 1;
@@ -2960,156 +2262,27 @@ mod tests {
                 }
             }
         }
-        assert!(failures >= 200);
+        // Every Open, Seek and Next of the one streaming cursor fails once per input shape.
+        assert!(failures >= 412);
         println!("{{\"rate_acquisition_operation_failures\":{failures}}}");
-    }
-
-    #[test]
-    fn rate_acquisition_terminal_cancellation_discards_credit_and_endpoints() {
-        for function in [
-            RateFunction::Extrapolated(RateKind::Rate),
-            RateFunction::Instant { counter: true },
-            RateFunction::Instant { counter: false },
-        ] {
-            for page in [1, 17, 1024] {
-                for sample in [
-                    crate::testing::test_storage::counter as fn(usize) -> Sample,
-                    stale_histogram_acquisition,
-                    native,
-                ] {
-                    for cancel_at in [
-                        AcquisitionOperation::Open(1),
-                        AcquisitionOperation::Next(1, 0),
-                        AcquisitionOperation::Close(1),
-                    ] {
-                        let control = Control::default();
-                        let source = AcquisitionSeries {
-                            source: GeneratedSeries::new(2, page, sample),
-                            failure: None,
-                            cancel_at: Some(cancel_at),
-                            cancellation: control.cancellation.clone(),
-                            operations: RefCell::new(Vec::new()),
-                        };
-                        let account = EngineAccounting::default().query();
-                        let result = evaluate(
-                            &source,
-                            window(2),
-                            function,
-                            Some(acquisition_window(2000)),
-                            &control,
-                            &account,
-                        );
-                        assert!(
-                            matches!(result, Err(StorageError::Interrupted(_))),
-                            "{cancel_at:?}"
-                        );
-                        assert_eq!(account.snapshot().statistics.samples.samples_read, 0);
-                        assert!(account.snapshot().statistics.samples.peak_samples <= 2);
-                        drop(result);
-                        source.assert_closed(&account);
-                    }
-                }
-            }
-        }
-    }
-
-    fn malformed_unused_tail(index: usize) -> Sample {
-        Sample {
-            time_ms: if index == 1 { 500 } else { 1000 },
-            ..crate::testing::test_storage::counter(index)
-        }
-    }
-
-    #[test]
-    fn rate_acquisition_retains_uncertified_paths_and_validates_unused_tails() {
-        for function in [
-            RateFunction::Extrapolated(RateKind::Delta),
-            RateFunction::Instant { counter: true },
-            RateFunction::Instant { counter: false },
-        ] {
-            for page in [1, 17, 1024] {
-                for mode in 0..4 {
-                    let source =
-                        GeneratedSeries::new(2, page, crate::testing::test_storage::counter);
-                    let mut matrix = acquisition_window(2000);
-                    let mut input = RateInput::from(window(2));
-                    match mode {
-                        0 => matrix.statistics = true,
-                        1 => matrix.buffer_ms = Some(2000),
-                        2 => matrix.reduce_delta = false,
-                        3 => input.window.start_ms = -1,
-                        _ => unreachable!(),
-                    }
-                    assert!(!matrix.can_reuse_acquisition(input.bounds()));
-                    let account = EngineAccounting::default().query();
-                    let output = evaluate(
-                        &source,
-                        input,
-                        function,
-                        Some(matrix),
-                        &Control::default(),
-                        &account,
-                    )
-                    .unwrap();
-                    assert!(matches!(output.value, Some(OwnedValue::Float(_))));
-                    assert_eq!(source.counters.opened.load(Ordering::Relaxed), 2);
-                    drop(output);
-                    account.snapshot().assert_memory_released();
-                }
-                let source = GeneratedSeries::new(2, page, malformed_unused_tail);
-                let matrix = MatrixWindow {
-                    data_bounds: TimeBounds {
-                        start_ms: 1,
-                        end_ms: 2000,
-                    },
-                    ..acquisition_window(1000)
-                };
-                let account = EngineAccounting::default().query();
-                let result = evaluate(
-                    &source,
-                    window(1),
-                    function,
-                    Some(matrix),
-                    &Control::default(),
-                    &account,
-                );
-                if page == 1 {
-                    assert!(result.is_ok());
-                    assert_eq!(account.snapshot().statistics.samples.samples_read, 1);
-                } else {
-                    assert!(matches!(result, Err(StorageError::Invalid(_))));
-                    assert_eq!(account.snapshot().statistics.samples.samples_read, 0);
-                }
-                drop(result);
-                assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-                account.snapshot().assert_memory_released();
-            }
-        }
     }
 
     #[test]
     fn uncertified_float_rate_windows_keep_chronological_reset_replay() {
         for page in [1, 17, 1024] {
             for kind in [RateKind::Rate, RateKind::Increase] {
-                for mode in 0..4 {
+                for wider_start in [false, true] {
                     let source =
                         GeneratedSeries::new(2, page, crate::testing::test_storage::counter);
-                    let mut matrix = acquisition_window(2000);
                     let mut input = RateInput::from(window(2));
-                    match mode {
-                        0 => matrix.statistics = true,
-                        1 => matrix.buffer_ms = Some(2000),
-                        2 => matrix.reduce_delta = false,
-                        3 => input.window.start_ms = -1,
-                        _ => unreachable!(),
+                    if wider_start {
+                        input.window.start_ms = -1;
                     }
-                    assert!(!matrix.can_reuse_acquisition(input.bounds()));
                     let account = EngineAccounting::default().query();
                     let output = evaluate(
                         &source,
                         input,
                         RateFunction::Extrapolated(kind),
-                        Some(matrix),
                         &Control::default(),
                         &account,
                     )
@@ -3127,67 +2300,12 @@ mod tests {
                         .to_bits()
                     );
                     assert!(output.annotations.iter().all(Option::is_none));
-                    assert_eq!(source.counters.opened.load(Ordering::Relaxed), 4);
-                    assert_eq!(account.snapshot().statistics.samples.samples_read, 4);
+                    // The forward read credits each member once; the reset replay does not.
+                    assert_eq!(account.snapshot().statistics.samples.samples_read, 2);
                     drop(output);
                     assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
                     account.snapshot().assert_memory_released();
                 }
-            }
-        }
-    }
-
-    #[test]
-    fn no_reset_rate_proof_validates_the_unused_page_tail_before_credit() {
-        fn malformed_tail(index: usize) -> Sample {
-            Sample {
-                time_ms: [1000, 2000, 1500][index],
-                ..crate::testing::test_storage::counter(index)
-            }
-        }
-        for page in [1, 17, 1024] {
-            for kind in [RateKind::Rate, RateKind::Increase] {
-                let source = GeneratedSeries::new(3, page, malformed_tail);
-                let matrix = MatrixWindow {
-                    data_bounds: TimeBounds {
-                        start_ms: 1,
-                        end_ms: 3000,
-                    },
-                    ..acquisition_window(2000)
-                };
-                let account = EngineAccounting::default().query();
-                let result = evaluate(
-                    &source,
-                    window(2),
-                    RateFunction::Extrapolated(kind),
-                    Some(matrix),
-                    &Control::default(),
-                    &account,
-                );
-                if page == 1 {
-                    let output = result.as_ref().unwrap();
-                    let Some(OwnedValue::Float(value)) = output.value else {
-                        panic!("complete reached two-point rate");
-                    };
-                    assert_eq!(
-                        value.to_bits(),
-                        if kind == RateKind::Rate {
-                            1.0_f64
-                        } else {
-                            2.0_f64
-                        }
-                        .to_bits()
-                    );
-                    assert!(output.annotations.iter().all(Option::is_none));
-                    assert_eq!(account.snapshot().statistics.samples.samples_read, 2);
-                    assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
-                } else {
-                    assert!(matches!(result, Err(StorageError::Invalid(_))));
-                    assert_eq!(account.snapshot().statistics.samples.samples_read, 0);
-                }
-                drop(result);
-                assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-                account.snapshot().assert_memory_released();
             }
         }
     }
@@ -3206,15 +2324,8 @@ mod tests {
                         GeneratedSeries::new(count, page, crate::testing::test_storage::counter);
                     let account = EngineAccounting::default().query();
                     let input = window(count);
-                    let output = evaluate(
-                        &source,
-                        input,
-                        function,
-                        Some(acquisition_window(input.end_ms)),
-                        &Control::default(),
-                        &account,
-                    )
-                    .unwrap();
+                    let output =
+                        evaluate(&source, input, function, &Control::default(), &account).unwrap();
                     let Some(OwnedValue::Float(value)) = output.value else {
                         panic!("complete long rate output")
                     };
@@ -3223,18 +2334,20 @@ mod tests {
                         account.snapshot().statistics.samples.samples_read,
                         count as u64
                     );
-                    assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
                     assert_eq!(source.counters.peak.load(Ordering::Relaxed), 1);
                     assert!(
                         source.counters.samples_returned.load(Ordering::Relaxed)
                             <= 2 * (count + page)
                     );
-                    let peaks: Vec<_> = account
+                    // The retained window pins every page it read, so only the shared cache
+                    // reference grows with the history.
+                    let mut peaks: Vec<_> = account
                         .snapshot()
                         .memory
                         .iter()
                         .map(|kind| kind.peak)
                         .collect();
+                    peaks.remove(MemoryKind::SharedCacheReference as usize);
                     if let Some(prior) = &prior {
                         assert_eq!(&peaks, prior);
                     }
@@ -3244,30 +2357,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    fn generic_instant_reference<S: Series>(
-        series: &S,
-        input: RateInput,
-        function: RateFunction,
-        matrix: MatrixWindow,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<RateOutput, StorageError> {
-        let mut step = Step::new(input, function);
-        let progress = scan_matrix::<_, StorageError>(
-            series,
-            input.bounds(),
-            Some(matrix),
-            control,
-            account,
-            |sample| step.receive(sample, control, account),
-        )?;
-        let mut output = step
-            .finish_pass(control, account)?
-            .expect("instant finishes once");
-        output.progress = progress;
-        Ok(output)
     }
 
     fn assert_instant_outputs_equal(left: &RateOutput, right: &RateOutput) {
@@ -3319,456 +2408,6 @@ mod tests {
         }
         assert_eq!(left.annotations, right.annotations);
         assert_eq!(left.nonempty, right.nonempty);
-        assert_eq!(left.progress, right.progress);
-    }
-
-    fn interior_native_acquisition(index: usize) -> Sample {
-        if index == 0 {
-            native(index)
-        } else {
-            crate::testing::test_storage::counter(index)
-        }
-    }
-    fn interior_stale_native_acquisition(index: usize) -> Sample {
-        let mut sample = interior_native_acquisition(index);
-        if let SampleValue::FloatHistogram(histogram) = &mut sample.value {
-            histogram.sum = f64::from_bits(crate::model::value::STALE_NAN_BITS);
-        }
-        sample
-    }
-    fn all_stale_native_acquisition(index: usize) -> Sample {
-        let mut sample = native(index);
-        let SampleValue::FloatHistogram(histogram) = &mut sample.value else {
-            unreachable!()
-        };
-        histogram.sum = f64::from_bits(crate::model::value::STALE_NAN_BITS);
-        sample
-    }
-
-    #[test]
-    fn instant_mixed_probe_stops_unused_float_ownership_after_histogram_delivery() {
-        type Shape = (&'static str, usize, fn(usize) -> Sample);
-        let shapes: [Shape; 4] = [
-            ("first", 0, interior_native_acquisition),
-            ("middle", 8, |index| {
-                if index == 8 {
-                    native(index)
-                } else {
-                    crate::testing::test_storage::counter(index)
-                }
-            }),
-            ("last", 15, |index| {
-                if index == 15 {
-                    native(index)
-                } else {
-                    crate::testing::test_storage::counter(index)
-                }
-            }),
-            ("stale", 15, interior_stale_native_acquisition),
-        ];
-        let mut guards = Vec::new();
-        for page in [1, 17, 1024] {
-            for counter in [false, true] {
-                for start_timestamps in [false, true] {
-                    for (name, provisional, sample) in shapes {
-                        let source = GeneratedSeries::new(16, page, sample);
-                        let reference = GeneratedSeries::new(16, page, sample);
-                        let account = EngineAccounting::default().query();
-                        let reference_account = EngineAccounting::default().query();
-                        let control = Control::default();
-                        let mut input = window(16);
-                        input.start_timestamps = start_timestamps;
-                        let matrix = acquisition_window(input.end_ms);
-                        let function = RateFunction::Instant { counter };
-                        let (expected, old_owners) =
-                            crate::testing::test_storage::observe_sample_owners(
-                                &reference_account,
-                                &control,
-                                false,
-                                || {
-                                    generic_instant_reference(
-                                        &reference,
-                                        input.into(),
-                                        function,
-                                        matrix,
-                                        &control,
-                                        &reference_account,
-                                    )
-                                },
-                            );
-                        let (output, owners) = crate::testing::test_storage::observe_sample_owners(
-                            &account,
-                            &control,
-                            false,
-                            || evaluate(&source, input, function, Some(matrix), &control, &account),
-                        );
-                        let expected = expected.unwrap();
-                        let output = output.unwrap();
-                        assert_instant_outputs_equal(&output, &expected);
-                        assert_eq!(
-                            account.snapshot().statistics.samples.samples_read,
-                            reference_account.snapshot().statistics.samples.samples_read
-                        );
-                        assert_eq!(source.counters.opened.load(Ordering::Relaxed), 2);
-                        assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-                        assert_eq!(source.counters.peak.load(Ordering::Relaxed), 1);
-                        guards.push((name, provisional, owners, old_owners));
-                        drop((output, expected));
-                        account.snapshot().assert_memory_released();
-                        reference_account.snapshot().assert_memory_released();
-                    }
-                }
-            }
-        }
-        assert_eq!(guards.len(), 48);
-        println!("mixed instant probe: 48 complete output/progress/read/release comparisons");
-        for (name, provisional, owners, reference) in guards {
-            assert_eq!(
-                owners.released,
-                reference.released + provisional as u64,
-                "discarded provisional Float replacements: {name}"
-            );
-            assert_eq!(
-                owners.created,
-                reference.created + provisional.min(2) as u64
-            );
-        }
-    }
-
-    #[test]
-    fn instant_mixed_probe_preserves_late_failure_and_cancellation() {
-        let mut failures = 0;
-        let mut cancellations = 0;
-        for page in [1, 17, 1024] {
-            for counter in [false, true] {
-                let control = Control::default();
-                let source = AcquisitionSeries {
-                    source: GeneratedSeries::new(16, page, interior_native_acquisition),
-                    failure: None,
-                    cancel_at: None,
-                    cancellation: control.cancellation.clone(),
-                    operations: RefCell::new(Vec::new()),
-                };
-                let account = EngineAccounting::default().query();
-                let output = evaluate(
-                    &source,
-                    window(16),
-                    RateFunction::Instant { counter },
-                    Some(acquisition_window(16000)),
-                    &control,
-                    &account,
-                )
-                .unwrap();
-                drop(output);
-                source.assert_closed(&account);
-                let operations = source.operations.into_inner();
-                if page == 1 {
-                    assert!(operations.contains(&AcquisitionOperation::Next(1, 12)));
-                    assert!(operations.contains(&AcquisitionOperation::Next(2, 12)));
-                }
-                for operation in operations
-                    .into_iter()
-                    .filter(|operation| !matches!(operation, AcquisitionOperation::Close(_)))
-                {
-                    for cancel in [false, true] {
-                        let control = Control::default();
-                        let source = AcquisitionSeries {
-                            source: GeneratedSeries::new(16, page, interior_native_acquisition),
-                            failure: (!cancel).then_some(operation),
-                            cancel_at: cancel.then_some(operation),
-                            cancellation: control.cancellation.clone(),
-                            operations: RefCell::new(Vec::new()),
-                        };
-                        let account = EngineAccounting::default().query();
-                        let result = evaluate(
-                            &source,
-                            window(16),
-                            RateFunction::Instant { counter },
-                            Some(acquisition_window(16000)),
-                            &control,
-                            &account,
-                        );
-                        if cancel {
-                            assert!(matches!(result, Err(StorageError::Interrupted(_))));
-                            cancellations += 1;
-                        } else {
-                            assert!(matches!(&result, Err(StorageError::Provider(message))
-                                if message.as_ref() == b"rate acquisition failed"));
-                            failures += 1;
-                        }
-                        if matches!(
-                            operation,
-                            AcquisitionOperation::Open(1)
-                                | AcquisitionOperation::Next(1, _)
-                                | AcquisitionOperation::Seek(1, _)
-                        ) {
-                            assert_eq!(account.snapshot().statistics.samples.samples_read, 0);
-                        }
-                        drop(result);
-                        source.assert_closed(&account);
-                    }
-                }
-            }
-        }
-        assert!(failures >= 72);
-        assert_eq!(failures, cancellations);
-        println!(
-            "mixed instant probe: {failures} provider failures and {cancellations} cancellations"
-        );
-
-        let control = Control::default();
-        let source = AcquisitionSeries {
-            source: GeneratedSeries::new(16, 1, |index| {
-                if index == 8 {
-                    native(index)
-                } else {
-                    crate::testing::test_storage::counter(index)
-                }
-            }),
-            failure: Some(AcquisitionOperation::Next(1, 12)),
-            cancel_at: None,
-            cancellation: control.cancellation.clone(),
-            operations: RefCell::new(Vec::new()),
-        };
-        let account = EngineAccounting::default().query();
-        let mut step = InstantStep {
-            counter: true,
-            start_timestamps: false,
-            floats: [None, None],
-            histograms: [None, None],
-        };
-        let result = step.scan(
-            &source,
-            RateInput::from(window(16)).bounds(),
-            Some(acquisition_window(16000)),
-            &control,
-            &account,
-        );
-        assert!(matches!(&result, Err(StorageError::Provider(message))
-            if message.as_ref() == b"rate acquisition failed"));
-        assert_eq!(
-            step.floats
-                .each_ref()
-                .map(|point| point.as_ref().map(|held| held.point.time)),
-            [Some(7000), Some(8000)]
-        );
-        assert!(step.histograms.iter().all(Option::is_none));
-        assert_eq!(account.current_samples(), 2);
-        assert_eq!(account.snapshot().statistics.samples.samples_read, 0);
-        drop((result, step));
-        source.assert_closed(&account);
-    }
-
-    #[test]
-    fn instant_acquisition_native_and_uncertified_windows_keep_complete_behavior() {
-        let mut completed = 0;
-        for page in [1, 17, 1024] {
-            for counter in [false, true] {
-                for start_timestamps in [false, true] {
-                    for (shape, sample) in [
-                        crate::testing::test_storage::counter as fn(usize) -> Sample,
-                        native,
-                        mixed_acquisition,
-                        stale_histogram_acquisition,
-                        interior_native_acquisition,
-                        interior_stale_native_acquisition,
-                        all_stale_native_acquisition,
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        for mode in 0..5 {
-                            let source = GeneratedSeries::new(4, page, sample);
-                            let original = GeneratedSeries::new(4, page, sample);
-                            let account = EngineAccounting::default().query();
-                            let original_account = EngineAccounting::default().query();
-                            let control = Control::default();
-                            let mut input = RateInput::from(window(4));
-                            input.window.start_timestamps = start_timestamps;
-                            let mut matrix = acquisition_window(4000);
-                            match mode {
-                                0 => {}
-                                1 => matrix.statistics = true,
-                                2 => matrix.buffer_ms = Some(2000),
-                                3 => matrix.reduce_delta = false,
-                                4 => input.window.start_ms = -1,
-                                _ => unreachable!(),
-                            }
-                            assert_eq!(matrix.can_reuse_acquisition(input.bounds()), mode == 0);
-                            let function = RateFunction::Instant { counter };
-                            let expected = generic_instant_reference(
-                                &original,
-                                input,
-                                function,
-                                matrix,
-                                &control,
-                                &original_account,
-                            )
-                            .unwrap();
-                            let output = evaluate(
-                                &source,
-                                input,
-                                function,
-                                Some(matrix),
-                                &control,
-                                &account,
-                            )
-                            .unwrap();
-                            assert_instant_outputs_equal(&output, &expected);
-                            let before = original_account.snapshot();
-                            let current = account.snapshot();
-                            assert_eq!(
-                                current.statistics.samples.total_queryable_samples,
-                                before.statistics.samples.total_queryable_samples
-                            );
-                            assert_eq!(
-                                current.statistics.samples.samples_read,
-                                before.statistics.samples.samples_read
-                            );
-                            assert!(
-                                current.statistics.samples.peak_samples
-                                    <= before.statistics.samples.peak_samples
-                            );
-                            for (left, right) in before.memory.iter().zip(&current.memory) {
-                                assert!(
-                                    right.peak <= left.peak,
-                                    "shape={shape}, mode={mode}, page={page}"
-                                );
-                            }
-                            let expected_walks = original.counters.opened.load(Ordering::Relaxed);
-                            assert_eq!(
-                                source.counters.opened.load(Ordering::Relaxed),
-                                if shape == 0 && mode == 0 {
-                                    1
-                                } else {
-                                    expected_walks
-                                }
-                            );
-                            assert_eq!(source.counters.peak.load(Ordering::Relaxed), 1);
-                            assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-                            drop(output);
-                            drop(expected);
-                            account.snapshot().assert_memory_released();
-                            original_account.snapshot().assert_memory_released();
-                            assert_eq!(original.counters.active.load(Ordering::Relaxed), 0);
-                            completed += 1;
-                        }
-                    }
-                }
-            }
-        }
-        assert_eq!(completed, 420);
-        println!(
-            "instant complete420-native-uncertified-results-progress-statistics-memory-release"
-        );
-    }
-
-    #[test]
-    fn completed_instant_float_acquisition_preserves_results_before_walk_guard() {
-        type ExtraCase = (&'static str, usize, fn(usize) -> Sample);
-        let extra: [ExtraCase; 3] = [
-            ("empty", 0, crate::testing::test_storage::counter),
-            ("singleton", 1, crate::testing::test_storage::counter),
-            ("nan-tail", 4, |index| Sample {
-                value: SampleValue::Float(if index == 3 {
-                    f64::from_bits(0x7ff8_0000_0000_0042)
-                } else {
-                    index as f64
-                }),
-                ..crate::testing::test_storage::counter(index)
-            }),
-        ];
-        let mut guarded = Vec::new();
-        let mut completed = 0;
-        for page in [1, 17, 1024] {
-            for counter in [false, true] {
-                for start_timestamps in [false, true] {
-                    let shapes = acquisition_float_cases()
-                        .map(|(name, sample, _)| (name, 4, sample))
-                        .into_iter()
-                        .chain(extra);
-                    for (name, count, sample) in shapes {
-                        let source = GeneratedSeries::new(count, page, sample);
-                        let original = GeneratedSeries::new(count, page, sample);
-                        let account = EngineAccounting::default().query();
-                        let original_account = EngineAccounting::default().query();
-                        let control = Control::default();
-                        let mut input = window(count.max(1));
-                        input.start_timestamps = start_timestamps;
-                        let matrix = acquisition_window(input.end_ms);
-                        let function = RateFunction::Instant { counter };
-                        let expected = generic_instant_reference(
-                            &original,
-                            input.into(),
-                            function,
-                            matrix,
-                            &control,
-                            &original_account,
-                        )
-                        .unwrap();
-                        let output =
-                            evaluate(&source, input, function, Some(matrix), &control, &account)
-                                .unwrap();
-                        let bits = |value: &RateOutput| match value.value.as_ref() {
-                            None => None,
-                            Some(OwnedValue::Float(value)) => Some(value.to_bits()),
-                            Some(_) => panic!("float-only instant fixture"),
-                        };
-                        assert_eq!(bits(&output), bits(&expected), "{name}, counter={counter}");
-                        assert_eq!(output.annotations, expected.annotations);
-                        assert_eq!(output.nonempty, count != 0);
-                        assert_eq!(output.nonempty, expected.nonempty);
-                        assert_eq!(output.progress, expected.progress);
-                        let live = (0..count)
-                            .filter(|&index| !sample(index).as_ref().value.is_stale())
-                            .count() as u64;
-                        assert_eq!(output.progress.unwrap().sample_units, live);
-                        assert_eq!(account.snapshot().statistics.samples.samples_read, live);
-                        assert_eq!(
-                            account.snapshot().statistics.samples,
-                            original_account.snapshot().statistics.samples
-                        );
-                        assert_eq!(account.current_samples(), u64::from(output.value.is_some()));
-                        assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-                        assert_eq!(source.counters.peak.load(Ordering::Relaxed), 1);
-                        let walks = source.counters.opened.load(Ordering::Relaxed);
-                        if count != 0 {
-                            guarded.push((name, page, counter, start_timestamps, walks, live));
-                        } else {
-                            assert_eq!(walks, 1);
-                        }
-                        drop(output);
-                        drop(expected);
-                        account.snapshot().assert_memory_released();
-                        original_account.snapshot().assert_memory_released();
-                        assert_eq!(original.counters.active.load(Ordering::Relaxed), 0);
-                        assert_eq!(
-                            original.counters.opened.load(Ordering::Relaxed),
-                            if count == 0 { 1 } else { 2 }
-                        );
-                        completed += 1;
-                    }
-                }
-            }
-        }
-        assert_eq!(completed, 192);
-        assert_eq!(guarded.len(), 180);
-        println!(
-            "instant complete192-values-annotations-progress-statistics-leases-release guarded180 instant_step_bytes={} rate_step_bytes={}",
-            std::mem::size_of::<InstantStep>(),
-            std::mem::size_of::<Step>()
-        );
-        for &(name, page, counter, start, walks, reads) in &guarded {
-            println!(
-                "instant acquisition name={name} page={page} counter={counter} start={start} walks={walks} reads={reads}"
-            );
-        }
-        for (name, page, counter, start, walks, _) in guarded {
-            assert_eq!(
-                walks, 1,
-                "completed instant acquisition replayed: {name}, page={page}, counter={counter}, start={start}"
-            );
-        }
     }
 
     #[test]
@@ -3778,90 +2417,75 @@ mod tests {
         for page in [1, 17, 1024] {
             for counter in [false, true] {
                 for start_timestamps in [false, true] {
-                    for matrix in [false, true] {
-                        for count in [0, 1, 2, 4, 4096] {
-                            let account = EngineAccounting::default().query();
-                            let control = Control::default();
-                            let source = GeneratedSeries::new(
-                                count,
-                                page,
-                                crate::testing::test_storage::counter,
-                            );
-                            let mut input = window(count.max(1));
-                            input.start_timestamps = start_timestamps;
-                            let (result, owners) =
-                                crate::testing::test_storage::observe_sample_owners(
-                                    &account,
+                    for count in [0, 1, 2, 4, 4096] {
+                        let account = EngineAccounting::default().query();
+                        let control = Control::default();
+                        let source = GeneratedSeries::new(
+                            count,
+                            page,
+                            crate::testing::test_storage::counter,
+                        );
+                        let mut input = window(count.max(1));
+                        input.start_timestamps = start_timestamps;
+                        let (result, owners) = crate::testing::test_storage::observe_sample_owners(
+                            &account,
+                            &control,
+                            false,
+                            || {
+                                evaluate(
+                                    &source,
+                                    input,
+                                    RateFunction::Instant { counter },
                                     &control,
-                                    false,
-                                    || {
-                                        evaluate(
-                                            &source,
-                                            input,
-                                            RateFunction::Instant { counter },
-                                            matrix.then(|| acquisition_window(input.end_ms)),
-                                            &control,
-                                            &account,
-                                        )
-                                    },
-                                );
-                            let output = result.unwrap();
-                            let value = output.value.as_ref().map(|value| {
-                                let OwnedValue::Float(value) = value else {
-                                    panic!("Float-only owner fixture")
-                                };
-                                value.to_bits()
-                            });
-                            assert_eq!(value, (count >= 2).then_some(1.0f64.to_bits()));
-                            assert!(output.annotations.iter().all(Option::is_none));
-                            assert_eq!(output.nonempty, count != 0);
-                            assert_eq!(output.progress.is_some(), matrix);
-                            if let Some(progress) = output.progress {
-                                assert_eq!(progress.sample_units, count as u64);
-                            }
-                            assert_eq!(
-                                account.snapshot().statistics.samples.samples_read,
-                                count as u64
-                            );
-                            assert_eq!(
-                                account.snapshot().statistics.samples.peak_samples,
-                                count.min(2) as u64 + u64::from(count >= 2)
-                            );
-                            assert_eq!(account.current_samples(), u64::from(count >= 2));
-                            assert_eq!(owners.released, count as u64);
-                            assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-                            assert_eq!(
-                                source.counters.opened.load(Ordering::Relaxed),
-                                source.counters.closed.load(Ordering::Relaxed)
-                            );
-                            drop(output);
-                            assert_eq!(account.current_samples(), 0);
-                            let observed = account.snapshot();
-                            observed.assert_memory_released();
-                            println!(
-                                "instant owner outcome page={page} counter={counter} start={start_timestamps} matrix={matrix} count={count} observations={observed:?}"
-                            );
-                            guarded.push((
-                                count,
-                                page,
-                                counter,
-                                start_timestamps,
-                                matrix,
-                                owners.created,
-                            ));
-                            completed += 1;
-                        }
+                                    &account,
+                                )
+                            },
+                        );
+                        let output = result.unwrap();
+                        let value = output.value.as_ref().map(|value| {
+                            let OwnedValue::Float(value) = value else {
+                                panic!("Float-only owner fixture")
+                            };
+                            value.to_bits()
+                        });
+                        assert_eq!(value, (count >= 2).then_some(1.0f64.to_bits()));
+                        assert!(output.annotations.iter().all(Option::is_none));
+                        assert_eq!(output.nonempty, count != 0);
+                        assert_eq!(
+                            account.snapshot().statistics.samples.samples_read,
+                            count as u64
+                        );
+                        assert_eq!(
+                            account.snapshot().statistics.samples.peak_samples,
+                            count.min(2) as u64 + u64::from(count >= 2)
+                        );
+                        assert_eq!(account.current_samples(), u64::from(count >= 2));
+                        assert_eq!(owners.released, count as u64);
+                        assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
+                        assert_eq!(
+                            source.counters.opened.load(Ordering::Relaxed),
+                            source.counters.closed.load(Ordering::Relaxed)
+                        );
+                        drop(output);
+                        assert_eq!(account.current_samples(), 0);
+                        let observed = account.snapshot();
+                        observed.assert_memory_released();
+                        println!(
+                            "instant owner outcome page={page} counter={counter} start={start_timestamps} count={count} observations={observed:?}"
+                        );
+                        guarded.push((count, page, counter, start_timestamps, owners.created));
+                        completed += 1;
                     }
                 }
             }
         }
-        assert_eq!(completed, 120);
-        println!("instant owners complete120-values-annotations-progress-observations-release");
-        for (count, page, counter, start, matrix, created) in guarded {
+        assert_eq!(completed, 60);
+        println!("instant owners complete60-values-annotations-observations-release");
+        for (count, page, counter, start, created) in guarded {
             assert_eq!(
                 created,
                 count.min(2) as u64 + u64::from(count >= 2),
-                "repeated endpoint ownership: count={count} page={page} counter={counter} start={start} matrix={matrix}"
+                "repeated endpoint ownership: count={count} page={page} counter={counter} start={start}"
             );
         }
     }
@@ -4046,7 +2670,6 @@ mod tests {
                     &source,
                     window(3),
                     RateFunction::Instant { counter },
-                    None,
                     &Control::default(),
                     &account,
                 )
@@ -4190,7 +2813,6 @@ mod tests {
                         &source,
                         window(count),
                         function,
-                        None,
                         &Control::default(),
                         &account,
                     )
@@ -4286,28 +2908,14 @@ mod tests {
             let mut window = window(10);
             let function = RateFunction::Extrapolated(RateKind::Rate);
             assert!(
-                evaluate(
-                    &source,
-                    window,
-                    function,
-                    None,
-                    &Control::default(),
-                    &account
-                )
-                .unwrap()
-                .value
-                .is_none()
+                evaluate(&source, window, function, &Control::default(), &account)
+                    .unwrap()
+                    .value
+                    .is_none()
             );
             window.start_timestamps = true;
-            let result = evaluate(
-                &source,
-                window,
-                function,
-                None,
-                &Control::default(),
-                &account,
-            )
-            .unwrap();
+            let result =
+                evaluate(&source, window, function, &Control::default(), &account).unwrap();
             assert!(result.annotations.iter().all(Option::is_none));
             let Some(OwnedValue::Histogram(value)) = result.value else {
                 panic!("native singleton");
@@ -4333,26 +2941,11 @@ mod tests {
             let mut source = GeneratedSeries::new(100, 2, native);
             source.fail_page = Some(1);
             let account = EngineAccounting::default().query();
-            let matrix = Some(MatrixWindow {
-                first_end_ms: window(100).end_ms,
-                end_ms: window(100).end_ms,
-                statistics: true,
-                reduce_delta: true,
-                resume: None,
-                range_ms: window(100).end_ms,
-                buffer_ms: None,
-                step_ms: 1,
-                data_bounds: TimeBounds {
-                    start_ms: 0,
-                    end_ms: window(100).end_ms,
-                },
-            });
             assert!(matches!(
                 evaluate(
                     &source,
                     window(100),
                     function,
-                    matrix,
                     &Control::default(),
                     &account
                 ),
@@ -4363,7 +2956,7 @@ mod tests {
             let control = Control::default();
             control.cancellation.cancel();
             assert!(matches!(
-                evaluate(&source, window(100), function, None, &control, &account),
+                evaluate(&source, window(100), function, &control, &account),
                 Err(StorageError::Interrupted(_))
             ));
             assert_eq!(

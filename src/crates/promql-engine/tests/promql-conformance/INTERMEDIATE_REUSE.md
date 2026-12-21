@@ -61,12 +61,6 @@ Preparation-to-final changes from Float to native input must revoke mapped progr
 returns absence, COUNT returns a Float, or MAX ignores the native input. Keep existing unfinished and completed
 cells intact when revoking eligibility.
 
-Adjacent raw-window checks belong to `matrix_reader`. Compare ordinary traversal against resumed traversal for
-equal-width and overlapping windows, including sparse/nonfinite values, EOF, exact sample credits and one-page
-ownership. Native copy normalization depends on its first admission endpoint: preserve same-clock consumption
-when a new native appears, then reject the following adjacent reuse. Exercise newly reached seek failures,
-cancellation, geometry/owner/scope changes and checked clock overflow. The disjoint path remains a separate control.
-
 Replay the retained original evaluation, SRE recording/alert, temporal, native-histogram, grouping and precise-time
 panels in both profiles. Keep existing source-unspecified ordering classifications visible; they are not strict
 original-output passes. Build and execute actual native, ARM64 and ARM32 C/C++ callers. Qualify the changed Netdata

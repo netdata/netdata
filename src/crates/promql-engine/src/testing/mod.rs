@@ -6,6 +6,8 @@ pub mod fixture_temporary_storage;
 #[cfg(test)]
 mod label_encoding_tests;
 #[cfg(test)]
+pub(crate) mod live_window;
+#[cfg(test)]
 mod selection_tests;
 #[cfg(test)]
 pub(crate) mod test_storage;

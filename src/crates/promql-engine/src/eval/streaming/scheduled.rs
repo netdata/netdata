@@ -372,9 +372,6 @@ impl<S: SeriesSource> SeriesReader<S> {
                     }
                     self.seek_to(target, row)?;
                 }
-                CursorAction::SeekInitial(_) => {
-                    return Err(StorageError::Invalid("invalid scheduled seek").into());
-                }
             }
         }
     }

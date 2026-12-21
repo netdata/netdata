@@ -1,71 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pinned Prometheus promql/functions.go:981-1031,1949-2043; see NOTICE.
+#[cfg(test)]
+use crate::storage::Control;
 use crate::support::numerical::{source_add, source_div, source_sub};
 use crate::{
     base::accounting::{AccountedVec, MemoryKind, QueryAccounting},
-    eval::matrix_reader::Progress,
     histogram::work::HistogramWork,
     model::annotations::AnnotationKind,
     model::value::{SampleRef, SampleValueRef},
     storage::StorageError,
     support::numerical::{compensated_add, source_mul},
 };
-#[cfg(test)]
-use crate::{
-    eval::matrix_reader::{MatrixWindow, scan as scan_matrix},
-    storage::{Control, CursorAction, Series, TimeBounds, WalkStart, walk},
-};
 use std::fmt::Write;
-
-#[cfg(test)]
-#[derive(Clone, Copy)]
-pub(crate) struct NumericRangeInput {
-    pub(crate) bounds: Option<TimeBounds>,
-    pub(crate) seek_ms: i64,
-    pub(crate) matrix: Option<MatrixWindow>,
-}
-#[cfg(test)]
-impl From<TimeBounds> for NumericRangeInput {
-    fn from(bounds: TimeBounds) -> Self {
-        Self {
-            bounds: Some(bounds),
-            seek_ms: bounds.start_ms.saturating_sub(1),
-            matrix: None,
-        }
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn scan<S: Series>(
-    series: &S,
-    input: NumericRangeInput,
-    control: &Control,
-    account: &QueryAccounting,
-    mut visit: impl for<'a> FnMut(SampleRef<'a>) -> Result<(), StorageError>,
-) -> Result<Option<Progress>, StorageError> {
-    if input.matrix.is_some() {
-        return scan_matrix(series, input.bounds, input.matrix, control, account, visit);
-    }
-    let Some(bounds) = input.bounds else {
-        return Ok(None);
-    };
-    // Go's buffer seeks the excluded left endpoint; returned pages retain included bounds.
-    walk(
-        series,
-        bounds,
-        WalkStart::Seek(input.seek_ms),
-        control,
-        account,
-        |sample| {
-            if !sample.value.is_stale() {
-                account.samples_read(crate::base::statistics::weight(sample.value));
-            }
-            visit(sample)?;
-            Ok(CursorAction::Next)
-        },
-    )
-    .map(|_| None)
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum NumericRangeFunction {
@@ -92,7 +38,6 @@ pub(crate) struct NumericRangeOutput {
     pub(crate) invalid_quantile: bool,
     pub(crate) annotation: Option<AnnotationKind>,
     pub(crate) nonempty: bool,
-    pub(crate) progress: Option<Progress>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -367,7 +312,6 @@ impl NumericStep {
         };
         Ok(NumericRangeOutput {
             float_samples,
-            progress: None,
             value,
             invalid_quantile: false,
             nonempty: self.present,
@@ -384,61 +328,44 @@ mod tests {
         base::accounting::EngineAccounting,
         histogram::FloatHistogram,
         model::value::{Sample, SampleValue},
-        storage::Interrupted,
-        testing::test_storage::GeneratedSeries,
+        storage::{Interrupted, Series, TimeBounds},
+        testing::{live_window, test_storage::GeneratedSeries},
     };
     use std::sync::atomic::Ordering;
 
-    #[allow(clippy::too_many_arguments)]
+    // The kernel finishes by value; the driver holds it until its single pass completes.
+    impl live_window::WindowKernel for Option<NumericStep> {
+        type Output = Result<NumericRangeOutput, NumericRangeError>;
+        fn receive(
+            &mut self,
+            sample: SampleRef<'_>,
+            control: &Control,
+            account: &QueryAccounting,
+        ) -> Result<(), StorageError> {
+            self.as_mut()
+                .expect("unfinished numeric step")
+                .receive(sample, control, account)
+        }
+        fn finish_pass(
+            &mut self,
+            _: &Control,
+            account: &QueryAccounting,
+        ) -> Result<Option<Self::Output>, StorageError> {
+            Ok(self.take().map(|step| step.finish(account)))
+        }
+    }
+
     fn evaluate<S: Series>(
         series: &S,
-        input: impl Into<NumericRangeInput>,
+        bounds: TimeBounds,
         function: NumericRangeFunction,
         parameters: [f64; 2],
         time_ms: i64,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<NumericRangeOutput, NumericRangeError> {
-        let input = input.into();
-        let mut step = NumericStep::new(function, parameters, time_ms, account);
-        let progress = if matches!(
-            function,
-            NumericRangeFunction::Deriv | NumericRangeFunction::PredictLinear
-        ) && let Some(window) = input
-            .matrix
-            .filter(|window| window.can_reuse_acquisition(input.bounds))
-        {
-            let acquisition = crate::eval::matrix_reader::probe::<_, StorageError>(
-                series,
-                input.bounds,
-                window,
-                control,
-                account,
-                |sample| step.receive(sample, control, account),
-            )?;
-            let progress = if acquisition.populated && acquisition.histograms_allocated {
-                crate::eval::matrix_reader::consume::<_, StorageError>(
-                    series,
-                    input.bounds,
-                    window.with_progress(Some(acquisition.progress)),
-                    control,
-                    account,
-                    crate::eval::matrix_reader::ignore_sample::<StorageError>,
-                )?
-                .progress
-            } else {
-                account.samples_read(acquisition.progress.sample_units);
-                acquisition.progress
-            };
-            Some(progress)
-        } else {
-            scan(series, input, control, account, |sample| {
-                step.receive(sample, control, account)
-            })?
-        };
-        let mut output = step.finish(account)?;
-        output.progress = progress;
-        Ok(output)
+        let mut step = Some(NumericStep::new(function, parameters, time_ms, account));
+        live_window::evaluate(series, bounds, &mut step, control, account)?
     }
 
     #[test]
@@ -485,24 +412,6 @@ mod tests {
         TimeBounds {
             start_ms: 0,
             end_ms: count as i64 * 1000,
-        }
-    }
-
-    fn acquisition_input(bounds: TimeBounds) -> NumericRangeInput {
-        NumericRangeInput {
-            bounds: Some(bounds),
-            seek_ms: bounds.start_ms - 1,
-            matrix: Some(MatrixWindow {
-                first_end_ms: bounds.end_ms,
-                end_ms: bounds.end_ms,
-                range_ms: bounds.end_ms - bounds.start_ms + 1,
-                buffer_ms: None,
-                step_ms: 1000,
-                data_bounds: bounds,
-                statistics: false,
-                reduce_delta: true,
-                resume: None,
-            }),
         }
     }
 
@@ -556,27 +465,26 @@ mod tests {
             NumericRangeFunction::PredictLinear,
         ] {
             for page in [1, 17, 1024] {
-                for (count, sample, populated, warning, value, cursors) in [
+                for (count, sample, populated, warning, value) in [
                     (
                         3,
                         acquisition_linear as fn(usize) -> Sample,
                         true,
                         false,
                         true,
-                        1,
                     ),
-                    (1, acquisition_linear, true, false, false, 1),
-                    (0, acquisition_linear, false, false, false, 1),
-                    (3, acquisition_native, true, false, false, 2),
-                    (3, acquisition_last_native, true, true, true, 2),
-                    (3, acquisition_one_float, true, true, false, 2),
-                    (3, acquisition_stale, false, false, false, 1),
+                    (1, acquisition_linear, true, false, false),
+                    (0, acquisition_linear, false, false, false),
+                    (3, acquisition_native, true, false, false),
+                    (3, acquisition_last_native, true, true, true),
+                    (3, acquisition_one_float, true, true, false),
+                    (3, acquisition_stale, false, false, false),
                 ] {
                     let account = EngineAccounting::default().query();
                     let source = GeneratedSeries::new(count, page, sample);
                     let result = evaluate(
                         &source,
-                        acquisition_input(bounds),
+                        bounds,
                         function,
                         [15.0, 0.0],
                         5000,
@@ -599,64 +507,11 @@ mod tests {
                         result.annotation,
                         warning.then_some(AnnotationKind::HistogramIgnoredInMixedRange)
                     );
-                    assert!(!result.invalid_quantile && result.progress.is_some());
-                    assert_eq!(source.counters.opened.load(Ordering::Relaxed), cursors);
+                    assert!(!result.invalid_quantile);
                     assert_eq!(account.current_samples(), u64::from(value));
                     drop(result);
                     assert_acquisition_closed(&source, &account);
                 }
-            }
-        }
-    }
-
-    #[test]
-    fn regression_acquisition_preserves_fallback_geometry() {
-        for function in [
-            NumericRangeFunction::Deriv,
-            NumericRangeFunction::PredictLinear,
-        ] {
-            for mode in 0..6 {
-                let mut input = acquisition_input(TimeBounds {
-                    start_ms: 1,
-                    end_ms: 3000,
-                });
-                match mode {
-                    0 => {}
-                    1 => input.matrix = None,
-                    2 => input.matrix.as_mut().unwrap().statistics = true,
-                    3 => input.matrix.as_mut().unwrap().buffer_ms = Some(5000),
-                    4 => input.matrix.as_mut().unwrap().reduce_delta = false,
-                    5 => input.bounds.as_mut().unwrap().start_ms = 0,
-                    _ => unreachable!(),
-                }
-                let account = EngineAccounting::default().query();
-                let source = GeneratedSeries::new(3, 1, acquisition_linear);
-                let result = evaluate(
-                    &source,
-                    input,
-                    function,
-                    [15.0, 0.0],
-                    5000,
-                    &Control::default(),
-                    &account,
-                )
-                .unwrap();
-                assert_eq!(
-                    result.value,
-                    Some(if function == NumericRangeFunction::Deriv {
-                        2.0
-                    } else {
-                        47.0
-                    })
-                );
-                assert_eq!(result.annotation, None);
-                assert_eq!(result.progress.is_some(), mode != 1);
-                assert_eq!(
-                    source.counters.opened.load(Ordering::Relaxed),
-                    if mode < 2 { 1 } else { 2 }
-                );
-                drop(result);
-                assert_acquisition_closed(&source, &account);
             }
         }
     }
@@ -667,28 +522,16 @@ mod tests {
             NumericRangeFunction::Deriv,
             NumericRangeFunction::PredictLinear,
         ] {
-            for mode in 0..3 {
+            for mode in 0..2 {
                 let account = EngineAccounting::default().query();
-                let mut source = GeneratedSeries::new(
-                    3,
-                    1,
-                    if mode == 2 {
-                        acquisition_last_native
-                    } else {
-                        acquisition_linear
-                    },
-                );
-                if mode == 2 {
-                    source.fail_acquisition = Some(2);
-                } else {
-                    source.fail_page = Some(if mode == 0 { 0 } else { 2 });
-                }
+                let mut source = GeneratedSeries::new(3, 1, acquisition_linear);
+                source.fail_page = Some(if mode == 0 { 0 } else { 2 });
                 let result = evaluate(
                     &source,
-                    acquisition_input(TimeBounds {
+                    TimeBounds {
                         start_ms: 1,
                         end_ms: 3000,
-                    }),
+                    },
                     function,
                     [15.0, 0.0],
                     5000,
@@ -699,10 +542,10 @@ mod tests {
                     result,
                     Err(NumericRangeError::Storage(StorageError::Provider(_)))
                 ));
-                assert_eq!(account.snapshot().statistics.samples.samples_read, 0);
+                // The streaming reader credits each member it delivered before the failed page.
                 assert_eq!(
-                    source.counters.opened.load(Ordering::Relaxed),
-                    if mode == 2 { 2 } else { 1 }
+                    account.snapshot().statistics.samples.samples_read,
+                    if mode == 0 { 0 } else { 2 }
                 );
                 if mode > 0 {
                     assert_eq!(
@@ -727,10 +570,10 @@ mod tests {
                 let source = GeneratedSeries::new(2048, page, acquisition_linear);
                 let completed = evaluate(
                     &source,
-                    acquisition_input(TimeBounds {
+                    TimeBounds {
                         start_ms: 1,
                         end_ms: 2_048_000,
-                    }),
+                    },
                     function,
                     [15.0, 0.0],
                     2_048_000,
@@ -748,17 +591,18 @@ mod tests {
                 let account = EngineAccounting::default().query();
                 let control = Control::default();
                 let source = GeneratedSeries::new(2048, page, acquisition_linear);
-                let result = crate::testing::test_storage::interrupt_after_work(
-                    &account,
+                // The streaming reader charges its row work as units observed while the
+                // row runs; the query work counter sees it only when the row ends.
+                let (result, _) = crate::testing::test_storage::interrupt_after_units(
                     &control,
                     completed_work / 2,
                     || {
                         evaluate(
                             &source,
-                            acquisition_input(TimeBounds {
+                            TimeBounds {
                                 start_ms: 1,
                                 end_ms: 2_048_000,
-                            }),
+                            },
                             function,
                             [15.0, 0.0],
                             2_048_000,
@@ -773,8 +617,6 @@ mod tests {
                         Interrupted::Cancelled
                     )))
                 ));
-                assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
-                assert_eq!(account.snapshot().statistics.samples.samples_read, 0);
                 assert_eq!(
                     account.snapshot().statistics.samples.peak_samples,
                     1 + u64::from(function == NumericRangeFunction::PredictLinear)
@@ -845,87 +687,72 @@ mod tests {
                 NumericRangeFunction::PredictLinear,
                 NumericRangeFunction::Smoothing,
             ] {
-                for matrix in [false, true] {
-                    let mut previous_peak = None;
-                    for count in [2048, 100_000] {
-                        let sample = if function == NumericRangeFunction::Smoothing {
-                            constant
-                        } else {
-                            linear
-                        };
-                        let source = GeneratedSeries::new(count, page, sample);
-                        let engine = EngineAccounting::default();
-                        let account = engine.query();
-                        let parameters = if function == NumericRangeFunction::Smoothing {
-                            [0.5, 0.5]
-                        } else {
-                            [15.0, 0.0]
-                        };
-                        let result = evaluate(
-                            &source,
-                            if matrix {
-                                acquisition_input(window(count))
-                            } else {
-                                window(count).into()
-                            },
-                            function,
-                            parameters,
-                            count as i64 * 1000,
-                            &Control::default(),
-                            &account,
-                        )
-                        .unwrap();
-                        // Independent pinned-Go controls include the long regression's rounding.
-                        let expected_bits = match (function, count) {
-                            (NumericRangeFunction::Deriv, 2048) => 0x4000_0000_0000_0000,
-                            (NumericRangeFunction::Deriv, _) => 0x4000_0000_0000_0002,
-                            (NumericRangeFunction::PredictLinear, 2048) => 0x40b0_2500_0000_0000,
-                            (NumericRangeFunction::PredictLinear, _) => 0x4108_6b28_0000_0002,
-                            (NumericRangeFunction::Smoothing, _) => 0x401c_0000_0000_0000,
-                            (NumericRangeFunction::Mad | NumericRangeFunction::Quantile, _) => {
-                                unreachable!("regression test roster")
-                            }
-                        };
-                        assert_eq!(result.value.unwrap().to_bits(), expected_bits);
-                        assert_eq!(result.annotation, None);
-                        assert_eq!(result.progress.is_some(), matrix);
-                        assert_eq!(
-                            source.counters.opened.load(Ordering::Relaxed),
-                            if matrix && function == NumericRangeFunction::Smoothing {
-                                2
-                            } else {
-                                1
-                            }
-                        );
-                        let snapshot = account.snapshot();
-                        assert_eq!(
-                            snapshot.statistics.samples.peak_samples,
-                            match function {
-                                NumericRangeFunction::Deriv => 1,
-                                NumericRangeFunction::PredictLinear => 2,
-                                NumericRangeFunction::Smoothing => 4,
-                                _ => unreachable!("regression test roster"),
-                            }
-                        );
-                        assert_eq!(account.current_samples(), 1);
-                        let peak = snapshot.memory[MemoryKind::Workspace as usize].peak;
-                        if let Some(previous) = previous_peak {
-                            assert_eq!(peak, previous);
+                let mut previous_peak = None;
+                for count in [2048, 100_000] {
+                    let sample = if function == NumericRangeFunction::Smoothing {
+                        constant
+                    } else {
+                        linear
+                    };
+                    let source = GeneratedSeries::new(count, page, sample);
+                    let engine = EngineAccounting::default();
+                    let account = engine.query();
+                    let parameters = if function == NumericRangeFunction::Smoothing {
+                        [0.5, 0.5]
+                    } else {
+                        [15.0, 0.0]
+                    };
+                    let result = evaluate(
+                        &source,
+                        window(count),
+                        function,
+                        parameters,
+                        count as i64 * 1000,
+                        &Control::default(),
+                        &account,
+                    )
+                    .unwrap();
+                    // Independent pinned-Go controls include the long regression's rounding.
+                    let expected_bits = match (function, count) {
+                        (NumericRangeFunction::Deriv, 2048) => 0x4000_0000_0000_0000,
+                        (NumericRangeFunction::Deriv, _) => 0x4000_0000_0000_0002,
+                        (NumericRangeFunction::PredictLinear, 2048) => 0x40b0_2500_0000_0000,
+                        (NumericRangeFunction::PredictLinear, _) => 0x4108_6b28_0000_0002,
+                        (NumericRangeFunction::Smoothing, _) => 0x401c_0000_0000_0000,
+                        (NumericRangeFunction::Mad | NumericRangeFunction::Quantile, _) => {
+                            unreachable!("regression test roster")
                         }
-                        previous_peak = Some(peak);
-                        assert!(snapshot.work > snapshot.samples_fetched);
-                        assert_eq!(source.counters.peak.load(Ordering::Relaxed), 1);
-                        assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-                        assert_eq!(
-                            source.counters.opened.load(Ordering::Relaxed),
-                            source.counters.closed.load(Ordering::Relaxed)
-                        );
-                        snapshot.assert_memory_released();
-                        drop(result);
-                        assert_eq!(account.current_samples(), 0);
-                        drop(account);
-                        engine.snapshot().assert_memory_released();
+                    };
+                    assert_eq!(result.value.unwrap().to_bits(), expected_bits);
+                    assert_eq!(result.annotation, None);
+                    let snapshot = account.snapshot();
+                    assert_eq!(
+                        snapshot.statistics.samples.peak_samples,
+                        match function {
+                            NumericRangeFunction::Deriv => 1,
+                            NumericRangeFunction::PredictLinear => 2,
+                            NumericRangeFunction::Smoothing => 4,
+                            _ => unreachable!("regression test roster"),
+                        }
+                    );
+                    assert_eq!(account.current_samples(), 1);
+                    let peak = snapshot.memory[MemoryKind::Workspace as usize].peak;
+                    if let Some(previous) = previous_peak {
+                        assert_eq!(peak, previous);
                     }
+                    previous_peak = Some(peak);
+                    assert!(snapshot.work > snapshot.samples_fetched);
+                    assert_eq!(source.counters.peak.load(Ordering::Relaxed), 1);
+                    assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
+                    assert_eq!(
+                        source.counters.opened.load(Ordering::Relaxed),
+                        source.counters.closed.load(Ordering::Relaxed)
+                    );
+                    snapshot.assert_memory_released();
+                    drop(result);
+                    assert_eq!(account.current_samples(), 0);
+                    drop(account);
+                    engine.snapshot().assert_memory_released();
                 }
             }
         }
@@ -1018,10 +845,10 @@ mod tests {
                 assert_eq!(result.annotation, None);
             }
             account.snapshot().assert_memory_released();
-            // Four two-pointer address ranges are retained; histogram payloads are borrowed.
+            // Smoothing retains no workspace; histogram payloads are borrowed point by point.
             assert_eq!(
                 account.snapshot().memory[MemoryKind::Workspace as usize].peak,
-                size_of::<[(usize, usize); 4]>() as u64
+                0
             );
         }
     }

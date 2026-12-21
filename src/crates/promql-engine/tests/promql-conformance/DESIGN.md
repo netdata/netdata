@@ -4202,49 +4202,6 @@ integration, and Alertmanager remains excluded.
 - **Evidence:** [range uniqueness qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/range-uniqueness-qualification.json) records complete work,
   collision/error/control checks and both-profile/page comparisons, alongside current caller and Agent cohorts.
 
-## Validated average acquisition reuse
-
-- **Choice:** the initial ordinary raw-matrix average accumulates provisionally during acquisition. A successful
-  float-only acquisition can omit its separate consuming traversal. Bounds must fit the current non-wrapping
-  window; statistics projection, buffered windows and anchored reductions keep their original path.
-- **Authority:** the original ordered average accumulator preserves compensation, overflow switching, NaN bits,
-  signed zero and stale handling. Complete acquisition, page validation and the final control check precede read
-  credit, finalization and publication. Generic reader callers still validate before invoking their helpers.
-- **Histograms:** allocation state includes stale histograms. Populated native/mixed acquisitions retain consuming
-  validation and its saved progress, with no repeated float accumulation. Later native arithmetic uses the original
-  acquisition-then-consumption path, preserving failures and diagnostics.
-- **Ownership:** reuse adds no raw samples, value array, backing store, cache or public interface. The existing
-  page, stack accumulator and saved traversal state suffice. Callback errors remain tied to actual operations.
-- **Boundaries:** wider private bounds can expose earlier-window values during acquisition; they retain ordinary
-  consumption. This optimization targets physical reads and leaves other preparation and replay costs in place.
-- **Evidence:** [average reuse qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/average-read-reuse-qualification.json) binds complete results and
-  credits, saved-state comparisons, calibrated failures, C execution phases, memory and matched query measurements.
-
-## Validated float rate acquisition reuse
-
-Current instant-rate acquisition is documented under
-[completed instant rate float windows](#completed-instant-rate-float-windows).
-
-This section records the earlier acquisition-only qualification. Current zero-or-one-reset behavior
-is documented under [single-reset correction ownership](#single-reset-correction-ownership).
-
-- **Choice:** the initial ordinary `rate`, `increase` and `delta` float pass collects its existing endpoints/count
-  during acquisition. After complete validation and terminal control, a pure-float acquisition can omit its
-  separate consuming traversal. One private `FloatStep::scan` serves both float-rate callers; Avg and rates share
-  the unchanged current-window/bounds certificate.
-- **Arithmetic:** last-minus-first still precedes every chronological reset addition. Reset replay, raw/no-matrix
-  calls, instant/extended rates, statistics projection, buffered/wrapping/wider windows and fresh evaluation/cache
-  boundaries retain their existing paths.
-- **Histograms:** allocation state includes stale histograms and earlier reached history. For populated histogram
-  acquisitions, discard provisional float state and consume normally with the completed progress before later
-  native/mixed handling. Generic helpers still run after acquisition validation.
-- **Ownership:** existing fixed endpoint fields and their sample leases suffice; no raw array, value cache,
-  persistent layout or interface is added. Failed acquisition may report two earlier local owned endpoint units,
-  while useful reads stay zero. That reflects ownership timing, not extra heap allocation.
-- **Cost:** fewer reads and allocation/view traffic do not imply lower peak RAM. The actual fixture text increases
-  and all slower controls remain explicit; source-bound evidence is in the
-  [rate acquisition qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/rate-acquisition-qualification.json).
-
 ## Histogram constructor key lookup
 
 - **Choice:** a transient position index replaces repeated constructor lookup for larger classic histogram group
@@ -5042,69 +4999,6 @@ collection contracts remain. The
 rejected investigation (old guide, section "Rejected COUNT_VALUES hit ownership") owns the
 candidate mechanisms, measured costs, validation limits and historical evidence.
 
-## Completed no-reset float windows
-
-Historical zero-reset design; the current [single-reset extension](#single-reset-correction-ownership)
-reuses the existing predecessor slot and retains separate qualification.
-
-- **Choice:** one private boolean certifies absence of a strict decrease between admitted consecutive floats
-  during the existing eligible initial matrix probe. Require pristine Rate/Increase state and disabled start
-  timestamps. Compare old `last` before `receive`; do not populate reset-pass `previous` or retain extra samples.
-- **Completion:** clear credit on scan entry and publish only after successful reached-page validation,
-  closure and terminal control, at least two floats and no histogram allocation. Populated histogram/stale
-  allocation still discards tentative float state and consumes normally. No partial probe earns reuse.
-- **Arithmetic:** preserve source subtraction before any chronological reset addition. Only the completed
-  no-reset proof omits replay. Interior decreases, start/reset/overlap, raw/derived, statistics/buffer and
-  uncertified bounds preserve their original path. Ordinary NaN and stale NaN keep distinct adjacency behavior.
-- **Accounting:** actual skipped walks reduce useful/physical reads and cancellation-reference traffic.
-  Keep logical participation, same-query C statistics, balanced references, terminal release and honest peaks.
-  No raw history array, new provider/metadata/API contract or implicit cap is introduced.
-- **Trade-off:** selected native timing medians improve by about57–58%; all measured query peaks stay equal.
-  The private boolean fits the measured native debug layout; current optimized target sizes are reported
-  separately from unmeasured foreign baselines. Small linked code growth and slower fallback/control medians
-  remain explicit in the [finite report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/completed-no-reset-rate-qualification.json), with all original guards.
-
-## Completed instant rate float windows
-
-Current Float endpoint-handle reuse is documented under
-[reused instant-rate endpoint ownership](#reused-instant-rate-endpoint-ownership).
-
-A rejected fallback-sharing experiment is recorded under
-[rejected shared instant rate fallback](#rejected-shared-instant-rate-fallback).
-
-- **Choice:** a local InstantStep scan collects its existing Float tails during the existing eligible initial
-  matrix probe. Require pristine tails and preserve start fields; constructors, receive, finish, derived
-  receive-driven evaluation and persistent layout remain unchanged.
-- **Completion:** full reached-page validation, closure and terminal control precede useful-read credit.
-  Pure-float input omits one consuming walk with the same N useful reads. Failed probes may own earlier
-  provisional endpoints honestly without earning useful-read credit.
-- **Histograms:** never copy native values provisionally. Any populated histogram allocation, including
-  stale/interior history, clears tentative floats before original consumption with completed progress.
-  Final tail kinds cannot establish Float-only history. Raw, derived and uncertified windows stay generic.
-- **Accounting:** charge every provisional Float copy. Preserve logical participation, same-query C statistics,
-  actual work/physical reads, balanced references and terminal release. No raw array, extra owned endpoint,
-  provider/metadata/API change or implicit cap is introduced.
-- **Tradeoff:** selected native float queries use about 33–34% less time, with no increased measured query
-  peak. Native/mixed fallback costs, eight persistent mixed follow-ups per profile, all slower controls and
-  linked code growth remain explicit in the [finite report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/instant-rate-acquisition-qualification.json).
-  This qualification establishes neither uniform speed nor lower process RSS.
-
-## Rejected shared instant rate fallback
-
-- **Experiment:** move the identical window/geometry/pristine-tail checks into ordinary guarded tuple
-  dispatch and share the existing generic Step receiver for unproven Instant inputs. Probe, consuming
-  fallback, terminal phases, numeric finish, derived receive and persistent fields stayed unchanged.
-- **Result:** native default-C text shrank, but ARM32 fixture text grew 70,248 bytes and ARM64 grew 512.
-  This failed the all-target nonincrease rule recorded before source changes. Semantic, resource and
-  native timing successes could not override that gate.
-- **Disposition:** reverse only the two own source chunks and verify all accepted source hashes.
-  Keep the original `InstantStep::scan` fallback. No candidate production change is retained.
-- **Evidence:** the [negative report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/rejected-instant-fallback-qualification.json) distinguishes the
-  candidate source/binaries from the restored accepted implementation and retains all slower controls.
-- **Lesson:** compiler/code-generation effects differ by target. Native linked savings do not establish
-  ARM savings; check the selected linked artifacts before broader qualification. Fixture costs do not
-  by themselves measure production ARM C or whole-Agent footprint.
-
 ## Reused instant-rate endpoint ownership
 
 - **Choice:** recycle only an oldest Float sample handle whose underlying QueryState matches the incoming
@@ -5283,29 +5177,6 @@ the procedure (old guide, section "Bounded ranking-buffer capacity").
   its scope (old guide, section "Set-aside typed histogram selection"). Historical failures and public contracts remain
   unchanged.
 
-## Validated Sum acquisition reuse
-
-- **Choice:** extend the existing completed initial Avg acquisition admission to Sum. Reuse the same checked
-  window geometry and publication path; keep Sum's zero-initialized compensated arithmetic and operation order.
-- **Failure and ownership:** complete page validation, closure and terminal checks precede credit. Native/mixed
-  allocations, including stale history, retain consuming validation; later native arithmetic keeps its phase.
-  No raw-history cache, persistent field, provider/ABI or limit change follows.
-- **Evidence:** the [finite qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/sum-acquisition-qualification.json) and
-  measured scope (old guide, section "Validated Sum acquisition reuse") distinguish complete outcomes, logical
-  statistics,
-  physical reads, memory and timing. SRE parents are produced by each candidate, not copied from Go.
-- **Trade-off:** the original 8,192-byte C-consumer growth ceiling fails only on ARM64, whose compiled text grows
-  8,256 bytes. Decision 65.A explicitly accepts that specific increase. Native profiles and ARM32 have zero
-  combined text/data/BSS growth; measured query-memory peaks do not increase. This grants no general size allowance.
-
-## Rejected Count acquisition reuse
-
-Count could reuse the completed initial Sum/Avg acquisition without adding raw-history storage. A finite candidate
-preserved results, progress, logical reads and cleanup, including native/mixed/stale membership. It halved measured
-Count reads, but failed the frozen release-min Avg-control timing criterion. The diagnostic repeat did not replace
-that failure. The candidate was restored; the accepted admission remains Sum/Avg only. See
-[count-acquisition-investigation.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/count-acquisition-investigation.json) for exact evidence and limits.
-
 ## Rejected Count driver specialization
 
 A shared const-generic fold body was tried to isolate Count from the numerical specialization. It preserved the
@@ -5313,63 +5184,6 @@ focused semantic and ownership checks but added 72,116 bytes to the native relea
 frozen footprint criterion. A single source body does not guarantee a compact compiled result. This candidate was
 restored; see [count-specialization-investigation.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/count-specialization-investigation.json). The previous
 Count admission experiment remains separately rejected under its original timing criterion.
-
-## Rejected Present acquisition helper
-
-Presence can reuse the completed acquisition result under the existing window proof. When allocated histograms
-require consuming replay, that completed pass determines both presence and progress; the existing result lease
-must remain. A changing-provider regression demonstrated this distinction.
-
-The tested small helper passed focused checks but grew the native release C executable by 34,852 bytes,
-exceeding its frozen footprint criterion. It was restored. Source size alone does not establish emitted size;
-see [present-acquisition-investigation.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/present-acquisition-investigation.json). Count experiments remain
-separately rejected under their original criteria.
-
-## Shared acquisition validation visitor
-
-- **Choice:** use a module-private named no-op visitor generic only over the error type for the initial acquisition
-  probe. Its compiler identity no longer includes the consuming callback type. The consuming path is unchanged.
-- **Contract:** preserve all existing traversal, validation, error, cancellation, credit and ownership phases.
-  No persistent state, allocation, provider/ABI, arithmetic or query-limit change is introduced.
-- **Evidence:** the [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/acquisition-visitor-qualification.json) and
-  measured scope (old guide, section "Shared acquisition validation visitor") record emitted bodies, every section size,
-  complete query/accounting equality, original comparisons and actual C callers. All frozen footprint/timing gates pass.
-- **Limits:** this reduces compiled size on the measured builds. Timings and measured query-memory observations
-  are roughly unchanged and exactly unchanged respectively. Present read reuse remains a rejected separate experiment.
-
-## Shared Present acquisition
-
-- **Choice:** eligible unanchored Present reuses completed acquisition and avoids the second float-window read.
-  Both no-op callbacks use the existing named visitor directly; it is now crate-private for this caller.
-- **Ownership and failure:** validation and terminal checks precede useful-read credit. Populated allocated
-  histogram history keeps consuming validation and uses that pass's full acquisition, including membership and
-  progress. Existing finalization owns output credit; global absence still visits every series.
-- **Boundary:** reuse the existing checked window geometry. No new state, allocation, raw history, provider/ABI,
-  arithmetic or limit change; other folds and unproven paths remain unchanged.
-- **Evidence and trade-off:** the [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/shared-present-acquisition-qualification.json) and
-  measured scope (old guide, section "Shared Present acquisition") retain complete outcomes, physical reads, unchanged
-  logical credits, nonincreasing memory, all section sizes and the slower individual Sum control. Growth is
-  measured against the already smaller shared-visitor build. All original frozen gates pass without exceptions.
-
-## Shared fold validation visitor
-
-- **Choice:** the remaining production no-op Sum/Avg consume callback uses the existing named function item.
-  Stateful callbacks and the independent reference-test closure remain unchanged.
-- **Contract:** callback type identity changes; phases, controls, progress, credits, arithmetic and ownership do not.
-- **Evidence:** [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/shared-fold-visitor-qualification.json) retains actual section savings, complete
-  outcomes, exact observations, timing controls and finite native/ARM/C/original checks. No throughput claim.
-
-## Count from completed acquisition units
-
-- **Choice:** reuse completed sample units only for proven Float-only, unanchored Count windows. Strict emitted
-  timestamp progression makes the existing count exact even when physical Seek revisits a sample.
-- **Ownership:** complete validation and terminal checks precede useful-read credit. Allocated histogram history
-  retains the existing consuming visitor and its actual count, progress, failures and reached credits. Output
-  finalization retains its sample lease; no new fields, allocation, interface or limits are introduced.
-- **Fallbacks:** preserve statistics, buffered, non-reduced, wider, direct and anchored paths; the Sum/Avg
-  arithmetic probe remains unchanged. Native histogram weights are never interpreted as counts.
-- **Evidence:** [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/count-acquisition-units-qualification.json) records exact outcomes, bounded
-  histories, actual failure phases, lower measured reads/time, all compiled sizes and slower individual controls.
 
 ## Native histogram field-map contributor demand
 
@@ -5702,19 +5516,6 @@ individual slower cases and unfinished checks.
   complete outcomes, all slower/cost observations, source phases and native/ARM caller checks.
 
 
-## Delivered histogram in an instant-rate probe
-
-- **Choice:** stop provisional Float endpoint updates only after a histogram reaches the eligible probe callback.
-- **Reason:** successful delivery proves the original consuming fallback will discard these tentative values.
-  Allocation alone is insufficient because it includes stale and undelivered history.
-- **Lifetime:** keep earlier endpoints until the established post-probe clearing point; continue validation and
-  skipped-Float control polling. Native copies and final arithmetic remain in consumption.
-- **Accounting:** count actual eliminated copy work honestly; failed-probe sample peaks can decrease. No new
-  persistent owner, raw array, public interface or fixed query cap.
-- **Evidence:** [mixed instant probe qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/mixed-instant-probe-qualification.json) separates complete
-  results, causal ownership/failure checks, native/ARM callers, query-memory observations and compiled costs.
-
-
 ## Completed grouped selector clocks
 
 The later [direct delayed-group extension](#completed-direct-groups-with-delayed-metadata-removal)
@@ -5806,82 +5607,6 @@ adds a separate metadata proof; this section retains its original qualification 
   groups retain contiguous ordinals; sparse clock membership does not imply reordered whole-query bindings.
 
 
-## Validated extrema acquisition reuse
-
-- **Choice:** ordinary Min/Max joins the existing Sum/Avg acquisition gate, using the same window proof and
-  original selection order. No new storage, state field or public contract is introduced.
-- **Ownership:** retain the existing extremum earlier; complete validation, closure and controls precede
-  publication and Float-only shortcut credit. Histogram allocation still requires consumption, which credits
-  each reached sample. Late failures release provisional values.
-- **Boundaries:** anchored/statistics/buffered/wider geometry and derived folds remain unchanged. Timestamp
-  extrema and variance are separate opportunities, not unsupported expressions.
-- **Evidence:** [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/extrema-acquisition-qualification.json) and
-  measured scope (old guide, section "Validated extrema acquisition reuse") retain exact comparisons, early-lease
-  failures,
-  38–45% target time reductions, unchanged measured category peaks and separate proportional compiled costs.
-
-
-## Validated variance acquisition reuse
-
-- **Choice:** ordinary Stdvar/Stddev join the established numeric acquisition gate under the same window proof.
-  The existing scalar accumulator performs identical updates; final division and square root remain after acquisition.
-- **Ownership:** no new persistent field or buffer. Complete validation, closure and controls precede publication
-  and Float-only shortcut credit. Histogram allocation still requires consumption with per-sample credit;
-  unsupported geometry keeps the existing path.
-- **Evidence:** [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/variance-acquisition-qualification.json) and
-  measured scope (old guide, section "Validated variance acquisition reuse") retain original arithmetic edge cases,
-  33–39% lower target query times, unchanged measured memory peaks and separate proportional compiled costs.
-
-
-## Validated endpoint acquisition reuse
-
-- **Choice:** First/Last join the existing ordinary acquisition gate; the existing selected value is retained earlier.
-- **Ownership:** preserve histogram copying/normalization and mandatory consumption. Partial-copy and later-cursor
-  failures release all owners; complete validation and controls precede results and Float-only shortcut credit.
-  Required histogram consumption credits each reached sample. No new persistent state.
-- **Names:** direct endpoint results retain the metric name, including mixed histories. Arithmetic consumers apply
-  their normal name rules. Geometry fallbacks and derived folds retain their established paths.
-- **Evidence:** [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/endpoint-acquisition-qualification.json) and
-  measured scope (old guide, section "Validated endpoint acquisition reuse") record 36–58% lower target times,
-  unchanged measured peaks including wide histograms, and separate proportional compiled costs.
-
-
-## Validated regression acquisition reuse
-
-- **Choice:** ordinary Deriv/PredictLinear acquisition updates the existing scalar NumericStep provisionally.
-  Validation, required histogram consumption and final controls still precede completion and publication.
-- **Contracts:** retain exact compensated arithmetic, prediction evaluation time, mixed diagnostics, parameter
-  initialization, instant Numeric caching and shared/derived/fallback scanning. No new persistent storage.
-- **Evidence:** [finite qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/regression-acquisition-qualification.json) and
-  measured scope (old guide, section "Validated regression acquisition reuse") separate timing, accounted peaks,
-  actual failure/control witnesses, preserved test correction and proportional compiled costs.
-
-
-## Validated Changes acquisition reuse
-
-- **Choice:** admit ordinary Changes to the existing acquisition proof and one-predecessor accumulator.
-  Complete validation, required native consumption and terminal controls precede results. Float-only reuse
-  credits reads after successful acquisition; required histogram consumption credits each reached sample,
-  preserving reached credits on later cancellation or failure.
-- **Contracts:** preserve native equality, raw strict timestamps, derived merge errors and all fallback paths.
-  Resets remains separate because its native operation can return additional errors during evaluation.
-- **Cost:** earlier predecessor ownership can modestly increase native-buffer overlap. Retain actual peak
-  changes, failed preparation records, complete reference comparisons and proportional compiled costs in the
-  [finite report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/changes-acquisition-qualification.json)
-  and measured scope (old guide, section "Validated Changes acquisition reuse").
-
-
-## Rejected Float Resets acquisition
-
-- **Decision:** retain the accepted Resets path. A Float-prefix acquisition candidate preserved results and
-  native error order but added repeated work on required native/mixed consumption.
-- **Evidence:** [negative qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/resets-acquisition-rejection.json) records useful Float savings,
-  unchanged accounted peaks and persistent 8–23% individual mixed/stale regressions. Passing pooled controls
-  did not override the explicit requirement to examine material native/mixed costs.
-- **Disposition:** exact accepted runtime restored; failed candidate remains private evidence. No native
-  error-phase relaxation or public contract change. Predecessor accounting is a separate future experiment.
-
-
 ## Same-query Float predecessor ownership
 
 - Complete checked copying before taking any predecessor lease. Only a Float-to-Float replacement with a
@@ -5895,21 +5620,6 @@ adds a separate metadata proof; this section retains its original qualification 
   historical; they are not rewritten or treated as present performance evidence. See the current
   [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/previous-owner-reuse-qualification.json)
   and measured scope (old guide, section "Reused Float predecessor ownership").
-
-
-## Single-reset correction ownership
-
-- An eligible completed Float acquisition can certify zero or one decrease. Store the first reset predecessor
-  in the existing Point slot; a second decrease clears it and permanently disqualifies that acquisition.
-- Resize the existing sample lease at both transitions before `receive` can observe cancellation. Completed
-  validation and terminal control still precede reuse. Native/stale-native allocation discards tentative state.
-- Subtract last minus first before the single correction addition. Multiple resets retain chronological replay;
-  start-enabled, Delta, raw/derived, statistics, buffered and uncertified paths stay unchanged.
-- No field, raw history buffer, public option or new provider responsibility is introduced. Logical sample
-  ownership may occur earlier on failed prefixes while the measured byte peaks remain unchanged. Record real
-  read/work reductions; never equate a per-fold statistic with the total for a composed query.
-- The [finite qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/single-reset-rate-qualification.json) records current-source results, both timing
-  runs, proportional compiled costs and test-harness corrections without replacing historical evidence.
 
 
 ## Expired native endpoint ownership

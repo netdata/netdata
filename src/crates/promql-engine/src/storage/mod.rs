@@ -1490,120 +1490,23 @@ pub(crate) fn page_bytes(
     Ok(bytes)
 }
 
-/// Visit a single series with no retained raw window or cross-series page cache.
-pub fn scan<S: Series>(
-    series: &S,
-    bounds: TimeBounds,
-    control: &Control,
-    account: &QueryAccounting,
-    visit: impl for<'a> FnMut(SampleRef<'a>) -> Result<(), StorageError>,
-) -> Result<(), StorageError> {
-    scan_with(series, bounds, control, account, visit)
-}
-
-pub fn scan_with<S: Series, E: From<StorageError> + From<Interrupted>>(
-    series: &S,
-    bounds: TimeBounds,
-    control: &Control,
-    account: &QueryAccounting,
-    mut visit: impl for<'a> FnMut(SampleRef<'a>) -> Result<(), E>,
-) -> Result<(), E> {
-    scan_until(series, bounds, control, account, |sample| {
-        visit(sample).map(|()| std::ops::ControlFlow::Continue(()))
-    })
-    .map(|_| ())
-}
-
-pub(crate) fn scan_until<S: Series, E: From<StorageError> + From<Interrupted>>(
-    series: &S,
-    bounds: TimeBounds,
-    control: &Control,
-    account: &QueryAccounting,
-    mut visit: impl for<'a> FnMut(SampleRef<'a>) -> Result<std::ops::ControlFlow<()>, E>,
-) -> Result<std::ops::ControlFlow<()>, E> {
-    walk(
-        series,
-        bounds,
-        WalkStart::Seek(bounds.start_ms),
-        control,
-        account,
-        |sample| {
-            visit(sample).map(|action| {
-                if action.is_break() {
-                    CursorAction::Stop
-                } else {
-                    CursorAction::Next
-                }
-            })
-        },
-    )
-}
-
 #[derive(Clone, Copy)]
 pub(crate) enum CursorAction {
     Next,
     Seek(i64),
-    SeekInitial(i64),
     Stop,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum CursorOrigin {
-    InitialNext,
-    Next,
-    SeekLanding,
-}
-
-pub(crate) enum WalkStart<'a> {
+pub(crate) enum WalkStart {
     Next,
     Seek(i64),
-    Probe(&'a mut Option<StorageError>),
-}
-
-pub(crate) fn walk<S: Series, E: From<StorageError> + From<Interrupted>>(
-    series: &S,
-    bounds: TimeBounds,
-    start: WalkStart<'_>,
-    control: &Control,
-    account: &QueryAccounting,
-    mut visit: impl for<'a> FnMut(SampleRef<'a>) -> Result<CursorAction, E>,
-) -> Result<std::ops::ControlFlow<()>, E> {
-    walk_observed(
-        series,
-        bounds,
-        start,
-        control,
-        account,
-        false,
-        |sample, _| visit(sample),
-    )
-}
-
-pub(crate) fn walk_observed<S: Series, E: From<StorageError> + From<Interrupted>>(
-    series: &S,
-    bounds: TimeBounds,
-    start: WalkStart<'_>,
-    control: &Control,
-    account: &QueryAccounting,
-    local_seeks: bool,
-    mut visit: impl for<'a> FnMut(SampleRef<'a>, CursorOrigin) -> Result<CursorAction, E>,
-) -> Result<std::ops::ControlFlow<()>, E> {
-    walk_observed_inner(
-        series,
-        bounds,
-        start,
-        control,
-        account,
-        local_seeks,
-        |sample, origin, _| visit(sample, origin),
-    )
 }
 
 #[cfg(test)]
 pub(crate) fn walk_scheduled<S: Series, E: From<StorageError> + From<Interrupted>>(
     series: &S,
     bounds: TimeBounds,
-    start: WalkStart<'_>,
+    start: WalkStart,
     control: &Control,
     account: &QueryAccounting,
     mut visit: impl for<'a> FnMut(SampleRef<'a>) -> Result<CursorAction, E>,
@@ -1611,30 +1514,10 @@ pub(crate) fn walk_scheduled<S: Series, E: From<StorageError> + From<Interrupted
     walk_scheduled_pages(series, bounds, start, control, account, |s, _| visit(s))
 }
 
-pub(crate) fn walk_scheduled_pages<S: Series, E: From<StorageError> + From<Interrupted>>(
-    series: &S,
-    bounds: TimeBounds,
-    start: WalkStart<'_>,
-    control: &Control,
-    account: &QueryAccounting,
-    mut visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, E>,
-) -> Result<std::ops::ControlFlow<()>, E> {
-    walk_observed_inner(
-        series,
-        bounds,
-        start,
-        control,
-        account,
-        true,
-        |sample, _, interval| visit(sample, interval),
-    )
-}
-
 fn validate_sample_fields<E: From<StorageError>>(
     time_ms: i64,
     bounds: TimeBounds,
     minimum: i64,
-    initial_floor: Option<i64>,
     previous: Option<i64>,
 ) -> Result<(), E> {
     if time_ms < bounds.start_ms || time_ms > bounds.end_ms {
@@ -1642,9 +1525,6 @@ fn validate_sample_fields<E: From<StorageError>>(
     }
     if time_ms < minimum {
         return Err(StorageError::Invalid("sample before cursor seek target").into());
-    }
-    if initial_floor.is_some_and(|time| time_ms < time) {
-        return Err(StorageError::Invalid("initial seek landed before current sample").into());
     }
     if previous.is_some_and(|time| time_ms <= time) {
         return Err(StorageError::Invalid("sample timestamps are not strictly increasing").into());
@@ -1656,13 +1536,12 @@ pub(crate) fn validate_walk_sample<E: From<StorageError> + From<Interrupted>>(
     sample: SampleRef<'_>,
     bounds: TimeBounds,
     minimum: i64,
-    initial_floor: Option<i64>,
     previous: &mut Option<i64>,
     stride: &mut ControlStride<'_>,
     account: &QueryAccounting,
 ) -> Result<(), E> {
     stride.tick()?;
-    validate_sample_fields::<E>(sample.time_ms, bounds, minimum, initial_floor, *previous)?;
+    validate_sample_fields::<E>(sample.time_ms, bounds, minimum, *previous)?;
     *previous = Some(sample.time_ms);
     account.work(1);
     Ok(())
@@ -1678,20 +1557,17 @@ pub(crate) fn validate_stream_sample(
         time_ms,
         bounds,
         bounds.start_ms,
-        None,
         previous,
     )?;
     row.work(1);
     Ok(())
 }
 
-/// Validation and seek origin shared by storage and streaming page walks.
+/// Validation and seek state of one scheduled page walk.
 pub(crate) struct PageWalk {
     bounds: TimeBounds,
     minimum: i64,
-    initial_floor: Option<i64>,
     previous: Option<i64>,
-    origin: CursorOrigin,
 }
 
 impl PageWalk {
@@ -1699,45 +1575,23 @@ impl PageWalk {
         Self {
             bounds,
             minimum: bounds.start_ms,
-            initial_floor: None,
             previous: None,
-            origin: CursorOrigin::InitialNext,
         }
     }
 
     pub(crate) fn after_seek(&mut self, time_ms: i64) {
         self.minimum = time_ms.max(self.bounds.start_ms);
-        self.origin = CursorOrigin::SeekLanding;
     }
 
+    /// A seek inside the returned page lands on its first sample at or after the target.
     pub(crate) fn visit<E: From<StorageError> + From<Interrupted>>(
         &mut self,
         samples: PageSamples<'_>,
-        local_seeks: bool,
         control: &Control,
         account: &QueryAccounting,
-        visit: impl for<'a> FnMut(SampleRef<'a>, CursorOrigin, i64) -> Result<CursorAction, E>,
+        mut visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, E>,
     ) -> Result<CursorAction, E> {
-        self.visit_range(
-            samples,
-            0..samples.len(),
-            local_seeks,
-            control,
-            account,
-            visit,
-        )
-    }
-
-    pub(crate) fn visit_range<E: From<StorageError> + From<Interrupted>>(
-        &mut self,
-        samples: PageSamples<'_>,
-        range: std::ops::Range<usize>,
-        local_seeks: bool,
-        control: &Control,
-        account: &QueryAccounting,
-        mut visit: impl for<'a> FnMut(SampleRef<'a>, CursorOrigin, i64) -> Result<CursorAction, E>,
-    ) -> Result<CursorAction, E> {
-        if range.start >= range.end || range.end > samples.len() {
+        if samples.is_empty() {
             return Err(StorageError::Invalid("invalid cursor page range").into());
         }
         let mut stride = ControlStride::new(control);
@@ -1745,7 +1599,7 @@ impl PageWalk {
         let rollup_interval_ms = samples.rollup_interval_ms();
         let mut consumed = None;
         let mut tail_validated = false;
-        for index in range {
+        for index in 0..samples.len() {
             let sample = samples.sample(index);
             if tail_validated {
                 stride.tick()?;
@@ -1755,42 +1609,31 @@ impl PageWalk {
                     sample,
                     self.bounds,
                     self.minimum,
-                    self.initial_floor,
                     &mut self.previous,
                     &mut stride,
                     account,
                 )?;
             }
-            if local_seeks
-                && let CursorAction::Seek(target) = action
+            if let CursorAction::Seek(target) = action
                 && sample.time_ms >= target
             {
                 action = CursorAction::Next;
-                self.origin = CursorOrigin::SeekLanding;
             }
             if matches!(action, CursorAction::Next) {
-                let initial = self.origin == CursorOrigin::InitialNext;
-                action = visit(sample, self.origin, rollup_interval_ms)?;
-                self.origin = CursorOrigin::Next;
+                action = visit(sample, rollup_interval_ms)?;
                 consumed = Some(sample.time_ms);
                 if let CursorAction::Seek(target) = action
                     && target <= sample.time_ms
                 {
                     return Err(StorageError::Invalid("nonadvancing cursor seek").into());
                 }
-                if let CursorAction::SeekInitial(target) = action
-                    && (!initial || target > sample.time_ms)
-                {
-                    return Err(StorageError::Invalid("invalid initial current seek").into());
-                }
-                if local_seeks && matches!(action, CursorAction::Seek(_)) && !tail_validated {
+                if matches!(action, CursorAction::Seek(_)) && !tail_validated {
                     // Preserve tail validation before advancing to another logical point.
                     for remaining in index + 1..samples.len() {
                         validate_walk_sample::<E>(
                             samples.sample(remaining),
                             self.bounds,
                             self.minimum,
-                            self.initial_floor,
                             &mut self.previous,
                             &mut stride,
                             account,
@@ -1801,27 +1644,20 @@ impl PageWalk {
             }
         }
         // A seek may revisit the validated but semantically unread tail.
-        match action {
-            CursorAction::Seek(_) => self.previous = consumed,
-            CursorAction::SeekInitial(_) => {
-                self.previous = None;
-                self.initial_floor = consumed;
-            }
-            CursorAction::Next | CursorAction::Stop => (),
+        if let CursorAction::Seek(_) = action {
+            self.previous = consumed;
         }
         Ok(action)
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn walk_observed_inner<S: Series, E: From<StorageError> + From<Interrupted>>(
+pub(crate) fn walk_scheduled_pages<S: Series, E: From<StorageError> + From<Interrupted>>(
     series: &S,
     bounds: TimeBounds,
-    start: WalkStart<'_>,
+    start: WalkStart,
     control: &Control,
     account: &QueryAccounting,
-    local_seeks: bool,
-    mut visit: impl for<'a> FnMut(SampleRef<'a>, CursorOrigin, i64) -> Result<CursorAction, E>,
+    mut visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, E>,
 ) -> Result<std::ops::ControlFlow<()>, E> {
     let _control_observation = control.observe(account);
     control.check_now()?;
@@ -1836,12 +1672,10 @@ fn walk_observed_inner<S: Series, E: From<StorageError> + From<Interrupted>>(
         return Err(StorageError::Invalid("zero cursor page size").into());
     }
     let mut walk = PageWalk::new(bounds);
-    let (mut seek, mut initial_failure) = match start {
-        WalkStart::Next => (None, None),
-        WalkStart::Seek(target) => (Some(target), None),
-        WalkStart::Probe(failure) => (None, Some(failure)),
+    let mut seek = match start {
+        WalkStart::Next => None,
+        WalkStart::Seek(target) => Some(target),
     };
-    let mut first = true;
     loop {
         if let Some(target) = seek.take() {
             control.check_now()?;
@@ -1869,17 +1703,9 @@ fn walk_observed_inner<S: Series, E: From<StorageError> + From<Interrupted>>(
             }
             Err(error) => {
                 cursor.lease.update(resources);
-                if first
-                    && matches!(error, StorageError::Provider(_))
-                    && let Some(failure) = initial_failure.as_deref_mut()
-                {
-                    *failure = Some(error);
-                    break;
-                }
                 return Err(error.into());
             }
         };
-        first = false;
         cursor.lease.update(resources);
         if page.resources != resources {
             return Err(StorageError::Invalid("inconsistent page resource snapshot").into());
@@ -1892,9 +1718,9 @@ fn walk_observed_inner<S: Series, E: From<StorageError> + From<Interrupted>>(
         }
         let mut borrow = account.hold(MemoryKind::BorrowedView, 0);
         page_bytes(page.samples, account, &mut borrow)?;
-        match walk.visit(page.samples, local_seeks, control, account, &mut visit)? {
+        match walk.visit(page.samples, control, account, &mut visit)? {
             CursorAction::Next => (),
-            CursorAction::Seek(target) | CursorAction::SeekInitial(target) => seek = Some(target),
+            CursorAction::Seek(target) => seek = Some(target),
             CursorAction::Stop => {
                 return Ok(std::ops::ControlFlow::Break(()));
             }
@@ -2196,60 +2022,6 @@ mod tests {
         engine.snapshot().assert_memory_released();
     }
     #[test]
-    fn moving_seeks_can_revisit_the_validated_tail_or_reach_eof() {
-        use crate::{
-            model::value::{Sample, SampleValue},
-            testing::test_storage::GeneratedSeries,
-        };
-        fn sample(index: usize) -> Sample {
-            Sample {
-                time_ms: 10 * (index as i64 + 1),
-                start_time_ms: 0,
-                value: SampleValue::Float(index as f64),
-            }
-        }
-        for page_size in [1, 17, 1024] {
-            for target in [20, 40, 50] {
-                let source = GeneratedSeries::new(4, page_size, sample);
-                let account = EngineAccounting::default().query();
-                let mut visited = Vec::new();
-                let result = walk::<_, StorageError>(
-                    &source,
-                    TimeBounds {
-                        start_ms: 0,
-                        end_ms: 100,
-                    },
-                    WalkStart::Next,
-                    &Control::default(),
-                    &account,
-                    |sample| {
-                        visited.push(sample.time_ms);
-                        Ok(if sample.time_ms == 10 {
-                            CursorAction::Seek(target)
-                        } else {
-                            CursorAction::Stop
-                        })
-                    },
-                )
-                .unwrap();
-                assert_eq!(
-                    visited,
-                    if target == 50 {
-                        vec![10]
-                    } else {
-                        vec![10, target]
-                    }
-                );
-                assert_eq!(result.is_continue(), target == 50);
-                assert_eq!(source.counters.next_calls.load(Ordering::Relaxed), 2);
-                assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
-                assert_eq!(source.counters.closed.load(Ordering::Relaxed), 1);
-                assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-                account.snapshot().assert_memory_released();
-            }
-        }
-    }
-    #[test]
     fn scheduled_seeks_reuse_the_page_and_preserve_physical_boundary_errors() {
         use crate::{
             model::value::{Sample, SampleValue},
@@ -2331,90 +2103,77 @@ mod tests {
                 value: SampleValue::Float(index as f64),
             }
         }
-        for scheduled in [false, true] {
-            for page in [1, 17, 1024] {
-                for target in [20, 40, 50] {
-                    for failure in [None, Some("seek"), Some("next")] {
-                        let mut source = Source {
-                            inner: GeneratedSeries::new(4, page, sample),
-                            seeks: AtomicUsize::new(0),
-                            fail_seek: failure == Some("seek"),
-                        };
-                        if failure == Some("next") {
-                            source.inner.fail_page = Some(1);
-                        }
-                        let account = EngineAccounting::default().query();
-                        let control = Control::default();
-                        let mut visited = Vec::new();
-                        let visit = |point: SampleRef<'_>| {
-                            visited.push(point.time_ms);
-                            Ok(if point.time_ms == 10 {
-                                CursorAction::Seek(target)
-                            } else {
-                                CursorAction::Stop
-                            })
-                        };
-                        let bounds = TimeBounds {
-                            start_ms: 0,
-                            end_ms: 100,
-                        };
-                        let outcome = if scheduled {
-                            walk_scheduled::<_, StorageError>(
-                                &source,
-                                bounds,
-                                WalkStart::Next,
-                                &control,
-                                &account,
-                                visit,
-                            )
-                        } else {
-                            walk::<_, StorageError>(
-                                &source,
-                                bounds,
-                                WalkStart::Next,
-                                &control,
-                                &account,
-                                visit,
-                            )
-                        };
-                        let physical = !scheduled || page == 1 || target == 50;
-                        if physical && failure.is_some() {
-                            let Err(StorageError::Provider(bytes)) = &outcome else {
-                                panic!("physical operation must return its error")
-                            };
-                            assert_eq!(
-                                &**bytes,
-                                if failure == Some("seek") {
-                                    b"injected seek failure".as_slice()
-                                } else {
-                                    b"injected page failure".as_slice()
-                                }
-                            );
-                            assert_eq!(visited, [10]);
-                        } else {
-                            assert_eq!(outcome.as_ref().unwrap().is_continue(), target == 50);
-                            assert_eq!(
-                                visited,
-                                if target == 50 {
-                                    vec![10]
-                                } else {
-                                    vec![10, target]
-                                }
-                            );
-                        }
-                        assert_eq!(source.seeks.load(Ordering::Relaxed), usize::from(physical));
-                        assert_eq!(
-                            source.inner.counters.next_calls.load(Ordering::Relaxed),
-                            1 + usize::from(physical && failure != Some("seek"))
-                        );
-                        assert_eq!(source.inner.counters.active.load(Ordering::Relaxed), 0);
-                        assert_eq!(
-                            source.inner.counters.opened.load(Ordering::Relaxed),
-                            source.inner.counters.closed.load(Ordering::Relaxed)
-                        );
-                        drop(outcome);
-                        account.snapshot().assert_memory_released();
+        for page in [1, 17, 1024] {
+            for target in [20, 40, 50] {
+                for failure in [None, Some("seek"), Some("next")] {
+                    let mut source = Source {
+                        inner: GeneratedSeries::new(4, page, sample),
+                        seeks: AtomicUsize::new(0),
+                        fail_seek: failure == Some("seek"),
+                    };
+                    if failure == Some("next") {
+                        source.inner.fail_page = Some(1);
                     }
+                    let account = EngineAccounting::default().query();
+                    let control = Control::default();
+                    let mut visited = Vec::new();
+                    let visit = |point: SampleRef<'_>| {
+                        visited.push(point.time_ms);
+                        Ok(if point.time_ms == 10 {
+                            CursorAction::Seek(target)
+                        } else {
+                            CursorAction::Stop
+                        })
+                    };
+                    let bounds = TimeBounds {
+                        start_ms: 0,
+                        end_ms: 100,
+                    };
+                    let outcome = walk_scheduled::<_, StorageError>(
+                        &source,
+                        bounds,
+                        WalkStart::Next,
+                        &control,
+                        &account,
+                        visit,
+                    );
+                    let physical = page == 1 || target == 50;
+                    if physical && failure.is_some() {
+                        let Err(StorageError::Provider(bytes)) = &outcome else {
+                            panic!("physical operation must return its error")
+                        };
+                        assert_eq!(
+                            &**bytes,
+                            if failure == Some("seek") {
+                                b"injected seek failure".as_slice()
+                            } else {
+                                b"injected page failure".as_slice()
+                            }
+                        );
+                        assert_eq!(visited, [10]);
+                    } else {
+                        assert_eq!(outcome.as_ref().unwrap().is_continue(), target == 50);
+                        assert_eq!(
+                            visited,
+                            if target == 50 {
+                                vec![10]
+                            } else {
+                                vec![10, target]
+                            }
+                        );
+                    }
+                    assert_eq!(source.seeks.load(Ordering::Relaxed), usize::from(physical));
+                    assert_eq!(
+                        source.inner.counters.next_calls.load(Ordering::Relaxed),
+                        1 + usize::from(physical && failure != Some("seek"))
+                    );
+                    assert_eq!(source.inner.counters.active.load(Ordering::Relaxed), 0);
+                    assert_eq!(
+                        source.inner.counters.opened.load(Ordering::Relaxed),
+                        source.inner.counters.closed.load(Ordering::Relaxed)
+                    );
+                    drop(outcome);
+                    account.snapshot().assert_memory_released();
                 }
             }
         }
@@ -2467,13 +2226,11 @@ mod tests {
                 value: SampleValue::Float(1.0),
             }
         }
-        for (scheduled, mode) in
-            (0..3).flat_map(|mode| [false, true].map(|scheduled| (scheduled, mode)))
-        {
+        for mode in 0..3 {
             let source = GeneratedSeries::new(3, 17, sample);
             let account = EngineAccounting::default().query();
             let mut visited = 0;
-            let result = walk_observed_inner::<_, StorageError>(
+            let result = walk_scheduled_pages::<_, StorageError>(
                 &source,
                 TimeBounds {
                     start_ms: 0,
@@ -2482,8 +2239,7 @@ mod tests {
                 WalkStart::Next,
                 &Control::default(),
                 &account,
-                scheduled,
-                |_, _, _| {
+                |_, _| {
                     visited += 1;
                     match mode {
                         0 => Ok(CursorAction::Stop),
@@ -2520,104 +2276,6 @@ mod tests {
             assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
             account.snapshot().assert_memory_released();
         }
-    }
-    #[test]
-    fn probe_walk_releases_each_cursor_and_retains_only_error_bytes() {
-        use crate::testing::test_storage::{GeneratedSeries, counter};
-        for mode in 0..3 {
-            let account = EngineAccounting::default().query();
-            let mut source = GeneratedSeries::new(usize::from(mode != 0), 17, counter);
-            if mode == 2 {
-                source.fail_page = Some(0);
-            }
-            let mut failure = None;
-            let outcome = walk::<_, StorageError>(
-                &source,
-                TimeBounds {
-                    start_ms: 0,
-                    end_ms: 2000,
-                },
-                WalkStart::Probe(&mut failure),
-                &Control::default(),
-                &account,
-                |_| Ok(CursorAction::Stop),
-            )
-            .unwrap();
-            match (&failure, mode) {
-                // An empty series ends the walk; a sample stops it.
-                (None, 0) => assert!(outcome.is_continue()),
-                (None, 1) => assert!(outcome.is_break()),
-                (Some(StorageError::Provider(bytes)), 2) => {
-                    assert_eq!(&**bytes, b"injected page failure");
-                    assert_eq!(
-                        bytes.context().unwrap().accounting().test_identity(),
-                        account.test_identity()
-                    );
-                    // The latched error is the only memory the probe leaves behind.
-                    assert_eq!(
-                        account.snapshot().memory[MemoryKind::Workspace as usize].current,
-                        bytes.capacity() as u64
-                    );
-                }
-                _ => panic!("unexpected probe status"),
-            }
-            assert_eq!(source.counters.next_calls.load(Ordering::Relaxed), 1);
-            assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
-            assert_eq!(source.counters.closed.load(Ordering::Relaxed), 1);
-            assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-            for kind in [MemoryKind::ProviderHeld, MemoryKind::BorrowedView] {
-                assert_eq!(account.snapshot().memory[kind as usize].current, 0);
-            }
-            drop((failure, source));
-            account.snapshot().assert_memory_released();
-        }
-    }
-    #[test]
-    fn standalone_scan_retains_failed_page_bytes_after_releasing_the_cursor() {
-        use crate::testing::test_storage::{GeneratedSeries, counter};
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let mut source = GeneratedSeries::new(100, 2, counter);
-        source.fail_page = Some(2);
-        let error = scan(
-            &source,
-            TimeBounds {
-                start_ms: 1000,
-                end_ms: 100_000,
-            },
-            &Control::default(),
-            &account,
-            |_| Ok(()),
-        )
-        .unwrap_err();
-        let StorageError::Provider(bytes) = &error else {
-            panic!("expected the injected page failure")
-        };
-        assert_eq!(&**bytes, b"injected page failure");
-        assert_eq!(
-            bytes.context().unwrap().accounting().test_identity(),
-            account.test_identity()
-        );
-        assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-        let observed = account.snapshot();
-        assert_eq!(
-            observed.memory[MemoryKind::Workspace as usize].current,
-            bytes.capacity() as u64
-        );
-        assert_eq!(
-            observed.memory[MemoryKind::BorrowedView as usize].current,
-            0
-        );
-        assert_eq!(
-            observed.memory[MemoryKind::ProviderHeld as usize].current,
-            0
-        );
-        drop(source);
-        assert_eq!(&**bytes, b"injected page failure");
-        drop(error);
-        account.snapshot().assert_memory_released();
-        drop(account);
-        engine.snapshot().assert_memory_released();
     }
     #[test]
     fn cross_engine_and_external_controls_keep_creation_attribution() {
@@ -2720,128 +2378,6 @@ mod tests {
         assert_eq!(observed.cancellation_references.engine_owned.released, 2);
         drop(control);
         engine.accounting.snapshot().assert_memory_released();
-    }
-    #[test]
-    fn standalone_scan_and_rate_scopes_balance_references_on_every_return() {
-        use crate::{
-            eval::execution::Engine,
-            functions::range::float::{RateKind, RateValue, RateWindow, rate},
-            testing::test_storage::{GeneratedSeries, counter},
-        };
-        for owned in [false, true] {
-            let engine = Engine::default();
-            let account = engine.accounting.query();
-            let control = Control {
-                cancellation: if owned {
-                    engine.cancellation()
-                } else {
-                    Cancellation::default()
-                },
-                deadline: None,
-            };
-            let source = GeneratedSeries::new(2, 1, counter);
-            let bounds = TimeBounds {
-                start_ms: 1000,
-                end_ms: 2000,
-            };
-            let entry = |observed: crate::base::accounting::QueryObservations| {
-                if owned {
-                    observed.cancellation_references.engine_owned
-                } else {
-                    observed.cancellation_references.external
-                }
-            };
-            scan(&source, bounds, &control, &account, |_| {
-                assert_eq!(entry(account.snapshot()).current, 1);
-                Ok(())
-            })
-            .unwrap();
-            let result = scan_with::<_, StorageError>(&source, bounds, &control, &account, |_| {
-                assert_eq!(entry(account.snapshot()).current, 1);
-                Err(StorageError::Invalid("synthetic scan callback failure"))
-            });
-            assert!(matches!(result, Err(StorageError::Invalid(_))));
-            control.cancellation.cancel();
-            assert_eq!(
-                scan(&source, bounds, &control, &account, |_| Ok(())),
-                Err(StorageError::Interrupted(Interrupted::Cancelled))
-            );
-            // Empty rate bounds return before control polling in the source path.
-            let result = rate(
-                &source,
-                RateWindow {
-                    start_ms: 0,
-                    end_ms: 0,
-                    range_ns: 0,
-                    start_timestamps: false,
-                },
-                RateKind::Rate,
-                &control,
-                &account,
-            )
-            .unwrap();
-            assert_eq!(result.value, RateValue::Empty);
-            let observed = entry(account.snapshot());
-            assert_eq!(
-                (
-                    observed.current,
-                    observed.peak,
-                    observed.acquired,
-                    observed.released
-                ),
-                (0, 1, 4, 4)
-            );
-            account.snapshot().assert_memory_released();
-            drop((account, control));
-            engine.accounting.snapshot().assert_memory_released();
-        }
-    }
-    #[test]
-    fn stopped_scans_validate_the_complete_returned_page() {
-        use crate::{
-            model::value::{Sample, SampleValue},
-            testing::test_storage::GeneratedSeries,
-        };
-        fn sample(index: usize) -> Sample {
-            Sample {
-                time_ms: [1, 2, 2][index],
-                start_time_ms: 0,
-                value: SampleValue::Float(1.0),
-            }
-        }
-        let source = GeneratedSeries::new(3, 17, sample);
-        let account = EngineAccounting::default().query();
-        let mut visited = 0;
-        let result = scan_until::<_, StorageError>(
-            &source,
-            TimeBounds {
-                start_ms: 0,
-                end_ms: 10,
-            },
-            &Control::default(),
-            &account,
-            |_| {
-                visited += 1;
-                Ok(std::ops::ControlFlow::Break(()))
-            },
-        );
-        assert_eq!(
-            result,
-            Err(StorageError::Invalid(
-                "sample timestamps are not strictly increasing"
-            ))
-        );
-        assert_eq!(visited, 1);
-        let observed = account.snapshot();
-        assert_eq!(observed.samples_fetched, 3);
-        account.snapshot().assert_memory_released();
-        assert_eq!(
-            source
-                .counters
-                .active
-                .load(std::sync::atomic::Ordering::Relaxed),
-            0
-        );
     }
     #[test]
     fn shared_and_overlapping_page_slices_are_exposed_once() {
@@ -3010,10 +2546,17 @@ mod tests {
             end_ms: 16 * 200 * 1000,
         };
         let mut visited = 0;
-        let result = scan(&source, bounds, &control, &account, |_| {
-            visited += 1;
-            Ok(())
-        });
+        let result = walk_scheduled::<_, StorageError>(
+            &source,
+            bounds,
+            WalkStart::Seek(bounds.start_ms),
+            &control,
+            &account,
+            |_| {
+                visited += 1;
+                Ok(CursorAction::Next)
+            },
+        );
         assert_eq!(
             result,
             Err(StorageError::Interrupted(Interrupted::Deadline))
@@ -3042,10 +2585,17 @@ mod tests {
             end_ms: size as i64 * 1000,
         };
         let mut visited = 0;
-        let result = scan(&source, bounds, &control, &account, |_| {
-            visited += 1;
-            Ok(())
-        });
+        let result = walk_scheduled::<_, StorageError>(
+            &source,
+            bounds,
+            WalkStart::Seek(bounds.start_ms),
+            &control,
+            &account,
+            |_| {
+                visited += 1;
+                Ok(CursorAction::Next)
+            },
+        );
         assert_eq!(
             result,
             Err(StorageError::Interrupted(Interrupted::Deadline))

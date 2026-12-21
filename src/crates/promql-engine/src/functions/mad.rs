@@ -11,11 +11,6 @@ use crate::{
     model::value::{SampleRef, SampleValueRef},
     storage::{Control, StorageError},
 };
-#[cfg(test)]
-use crate::{
-    functions::range::numeric::{NumericRangeInput, scan},
-    storage::Series,
-};
 
 const SOURCE_NAN: f64 = f64::from_bits(0x7ff8_0000_0000_0001);
 
@@ -153,7 +148,6 @@ impl Step {
     fn output(&self, value: Option<f64>, account: &QueryAccounting) -> NumericRangeOutput {
         NumericRangeOutput {
             float_samples: value.map(|_| crate::base::statistics::OwnedSamples::new(account, 1)),
-            progress: None,
             value,
             invalid_quantile: false,
             nonempty: self.count != 0 || self.histograms,
@@ -224,43 +218,55 @@ impl Step {
 }
 
 #[cfg(test)]
-pub(crate) fn evaluate<S: Series>(
-    series: &S,
-    input: impl Into<NumericRangeInput>,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<NumericRangeOutput, StorageError> {
-    let mut input = input.into();
-    let mut step = Step::default();
-    loop {
-        let progress = scan(series, input, control, account, |sample| {
-            step.receive(sample, control, account)
-        })?;
-        match step.finish_pass(control, account)? {
-            crate::functions::temporal_quantile::Pass::Complete(mut output) => {
-                output.progress = progress;
-                return Ok(output);
-            }
-            crate::functions::temporal_quantile::Pass::Replay => {}
-            crate::functions::temporal_quantile::Pass::Backing(_) => {
-                unreachable!("rank-only test does not request backing")
-            }
-        }
-        input.matrix = input.matrix.map(|window| window.with_progress(progress));
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
         base::accounting::{EngineAccounting, MemoryKind},
         histogram::FloatHistogram,
         model::value::{STALE_NAN_BITS, Sample, SampleValue},
-        storage::{Interrupted, LabelRef, ProviderResources, SampleCursor, SamplePage, TimeBounds},
-        testing::test_storage::{GeneratedCursor, GeneratedSeries, counter},
+        storage::{
+            Interrupted, LabelRef, ProviderResources, SampleCursor, SamplePage, Series, TimeBounds,
+        },
+        testing::{
+            live_window,
+            test_storage::{GeneratedCursor, GeneratedSeries, counter},
+        },
     };
-    use std::sync::atomic::Ordering;
+    use std::{cell::Cell, sync::atomic::Ordering};
+
+    impl live_window::WindowKernel for Step {
+        type Output = NumericRangeOutput;
+        fn receive(
+            &mut self,
+            sample: SampleRef<'_>,
+            control: &Control,
+            account: &QueryAccounting,
+        ) -> Result<(), StorageError> {
+            Step::receive(self, sample, control, account)
+        }
+        fn finish_pass(
+            &mut self,
+            control: &Control,
+            account: &QueryAccounting,
+        ) -> Result<Option<NumericRangeOutput>, StorageError> {
+            match Step::finish_pass(self, control, account)? {
+                crate::functions::temporal_quantile::Pass::Complete(output) => Ok(Some(output)),
+                crate::functions::temporal_quantile::Pass::Replay => Ok(None),
+                crate::functions::temporal_quantile::Pass::Backing(_) => {
+                    unreachable!("rank-only test does not request backing")
+                }
+            }
+        }
+    }
+
+    fn evaluate<S: Series>(
+        series: &S,
+        bounds: TimeBounds,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<NumericRangeOutput, StorageError> {
+        live_window::evaluate(series, bounds, &mut Step::default(), control, account)
+    }
 
     fn window(count: usize) -> TimeBounds {
         TimeBounds {
@@ -317,11 +323,11 @@ mod tests {
                 );
                 assert_eq!(result.annotation, None);
                 // Membership supplies the first center digit, saving one scan.
-                // Raw NaNs still finish in the membership pass alone.
-                assert_eq!(
-                    source.counters.opened.load(Ordering::Relaxed),
-                    [3, 3, 4, 1, 1, 1, 2, 2][case]
-                );
+                // Raw NaNs still finish in the membership pass alone. Every pass
+                // fetches the whole window once through the one cursor.
+                let passes = [3, 3, 4, 1, 1, 1, 2, 2][case];
+                assert_eq!(account.snapshot().samples_fetched, passes * count as u64);
+                assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
                 assert_eq!(source.counters.peak.load(Ordering::Relaxed), 1);
                 assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
                 account.snapshot().assert_memory_released();
@@ -437,14 +443,9 @@ mod tests {
                     previous = Some(peaks);
                     assert_eq!(snapshot.samples_fetched, scans * count as u64);
                     assert!(snapshot.work > snapshot.samples_fetched);
-                    assert_eq!(
-                        source.counters.opened.load(Ordering::Relaxed),
-                        scans as usize
-                    );
-                    assert_eq!(
-                        source.counters.closed.load(Ordering::Relaxed),
-                        scans as usize
-                    );
+                    // Each further pass replays the retained window of the one cursor.
+                    assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
+                    assert_eq!(source.counters.closed.load(Ordering::Relaxed), 1);
                     assert_eq!(source.counters.peak.load(Ordering::Relaxed), 1);
                     assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
                     snapshot.assert_memory_released();
@@ -457,15 +458,18 @@ mod tests {
         }
     }
 
+    // Every pass of the one cursor starts with a seek to the window start: the forward
+    // read and each replay. The fault is injected at the start of the chosen pass.
     struct ReplayFault {
         source: GeneratedSeries,
-        open: usize,
+        pass: usize,
         cancel: bool,
-        seek_ms: Option<i64>,
+        passes: Cell<usize>,
     }
     struct ReplayCursor<'a> {
         inner: GeneratedCursor<'a>,
-        seek_ms: Option<i64>,
+        owner: &'a ReplayFault,
+        start_ms: i64,
     }
     impl SampleCursor for ReplayCursor<'_> {
         type Owner = crate::storage::TrackResources;
@@ -475,9 +479,22 @@ mod tests {
         fn max_page_samples(&self) -> usize {
             self.inner.max_page_samples()
         }
+        fn current_page(&self) -> Option<crate::storage::PageSamples<'_>> {
+            self.inner.current_page()
+        }
         fn seek(&mut self, time_ms: i64, control: &Control) -> Result<(), StorageError> {
-            if let Some(expected) = self.seek_ms {
-                assert_eq!(time_ms, expected);
+            if time_ms == self.start_ms {
+                let pass = self.owner.passes.get() + 1;
+                self.owner.passes.set(pass);
+                if pass == self.owner.pass {
+                    if self.owner.cancel {
+                        control.cancellation.cancel();
+                        control.check()?;
+                    }
+                    return Err(StorageError::Provider(
+                        b"injected median replay failure".to_vec().into(),
+                    ));
+                }
             }
             self.inner.seek(time_ms, control)
         }
@@ -507,18 +524,10 @@ mod tests {
             bounds: TimeBounds,
             control: &Control,
         ) -> Result<Self::Cursor<'_>, StorageError> {
-            if self.source.counters.opened.load(Ordering::Relaxed) + 1 == self.open {
-                if self.cancel {
-                    control.cancellation.cancel();
-                    control.check()?;
-                }
-                return Err(StorageError::Provider(
-                    b"injected median replay failure".to_vec().into(),
-                ));
-            }
             Ok(ReplayCursor {
                 inner: self.source.cursor(bounds, control)?,
-                seek_ms: self.seek_ms,
+                owner: self,
+                start_ms: bounds.start_ms,
             })
         }
         fn vector_cursor(
@@ -535,7 +544,7 @@ mod tests {
         for page in [1, 17, 1024] {
             // The ladder has one nonzero key at every nibble. A zero majority
             // forces all 16 center digits and all 16 deviation digits.
-            for open in [1, 2, 16, 17, 32] {
+            for pass in [1, 2, 16, 17, 32] {
                 for cancel in [false, true] {
                     let engine = EngineAccounting::default();
                     let account = engine.query();
@@ -545,9 +554,9 @@ mod tests {
                             page,
                             crate::testing::test_storage::mad_prefix_ladder,
                         ),
-                        open,
+                        pass,
                         cancel,
-                        seek_ms: None,
+                        passes: Cell::new(0),
                     };
                     let error =
                         evaluate(&source, window(35), &Control::default(), &account).unwrap_err();
@@ -556,15 +565,10 @@ mod tests {
                     } else {
                         assert!(matches!(error, StorageError::Provider(_)));
                     }
+                    assert_eq!(source.passes.get(), pass);
                     assert_eq!(source.source.counters.active.load(Ordering::Relaxed), 0);
-                    assert_eq!(
-                        source.source.counters.opened.load(Ordering::Relaxed),
-                        open - 1
-                    );
-                    assert_eq!(
-                        source.source.counters.closed.load(Ordering::Relaxed),
-                        open - 1
-                    );
+                    assert_eq!(source.source.counters.opened.load(Ordering::Relaxed), 1);
+                    assert_eq!(source.source.counters.closed.load(Ordering::Relaxed), 1);
                     drop(error);
                     account.snapshot().assert_memory_released();
                     drop(account);
@@ -586,25 +590,21 @@ mod tests {
             ] {
                 let engine = EngineAccounting::default();
                 let account = engine.query();
-                let source = ReplayFault {
-                    source: GeneratedSeries::new(count, page, sample),
-                    open: 0,
-                    cancel: false,
-                    seek_ms: Some(-3000),
+                let source = GeneratedSeries::new(count, page, sample);
+                let bounds = TimeBounds {
+                    start_ms: 2000,
+                    end_ms: count as i64 * 1000,
                 };
-                let input = NumericRangeInput {
-                    bounds: Some(TimeBounds {
-                        start_ms: 2000,
-                        end_ms: count as i64 * 1000,
-                    }),
-                    seek_ms: -3000,
-                    matrix: None,
-                };
-                let result = evaluate(&source, input, &Control::default(), &account).unwrap();
+                let result = evaluate(&source, bounds, &Control::default(), &account).unwrap();
                 assert_eq!(result.value.unwrap().to_bits(), expected.to_bits());
-                assert_eq!(source.source.counters.opened.load(Ordering::Relaxed), scans);
-                assert_eq!(source.source.counters.closed.load(Ordering::Relaxed), scans);
-                assert_eq!(source.source.counters.active.load(Ordering::Relaxed), 0);
+                // Each pass fetches the count - 1 members once through the one cursor.
+                assert_eq!(
+                    account.snapshot().samples_fetched,
+                    scans * (count as u64 - 1)
+                );
+                assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
+                assert_eq!(source.counters.closed.load(Ordering::Relaxed), 1);
+                assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
                 account.snapshot().assert_memory_released();
                 drop(result);
                 assert_eq!(account.current_samples(), 0);
