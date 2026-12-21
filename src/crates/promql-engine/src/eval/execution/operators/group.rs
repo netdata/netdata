@@ -1291,7 +1291,6 @@ where
             .map(|seed| (previous.expect("projected selector seed"), seed));
         let window = crate::eval::instant_select::InstantWindow::for_selector(
             lookup,
-            lookup,
             schedule.lookback_ms,
             member.span,
             TimeBounds {
@@ -2858,7 +2857,6 @@ impl Plan {
                 )
             });
             let window = crate::eval::instant_select::InstantWindow::for_selector(
-                tick,
                 tick,
                 self.schedule.width,
                 SelectorSpan {

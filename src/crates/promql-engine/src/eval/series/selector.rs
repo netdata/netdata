@@ -81,17 +81,6 @@ impl<'a> From<SampleRef<'a>> for SelectorPoint<'a> {
     }
 }
 
-#[cfg(test)]
-impl SelectorPoint<'_> {
-    fn as_ref(&self) -> SampleRef<'_> {
-        SampleRef {
-            time_ms: self.time_ms,
-            start_time_ms: self.start_time_ms,
-            value: self.value.as_ref(),
-        }
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct FullValue;
 
@@ -160,86 +149,66 @@ impl crate::eval::instant_select::Projector for HeaderValue {
     }
 }
 
-/// Run a value selector at the logical iterator positions required by its lookup clock, in one walk
-/// through the product's input and row.
+/// Look up a value selector at each tick of its schedule as the projected selector operator does
+/// (`operators/group.rs`, `ProjectedMember::lookup`): one walk per tick in its own row, resumed from the seed of the
+/// tick before. The seed keeps no start time, so the emitted points carry none.
 #[cfg(test)]
 pub(crate) fn scan_projected<S: SeriesSource>(
     mut reader: SeriesReader<S>,
     schedule: SelectorSchedule,
     span: SelectorSpan,
-    statistics_only: bool,
     control: &Control,
     account: &QueryAccounting,
-    mut emit: impl FnMut(i64, SelectorPoint<'_>, u64) -> Result<(), ExecutionError>,
+    mut emit: impl FnMut(i64, SampleRef<'_>, u64) -> Result<(), ExecutionError>,
 ) -> Result<(), ExecutionError> {
     schedule.validate()?;
     let _observation = control.observe(account);
-    let window = schedule.window(span, reader.bounds);
-    let next = schedule.next_ticks();
-    let mut selected =
-        |tick, point: Option<(i64, i64, crate::model::value::SampleValueRef<'_>)>| {
-            if let Some((time_ms, start_time_ms, value)) = point {
-                emit(
-                    tick,
-                    SelectorPoint {
-                        time_ms,
-                        start_time_ms,
-                        value: SelectorValue::Borrowed(value),
-                    },
-                    statistics::weight(value),
-                )?;
-            }
-            Ok::<(), ExecutionError>(())
-        };
-    // The final value becomes publishable only once the source has successfully finished.
-    let mut earlier = |tick, point: Option<(i64, i64, crate::model::value::SampleValueRef<'_>)>| {
-        if tick != schedule.end_ms {
-            selected(tick, point)?;
-        }
-        Ok(false)
-    };
-    let mut row = Row::new(control, account);
-    row.begin()?;
-    if statistics_only {
-        let last = crate::eval::series::visit_scheduled_row(
+    let mut seed = None;
+    let mut previous = None;
+    let mut tick = schedule.start_ms;
+    loop {
+        let window = crate::eval::instant_select::InstantWindow::for_selector(
+            tick,
+            schedule.lookback_ms,
+            span,
+            TimeBounds {
+                start_ms: reader.bounds.start_ms,
+                end_ms: tick,
+            },
+            false,
+        );
+        let mut row = Row::new(control, account);
+        row.begin()?;
+        let state = crate::eval::series::visit_once_row(
             &mut reader,
             window,
             &mut row,
-            crate::eval::instant_statistics::ScheduledProjection::<ExecutionError>::default(),
-            next,
-            |lookup, value| earlier(lookup, value.map(|(t, st, value)| (t, st, value.as_ref()))),
+            &mut FullValue,
+            previous.zip(seed.take()),
         );
         reader.sync_resources();
         row.end();
-        let last = last?;
-        selected(
-            schedule.end_ms,
-            last.as_ref()
-                .map(|(t, st, value)| (*t, *st, value.as_ref())),
-        )?;
-    } else {
-        let last = crate::eval::series::visit_scheduled_row(
-            &mut reader,
-            window,
-            &mut row,
-            FullValue,
-            next,
-            |time, point| earlier(time, point.map(|(t, st, value)| (t, st, value.as_ref()))),
-        );
-        reader.sync_resources();
-        row.end();
-        if let Some((time_ms, start_time_ms, value)) = last? {
-            let units = statistics::weight(value.value.as_ref());
-            // Transfer the final projection to its consumer once the input has succeeded.
+        let state = state?;
+        if let Some(point) = state.selected() {
+            let (time_ms, _, value) = point.parts();
             emit(
-                schedule.end_ms,
-                SelectorPoint {
+                tick,
+                SampleRef {
                     time_ms,
-                    start_time_ms,
-                    value: SelectorValue::Owned(value),
+                    start_time_ms: 0,
+                    value: value.value.as_ref(),
                 },
-                units,
+                point.units(),
             )?;
+        }
+        seed = Some(state);
+        previous = Some(tick);
+        match tick
+            .checked_add(schedule.step_ms)
+            .filter(|next| *next <= schedule.end_ms)
+        {
+            Some(next) => tick = next,
+            None => break,
         }
     }
     control.check()?;
@@ -247,34 +216,6 @@ pub(crate) fn scan_projected<S: SeriesSource>(
 }
 
 impl SelectorSchedule {
-    #[cfg(test)]
-    fn window(
-        self,
-        span: SelectorSpan,
-        data_bounds: TimeBounds,
-    ) -> crate::eval::instant_select::InstantWindow {
-        crate::eval::instant_select::InstantWindow::for_selector(
-            self.start_ms,
-            self.end_ms,
-            self.lookback_ms,
-            span,
-            data_bounds,
-            false,
-        )
-    }
-
-    #[cfg(test)]
-    fn next_ticks(self) -> impl FnMut() -> Result<Option<i64>, StorageError> {
-        let mut tick = self.start_ms;
-        move || {
-            let next = tick.checked_add(self.step_ms).filter(|t| *t <= self.end_ms);
-            if let Some(time) = next {
-                tick = time;
-            }
-            Ok(next)
-        }
-    }
-
     fn validate(self) -> Result<(), StorageError> {
         if self.start_ms > self.end_ms || self.step_ms <= 0 || self.lookback_ms < 0 {
             return Err(StorageError::Invalid("invalid selector schedule"));
@@ -367,7 +308,6 @@ impl<S: SeriesSource> ClockMember<S> {
         let account = row.account;
         let _observation = control.observe(account);
         let window = crate::eval::instant_select::InstantWindow::for_selector(
-            tick,
             tick,
             self.lookback_ms,
             span,
@@ -519,16 +459,15 @@ mod tests {
         schedule: SelectorSchedule,
         control: &Control,
         account: &QueryAccounting,
-        mut emit: impl FnMut(i64, SampleRef<'_>, u64) -> Result<(), ExecutionError>,
+        emit: impl FnMut(i64, SampleRef<'_>, u64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         scan_projected(
             open_cursor(series, bounds, control, account)?,
             schedule,
             series.native_selector_span(),
-            false,
             control,
             account,
-            |tick, point, units| emit(tick, point.as_ref(), units),
+            emit,
         )
     }
 
@@ -537,24 +476,23 @@ mod tests {
         control: &Control,
         account: &QueryAccounting,
         open: impl FnOnce() -> Result<SeriesReader<S>, StorageError>,
-        mut emit: impl FnMut(i64, SampleRef<'_>, u64) -> Result<(), ExecutionError>,
+        emit: impl FnMut(i64, SampleRef<'_>, u64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         scan_projected(
             open()?,
             schedule,
             SelectorSpan::default(),
-            false,
             control,
             account,
-            |tick, point, units| emit(tick, point.as_ref(), units),
+            emit,
         )
     }
 
-    fn float_bits(sample: SampleRef<'_>) -> (i64, i64, u64) {
+    fn float_bits(sample: SampleRef<'_>) -> (i64, u64) {
         let SampleValueRef::Float(value) = sample.value else {
             panic!("expected a float");
         };
-        (sample.time_ms, sample.start_time_ms, value.to_bits())
+        (sample.time_ms, value.to_bits())
     }
 
     #[test]
@@ -687,11 +625,10 @@ mod tests {
                 first_ms: 999,
                 widest_ms: 3_600_000,
             },
-            false,
             &Control::default(),
             &account,
             |tick, point, units| {
-                selected.push((tick, point.as_ref().time_ms, units));
+                selected.push((tick, point.time_ms, units));
                 Ok(())
             },
         )
@@ -700,9 +637,10 @@ mod tests {
             selected,
             [(1500, 1000, 1), (2000, 2000, 1), (2500, 2000, 1)]
         );
-        // The row charges each access; the point at 2000 is accessed again for the lookup at 2500.
-        assert_eq!(account.snapshot().statistics.samples.samples_read, 3);
-        assert_eq!(*releases.borrow(), [1000, 2000, 3500]);
+        // Each point is charged when it is accessed; the lookup at 2500 reuses the seed's point at 2000.
+        assert_eq!(account.snapshot().statistics.samples.samples_read, 2);
+        // Each lookup's walk releases through its own tick; the first also releases the point it passes.
+        assert_eq!(*releases.borrow(), [1000, 1500, 2000, 2500, 3000, 3500]);
         account.snapshot().assert_memory_released();
     }
 
@@ -750,17 +688,17 @@ mod tests {
             assert_eq!(
                 selected,
                 [
-                    (1000, (1000, 71, (-0.0f64).to_bits())),
-                    (3000, (3000, 71, NAN_BITS)),
-                    (4000, (3000, 71, NAN_BITS)),
-                    (7000, (7000, 71, 9.0f64.to_bits())),
-                    (8000, (7000, 71, 9.0f64.to_bits())),
+                    (1000, (1000, (-0.0f64).to_bits())),
+                    (3000, (3000, NAN_BITS)),
+                    (4000, (3000, NAN_BITS)),
+                    (7000, (7000, 9.0f64.to_bits())),
+                    (8000, (7000, 9.0f64.to_bits())),
                 ]
             );
             let observed = account.snapshot();
-            // The row charges each access of a live point; one walk accesses a point again for each
-            // later lookup it still serves.
-            assert_eq!(observed.statistics.samples.samples_read, 6);
+            // Each live point (1000, 3000, 7000) is charged once, when it is accessed; a later lookup it
+            // still serves reuses the seed.
+            assert_eq!(observed.statistics.samples.samples_read, 3);
             assert_eq!(observed.samples_fetched, 5);
             observed.assert_memory_released();
         }
@@ -861,7 +799,6 @@ mod tests {
                     panic!("expected an owned float histogram view");
                 };
                 assert_eq!(units, weight);
-                assert_eq!(sample.start_time_ms, 81);
                 assert_eq!(histogram.sum, (tick / 2) as f64);
                 assert_eq!(
                     histogram.positive_buckets,
@@ -886,8 +823,8 @@ mod tests {
             ]
         );
         let observed = account.snapshot();
-        // Each histogram is accessed at its own tick and again as the predecessor of the next one.
-        assert_eq!(observed.statistics.samples.samples_read, 8 * weight);
+        // Each histogram is accessed at its own tick; the tick after it reuses the seed.
+        assert_eq!(observed.statistics.samples.samples_read, 4 * weight);
         assert_eq!(observed.statistics.samples.peak_samples, weight);
         assert_eq!(observed.samples_fetched, 0);
         observed.assert_memory_released();
@@ -932,9 +869,9 @@ mod tests {
                         Interrupted::Cancelled
                     )))
                 ));
-                // The row polls at each delivered point, not between two lookups of one walk: the final
-                // lookup is published before the cancellation is seen.
-                assert_eq!(ticks, [1000, 1500]);
+                // Each lookup runs in its own row, which checks the control when it begins: the cancellation
+                // at the first published tick is seen before the second lookup.
+                assert_eq!(ticks, [1000]);
             } else {
                 assert!(matches!(
                     result,
@@ -1011,10 +948,7 @@ mod tests {
                 |tick, point, units| {
                     seen += 1;
                     assert_eq!((tick, units), (seen * STEP, 1));
-                    assert_eq!(
-                        float_bits(point),
-                        (tick, tick - 71, (seen as f64).to_bits())
-                    );
+                    assert_eq!(float_bits(point), (tick, (seen as f64).to_bits()));
                     Ok(())
                 },
             )
@@ -1063,7 +997,7 @@ mod tests {
                 },
                 |at, point, units| {
                     assert_eq!((at, units), (tick, 1));
-                    assert_eq!(float_bits(point), (1000, 71, (-0.0f64).to_bits()));
+                    assert_eq!(float_bits(point), (1000, (-0.0f64).to_bits()));
                     seen.push(point.time_ms);
                     Ok(())
                 },
@@ -1122,8 +1056,8 @@ mod tests {
             )))
         ));
         assert_eq!(seen, [1000]);
-        // The row polls at the next delivered point, so the producer makes one more before it stops.
-        assert_eq!(produced.get(), 2);
+        // The row of the next lookup checks the control when it begins, before the producer runs again.
+        assert_eq!(produced.get(), 1);
         account.snapshot().assert_memory_released();
     }
 }

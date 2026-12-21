@@ -576,10 +576,6 @@ fn info_window(
         .unwrap_or(options.time_ms)
         .wrapping_sub(reference.offset_ns / 1_000_000);
     instant_select::InstantWindow {
-        first_lookup_ms: reference
-            .timestamp_ms
-            .unwrap_or(options.start_ms)
-            .wrapping_sub(reference.offset_ns / 1_000_000),
         lookup_ms: lookup,
         lookback_ms: options.lookback_ms,
         delta_ms: options.lookback_ms,

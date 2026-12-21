@@ -231,7 +231,6 @@ impl<C: VectorCursor> Range<C> {
             self.data_bounds,
         );
         // The root has already visited the earlier lookups and owns their projected seed.
-        window.first_lookup_ms = window.lookup_ms;
         window.data_bounds.end_ms = window.data_bounds.end_ms.min(window.lookup_ms);
         let moved = self.previous_lookup != Some(window.lookup_ms);
         let mut kind =

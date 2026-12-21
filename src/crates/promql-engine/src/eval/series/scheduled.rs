@@ -210,41 +210,7 @@ pub(crate) fn visit_selected_row<
     outcome
 }
 
-/// Test entry: `visit_selected_row` with a schedule of several lookups and a visitor at each one.
-/// The operators look up one tick per call; only tests give `scheduled` a longer schedule.
-#[cfg(test)]
-pub(crate) fn visit_scheduled_row<
-    S: SeriesSource,
-    P: crate::eval::instant_select::Projector<Error = ExecutionError>,
->(
-    reader: &mut SeriesReader<S>,
-    window: crate::eval::instant_select::InstantWindow,
-    row: &mut Row,
-    projector: P,
-    next_lookup: impl FnMut() -> Result<Option<i64>, StorageError>,
-    visit: impl FnMut(i64, Option<(i64, i64, &P::Value)>) -> Result<bool, ExecutionError>,
-) -> Result<Option<(i64, i64, P::Value)>, ExecutionError> {
-    let arithmetic = Row::new(row.control, row.account);
-    let outcome = {
-        let input = RowScheduledInput {
-            reader,
-            row,
-            retention: Retention::Eager,
-        };
-        crate::eval::instant_select::visit_scheduled_with(
-            input,
-            window,
-            &arithmetic,
-            projector,
-            next_lookup,
-            visit,
-        )
-    };
-    row.absorb(&arithmetic);
-    outcome
-}
-
-/// Test entry: open `series` over the window's data bounds and run `visit_scheduled_row` in one row.
+/// Test entry: open `series` over the window's data bounds and run `visit_selected_row` in one row.
 /// Errors come back as the storage errors the tests name.
 #[cfg(test)]
 pub(crate) fn select_scheduled<
@@ -255,32 +221,30 @@ pub(crate) fn select_scheduled<
     window: crate::eval::instant_select::InstantWindow,
     control: &Control,
     account: &QueryAccounting,
-    projector: P,
-    next_lookup: impl FnMut() -> Result<Option<i64>, StorageError>,
+    mut projector: P,
 ) -> Result<Option<(i64, i64, P::Value)>, StorageError> {
     let selected = (|| {
         let mut reader = super::open_cursor(series, window.data_bounds, control, account)?;
         let mut row = Row::new(control, account);
         row.begin()?;
-        let selected = visit_scheduled_row(
-            &mut reader,
-            window,
-            &mut row,
-            projector,
-            next_lookup,
-            |_, _| Ok(false),
-        );
+        let selected = visit_selected_row(&mut reader, window, &mut row, &mut projector);
         drop(reader);
         row.end();
         selected
     })();
-    selected.map_err(|error| match error {
+    selected.map_err(storage_error)
+}
+
+/// The storage error a test of a selection names.
+#[cfg(test)]
+pub(crate) fn storage_error(error: ExecutionError) -> StorageError {
+    match error {
         ExecutionError::Evaluation(crate::plan::rules::EvaluationError::Storage(error)) => error,
         ExecutionError::Evaluation(crate::plan::rules::EvaluationError::Interrupted(error)) => {
             StorageError::Interrupted(error)
         }
         other => panic!("unexpected scheduled selection error: {other:?}"),
-    })
+    }
 }
 
 impl<S: SeriesSource> SeriesReader<S> {

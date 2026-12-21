@@ -334,6 +334,7 @@ mod tests {
             };
             let point = crate::eval::instant_statistics::select(
                 &source,
+                100_000,
                 InstantWindow::single(100_000, 1, bounds),
                 0,
                 &control,

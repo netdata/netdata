@@ -83,36 +83,61 @@ impl<E: From<StorageError> + From<Interrupted>> Projector for ScheduledProjectio
     }
 }
 
-/// Lookups from `window.first_lookup_ms` to `window.lookup_ms` every `step_ms`, in one walk through the
-/// product's input and row; the value at the last lookup.
+/// Lookups from `first_ms` to `window.lookup_ms` every `step_ms` as the projected statistics selector makes them
+/// (`operators/group.rs`, `ProjectedMember::lookup`): one walk per lookup in its own row, over the data up to that
+/// lookup, resumed from the seed of the lookup before. The value at the last lookup; a seed keeps no start time.
 #[cfg(test)]
 pub(crate) fn select<S: Series>(
     series: &S,
+    first_ms: i64,
     window: InstantWindow,
     step_ms: i64,
     control: &Control,
     account: &QueryAccounting,
-) -> Result<Option<(i64, i64, crate::base::statistics::ValueParts)>, StorageError> {
-    let mut position_ms = window.first_lookup_ms;
+) -> Result<Option<(i64, crate::base::statistics::ValueParts)>, StorageError> {
+    let selected = (|| {
+        let mut reader =
+            crate::eval::series::open_cursor(series, window.data_bounds, control, account)?;
+        let mut projector = ScheduledProjection::<ExecutionError>::default();
+        let mut seed = None;
+        let mut previous = None;
+        let mut lookup_ms = first_ms;
+        loop {
+            let mut row = crate::eval::series::Row::new(control, account);
+            row.begin()?;
+            let state = crate::eval::series::visit_once_row(
+                &mut reader,
+                InstantWindow {
+                    lookup_ms,
+                    data_bounds: crate::storage::TimeBounds {
+                        start_ms: window.data_bounds.start_ms,
+                        end_ms: lookup_ms,
+                    },
+                    ..window
+                },
+                &mut row,
+                &mut projector,
+                previous.zip(seed.take()),
+            );
+            reader.sync_resources();
+            row.end();
+            let mut state = state?;
+            if lookup_ms == window.lookup_ms {
+                return Ok(state.take_selected().map(|point| {
+                    let (time_ms, _, _) = point.parts();
+                    (time_ms, point.into_value())
+                }));
+            }
+            seed = Some(state);
+            previous = Some(lookup_ms);
+            lookup_ms = lookup_ms
+                .checked_add(step_ms)
+                .filter(|next| *next > lookup_ms && *next <= window.lookup_ms)
+                .ok_or(StorageError::Invalid("invalid instant replay schedule"))?;
+        }
+    })();
     owned(
-        crate::eval::series::select_scheduled(
-            series,
-            window,
-            control,
-            account,
-            ScheduledProjection::<ExecutionError>::default(),
-            || {
-                if position_ms == window.lookup_ms {
-                    Ok(None)
-                } else {
-                    position_ms = position_ms
-                        .checked_add(step_ms)
-                        .filter(|next| *next > position_ms && *next <= window.lookup_ms)
-                        .ok_or(StorageError::Invalid("invalid instant replay schedule"))?;
-                    Ok(Some(position_ms))
-                }
-            },
-        )?,
+        selected.map_err(crate::eval::series::storage_error)?,
         control,
         account,
     )
@@ -120,15 +145,14 @@ pub(crate) fn select<S: Series>(
 
 #[cfg(test)]
 fn owned(
-    selected: Option<(i64, i64, OwnedProjection)>,
+    selected: Option<(i64, OwnedProjection)>,
     control: &Control,
     account: &QueryAccounting,
-) -> Result<Option<(i64, i64, crate::base::statistics::ValueParts)>, StorageError> {
+) -> Result<Option<(i64, crate::base::statistics::ValueParts)>, StorageError> {
     selected
-        .map(|(time, start, value)| {
+        .map(|(time, value)| {
             Ok((
                 time,
-                start,
                 match value.value {
                     Projection::Float(float) => crate::base::statistics::ValueParts {
                         value: OwnedValue::Float(float),
@@ -180,7 +204,6 @@ mod tests {
     }
     fn window() -> InstantWindow {
         InstantWindow {
-            first_lookup_ms: 1000,
             lookup_ms: 5000,
             lookback_ms: 500,
             delta_ms: 500,
@@ -198,49 +221,6 @@ mod tests {
             source.counters.closed.load(Ordering::Relaxed)
         );
         account.snapshot().assert_memory_released();
-    }
-
-    #[test]
-    fn start_timestamps_follow_statistics_predecessors() {
-        // Pinned vectorSelectorSingle returns the predecessor's start time after future access.
-        fn sample(index: usize) -> Sample {
-            Sample {
-                start_time_ms: [77, 4100][index],
-                ..histogram([900, 5000][index], [8.0, 4.0][index], NOT_RESET)
-            }
-        }
-        for page in [1, 17, 1024] {
-            for (count, lookup_ms, expected) in [
-                (1, 1000, Some((900, 77))),
-                (2, 1000, Some((900, 77))),
-                (2, 1500, Some((900, 77))),
-                (2, 1900, None),
-                (2, 5000, Some((5000, 4100))),
-            ] {
-                let source = GeneratedSeries::new(count, page, sample);
-                let account = EngineAccounting::default().query();
-                let result = select(
-                    &source,
-                    InstantWindow {
-                        lookup_ms,
-                        lookback_ms: 1000,
-                        delta_ms: 999,
-                        data_bounds: TimeBounds {
-                            start_ms: 1,
-                            end_ms: 5000,
-                        },
-                        ..window()
-                    },
-                    lookup_ms - 1000,
-                    &Control::default(),
-                    &account,
-                )
-                .unwrap();
-                assert_eq!(result.as_ref().map(|point| (point.0, point.1)), expected);
-                drop(result);
-                assert_closed(&source, &account);
-            }
-        }
     }
 
     #[test]
@@ -270,11 +250,11 @@ mod tests {
             ] {
                 let source = GeneratedSeries::new(count, page, sample);
                 let account = EngineAccounting::default().query();
-                let result = select(&source, window(), 4000, &Control::default(), &account)
+                let result = select(&source, 1000, window(), 4000, &Control::default(), &account)
                     .unwrap()
                     .unwrap();
                 assert_eq!(result.0, 5000);
-                let OwnedValue::Histogram(histogram) = &result.2.value else {
+                let OwnedValue::Histogram(histogram) = &result.1.value else {
                     panic!("histogram output")
                 };
                 let histogram = histogram.as_ref();
@@ -315,6 +295,7 @@ mod tests {
             let account = EngineAccounting::default().query();
             let result = select(
                 &source,
+                1000,
                 InstantWindow {
                     lookback_ms: 5000,
                     delta_ms: 5000,
@@ -330,7 +311,7 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-            let OwnedValue::Histogram(h) = &result.2.value else {
+            let OwnedValue::Histogram(h) = &result.1.value else {
                 panic!("histogram output")
             };
             assert_eq!(h.as_ref().reset_hint, COUNTER_RESET);
@@ -350,6 +331,7 @@ mod tests {
                 let account = EngineAccounting::default().query();
                 let result = select(
                     &source,
+                    1000,
                     InstantWindow {
                         lookup_ms,
                         ..window()
@@ -375,8 +357,8 @@ mod tests {
                 let account = EngineAccounting::default().query();
                 let result = select(
                     &source,
+                    1000,
                     InstantWindow {
-                        first_lookup_ms: 1000,
                         lookup_ms: count as i64 * 1000,
                         lookback_ms: 5000,
                         delta_ms: 5000,
@@ -405,6 +387,7 @@ mod tests {
             assert!(matches!(
                 select(
                     &source,
+                    1000,
                     InstantWindow {
                         lookup_ms: 100_000_000,
                         data_bounds: TimeBounds {
