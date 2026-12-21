@@ -32,7 +32,7 @@ modules:
         method_description: |
           Netdata connects to the [GUI RPC](https://github.com/BOINC/boinc/wiki/GuiRpcProtocol) port of the BOINC client, by default `127.0.0.1:31416`, and keeps one connection open between collections. On every collection it sends one `get_results` request, which lists every task of the client. Netdata only reads: it sends no request that changes the client.
 
-          The client asks for its GUI RPC password only on a connection from another host. Netdata then sends the `password` option, once per connection.
+          The client asks for its GUI RPC password only on a connection from another host, which includes a connection to a container through a Docker port mapping. Netdata then authenticates with the `password` option, once per connection. It sends a hash of a one-time challenge of the client and the password, not the password itself.
       supported_platforms:
         include: []
         exclude: []
@@ -47,7 +47,7 @@ modules:
             - The `net_listeners` discoverer matches a process named `boinc` that listens on port 31416, and creates a job named `local` with the address that the process listens on. The rule is in `go.d/sd/net_listeners.conf`.
             - The `docker` discoverer matches containers of the `boinc/client` image, or of an image whose name ends in `/boinc`, and creates a job named `docker_` followed by the container name, with the address of the container. The rule is in `go.d/sd/docker.conf`.
 
-            Discovered jobs have no password. A client in a container asks for one unless its password is empty: for such a client, add a job with the password, as the examples show.
+            A `docker_` job connects to the container from another address, so the client in the container must allow GUI RPC connections from it, as Prerequisites shows. That client also asks for its password unless the password is empty, and discovered jobs have no password: for such a client, add a job with the password, as the examples show.
         limits:
           description: |
             - A failed collection leaves a gap in the charts, not a zero.
@@ -56,9 +56,9 @@ modules:
     setup:
       prerequisites:
         list:
-          - title: Allow GUI RPC connections from the Netdata host
+          - title: Allow GUI RPC connections from Netdata
             description: |
-              Needed only when Netdata runs on another host than the BOINC client. By default, the client accepts GUI RPC connections from its own host only, and refuses the others.
+              Needed when Netdata runs on another host than the BOINC client, or when the client runs in a container: a connection to a container comes from the Docker network, even through a port mapping on `127.0.0.1`. By default, the client accepts GUI RPC connections from its own host only, and refuses the others.
 
               :::caution
 
@@ -66,10 +66,10 @@ modules:
 
               :::
 
-              1. On the host of the client, allow the Netdata host in one of these ways:
+              1. Allow the address that Netdata connects from in one of these ways:
 
                  - Add the IP address or host name of the Netdata host, on a line of its own, to `remote_hosts.cfg` in the data directory of the client. The Debian package keeps it in `/etc/boinc-client/remote_hosts.cfg`.
-                 - Allow every host with `<allow_remote_gui_rpc>1</allow_remote_gui_rpc>` in the `<options>` section of `cc_config.xml`, or with the `--allow_remote_gui_rpc` command-line option.
+                 - Allow every host with `<allow_remote_gui_rpc>1</allow_remote_gui_rpc>` in the `<options>` section of `cc_config.xml`, or with the `--allow_remote_gui_rpc` command-line option. For the `boinc/client` Docker image, add that option to `BOINC_CMD_LINE_OPTIONS`.
 
               2. Set a GUI RPC password if the client has none. The Debian package installs an empty `/etc/boinc-client/gui_rpc_auth.cfg`: write the password into that file. Set the same password in the `password` option of the job.
 
@@ -99,7 +99,7 @@ modules:
               required: false
               group: Target
             - name: password
-              description: GUI RPC password of the BOINC client. Netdata sends it only when the client asks for it, which it does for connections from other hosts.
+              description: GUI RPC password of the BOINC client. Netdata uses it only when the client asks for it, which it does for connections from other hosts.
               default_value: ""
               required: false
               group: Auth
@@ -202,11 +202,15 @@ modules:
             cause: The `password` of the job is not the GUI RPC password of the client.
             fix: Set `password` to the content of `gui_rpc_auth.cfg` in the data directory of the client, or to the `BOINC_GUI_RPC_PASSWORD` of its container.
           - error: "get_results: read tcp `local address`->`host:port`: read: connection reset by peer"
-            cause: The client does not accept GUI RPC connections from the Netdata host. Its log shows `GUI RPC request from non-allowed address` with the address of the Netdata host.
-            fix: Add the Netdata host to `remote_hosts.cfg` of the client and restart the client, as Prerequisites shows.
+            cause: The client does not accept GUI RPC connections from the address that Netdata connects from. Its log shows `GUI RPC request from non-allowed address` with that address. For a client in a container, it is an address of the Docker network.
+            fix: Allow that address, as Prerequisites shows, and restart the client.
           - error: "get_results: the connection closed before a complete reply"
-            cause: The client does not accept GUI RPC connections from the Netdata host. Its log shows `GUI RPC request from non-allowed address` with the address of the Netdata host.
-            fix: Add the Netdata host to `remote_hosts.cfg` of the client and restart the client, as Prerequisites shows.
+            cause: |
+              One of these:
+
+              - The client restarted since the previous collection, which closed the connection that Netdata keeps. The next collection opens a new one, so the error does not repeat.
+              - The client does not accept GUI RPC connections from the address that Netdata connects from. Its log shows `GUI RPC request from non-allowed address` with that address. For a client in a container, it is an address of the Docker network.
+            fix: If the error repeats, allow that address, as Prerequisites shows, and restart the client.
           - error: "get_results: read tcp `local address`->`host:port`: i/o timeout"
             cause: The server at `address` accepted the connection, but did not answer within `timeout`. It is not a BOINC client, or it is overloaded.
             fix: Set `address` to the GUI RPC port of the client, usually 31416. If it is the client, raise `timeout`.

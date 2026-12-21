@@ -3,8 +3,10 @@
 package boinc
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"net"
 	"os"
 	"strings"
 	"testing"
@@ -283,6 +285,45 @@ func TestCollector_Reconnect(t *testing.T) {
 		"get_results", "disconnect",
 		"connect", "get_results", "auth1", "auth2", "get_results", "disconnect",
 	}, sock.calls)
+}
+
+func TestCollector_ReplyEndByteAfterLastLine(t *testing.T) {
+	reply := readFile(t, "testdata/get_results.xml")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	// The collector reads a reply up to its last line. The 0x03 that ends the reply can arrive after that line, so
+	// the server here sends it ahead of the next reply. It accepts one connection only: the collector keeps it.
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		requests := bufio.NewReader(conn)
+		var lateEndByte []byte
+		for {
+			if _, err := requests.ReadString('\x03'); err != nil {
+				return
+			}
+			if _, err := conn.Write(append(lateEndByte, reply...)); err != nil {
+				return
+			}
+			lateEndByte = []byte{'\x03'}
+		}
+	}()
+
+	c := New()
+	c.Address = ln.Addr().String()
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+
+	for range 3 {
+		got, err := collecttest.CollectScalarSeries(c)
+		require.NoError(t, err)
+		assert.Equal(t, 118.0, got["tasks_total"])
+	}
 }
 
 func TestCollector_Canceled(t *testing.T) {

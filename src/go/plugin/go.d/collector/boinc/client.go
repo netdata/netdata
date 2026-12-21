@@ -50,7 +50,7 @@ const (
 	replyStart = "<boinc_gui_rpc_reply>"
 	replyEnd   = "</boinc_gui_rpc_reply>"
 	// messageEnd follows every request and reply.
-	messageEnd = '\x03'
+	messageEnd = "\x03"
 )
 
 // errUnauthorized is the reply to a request that needs authentication, and to a wrong password.
@@ -126,12 +126,14 @@ func (c *boincClient) call(req *rpcRequest) (*rpcReply, error) {
 	if err != nil {
 		return nil, fmt.Errorf("encode request: %w", err)
 	}
-	body = append(body, messageEnd)
+	body = append(body, messageEnd...)
 
 	var buf bytes.Buffer
 	var complete bool
 	readLine := func(line []byte) (bool, error) {
-		s := strings.TrimSpace(string(line))
+		// Reading stops at the last line of a reply. When the messageEnd after that line arrives later, it starts
+		// the next reply on the connection.
+		s := strings.TrimSpace(strings.TrimPrefix(string(line), messageEnd))
 		if s == "" {
 			return true, nil
 		}

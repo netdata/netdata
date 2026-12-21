@@ -19,7 +19,7 @@
       },
       "password": {
         "title": "Password",
-        "description": "GUI RPC password of the BOINC client. Netdata sends it only when the client asks for it, which it does for connections from other hosts.",
+        "description": "GUI RPC password of the BOINC client. Netdata uses it only when the client asks for it, which it does for connections from other hosts.",
         "type": "string"
       },
       "update_every": {
@@ -143,7 +143,7 @@
       ]
     },
     "address": {
-      "ui:help": "The BOINC client listens on TCP port 31416 of `127.0.0.1` only, unless it allows GUI RPC from other hosts with `--allow_remote_gui_rpc` or a list of hosts in `remote_hosts.cfg`. To monitor it from another host, allow the Netdata host as the integration page shows.\n\nA client started with `--gui_rpc_unix_domain` listens on the Unix socket `boinc_socket` in its data directory instead, for example `/var/lib/boinc-client/boinc_socket`. The `netdata` user needs write permission on the socket."
+      "ui:help": "The BOINC client listens on TCP port 31416 of `127.0.0.1` only, unless it allows GUI RPC from other hosts with `--allow_remote_gui_rpc` or a list of hosts in `remote_hosts.cfg`. To monitor it from another host or in a container, allow Netdata as the integration page shows.\n\nA client started with `--gui_rpc_unix_domain` listens on the Unix socket `boinc_socket` in its data directory instead, for example `/var/lib/boinc-client/boinc_socket`. The `netdata` user needs write permission on the socket."
     },
     "timeout": {
       "ui:help": "Accepts decimals, for example `1.5`."
