@@ -17,13 +17,22 @@ modules:
         description: ""
       keywords:
         - boinc
-        - distributed
+        - boinc client
+        - berkeley open infrastructure for network computing
+        - volunteer computing
+        - distributed computing
+        - grid computing
+        - gui rpc
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors task counts for the Berkeley Open Infrastructure Networking Computing (BOINC) distributed computing client.
+          Monitor the tasks of a BOINC client: how many it holds, how many it has started, and where each one is between download, computing and upload.
+
+          BOINC (Berkeley Open Infrastructure for Network Computing) runs work for volunteer and grid computing projects. The charts show whether the client has work, whether it computes it, and when tasks end in a compute error or a failed upload.
         method_description: |
-          It communicates with BOINC using the [GUI RPC Protocol](https://github.com/BOINC/boinc/wiki/GuiRpcProtocol).
+          Netdata connects to the [GUI RPC](https://github.com/BOINC/boinc/wiki/GuiRpcProtocol) port of the BOINC client, by default `127.0.0.1:31416`, and keeps one connection open between collections. On every collection it sends one `get_results` request, which lists every task of the client. Netdata only reads: it sends no request that changes the client.
+
+          The client asks for its GUI RPC password only on a connection from another host. Netdata then sends the `password` option, once per connection.
       supported_platforms:
         include: []
         exclude: []
@@ -33,17 +42,40 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            By default, it detects BOINC client instances running on localhost that are listening on port 31416.
-            On startup, it tries to collect metrics from:
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates them automatically:
 
-            - http://127.0.0.1:31416
+            - The `net_listeners` discoverer matches a process named `boinc` that listens on port 31416, and creates a job named `local` with the address that the process listens on. The rule is in `go.d/sd/net_listeners.conf`.
+            - The `docker` discoverer matches containers of the `boinc/client` image, or of an image whose name ends in `/boinc`, and creates a job named `docker_` followed by the container name, with the address of the container. The rule is in `go.d/sd/docker.conf`.
+
+            Discovered jobs have no password. A client in a container asks for one unless its password is empty: for such a client, add a job with the password, as the examples show.
         limits:
-          description: ""
+          description: |
+            - A failed collection leaves a gap in the charts, not a zero.
         performance_impact:
           description: ""
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Allow GUI RPC connections from the Netdata host
+            description: |
+              Needed only when Netdata runs on another host than the BOINC client. By default, the client accepts GUI RPC connections from its own host only, and refuses the others.
+
+              :::caution
+
+              An allowed host that knows the GUI RPC password can control the client, and any allowed host can when the password is empty. Allow only the hosts you need, and set a password.
+
+              :::
+
+              1. On the host of the client, allow the Netdata host in one of these ways:
+
+                 - Add the IP address or host name of the Netdata host, on a line of its own, to `remote_hosts.cfg` in the data directory of the client. The Debian package keeps it in `/etc/boinc-client/remote_hosts.cfg`.
+                 - Allow every host with `<allow_remote_gui_rpc>1</allow_remote_gui_rpc>` in the `<options>` section of `cc_config.xml`, or with the `--allow_remote_gui_rpc` command-line option.
+
+              2. Set a GUI RPC password if the client has none. The Debian package installs an empty `/etc/boinc-client/gui_rpc_auth.cfg`: write the password into that file. Set the same password in the `password` option of the job.
+
+              3. Restart the client, for example with `sudo systemctl restart boinc-client`. Running tasks continue from their last checkpoint.
+
+              4. In the firewall of the client host, allow TCP port 31416 from the Netdata host only.
       configuration:
         file:
           name: go.d/boinc.conf
@@ -54,30 +86,49 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection frequency.
-              default_value: 1
-              required: false
-            - name: autodetection_retry
-              description: Recheck interval in seconds. Zero means no recheck will be scheduled.
-              default_value: 0
-              required: false
             - name: address
-              description: The IP address and port where the BOINC client listens for connections.
+              description: Address of the GUI RPC port of the BOINC client, as `host:port`, or the path of its Unix socket.
               default_value: 127.0.0.1:31416
               required: true
+              group: Target
+              detailed_description: |
+                A client started with `--gui_rpc_unix_domain` listens on the Unix socket `boinc_socket` in its data directory instead of a TCP port, for example `/var/lib/boinc-client/boinc_socket`. The `netdata` user needs write permission on the socket.
             - name: timeout
-              description: Connection, read, and write timeout duration in seconds. The timeout includes name resolution.
+              description: Connection and read/write timeout, in seconds.
               default_value: 1
               required: false
+              group: Target
             - name: password
-              description: The GUI RPC password for authentication.
+              description: GUI RPC password of the BOINC client. Netdata sends it only when the client asks for it, which it does for connections from other hosts.
               default_value: ""
               required: false
+              group: Auth
+              detailed_description: |
+                The password is the content of `gui_rpc_auth.cfg` in the data directory of the client, or the `BOINC_GUI_RPC_PASSWORD` of the `boinc/client` Docker image.
+
+                A connection through a Docker port mapping comes from the Docker network, so a client in a container asks for the password even when `address` is on `127.0.0.1`, unless the container uses the host network.
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set it if the BOINC client can start later than Netdata. Without retries, a job that cannot connect when Netdata starts stays off until you restart Netdata.
+            - name: vnode
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
+              default_value: ""
+              required: false
+              group: Virtual Node
             - name: ha
               description: "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group."
               default_value: ""
               required: false
+              group: Virtual Node
               detailed_description: |
                 A job is identified by the host and port of `address`.
         examples:
@@ -86,36 +137,98 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: A basic example configuration.
+              description: The BOINC client on the same host.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:31416
+            - name: Remote client
+              description: A BOINC client on another host, which must allow GUI RPC connections from the Netdata host. The password comes from an environment variable of Netdata.
+              config: |
+                jobs:
+                  - name: remote
+                    address: 192.0.2.10:31416
+                    password: ${env:BOINC_GUI_RPC_PASSWORD}
+            - name: Docker container
+              description: The `boinc/client` container with its GUI RPC port published on `127.0.0.1`. The connection comes from the Docker network, so the client must allow other hosts, as `--allow_remote_gui_rpc` in `BOINC_CMD_LINE_OPTIONS` does, and it asks for the `BOINC_GUI_RPC_PASSWORD` of the container.
+              config: |
+                jobs:
+                  - name: boinc_container
+                    address: 127.0.0.1:31416
+                    password: ${env:BOINC_GUI_RPC_PASSWORD}
             - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
-
-                Collecting metrics from local and remote instances.
+              description: BOINC clients on the local host and on a remote one. Job names must be unique.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:31416
 
                   - name: remote
-                    address: 203.0.113.0:31416
-                    password: somePassword
+                    address: 192.0.2.10:31416
+                    password: ${env:BOINC_GUI_RPC_PASSWORD}
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "config validation: address is not set"
+            cause: The job has an empty `address`.
+            fix: Set `address` to the host and port of the BOINC client, for example `127.0.0.1:31416`.
+          - error: "connect to the BOINC client: socket.Connect: dial tcp: address `host`: missing port in address"
+            cause: The `address` option has no port.
+            fix: Add the port, for example `127.0.0.1:31416`.
+          - error: "connect to the BOINC client: socket.Connect: dial tcp: lookup `host` on `dns-server`: no such host"
+            cause: The Netdata host cannot resolve the host name in `address`.
+            fix: Correct the host name, or use the IP address.
+          - error: "connect to the BOINC client: socket.Connect: dial tcp `host:port`: connect: connection refused"
+            cause: |
+              Nothing listens on that port of the host. Usually one of these:
+
+              - The BOINC client does not run, or listens on another port.
+              - The client runs on another host and accepts GUI RPC connections from its own host only, which is its default.
+            fix: Start the client, set `address` to the port it listens on, usually 31416, or allow GUI RPC connections from the Netdata host as Prerequisites shows.
+          - error: "connect to the BOINC client: socket.Connect: dial tcp `host:port`: i/o timeout"
+            cause: The host did not answer within `timeout`. A firewall drops the connection, or the host is down.
+            fix: Allow TCP port 31416 from the Netdata host in the firewall of the client host, and check that the host is up.
+          - error: "connect to the BOINC client: socket.Connect: dial unix `path`: connect: no such file or directory"
+            cause: No Unix socket exists at the path in `address`. The client does not run, or does not use a Unix socket.
+            fix: Set `address` to the socket in the data directory of the client, or to its TCP port, usually `127.0.0.1:31416`.
+          - error: "connect to the BOINC client: socket.Connect: dial unix `path`: connect: permission denied"
+            cause: The `netdata` user may not use the Unix socket in `address`, or a directory on its path.
+            fix: Give the `netdata` user write permission on the socket and access to its directories, or use the TCP port of the client.
+          - error: the BOINC client requires a GUI RPC password, and none is set
+            when: The job connects from another host, or through a Docker port mapping.
+            cause: The client asks for its GUI RPC password, and the job has no `password`. Jobs that service discovery creates have none.
+            fix: Set `password` to the GUI RPC password of the client, preferably through a secret reference such as `${env:BOINC_GUI_RPC_PASSWORD}`.
+          - error: the BOINC client rejected the GUI RPC password
+            cause: The `password` of the job is not the GUI RPC password of the client.
+            fix: Set `password` to the content of `gui_rpc_auth.cfg` in the data directory of the client, or to the `BOINC_GUI_RPC_PASSWORD` of its container.
+          - error: "get_results: read tcp `local address`->`host:port`: read: connection reset by peer"
+            cause: The client does not accept GUI RPC connections from the Netdata host. Its log shows `GUI RPC request from non-allowed address` with the address of the Netdata host.
+            fix: Add the Netdata host to `remote_hosts.cfg` of the client and restart the client, as Prerequisites shows.
+          - error: "get_results: the connection closed before a complete reply"
+            cause: The client does not accept GUI RPC connections from the Netdata host. Its log shows `GUI RPC request from non-allowed address` with the address of the Netdata host.
+            fix: Add the Netdata host to `remote_hosts.cfg` of the client and restart the client, as Prerequisites shows.
+          - error: "get_results: read tcp `local address`->`host:port`: i/o timeout"
+            cause: The server at `address` accepted the connection, but did not answer within `timeout`. It is not a BOINC client, or it is overloaded.
+            fix: Set `address` to the GUI RPC port of the client, usually 31416. If it is the client, raise `timeout`.
+          - error: "get_results: unexpected reply: `reply`"
+            cause: The server at `address` is not a BOINC client. An SSH server, for example, answers with its version, such as `SSH-2.0-OpenSSH_10.0p2`.
+            fix: Set `address` to the GUI RPC port of the client, usually 31416.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: The job failed, and it takes its `password` from a secret reference such as `${env:BOINC_GUI_RPC_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret. A missing or rejected password still shows its own message.
+            fix: |
+              To see the full message, copy the job under another name without `password`, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
+
+              If the copy fails only with `the BOINC client requires a GUI RPC password, and none is set`, Netdata reaches the client, and the password is the problem.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        A task is a unit of work that the client has downloaded to compute for one of its projects. An active task is a task that the client has started and that has not finished yet: it runs, is preempted, or is suspended.
       availability: []
       scopes:
         - name: global
-          description: "These metrics refer to the entire monitored application."
+          description: The BOINC client.
           labels: []
           metrics:
             - name: boinc.tasks

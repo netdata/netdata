@@ -10,26 +10,21 @@ import (
 )
 
 func TestArtifacts(t *testing.T) {
-	c := New()
-	template := c.ChartTemplateYAML()
 	metadata := readFile(t, "metadata.yaml")
 	alerts := readFile(t, "../../../../../health/health.d/boinc.conf")
-
-	collecttest.AssertChartTemplateSchema(t, template)
-	collecttest.NewChartEngine(t, c)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, template, nil)
-	collecttest.AssertHealthAlertsTargetChartTemplate(t, alerts, template)
+	collecttest.AssertChartTemplateSchema(t, chartTemplateYAML)
+	collecttest.NewChartEngine(t, New())
+	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, chartTemplateYAML, nil)
+	collecttest.AssertHealthAlertsTargetChartTemplate(t, alerts, chartTemplateYAML)
 	collecttest.AssertHealthAlertsMatchMetadataWith(t, alerts, metadata, collecttest.HealthAlertsCheck{
-		ChartTemplate: template,
+		ChartTemplate: chartTemplateYAML,
 	})
+	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
+		collecttest.ConfigSchemaCheck{
+			Defaults: true,
+		})
 }
 
 func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
-	// The form enables retries by default. File jobs opt in.
-	collecttest.AssertConfigSchemaDefaults(
-		t,
-		collectorapi.DefaultRegistry["boinc"],
-		New().Config,
-		"autodetection_retry",
-	)
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["boinc"], New().Config)
 }

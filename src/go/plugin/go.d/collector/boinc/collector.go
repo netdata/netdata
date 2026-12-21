@@ -5,7 +5,7 @@ package boinc
 import (
 	"context"
 	_ "embed"
-	"errors"
+	"fmt"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/logger"
@@ -36,18 +36,9 @@ func New() *Collector {
 			Timeout: confopt.Duration(time.Second),
 		},
 		store:   store,
-		metrics: newTaskMetrics(store),
+		metrics: newTaskMetrics(store.Write().SnapshotMeter("")),
 		newConn: newBoincConn,
 	}
-}
-
-type Config struct {
-	Vnode              string           `yaml:"vnode,omitempty" json:"vnode"`
-	UpdateEvery        int              `yaml:"update_every,omitempty" json:"update_every"`
-	AutoDetectionRetry int              `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	Address            string           `yaml:"address" json:"address"`
-	Timeout            confopt.Duration `yaml:"timeout" json:"timeout"`
-	Password           string           `yaml:"password" json:"password"`
 }
 
 type Collector struct {
@@ -58,7 +49,7 @@ type Collector struct {
 	metrics taskMetrics
 
 	newConn func(Config, *logger.Logger) boincConn
-	conn    boincConn
+	conn    boincConn // nil while disconnected
 }
 
 func (c *Collector) Configuration() any {
@@ -74,30 +65,21 @@ func (c *Collector) ChartTemplateYAML() string {
 }
 
 func (c *Collector) Init(context.Context) error {
-	if c.Address == "" {
-		return errors.New("config: 'address' not set")
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
 	}
-
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.readResults(ctx)
+	_, err := c.queryResults(ctx)
 	return err
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	results, err := c.readResults(ctx)
-	if err != nil {
-		return err
-	}
-	c.metrics.observe(results)
-	return nil
+	return c.collect(ctx)
 }
 
 func (c *Collector) Cleanup(context.Context) {
-	if c.conn != nil {
-		c.conn.disconnect()
-		c.conn = nil
-	}
+	c.disconnect()
 }
