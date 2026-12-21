@@ -4,6 +4,19 @@
 #include <unistd.h>
 #include <stdbool.h>
 #include <errno.h>
+#include <limits.h>
+#include <sys/stat.h>
+#if defined(__linux__)
+#include <sys/vfs.h>
+#define NDSUDO_FUSE_SUPER_MAGIC 0x65735546UL
+#elif defined(__APPLE__) || defined(__FreeBSD__)
+#include <sys/param.h>
+#include <sys/mount.h>
+#endif
+#if defined(__APPLE__) || defined(__FreeBSD__)
+#include <sys/types.h>
+#include <sys/acl.h>
+#endif
 #include "exec-signals.h"
 #include "ndsudo-supervisor.h"
 
@@ -520,6 +533,206 @@ bool check_positive_integer_argument(const char *cmd, int argc, char **argv, con
     return false;
 }
 
+// The index of the value of the first occurrence of variable, or -1.
+static int find_variable_index(const char *variable, int argc, char **argv) {
+    for (int i = 1; i < argc - 1; i++) {
+        if (strcmp(argv[i], variable) == 0)
+            return i + 1;
+    }
+
+    return -1;
+}
+
+// realpath() with the caller's identity, so the caller learns nothing about paths it cannot resolve
+// itself. Runs before setuid(0): the installed setuid binary has euid 0 and the caller's real uid.
+static char *realpath_as_caller(const char *path, char *resolved) {
+    uid_t euid = geteuid();
+    bool drop = euid != getuid();
+
+    if (drop && seteuid(getuid()) != 0)
+        return NULL;
+
+    char *ret = realpath(path, resolved);
+    int saved_errno = errno;
+
+    if (drop && seteuid(euid) != 0)
+        return NULL;
+
+    errno = saved_errno;
+    return ret;
+}
+
+#ifdef __APPLE__
+// On macOS, access(W_OK) on a directory does not cover every right that lets a user remove, rename or
+// replace its entries (delete rights, ACL changes), so a component with an extended ACL is not trusted.
+// Any ACL object counts, empty or not. The caller has just lstat()ed path, so ENOENT means no ACL.
+static bool path_has_extended_acl(const char *path, bool *has_acl) {
+    acl_t acl = acl_get_link_np(path, ACL_TYPE_EXTENDED);
+    if (acl) {
+        acl_free(acl);
+        *has_acl = true;
+        return true;
+    }
+
+    if (errno != ENOENT)
+        return false;
+
+    *has_acl = false;
+    return true;
+}
+#endif
+
+#ifdef __FreeBSD__
+// On FreeBSD, an NFSv4 ACL (ZFS, or UFS with nfsv4acls) can let a user change the ACL, and so gain write
+// access, while access(W_OK) is denied. A trivial ACL only mirrors the mode bits, which never give that to a
+// non-owner, so a component with a non-trivial NFSv4 ACL is not trusted. POSIX.1e ACLs can be changed only
+// by the owner, which is checked already.
+static bool path_has_extended_acl(const char *path, bool *has_acl) {
+    errno = 0;
+    long nfs4 = lpathconf(path, _PC_ACL_NFS4);
+    if (nfs4 < 0 && errno != 0 && errno != EINVAL)
+        return false;
+
+    if (nfs4 <= 0) {
+        *has_acl = false;
+        return true;
+    }
+
+    acl_t acl = acl_get_link_np(path, ACL_TYPE_NFS4);
+    if (!acl)
+        return false;
+
+    int trivial = 0;
+    int rc = acl_is_trivial_np(acl, &trivial);
+    acl_free(acl);
+    if (rc != 0)
+        return false;
+
+    *has_acl = !trivial;
+    return true;
+}
+#endif
+
+#if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)
+// On FUSE, ownership and permissions are reported by its daemon, so they are not trusted.
+static bool path_is_on_fuse(const char *path, bool *on_fuse) {
+    struct statfs sfs;
+    if (statfs(path, &sfs) != 0)
+        return false;
+
+#if defined(__linux__)
+    *on_fuse = ((unsigned long)sfs.f_type == NDSUDO_FUSE_SUPER_MAGIC);
+#else
+    *on_fuse = (strstr(sfs.f_fstypename, "fuse") != NULL);
+#endif
+    return true;
+}
+#endif
+
+// NULL when the caller cannot change dir (a canonical absolute path) or any of its parents: each one is
+// a directory that the caller does not own and cannot write, on a filesystem whose ownership is trusted,
+// and each parent is searchable by the caller.
+// Otherwise the reason, with *bad_len set to the length of the prefix of dir it applies to.
+// Checked from "/" down, so no entry on the path can be replaced after its parent was checked.
+// access() uses the real ids, which are still the caller's (this runs before setuid(0)).
+static const char *untrusted_directory_reason(const char *dir, size_t *bad_len) {
+    char component[PATH_MAX];
+    uid_t ruid = getuid();
+    size_t len = strlen(dir);
+    size_t end = 1;
+
+    while (true) {
+        memcpy(component, dir, end);
+        component[end] = '\0';
+        *bad_len = end;
+        bool last = (end >= len);
+
+        struct stat st;
+        if (lstat(component, &st) != 0 || !S_ISDIR(st.st_mode))
+            return "is not a directory";
+
+        // a root caller gains nothing from ndsudo
+        if (ruid != 0) {
+            if (st.st_uid == ruid)
+                return "is owned by the calling user";
+
+            if (access(component, W_OK) == 0 || (errno != EACCES && errno != EROFS))
+                return "is writable by the calling user";
+
+            if (!last && access(component, X_OK) != 0)
+                return "is not searchable by the calling user";
+
+            // not on Windows (MSYS2): ndsudo is not setuid there, so the caller gains nothing
+#if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)
+            bool on_fuse;
+            if (!path_is_on_fuse(component, &on_fuse))
+                return "has an unknown filesystem type";
+            if (on_fuse)
+                return "is on an untrusted filesystem type";
+#endif
+
+#if defined(__APPLE__) || defined(__FreeBSD__)
+            bool has_acl;
+            if (!path_has_extended_acl(component, &has_acl) || has_acl)
+                return "has an access control list";
+#endif
+        }
+
+        if (last)
+            return NULL;
+
+        const char *next = strchr(dir + end + 1, '/');
+        end = next ? (size_t)(next - dir) : len;
+    }
+}
+
+// varnishstat -n takes an instance name, which varnish looks up in its own state directory, or the path
+// of the instance's working directory. varnishstat runs as root and trusts the contents of that directory:
+// - a name must not contain '/' and must not be "." or "..": varnish appends it to its state directory
+//   without normalizing it, so "../x" would leave that directory;
+// - a path must be absolute; it is resolved with the caller's identity, accepted only when the caller can
+//   change neither it nor any of its parents, and varnishstat gets the resolved path.
+static bool check_varnishstat_instance_name(const char *cmd, int argc, char **argv, char *err, size_t err_size) {
+    static char resolved[PATH_MAX];
+
+    int i = find_variable_index("--instanceName", argc, argv);
+    if (i < 0)
+        return true; // reported as missing when the parameters are bound
+
+    const char *value = argv[i];
+    if (!strchr(value, '/')) {
+        if (strcmp(value, ".") == 0 || strcmp(value, "..") == 0) {
+            snprintf(err, err_size, "%s: --instanceName must not be '.' or '..'", cmd);
+            return false;
+        }
+        return true;
+    }
+
+    if (value[0] != '/') {
+        snprintf(err, err_size, "%s: --instanceName must be an instance name without '/' or an absolute path", cmd);
+        return false;
+    }
+
+    if (!realpath_as_caller(value, resolved)) {
+        snprintf(err, err_size, "%s: --instanceName cannot be resolved: %s (from '%s')", cmd, strerror(errno), value);
+        return false;
+    }
+
+    size_t bad_len;
+    const char *reason = untrusted_directory_reason(resolved, &bad_len);
+    if (reason) {
+        // show at most the end of the directory, so that the reason always fits in err
+        const size_t shown_max = 256;
+        size_t skip = (bad_len > shown_max) ? bad_len - shown_max : 0;
+        snprintf(err, err_size, "%s: --instanceName is not trusted: '%s%.*s' %s (from '%s')",
+                 cmd, skip ? "..." : "", (int)(bad_len - skip), resolved + skip, reason, value);
+        return false;
+    }
+
+    argv[i] = resolved;
+    return true;
+}
+
 // Upper bound for powermetrics sample intervals accepted by the setuid helper,
 // to keep privileged powermetrics invocations bounded when ndsudo is invoked directly.
 #define NDSUDO_POWERMETRICS_INTERVAL_MS_MAX 60000UL
@@ -537,14 +750,16 @@ bool check_command_specific_params(const char *cmd, int argc, char **argv, char 
         strcmp(cmd, "powermetrics-thermal-loop") == 0)
         return check_positive_integer_argument(cmd, argc, argv, "--sampleIntervalMs", NDSUDO_POWERMETRICS_INTERVAL_MS_MAX, err, err_size);
 
+    if (strcmp(cmd, "varnishstat-stats") == 0)
+        return check_varnishstat_instance_name(cmd, argc, argv, err, err_size);
+
     return true;
 }
 
 char *find_variable_in_argv(const char *variable, int argc, char **argv, char *err, size_t err_size) {
-    for (int i = 1; i < argc - 1; i++) {
-        if (strcmp(argv[i], variable) == 0)
-            return strdup(argv[i + 1]);
-    }
+    int i = find_variable_index(variable, argc, argv);
+    if (i >= 0)
+        return strdup(argv[i]);
 
     snprintf(err, err_size, "variable '%s' is required, but was not provided in the command line parameters", variable);
 
@@ -673,6 +888,11 @@ void show_help() {
     fprintf(stdout, "\n");
     fprintf(stdout, "VALUE can include letters, digits, spaces, underscores, hyphens, slashes, periods, commas, colons, and equals signs.\n");
     fprintf(stdout, "VALUE must not start with '-', unless the command lists the variable under \"May start with '-'\".\n");
+    fprintf(stdout, "For varnishstat-stats, --instanceName is an instance name without '/' (not '.' or '..'), or an absolute path to\n"
+                    "a directory that neither it nor any of its parents is owned by or writable by the calling user, whose parents\n"
+                    "are searchable by the calling user (on macOS, none of them may have an access control list; on FreeBSD,\n"
+                    "none may have an NFSv4 access control list beyond the permission bits). The resolved path is passed to\n"
+                    "varnishstat.\n");
 #ifdef __APPLE__
     fprintf(stdout, "For smartctl-json-device-info and smartctl-json-sat-probe, --deviceName also accepts @, (, and ) in IOService:/ paths up to 511 bytes.\n");
 #endif
