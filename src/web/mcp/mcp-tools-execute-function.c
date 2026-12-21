@@ -2648,7 +2648,7 @@ MCP_RETURN_CODE mcp_tool_execute_function_execute(MCP_CLIENT *mcpc, struct json_
 
     // Get function registry entry
     CLEAN_BUFFER *registry_error = buffer_create(0, NULL);
-    MCP_FUNCTION_REGISTRY_ENTRY *registry_entry = mcp_functions_registry_get(data.request.host, data.request.function, registry_error);
+    MCP_FUNCTION_REGISTRY_ENTRY *registry_entry = mcp_functions_registry_get(data.request.host, data.request.function, data.request.auth, registry_error);
     
     if (!registry_entry) {
         buffer_sprintf(mcpc->error, "Failed to get function info: %s", buffer_tostring(registry_error));

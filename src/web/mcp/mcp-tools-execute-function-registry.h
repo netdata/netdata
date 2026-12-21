@@ -74,11 +74,15 @@ void mcp_functions_registry_init(void);
 // Cleanup the functions registry
 void mcp_functions_registry_cleanup(void);
 
+// The longest function name (with its arguments) accepted by mcp_functions_registry_get()
+#define MCP_FUNCTION_NAME_MAX 250
+
 // Get a registry entry for a function (read-locked)
-// This will fetch info if the entry doesn't exist or has expired
+// This will fetch info if the entry doesn't exist or has expired, running "<function> info" with the caller's auth
+// Entries are kept per node, caller access and function name
 // The returned entry is read-locked and MUST be released with mcp_functions_registry_release()
 // Returns NULL on error (with error details in the error buffer)
-MCP_FUNCTION_REGISTRY_ENTRY *mcp_functions_registry_get(RRDHOST *host, const char *function_name, BUFFER *error);
+MCP_FUNCTION_REGISTRY_ENTRY *mcp_functions_registry_get(RRDHOST *host, const char *function_name, USER_AUTH *auth, BUFFER *error);
 
 // Release a registry entry (unlocks the read lock)
 // MUST be called after mcp_functions_registry_get() as soon as possible

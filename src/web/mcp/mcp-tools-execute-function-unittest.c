@@ -10,8 +10,9 @@
 // An anonymous MCP execute_function caller could obtain protected function
 // metadata (systemd-journal __logs_sources option names, file counts, sizes,
 // coverage windows, timestamps) that the normal /api/v3/function path denies.
-// The metadata is produced by mcp_functions_registry_get() -> "<fn> info", run
-// with HTTP_ACCESS_ALL — so before the fix it ignored the caller's real access.
+// The metadata is produced by mcp_functions_registry_get() -> "<fn> info", which
+// then ran with HTTP_ACCESS_ALL and ignored the caller's real access (it now runs
+// with the caller's access, see MCP_UT_PROBE_FN below).
 //
 // The fix authorizes the caller (nrpc_method_authorize) in
 // mcp_tool_execute_function_execute() BEFORE that metadata path runs.
@@ -33,7 +34,7 @@ static int mcp_ut_info_calls = 0;
 
 // Inline execute callback. Returns a systemd-journal-like "info" schema whose
 // required parameter carries option metadata (the sensitive part). Reaching
-// here means the function actually ran under elevated privileges.
+// here means the metadata path ran.
 static int mcp_ut_protected_cb(BUFFER *wb, const char *function __maybe_unused,
                                BUFFER *payload __maybe_unused, const char *source __maybe_unused) {
     mcp_ut_info_calls++;
@@ -89,6 +90,153 @@ static struct json_object *mcp_ut_params(const char *node, const char *function)
     json_object_object_add(p, "node", json_object_new_string(node));
     json_object_object_add(p, "function", json_object_new_string(function));
     return p;
+}
+
+// ----------------------------------------------------------------------------
+// The "<fn> info" metadata call runs with the caller's identity: the function
+// text comes from the caller and a handler may act on extra words in it.
+// MCP_UT_PROBE_FN is open to anonymous callers and records the source of
+// every "info" call it receives.
+
+#define MCP_UT_PROBE_FN "unittest-mcp-probe"
+
+static int mcp_ut_probe_info_calls = 0;
+static const char *mcp_ut_probe_caller_function = "";
+static char mcp_ut_probe_source[1024];
+static char mcp_ut_probe_function[512];
+
+// counts every call whose text is not exactly what the caller asked to run: the metadata calls
+static int mcp_ut_probe_cb(BUFFER *wb, const char *function,
+                           BUFFER *payload __maybe_unused, const char *source) {
+    if (strcmp(function, mcp_ut_probe_caller_function) != 0) {
+        mcp_ut_probe_info_calls++;
+        strncpyz(mcp_ut_probe_source, source ? source : "", sizeof(mcp_ut_probe_source) - 1);
+        strncpyz(mcp_ut_probe_function, function, sizeof(mcp_ut_probe_function) - 1);
+    }
+
+    buffer_flush(wb);
+    wb->content_type = CT_APPLICATION_JSON;
+    buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_MINIFY);
+    buffer_json_member_add_uint64(wb, "v", 3);
+    buffer_json_member_add_uint64(wb, "status", HTTP_RESP_OK);
+    buffer_json_member_add_string(wb, "type", "table");
+    buffer_json_member_add_string(wb, "help", "unittest probe function");
+    buffer_json_finalize(wb);
+    return HTTP_RESP_OK;
+}
+
+// run execute_function as a caller with the given access; returns the number of metadata calls it caused
+static int mcp_ut_probe_run(const char *node, const char *function, HTTP_ACCESS access) {
+    MCP_CLIENT *mcpc = mcp_create_client(MCP_TRANSPORT_HTTP, NULL);
+    USER_AUTH auth;
+    memset(&auth, 0, sizeof(auth));
+    auth.access = access;
+    mcpc->user_auth = &auth;
+
+    struct json_object *params = mcp_ut_params(node, function);
+
+    int before = mcp_ut_probe_info_calls;
+    mcp_ut_probe_caller_function = function;
+    mcp_ut_probe_source[0] = '\0';
+    mcp_ut_probe_function[0] = '\0';
+    (void) mcp_tool_execute_function_execute(mcpc, params, 0);
+
+    mcp_ut_probe_caller_function = "";
+    json_object_put(params);
+    mcp_free_client(mcpc);
+    return mcp_ut_probe_info_calls - before;
+}
+
+static int mcp_ut_probe_cases(RRDHOST *host) {
+    int errors = 0;
+    const char *node = rrdhost_hostname(host);
+
+    nrpc_method_register_builtin(&(struct nrpc_builtin_desc) {
+        .owner = rrdhost_nrpc_owner(host),
+        .name = MCP_UT_PROBE_FN,
+        .help = "unittest probe function",
+        .tags = "top",
+        .timeout_s = 10,
+        .priority = 0,
+        .version = 3,
+        .access = HTTP_ACCESS_ANONYMOUS_DATA,
+        .handler = mcp_ut_probe_cb,
+    });
+
+    const HTTP_ACCESS anon = HTTP_ACCESS_ANONYMOUS_DATA;
+    char anon_permissions[64], all_permissions[64];
+    snprintfz(anon_permissions, sizeof(anon_permissions), ",permissions=" HTTP_ACCESS_FORMAT ",", (HTTP_ACCESS_FORMAT_CAST)anon);
+    snprintfz(all_permissions, sizeof(all_permissions), ",permissions=" HTTP_ACCESS_FORMAT ",", (HTTP_ACCESS_FORMAT_CAST)HTTP_ACCESS_ALL);
+
+    // ---- CASE 3: an anonymous caller's info call carries the caller's access, never more.
+    {
+        int calls = mcp_ut_probe_run(node, MCP_UT_PROBE_FN " act", anon);
+        if (calls != 1) {
+            fprintf(stderr, "  FAILED: anonymous caller: %d info call(s), expected 1\n", calls);
+            errors++;
+        }
+        else if (strcmp(mcp_ut_probe_function, MCP_UT_PROBE_FN " act info") != 0) {
+            fprintf(stderr, "  FAILED: anonymous caller: info call was '%s'\n", mcp_ut_probe_function);
+            errors++;
+        }
+        else if (!strstr(mcp_ut_probe_source, anon_permissions) || strstr(mcp_ut_probe_source, "role=god")) {
+            fprintf(stderr, "  FAILED: anonymous caller: info call ran as '%s', expected the caller's access\n",
+                    mcp_ut_probe_source);
+            errors++;
+        }
+        else
+            fprintf(stderr, "  OK: anonymous caller's info call ran with the caller's access (%s)\n", mcp_ut_probe_source);
+    }
+
+    // ---- CASE 4: info responses are kept per caller access, and reused for the same access.
+    {
+        int calls = mcp_ut_probe_run(node, MCP_UT_PROBE_FN " act", HTTP_ACCESS_ALL);
+        if (calls != 1 || !strstr(mcp_ut_probe_source, all_permissions)) {
+            fprintf(stderr, "  FAILED: full-access caller after anonymous: %d info call(s), source '%s' "
+                            "(expected its own info call)\n", calls, mcp_ut_probe_source);
+            errors++;
+        }
+        else
+            fprintf(stderr, "  OK: full-access caller got its own info call\n");
+
+        calls = mcp_ut_probe_run(node, MCP_UT_PROBE_FN " act", anon);
+        if (calls != 0) {
+            fprintf(stderr, "  FAILED: repeated anonymous caller: %d info call(s), expected the cached entry\n", calls);
+            errors++;
+        }
+        else
+            fprintf(stderr, "  OK: repeated anonymous caller reused its cached entry\n");
+    }
+
+    // ---- CASE 5: a function name whose " info" suffix would not fit is refused, never cut.
+    {
+        char name[MCP_FUNCTION_NAME_MAX + 2];
+        size_t prefix = strlen(MCP_UT_PROBE_FN " ");
+        memcpy(name, MCP_UT_PROBE_FN " ", prefix);
+
+        memset(&name[prefix], 'x', MCP_FUNCTION_NAME_MAX - prefix);
+        name[MCP_FUNCTION_NAME_MAX] = '\0';
+        int calls = mcp_ut_probe_run(node, name, anon);
+        if (calls != 1) {
+            fprintf(stderr, "  FAILED: %d-character name: %d info call(s), expected 1\n", MCP_FUNCTION_NAME_MAX, calls);
+            errors++;
+        }
+        else
+            fprintf(stderr, "  OK: %d-character name accepted\n", MCP_FUNCTION_NAME_MAX);
+
+        name[MCP_FUNCTION_NAME_MAX] = 'x';
+        name[MCP_FUNCTION_NAME_MAX + 1] = '\0';
+        calls = mcp_ut_probe_run(node, name, anon);
+        if (calls != 0) {
+            fprintf(stderr, "  FAILED: %d-character name: %d info call(s), expected a refusal\n", MCP_FUNCTION_NAME_MAX + 1, calls);
+            errors++;
+        }
+        else
+            fprintf(stderr, "  OK: %d-character name refused\n", MCP_FUNCTION_NAME_MAX + 1);
+    }
+
+    nrpc_method_unregister(rrdhost_nrpc_owner(host), MCP_UT_PROBE_FN, NRPC_SOURCE_DAEMON);
+    return errors;
 }
 
 int mcp_execute_function_access_unittest(void) {
@@ -191,6 +339,8 @@ int mcp_execute_function_access_unittest(void) {
         json_object_put(params);
         mcp_free_client(mcpc);
     }
+
+    errors += mcp_ut_probe_cases(host);
 
     nrpc_method_unregister(rrdhost_nrpc_owner(host), MCP_UT_FN, NRPC_SOURCE_DAEMON);
     mcp_functions_registry_cleanup();

@@ -303,27 +303,21 @@ static int parse_function_info(struct json_object *json_obj, MCP_FUNCTION_REGIST
 }
 
 // Fetch function info from the node (private function)
-static MCP_FUNCTION_REGISTRY_ENTRY *mcp_function_get_info(RRDHOST *host, const char *function_name, BUFFER *error) {
-    if (!host || !function_name) {
-        buffer_strcat(error, "Invalid host or function name");
+// The "<function> info" call runs with the caller's identity: function_name is the caller's text, and a handler
+// may act on extra words in it, so the call must never hold more access than the caller.
+static MCP_FUNCTION_REGISTRY_ENTRY *mcp_function_get_info(RRDHOST *host, const char *function_name, USER_AUTH *auth, BUFFER *error) {
+    if (!host || !function_name || !auth) {
+        buffer_strcat(error, "Invalid host, function name or caller");
         return NULL;
     }
     
     // Prepare the info request
-    char info_function[256];
+    char info_function[MCP_FUNCTION_NAME_MAX + sizeof(" info")];
     snprintfz(info_function, sizeof(info_function), "%s info", function_name);
-
-    USER_AUTH auth = {
-        .user_role = HTTP_USER_ROLE_ADMIN,
-        .access = HTTP_ACCESS_ALL,
-        .method = USER_AUTH_METHOD_GOD,
-        .client_ip = "mcp-info",
-        .client_name = "mcp-tools-execute-function-registry",
-    };
 
     // Create a source buffer from user_auth
     CLEAN_BUFFER *source = buffer_create(0, NULL);
-    user_auth_to_source_buffer(&auth, source);
+    user_auth_to_source_buffer(auth, source);
     buffer_strcat(source, ",modelcontextprotocol");
 
     // Call the function with info parameter
@@ -333,14 +327,14 @@ static MCP_FUNCTION_REGISTRY_ENTRY *mcp_function_get_info(RRDHOST *host, const c
         .result_wb = response,
         .cmd = info_function,
         .source = buffer_tostring(source),
-        .user_access = auth.access,
+        .user_access = auth->access,
         .timeout_s = 10,
         .wait = true,
         .allow_restricted = false,
     });
     
     if (code != HTTP_RESP_OK) {
-        buffer_sprintf(error, "Failed to get function info: HTTP %d", code);
+        buffer_sprintf(error, "HTTP %d", code);
         buffer_free(response);
         return NULL;
     }
@@ -379,22 +373,34 @@ static MCP_FUNCTION_REGISTRY_ENTRY *mcp_function_get_info(RRDHOST *host, const c
     return entry;
 }
 
-// Create a dictionary key from host and function name
-static void create_registry_key(BUFFER *key_buffer, RRDHOST *host, const char *function_name) {
+// Create a dictionary key from host, caller access and function name.
+// The info response may depend on the caller's access, so entries are never shared between access levels.
+static void create_registry_key(BUFFER *key_buffer, RRDHOST *host, HTTP_ACCESS access, const char *function_name) {
     buffer_flush(key_buffer);
-    buffer_sprintf(key_buffer, "%s|%s", rrdhost_hostname(host), function_name);
+    buffer_sprintf(key_buffer, "%s|" HTTP_ACCESS_FORMAT "|%s",
+                   host->machine_guid, (HTTP_ACCESS_FORMAT_CAST)access, function_name);
 }
 
 // Get a registry entry for a function
-MCP_FUNCTION_REGISTRY_ENTRY *mcp_functions_registry_get(RRDHOST *host, const char *function_name, BUFFER *error) {
+MCP_FUNCTION_REGISTRY_ENTRY *mcp_functions_registry_get(RRDHOST *host, const char *function_name, USER_AUTH *auth, BUFFER *error) {
     if (!functions_registry) {
         buffer_strcat(error, "Functions registry not initialized");
+        return NULL;
+    }
+
+    if (!host || !function_name || !auth) {
+        buffer_strcat(error, "Invalid host, function name or caller");
+        return NULL;
+    }
+
+    if (strlen(function_name) > MCP_FUNCTION_NAME_MAX) {
+        buffer_sprintf(error, "Function name is longer than %d characters", MCP_FUNCTION_NAME_MAX);
         return NULL;
     }
     
     // Create a dictionary key
     CLEAN_BUFFER *key = buffer_create(0, NULL);
-    create_registry_key(key, host, function_name);
+    create_registry_key(key, host, auth->access, function_name);
     const char *key_str = buffer_tostring(key);
     
     time_t now = now_realtime_sec();
@@ -416,7 +422,7 @@ MCP_FUNCTION_REGISTRY_ENTRY *mcp_functions_registry_get(RRDHOST *host, const cha
     }
 
     if(!entry) {
-        MCP_FUNCTION_REGISTRY_ENTRY *new_info = mcp_function_get_info(host, function_name, error);
+        MCP_FUNCTION_REGISTRY_ENTRY *new_info = mcp_function_get_info(host, function_name, auth, error);
         if(new_info) {
             entry = dictionary_set(functions_registry, key_str, new_info, sizeof(MCP_FUNCTION_REGISTRY_ENTRY));
             freez(new_info);
