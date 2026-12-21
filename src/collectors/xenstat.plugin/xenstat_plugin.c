@@ -164,7 +164,7 @@ static inline struct domain_metrics *domain_metrics_get(const char *uuid, uint32
     return d;
 }
 
-static struct domain_metrics *domain_metrics_free(struct domain_metrics *d) {
+static void domain_metrics_free(struct domain_metrics *d) {
     struct domain_metrics *cur = NULL, *last = NULL;
     struct vcpu_metrics *vcpu, *vcpu_f;
     struct vbd_metrics *vbd, *vbd_f;
@@ -178,13 +178,13 @@ static struct domain_metrics *domain_metrics_free(struct domain_metrics *d) {
 
     if(unlikely(!cur)) {
         netdata_log_error("XENSTAT: failed to free domain metrics.");
-        return NULL;
+        return;
     }
 
     if(likely(last))
         last->next = cur->next;
     else
-        node_metrics.domain_root = NULL;
+        node_metrics.domain_root = cur->next;
 
     freez(cur->uuid);
     freez(cur->name);
@@ -211,8 +211,6 @@ static struct domain_metrics *domain_metrics_free(struct domain_metrics *d) {
     }
 
     freez(cur);
-
-    return last ? last : NULL;
 }
 
 static int vcpu_metrics_collect(struct domain_metrics *d, xenstat_domain *domain) {
@@ -668,9 +666,11 @@ static void print_domain_network_drops_chart_definition(char *type, unsigned int
 static void xenstat_send_domain_metrics() {
 
     if(unlikely(!node_metrics.domain_root)) return;
-    struct domain_metrics *d;
+    struct domain_metrics *d, *next;
 
-    for(d = node_metrics.domain_root; d; d = d->next) {
+    for(d = node_metrics.domain_root; d; d = next) {
+        next = d->next;
+
         char type[TYPE_LENGTH_MAX + 1];
         snprintfz(type, TYPE_LENGTH_MAX, "xendomain_%s_%s", d->name, d->uuid);
 
@@ -914,7 +914,7 @@ static void xenstat_send_domain_metrics() {
             print_domain_vcpu_chart_definition(type, d, CHART_IS_OBSOLETE);
             print_domain_mem_chart_definition(type, CHART_IS_OBSOLETE);
 
-            d = domain_metrics_free(d);
+            domain_metrics_free(d);
         }
     }
 }
