@@ -33,7 +33,8 @@ stale/resumed, continuously present and never-collected populations, including o
 | And | 5,425,673 → 3,994,411 | 0.965 | 0.857 |
 | Or | 7,383,134 → 4,527,760 | 0.878 | 0.736 |
 
-Each set expression still fetches 644,752 sample entries and makes 16,319 temporary-backing reads.
+In that run each set expression still fetched 644,752 sample entries and made 16,319 temporary-backing reads;
+the evaluator that made those reads has since been removed, and the engine now makes none.
 Unless/And workspace peak changes from 163,984 to 164,264 bytes; Or changes from 168,872 to 169,152 bytes.
 The other seven tracked memory-category peaks are unchanged. These category counters are not process RSS.
 Normal Netdata executable text grows by 1,192 bytes, from 36,709,579 to 36,710,771; data and BSS are unchanged.

@@ -15,9 +15,10 @@ Run the commands below from `src/crates/promql-engine` in the Netdata checkout. 
 - Qualification: [conformance guide](tests/promql-conformance/README.md).
 
 The default feature profile follows the pinned stable Prometheus server. Optional parser and evaluator features
-are explicit caller configuration. Raw samples stay paged across metrics and time. Exact quantiles over time sort
-the float values of the current window in accounted memory. The engine does not call the temporary storage
-callbacks of the caller. Resource accounting is enabled; enforcement is disabled by default.
+are explicit caller configuration. Raw samples stay paged across metrics and time. Exact `quantile_over_time` and
+`mad_over_time` rank the current window in replay passes. Only when the ranks cannot select the value do they sort
+the float values of the window in accounted memory. The engine does not call the temporary storage callbacks of
+the caller. Resource accounting is enabled; enforcement is disabled by default.
 
 Precise Rust and C requests preserve the pinned server's nanosecond request clocks alongside its millisecond
 sample grid. Owned selector handles, time/duration parsing and numeric formatting let callers reuse the same

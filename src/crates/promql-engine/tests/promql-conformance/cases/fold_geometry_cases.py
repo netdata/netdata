@@ -125,7 +125,7 @@ def geometry_cases():
                 ),
             }
         )
-    # Direct quantiles cross the fixture's temporary-storage threshold without derived replay expansion.
+    # Direct quantiles over windows longer than one 1,024-sample page, without derived replay expansion.
     for count in (1025, 2049):
         data = {
             'schema_version': 1,

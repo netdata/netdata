@@ -3762,9 +3762,9 @@ output identity procedure (old guide, section "Final output identity lookup").
 - **Reason:** typed cursors avoid caller materialization of the complete query dataset and define callback lifetimes.
 - **Consequence:** borrowing, successful NULL tokens and failed-open cleanup are explicit contracts. Headers,
   adapters, callers and observations use one coherent ABI (version 5 now, `NETDATA_PROMQL_ABI_VERSION`);
-  incompatible versions are rejected and ABI 2/3/4 consumers must rebuild. Optional temporary callbacks are
-  supplied as one complete group or absent until needed. Callers check ABI version before using unprefixed
-  observation layouts.
+  incompatible versions are rejected and ABI 2/3/4 consumers must rebuild. The temporary storage callbacks are
+  reserved: registration requires all five or none, and the engine never calls them (section 13). Callers check
+  ABI version before using unprefixed observation layouts.
 - **Metadata discovery:** the additive `netdata_promql_discover` operation uses the same query accounting,
   provider lifetimes and provisional output while opening no sample cursors. It validates every supplied series
   before matching, releases each series promptly and closes provider scopes before final commit. Selector unions,
@@ -3969,7 +3969,7 @@ integration, and Alertmanager remains excluded.
   released; the execution-time peak includes those outputs. These statistics are neither RAM-byte measurements
   nor enabled query limits. No raw history is materialized to imitate upstream's memory use.
 - **Evidence:** `src/base/statistics.rs`, `src/base/accounting/mod.rs` and focused tests in the scalar/window, histogram,
-  numeric, temporal, classic and temporary-backing owners. Fresh cohort receipts bind the tested sources and callers.
+  numeric, temporal and classic owners. Fresh cohort receipts bind the tested sources and callers.
 
 ## One coherent interface version
 
@@ -4093,7 +4093,7 @@ integration, and Alertmanager remains excluded.
   retained. Absent summaries are useful because final ordinary traversal still visits their physical series.
 - **Compatibility:** final initialization, scalar parameters, labels and diagnostic/statistics handling remain
   unchanged. Exact-key misses recompute normally. Parameterless functions have no separate outer initialization;
-  omitted internal fold reads follow the existing physical-operation policy. Completed backing closes before reuse.
+  omitted internal fold reads follow the existing physical-operation policy.
 - **Evidence:** `src/eval/execution/mod.rs`, `src/range_cache.rs` (removed with the legacy evaluators), exact
   quantile/absent/history controls and the actual C caller's error armed after first output. The public instant
   step0 is distinct from effective evaluator step1.
@@ -4508,8 +4508,8 @@ only in an active certified frontier; this section retains its original qualific
   diagnostic drain for errors and cancellation. Mixed native notes and classic nonmonotone fallback controls
   compare full kinds, spans and occurrences through accepted results.
 - **Ownership:** add no Step field, sample retention, page cache, metadata owner or history array. Completed
-  membership bounds counters under the existing repeatable-input contract. Provider backing and logical samples
-  keep their existing owners; generic histogram probes follow the type-union exclusion documented below.
+  membership bounds counters under the existing repeatable-input contract. Logical samples keep their existing
+  owners; generic histogram probes follow the type-union exclusion documented below.
 - **Evidence:** [rank traversal qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/quantile-rank-traversal-qualification.json) retains the meaningful
   growth red, complete driver/control failures, final-source and byte-equivalence identities, both native profiles,
   compiled ARM owners/queries, real C/C++ callers, all required reducer/temporal outcomes and warm paired timings.
@@ -4850,7 +4850,7 @@ precedes publication.
 
 Retained descriptors, public output and actual mutation materialize independent labels through the existing
 owners. The per-step name flag decides whether the metric name is dropped. Source paging, parameter and error
-phases, sorting/interpolation arithmetic, sample leases and provider backing keep their existing contracts.
+phases, sorting/interpolation arithmetic and sample leases keep their existing contracts.
 
 The finite qualification (old guide, section "Borrowed quantile-result labels") records actual owner/terminal controls,
 complete original/order-policy/native/C/foreign outcomes and all resource/timing/linked costs. Two historical raw
@@ -4915,6 +4915,8 @@ introduced; no arbitrary-input, live, concurrent, RSS, physical-device or MSRV-e
 
 ## Known-empty derived histogram probes
 
+- **Status:** `BackingSource` and the generic backing materialization below belonged to the removed frozen
+  evaluator; no current source names them. The section is kept as the record of the decision.
 - **Choice:** share one private Fetch predicate between ordinary Step and generic backing materialization:
   omit kind 2 only when the actual frozen selected Descriptor has kinds exactly 1. This is the completed
   output-kind union, not a predicted return type, raw metric type, source ordinal or singleton-head proof.
@@ -6093,6 +6095,10 @@ checks remain mandatory; unsupported shapes use ordinary evaluation. See the fin
 (old guide, section "Fixed end-of-range grouped ranking").
 
 ## Completed Count boundary summaries
+
+Status: removed with the frozen evaluator. The engine keeps no Count boundary summaries and never calls the
+provider's temporary storage callbacks; the C program's `completed_count_windows` checks that no store is acquired.
+The text below is kept as the record of the decision.
 
 Ordinary overlapping direct Count windows may store exact integer prefixes at requested lower and upper boundaries
 in optional provider-managed backing. Only committed coverage is readable. First final acquisition is fresh;

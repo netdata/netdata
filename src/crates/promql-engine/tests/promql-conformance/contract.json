@@ -67,7 +67,7 @@
     }
   },
   "approved_core_runtime": {
-    "storage": "Typed C cursors; one raw page per active cursor, chronological operator state and exact replay; common single-selector schedules reuse the held page. Temporary sort backing and DBengine cache reuse belong to the separately qualified Netdata provider.",
+    "storage": "Typed C cursors; one raw page per active cursor, chronological operator state and exact replay; common single-selector schedules reuse the held page. Exact temporal sorting uses accounted engine RAM; DBengine cache reuse belongs to the separately qualified Netdata provider.",
     "output": "Synchronous incremental borrowed chunks, provisional until final success; independently owned convenience collector.",
     "accounting": "Current/peak resources, cumulative samples/work, active/peak executions and per-query elapsed time; charges survive until resource release.",
     "regex_accounting": "Approved option 8.C: retain the qualified matcher. Explicitly estimate opaque backend/selector-table memory; precisely account observable engine-owned buffers and borrowed pages. Disclose hidden regex temporary peaks; totals including estimates are not exact requested bytes or guaranteed bounds.",

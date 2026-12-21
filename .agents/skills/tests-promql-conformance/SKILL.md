@@ -48,8 +48,9 @@ Paths below are relative to the repository root. Run Cargo and conformance comma
   linux/amd64 only.
 - Profiles: `server-default` and `upstream-tests` differ. A case that passes under `upstream-tests` (an optional
   feature) does not qualify `server-default`.
-- Raw history MUST stay paged on both axes (metrics and time). Required sorting backing belongs to the provider; its
-  absence is an error. Optional completed-intermediate backing MAY be unavailable; ordinary replay then stays valid.
+- Raw history MUST stay paged on both axes (metrics and time). Exact `quantile_over_time` and `mad_over_time` rank
+  the current window in replay passes; only when ranks cannot select the value do they sort its float bits in
+  accounted active-window RAM. The provider's temporary storage callbacks are reserved and never called.
 - The C ABI is version 5 (`NETDATA_PROMQL_ABI_VERSION`). It owns explicit handles, borrows callback buffers and
   commits provisional output only after successful evaluation.
 - Ordinary C-boundary panics MUST unwind. `src/crates/promql-engine/src/lib.rs` rejects an abort build; the harness

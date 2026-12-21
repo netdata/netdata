@@ -153,13 +153,12 @@ a median 26% and up to 66%, with identical answers and work.
   - the walk: entry (cursor open), before each `seek` and each page `next`;
   - before each provider `select` and `SeriesSelection::next` (`src/plan/query_catalog.rs`, `src/c_abi/discovery.rs`
     with its `open`), and before each streaming, matrix and window cursor open (`src/eval/streaming/cursor/mod.rs`);
-  - in the C adapter (`src/c_abi/provider.rs`), before `selection_open` and each temporary-storage create, read and
-    write.
+  - in the C adapter (`src/c_abi/provider.rs`), before `selection_open`.
 - **Scope entry.** `Control::observe` (every query and C call entry, and every walk) makes the next full check read
   the clock, so a deadline that expired before the call, or between compile and execute, is noticed at the first
   check.
 - **The bound.** An expired deadline is noticed within 64 full checks, within 1,024 items on a stride, and before
-  the next page, seek, selection, cursor open or temporary-storage transfer of the list above. So at most one such
+  the next page, seek, selection or cursor open of the list above. So at most one such
   provider call runs after the expiry; the point reads of a streaming row stay bounded by its stride, as before. In
   work, the latency is at most 64 times the longest stretch between two checks. On the workload, the prototype (which
   had fewer unconditional reads than this change) moved the longest work between two clock reads from 3,201 to 5,220
@@ -171,16 +170,16 @@ a median 26% and up to 66%, with identical answers and work.
   cursor is read with no read operation and no poll (`provider.c:808-866`, `rrdeng_reader_point` at 825). These are
   all its call sites, by caller:
   - Provider callbacks, during a query:
-    - at the entry of the query-open, selection-open, selection-next, cursor-open and temporary-create callbacks
-      (`provider.c:154`, `194`, `224`, `257`, `1116`), and for each matcher that selection-open reads to decide
-      whether only names are needed (`200`);
+    - at the entry of the query-open, selection-open, selection-next and cursor-open callbacks (`provider.c:154`,
+      `194`, `224`, `257`), and for each matcher that selection-open reads to decide whether only names are needed
+      (`200`). The temporary-create callback polls at its entry too (`1116`), but the engine never calls it;
     - in the page reads of a cursor: `project_next` and `cursor_release_to` give dbengine the read operation of
       `cursor_operation` (`provider.c:540-546`, `559`, `1005`), whose `poll` is `promql_read_poll`
       (`memory.h:148-152`). dbengine polls it when it opens, positions or advances a reader window and when it
       loads a page (`rrdeng_read_operation_poll` in `src/database/engine/demand.c`), not for each point;
     - before each page acquisition while selection-next freezes the pages of a metric (`metadata.c:482`);
-    - for each 64 KiB part of a temporary read or write (`backing.c:72`), and at each step of the checkpoint store,
-      its binary search included (`checkpoint.c`);
+    - for each 64 KiB part of a read or write of the checkpoint store's backing file (`backing.c:72`), and at each
+      step of the checkpoint store, its binary search included (`checkpoint.c`);
     - in the metadata loops of selection-next (`promql_metadata_next`): at each pass over hosts and metrics
       (`metadata.c:698`), when it takes the next host and while it waits for a busy host (`selection_host`, 529 and
       560), for each metric it examines (391), for each host or chart label it reads (237) and while it loads
