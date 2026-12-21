@@ -1166,7 +1166,7 @@ fn nested_set_prefix_reads_stay_linear_in_the_row_count() {
 }
 
 #[test]
-fn nested_set_prefix_work_stays_linear_with_large_labels() {
+fn nested_set_prefix_work_at_most_triples_when_large_label_rows_double() {
     let mut work = Vec::new();
     for page_size in [1, 17, 1024] {
         let observations =
@@ -2098,7 +2098,7 @@ fn grouped_aggregate_joins_return_unit_ratios_under_a_work_ceiling() {
     assert_eq!(work.len(), 8 * 4 * 3 * 2);
     assert!(
         work.iter().all(|work| *work < 750_000),
-        "grouped joins must reuse completed discovery and requested contributors: {work:?}"
+        "grouped joins must stay below 750,000 work units: {work:?}"
     );
 }
 
@@ -2143,7 +2143,7 @@ fn wrapped_group_joins_return_unit_ratios_under_a_work_ceiling() {
     assert_eq!(work.len(), 8 * 4 * 3 * 3 * 2);
     assert!(
         work.iter().all(|work| *work < 750_000),
-        "wrapped grouped joins must reuse input discovery and successful non-target pairs: {work:?}"
+        "wrapped grouped joins must stay below 750,000 work units: {work:?}"
     );
 }
 

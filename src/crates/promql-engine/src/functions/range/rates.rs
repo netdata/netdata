@@ -2171,7 +2171,7 @@ mod tests {
                     )
                     .unwrap();
                     let Some(OwnedValue::Float(value)) = output.value else {
-                        panic!("complete uncertified float rate");
+                        panic!("expected a float rate");
                     };
                     assert_eq!(
                         value.to_bits(),

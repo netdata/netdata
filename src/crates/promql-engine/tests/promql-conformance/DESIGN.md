@@ -246,7 +246,10 @@ of the repository.
 - **Provider side.** The header's cursor contract owns the C form: `cursor_next`, `cursor_release`, `cursor_window`
   and `cursor_window_next` work on inclusive `[from, to]` anchors, one point per call, with no page envelope. The
   provider chooses how to serve a replay (keep pages pinned, use its cache, reacquire the selected storage within the
-  anchors), and a failure it returns stays the query's error.
+  anchors), and a failure it returns stays the query's error. Pinned by
+  `raw_sum_borrows_exact_hits_and_replays_only_live_carried_histograms` (`operators/tests/mod.rs`: a failed `window`
+  ends the query with the provider's message and aborts the output) and
+  `a_failed_replay_closes_only_its_reader_and_reports_the_error` (`eval/series/tests.rs`).
 - **Computed series** keep their completed values in a fixed-capacity accounted ring that releases from its lower
   bound (`eval/series/memory.rs`).
 - **Pinned by** `eval/series/tests.rs`: `pin_and_reload_deliver_the_same_typed_stream_and_release_without_a_read`,
@@ -304,7 +307,7 @@ of the repository.
 - **Concurrent executions.** A compiled query is immutable: several threads MAY execute one `CompiledQuery`
   (`eval/execution/mod.rs`) at the same time, each execution with its own context, and a control MAY be cancelled
   from another thread while they run. `Engine`, `CompiledQuery` and `CoreControl` are `Send + Sync`. The release of a
-  handle MUST NOT race any use of it (the header).
+  handle MUST NOT race any use of it (the header). Not pinned by a test.
 - **Control ownership.** A control that `netdata_promql_control_create` makes stays charged to the accounting of the
   engine that created it, also while a query of another engine uses it and after that engine is released; its
   release frees the charge (`Strong::new_for_engine` in `c_abi/mod.rs`).
@@ -423,9 +426,10 @@ of the repository.
   same comparisons and swaps as Go, so rows with equal keys keep their Go order.
 - **Reason.** Grouping or projection can leave distinct rows with equal displayed labels. A stable secondary order,
   or another sort, changes which of them comes first.
-- **Contract.** The comparator MUST NOT access the index array, which the engine borrows for the sort. A comparison
-  error owns its bytes in a child report and wins over a cancellation raised by the same callback. A failed sort can
-  leave a partial permutation; the enclosing output transaction discards it. An empty array calls no comparator.
+- **Contract.** The comparator MUST NOT access the index array, which the engine borrows for the sort. Not pinned by
+  a test. A comparison error owns its bytes in a child report and wins over a cancellation raised by the same
+  callback. A failed sort can leave a partial permutation; the enclosing output transaction discards it. An empty
+  array calls no comparator.
 - **Users.** The Agent sorts matrix results (`src/web/api/promql/output.c`) and discovery entries
   (`src/web/api/promql/discovery.c`) with it.
 - **Pinned by** `ties_and_comparator_trace_reuse_existing_go_program`,
