@@ -25,7 +25,7 @@ modules:
         method_description: |
           It gathers the metrics using the [go-ldap](https://github.com/go-ldap/ldap) module and the [Monitor backend](https://www.openldap.org/doc/admin24/monitoringslapd.html) of OpenLDAP.
       supported_platforms:
-        include: ["Linux"]
+        include: []
         exclude: []
       multi_instance: true
       additional_permissions:
