@@ -38,7 +38,7 @@
   },
   "uiSchema": {
     "autodetection_retry": {
-      "ui:help": "The job fails to start when no access point runs on this host or no client is connected to one. Set a retry interval to have the job start on its own later, for example when the access point starts after Netdata. A missing or rejected `iw` binary is not retried."
+      "ui:help": "The job fails to start when no access point runs on this host. Set a retry interval to have the job start on its own later, for example when the access point starts after Netdata. A missing or rejected `iw` binary is not retried."
     },
     "binary_path": {
       "ui:help": "The binary and every directory above it must be owned by root and must not be writable by group or others."

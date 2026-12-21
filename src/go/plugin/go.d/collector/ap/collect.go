@@ -10,18 +10,10 @@ import (
 	"fmt"
 )
 
-// check succeeds when a station reported at least one charted reading. It writes nothing.
+// check succeeds when the access points can be read, with or without connected stations. It writes nothing.
 func (c *Collector) check(ctx context.Context) error {
-	aps, err := c.queryAccessPoints(ctx)
-	if err != nil {
-		return err
-	}
-	for _, ap := range aps {
-		if ap.stations.hasReadings() {
-			return nil
-		}
-	}
-	return errors.New("no stations connected to the access points")
+	_, err := c.queryAccessPoints(ctx)
+	return err
 }
 
 func (c *Collector) collect(ctx context.Context) error {
@@ -29,7 +21,6 @@ func (c *Collector) collect(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// A successful empty station dump still confirms the access point exists: its charts stay, with gaps.
 	for _, ap := range aps {
 		c.metrics.write(ap)
 	}

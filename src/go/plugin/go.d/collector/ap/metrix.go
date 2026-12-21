@@ -70,34 +70,39 @@ func (m *apMetrics) write(ap accessPoint) {
 	s := ap.stations
 
 	m.stations.ObserveFields(map[string]metrix.SampleValue{
-		"clients":    reading(s.clients),
-		"rx_bytes":   reading(s.rxBytes),
-		"tx_bytes":   reading(s.txBytes),
-		"rx_packets": reading(s.rxPackets),
-		"tx_packets": reading(s.txPackets),
-		"tx_retries": reading(s.txRetries),
-		"tx_failed":  reading(s.txFailed),
+		"clients":    float64(s.clients),
+		"rx_bytes":   stationSum(s.rxBytes, s.clients),
+		"tx_bytes":   stationSum(s.txBytes, s.clients),
+		"rx_packets": stationSum(s.rxPackets, s.clients),
+		"tx_packets": stationSum(s.txPackets, s.clients),
+		"tx_retries": stationSum(s.txRetries, s.clients),
+		"tx_failed":  stationSum(s.txFailed, s.clients),
 		"signal_avg": stationAverage(s.signalAvg, s.clients),
 		"rx_bitrate": stationAverage(s.rxBitrate, s.clients),
 		"tx_bitrate": stationAverage(s.txBitrate, s.clients),
 	}, labels)
 }
 
-// reading returns a station total, or NaN (a gap) when no station reported it.
-func reading[T int64 | float64](v *T) float64 {
-	if v == nil {
+// stationSum returns a station total. Without connected stations the total is 0; with stations, a total that none of
+// them reported is NaN (a gap).
+func stationSum(total *int64, clients int64) float64 {
+	switch {
+	case total != nil:
+		return float64(*total)
+	case clients == 0:
+		return 0
+	default:
 		return math.NaN()
 	}
-	return float64(*v)
 }
 
 // stationAverage divides a station total by the number of connected stations, including those that did not report
-// it. The result is in thousandths, truncated: the charts divide by 1000.
-func stationAverage[T int64 | float64](total *T, clients *int64) float64 {
-	if clients == nil || *clients == 0 {
+// it. The result is in thousandths, truncated: the charts divide by 1000. Without a reading or a station it is NaN.
+func stationAverage[T int64 | float64](total *T, clients int64) float64 {
+	if total == nil || clients == 0 {
 		return math.NaN()
 	}
-	scaled := reading(total) / float64(*clients) * 1000
+	scaled := float64(*total) / float64(clients) * 1000
 	if math.IsInf(scaled, 0) {
 		return math.NaN()
 	}

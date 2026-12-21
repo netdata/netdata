@@ -82,27 +82,17 @@ func TestCollector_Init(t *testing.T) {
 }
 
 func TestCollector_Check(t *testing.T) {
-	for name, test := range map[string]struct {
-		dump    string
-		wantErr bool
-	}{
-		"idle":                   {wantErr: true},
-		"no station for average": {dump: "signal avg: -42 dBm", wantErr: true},
-		"measured zero":          {dump: "rx bytes: 0"},
-		"station only":           {dump: "Station a"},
+	for name, dumps := range map[string]map[string][]byte{
+		"no client":        nil,
+		"client connected": {"wlp1s0": readFile(t, "testdata/station_dump.txt")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := New()
 			c.iw = &fakeIW{
 				dev:   readFile(t, "testdata/iw_dev_ap.txt"),
-				dumps: map[string][]byte{"wlp1s0": []byte(test.dump)},
+				dumps: dumps,
 			}
-			err := c.Check(t.Context())
-			if test.wantErr {
-				require.Error(t, err)
-			} else {
-				require.NoError(t, err)
-			}
+			require.NoError(t, c.Check(t.Context()))
 			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
 			c.Cleanup(t.Context())
 		})
@@ -146,6 +136,21 @@ func TestCollector_Collect(t *testing.T) {
 			ssid:  "My AP 1",
 			dumps: map[string][]byte{"wlp1s0": dump},
 			want:  map[string]map[string]float64{"wlp1s0": full},
+		},
+		"no client": {
+			dev:  []byte("Interface wlan0\nssid idle\ntype AP\n"),
+			ssid: "idle",
+			want: map[string]map[string]float64{
+				"wlan0": {
+					"clients":    0,
+					"rx_bytes":   0,
+					"tx_bytes":   0,
+					"rx_packets": 0,
+					"tx_packets": 0,
+					"tx_retries": 0,
+					"tx_failed":  0,
+				},
+			},
 		},
 		"no SSID and invalid readings": {
 			dev:   []byte("Interface wlan0\ntype AP\n"),
@@ -275,29 +280,24 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 	require.NoError(t, c.Check(t.Context()))
 	engine := collecttest.NewChartEngine(t, c)
 
-	// A present, idle AP has the same charts as the busy one, with gaps.
+	// An AP without clients has the same charts as the busy one: zeros, and gaps for the averages.
 	first := collecttest.CollectPlan(t, c, engine)
-	var active, idle []string
-	for _, action := range first.Actions {
-		if a, ok := action.(chartengine.CreateChartAction); ok {
-			if a.Labels["device"] == "wlp1s0" {
-				active = append(active, a.ChartID)
-			} else {
-				idle = append(idle, a.ChartID)
-			}
-		}
-	}
-	require.NotEmpty(t, active)
+	activeZero, activeGaps := chartsWithoutClients(first, "wlp1s0")
+	idleZero, idleGaps := chartsWithoutClients(first, "wlp1s1")
+	active := slices.Concat(activeZero, activeGaps)
+	idle := slices.Concat(idleZero, idleGaps)
+	require.NotEmpty(t, activeZero)
+	require.NotEmpty(t, activeGaps)
 	require.Len(t, idle, len(active))
-	checkUpdates(t, first, active, idle, nil)
+	checkUpdates(t, first, slices.Concat(active, idleZero), idleGaps, nil)
 
-	// One AP disappears and the other becomes idle. Keep it through store expiry.
+	// One AP disappears and the other loses its clients. Keep it through store expiry.
 	iw.dev = []byte("Interface wlp1s0\nssid testing\ntype AP\n")
 	dumps := iw.dumps
 	iw.dumps = nil
-	checkUpdates(t, collecttest.CollectPlan(t, c, engine), nil, active, idle)
+	checkUpdates(t, collecttest.CollectPlan(t, c, engine), activeZero, activeGaps, idle)
 	for range 12 {
-		checkUpdates(t, collecttest.CollectPlan(t, c, engine), nil, active, nil)
+		checkUpdates(t, collecttest.CollectPlan(t, c, engine), activeZero, activeGaps, nil)
 	}
 	iw.dumps = dumps
 	checkUpdates(t, collecttest.CollectPlan(t, c, engine), active, nil, nil)
@@ -314,6 +314,23 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 	}
 	require.Len(t, renamed, len(active))
 	checkUpdates(t, changed, renamed, nil, active)
+}
+
+// chartsWithoutClients returns the charts a plan creates for a device, split by what they show while the AP has no
+// clients: zeros (counts and totals) or gaps (signal and bitrate averages).
+func chartsWithoutClients(plan chartengine.Plan, device string) (zero, gaps []string) {
+	for _, action := range plan.Actions {
+		a, ok := action.(chartengine.CreateChartAction)
+		if !ok || a.Labels["device"] != device {
+			continue
+		}
+		if a.Meta.Context == "ap.signal" || a.Meta.Context == "ap.bitrate" {
+			gaps = append(gaps, a.ChartID)
+		} else {
+			zero = append(zero, a.ChartID)
+		}
+	}
+	return zero, gaps
 }
 
 func checkUpdates(t *testing.T, plan chartengine.Plan, measured, gaps, removed []string) {

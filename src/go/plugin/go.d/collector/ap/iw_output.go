@@ -11,6 +11,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // accessPoint is a local wireless interface of type AP and the totals of its connected stations.
@@ -20,10 +21,10 @@ type accessPoint struct {
 	stations stationTotals
 }
 
-// stationTotals sums the readings of the stations connected to one access point. A nil field means that no station
-// reported the reading.
+// stationTotals sums the readings of the stations connected to one access point. A nil reading means that no station
+// reported it.
 type stationTotals struct {
-	clients   *int64
+	clients   int64
 	rxBytes   *int64
 	rxPackets *int64
 	txBytes   *int64
@@ -35,63 +36,51 @@ type stationTotals struct {
 	rxBitrate *float64
 }
 
-// hasReadings reports whether the totals hold a value that is charted on its own.
-func (s stationTotals) hasReadings() bool {
-	// Signal and bitrate are averages and require a station count.
-	return s.clients != nil || s.rxBytes != nil || s.txBytes != nil ||
-		s.rxPackets != nil || s.txPackets != nil || s.txRetries != nil || s.txFailed != nil
-}
-
-// parseIwDev returns the interfaces of type AP that `iw dev` lists, in the order listed.
+// parseIwDev returns the interfaces of type AP that `iw dev` lists, in the order listed. `iw dev` prints a block per
+// wireless device: a header, `Interface <name>` or `Unnamed/non-netdev interface` for a device without a network
+// interface, followed by attribute lines such as `ssid <ssid>` and `type <type>`. Type names can have several words,
+// such as `mesh point`.
 func parseIwDev(output []byte) ([]accessPoint, error) {
-	type iwInterface struct {
+	type device struct {
 		name, ssid, typ string
 	}
-	var ifaces []*iwInterface
-	seen := make(map[string]bool)
-	var iface *iwInterface
+	var devices []device
 
 	sc := bufio.NewScanner(bytes.NewReader(output))
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
+		key, value, _ := strings.Cut(line, " ")
 
 		switch {
-		case strings.HasPrefix(line, "Interface"):
-			parts := strings.Fields(line)
-			if len(parts) != 2 {
+		case key == "Interface":
+			if value == "" || strings.ContainsFunc(value, unicode.IsSpace) {
 				return nil, fmt.Errorf("invalid interface line: '%s'", line)
 			}
-			name := parts[1]
-			if !seen[name] {
-				iface = &iwInterface{
-					name: name,
-				}
-				seen[name] = true
-				ifaces = append(ifaces, iface)
-			}
-		case strings.HasPrefix(line, "ssid") && iface != nil:
-			ssid := strings.TrimSpace(strings.TrimPrefix(line, "ssid"))
-			if ssid == "" {
-				return nil, fmt.Errorf("invalid ssid line: '%s'", line)
-			}
-			iface.ssid = ssid
-		case strings.HasPrefix(line, "type") && iface != nil:
-			parts := strings.Fields(line)
-			if len(parts) != 2 {
-				return nil, fmt.Errorf("invalid type line: '%s'", line)
-			}
-			iface.typ = parts[1]
+			devices = append(devices, device{
+				name: value,
+			})
+		case line == "Unnamed/non-netdev interface":
+			devices = append(devices, device{})
+		case len(devices) == 0:
+			// A line before the first device, such as `phy#0`.
+		case key == "ssid":
+			devices[len(devices)-1].ssid = value
+		case key == "type":
+			devices[len(devices)-1].typ = value
 		}
 	}
 
 	var aps []accessPoint
-	for _, iface := range ifaces {
-		if strings.EqualFold(iface.typ, "AP") {
-			aps = append(aps, accessPoint{
-				device: iface.name,
-				ssid:   iface.ssid,
-			})
+	seen := make(map[string]bool)
+	for _, dev := range devices {
+		if dev.name == "" || seen[dev.name] || !strings.EqualFold(dev.typ, "AP") {
+			continue
 		}
+		seen[dev.name] = true
+		aps = append(aps, accessPoint{
+			device: dev.name,
+			ssid:   dev.ssid,
+		})
 	}
 	return aps, nil
 }
@@ -105,7 +94,7 @@ func parseStationDump(output []byte) stationTotals {
 		line := strings.TrimSpace(sc.Text())
 
 		if strings.HasPrefix(line, "Station") {
-			addTo(&s.clients, 1)
+			s.clients++
 			continue
 		}
 
