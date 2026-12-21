@@ -51,9 +51,12 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) has two `net_listeners` rules in `go.d/sd/net_listeners.conf`: one creates a job named `namenode_local` for a process named `hadoop` that listens on port 9870, the other a job named `datanode_local` for one that listens on port 9864.
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates them automatically for HDFS daemons on the same host:
 
-            HDFS daemons usually run as `java` processes, which these rules do not match. Add the jobs to `go.d/hdfs.conf` as the examples show.
+            - The `net_listeners` discoverer matches a process with `-Dproc_namenode` in its command line that listens on port 9870, and creates a job named `namenode_local`. The Hadoop start scripts add this argument to the command line of every NameNode.
+            - It matches a process with `-Dproc_datanode` in its command line that listens on port 9864 the same way, and creates a job named `datanode_local`.
+
+            Both jobs use `http://` and the discovered address, with the path `/jmx`. The rules live in `go.d/sd/net_listeners.conf`. For a daemon on another host or port, over HTTPS, or behind authentication, add a job to `go.d/hdfs.conf` as the examples show.
         limits:
           description: |
             - When a daemon listens for RPC on several ports, for example a NameNode with separate client and service RPC ports, the RPC charts show only the port that the JMX response lists first.
