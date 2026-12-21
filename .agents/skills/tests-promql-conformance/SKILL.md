@@ -108,7 +108,7 @@ Rules with no code owner:
 - Fixed executable growth: no fixed byte threshold vetoes a useful change. Report compiled code, data and BSS separately
   from runtime allocations and RSS: the sizes before and after, the absolute and relative change, the target and
   profile, the cumulative growth against a named baseline, and the measured benefit. Discuss a material trade-off with
-  the user.
+  the user. This policy does not relax correctness, paging, accounting or query-memory requirements.
 - A C consumer linked outside the harness MUST link an archive built with `--lib` from the source it claims; a `--bin`
   build can leave the top-level static archive stale.
 
@@ -117,9 +117,8 @@ Rules with no code owner:
 1. Read `src/crates/promql-engine/tests/promql-conformance/contract.json` and the `DESIGN.md` sections that own the
    path you change. List them with `grep -n '^##' src/crates/promql-engine/tests/promql-conformance/DESIGN.md` from
    the repository root. Their contracts hold unless the user approves a change.
-   - A change that alters a decision or a contract MUST update the `DESIGN.md` section that owns it, in the same
-     change. A change that alters neither MUST NOT add text to `DESIGN.md`. Measurements and change records go to
-     the commit message.
+   - Keep `DESIGN.md` true in the same change:
+     `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#keeping-this-document-true`.
 2. Trace the affected core and C callback owners, including error and cancellation cleanup.
 3. Keep these properties on every evaluator path:
    - Callback, error and control phases: a returned provider failure keeps precedence; cancellation is checked

@@ -14,7 +14,8 @@ of the repository.
 - A change that alters neither MUST NOT add text here. Measurements and change records go to the commit message.
 - The contracts here hold unless the user approves a change
   ([the conformance workflow](../../../../../.agents/skills/tests-promql-conformance/SKILL.md)).
-- A statement here names the code and the test that pin it. A statement that nothing can check does not belong here.
+- A contract here names the code and the test that pin it, or says "Not pinned by a test.". A description of a
+  mechanism names the code. A statement that nothing can check does not belong here.
 
 ## Where things are recorded
 
@@ -38,13 +39,15 @@ of the repository.
 2. **Prepare** (`CompiledQuery::execute_accounted`). `plan::preparation::Prepared::with_timing` fixes the request
    clock and the subquery grids (`plan/time.rs`, `plan/scopes.rs`). `plan::bounds::find` computes the time bounds of
    the data the query can read. `operators::PreparedQuery::prepare` (`eval/execution/operators/mod.rs`) picks one plan:
-   a scalar plan (`eval/execution/scalar.rs`), a stored matrix selector (`operators/matrix.rs`) or an operator graph
-   (`operators/graph/`, lowered in postorder by `operators/graph_compile.rs`). Evaluation rules and errors are in
-   `plan/rules.rs` and `operators/rules.rs`.
+   a scalar plan (`eval/execution/scalar.rs`), a stored matrix selector (`operators/matrix.rs`), an operator graph
+   (`operators/graph/`, lowered in postorder by `operators/graph_compile.rs`), or `InactiveGrid` when the end is before
+   the start or the step is zero, which only activates the evaluation grid (`Prepared::activate`), as Go does before
+   it reaches the expression. Evaluation rules and errors are in `plan/rules.rs`.
 3. **Select.** The output sink begins. `Provider::open` opens the provider's query with the data bounds.
    `plan::catalog::Catalog::new` selects the series of each selector and keeps their labels and ordinals
    (`plan/descriptors.rs`), never their samples. The provider MAY prefilter; the engine applies every matcher itself
-   (`storage::matches_checked`; the header's provider contract).
+   (`storage::matches_checked`; the header's provider contract). Pinned by
+   `narrow_selection_retains_only_matches_from_a_large_unfiltered_catalog`.
 4. **Evaluate.** `Graph::run` and `GraphRun::execute` (`operators/graph/graph_run/`) advance the root evaluation
    clock one tick at a time. The graph's operators work per tick and keep no time-indexed storage
    (`operators/graph/mod.rs`).
@@ -58,7 +61,7 @@ of the repository.
    [The series reader](#the-series-reader)). A stored series reads one point at a time from a provider cursor
    (`eval/series/cursor/`); a computed series keeps its completed values in an accounted ring
    (`eval/series/memory.rs`). Instant selection (`eval/instant_select.rs`) resumes from the point it held at the
-   previous tick (`grouped_resume_point_preserves_only_required_state`).
+   previous tick (`ResumePoint`).
 6. **Publish.** Annotations are written, the observations are taken, then the sink commits. Any failure aborts the
    sink instead (see [Provisional output](#provisional-output)).
 
@@ -72,30 +75,34 @@ of the repository.
     `oracle/go.mod`, `oracle/wire/types.go` (`ReferenceCommit`), `build.py` (`GO_PROFILE`).
   - Pinned by: `build.py` refuses another Go release; the group `upstream_inventory` checks that the replayed
     Prometheus test files are the pinned ones.
-  - Reason: the release, the parser options, Go's arithmetic and its Unicode tables all change answers. An upgrade
-    of any of them MUST be qualified again with the complete conformance run.
+  - Reason: the release, the parser options, Go's arithmetic and its Unicode tables all change answers.
+  - An upgrade of any of them MUST be qualified again with the complete conformance run. Not pinned by a test.
 - **Profiles.** `server-default` is the server's language: stable functions, duration expressions, `@` and negative
   offsets. `upstream-tests` adds what Prometheus's own test corpus enables: experimental functions, extended range
   selectors, binary-operator fill modifiers, start timestamps and delayed name removal.
   - Where: `oracle/main.go` (`parserOptions`, `newEngine`) and `src/bin/query_fixture.rs` (`evaluate`).
-    `EngineOptions::default` and `ParserOptions::default` are `server-default`. The engine has no switch for `@`
-    and negative offsets.
-  - A pass under `upstream-tests` does not qualify `server-default`.
+  - `EngineOptions::default` and `ParserOptions::default` are `server-default`. The engine has no switch for `@`
+    and negative offsets. Not pinned by a test.
+  - A pass under `upstream-tests` does not qualify `server-default`. Not pinned by a test.
 
 ### Same input, same answer
 
 - **Rule.** Given the same samples, the engine MUST return what the pinned Prometheus returns: value kinds, labels
   and strings as bytes, timestamps, sample types, series membership, warnings and infos, and errors. Numbers come
-  from the upstream algorithms in the upstream order of operations.
+  from the upstream algorithms in the upstream order of operations. Pinned by the query groups and case lists of the
+  conformance run (`test_conformance.py`, `case_lists.py`).
 - **Tolerance.** The harness compares numbers with Prometheus's `util/almost.Equal`, relative epsilon `1e-6`
   (`compare.py`, `same_number`). Groups with strict bits, and cases with `exact_numeric`, compare exactly. The
-  tolerance is a rule of the comparison only: the engine never rounds or normalizes a result.
+  tolerance is a rule of the comparison only: the engine never rounds or normalizes a result. Pinned by
+  `test_upstream_tolerance_and_bit_report_are_separate`, `test_threshold_membership_never_uses_numeric_tolerance`
+  and `test_exact_boolean_values` (`test_compare.py`).
 - **Reason.** One bit of difference can flip a threshold, a selected series or a ranking. Numerical closeness never
   excuses a different boolean, series or error.
 - **Known differences.** `known_differences.json` records, for each case list, the ids of the cases that still
   differ, by class: engine differences that wait for a fix, storage-fault cases that the harness cannot key to the
   engine's calls, and cases where Prometheus's own answer varies. The harness fails on a new difference and on a
   recorded one that now passes. [The harness guide](README.md#known-differences) owns the classes and the rules.
+  Pinned by `test_a_new_failure_fails` and `test_a_recorded_case_that_passes_fails` (`test_case_lists.py`).
 - **"Same input"** is the samples the provider delivers. Which samples exist is the provider's decision (see
   [What the provider decides](#what-the-provider-decides)).
 
@@ -115,12 +122,14 @@ of the repository.
   (`frontend/validate.rs`).
   - Reason: the parser alternatives inspected needed a fork for byte escapes, diagnostics, spans, profiles and
     newer grammar. With an explicit stack, nesting depth does not depend on the call stack.
-  - Strings and labels keep their raw bytes; nothing converts them to UTF-8.
+  - Strings and labels keep their raw bytes; nothing converts them to UTF-8. Pinned by
+    `byte_escapes_preserve_non_utf8_and_nul`; the harness compares bytes (`test_byte_strings_are_exact`).
   - Pinned by: `upstream_lexer`, `upstream_parser`, `parser_cases`, `literals`, `float_literals`;
     `deep_parse_counts_retained_slots_and_releases_transient_frames`.
 - **Regex.** The crate owns Go-compatible syntax, byte and Unicode handling, captures, replacement expansion and the
-  selector optimizations (`frontend/regex/`, `frontend/selector/`). It executes them with the pinned
-  `regex-automata` PikeVM and encodes ranges with `regex-syntax` (`Cargo.toml`).
+  selector optimizations (`frontend/regex/`, `frontend/selector/`). It executes them with the `regex-automata`
+  PikeVM and encodes ranges with `regex-syntax`; `Cargo.toml` requires compatible versions and `src/crates/Cargo.lock`
+  fixes them.
   - Reason: Rust `regex` or RE2 alone do not reproduce Go's ASCII `\w`, duplicate capture names or replacement
     references such as `$1x`. The backend does not define the accepted grammar.
   - Pinned by: `regex_cases`, `generated_regex_tables`; `deeply_nested_groups_compile_execute_and_drop`.
@@ -138,7 +147,9 @@ of the repository.
   order of its labels.
 - **Code.** One predicate, `keep_name` (`model/label_sets.rs`), serves grouping in place and the copied keys of
   groups that own their key (`copy_group_key`, `plan/descriptors.rs`), so the two cannot differ.
-- **Pinned by** `grouping_keeps_raw_empty_keys`.
+- **Pinned by** `grouping_keeps_raw_empty_keys` and
+  `copied_group_keys_keep_named_metadata_empty_values_and_source_order` (`by` keeps `__name__` only when named,
+  `without` drops it, source order, raw empty values).
 
 ### Go AMD64 arithmetic on every target
 
@@ -191,7 +202,9 @@ of the repository.
 
 - **Rule.** Values keep their raw binary64 bits, the stale marker `STALE_NAN_BITS` (`0x7ff0000000000002`) distinct
   from other NaNs, start timestamps, and native histograms whole: schema, spans, buckets, custom bounds and the
-  reset hint (`model/value.rs`, `histogram/mod.rs`).
+  reset hint (`model/value.rs`, `histogram/mod.rs`). Pinned by
+  `stale_payload_is_distinct_from_ordinary_nan_in_every_sample_kind`; the harness compares whole histograms
+  (`test_complete_histogram_and_exact_boundaries` in `test_compare.py`) and raw bits in the strict-bit groups.
 - **Compact floats.** An owned histogram keeps its payload in an accounted box (`OwnedHistogram`,
   `model/result.rs`), so a float value stays small. Pinned by
   `float_output_slots_remain_compact_without_native_allocations` (`OwnedValue` is at most 16 bytes).
@@ -204,6 +217,9 @@ of the repository.
 - **Rule.** The engine MUST NOT need one metric's whole history, or all selected metrics at one instant, in RAM.
   It reads stored samples one point at a time through provider cursors, folds what a window needs and replays the
   live interval when an exact answer needs the samples again.
+  - Pinned along time by `numerical_range_history_length_does_not_grow_retained_raw_memory` and
+    `native_range_history_length_does_not_grow_retained_raw_memory` (the same peaks for a short and a long history).
+  - Along series: not pinned by a test.
 - **Reason.** A dbengine dataset can exceed RAM along time and along series.
 - **Consequence.** Replay trades provider work for memory. Descriptors, groups, histogram payloads, diagnostics and
   owned output still grow with the data: paging does not bound total query memory (`contract.json`,
@@ -229,8 +245,8 @@ of the repository.
   final.
 - **Provider side.** The header's cursor contract owns the C form: `cursor_next`, `cursor_release`, `cursor_window`
   and `cursor_window_next` work on inclusive `[from, to]` anchors, one point per call, with no page envelope. The
-  provider chooses how to serve a replay (keep pages pinned, use its cache, read again); when it cannot reproduce
-  the interval it returns an error.
+  provider chooses how to serve a replay (keep pages pinned, use its cache, reacquire the selected storage within the
+  anchors), and a failure it returns stays the query's error.
 - **Computed series** keep their completed values in a fixed-capacity accounted ring that releases from its lower
   bound (`eval/series/memory.rs`).
 - **Pinned by** `eval/series/tests.rs`: `pin_and_reload_deliver_the_same_typed_stream_and_release_without_a_read`,
@@ -242,7 +258,7 @@ of the repository.
 
 - The same-input contract covers the samples the provider delivers. What those samples are (retained values,
   tiers, counter reconstruction, metric names and labels) is the provider's decision. Retained-data approximation
-  belongs to the provider, never to the engine.
+  belongs to the provider, never to the engine. Not pinned by a test.
 - For the Agent's provider these decisions are in [its integration design](../../../../web/api/promql/DESIGN.md):
   exact and underscore names, the `netdata_*` labels, counter pages, paged dbengine reads and their accounting.
 
@@ -255,13 +271,17 @@ of the repository.
   completed executions (`EngineObservations`).
 - **Memory kinds.** `Compiled`, `Workspace`, `Result`, `ProviderHeld`, `BorrowedView`, `RegexEstimate`,
   `SharedCacheReference` and `Accounting` (`MemoryKind`). `MEMORY_KINDS` equals the header's
-  `NETDATA_PROMQL_MEMORY_KINDS`; the C programs' layout probe compares them (`abi_layout` in `lib.rs`).
+  `NETDATA_PROMQL_MEMORY_KINDS`; the C programs' layout probe compares them (`abi_layout` in `lib.rs`). Pinned by
+  `test_layout` (`test_c_programs.py`).
 - **No caps.** The engine enforces no limit on memory, samples, work, regex size, cardinality, output, concurrency or
-  time. Cancellation and the caller's deadline are the only controls (`contract.json`, `approved_core_runtime`).
+  time. Cancellation and the caller's deadline are the only controls (`contract.json`, `approved_core_runtime`). Not
+  pinned by a test.
   - Reason: one fixed profile is too much for a small device and too little for a large Parent; the user chose
     accounting only. An allocator out-of-memory can still end the process.
 - **Regex estimates.** The regex backend does not report all its allocations, so its memory is estimated
   (`RegexEstimate`, `frontend/regex/nfa.rs`). A total that includes an estimate is not an exact allocator total.
+  Pinned by `nfa_construction_owns_new_buffers_independently_of_borrowed_program` (the estimate is the size that the
+  backend's NFA reports).
 - **Shared owner.** Shared engine state uses one strong-only owner (`Strong`, `base/shared.rs`): one charge for the
   allocation across all aliases, released at the last drop; there is no weak reference. Pinned by
   `aliases_charge_one_layout_until_the_last_owner_outlives_the_query_handle`.
@@ -279,7 +299,17 @@ of the repository.
 - Every loop whose length depends on the input MUST check the cancellation flag at each item and read the deadline
   clock at least once per `CONTROL_STRIDE` (1,024) items. `Control::check` reads the clock once per `CLOCK_CHECKS`
   (64) full checks; `Control::check_now` reads it before provider calls (`storage/mod.rs`).
-  [CONTROL_POLLING.md](CONTROL_POLLING.md) owns the sites, the known exceptions and the tests.
+  [CONTROL_POLLING.md](CONTROL_POLLING.md) owns the sites, the known exceptions and the tests. Those tests pin the
+  listed sites; no test checks the rule for every loop.
+- **Concurrent executions.** A compiled query is immutable: several threads MAY execute one `CompiledQuery`
+  (`eval/execution/mod.rs`) at the same time, each execution with its own context, and a control MAY be cancelled
+  from another thread while they run. `Engine`, `CompiledQuery` and `CoreControl` are `Send + Sync`. The release of a
+  handle MUST NOT race any use of it (the header).
+- **Control ownership.** A control that `netdata_promql_control_create` makes stays charged to the accounting of the
+  engine that created it, also while a query of another engine uses it and after that engine is released; its
+  release frees the charge (`Strong::new_for_engine` in `c_abi/mod.rs`).
+- Pinned by `concurrent_c_queries_share_a_plan_and_keep_the_cancellation_creator_owner` (`c_abi/tests/ownership.rs`),
+  which runs one compiled query on several threads with one control of a second engine and cancels it during the run.
 - A provider or output failure that has returned keeps precedence over a later cancellation (header, output
   contract). Pinned by `checked_output_preserves_returned_error_and_successful_commit_precedence` and
   `provider_errors_preserve_upstream_phase_precedence_and_scratch_lifetimes`.
@@ -292,9 +322,14 @@ of the repository.
   makes the output final, and any failure calls `abort` exactly once, so a failed query publishes no partial answer
   (the header's output contract; `execute_accounted`).
 - **Owned answers.** The `Collector` (`model/result.rs`) can own the complete answer until its release; it grows
-  with the answer.
-- **Pinned by** `a_panic_after_provisional_chunks_aborts_and_releases_the_context` and
-  `direct_subquery_aborts_provisional_output_on_failure_cancellation_and_panic`.
+  with the answer. Pinned by `collected_sample_ownership_survives_execution_and_releases_with_result`.
+- **Pinned by:**
+  - `grouped_raw_selector_failure_drains_every_remaining_tick` (a provider failure) and
+    `vector_binary_duplicate_output_left_error_priority_and_cancellation` (a cancellation after a provisional chunk)
+    count one abort and no commit;
+  - `a_panic_after_provisional_chunks_aborts_and_releases_the_context` and
+    `direct_subquery_aborts_provisional_output_on_failure_cancellation_and_panic` check that a failure, a
+    cancellation or a panic after provisional chunks aborts and does not commit.
 
 ### Panic containment
 
@@ -304,7 +339,9 @@ of the repository.
 - **Unwind builds.** Containment needs `panic=unwind`: `lib.rs` refuses to compile with `panic=abort`. The
   workspace's `release-min` profile aborts, so a `release-min` build MUST set `CARGO_PROFILE_RELEASE_MIN_PANIC=unwind`.
 - **Upstream runtime errors.** A fault that Prometheus recovers from a Go panic keeps its runtime-error form
-  (`EvaluationError::Runtime`, `WrappedRuntime`) and is not reported as an engine bug.
+  (`EvaluationError::Runtime`, `WrappedRuntime`) and is not reported as an engine bug. Pinned by
+  `literal_rate_preparation_keeps_late_input_errors_before_duplicates` (Go's recovered "runtime error: negative
+  shift amount").
 - **Outside containment:** allocator aborts, invalid foreign pointers, foreign unwinding or `longjmp`, and a panic
   during a panic.
 - **Pinned by** `test_panic_abort_does_not_compile` (`test_c_programs.py`),
@@ -315,13 +352,15 @@ of the repository.
 - **Version.** `NETDATA_PROMQL_ABI_VERSION` stays 1 until the engine's first release or merge; after that an
   incompatible change takes the next number. Input tables start with `{abi_version, struct_size}`, and the engine
   refuses another version or a smaller size before reading them (`c_abi/checked.rs`, `versioned`). Output structs
-  carry no size, so only the version protects their layout; a caller MUST check `netdata_promql_abi_version()`
-  first. The header's "Interface version" comment owns the rule and says what is incompatible.
+  carry no size, so only the version protects their layout. The header's "Interface version" comment owns the rule
+  and says what is incompatible.
   - Pinned by `prefixes_of_another_version_are_rejected_before_table_access` and
     `provider_tables_of_another_version_or_a_short_size_are_rejected`; the C programs rebuild real C and C++ callers
     (`test_c_programs.py`).
+  - A caller MUST check `netdata_promql_abi_version()` first. Not pinned by a test.
 - **Handles and lifetimes.** The header owns the contracts of each handle, callback and borrowed view, including
-  metadata discovery (`netdata_promql_discover`: label-only rows, no sample cursor). Its discovery tests are in
+  metadata discovery (`netdata_promql_discover`: label-only rows, no sample cursor). Discovery is pinned by
+  `metadata_discovery_streams_selector_union_without_cursor_calls_and_retains_body_credit` and the other tests of
   `c_abi/tests/discovery.rs`.
 
 ## Query statistics
@@ -329,24 +368,52 @@ of the repository.
 | Field | Meaning | Compared with Prometheus |
 |---|---|---|
 | `total_queryable_samples` | Prometheus's `totalQueryableSamples`: the samples of the query's windows, a sample once in each window that holds it | yes, exactly, for every passing successful case |
-| `samples_read` | stored samples per selector, each once: range functions such as `rate` count the samples inside their windows; instant selectors, `deriv` and `quantile_over_time` also count those they read between windows; overlapping windows and replays do not count a sample again | no: counted, not compared |
+| `samples_read` | the stored samples each selector credits, a sample once (see below) | no: counted, not compared |
 | `peak_samples` | the peak of simultaneously owned sample units: a float is 1, a native histogram `floor((176 + 8 × slice lengths) / 16)`, as pinned Go AMD64's `FloatHistogram.Size` | no: the engine's own definition |
 
 - **Where.** `Samples` and `weight` (`base/statistics.rs`); the counts in `base/accounting/mod.rs`. The harness
   rules are in [the harness guide](README.md#sample-statistics); `known_differences.json` (`statistics`) records a
   different total.
+- **Comparison.** A different total fails its case; a different `samples_read` or `peak_samples` is counted, not
+  judged. Pinned by `test_a_total_difference_fails_and_names_both_figures` and
+  `test_read_and_peak_differences_are_counted_not_judged` (`test_case_lists.py`).
+- **What `samples_read` credits.** Over the same selector, the range functions read the same samples from the
+  provider; they differ in what they credit. A selector credits a non-stale sample when it reads it forward, once:
+  overlapping windows and replays do not credit it again. `samples_fetched` counts every sample the provider
+  delivers, a replayed one again.
+  - Window functions, such as `rate`, `sum_over_time` or `changes`, credit only the samples inside a window, above
+    its lower bound (`operators/window/`, `operators/stored_window.rs`).
+  - The numeric windows of `deriv`, `predict_linear`, `double_exponential_smoothing`, `quantile_over_time` and
+    `mad_over_time` credit every sample they read, also those between windows (`operators/numeric.rs`:
+    `MovingRegression::advance`, `ranked_window`).
+  - An instant selector credits every sample it reads from the start of its lookback (`eval/instant_select.rs`);
+    `timestamp()` of a selector credits only the points it selects (`ClockMember`, `eval/series/selector.rs`). Each
+    selector of an expression counts on its own; the selector inside a subquery counts as an instant selector.
+  - Pinned by `fresh_ranked_windows_count_the_first_digit_on_delivery` (replay passes) and
+    `overlapping_numeric_windows_keep_tick_local_results_and_unique_reads` (overlapping windows and replays). In
+    `tests/query-corpus`, `TestPromQLGeneratedCorpus` pins the `last_over_time` case under
+    `-promql.require-forward` (no credit between windows), and its `streaming-median` subtest under
+    `-promql.retained-median` (`checkRetainedMedian`) pins that `quantile_over_time` credits each sample once across
+    replays and overlapping windows; its windows leave no gaps.
+  - Not pinned by a test: the credit between windows of the numeric windows and of instant selectors.
+- **`info()`.** The points of each info series that the identifying matchers of `info()` select count in
+  `total_queryable_samples` at each step, also at a step where another info series wins the join (`Range::finish`,
+  `functions/info/range.rs`). Pinned by `range_info_keeps_a_carried_base_and_credits_the_selected_candidates`.
+- **The timestamp selector.** `timestamp()` of a selector holds one unit of `peak_samples` for the point it selects,
+  also for a native histogram, as pinned Go does (`ClockMember`, `eval/series/selector.rs`). Not pinned by a test.
 - **Timings.** The engine reports five of Prometheus's six timing fields; `exec_queue_time` is always 0 because there
   is no admission queue. The sixth, `resultSortTime`, times the caller's sort of a matrix result: the Agent sorts and
-  times it (`src/web/api/promql/output.c`). The observations are taken before the output commits.
+  times it (`src/web/api/promql/output.c`). The observations are taken before the output commits. Pinned by
+  `primary_logical_windows_exclude_output_replay_and_compose_subqueries` (queue time 0, the committed statistics
+  equal the reported ones).
+- **Weights.** `weight` gives the `peak_samples` units of the table. Pinned by
+  `weights_use_admitted_slice_lengths_and_conversion_fields`.
 - **Float predecessors.** A float that replaces a float of the same query takes over the predecessor's sample lease
   instead of a new one, and the copy completes before the lease moves (`functions/range/reduce.rs`). Pinned by
   `previous_float_owners_follow_query_state_and_keep_output` and
   `failed_float_predecessor_construction_does_not_raise_sample_peak`.
 - **Failed queries** keep the participation they reached. Pinned by the `failed_statistics_*` and
-  `cancelled_statistics_*` tests in `eval/execution/tests.rs`. `samples_read` is counted where a window or selector
-  reads a sample (`operators/window/mod.rs` counts only samples above the window's lower bound;
-  `operators/numeric.rs` and `eval/instant_select.rs` count every sample they read); `tests/query-corpus` pins one
-  case (`TestPromQLGeneratedCorpus`, `last_over_time` with `-promql.require-forward`).
+  `cancelled_statistics_*` tests in `eval/execution/tests.rs`.
 - These are sample units, not RAM bytes, and no limit uses them.
 
 ## Backed matrix ordering

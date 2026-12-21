@@ -78,14 +78,15 @@ The rule is not met everywhere yet. Known exceptions:
 | --- | --- |
 | Native-histogram bucket loops on a streaming row: `HistogramWork::check`, `check_cancelled` and `step` (`histogram/work.rs`) do not check when the work belongs to a row | buckets |
 | Label hashing (`model/label_hash.rs`, `field`): one check per 32 KiB chunk | label bytes, by design per chunk |
+| `label_replace` (`functions/label_functions.rs`): the replacement's length is charged as work in one charge between two checks; the expansion itself checks | replacement length |
 | Rows made without `Row::begin` start a fresh stride: a row with fewer than 1,024 points never reads the clock from `Row::tick` | deadline only; per-member full checks elsewhere read the clock within the clock budget, and the cursor open of each member reads it at every call |
 
 ## Deadline clock budget
 
 A deadline is set for every Agent request whose web client has a timeout; the Agent passes the remaining time
-(`src/web/api/promql/api.c`), and a `timeout` parameter replaces it (`src/web/api/promql/operations.c`). Reading the
-clock in every full check made those reads a large share of query time; the budget removes most of them with the
-same answers and work.
+(`src/web/api/promql/api.c`). A `timeout` parameter sets another deadline, and the earlier of the two applies
+(`promql_operation_activate` in `src/web/api/promql/operations.c`). Reading the clock in every full check made those
+reads a large share of query time; the budget removes most of them with the same answers and work.
 
 - **The budget.** `Control::check` reads the clock once per `CLOCK_CHECKS` (64, `storage/mod.rs`) full checks of one
   control on one thread. The cancellation flag is still read at every check. The budget is a thread-local value

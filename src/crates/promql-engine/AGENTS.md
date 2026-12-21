@@ -51,12 +51,27 @@ Use the Netdata root's review and approval rules; source moves do not requalify 
 
 ## Runtime contracts
 
-- Preserve the pinned same-input expression contract. Retained-data approximation belongs to the provider.
-- Keep raw samples paged across both metrics and time. Exact `quantile_over_time` and `mad_over_time` rank the current window in replay passes; only when ranks cannot select the value do they sort its float bits in accounted active-window RAM (`functions/temporal_quantile/temporary_float_bits.rs`).
-- Contain ordinary Rust panics at the C boundary. Every build uses panic=unwind, including release-min, whose workspace profile aborts: set `CARGO_PROFILE_RELEASE_MIN_PANIC=unwind`.
-- Account resource ownership, work, time and concurrency. Implicit caps remain disabled; explicit controls remain active.
-- Preserve the pinned AMD64/FMA-on arithmetic, byte/label/regex behavior and supported-target C interface.
-- The C interface version (`NETDATA_PROMQL_ABI_VERSION`) stays 1 until the first release or merge; after that an incompatible change, including a changed constant or enum value such as `NETDATA_PROMQL_MEMORY_KINDS`, takes the next number (the header's "Interface version" comment says what is incompatible).
+[The design document](tests/promql-conformance/DESIGN.md) owns these contracts; read the section before you change
+its path:
+
+- same input, same answer, with retained-data approximation in the provider:
+  [Same input, same answer](tests/promql-conformance/DESIGN.md#same-input-same-answer),
+  [What the provider decides](tests/promql-conformance/DESIGN.md#what-the-provider-decides);
+- raw samples paged across metrics and time, and the quantile and MAD window RAM:
+  [Raw samples are paged](tests/promql-conformance/DESIGN.md#raw-samples-are-paged-across-metrics-and-time);
+- panic containment, `panic=unwind` and `release-min`:
+  [Panic containment](tests/promql-conformance/DESIGN.md#panic-containment);
+- accounting with no caps, controls and concurrency:
+  [Accounting without caps](tests/promql-conformance/DESIGN.md#accounting-without-caps),
+  [Control](tests/promql-conformance/DESIGN.md#control);
+- Go AMD64 arithmetic with FMA, bytes, labels and regexes:
+  [Go AMD64 arithmetic](tests/promql-conformance/DESIGN.md#go-amd64-arithmetic-on-every-target),
+  [An own parser and regex frontend](tests/promql-conformance/DESIGN.md#an-own-parser-and-regex-frontend);
+- the C interface version (`NETDATA_PROMQL_ABI_VERSION`): the "Interface version" comment of
+  `include/netdata-promql.h` ([The C interface](tests/promql-conformance/DESIGN.md#the-c-interface)).
+
+Other runtime rules:
+
 - The crate is a member of the workspace in `src/crates`, which owns its edition, MSRV, profiles and dependency lock. Build output goes to `../target`.
 - Historical receipts retain their actual source/binary identities. IMPORT.json records the earlier extraction.
 

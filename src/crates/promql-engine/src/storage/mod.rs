@@ -95,9 +95,9 @@ pub(crate) struct ControlObservation {
     _cancellation: Cancellation,
     _reference: ReferenceLease,
 }
-/// Full checks per deadline clock read in `Control::check`. A read costs about 23 ns (vDSO); with one per
-/// check it took a median 25% and up to 70% of query time in an optimized build. At 64 the read costs
-/// about 0.35 ns per check, and 64 checks stay well inside the 1,024-item bound of `CONTROL_STRIDE`.
+/// Full checks per deadline clock read in `Control::check`. A clock read costs much more than a check, so
+/// `Control::check` reads the clock once per this many checks; 64 checks stay well inside the 1,024-item
+/// bound of `CONTROL_STRIDE`.
 pub(crate) const CLOCK_CHECKS: u32 = 64;
 // The latency bound of the budget (CONTROL_POLLING.md) assumes a budget within one walk stride.
 const _: () = assert!(CLOCK_CHECKS <= CONTROL_STRIDE);
