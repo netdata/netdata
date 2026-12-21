@@ -15,7 +15,9 @@
 // with the caller's access, see MCP_UT_PROBE_FN below).
 //
 // The fix authorizes the caller (nrpc_method_authorize) in
-// mcp_tool_execute_function_execute() BEFORE that metadata path runs.
+// mcp_tool_execute_function_execute() BEFORE that metadata path runs. The
+// metadata call itself is now also refused for this caller, so CASE 1 checks
+// that the denial comes from that gate.
 //
 // This test drives the real MCP handler with an anonymous caller and a
 // protected function whose "info" callback:
@@ -24,8 +26,7 @@
 //   (b) embeds a secret marker in its option metadata — which must never appear
 //       in the response sent to an unauthorized caller.
 // Remove the authorization call from the handler and this test fails: the
-// handler falls through to the info path, the counter increments, and the
-// marker leaks.
+// denial then comes from the metadata call, not from the gate.
 
 #define MCP_UT_FN "unittest-mcp-protected"
 #define MCP_UT_SECRET "UNITTEST_SECRET_SOURCE_METADATA"
@@ -101,13 +102,16 @@ static struct json_object *mcp_ut_params(const char *node, const char *function)
 #define MCP_UT_PROBE_FN "unittest-mcp-probe"
 
 static int mcp_ut_probe_info_calls = 0;
+static int mcp_ut_probe_all_calls = 0;
 static const char *mcp_ut_probe_caller_function = "";
+static char mcp_ut_probe_error[512];
 static char mcp_ut_probe_source[1024];
 static char mcp_ut_probe_function[512];
 
 // counts every call whose text is not exactly what the caller asked to run: the metadata calls
 static int mcp_ut_probe_cb(BUFFER *wb, const char *function,
                            BUFFER *payload __maybe_unused, const char *source) {
+    mcp_ut_probe_all_calls++;
     if (strcmp(function, mcp_ut_probe_caller_function) != 0) {
         mcp_ut_probe_info_calls++;
         strncpyz(mcp_ut_probe_source, source ? source : "", sizeof(mcp_ut_probe_source) - 1);
@@ -140,6 +144,7 @@ static int mcp_ut_probe_run(const char *node, const char *function, HTTP_ACCESS 
     mcp_ut_probe_source[0] = '\0';
     mcp_ut_probe_function[0] = '\0';
     (void) mcp_tool_execute_function_execute(mcpc, params, 0);
+    strncpyz(mcp_ut_probe_error, mcpc->error ? buffer_tostring(mcpc->error) : "", sizeof(mcp_ut_probe_error) - 1);
 
     mcp_ut_probe_caller_function = "";
     json_object_put(params);
@@ -216,23 +221,29 @@ static int mcp_ut_probe_cases(RRDHOST *host) {
 
         memset(&name[prefix], 'x', MCP_FUNCTION_NAME_MAX - prefix);
         name[MCP_FUNCTION_NAME_MAX] = '\0';
+        char expected[MCP_FUNCTION_NAME_MAX + 16];
+        snprintfz(expected, sizeof(expected), "%s info", name);
         int calls = mcp_ut_probe_run(node, name, anon);
-        if (calls != 1) {
-            fprintf(stderr, "  FAILED: %d-character name: %d info call(s), expected 1\n", MCP_FUNCTION_NAME_MAX, calls);
+        if (calls != 1 || strcmp(mcp_ut_probe_function, expected) != 0) {
+            fprintf(stderr, "  FAILED: %d-byte name: %d metadata call(s) '%s', expected one '<name> info'\n",
+                    MCP_FUNCTION_NAME_MAX, calls, mcp_ut_probe_function);
             errors++;
         }
         else
-            fprintf(stderr, "  OK: %d-character name accepted\n", MCP_FUNCTION_NAME_MAX);
+            fprintf(stderr, "  OK: %d-byte name accepted\n", MCP_FUNCTION_NAME_MAX);
 
         name[MCP_FUNCTION_NAME_MAX] = 'x';
         name[MCP_FUNCTION_NAME_MAX + 1] = '\0';
-        calls = mcp_ut_probe_run(node, name, anon);
-        if (calls != 0) {
-            fprintf(stderr, "  FAILED: %d-character name: %d info call(s), expected a refusal\n", MCP_FUNCTION_NAME_MAX + 1, calls);
+        int all_before = mcp_ut_probe_all_calls;
+        (void) mcp_ut_probe_run(node, name, anon);
+        int all_calls = mcp_ut_probe_all_calls - all_before;
+        if (all_calls != 0 || !strstr(mcp_ut_probe_error, "Function name is longer than")) {
+            fprintf(stderr, "  FAILED: %d-byte name: %d call(s), error '%s', expected a refusal\n",
+                    MCP_FUNCTION_NAME_MAX + 1, all_calls, mcp_ut_probe_error);
             errors++;
         }
         else
-            fprintf(stderr, "  OK: %d-character name refused\n", MCP_FUNCTION_NAME_MAX + 1);
+            fprintf(stderr, "  OK: %d-byte name refused\n", MCP_FUNCTION_NAME_MAX + 1);
     }
 
     nrpc_method_unregister(rrdhost_nrpc_owner(host), MCP_UT_PROBE_FN, NRPC_SOURCE_DAEMON);
@@ -298,12 +309,17 @@ int mcp_execute_function_access_unittest(void) {
                     mcp_ut_info_calls);
             errors++;
         }
+        if (!mcp_ut_output_contains(mcpc, "You are not authorized to execute function")) {
+            fprintf(stderr, "  FAILED: anonymous caller was not denied by the authorization gate\n");
+            errors++;
+        }
         if (mcp_ut_output_contains(mcpc, MCP_UT_SECRET)) {
             fprintf(stderr, "  FAILED: protected option metadata leaked to anonymous caller — "
                             "GHSA-6628-vxm3-4g8g regression\n");
             errors++;
         }
-        if (rc != MCP_RC_OK && mcp_ut_info_calls == 0 && !mcp_ut_output_contains(mcpc, MCP_UT_SECRET))
+        if (rc != MCP_RC_OK && mcp_ut_info_calls == 0 && !mcp_ut_output_contains(mcpc, MCP_UT_SECRET) &&
+            mcp_ut_output_contains(mcpc, "You are not authorized to execute function"))
             fprintf(stderr, "  OK: anonymous caller denied before metadata generation\n");
 
         json_object_put(params);

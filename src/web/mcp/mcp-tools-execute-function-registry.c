@@ -394,7 +394,7 @@ MCP_FUNCTION_REGISTRY_ENTRY *mcp_functions_registry_get(RRDHOST *host, const cha
     }
 
     if (strlen(function_name) > MCP_FUNCTION_NAME_MAX) {
-        buffer_sprintf(error, "Function name is longer than %d characters", MCP_FUNCTION_NAME_MAX);
+        buffer_sprintf(error, "Function name is longer than %d bytes", MCP_FUNCTION_NAME_MAX);
         return NULL;
     }
     

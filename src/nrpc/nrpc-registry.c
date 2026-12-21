@@ -505,6 +505,13 @@ bool nrpc_method_name_is_dyncfg(const char *name) {
     return false;
 }
 
+// Same test on a command as a caller sent it: the command is sanitized the way
+// nrpc_method_authorize() and nrpc_call() sanitize it before they resolve it.
+bool nrpc_cmd_is_dyncfg(const char *cmd) {
+    CLEAN_CHAR_P *sanitized_cmd = nrpc_sanitize_name_dupz(cmd);
+    return nrpc_method_name_is_dyncfg(sanitized_cmd);
+}
+
 static inline NRPC_METHOD_FLAGS nrpc_method_flags_for(const char *name, const char *tags) {
     if(nrpc_method_name_is_dyncfg(name))
         return NRPC_METHOD_FLAG_DYNCFG;

@@ -2621,11 +2621,9 @@ MCP_RETURN_CODE mcp_tool_execute_function_execute(MCP_CLIENT *mcpc, struct json_
         return rc;
     }
 
-    // Authorize the caller BEFORE fetching or disclosing any function metadata.
-    // The function "info" path used to build required_params/options runs with elevated
-    // privileges, so without this gate an unauthorized caller could read protected metadata
-    // (log source names, file counts, sizes, coverage, timestamps) that the normal
-    // /api/v3/function path denies. Enforce the same access here (GHSA-6628-vxm3-4g8g).
+    // Authorize the caller BEFORE fetching or disclosing any function metadata, with the same
+    // access the normal /api/v3/function path enforces. The "<function> info" metadata call
+    // below also runs with the caller's access; this gate answers with a clear denial before it.
     {
         CLEAN_BUFFER *access_error = buffer_create(0, NULL);
         int access_code = nrpc_method_authorize(
@@ -2644,6 +2642,14 @@ MCP_RETURN_CODE mcp_tool_execute_function_execute(MCP_CLIENT *mcpc, struct json_
             mcp_functions_data_cleanup(&data);
             return MCP_RC_ERROR;
         }
+    }
+
+    // MCP does not expose dynamic configuration (see README.md): refuse every "config" command,
+    // before its "<function> info" metadata call runs.
+    if (nrpc_cmd_is_dyncfg(data.request.function)) {
+        buffer_strcat(mcpc->error, "Dynamic configuration is not available through MCP.");
+        mcp_functions_data_cleanup(&data);
+        return MCP_RC_BAD_REQUEST;
     }
 
     // Get function registry entry

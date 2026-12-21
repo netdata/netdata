@@ -997,26 +997,50 @@ static void dyncfg_command_words_unittest(void) {
 
     dyncfg_status_unittest_check(!df->dyncfg.user_disabled, id, "the node starts enabled");
 
-    // an MCP caller that may run the method (signed in, same space) but may not edit the node
+    // MCP does not expose dynamic configuration: every "config" command is refused, whatever
+    // the caller's access, and the plugin is never called
+    struct {
+        HTTP_ACCESS access;
+        const char *function;
+        const char *expected_error;
+    } mcp_cases[] = {
+        // a caller that may view the node but not edit it
+        { HTTP_ACCESS_SIGNED_ID | HTTP_ACCESS_SAME_SPACE | HTTP_ACCESS_ANONYMOUS_DATA | HTTP_ACCESS_VIEW_AGENT_CONFIG,
+          PLUGINSD_FUNCTION_CONFIG " unittest:sync:single1 disable", NULL },
+        { HTTP_ACCESS_ALL, PLUGINSD_FUNCTION_CONFIG " unittest:sync:single1 get", "Dynamic configuration is not available through MCP" },
+        { HTTP_ACCESS_ALL, PLUGINSD_FUNCTION_CONFIG " unittest:sync:single1 disable", "Dynamic configuration is not available through MCP" },
+        { HTTP_ACCESS_ALL, "  " PLUGINSD_FUNCTION_CONFIG "   unittest:sync:single1 disable", "Dynamic configuration is not available through MCP" },
+        { HTTP_ACCESS_ALL, PLUGINSD_FUNCTION_CONFIG " tree '/' ''", "Dynamic configuration is not available through MCP" },
+    };
+
     mcp_functions_registry_init();
-    MCP_CLIENT *mcpc = mcp_create_client(MCP_TRANSPORT_HTTP, NULL);
-    USER_AUTH viewer;
-    memset(&viewer, 0, sizeof(viewer));
-    viewer.access = HTTP_ACCESS_SIGNED_ID | HTTP_ACCESS_SAME_SPACE | HTTP_ACCESS_ANONYMOUS_DATA;
-    mcpc->user_auth = &viewer;
+    for(size_t i = 0; i < _countof(mcp_cases); i++) {
+        MCP_CLIENT *mcpc = mcp_create_client(MCP_TRANSPORT_HTTP, NULL);
+        USER_AUTH auth;
+        memset(&auth, 0, sizeof(auth));
+        auth.access = mcp_cases[i].access;
+        mcpc->user_auth = &auth;
 
-    struct json_object *params = json_object_new_object();
-    json_object_object_add(params, "node", json_object_new_string(rrdhost_hostname(localhost)));
-    json_object_object_add(params, "function", json_object_new_string(PLUGINSD_FUNCTION_CONFIG " unittest:sync:single1 disable"));
+        struct json_object *params = json_object_new_object();
+        json_object_object_add(params, "node", json_object_new_string(rrdhost_hostname(localhost)));
+        json_object_object_add(params, "function", json_object_new_string(mcp_cases[i].function));
 
-    size_t mcp_calls = __atomic_load_n(&dyncfg_unittest_plugin_calls, __ATOMIC_RELAXED);
-    (void)mcp_tool_execute_function_execute(mcpc, params, 0);
-    dyncfg_status_unittest_check(
-        __atomic_load_n(&dyncfg_unittest_plugin_calls, __ATOMIC_RELAXED) == mcp_calls && !df->dyncfg.user_disabled,
-        id, "an MCP caller without edit access cannot disable the node");
+        size_t calls = __atomic_load_n(&dyncfg_unittest_plugin_calls, __ATOMIC_RELAXED);
+        MCP_RETURN_CODE mcp_rc = mcp_tool_execute_function_execute(mcpc, params, 0);
+        const char *error = buffer_tostring(mcpc->error);
 
-    json_object_put(params);
-    mcp_free_client(mcpc);
+        char msg[1024];
+        snprintfz(msg, sizeof(msg), "MCP '%s' with access " HTTP_ACCESS_FORMAT " is refused without reaching the plugin (rc %d, error '%s')",
+                  mcp_cases[i].function, (HTTP_ACCESS_FORMAT_CAST)mcp_cases[i].access, (int)mcp_rc, error);
+        dyncfg_status_unittest_check(
+            mcp_rc != MCP_RC_OK &&
+            (!mcp_cases[i].expected_error || strstr(error, mcp_cases[i].expected_error)) &&
+            __atomic_load_n(&dyncfg_unittest_plugin_calls, __ATOMIC_RELAXED) == calls && !df->dyncfg.user_disabled,
+            id, msg);
+
+        json_object_put(params);
+        mcp_free_client(mcpc);
+    }
     mcp_functions_registry_cleanup();
 
     const char *cmds[] = {

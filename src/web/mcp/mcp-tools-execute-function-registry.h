@@ -74,7 +74,7 @@ void mcp_functions_registry_init(void);
 // Cleanup the functions registry
 void mcp_functions_registry_cleanup(void);
 
-// The longest function name (with its arguments) accepted by mcp_functions_registry_get()
+// The longest function name (with its arguments), in bytes, accepted by mcp_functions_registry_get()
 #define MCP_FUNCTION_NAME_MAX 250
 
 // Get a registry entry for a function (read-locked)
