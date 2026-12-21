@@ -37,8 +37,6 @@ impl fmt::Display for HistogramError {
     }
 }
 
-impl std::error::Error for HistogramError {}
-
 trait ReductionBuffer<T: Copy> {
     fn source_len(&self) -> usize;
     fn source(&self, index: usize) -> T;

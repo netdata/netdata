@@ -94,11 +94,6 @@ impl std::ops::Deref for HistogramBounds {
         }
     }
 }
-impl AsRef<[f64]> for HistogramBounds {
-    fn as_ref(&self) -> &[f64] {
-        self
-    }
-}
 impl From<Arc<[f64]>> for HistogramBounds {
     fn from(values: Arc<[f64]>) -> Self {
         Self(BoundsOwner::External(values))
@@ -220,24 +215,6 @@ trait CopyBuffer<T: Copy> {
     fn clear(&mut self);
     fn reserve(&mut self, additional: usize);
     fn extend_from_slice(&mut self, source: &[T]);
-}
-impl<T: Copy> CopyBuffer<T> for Vec<T> {
-    fn empty(context: Option<&AllocationContext>) -> Self {
-        assert!(
-            context.is_none(),
-            "raw fixture buffer cannot acquire query memory"
-        );
-        Self::new()
-    }
-    fn clear(&mut self) {
-        Vec::clear(self);
-    }
-    fn reserve(&mut self, additional: usize) {
-        Vec::reserve(self, additional);
-    }
-    fn extend_from_slice(&mut self, source: &[T]) {
-        Vec::extend_from_slice(self, source);
-    }
 }
 impl<T: Copy> CopyBuffer<T> for AccountedVec<T> {
     fn empty(context: Option<&AllocationContext>) -> Self {

@@ -31,58 +31,6 @@ impl<S: SeriesSource> crate::eval::instant_select::ScheduledInput<ExecutionError
     }
 }
 
-impl<S: SeriesSource> crate::eval::instant_select::ScheduledInput<ExecutionError>
-    for &mut SeriesReader<S>
-{
-    fn walk(
-        self,
-        bounds: TimeBounds,
-        seek: Option<i64>,
-        control: &Control,
-        account: &QueryAccounting,
-        visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, ExecutionError>,
-    ) -> Result<ControlFlow<()>, ExecutionError> {
-        let mut row = Row::new(control, account);
-        row.begin()?;
-        if bounds.start_ms < self.bounds.start_ms {
-            return Err(StorageError::Invalid("selector reader bounds changed").into());
-        }
-        let bounds = TimeBounds {
-            start_ms: bounds.start_ms,
-            end_ms: bounds.end_ms.min(self.bounds.end_ms),
-        };
-        if let Some(last) = self.scanned_to() {
-            if last > bounds.end_ms {
-                return Err(StorageError::Invalid("selector reader moved backwards").into());
-            }
-            if last == bounds.end_ms {
-                self.check_stream()?;
-                return Ok(ControlFlow::Continue(()));
-            }
-        }
-        if bounds.start_ms > bounds.end_ms {
-            self.check_stream()?;
-            return Ok(ControlFlow::Continue(()));
-        }
-        if self
-            .source
-            .as_ref()
-            .expect("checked stream")
-            .value
-            .exhausted()
-        {
-            self.check_stream()?;
-            self.set_scanned_to(Some(bounds.end_ms));
-            self.release(bounds.end_ms.saturating_add(1), &mut row)?;
-            return Ok(ControlFlow::Continue(()));
-        }
-        let result = self.consume_schedule(bounds, seek, true, Retention::Eager, &mut row, visit);
-        self.sync_resources();
-        row.end();
-        result
-    }
-}
-
 /// Keep the latest live histogram on its own cursor until its consumer has folded it.
 enum Retention<'a> {
     Eager,

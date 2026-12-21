@@ -55,12 +55,6 @@ impl FloatText {
     }
 }
 
-impl AsRef<[u8]> for FloatText {
-    fn as_ref(&self) -> &[u8] {
-        self.as_bytes()
-    }
-}
-
 impl fmt::Display for FloatText {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())

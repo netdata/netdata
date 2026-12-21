@@ -7,7 +7,6 @@ use crate::base::statistics::{PHASES, Phase, Statistics};
 use std::{
     borrow::Borrow,
     hash::{Hash, Hasher},
-    iter::FusedIterator,
     ops::{Deref, DerefMut, Range, RangeBounds},
     sync::{
         Mutex, MutexGuard,
@@ -958,11 +957,6 @@ impl<T> From<Vec<T>> for AccountedVec<T> {
         }
     }
 }
-impl<T> FromIterator<T> for AccountedVec<T> {
-    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
-        Self::from(Vec::from_iter(iter))
-    }
-}
 impl<T> Extend<T> for AccountedVec<T> {
     fn extend<I: IntoIterator<Item = T>>(&mut self, values: I) {
         let values = values.into_iter();
@@ -991,7 +985,6 @@ impl<T> DoubleEndedIterator for AccountedIntoIter<T> {
     }
 }
 impl<T> ExactSizeIterator for AccountedIntoIter<T> {}
-impl<T> FusedIterator for AccountedIntoIter<T> {}
 impl<T> IntoIterator for AccountedVec<T> {
     type Item = T;
     type IntoIter = AccountedIntoIter<T>;
