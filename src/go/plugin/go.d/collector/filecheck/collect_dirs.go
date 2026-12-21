@@ -13,21 +13,22 @@ import (
 )
 
 func (c *Collector) collectDir(ctx context.Context, dir pathMetrics, now time.Time) {
-	fi := dir.stat()
+	fi := c.statPath(dir)
 	if fi == nil {
 		return
 	}
 
-	age, count, size := math.NaN(), math.NaN(), math.NaN()
+	// A path listed without wildcards can be another kind of object: keep its charts, with gaps.
+	mtimeAgo, entries, size := math.NaN(), math.NaN(), math.NaN()
 	if fi.IsDir() {
-		age = modificationAge(now, fi)
-		if n, err := calcFilesInDir(dir.path); err == nil {
-			count = float64(n)
+		mtimeAgo = modificationAge(now, fi)
+		if n, err := countDirEntries(dir.path); err == nil {
+			entries = float64(n)
 		} else {
 			c.Limit("filecheck:count", 1, time.Hour).Warningf("count directory entries: %v", err)
 		}
 		if c.Dirs.CollectDirSize {
-			if n, err := calcDirSize(ctx, dir.path); err == nil {
+			if n, err := dirTreeSize(ctx, dir.path); err == nil {
 				size = float64(n)
 			} else if ctx.Err() == nil {
 				c.Limit("filecheck:size", 1, time.Hour).Warningf("calculate directory size: %v", err)
@@ -35,26 +36,31 @@ func (c *Collector) collectDir(ctx context.Context, dir pathMetrics, now time.Ti
 		}
 	}
 
-	values := []float64{age, count, size}
+	values := []float64{mtimeAgo, entries, size}
 	if !c.Dirs.CollectDirSize {
 		values = values[:2]
 	}
-	dir.readings.ObservePoint(metrix.MeasureSetPoint{Values: values})
+	dir.readings.ObservePoint(metrix.MeasureSetPoint{
+		Values: values,
+	})
 }
 
-func calcFilesInDir(dirPath string) (int64, error) {
-	f, err := os.Open(dirPath)
+// countDirEntries returns the number of entries directly inside a directory, subdirectories included.
+func countDirEntries(path string) (int, error) {
+	f, err := os.Open(path)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = f.Close() }()
 	names, err := f.Readdirnames(-1)
-	return int64(len(names)), err
+	return len(names), err
 }
 
-func calcDirSize(ctx context.Context, dirPath string) (int64, error) {
+// dirTreeSize returns the total size of everything under a directory except subdirectories themselves. Any directory
+// it cannot read fails the whole sum.
+func dirTreeSize(ctx context.Context, path string) (int64, error) {
 	var size int64
-	err := filepath.Walk(dirPath, func(_ string, fi os.FileInfo, err error) error {
+	err := filepath.Walk(path, func(_ string, fi os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}

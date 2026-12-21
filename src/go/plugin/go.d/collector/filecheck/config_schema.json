@@ -4,103 +4,97 @@
     "title": "Filecheck collector configuration.",
     "type": "object",
     "properties": {
-      "update_every": {
-        "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
-        "type": "integer",
-        "minimum": 1,
-        "default": 1
-      },
-      "discovery_every": {
-        "title": "Scan interval",
-        "description": "Scan frequency interval (seconds) for files and directories with patterns (globs) in their paths.",
-        "type": "integer",
-        "minimum": 1,
-        "default": 60
-      },
       "files": {
-        "title": "File selector",
-        "description": "Configuration for monitoring specific files. If left empy, no files will be monitored.",
+        "title": "Files",
+        "description": "Files to monitor.",
         "type": [
           "object",
           "null"
         ],
         "properties": {
           "include": {
-            "title": "Include",
-            "description": "Include files that match any of the specified include [patterns](https://golang.org/pkg/path/filepath/#Match).",
+            "title": "File paths",
+            "description": "Files to monitor, as absolute paths or patterns. A job needs at least one entry here or in `dirs.include`.",
             "type": [
               "array",
               "null"
             ],
             "items": {
-              "title": "Filepath",
+              "title": "Path or pattern",
               "type": "string"
             },
             "uniqueItems": true
           },
           "exclude": {
-            "title": "Exclude",
-            "description": "Exclude files that match any of the specified exclude [patterns](https://golang.org/pkg/path/filepath/#Match).",
+            "title": "Exclusions",
+            "description": "Patterns of files to skip among the matches of `files.include` patterns. A path listed without wildcards is always monitored.",
             "type": [
               "array",
               "null"
             ],
             "items": {
-              "title": "Filepath",
+              "title": "Pattern",
               "type": "string"
             },
             "uniqueItems": true
           }
-        },
-        "required": [
-          "include"
-        ]
+        }
       },
       "dirs": {
-        "title": "Directory selector",
-        "description": "Configuration for monitoring specific directories. If left empy, no directories will be monitored.",
+        "title": "Directories",
+        "description": "Directories to monitor.",
         "type": [
           "object",
           "null"
         ],
         "properties": {
-          "collect_dir_size": {
-            "title": "Collect directory size",
-            "description": "Enable the collection of directory sizes for each monitored directory. **Enabling this option may introduce additional overhead** on both Netdata and the host system, particularly if directories contain a large number of subdirectories and files.",
-            "type": "boolean",
-            "default": false
-          },
           "include": {
-            "title": "Include",
-            "description": "Include directories that match any of the specified include [patterns](https://golang.org/pkg/path/filepath/#Match).",
+            "title": "Directory paths",
+            "description": "Directories to monitor, as absolute paths or patterns. A job needs at least one entry here or in `files.include`.",
             "type": [
               "array",
               "null"
             ],
             "items": {
-              "title": "Directory",
+              "title": "Path or pattern",
               "type": "string"
             },
             "uniqueItems": true
           },
           "exclude": {
-            "title": "Exclude",
-            "description": "Exclude directories that match any of the specified exclude [patterns](https://golang.org/pkg/path/filepath/#Match).",
+            "title": "Exclusions",
+            "description": "Patterns of directories to skip among the matches of `dirs.include` patterns. A path listed without wildcards is always monitored.",
             "type": [
               "array",
               "null"
             ],
             "items": {
-              "title": "Directory",
+              "title": "Pattern",
               "type": "string"
             },
             "uniqueItems": true
+          },
+          "collect_dir_size": {
+            "title": "Collect directory size",
+            "description": "Report the total size of the files in each directory and its subdirectories. The whole tree is read on every collection.",
+            "type": "boolean",
+            "default": false
           }
-        },
-        "required": [
-          "include"
-        ]
+        }
+      },
+      "update_every": {
+        "title": "Update every",
+        "description": "Data collection interval, in seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 10
+      },
+      "discovery_every": {
+        "title": "Discovery interval",
+        "description": "How often to look for new and removed matches of the patterns in `files.include` and `dirs.include`, in seconds.",
+        "type": "number",
+        "minimum": 1,
+        "default": 60
       }
     }
   },
@@ -108,13 +102,6 @@
     "ui:flavour": "tabs",
     "ui:options": {
       "tabs": [
-        {
-          "title": "Base",
-          "fields": [
-            "update_every",
-            "discovery_every"
-          ]
-        },
         {
           "title": "Files",
           "fields": [
@@ -126,27 +113,37 @@
           "fields": [
             "dirs"
           ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every",
+            "discovery_every"
+          ]
         }
       ]
     },
     "files": {
-      "ui:help": "The logic for inclusion and exclusion is as follows: `(include1 OR include2) AND !(exclude1 OR exclude2)`.",
-      "ui:collapsible": true,
       "include": {
-        "ui:listFlavour": "list"
+        "ui:listFlavour": "list",
+        "ui:help": "A path without wildcards is monitored even while it does not exist, so its existence chart can show `not_exist`.\n\nAn entry with `*`, `?` or `[...]` is a [pattern](https://pkg.go.dev/path/filepath#Match) in which `*` does not match `/`. It selects the regular files it matches and skips symbolic links.\n\nExamples: `/var/lib/app/heartbeat`, `/var/log/app/*.log`."
       },
       "exclude": {
-        "ui:listFlavour": "list"
+        "ui:listFlavour": "list",
+        "ui:help": "A pattern here is matched against the whole path, and its `*` also matches `/`.\n\nExamples: `*.gz` skips compressed files in every directory, `/var/log/app/archive/*` everything under that directory."
       }
     },
     "dirs": {
-      "ui:help": "The logic for inclusion and exclusion is as follows: `(include1 OR include2) AND !(exclude1 OR exclude2)`.",
-      "ui:collapsible": true,
       "include": {
-        "ui:listFlavour": "list"
+        "ui:listFlavour": "list",
+        "ui:help": "A path without wildcards is monitored even while it does not exist, so its existence chart can show `not_exist`.\n\nAn entry with `*`, `?` or `[...]` is a [pattern](https://pkg.go.dev/path/filepath#Match) in which `*` does not match `/`. It selects the directories it matches and skips symbolic links.\n\nExamples: `/var/spool/app`, `/backup/*`."
       },
       "exclude": {
-        "ui:listFlavour": "list"
+        "ui:listFlavour": "list",
+        "ui:help": "A pattern here is matched against the whole path, and its `*` also matches `/`.\n\nExamples: `*.old` skips directories whose names end in `.old`, `/backup/archive/*` everything under that directory."
+      },
+      "collect_dir_size": {
+        "ui:help": "For a directory with many files, reading the tree adds disk I/O and CPU time on every collection. Monitor a large tree in a job of its own with a longer `update_every`."
       }
     }
   }

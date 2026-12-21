@@ -12,7 +12,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/matcher"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
@@ -36,43 +35,26 @@ func New() *Collector {
 			DiscoveryEvery: confopt.Duration(time.Minute),
 		},
 		now: time.Now,
-		// A path that leaves discovery no longer needs its instruments or their descriptors.
+		// A path that leaves the selection no longer needs its series or their descriptors.
 		store: metrix.NewCollectorStore(metrix.WithExpireAfterSuccessCycles(1), metrix.WithDescriptorGraceCycles(0)),
 	}
 }
-
-type (
-	Config struct {
-		UpdateEvery    int              `yaml:"update_every,omitempty" json:"update_every"`
-		DiscoveryEvery confopt.Duration `yaml:"discovery_every,omitempty" json:"discovery_every"`
-		Files          filesConfig      `yaml:"files" json:"files"`
-		Dirs           dirsConfig       `yaml:"dirs" json:"dirs"`
-	}
-	filesConfig struct {
-		Include []string `yaml:"include" json:"include"`
-		Exclude []string `yaml:"exclude,omitempty" json:"exclude"`
-	}
-	dirsConfig struct {
-		Include        []string `yaml:"include" json:"include"`
-		Exclude        []string `yaml:"exclude,omitempty" json:"exclude"`
-		CollectDirSize bool     `yaml:"collect_dir_size" json:"collect_dir_size"`
-	}
-)
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	store     metrix.CollectorStore
-	spec      *charttpl.Spec
-	templates *chartengine.TemplateSet
+	now func() time.Time
 
-	now           func() time.Time
-	lastDiscovery time.Time
-	filesFilter   matcher.Matcher
-	dirsFilter    matcher.Matcher
+	filesExclude matcher.Matcher
+	dirsExclude  matcher.Matcher
+	charts       pathCharts
+
+	store         metrix.CollectorStore
+	templates     *chartengine.TemplateSet
 	files         []pathMetrics
 	dirs          []pathMetrics
+	lastDiscovery time.Time
 }
 
 func (c *Collector) Configuration() any {
@@ -80,33 +62,24 @@ func (c *Collector) Configuration() any {
 }
 
 func (c *Collector) Init(context.Context) error {
-	err := c.validateConfig()
-	if err != nil {
-		return fmt.Errorf("config validation: %v", err)
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
+	}
+	if err := c.initExcludeMatchers(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
 	}
 
-	ff, err := c.initFilesFilter()
+	charts, err := loadPathCharts()
 	if err != nil {
-		return fmt.Errorf("files filter initialization: %v", err)
+		return fmt.Errorf("load chart templates: %w", err)
 	}
-	c.filesFilter = ff
-
-	df, err := c.initDirsFilter()
-	if err != nil {
-		return fmt.Errorf("dirs filter initialization: %v", err)
-	}
-	c.dirsFilter = df
+	c.charts = charts
 
 	c.Debugf("monitored files: %v", c.Files.Include)
 	c.Debugf("monitored dirs: %v", c.Dirs.Include)
 
-	spec, err := charttpl.DecodeYAML([]byte(chartTemplateYAML))
-	if err != nil {
-		return fmt.Errorf("decode filecheck charts: %w", err)
-	}
-	c.spec = spec
-	c.lastDiscovery = time.Time{}
-	return c.setPaths(nil, nil)
+	// The framework reads the template set before the first collection.
+	return c.setMonitoredPaths(nil, nil)
 }
 
 func (c *Collector) Check(context.Context) error {
