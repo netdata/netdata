@@ -720,7 +720,7 @@ static uint32_t checkpoint_begin(void *handle, const netdata_promql_output_heade
             bool check_boundary = (test->mode == 19 && targets[i] == 73) || (test->mode != 19 && targets[i] == 17);
             if(check_boundary) {
                 netdata_promql_point_t replayed;
-                // ABI6 release past to leaves the boundary unread, even when it is on a retained page.
+                // A release past to leaves the boundary unread, even when it is on a retained page.
                 if(provider.cursor_window(provider.context, cursor.handle, when, control, error) != NETDATA_PROMQL_OK ||
                    provider.cursor_window_next(provider.context, cursor.handle, when - 1, control, &replayed, error) != NETDATA_PROMQL_END ||
                    provider.cursor_window_next(provider.context, cursor.handle, when, control, &replayed, error) != NETDATA_PROMQL_END) {

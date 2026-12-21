@@ -46,7 +46,7 @@ fn bounds(value: TimeBounds) -> types::Bounds {
     }
 }
 
-// Internal HTTP binding in provider.h. ABI6 providers always use the full typed point.
+// Internal HTTP binding in provider.h. C providers always use the full typed point.
 #[repr(C)]
 #[derive(Default)]
 pub struct Scalar {
@@ -789,7 +789,7 @@ impl Drop for Cursor<'_> {
     }
 }
 
-/// Temporary frozen comparison adapter over ABI6 points. It owns no sample timeline.
+/// Temporary frozen comparison adapter over C cursor points. It owns no sample timeline.
 impl storage::SampleCursor for Cursor<'_> {
     type Owner = storage::TrackResources;
     fn resources(&self) -> ProviderResources {

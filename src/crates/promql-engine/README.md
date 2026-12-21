@@ -10,7 +10,7 @@ Run the commands below from `src/crates/promql-engine` in the Netdata checkout. 
 
 - Build: `cargo build --locked`.
 - Test: `cargo test --locked --features fixtures`.
-- C interface: [include/netdata-promql.h](include/netdata-promql.h), ABI 6.
+- C interface: [include/netdata-promql.h](include/netdata-promql.h).
 - Design: [approved decisions](tests/promql-conformance/DESIGN.md).
 - Qualification: [conformance guide](tests/promql-conformance/README.md).
 
@@ -32,7 +32,7 @@ An allocation-free rune getter shares the pinned Go Unicode17 printability table
 
 Basic query statistics report actual execution phases, logical sample participation, useful source reads and
 the peak of owned sample values. They use fixed-size observations; per-step arrays remain disabled.
-Callers built for ABI 2, 3, 4 or 5 must be rebuilt, and every caller checks the library version before use.
+Every caller checks the library's interface version before use; the header says when the version changes.
 
 The C boundary contains ordinary Rust panics. Build the library with `panic=unwind`, including size-optimized builds:
 the workspace's `release-min` profile aborts on panic, so set `CARGO_PROFILE_RELEASE_MIN_PANIC=unwind` for it.

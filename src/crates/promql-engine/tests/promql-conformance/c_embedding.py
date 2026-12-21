@@ -19,8 +19,6 @@ from pathlib import Path
 from build import directory, scratch_root, tool_path
 import layout
 
-PREVIOUS_HEADER_COMMIT = "f14c541028a9047da34bed7eb41b705abe9bd741"
-PREVIOUS_HEADER_SHA256 = "5e8227777044dfc75b3fa5a7da1a7e1edf57ba512ffd6a8ab0324b0f2b00bb00"
 CROSS_TARGETS = {
     "aarch64-unknown-linux-gnu": (
         "aarch64-linux-gnu",
@@ -46,14 +44,10 @@ def source_hashes(root, crate):
         crate.parent / "Cargo.lock",
         layout.ROOT / "build.py",
         layout.C_SOURCES / "c_embedding.c",
-        layout.C_SOURCES / "abi3-header.h",
-        layout.C_SOURCES / "abi3-rejection.c",
         Path(__file__).resolve(),
     ]
     files += list((crate / "src").rglob("*.rs"))
     files += list((crate / "include").glob("*.h"))
-    if digest(layout.C_SOURCES / "abi3-header.h") != PREVIOUS_HEADER_SHA256:
-        raise ValueError("previous interface header differs from its pinned source")
     return {os.path.relpath(path, root): digest(path) for path in sorted(files)}
 
 
@@ -588,7 +582,7 @@ class Qualification:
         return layout
 
     def callers(self, compiler, language, standard):
-        """The layout probe, c_embedding.c and the ABI3 caller built by one compiler; returns their records.
+        """The layout probe and c_embedding.c built by one compiler; returns their records.
 
         The layout is compared only when the library has an rlib for the Rust side.
         """
@@ -608,23 +602,6 @@ class Qualification:
                      [*flags, layout.C_SOURCES / "c_embedding.c", "-x", "none", archive, *libs, "-o", binary],
                      self.root, self.env, [archive], self.archive_inputs)
         witnesses[name] = native_records(name, self.execute(name, binary).stdout)
-        previous_name = name + "-abi3"
-        previous_binary = self.task / previous_name
-        previous_inputs = [archive, layout.C_SOURCES / "abi3-header.h", layout.C_SOURCES / "abi3-rejection.c"]
-        previous_hashes = {str(path.resolve(strict=True)): digest(path) for path in previous_inputs}
-        link_command(self.task, previous_name + "-build",
-                     [*flags, layout.C_SOURCES / "abi3-rejection.c", "-x", "none", archive, *libs, "-o",
-                      previous_binary],
-                     self.root, self.env, previous_inputs, previous_hashes)
-        previous = records(self.execute(previous_name, previous_binary).stdout)
-        if previous != [{
-            "old_header_rejected": "pass",
-            "caller_abi": 3,
-            "library_abi": 6,
-            "engine_options": "rejected",
-        }]:
-            raise ValueError(previous_name + ": incomplete previous-header rejection")
-        witnesses[previous_name] = previous
         return witnesses
 
     def sanitized(self):
@@ -738,12 +715,6 @@ def qualify(library, sanitizers, abort_check, cross_target=None):
                 "sanitizers": sanitizers,
                 "sanitizer_scope": "foreign caller; Rust core is not instrumented",
                 "abort_negative": abort_check,
-                "previous_interface": {
-                    "version": 3,
-                    "header_commit": PREVIOUS_HEADER_COMMIT,
-                    "header_sha256": PREVIOUS_HEADER_SHA256,
-                    "rejection": "version handshake and otherwise valid engine options",
-                },
             },
             indent=2,
         )

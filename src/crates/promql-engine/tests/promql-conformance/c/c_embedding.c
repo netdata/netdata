@@ -644,7 +644,7 @@ static void error_phases(netdata_promql_engine_t *engine) {
         netdata_promql_query_t *query = compile(engine, stage == 5 ? "m[1s]" : "m");
         fixture f;
         init_fixture(&f, 5, 1);
-        /* ABI6 has no seek callback; stage 5 fails on the real bounded next operation. */
+        /* The C interface has no seek callback; stage 5 fails on the real bounded next operation. */
         f.failure = f.cancel_at = stage == 5 ? 6 : stage;
         assert(netdata_promql_control_create(engine, NULL, &f.control) == NETDATA_PROMQL_OK);
         netdata_promql_provider_t p = provider(&f);
@@ -1807,14 +1807,15 @@ static void foreign_early_abort(netdata_promql_engine_t *engine) {
         netdata_promql_provider_t p = provider(&f);
         unsigned old_provider = test == 3 || test == 7 || test == 8;
         unsigned old_output = test == 6 || test == 9 || test == 10;
-        if (old_provider) p.header.abi_version = test == 3 ? 1 : test - 5;
+        /* Versions other than the header's: 0, 2 and 3. */
+        if (old_provider) p.header.abi_version = test == 3 ? 0 : test - 5;
         netdata_promql_request_t request = instant(3000);
         if (test == 2) request.kind = UINT32_MAX;
         delivery d;
         memset(&d, 0, sizeof(d));
         d.accounting_engine = engine;
         netdata_promql_output_t output = delivery_table(&d);
-        if (old_output) output.header.abi_version = test == 6 ? 1 : test - 7;
+        if (old_output) output.header.abi_version = test == 6 ? 0 : test - 7;
         if (test == 4) {
             assert(netdata_promql_control_create(engine, NULL, &d.control) == NETDATA_PROMQL_OK);
             assert(netdata_promql_control_cancel(d.control) == NETDATA_PROMQL_OK);

@@ -688,7 +688,7 @@ fn valid_query_aborts_before_begin_keep_accounting_and_invalid_queries_do_not_in
                 request.step_ms = 0;
             }
             if case == 4 {
-                provider.header.abi_version = 1;
+                provider.header.abi_version = types::ABI_VERSION + 1;
             }
             let status = netdata_promql_execute(
                 if case == 0 { ptr::null() } else { query },

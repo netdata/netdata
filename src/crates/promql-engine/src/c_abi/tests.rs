@@ -636,61 +636,61 @@ fn foreign_failures_keep_bytes_and_close_only_successful_opens() {
 }
 
 #[test]
-fn legacy_callback_prefixes_reject_before_table_access() {
+fn prefixes_of_another_version_are_rejected_before_table_access() {
     #[repr(align(16))]
     struct Prefix(types::Header);
-    let prefix = Prefix(types::Header {
-        abi_version: 1,
-        struct_size: u32::MAX,
-    });
-    unsafe {
-        let mut report = ptr::null_mut();
-        assert_eq!(
-            netdata_promql_execute(
-                ptr::null(),
-                ptr::null(),
-                ptr::null(),
-                ptr::null(),
-                (&prefix.0 as *const types::Header).cast(),
-                &mut report,
-            ),
-            types::INVALID_ARGUMENT
-        );
-        assert!(report.is_null());
-        let engine = engine();
-        let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
-        let query = compiled(engine, b"m");
-        let mut result = ptr::null_mut();
-        assert_eq!(
-            netdata_promql_collect(
-                query,
-                (&prefix.0 as *const types::Header).cast(),
-                &instant(3000),
-                ptr::null(),
-                &mut result,
-                &mut report,
-            ),
-            types::INVALID_ARGUMENT
-        );
-        assert!(result.is_null() && report.is_null());
-        assert_eq!(netdata_promql_query_release(query), types::OK);
-        assert_eq!(netdata_promql_engine_release(engine), types::OK);
-        account.snapshot().assert_memory_released();
+    // Only the 8-byte header exists: another version must be refused before anything past it is read.
+    for version in [0, types::ABI_VERSION + 1] {
+        let prefix = Prefix(types::Header {
+            abi_version: version,
+            struct_size: u32::MAX,
+        });
+        unsafe {
+            let mut report = ptr::null_mut();
+            assert_eq!(
+                netdata_promql_execute(
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null(),
+                    (&prefix.0 as *const types::Header).cast(),
+                    &mut report,
+                ),
+                types::INVALID_ARGUMENT
+            );
+            assert!(report.is_null());
+            let engine = engine();
+            let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
+            let query = compiled(engine, b"m");
+            let mut result = ptr::null_mut();
+            assert_eq!(
+                netdata_promql_collect(
+                    query,
+                    (&prefix.0 as *const types::Header).cast(),
+                    &instant(3000),
+                    ptr::null(),
+                    &mut result,
+                    &mut report,
+                ),
+                types::INVALID_ARGUMENT
+            );
+            assert!(result.is_null() && report.is_null());
+            assert_eq!(netdata_promql_query_release(query), types::OK);
+            assert_eq!(netdata_promql_engine_release(engine), types::OK);
+            account.snapshot().assert_memory_released();
+        }
     }
 }
 
 #[test]
-fn provider_tables_of_older_versions_and_short_tables_are_rejected() {
+fn provider_tables_of_another_version_or_a_short_size_are_rejected() {
     let engine = crate::base::accounting::EngineAccounting::default();
     let account = engine.query();
     #[repr(align(16))]
     struct Prefix(types::Header);
     for (version, size) in [
-        (1, u32::MAX),
-        (2, u32::MAX),
-        (3, u32::MAX),
-        (4, u32::MAX),
-        (5, u32::MAX),
+        (0, u32::MAX),
+        (types::ABI_VERSION + 1, u32::MAX),
         (
             types::ABI_VERSION,
             (size_of::<types::Provider>() - size_of::<usize>()) as u32,

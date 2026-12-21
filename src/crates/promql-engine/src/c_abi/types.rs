@@ -2,7 +2,7 @@
 //! Fixed-width declarations mirrored by include/netdata-promql.h.
 use std::ffi::c_void;
 
-pub const ABI_VERSION: u32 = 6;
+pub const ABI_VERSION: u32 = 1;
 pub const OK: u32 = 0;
 pub const INVALID_ARGUMENT: u32 = 1;
 pub const PARSE_ERROR: u32 = 2;
@@ -607,7 +607,7 @@ pub struct Output {
 pub type FinalIdentityCallback =
     unsafe extern "C" fn(*mut c_void, u64, u64, Labels, *const CallbackControl, *mut Bytes) -> u32;
 
-/// The mandatory prefix remains readable on callers built with the previous header.
+/// The mandatory prefix of an output table; a table that ends at `abort` has no `final_identity`.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct OutputWithIdentity {

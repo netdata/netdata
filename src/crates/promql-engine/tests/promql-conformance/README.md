@@ -322,16 +322,15 @@ the answers (`original.jsonl`).
 ### C programs
 
 `test_c_programs.py` compiles each program in `c/` with `cc` (C11, warnings are errors) against the engine's static
-library, and runs it. `abi3-rejection.c` is the exception: only `c_embedding.py` compiles it (see below).
+library, and runs it.
 
 - A program must exit 0 and print its summary line. Some programs are measurements: the test checks only their
   assertions, not the numbers they print.
 - `embedding_rows.c` is a table: each of its rows is one test.
 - `c_embedding.c` and `output_label_capacity.c` have modes. Each mode is one test, and `MODES` pins the number of
   lines it prints.
-- `c_embedding.c` and `abi3-rejection.c` are also checked through `c_embedding.py`: the exported symbols, the
-  Rust and C layouts of the header types, one build per installed compiler (gcc, g++, clang, clang++) and a
-  sanitizer build.
+- `c_embedding.c` is also checked through `c_embedding.py`: the exported symbols, the Rust and C layouts of the header
+  types, one build per installed compiler (gcc, g++, clang, clang++) and a sanitizer build.
 - `test_panic_abort_does_not_compile` checks that the crate does not build with `panic=abort`.
 
 A program with `broken` set in `PROGRAMS` is an expected failure ("xfail"). Its failure must match its `symptom`.
@@ -630,7 +629,7 @@ The harness directory, by role:
 | other modules in the harness directory | The checks, captures and reference readers of the test groups. The entry of a group in `GROUPS` names its modules (`module("...")`); most have the name of their group. |
 | other `test_*.py` | Unit tests of the harness. |
 | `cases/` | Case generators: most modules of the case lists, and their helpers. |
-| `c/` | The C programs, and the frozen ABI 3 header that `abi3-rejection.c` uses. |
+| `c/` | The C programs. |
 | `data/` | Small stored references and input lists, read by path. |
 | `oracle/` | The Go module of the oracle. `oracle/wire/types.go` defines the case format (see [Case format](#case-format)). |
 | `capture/` | Go programs, test overlays and templates that the captures use. |

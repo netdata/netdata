@@ -23,7 +23,17 @@ _Static_assert(sizeof(double) == 8 && DBL_MANT_DIG == 53 && DBL_MAX_EXP == 1024,
  * Shape/version checks cannot establish pointer liveness or prevent caller memory corruption.
  * Ordinary Rust unwind panics return INTERNAL_ERROR; abort/OOM/invalid-pointer faults are not recovered.
  */
-#define NETDATA_PROMQL_ABI_VERSION UINT32_C(6)
+/* Interface version:
+ * It stays 1 until the engine's first release or its merge into Netdata's main repository; until then a layout
+ * change keeps 1. After that every incompatible change takes the next number: a change after which a caller built
+ * with the previous header is refused or misread. That is a field removed, reordered, retyped or given another
+ * meaning in any table or output struct; a field added to an output struct; a required field added to an input
+ * table; a changed function or callback signature or contract. An optional field appended to an input table, which
+ * the engine accepts when struct_size leaves it out, is compatible. Input tables start with
+ * {abi_version, struct_size}: the engine refuses another version or a smaller size before reading them. Output
+ * structs (observations, results) carry no size, so only the version protects their layout.
+ */
+#define NETDATA_PROMQL_ABI_VERSION UINT32_C(1)
 #define NETDATA_PROMQL_OK UINT32_C(0)
 #define NETDATA_PROMQL_INVALID_ARGUMENT UINT32_C(1)
 #define NETDATA_PROMQL_PARSE_ERROR UINT32_C(2)
@@ -626,8 +636,8 @@ static inline double netdata_promql_double_from_bits(uint64_t bits) {
  */
 
 uint32_t netdata_promql_abi_version(void);
-/* Every caller must check ABI_VERSION before using tables or observation outputs; ABI2 to ABI5 callers must rebuild.
- * Observation outputs have no size prefix and require the complete ABI6 layout.
+/* Every caller must check that this returns ABI_VERSION before using tables or observation outputs.
+ * Observation outputs have no size prefix and require the layout of the same version.
  */
 uint32_t netdata_promql_engine_options_default(netdata_promql_engine_options_t *out);
 uint32_t netdata_promql_control_options_default(netdata_promql_control_options_t *out);

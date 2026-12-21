@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The C programs of the harness, built against the engine's static library and run.
 
-Every program except c_embedding.c and abi3-rejection.c is compiled once per session with the C compiler (`cc`),
-as C11 with warnings as errors, and must exit 0 and end with its summary line. A program listed with `broken`
+Every program except c_embedding.c is compiled once per session with the C compiler (`cc`), as C11 with warnings
+as errors, and must exit 0 and end with its summary line. A program listed with `broken`
 is expected to fail, for the reason given and with the `symptom` given: a regular expression that must match what
 the compiler or the program printed. When it starts passing, the run fails until the marker is removed.
 
-c_embedding.c and abi3-rejection.c are checked through c_embedding.py: the library's exports, the Rust and C
-layouts, one test per installed compiler and the sanitizer build.
+c_embedding.c is checked through c_embedding.py: the library's exports, the Rust and C layouts, one test per
+installed compiler and the sanitizer build.
 
 c_embedding.c and output_label_capacity.c also have modes: one narrower check each, selected by one argument. Each
 mode is a test against the cc build. It must exit 0, and every line it prints must be a JSON object with a "pass"
@@ -30,7 +30,7 @@ pytestmark = together("C programs")
 from build import scratch_root
 import layout
 
-EMBEDDING = ("c_embedding", "abi3-rejection")
+EMBEDDING = ("c_embedding",)
 # The rows of the table program, one test each. The program's --list must name the same rows.
 ROWS = re.findall(r'^    \{"(\w+)", (?:RATE_MEMBERS|JOIN|GROUP_VALUES),',
                   (layout.C_SOURCES / "embedding_rows.c").read_text(), re.MULTILINE)
@@ -255,7 +255,7 @@ def test_program(toolbox, programs, program, tmp_path):
     run(programs, program.name, program.arguments, tmp_path, program.summary, program.symptom)
 
 
-# -- c_embedding.c and abi3-rejection.c, through c_embedding.py ------------------------------------------------
+# -- c_embedding.c, through c_embedding.py ---------------------------------------------------------------------
 
 
 class Embedding:

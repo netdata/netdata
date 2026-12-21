@@ -16,7 +16,7 @@ Alertmanager remains outside this work.
   notices and generic conformance harness ship in the same branch as the C/storage/API integration. There is one
   edited source authority. The engine is a member of the Cargo workspace in `src/crates`, so it shares the
   other crates' dependency lock, toolchain minimum, profiles and CI. The C interface is the library boundary.
-- Netdata supplies the typed storage and output callbacks. ABI 6 tables reject mismatched versions and layouts.
+- Netdata supplies the typed storage and output callbacks. Versioned tables reject mismatched versions and layouts.
 - PromQL is enabled by default when DBengine is enabled. Custom CMake or installer builds can explicitly opt out.
 - Rust 1.91 is the minimum. Cargo builds use the workspace lockfile. Every build unwinds on panic, including MinSizeRel.
   Ordinary Rust panics are contained at the C boundary; an actual allocator OOM can remain process-fatal.

@@ -51,8 +51,8 @@ Paths below are relative to the repository root. Run Cargo and conformance comma
 - Raw history MUST stay paged on both axes (metrics and time). Exact `quantile_over_time` and `mad_over_time` rank
   the current window in replay passes; only when ranks cannot select the value do they sort its float bits in
   accounted active-window RAM.
-- The C ABI is version 6 (`NETDATA_PROMQL_ABI_VERSION`). It owns explicit handles, borrows callback buffers and
-  commits provisional output only after successful evaluation.
+- The C ABI's version is `NETDATA_PROMQL_ABI_VERSION`; the header says when it changes. It owns explicit handles,
+  borrows callback buffers and commits provisional output only after successful evaluation.
 - Ordinary C-boundary panics MUST unwind. `src/crates/promql-engine/src/lib.rs` rejects an abort build; the harness
   test `test_panic_abort_does_not_compile` checks it.
 - Row order at the map boundaries Prometheus leaves unspecified is first-insertion order

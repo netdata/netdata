@@ -18,7 +18,7 @@ first with `git fetch <netdata remote> pull/25372/head`.
 
 | Status | Scope |
 | --- | --- |
-| Completed standalone core | Owned parser/type checker, float and native-histogram values, selectors, time/range/subquery evaluation, operators, joins, aggregations, stable and explicitly enabled optional functions, diagnostics, typed storage/output interfaces, C ABI 6, accounting and cooperative control. |
+| Completed standalone core | Owned parser/type checker, float and native-histogram values, selectors, time/range/subquery evaluation, operators, joins, aggregations, stable and explicitly enabled optional functions, diagnostics, typed storage/output interfaces, the C interface, accounting and cooperative control. |
 | Qualified evidence | Pinned upstream and required SRE expression panels, source-bound native/foreign checks, ownership/control regressions and actual C/C++ embedding. These finite checks do not prove equivalence for every possible input. |
 | Implemented Netdata integration | Caller-owned contexts metadata, dual metric names, paged dbengine reads, fixed counter origin, endpoint/tier policy, Agent/Parent query/discovery APIs, fleet/explicit-host scope and bounded sealed responses. [Installation and API guide](../../../../../tests/promql-integration/GETTING_STARTED.md). |
 | Approved later integration | Go Cloud distribution and a meta health engine parallel to existing health. |
@@ -3758,9 +3758,9 @@ output identity procedure (old guide, section "Final output identity lookup").
   actual matcher semantics. Selection, series, cursor and query scopes close through their declared lifecycle.
 - **Reason:** typed cursors avoid caller materialization of the complete query dataset and define callback lifetimes.
 - **Consequence:** borrowing, successful NULL tokens and failed-open cleanup are explicit contracts. Headers,
-  adapters, callers and observations use one coherent ABI (version 6 now, `NETDATA_PROMQL_ABI_VERSION`);
-  incompatible versions are rejected and ABI 2/3/4/5 consumers must rebuild. Callers check ABI version before
-  using unprefixed observation layouts.
+  adapters, callers and observations use one coherent ABI (`NETDATA_PROMQL_ABI_VERSION`; the header says when it
+  changes); tables of another version are rejected. Callers check the version before using unprefixed observation
+  layouts.
 - **Metadata discovery:** the additive `netdata_promql_discover` operation uses the same query accounting,
   provider lifetimes and provisional output while opening no sample cursors. It validates every supplied series
   before matching, releases each series promptly and closes provider scopes before final commit. Selector unions,
@@ -3974,7 +3974,8 @@ integration, and Alertmanager remains excluded.
   reject older tables before dispatch. There is no parallel legacy observation interface.
 - **Reason:** an old ABI 3 declaration is 584 bytes while the enlarged structure is 704 bytes on the qualified
   AMD64 target. Retaining version 3 would admit callers whose observation destination is too small.
-- **Evidence:** `src/c_abi/types.rs`, `include/netdata-promql.h` and the previous-header rejection caller.
+- **Evidence:** `src/c_abi/types.rs`, `include/netdata-promql.h` and the previous-header rejection caller (removed
+  when the version was reset to 1 before the first release; the header states the rule since then).
   Historical ABI 2/3 qualification remains attributed to its original sources, layouts and binaries.
 
 ## Backed matrix ordering
