@@ -69,6 +69,16 @@ include:
     test:
       ebpf-core: true
   - <<: *alpine
+    version: "3.25"
+    support_type: Core
+    notes: ''
+    eol_check: true
+  - <<: *alpine
+    version: "3.24"
+    support_type: Core
+    notes: ''
+    eol_check: true
+  - <<: *alpine
     version: "3.23"
     support_type: Core
     notes: ''
