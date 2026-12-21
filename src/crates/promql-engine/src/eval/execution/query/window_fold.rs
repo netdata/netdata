@@ -79,6 +79,12 @@ pub(super) struct PrimedWindow {
     acquisition: Option<StatisticsDecoder>,
     initial_epoch: Option<StatisticsDecoder>,
     initial: Option<(i64, i64, Result<Prime, StorageError>)>,
+    /// Header windows follow the seeks of Go's buffered matrix iterator: whether the
+    /// last sample read sits at the previous tick. Its statistics iterator derives an
+    /// unknown reset hint from the previous histogram it read, and forgets that
+    /// histogram when it seeks, that is when the next window starts after the sample
+    /// it stands on (storage/buffer.go and promql/histogram_stats_iterator.go Seek).
+    seeks: Option<bool>,
 }
 
 impl HeaderWindow {
@@ -96,10 +102,10 @@ impl HeaderWindow {
             WindowOperator::Instant { .. } => HeaderKernel::Instant(None),
             _ => HeaderKernel::Fold(MovingFold::new(operator)?),
         };
-        Some(Self {
-            kernel,
-            input: PrimedWindow::new(true),
-        })
+        let mut input = PrimedWindow::new(true);
+        // A plain selector's buffer is its range wide, as the scan's width.
+        input.seeks = Some(false);
+        Some(Self { kernel, input })
     }
 
     pub(super) fn seed(&mut self, sample: SampleRef<'_>, row: &Row) {
@@ -146,6 +152,7 @@ impl PrimedWindow {
             acquisition: headers.then(StatisticsDecoder::default),
             initial_epoch: None,
             initial: None,
+            seeks: None,
         }
     }
 
@@ -201,8 +208,15 @@ impl PrimedWindow {
     ) -> Result<(), ExecutionError> {
         let mut fault = None;
         let mut released_seed = None;
+        let lower = tick - scan.schedule.width;
+        // Ticks advance by one step: a sample at the previous tick is before this window.
+        let mut forget = self.seeks == Some(true) && tick - scan.schedule.step_ms < lower;
+        let mut last_read = None;
         if let Some((time_ms, start_time_ms, value)) = self.initial.take_if(|seed| seed.0 <= tick) {
             released_seed = Some(time_ms);
+            // Go seeks past a prime before the window; a later prime is read first.
+            forget = time_ms < lower;
+            last_read = Some(time_ms);
             let mut offer = |value: SampleValueRef<'_>| {
                 receive(
                     SampleRef {
@@ -239,6 +253,17 @@ impl PrimedWindow {
                 }
                 return Ok(Some(sample.time_ms));
             };
+            if self.seeks.is_some() {
+                // Go skips every sample before the window after a seek and reads the next
+                // one without a predecessor.
+                if sample.time_ms < lower {
+                    forget = true;
+                } else if std::mem::take(&mut forget) {
+                    acquisition.clear();
+                    self.initial_epoch = None;
+                }
+                last_read = Some(sample.time_ms);
+            }
             let histogram = !matches!(sample.value, SampleValueRef::Float(_));
             let (acquired, _acquired_samples) =
                 acquisition.next_with(sample.value, HistogramWork::streaming(row))?;
@@ -272,6 +297,16 @@ impl PrimedWindow {
             }
             Ok(Some(sample.time_ms))
         })?;
+        if let Some(at_tick) = &mut self.seeks {
+            // Go's seek has already passed this window; its next read has no predecessor.
+            if forget {
+                if let Some(acquisition) = &mut self.acquisition {
+                    acquisition.clear();
+                }
+                self.initial_epoch = None;
+            }
+            *at_tick = last_read == Some(tick);
+        }
         // A seed at the exact upper edge still needs the provider's end proof.
         if let Some(seed) = released_seed
             && reader.scanned_to().is_some_and(|through| seed <= through)

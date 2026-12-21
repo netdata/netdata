@@ -6167,3 +6167,20 @@ All use `delta`, a 2.5 ms range, a 0.5 ms offset and a 1.75 ms lookback, on both
 and native-histogram inputs. The anchored moving requests inject at Seek(997). The smoothed
 instant, moving and fixed requests inject at Seek(996). Pinned Prometheus calls the target
 and returns the injected error. Streaming returns the same answer as the unarmed request.
+
+## Reset hints after a matrix seek
+
+Under `histogram_count`, `histogram_sum` and `histogram_avg`, Prometheus reads a matrix selector through a statistics
+iterator that turns an unknown reset hint into a reset or a not-reset hint, by comparing the histogram with the last
+one it read (`promql/histogram_stats_iterator.go`). Its buffered iterator seeks only when a step's window starts after
+the sample where the previous step stopped (`storage/buffer.go`, `Seek`); the seek skips the samples before the
+window and makes the statistics iterator forget the last histogram. Without a seek every sample is read in order, and
+the first window histogram takes its hint from the previous one, however old.
+
+A header window (`window_fold.rs`, `PrimedWindow`) follows the same rule: when the last sample read sits at the
+previous tick and that tick is before the window, or when a step reads a sample before its window, the statistics
+decoders forget their histogram before the first sample at or after the window's lower bound. Before this change the
+decoder always kept it, so sums and averages warned "conflicting counter resets" where Prometheus does not, and a
+sum of two `last_over_time` histograms lost its sample. The `fold_geometry` cases `geometry-reset-hint-*` (27 of 48
+failed before) and the test `statistics_windows_forget_the_previous_histogram_where_go_seeks` cover it at page sizes
+1, 17 and 1024.

@@ -12863,6 +12863,115 @@ fn histogram_group_statistics_decode_each_series_before_aggregation() {
 }
 
 #[test]
+fn statistics_windows_forget_the_previous_histogram_where_go_seeks() {
+    use crate::histogram::{FloatHistogram, NOT_RESET, UNKNOWN_RESET};
+    use crate::model::annotations::HistogramOperation;
+    // fold_geometry `geometry-reset-hint-*`: P (count 8) precedes the window (4000, 5000]
+    // whose first histogram (count 4) has an unknown hint and the second a not-reset hint.
+    // Go derives the unknown hint from the previous histogram it read, unless its
+    // buffered iterator sought past the sample where the previous step stopped.
+    fn point(index: usize, points: &[(i64, f64, Option<u8>)]) -> Sample {
+        let (time_ms, count, hint) = points[index];
+        Sample {
+            time_ms,
+            start_time_ms: 0,
+            value: match hint {
+                None => SampleValue::Float(count),
+                Some(reset_hint) => SampleValue::FloatHistogram(FloatHistogram {
+                    reset_hint,
+                    count,
+                    zero_count: count,
+                    sum: count,
+                    ..Default::default()
+                }),
+            },
+        }
+    }
+    const WINDOW: [(i64, f64, Option<u8>); 2] =
+        [(4100, 4., Some(UNKNOWN_RESET)), (5000, 5., Some(NOT_RESET))];
+    fn lookahead(index: usize) -> Sample {
+        point(index, &[(2600, 8., Some(NOT_RESET)), WINDOW[0], WINDOW[1]])
+    }
+    fn endpoint(index: usize) -> Sample {
+        point(index, &[(3000, 8., Some(NOT_RESET)), WINDOW[0], WINDOW[1]])
+    }
+    fn gap(index: usize) -> Sample {
+        point(index, &[(3500, 8., Some(NOT_RESET)), WINDOW[0], WINDOW[1]])
+    }
+    fn seek_to_lower(index: usize) -> Sample {
+        point(
+            index,
+            &[
+                (3500, 1., None),
+                (4000, 8., Some(NOT_RESET)),
+                WINDOW[0],
+                WINDOW[1],
+            ],
+        )
+    }
+    let aggregation = [AnnotationKind::HistogramCounterResetCollision(
+        HistogramOperation::Aggregation,
+    )];
+    let addition = [AnnotationKind::HistogramCounterResetCollision(
+        HistogramOperation::Addition,
+    )];
+    type Expected<'a> = (&'a [(i64, f64)], &'a [AnnotationKind]);
+    // Values and annotations as the oracle answers the fold_geometry cases.
+    let geometries: [(&str, fn(usize) -> Sample, usize, Expected, Expected); 4] = [
+        (
+            "lookahead",
+            lookahead,
+            3,
+            (&[(3000, 8.), (5000, 9.)], &aggregation),
+            (&[(3000, 16.)], &addition),
+        ),
+        (
+            "endpoint",
+            endpoint,
+            3,
+            (&[(3000, 8.), (5000, 9.)], &[]),
+            (&[(5000, 9.)], &[]),
+        ),
+        ("gap", gap, 3, (&[(5000, 9.)], &[]), (&[(5000, 9.)], &[])),
+        (
+            "seek-to-lower",
+            seek_to_lower,
+            4,
+            (&[(5000, 9.)], &aggregation),
+            (&[], &addition),
+        ),
+    ];
+    let engine = Engine::default();
+    let control = Control::default();
+    for (index, expr) in [
+        "histogram_count(sum_over_time(counter_total[1s]))",
+        "histogram_count(last_over_time(counter_total[1s]) + last_over_time(counter_total[1s] offset 100ms))",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let query = engine
+            .compile(expr.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        for (name, sample, count, sum, pair) in geometries {
+            let (points, notes) = [sum, pair][index];
+            for page_size in [1, 17, 1024] {
+                let mut provider = FixtureProvider::new(count, page_size, 1);
+                provider.series[0].source.sample = sample;
+                let (answer, _) = collect(&query, &provider, range(1000, 5000, 2000));
+                let actual: Vec<_> = answer.series.iter().flat_map(floats).collect();
+                let wanted: Vec<_> = points.iter().map(|(t, v)| (*t, v.to_bits())).collect();
+                assert_eq!(actual, wanted, "{name} {expr} page {page_size}");
+                let kinds: Vec<_> = answer.annotations.iter().map(|n| n.kind).collect();
+                assert_eq!(kinds, notes, "{name} {expr} page {page_size}");
+            }
+        }
+        drop(query);
+        engine.accounting.snapshot().assert_memory_released();
+    }
+}
+
+#[test]
 fn histogram_binary_operands_keep_their_own_decoding_mode() {
     use crate::histogram::{FloatHistogram, GAUGE, Span};
     let engine = Engine::default();
