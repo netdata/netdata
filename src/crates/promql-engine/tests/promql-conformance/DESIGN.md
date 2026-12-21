@@ -3547,8 +3547,7 @@ five-day working weeks. Re-estimate from those two checkpoints. The first workin
   interpolation, metric units, contexts ownership or the raw dbengine page interface. Exact temporal sorting now
   uses accounted window RAM (section 13).
 - **Qualification:** [the recorded runs](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/computed-intermediates-qualification.json) bind both release profiles,
-  original comparisons, C/C++ consumers and the Netdata storage checks. [The guide](INTERMEDIATE_REUSE.md)
-  explains completion tests, measured improvements and short-query costs. Broad-run and final lint/test-only
+  original comparisons, C/C++ consumers and the Netdata storage checks. Broad-run and final lint/test-only
   rebuild identities remain distinct. These results do not substitute for live Grafana verification.
 
 ### 13. Exact temporal sorting uses accounted window RAM
@@ -6112,8 +6111,7 @@ Do not retain the raw page, infer future completion from EOF, or reuse preparati
 
 This is a Count-only integer identity, not a Float subtraction algorithm for SUM or other reducers. Keep raw samples
 paged; use bounded transfer buffers and one clean header cache. Missing backing capability retains ordinary replay,
-while actual backing errors fail. Exact scope, exclusions, error controls and measured costs are documented in
-[Exact Count boundaries](INTERMEDIATE_REUSE.md#exact-count-boundaries).
+while actual backing errors fail.
 
 
 ## Completed mapped selector intervals

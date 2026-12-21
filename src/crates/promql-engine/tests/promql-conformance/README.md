@@ -648,7 +648,6 @@ The topic notes describe one engine change each:
 | `CONTROL_POLLING.md` | The C control-state exports read the clock once for each check; the evaluator's control checks and their deadline clock budget. |
 | `COUNT_GROUP_LABELS.md` | A direct `count` aggregate reuses the labels of its groups. |
 | `COUNT_SET_DISCOVERY.md` | Grouped counts on both sides of a set operator reuse a completed discovery. |
-| `INTERMEDIATE_REUSE.md` | Historical: the removed frozen evaluator kept completed values in provider storage. |
 | `LABEL_COMPARISON.md` | Control checks during label comparisons. |
 | `MAPPED_GROUP_INTERVALS.md` | Completed intervals through mapped groups. |
 | `MATRIX_PAGE_REUSE.md` | Matrix reads reuse the page that is already borrowed. |
