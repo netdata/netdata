@@ -226,7 +226,7 @@ Exact `stats=all` adds `data.stats.netdata` to successful query/query_range resp
   references rather than additional owned RAM. Peaks need not occur together: do not sum category peaks as total RAM.
 - `samplesRead`, `providerCalls`, `samplesFetched`, `work`, and `outputSamples` report execution work.
   `counterOverflowed` is a numeric flag: one of these counters reached its maximum. The existing standard `timings`
-  and `samples` fields remain unchanged. `samplesRead` counts a stored sample once, when a window first uses it.
+  and `samples` fields remain unchanged. `samplesRead` counts each stored sample the evaluation reads, once.
   Overlapping windows and replays do not count it again; `samples.totalQueryableSamples` counts it in every window
   that contains it.
 - `timings` (also with `stats=true`) has Prometheus's six fields, in seconds:
