@@ -448,8 +448,14 @@ static void rrdcalc_rrdhost_react_callback(const DICTIONARY_ITEM *item __maybe_u
     RRDCALC *rc = rrdcalc;
     struct rrdcalc_constructor *ctr = constructor_data;
 
-    if(ctr->react_action == RRDCALC_REACT_NEW)
+    if(ctr->react_action == RRDCALC_REACT_NEW) {
         rrdcalc_link_to_rrdset(rc);
+
+        // stamped once linked (the caller holds the host alert dictionary write lock, so no sweep runs in between):
+        // a re-match that reserved its sequence before this keeps the alert; one that reserves it after finds the
+        // alert linked to the chart and stamps it itself
+        rc->rematch_seq = __atomic_load_n(&health_globals.prototypes.rematch_seq, __ATOMIC_SEQ_CST);
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -492,7 +498,8 @@ static void rrdcalc_rrdhost_delete_callback(const DICTIONARY_ITEM *item __maybe_
 //
 // Locking: this index has its own spinlock rather than relying on the alert
 // dictionary lock, because its lookups (rrdcalc_by_name_snapshot(), from
-// expression evaluation) run under the dictionary READ lock or none at all.
+// expression evaluation) run under the dictionary READ lock or none at all,
+// and deletes can reach it from a reentrant traversal of the alert dictionary.
 
 static void rrdcalc_name_index_add(RRDHOST *host, RRDCALC *rc, const DICTIONARY_ITEM *item) {
     if(unlikely(!rc->config.name || !item))
@@ -708,8 +715,8 @@ bool rrdcalc_add_from_prototype(RRDHOST *host, RRDSET *st, RRD_ALERT_PROTOTYPE *
     if(unlikely(!dict))
         return false;
 
-    // the react callback links the new alert to its chart after the dictionary has released its own locks;
-    // hold the write lock across the whole set, so that no walker can find and unlink the alert half-linked
+    // the react callback links the new alert and records its first transition, reading its configuration after
+    // the insert made it visible: holding the write lock (recursive) keeps re-matches and deletes out until then
     dictionary_write_lock(dict);
     dictionary_set_advanced(dict, key, (ssize_t)key_len, NULL, sizeof(RRDCALC), &tmp);
     dictionary_write_unlock(dict);
@@ -747,18 +754,130 @@ void rrdcalc_unlink_and_delete(RRDHOST *host, RRDCALC *rc, bool having_ll_wrlock
 }
 
 // ----------------------------------------------------------------------------
+// RRDCALC re-matching (see health_prototype_rematch_rrdset())
+
+// The alert named `alert_name` on `st` survives a re-match only when `winner` (the rule that attaches to the chart
+// now, or NULL) is the rule it was created from: the rule hash covers the whole rule, match included. Otherwise it is
+// deleted, which records its REMOVED transition. A kept alert keeps its status, values and history, takes the
+// winner's provenance (not part of the hash) and the re-match sequence. Returns true when the alert was kept.
+// The caller holds the winner's prototype read lock.
+bool rrdcalc_rematch_keep(RRDSET *st, STRING *alert_name, RRD_ALERT_PROTOTYPE *winner, uint64_t seq) {
+    RRDHOST *host = st->rrdhost;
+    char key[RRDCALC_MAX_KEY_SIZE + 1];
+    size_t key_len = rrdcalc_key(key, RRDCALC_MAX_KEY_SIZE, string2str(st->id), string2str(alert_name));
+
+    // archiving the host destroys this index and leaves NULL behind: nothing is left to keep
+    DICTIONARY *dict = host->rrdcalc_root_index;
+    if(unlikely(!dict))
+        return false;
+
+    bool kept = false;
+
+    dictionary_write_lock(dict);
+
+    RRDCALC *rc = dictionary_get_advanced(dict, key, (ssize_t)key_len);
+
+    // keys are truncated, so a chart whose id differs from another's only past the key length shares its key:
+    // that alert belongs to the other chart and is not this re-match's to keep or delete
+    if(rc && rc->rrdset != st)
+        rc = NULL;
+
+    if(rc) {
+        if(winner && uuid_eq(rc->config.hash_id, winner->config.hash_id)) {
+            if(rc->config.source != winner->config.source || rc->config.source_type != winner->config.source_type) {
+                // readers of the provenance hold this dictionary's read lock or the chart's alerts read lock
+                STRING *old_source = rc->config.source;
+                STRING *new_source = string_dup(winner->config.source);
+
+                rw_spinlock_write_lock(&st->alerts.spinlock);
+                rc->config.source = new_source;
+                rc->config.source_type = winner->config.source_type;
+                rw_spinlock_write_unlock(&st->alerts.spinlock);
+
+                string_freez(old_source);
+            }
+
+            // a concurrent re-match with a larger sequence may have stamped it already
+            if(rc->rematch_seq < seq)
+                rc->rematch_seq = seq;
+
+            kept = true;
+        }
+        else
+            rrdcalc_unlink_and_delete(host, rc, false);
+    }
+
+    dictionary_write_unlock(dict);
+
+    return kept;
+}
+
+// True when `st` has an alert named `alert_name` linked to it (alert names are interned, so pointers compare).
+bool rrdcalc_rrdset_has_alert(RRDSET *st, STRING *alert_name) {
+    bool found = false;
+    rw_spinlock_read_lock(&st->alerts.spinlock);
+    for(RRDCALC *rc = st->alerts.base; rc; rc = rc->next) {
+        if(rc->config.name == alert_name) {
+            found = true;
+            break;
+        }
+    }
+    rw_spinlock_read_unlock(&st->alerts.spinlock);
+    return found;
+}
+
+// Deletes the alerts of `st` that the re-match with sequence `seq` neither kept nor created: their rule is gone.
+void rrdcalc_rematch_sweep_rrdset(RRDSET *st, uint64_t seq) {
+    RRDHOST *host = st->rrdhost;
+
+    // archiving the host destroys this index and leaves NULL behind, after every alert was already deleted
+    DICTIONARY *dict = host->rrdcalc_root_index;
+    if(unlikely(!dict))
+        return;
+
+    dictionary_write_lock(dict);
+    rw_spinlock_write_lock(&st->alerts.spinlock);
+
+    // a chart cannot link more alerts than the host has: walking further means the list is malformed (a cycle)
+    size_t budget = dictionary_entries(dict) + 1;
+
+    RRDCALC *rc = st->alerts.base;
+    while(rc) {
+        if(!budget--) {
+            netdata_log_error("RRDCALC: malformed list of alerts linked to chart - cannot re-match - giving up.");
+            break;
+        }
+
+        RRDCALC *next = rc->next;
+        if(rc->rematch_seq < seq)
+            rrdcalc_unlink_and_delete(host, rc, true);
+
+        rc = next;
+    }
+
+    rw_spinlock_write_unlock(&st->alerts.spinlock);
+    dictionary_write_unlock(dict);
+}
+
+// ----------------------------------------------------------------------------
 // RRDCALC cleanup API functions
 
 void rrdcalc_unlink_and_delete_all_rrdset_alerts(RRDSET *st) {
     RRDHOST *host = st->rrdhost;
     RRDCALC *rc, *last = NULL;
 
+    // archiving the host destroys this index and leaves NULL behind, after rrdcalc_delete_all() has already
+    // unlinked every alert; a chart released later (a query still held it) has nothing left to unlink
+    DICTIONARY *dict = host->rrdcalc_root_index;
+    if(unlikely(!dict))
+        return;
+
     // Acquire the host alert dictionary write lock to exclude the health
     // thread (which mutates rc fields under foreach_rrdcalc_in_rrdhost_read),
     // then walk only this chart's alert list to keep the work O(chart-alerts).
     // The lock is recursive, so dictionary_del_advanced() inside the loop
     // re-enters safely.
-    dictionary_write_lock(host->rrdcalc_root_index);
+    dictionary_write_lock(dict);
     rw_spinlock_write_lock(&st->alerts.spinlock);
 
     while((rc = st->alerts.base)) {
@@ -772,7 +891,7 @@ void rrdcalc_unlink_and_delete_all_rrdset_alerts(RRDSET *st) {
     }
 
     rw_spinlock_write_unlock(&st->alerts.spinlock);
-    dictionary_write_unlock(host->rrdcalc_root_index);
+    dictionary_write_unlock(dict);
 }
 
 void rrdcalc_delete_all(RRDHOST *host) {
