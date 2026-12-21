@@ -51,7 +51,7 @@ func (c *Collector) statPath(m pathMetrics) fs.FileInfo {
 		m.existence.ObserveStateSet(pathMissing)
 	default:
 		m.existence.ObserveStateSet(pathExists)
-		c.Limit("filecheck:stat", 1, time.Hour).Warningf("check path: %v", err)
+		c.Limit("filecheck:stat:"+m.path, 1, time.Hour).Warningf("check path: %v", err)
 	}
 	return nil
 }

@@ -130,7 +130,7 @@
       },
       "exclude": {
         "ui:listFlavour": "list",
-        "ui:help": "A pattern here is matched against the whole path, and its `*` also matches `/`.\n\nExamples: `*.gz` skips compressed files in every directory, `/var/log/app/archive/*` everything under that directory."
+        "ui:help": "A pattern here is matched against the whole path, and its `*` also matches `/`.\n\nExamples: `*.gz` skips compressed files in every directory, `/var/log/app/archive/*` everything under that directory. On Windows, write each backslash twice, as in `C:\\\\logs\\\\*.gz`."
       }
     },
     "dirs": {
@@ -140,7 +140,7 @@
       },
       "exclude": {
         "ui:listFlavour": "list",
-        "ui:help": "A pattern here is matched against the whole path, and its `*` also matches `/`.\n\nExamples: `*.old` skips directories whose names end in `.old`, `/backup/archive/*` everything under that directory."
+        "ui:help": "A pattern here is matched against the whole path, and its `*` also matches `/`.\n\nExamples: `*.old` skips directories whose names end in `.old`, `/backup/archive/*` everything under that directory. On Windows, write each backslash twice, as in `D:\\\\backup\\\\archive\\\\*`."
       },
       "collect_dir_size": {
         "ui:help": "For a directory with many files, reading the tree adds disk I/O and CPU time on every collection. Monitor a large tree in a job of its own with a longer `update_every`."

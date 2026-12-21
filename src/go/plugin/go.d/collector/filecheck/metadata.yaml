@@ -44,6 +44,7 @@ modules:
           |---|---|
           | Search (execute) permission on every directory above a monitored path | Every path. |
           | Read permission on a monitored directory | Counting the entries of the directory. |
+          | Read permission on the directory a pattern lists, such as `/var/log/app` for `/var/log/app/*.log` | Finding the matches of the pattern. |
           | Read and search permission on every directory below a monitored directory | `dirs.collect_dir_size`. |
 
           On Linux, DEB and RPM packages normally grant `go.d.plugin` the `CAP_DAC_READ_SEARCH` capability, which bypasses file read and directory search permission checks. DEB, source, and static installations can fall back to running the plugin setuid root, and the stock Docker image always does. In a container, also mount the paths you monitor into the container.
@@ -54,7 +55,7 @@ modules:
           description: ""
         performance_impact:
           description: |
-            Each collection checks every path once and lists each monitored directory once, which costs little even for hundreds of paths.
+            Each collection checks every path once and lists the entries of each monitored directory. This costs little even for hundreds of paths; a directory that holds very many entries, such as a spool that keeps filling up, takes longer to list.
 
             `dirs.collect_dir_size` reads the metadata of every file under each directory on every collection. For trees with many files this adds disk I/O and CPU time on the Agent host. Monitor such a tree in a job of its own with a longer `update_every`.
     setup:
@@ -85,7 +86,7 @@ modules:
               required: false
               group: Files
               detailed_description: |
-                An exclusion is matched against the whole path, and its `*` also matches `/`: `*.gz` skips compressed files in every directory, `/var/log/app/archive/*` everything under that directory.
+                An exclusion is matched against the whole path, and its `*` also matches `/`: `*.gz` skips compressed files in every directory, `/var/log/app/archive/*` everything under that directory. On Windows, write each backslash twice, as in `C:\\logs\\*.gz`.
 
             - name: dirs.include
               description: Directories to monitor, as absolute paths or patterns. A job needs at least one entry here or in `files.include`.
@@ -102,7 +103,7 @@ modules:
               required: false
               group: Directories
               detailed_description: |
-                An exclusion is matched against the whole path, and its `*` also matches `/`: `*.old` skips directories whose names end in `.old`, `/backup/archive/*` everything under that directory.
+                An exclusion is matched against the whole path, and its `*` also matches `/`: `*.old` skips directories whose names end in `.old`, `/backup/archive/*` everything under that directory. On Windows, write each backslash twice, as in `D:\\backup\\archive\\*`.
             - name: dirs.collect_dir_size
               description: Report the total size of the files in each directory and its subdirectories. The whole tree is read on every collection.
               default_value: "no"
@@ -127,7 +128,7 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: Monitor a heartbeat file and every log of an application.
+              description: Monitor a heartbeat file, every log of an application and its spool directory.
               config: |
                 jobs:
                   - name: app_files
@@ -135,16 +136,9 @@ modules:
                       include:
                         - /var/lib/app/heartbeat
                         - /var/log/app/*.log
-            - name: Directories with size
-              description: Monitor a spool directory and every backup directory, including the total size of their contents.
-              config: |
-                jobs:
-                  - name: app_dirs
                     dirs:
-                      collect_dir_size: yes
                       include:
                         - /var/spool/app
-                        - /backup/*
             - name: Skip some matches
               description: Monitor the files of a log directory except compressed archives.
               config: |
@@ -181,12 +175,12 @@ modules:
               Add at least one path or pattern to `files.include` or `dirs.include`.
           - error: "config validation: files.exclude: invalid pattern \"`pattern`\""
             cause: |
-              An entry of `files.exclude` has an opening bracket without a closing one, such as `app[12`, or ends with a backslash.
+              An entry of `files.exclude` is not a valid pattern: it has an opening bracket without a closing one, such as `app[12`, an empty `[]`, or a backslash at the end.
             fix: |
               Complete the pattern: `app[12]` matches `app1` and `app2`. Write `\[` to match a literal bracket.
           - error: "config validation: dirs.exclude: invalid pattern \"`pattern`\""
             cause: |
-              An entry of `dirs.exclude` has an opening bracket without a closing one, such as `app[12`, or ends with a backslash.
+              An entry of `dirs.exclude` is not a valid pattern: it has an opening bracket without a closing one, such as `app[12`, an empty `[]`, or a backslash at the end.
             fix: |
               Complete the pattern: `app[12]` matches `app1` and `app2`. Write `\[` to match a literal bracket.
           - error: "files.include: invalid pattern \"`pattern`\": syntax error in pattern"
@@ -204,7 +198,7 @@ modules:
           - error: "check path: stat `path`: permission denied"
             when: The existence chart of the path shows `exist`, but its other charts are gone.
             cause: |
-              `go.d.plugin` may not search a directory above the path, so Netdata cannot read the metadata of the path.
+              `go.d.plugin` may not search a directory above the path, so Netdata cannot read the metadata of the path. Other errors are reported the same way; `not a directory`, for example, means that a part of the path is a regular file.
             fix: |
               Grant the Netdata user search (execute) permission on every directory above the path. To see the permissions along the path:
 

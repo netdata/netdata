@@ -42,7 +42,8 @@ func (c *Collector) expandPaths(
 		}
 		matches, err := filepath.Glob(include)
 		if err != nil {
-			c.Limit("filecheck:pattern", 1, time.Hour).Warningf("%s: invalid pattern %q: %v", option, include, err)
+			c.Limit("filecheck:pattern:"+option+":"+include, 1, time.Hour).
+				Warningf("%s: invalid pattern %q: %v", option, include, err)
 			continue
 		}
 		for _, match := range matches {

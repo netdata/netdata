@@ -4,6 +4,8 @@ package filecheck
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -25,13 +27,13 @@ func (c *Collector) collectDir(ctx context.Context, dir pathMetrics, now time.Ti
 		if n, err := countDirEntries(dir.path); err == nil {
 			entries = float64(n)
 		} else {
-			c.Limit("filecheck:count", 1, time.Hour).Warningf("count directory entries: %v", err)
+			c.Limit("filecheck:count:"+dir.path, 1, time.Hour).Warningf("count directory entries: %v", err)
 		}
 		if c.Dirs.CollectDirSize {
 			if n, err := dirTreeSize(ctx, dir.path); err == nil {
 				size = float64(n)
 			} else if ctx.Err() == nil {
-				c.Limit("filecheck:size", 1, time.Hour).Warningf("calculate directory size: %v", err)
+				c.Limit("filecheck:size:"+dir.path, 1, time.Hour).Warningf("calculate directory size: %v", err)
 			}
 		}
 	}
@@ -57,11 +59,14 @@ func countDirEntries(path string) (int, error) {
 }
 
 // dirTreeSize returns the total size of everything under a directory except subdirectories themselves. Any directory
-// it cannot read fails the whole sum.
-func dirTreeSize(ctx context.Context, path string) (int64, error) {
+// it cannot read fails the whole sum. An entry removed during the walk is left out of the sum.
+func dirTreeSize(ctx context.Context, root string) (int64, error) {
 	var size int64
-	err := filepath.Walk(path, func(_ string, fi os.FileInfo, err error) error {
+	err := filepath.Walk(root, func(path string, fi os.FileInfo, err error) error {
 		if err != nil {
+			if path != root && errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
 			return err
 		}
 		if err := ctx.Err(); err != nil {

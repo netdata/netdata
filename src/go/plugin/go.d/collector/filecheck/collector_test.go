@@ -3,8 +3,11 @@
 package filecheck
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -157,12 +161,6 @@ func TestCollector_Collect(t *testing.T) {
 			},
 			want: map[string]map[string]float64{},
 		},
-		"invalid pattern": {
-			files: filesConfig{
-				Include: []string{"testdata/[", "testdata/file.log"},
-			},
-			want: map[string]map[string]float64{"file:testdata/file.log": file},
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := New()
@@ -232,6 +230,40 @@ func TestCollector_CollectUnreadableSubdirectory(t *testing.T) {
 	require.NoError(t, os.Chmod(child, 0o700))
 	poll()
 	assert.Equal(t, want("5"), formatValues(observations(t, c)))
+}
+
+func TestCollector_CollectWarnings(t *testing.T) {
+	// Each invalid pattern and each path that cannot be checked gets its own warning, and the other entries still
+	// collect. A path whose stat fails for a reason other than not-found reports exist, without readings.
+	locked := filepath.Join(t.TempDir(), "locked")
+	require.NoError(t, os.Mkdir(locked, 0o700))
+	first, second := filepath.Join(locked, "first"), filepath.Join(locked, "second")
+	require.NoError(t, os.Chmod(locked, 0o000))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(locked, 0o700)) })
+	if _, err := os.Stat(first); errors.Is(err, fs.ErrNotExist) {
+		t.Skip("filesystem or process permissions allow searching a mode-000 directory")
+	}
+
+	var logs bytes.Buffer
+	c := New()
+	c.Logger = logger.NewWithWriter(&logs)
+	c.Files.Include = []string{"testdata/[", first, second, "testdata/file.log"}
+	c.Dirs.Include = []string{"testdata/[x"}
+	poll := newPoller(t, c)
+	poll()
+
+	got := observations(t, c)
+	assert.Equal(t, map[string]float64{"exist": 1, "not_exist": 0}, got["file:"+first])
+	assert.Equal(t, map[string]float64{"exist": 1, "not_exist": 0}, got["file:"+second])
+	assert.Contains(t, got, "file:testdata/file.log")
+	for _, want := range []string{
+		"files.include: invalid pattern",
+		"dirs.include: invalid pattern",
+		"check path: stat " + first,
+		"check path: stat " + second,
+	} {
+		assert.Contains(t, logs.String(), want)
+	}
 }
 
 func TestCollector_CollectCanceled(t *testing.T) {
