@@ -86,10 +86,12 @@ Alertmanager remains outside this work.
   Other replay paths can repeat storage work, which the query observations report.
 - The C provider owns disk position, page retention, counters, stale markers and replay; the engine pulls one point
   at a time. Each cursor carries the reconstructed counter value in its read position and takes its starting basis
-  from the first page it reads: a native counter page starts from its stored anchor, a legacy one from zero. Aliases
-  at the same bounds read the same first page, so they agree. A release saves the lower position with its accumulated
-  value, and a replay folds again from there. No per-page record list or file exists, so a longer history does not grow a cursor's state. Failed opens
-  release their partial cursor/reference owners. DBengine page formats, interpolation, units and streaming are
+  from the first page it reads: a native counter page starts from its stored anchor, a legacy one from zero. A cursor
+  opens with the bounds of its own selector, but a counter cursor always starts at the first page of the query's
+  range, so all selectors and aliases of a query agree. A gauge cursor starts at its own lower bound. Pinned by the
+  provider cases `ranges-common-basis` and `timestamp-own-range` (`provider-test.c`). A release saves the lower
+  position with its accumulated value, and a replay folds again from there. No per-page record list or file exists, so
+  a longer history does not grow a cursor's state. Failed opens release their partial cursor/reference owners. DBengine page formats, interpolation, units and streaming are
   unchanged.
 - Provider callbacks receive explicit query-owned allocation handles, including cleanup. This captures temporary
   C allocation peaks as well as retained memory. Shared borrowed views have separate observations.

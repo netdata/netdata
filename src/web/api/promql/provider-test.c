@@ -1344,6 +1344,10 @@ int promql_live_provider_fixture(void) {
         {"after-stale", "fixture_provider{netdata_dimension_id=\"gauge\"} offset 500ms", 7, 30, false, 0, 0, 0},
         {"timestamp-before-stale", "timestamp(fixture_provider{netdata_dimension_id=\"gauge\"} offset 500ms)", 6, 30, false, PROVIDER_BASE + 5, 1, 0},
         {"timestamp-after-stale", "timestamp(fixture_provider{netdata_dimension_id=\"gauge\"} offset 500ms)", 7, 30, false, 0, 0, 0},
+        // The lookup is at 5s and the range of the first selector is (2s, 4s], inside the bounds of the query.
+        {"timestamp-own-range", "timestamp(fixture_provider{netdata_dimension_id=\"gauge\"} @ 1700002805 offset 1s)+0*fixture_provider{netdata_dimension_id=\"gauge\"}", 5, 2, false, PROVIDER_BASE + 4, 1, 0},
+        // Two selectors of one legacy counter with ranges of their own, 10s apart, reconstruct from one basis.
+        {"ranges-common-basis", "fixture_provider{netdata_dimension_id=\"legacy\"}-fixture_provider{netdata_dimension_id=\"legacy\"} offset 10s", 20, 1, false, -20, 1, 0},
         // (3s, 8s] still contains two live fives. Its last three seconds contain no live samples.
         {"last-across-stale", "last_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[5s])", 8, 30, false, 5, 1, 0},
         {"timestamp-of-last", "timestamp(last_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[5s]))", 8, 30, false, PROVIDER_BASE + 8, 1, 0},
