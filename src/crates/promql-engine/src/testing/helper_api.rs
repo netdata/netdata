@@ -20,8 +20,8 @@ use crate::{
     },
     histogram::{
         AllFloatBucketIterator, Bucket, FloatBucketIterator, FloatHistogram, FloatHistogramRef,
-        HistogramArithmetic, HistogramError, HistogramFunctionResult, IntegerHistogramRef,
-        NativeHistogramInfo, ReverseFloatBucketIterator, Span as BucketSpan, ZeroCount,
+        HistogramArithmetic, HistogramError, HistogramFunctionResult, NativeHistogramInfo,
+        ReverseFloatBucketIterator, Span as BucketSpan, ZeroCount,
         counter::{custom_bounds_match_with, detect_reset_with, zero_count_for_threshold_with},
         functions::{histogram_fraction_with, histogram_quantile_with, histogram_stdvar_with},
         layout::{compact_float_pair_with, reduce_float_in_place_with},
@@ -423,7 +423,8 @@ impl<'a> FloatHistogramRef<'a> {
     }
 }
 
-impl IntegerHistogramRef<'_> {
+#[cfg(feature = "fixtures")]
+impl crate::histogram::IntegerHistogramRef<'_> {
     pub fn to_float_into(self, destination: &mut FloatHistogram) {
         self.to_float_into_with(destination, None, inert())
             .expect("inert histogram work");

@@ -19,13 +19,16 @@ pub(crate) mod work;
 
 pub use crate::histogram::arithmetic::HistogramArithmetic;
 pub use crate::histogram::bounds::bucket_bound;
+#[cfg(any(test, feature = "fixtures"))]
 pub use crate::histogram::counter::ZeroCount;
-pub use crate::histogram::functions::{
-    HistogramFunctionResult, NativeHistogramInfo, histogram_avg, histogram_count, histogram_sum,
-};
-pub use crate::histogram::iterator::{
-    AllFloatBucketIterator, Bucket, FloatBucketIterator, ReverseFloatBucketIterator,
-};
+#[cfg(any(test, feature = "fixtures"))]
+pub use crate::histogram::functions::HistogramFunctionResult;
+pub use crate::histogram::functions::NativeHistogramInfo;
+#[cfg(feature = "fixtures")]
+pub use crate::histogram::functions::{histogram_avg, histogram_count, histogram_sum};
+#[cfg(any(test, feature = "fixtures"))]
+pub use crate::histogram::iterator::ReverseFloatBucketIterator;
+pub use crate::histogram::iterator::{AllFloatBucketIterator, Bucket, FloatBucketIterator};
 pub use crate::histogram::layout::HistogramError;
 use crate::histogram::layout::{compact_float_pair_with, reduce_float_copy_with};
 use crate::histogram::work::{HistogramEvaluationError, HistogramWork};
@@ -451,7 +454,6 @@ impl<'a> FloatHistogramRef<'a> {
             lower_inclusive: true,
             upper_inclusive: true,
             count: self.zero_count,
-            index: 0,
         })
     }
 

@@ -149,6 +149,13 @@ pub struct VectorMatching {
 pub struct SelectorModifiers {
     pub original_offset: i64,
     pub original_offset_expression: Option<NodeId>,
+    #[cfg_attr(
+        not(any(test, feature = "fixtures")),
+        expect(
+            dead_code,
+            reason = "Go's parse-time Offset: never set, so 0; only the frontend helper's AST dump reads it"
+        )
+    )]
     pub offset: i64,
     pub timestamp: Option<i64>,
     pub start_or_end: Option<TokenKind>,
@@ -176,6 +183,13 @@ impl VectorSelector {
 pub enum Expr {
     Number {
         value: f64,
+        #[cfg_attr(
+            not(any(test, feature = "fixtures")),
+            expect(
+                dead_code,
+                reason = "Go's Duration flag; only the frontend helper's AST dump reads it"
+            )
+        )]
         duration: bool,
     },
     String(AccountedVec<u8>),
@@ -221,6 +235,13 @@ pub enum Expr {
         left: Option<NodeId>,
         right: Option<NodeId>,
         wrapped: bool,
+        #[cfg_attr(
+            not(any(test, feature = "fixtures")),
+            expect(
+                dead_code,
+                reason = "Go's StartPos; only the frontend helper's AST dump reads it"
+            )
+        )]
         start: usize,
         end: usize,
     },

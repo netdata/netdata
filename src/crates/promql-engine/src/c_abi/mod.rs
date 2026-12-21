@@ -2,10 +2,13 @@
 //! Synchronous C embedding. See include/netdata-promql.h for pointer and paired-release contracts.
 pub(crate) mod checked;
 mod discovery;
+#[cfg(any(test, feature = "fixtures"))]
 pub use discovery::netdata_promql_discover;
 mod getters;
 mod histogram;
+#[cfg(feature = "fixtures")]
 pub use getters::{netdata_promql_report_error, netdata_promql_report_error_count};
+#[cfg(feature = "fixtures")]
 pub use histogram::netdata_promql_callback_histogram_buckets;
 mod observations;
 mod output;
@@ -13,17 +16,22 @@ mod protocol;
 pub(crate) mod provider;
 mod selection;
 mod sort;
+#[cfg(feature = "fixtures")]
+pub use protocol::netdata_promql_api_float_text;
+#[cfg(any(test, feature = "fixtures"))]
 pub use protocol::{
-    netdata_promql_api_float_text, netdata_promql_api_parse_duration,
-    netdata_promql_api_parse_limit, netdata_promql_api_parse_time,
-    netdata_promql_api_rune_is_print, netdata_promql_api_scalar_float_text,
-    netdata_promql_api_scalar_timestamp_text, netdata_promql_api_timestamp_text,
+    netdata_promql_api_parse_duration, netdata_promql_api_parse_limit,
+    netdata_promql_api_parse_time, netdata_promql_api_rune_is_print,
+    netdata_promql_api_scalar_float_text, netdata_promql_api_scalar_timestamp_text,
+    netdata_promql_api_timestamp_text,
 };
+#[cfg(any(test, feature = "fixtures"))]
 pub use selection::{
     netdata_promql_selector_compile, netdata_promql_selector_matcher,
     netdata_promql_selector_matcher_count, netdata_promql_selector_matches,
     netdata_promql_selector_nonempty, netdata_promql_selector_release,
 };
+#[cfg(feature = "fixtures")]
 pub use sort::netdata_promql_callback_sort_indices;
 #[cfg(test)]
 mod tests;

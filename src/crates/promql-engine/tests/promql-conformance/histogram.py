@@ -38,6 +38,22 @@ def engine_reduction(case):
     return schema != CUSTOM_BUCKETS_SCHEMA and target != CUSTOM_BUCKETS_SCHEMA and target < schema
 
 
+def without_bucket_index(mode, actual):
+    """Go's result without Bucket.Index, which no PromQL path reads and the engine's bucket does not have.
+
+    Bounds, count and inclusivity of every bucket are still compared; the bounds bit for bit.
+    """
+    def strip(bucket):
+        return None if bucket is None else {key: value for key, value in bucket.items() if key != "index"}
+
+    if mode == "float-zero-bucket":
+        return {**actual, "bucket": strip(actual["bucket"])}
+    if mode == "float-iterator-set" and actual["buckets"] is not None:
+        return {**actual, "buckets": {route: None if buckets is None else [strip(bucket) for bucket in buckets]
+                                      for route, buckets in actual["buckets"].items()}}
+    return actual
+
+
 def requests(data):
     inputs, expected = [], {}
     for case in data["cases"]:
@@ -48,7 +64,7 @@ def requests(data):
             if identity in expected:
                 raise ValueError("duplicate generated kernel identity")
             inputs.append({"id": identity, "mode": case["mode"], "request": case["request"], "borrowed": borrowed})
-            expected[identity] = case["actual"]
+            expected[identity] = without_bucket_index(case["mode"], case["actual"])
     return inputs, expected
 
 

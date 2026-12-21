@@ -85,6 +85,10 @@ impl<'a> PrimaryProgress<'a> {
 #[repr(usize)]
 pub(crate) enum Phase {
     Evaluation,
+    #[expect(
+        dead_code,
+        reason = "indexes result_sort_time of the C timings; no evaluation path times a result sort"
+    )]
     Sort,
     Preparation,
     Inner,

@@ -169,7 +169,7 @@ def layouts(crate):
     constants = {
         name: "types::" + name for name in re.findall(r"pub const (\w+): u32", rust)
     }
-    constants["MEMORY_KINDS"] = "netdata_promql_engine::base::accounting::MEMORY_KINDS"
+    constants["MEMORY_KINDS"] = "netdata_promql_engine::abi_layout::MEMORY_KINDS"
     if not all("#define NETDATA_PROMQL_" + name + " " in header for name in constants):
         raise ValueError("missing shared C constant")
     return shapes, callbacks, constants, header
@@ -177,8 +177,7 @@ def layouts(crate):
 
 def probes(task, shapes, callbacks, constants):
     rust = [
-        "use netdata_promql_engine::c_abi::types;",
-        "use netdata_promql_engine::storage::{AdaptedPage, PageSamples, SamplePage};",
+        "use netdata_promql_engine::abi_layout::{types, AdaptedPage, PageSamples, SamplePage};",
         "fn copy_traits<T: Copy + Clone + std::fmt::Debug + Send + Sync + std::panic::RefUnwindSafe + "
         "std::panic::UnwindSafe>() {}",
         "fn page_traits<T: std::fmt::Debug + Send + Sync + std::panic::RefUnwindSafe + std::panic::UnwindSafe>() {}",

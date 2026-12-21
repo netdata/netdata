@@ -13,7 +13,6 @@ pub struct Bucket {
     pub lower_inclusive: bool,
     pub upper_inclusive: bool,
     pub count: f64,
-    pub index: i32,
 }
 
 impl Bucket {
@@ -96,7 +95,6 @@ impl<'a> Layout<'a> {
             },
             upper_inclusive: schema == CUSTOM_BUCKETS_SCHEMA || upper > 0.0,
             count,
-            index,
         })
     }
 }

@@ -239,7 +239,7 @@ fn metadata_discovery_streams_selector_union_without_cursor_calls_and_retains_bo
                 .map(|source| selector(engine, source))
                 .collect();
             let raw: Vec<_> = selectors.iter().map(|value| value.cast_const()).collect();
-            let mut fixture = Fixture::new(1);
+            let mut fixture = Fixture::new();
             let table = provider(&mut fixture);
             let mut output = Rows::default();
             let sink = output.table();
@@ -284,7 +284,7 @@ fn metadata_early_stop_closes_current_series_and_does_not_turn_into_cancellation
     unsafe {
         let engine = engine();
         let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
-        let mut fixture = Fixture::new(1);
+        let mut fixture = Fixture::new();
         fixture.cancel_stage = 7;
         let table = provider(&mut fixture);
         let mut output = Rows {
@@ -335,7 +335,7 @@ fn metadata_validates_malformed_nonmatches_and_preserves_provider_error_before_l
                 netdata_promql_control_create(engine, ptr::null(), &mut token),
                 types::OK
             );
-            let mut fixture = Fixture::new(1);
+            let mut fixture = Fixture::new();
             if malformed {
                 fixture.labels[1].name = types::Bytes::of(b"__name__");
             } else {
@@ -395,7 +395,7 @@ fn metadata_output_failures_and_cancellation_abort_once_including_before_begin()
             if failure == 0 && cancellation == 0 {
                 assert_eq!(netdata_promql_control_cancel(token), types::OK);
             }
-            let mut fixture = Fixture::new(1);
+            let mut fixture = Fixture::new();
             let table = provider(&mut fixture);
             let mut output = Rows {
                 fail: failure,
@@ -451,7 +451,7 @@ fn cancelled_metadata_roster_stops_before_size_dependent_preparation() {
         let mut peaks = Vec::new();
         for count in [1, 65536] {
             let raw = vec![selector.cast_const(); count];
-            let mut fixture = Fixture::new(1);
+            let mut fixture = Fixture::new();
             let table = provider(&mut fixture);
             let mut output = Rows::default();
             let sink = output.table();
@@ -502,7 +502,7 @@ fn metadata_roster_preparation_is_in_work_observations() {
         let mut work = Vec::new();
         for count in [1, 1024] {
             let raw = vec![selector.cast_const(); count];
-            let mut fixture = Fixture::new(1);
+            let mut fixture = Fixture::new();
             let table = provider(&mut fixture);
             let mut output = Rows {
                 stop: true,
@@ -545,7 +545,7 @@ fn invalid_metadata_selector_aborts_before_provider_open_without_publishing_a_re
     unsafe {
         let engine = engine();
         let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
-        let mut fixture = Fixture::new(1);
+        let mut fixture = Fixture::new();
         let table = provider(&mut fixture);
         let mut output = Rows::default();
         let sink = output.table();

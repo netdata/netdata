@@ -435,6 +435,13 @@ pub struct SelectionRequest<'a> {
     /// Hints borrow the compiled plan for this callback; retained copies belong to the provider.
     pub hints: SelectionHints<'a>,
     /// Filtering may clone this owner; directly charged scratch is excluded from provider snapshots.
+    #[cfg_attr(
+        not(any(test, feature = "fixtures")),
+        expect(
+            dead_code,
+            reason = "read by the test storage provider; the C adapter has no accounting callback"
+        )
+    )]
     pub accounting: Option<&'a QueryAccounting>,
 }
 #[derive(Debug)]

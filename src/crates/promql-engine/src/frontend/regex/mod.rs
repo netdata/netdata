@@ -453,6 +453,7 @@ impl GoRegex {
         self.captures_work(original, Work::new(context, None))
             .expect("inert regex capture")
     }
+    #[cfg(feature = "fixtures")]
     pub fn expand(
         &self,
         template: &[u8],

@@ -141,12 +141,12 @@ mod tests {
 
     #[test]
     fn sample_labels_keep_the_two_variant_layout() {
-        #[allow(dead_code)]
+        #[expect(dead_code, reason = "a layout witness: only its size is measured")]
         enum PreviousLabels<'a> {
             Borrowed(&'a OwnedLabels),
             Owned(OwnedLabels),
         }
-        #[allow(dead_code)]
+        #[expect(dead_code, reason = "a layout witness: only its size is measured")]
         struct PreviousSample<'a> {
             ordinal: usize,
             labels: PreviousLabels<'a>,

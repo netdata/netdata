@@ -244,7 +244,7 @@ pub fn atanh(value: f64) -> f64 {
     if value < 0.0 { -result } else { result }
 }
 
-#[cfg(any(test, feature = "fixtures"))]
+#[cfg(feature = "fixtures")]
 pub fn hyperbolic_dispatch(name: &str, value: f64, fused: bool) -> Option<f64> {
     Some(match name {
         "sinh" => sinh_kernel(value, fused),

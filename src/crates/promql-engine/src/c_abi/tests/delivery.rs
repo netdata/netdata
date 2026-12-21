@@ -247,7 +247,7 @@ fn foreign_output_preserves_errors_and_the_successful_commit_boundary() {
                         netdata_promql_control_create(engine, ptr::null(), &mut token),
                         types::OK
                     );
-                    let mut fixture = Fixture::new(1);
+                    let mut fixture = Fixture::new();
                     let provider = fixture.table();
                     let mut delivery = Delivery {
                         failed: failure,
@@ -351,7 +351,7 @@ fn wide_projected_rows_check_deadlines_by_stride_and_preserve_every_label() {
         let engine = engine();
         let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
         let query = compiled(engine, b"avg_over_time(m[1s])");
-        let mut fixture = Fixture::new(1);
+        let mut fixture = Fixture::new();
         fixture.labels.extend(names.iter().map(|name| types::Label {
             name: types::Bytes::of(name.as_bytes()),
             value: types::Bytes::of(b"v"),
@@ -433,7 +433,7 @@ fn cancellation_from_provisional_callbacks_aborts_exactly_once() {
                 netdata_promql_control_create(engine, ptr::null(), &mut token),
                 types::OK
             );
-            let mut fixture = Fixture::new(1);
+            let mut fixture = Fixture::new();
             let provider = fixture.table();
             let mut delivery = Delivery {
                 cancelled: stage,
@@ -521,7 +521,7 @@ fn provider_errors_preserve_upstream_phase_precedence_and_scratch_lifetimes() {
                     netdata_promql_control_create(engine, ptr::null(), &mut token),
                     types::OK
                 );
-                let mut fixture = Fixture::new(1);
+                let mut fixture = Fixture::new();
                 fixture.failure = stage;
                 fixture.cancel_stage = stage;
                 fixture.cancellation = token;
@@ -616,7 +616,7 @@ fn cancellation_at_selection_end_skips_the_terminal_diagnostic_roster() {
                 netdata_promql_control_create(engine, ptr::null(), &mut token),
                 types::OK
             );
-            let mut fixture = Fixture::new(1);
+            let mut fixture = Fixture::new();
             fixture.cancel_stage = 7;
             fixture.cancellation = token;
             fixture.diagnostics = (0..count)

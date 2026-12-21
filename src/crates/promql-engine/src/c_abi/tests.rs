@@ -18,7 +18,6 @@ mod protocol;
 struct Fixture {
     points: Vec<types::Sample>,
     labels: Vec<types::Label>,
-    page_size: usize,
     samples_returned: Cell<usize>,
     borrowed_before_mutation: RefCell<Vec<(u8, u64)>>,
     opened: [Cell<usize>; 4],
@@ -32,7 +31,7 @@ struct Fixture {
     gates: Option<std::sync::Arc<(std::sync::Barrier, std::sync::Barrier)>>,
 }
 impl Fixture {
-    fn new(page_size: usize) -> Self {
+    fn new() -> Self {
         Self {
             points: (0..17)
                 .map(|i| types::Sample {
@@ -57,7 +56,6 @@ impl Fixture {
                     value: types::Bytes::of(b"value\0\xff"),
                 },
             ],
-            page_size,
             samples_returned: Cell::new(0),
             borrowed_before_mutation: RefCell::new(Vec::new()),
             opened: std::array::from_fn(|_| Cell::new(0)),
@@ -496,88 +494,86 @@ fn instant(time_ms: i64) -> types::Request {
 
 #[test]
 fn paged_c_collection_outlives_all_foreign_and_plan_handles() {
-    for page_size in [1, 7, 1024] {
-        unsafe {
-            let engine = engine();
-            let accounting = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
-            let query = compiled(engine, b"m[5s]");
-            assert_eq!(netdata_promql_engine_release(engine), types::OK);
-            let mut fixture = Fixture::new(page_size);
-            let table = fixture.table();
-            let mut result = ptr::null_mut();
-            let mut report = ptr::null_mut();
-            assert_eq!(
-                netdata_promql_collect(
-                    query,
-                    &table,
-                    &instant(10_000),
-                    ptr::null(),
-                    &mut result,
-                    &mut report
-                ),
-                types::OK
-            );
-            for (opened, closed) in fixture.opened.iter().zip(&fixture.closed) {
-                assert!(opened.get() > 0);
-                assert_eq!(opened.get(), closed.get());
-            }
-            let mut observations = types::QueryObservations::default();
-            assert_eq!(
-                netdata_promql_report_observations(report, &mut observations),
-                types::OK
-            );
-            assert_eq!(
-                observations.samples_fetched,
-                fixture.samples_returned.get() as u64
-            );
-            assert_eq!(
-                observations.memory[MemoryKind::BorrowedView as usize].current,
-                0
-            );
-            // By-value float points expose no borrowed page view.
-            assert_eq!(
-                observations.memory[MemoryKind::BorrowedView as usize].peak,
-                0
-            );
-            assert_eq!(netdata_promql_report_release(report), types::OK);
-            assert_eq!(netdata_promql_query_release(query), types::OK);
-            drop(fixture);
-            let mut info = types::ResultInfo::default();
-            assert_eq!(netdata_promql_result_info(result, &mut info), types::OK);
-            assert_eq!(
-                (info.header.value_type, info.series_count),
-                (types::TYPE_MATRIX, 1)
-            );
-            let mut series = types::SeriesInfo::default();
-            assert_eq!(
-                netdata_promql_result_series_info(result, 0, &mut series),
-                types::OK
-            );
-            assert_eq!((series.label_count, series.point_count), (2, 5));
-            let mut label = types::Label::default();
-            assert_eq!(
-                netdata_promql_result_label(result, 0, 1, &mut label),
-                types::OK
-            );
-            assert_eq!(checked::bytes(label.value).unwrap(), b"value\0\xff");
-            for offset in 0..5 {
-                let mut point = types::PointInfo::default();
-                assert_eq!(
-                    netdata_promql_result_point(result, 0, offset, &mut point),
-                    types::OK
-                );
-                assert_eq!(
-                    (point.time_ms, point.value_kind, point.value_bits),
-                    (
-                        (offset as i64 + 6) * 1000,
-                        types::VALUE_FLOAT,
-                        (offset as f64 + 6.0).to_bits()
-                    )
-                );
-            }
-            assert_eq!(netdata_promql_result_release(result), types::OK);
-            accounting.snapshot().assert_memory_released();
+    unsafe {
+        let engine = engine();
+        let accounting = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
+        let query = compiled(engine, b"m[5s]");
+        assert_eq!(netdata_promql_engine_release(engine), types::OK);
+        let mut fixture = Fixture::new();
+        let table = fixture.table();
+        let mut result = ptr::null_mut();
+        let mut report = ptr::null_mut();
+        assert_eq!(
+            netdata_promql_collect(
+                query,
+                &table,
+                &instant(10_000),
+                ptr::null(),
+                &mut result,
+                &mut report
+            ),
+            types::OK
+        );
+        for (opened, closed) in fixture.opened.iter().zip(&fixture.closed) {
+            assert!(opened.get() > 0);
+            assert_eq!(opened.get(), closed.get());
         }
+        let mut observations = types::QueryObservations::default();
+        assert_eq!(
+            netdata_promql_report_observations(report, &mut observations),
+            types::OK
+        );
+        assert_eq!(
+            observations.samples_fetched,
+            fixture.samples_returned.get() as u64
+        );
+        assert_eq!(
+            observations.memory[MemoryKind::BorrowedView as usize].current,
+            0
+        );
+        // By-value float points expose no borrowed page view.
+        assert_eq!(
+            observations.memory[MemoryKind::BorrowedView as usize].peak,
+            0
+        );
+        assert_eq!(netdata_promql_report_release(report), types::OK);
+        assert_eq!(netdata_promql_query_release(query), types::OK);
+        drop(fixture);
+        let mut info = types::ResultInfo::default();
+        assert_eq!(netdata_promql_result_info(result, &mut info), types::OK);
+        assert_eq!(
+            (info.header.value_type, info.series_count),
+            (types::TYPE_MATRIX, 1)
+        );
+        let mut series = types::SeriesInfo::default();
+        assert_eq!(
+            netdata_promql_result_series_info(result, 0, &mut series),
+            types::OK
+        );
+        assert_eq!((series.label_count, series.point_count), (2, 5));
+        let mut label = types::Label::default();
+        assert_eq!(
+            netdata_promql_result_label(result, 0, 1, &mut label),
+            types::OK
+        );
+        assert_eq!(checked::bytes(label.value).unwrap(), b"value\0\xff");
+        for offset in 0..5 {
+            let mut point = types::PointInfo::default();
+            assert_eq!(
+                netdata_promql_result_point(result, 0, offset, &mut point),
+                types::OK
+            );
+            assert_eq!(
+                (point.time_ms, point.value_kind, point.value_bits),
+                (
+                    (offset as i64 + 6) * 1000,
+                    types::VALUE_FLOAT,
+                    (offset as f64 + 6.0).to_bits()
+                )
+            );
+        }
+        assert_eq!(netdata_promql_result_release(result), types::OK);
+        accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -589,7 +585,7 @@ fn foreign_failures_keep_bytes_and_close_only_successful_opens() {
             let accounting = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
             // A matrix requires a physical seek; this instant lookup's seek is a no-op.
             let query = compiled(engine, if stage == 5 { b"m[1s]" } else { b"m" });
-            let mut fixture = Fixture::new(1);
+            let mut fixture = Fixture::new();
             fixture.failure = stage;
             let table = fixture.table();
             let mut result = ptr::null_mut();
@@ -711,7 +707,7 @@ fn provider_tables_of_older_versions_and_short_tables_are_rejected() {
             .is_err()
         );
     }
-    let mut fixture = Fixture::new(7);
+    let mut fixture = Fixture::new();
     let table = fixture.table();
     assert!(unsafe { provider::Provider::new(&table, &account) }.is_ok());
     assert_eq!(fixture.opened[0].get(), 0);

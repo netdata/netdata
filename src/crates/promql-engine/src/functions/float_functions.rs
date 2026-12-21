@@ -140,12 +140,12 @@ impl FloatFunction {
     }
 }
 
-#[cfg(any(test, feature = "fixtures"))]
+#[cfg(feature = "fixtures")]
 pub fn fixture(name: &str, value: f64, parameters: [f64; 2]) -> Option<f64> {
     FloatFunction::parse(name)?.apply(value, parameters)
 }
 
-#[cfg(any(test, feature = "fixtures"))]
+#[cfg(feature = "fixtures")]
 pub fn time_fixture(name: &str, time_ms: i64) -> Option<f64> {
     FloatFunction::parse(name)?.at_time(time_ms)
 }

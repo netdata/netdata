@@ -43,7 +43,7 @@ fn temporary_foreign_allocation_is_observed_before_a_zero_resource_snapshot() {
         let engine = engine();
         let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
         let query = compiled(engine, b"m");
-        let mut fixture = Fixture::new(1);
+        let mut fixture = Fixture::new();
         let mut provider = fixture.table();
         provider.query_open = Some(transient_open);
         let mut result = ptr::null_mut();
@@ -86,7 +86,7 @@ fn only_a_fully_accounted_cursor_chain_can_skip_the_row_sweep() {
         let engine = engine();
         let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
         let query = compiled(engine, b"sum_over_time(m[2s])");
-        let mut fixture = Fixture::new(1);
+        let mut fixture = Fixture::new();
         let mut table = fixture.table();
         table.query_open = Some(transient_open);
         for (i, slot) in [
@@ -339,7 +339,7 @@ struct Metered {
 impl Metered {
     fn new() -> Self {
         Self {
-            fixture: Fixture::new(1),
+            fixture: Fixture::new(),
             account: RefCell::new(None),
             phases: Cell::new(0),
             held: RefCell::new(Vec::new()),
@@ -654,7 +654,7 @@ fn valid_query_aborts_before_begin_keep_accounting_and_invalid_queries_do_not_in
             let engine = engine();
             let root = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
             let query = compiled(engine, if case == 7 { b"m[step()]" } else { b"m" });
-            let mut fixture = Fixture::new(1);
+            let mut fixture = Fixture::new();
             let mut provider = fixture.table();
             let mut state = AbortProbe::default();
             let output = state.table();
@@ -740,7 +740,7 @@ fn output_callbacks_and_abort_share_the_same_account_and_committed_handles_can_o
             let engine = engine();
             let root = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
             let query = compiled(engine, b"m");
-            let mut fixture = Fixture::new(1);
+            let mut fixture = Fixture::new();
             let provider = fixture.table();
             let mut state = AbortProbe {
                 failed,
@@ -847,7 +847,7 @@ fn concurrent_execution_leases_have_distinct_queries_and_an_exact_shared_peak() 
             for _ in 0..2 {
                 let (query, gates) = (&query, gates.clone());
                 workers.push(scope.spawn(move || {
-                    let mut fixture = Fixture::new(1);
+                    let mut fixture = Fixture::new();
                     fixture.gates = Some(gates);
                     let mut provider = fixture.table();
                     provider.query_open = Some(overlapping_open);

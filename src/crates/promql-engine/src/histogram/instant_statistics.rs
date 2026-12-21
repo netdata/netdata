@@ -17,6 +17,13 @@ use crate::{
 
 pub(crate) struct OwnedProjection {
     value: Projection,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "a sample lease held for the value's lifetime; tests move it into ValueParts"
+        )
+    )]
     samples: crate::base::statistics::OwnedSamples,
 }
 impl OwnedProjection {

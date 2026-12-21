@@ -122,7 +122,7 @@ fn days_for_date(year: i64, month: u32, day: i64) -> u64 {
     century_days.wrapping_add((i64::from(century_day + absolute_day) + day - 1) as u64)
 }
 
-#[cfg(any(test, feature = "fixtures"))]
+#[cfg(feature = "fixtures")]
 pub fn fixture(value: f64) -> (i64, [f64; 8]) {
     use CalendarFunction::*;
     let seconds = float_seconds(value);

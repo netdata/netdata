@@ -210,6 +210,13 @@ impl Monotonicity {
 
 #[derive(Clone, Copy, Debug)]
 pub struct AnnotationRef<'a> {
+    #[cfg_attr(
+        not(any(test, feature = "fixtures")),
+        expect(
+            dead_code,
+            reason = "read by unit tests; the C interface reports the severity"
+        )
+    )]
     pub kind: AnnotationKind,
     pub severity: Severity,
     pub raw_message: &'a [u8],

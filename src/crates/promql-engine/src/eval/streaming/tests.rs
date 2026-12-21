@@ -861,23 +861,15 @@ fn counter_reset_replay_and_computed_rate_use_independent_anchors() {
     }
 }
 
-use crate::{frontend::ast::NodeId, plan::query_scopes::Grid, storage::Interrupted};
+use crate::storage::Interrupted;
 /// Presence for the current tick; no time-indexed missing-set is retained.
 pub(super) struct Absence {
-    argument: NodeId,
-    grid: Grid,
-    fixed: bool,
     present: bool,
 }
 
 impl Absence {
-    fn new(argument: NodeId, grid: Grid, fixed: bool, _account: &QueryAccounting) -> Self {
-        Self {
-            argument,
-            grid,
-            fixed,
-            present: false,
-        }
+    fn new(_account: &QueryAccounting) -> Self {
+        Self { present: false }
     }
 
     fn present(
@@ -901,12 +893,7 @@ mod staged_absence_tests {
     fn absence_state_is_independent_of_the_output_grid() {
         let account = EngineAccounting::default().query();
         let control = Control::default();
-        let grid = Grid {
-            start_ms: 0,
-            end_ms: 1_000_000_000,
-            interval_ms: 10,
-        };
-        let mut absence = Absence::new(NodeId(0), grid, false, &account);
+        let mut absence = Absence::new(&account);
         absence.present(0, &control, &account).unwrap();
         assert!(absence.present);
         absence.present = false;

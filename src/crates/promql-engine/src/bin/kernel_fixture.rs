@@ -28,7 +28,7 @@ use fixture_codec::{
 fn encoded_bucket(bucket: Bucket) -> Value {
     json!({"lower": format!("{:016x}", bucket.lower.to_bits()),
         "upper": format!("{:016x}", bucket.upper.to_bits()),
-        "count": format!("{:016x}", bucket.count.to_bits()), "index": bucket.index,
+        "count": format!("{:016x}", bucket.count.to_bits()),
         "lower_inclusive": bucket.lower_inclusive, "upper_inclusive": bucket.upper_inclusive})
 }
 
@@ -37,10 +37,6 @@ fn bucket(value: &Value) -> Result<Bucket, Error> {
         lower: number(&value["lower"])?,
         upper: number(&value["upper"])?,
         count: number(&value["count"])?,
-        index: value["index"]
-            .as_i64()
-            .ok_or("invalid bucket index")?
-            .try_into()?,
         lower_inclusive: value["lower_inclusive"]
             .as_bool()
             .ok_or("invalid lower inclusivity")?,

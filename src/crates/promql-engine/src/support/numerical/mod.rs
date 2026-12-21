@@ -5,21 +5,24 @@ mod hyperbolic;
 pub(crate) mod math;
 mod trigonometric;
 
+#[cfg(feature = "fixtures")]
 pub use crate::support::float_text::{FloatText, FloatTextStyle, float_text};
-pub use crate::support::numerical::exponential::{exp, exp2, ldexp};
-pub use crate::support::numerical::hyperbolic::{acosh, asinh, atanh, cosh, log1p, sinh, tanh};
+pub use crate::support::numerical::exponential::{exp, exp2};
+pub use crate::support::numerical::hyperbolic::{acosh, asinh, atanh, cosh, sinh, tanh};
 pub use crate::support::numerical::math::{
-    ceil, floor, frexp, log, log2, log10, max, min, modulo_with, pow_with, sqrt,
+    ceil, floor, log, log2, log10, max, min, modulo_with, pow_with, sqrt,
 };
 pub use crate::support::numerical::trigonometric::{acos, asin, atan, atan2, cos, sin, tan};
-#[cfg(any(test, feature = "fixtures"))]
+#[cfg(feature = "fixtures")]
+pub use crate::support::numerical::{exponential::ldexp, hyperbolic::log1p, math::frexp};
+#[cfg(feature = "fixtures")]
 pub use crate::{
     functions::float_functions::fixture as float_function_fixture,
     functions::float_functions::time_fixture as float_function_time_fixture,
     support::calendar::fixture as calendar_fixture,
     support::numerical::hyperbolic::hyperbolic_dispatch,
 };
-#[cfg(any(test, feature = "fixtures"))]
+#[cfg(feature = "fixtures")]
 pub use crate::{
     support::numerical::exponential::exp_dispatch, support::numerical::math::pow_dispatch,
 };

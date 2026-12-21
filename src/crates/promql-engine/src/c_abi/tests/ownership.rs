@@ -113,7 +113,7 @@ fn owned_strings_and_completion_observations_survive_source_handle_release() {
             types::OK
         );
         assert_eq!(checked::bytes(query_source).unwrap(), b"\"a\\x00\\xffz\"");
-        let mut fixture = Fixture::new(1);
+        let mut fixture = Fixture::new();
         let table = fixture.table();
         let mut result = ptr::null_mut();
         let mut report = ptr::null_mut();
@@ -212,7 +212,7 @@ fn concurrent_c_queries_share_a_plan_and_keep_the_cancellation_creator_owner() {
             for _ in 0..4 {
                 let (query, token, gates) = (&query, &token, gates.clone());
                 workers.push(scope.spawn(move || {
-                    let mut fixture = Fixture::new(1);
+                    let mut fixture = Fixture::new();
                     fixture.gates = Some(gates);
                     let table = fixture.table();
                     let mut result = ptr::null_mut();
