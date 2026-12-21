@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Exercise native rate endpoint ownership through actual C callbacks. */
+/* Exercise native rate endpoint ownership through actual C callbacks. The series is not linear, so every answer
+ * depends on which samples are the window's endpoints. */
 #define main retained_embedding_main
 #include "c_embedding.c"
 #undef main
@@ -13,13 +14,19 @@ typedef struct {
     double buckets[4][8];
 } native_fixture;
 
+/* Sample index (0 to 3, at index + 1 seconds) has every bucket at this value, the count at width times it and the sum
+ * at 5 times it. */
+static double native_value(uint64_t index) {
+    return (double)((index + 1) * (index + 1));
+}
+
 /* The provider contract requires the replay of a window (window_next) to return the bits that next returned, so
  * both callbacks serve the same histograms. */
 static uint32_t native_point(native_fixture *source, uint32_t status, netdata_promql_point_t *out) {
     if (status != NETDATA_PROMQL_OK) return status;
     uint64_t index = (uint64_t)out->sample.time_ms / 1000 - 1;
     assert(index < 4);
-    double value = (double)(index + 1);
+    double value = native_value(index);
     netdata_promql_float_histogram_t *histogram = &source->histograms[index];
     memset(histogram, 0, sizeof(*histogram));
     histogram->reset_hint = source->reset_hint;
@@ -37,6 +44,46 @@ static uint32_t native_point(native_fixture *source, uint32_t status, netdata_pr
     out->sample.value.kind = NETDATA_PROMQL_VALUE_FLOAT_HISTOGRAM;
     out->sample.value.payload.float_histogram = histogram;
     return status;
+}
+
+/* The samples of the window (0 s, 4 s] of the query at 4 s: all four. */
+#define NATIVE_FIRST 0
+#define NATIVE_LAST 3
+
+/* The factor by which extrapolatedRate (promql/functions.go at v0.315.0) multiplies the difference of the endpoint
+ * histograms. A counter's zero point comes from the counts. */
+static double native_factor(int counter, int rate, unsigned width) {
+    const int64_t start_ms = 0, end_ms = 4000;
+    const int64_t first_ms = (NATIVE_FIRST + 1) * 1000, last_ms = (NATIVE_LAST + 1) * 1000;
+    double to_start = (double)(first_ms - start_ms) / 1000;
+    double to_end = (double)(end_ms - last_ms) / 1000;
+    double sampled = (double)(last_ms - first_ms) / 1000;
+    double average = sampled / (double)(NATIVE_LAST - NATIVE_FIRST);
+    double threshold = average * 1.1;
+    if (to_start >= threshold) to_start = average / 2;
+    if (counter) {
+        double first = native_value(NATIVE_FIRST) * width;
+        double result = native_value(NATIVE_LAST) * width - first;
+        double to_zero = to_start;
+        if (result > 0 && first >= 0) to_zero = sampled * (first / result);
+        if (to_zero < to_start) to_start = to_zero;
+    }
+    if (to_end >= threshold) to_end = average / 2;
+    double factor = (sampled + to_start + to_end) / sampled;
+    if (rate) factor /= 4;
+    return factor;
+}
+
+/* One component of the answer, where sample i holds scale * native_value(i): irate and idelta subtract the last two
+ * samples (functions.go, instantValue), rate, increase and delta scale the difference of the endpoints
+ * (extrapolatedRate). */
+static double native_expected(unsigned expression, unsigned width, double scale) {
+    if (expression < 2) {
+        double difference = native_value(NATIVE_LAST) * scale - native_value(NATIVE_LAST - 1) * scale;
+        return expression == 0 ? difference / ((double)1000 / 1000) : difference;
+    }
+    double difference = native_value(NATIVE_LAST) * scale - native_value(NATIVE_FIRST) * scale;
+    return difference * native_factor(expression == 2 || expression == 3, expression == 2, width);
 }
 
 static uint32_t native_next(void *context, void *handle, int64_t until_ms,
@@ -116,16 +163,16 @@ int main(void) {
                             assert(point.time_ms == 4000 && point.value_kind == NETDATA_PROMQL_VALUE_FLOAT_HISTOGRAM);
                             netdata_promql_float_histogram_t histogram;
                             assert(netdata_promql_result_histogram(result, 0, 0, &histogram) == NETDATA_PROMQL_OK);
-                            double increment = expression >= 3 ? 4.0 : 1.0;
-                            assert(histogram.sum_bits == netdata_promql_double_bits(5.0 * increment));
-                            assert(histogram.count_bits == netdata_promql_double_bits(source.width * increment));
+                            double expected_bucket = native_expected(expression, source.width, 1.0);
+                            assert(histogram.sum_bits == netdata_promql_double_bits(native_expected(expression, source.width, 5.0)));
+                            assert(histogram.count_bits == netdata_promql_double_bits(native_expected(expression, source.width, source.width)));
                             assert(histogram.schema == 0 && histogram.reset_hint == 3);
                             assert(histogram.positive_spans.present && histogram.positive_spans.len == 1);
                             assert(histogram.positive_spans.data[0].offset == 0);
                             assert(histogram.positive_spans.data[0].length == source.width);
                             assert(histogram.positive_buckets.present && histogram.positive_buckets.len == source.width);
                             for (unsigned bucket = 0; bucket < source.width; bucket++)
-                                assert(netdata_promql_double_bits(histogram.positive_buckets.data[bucket]) == netdata_promql_double_bits(increment));
+                                assert(netdata_promql_double_bits(histogram.positive_buckets.data[bucket]) == netdata_promql_double_bits(expected_bucket));
                             assert(observed.statistics.samples.total_queryable_samples == 4 * ((176 + 8 + 8 * source.width) / 16));
                             assert(netdata_promql_result_release(result) == NETDATA_PROMQL_OK);
                         }
