@@ -331,7 +331,7 @@ mod tests {
                 start_ms: 0,
                 end_ms: 1_024_000,
             };
-            let point = crate::histogram::instant_statistics::select(
+            let point = crate::eval::instant_statistics::select(
                 &source,
                 InstantWindow::single(100_000, 1, bounds),
                 0,

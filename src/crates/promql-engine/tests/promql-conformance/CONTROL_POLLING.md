@@ -105,20 +105,20 @@ the engine work between two control checks. The rule is a latency bound and a co
 
 - **Cancellation at every item.** The cancellation flag is checked at every item. On a streaming row an item is a
   point the row delivers or replays (`Row::tick`), a lookup that delivers no point and re-uses the member's held
-  one (`RowScheduledInput::walk` in `src/eval/streaming/scheduled.rs`), or a step of the in-memory quantile
+  one (`RowScheduledInput::walk` in `src/eval/series/scheduled.rs`), or a step of the in-memory quantile
   sort. Elsewhere it is a `Control::check`, `check_cancelled` or `ControlStride::tick` per item.
 - **The clock at least once per `CONTROL_STRIDE` items.** The deadline clock is read at least once per
   `CONTROL_STRIDE` (1,024) items: the latency bound. A streaming row and a `ControlStride` read it exactly once per
   stride: the cost cap. A per-item `Control::check` reads it once per `CLOCK_CHECKS` (64) full checks (the clock
   budget below); the member loops of `info()` (`src/functions/info/range.rs`) and the rows that drain a group
-  (`src/eval/execution/query/group.rs`) do. The full checks at `Row::begin`, at walk entry, before each page and
+  (`src/eval/execution/operators/group.rs`) do. The full checks at `Row::begin`, at walk entry, before each page and
   seek, and before the other provider calls of the budget section read it at every call; per output step checks
   read it within the budget. The bound counts items, not work units: 1,024 points of a native histogram with 160
   buckets are about 1.2 million units.
 - **Constant-size work** (one point's arithmetic, a fixed header) needs no check of its own.
 - **Provider polls do not count.** A provider can poll the control inside its cursor (the Agent does at each page
   acquisition), but resident and computed data replay without a provider call, so the engine does not rely on it.
-- **Test.** The cancellation tests in `src/eval/execution/query/tests/mod.rs` cancel at the moment a work unit is charged
+- **Test.** The cancellation tests in `src/eval/execution/operators/tests/mod.rs` cancel at the moment a work unit is charged
   (`test_storage::interrupt_after_units`) and bound the work charged after it by `CANCELLATION_OVERSHOOT_BOUND`
   (1,024 units).
 
@@ -132,7 +132,7 @@ The rule is not met everywhere yet. Known exceptions, as the longest engine-only
 | `label_replace` bookkeeping: one charge for the literal | 200,000 (200 KB literal) | literal length; the expansion itself checks |
 | Histogram `emit` tail | 8 | constant |
 | Stretches that charge no work: a 50-term `g + g + …` over 2,000 series, `g or n` planning, collecting `p[1h]` | 0 units for 102 ms, 14.5 ms and 11 ms | terms × series; not located |
-| Rows made without `Row::begin` (`src/eval/streaming/cursor/mod.rs`, window replays and traversals) start a fresh stride: a row with fewer than 1,024 points never reads the clock from `Row::tick` | deadline only; per-member full checks elsewhere read the clock within the clock budget, and the cursor open of each member reads it at every call | — |
+| Rows made without `Row::begin` (`src/eval/series/cursor/mod.rs`, window replays and traversals) start a fresh stride: a row with fewer than 1,024 points never reads the clock from `Row::tick` | deadline only; per-member full checks elsewhere read the clock within the clock budget, and the cursor open of each member reads it at every call | — |
 
 ## Deadline clock budget
 
@@ -152,7 +152,7 @@ a median 26% and up to 66%, with identical answers and work.
   - `ControlStride` and `Row::tick` boundaries (every 1,024 items) and `Row::begin`;
   - the walk: entry (cursor open), before each `seek` and each page `next`;
   - before each provider `select` and `SeriesSelection::next` (`src/plan/query_catalog.rs`, `src/c_abi/discovery.rs`
-    with its `open`), and before each streaming, matrix and window cursor open (`src/eval/streaming/cursor/mod.rs`);
+    with its `open`), and before each streaming, matrix and window cursor open (`src/eval/series/cursor/mod.rs`);
   - in the C adapter (`src/c_abi/provider.rs`), before `selection_open`.
 - **Scope entry.** `Control::observe` (every query and C call entry, and every walk) makes the next full check read
   the clock, so a deadline that expired before the call, or between compile and execute, is noticed at the first

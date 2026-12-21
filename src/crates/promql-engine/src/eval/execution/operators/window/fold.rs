@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::{
+use super::super::{
     window::{InstantTail, LiveSlots, WindowUnits, window_function},
     *,
 };
 use crate::{
     base::accounting::AccountedBox,
     base::statistics::{add_units, hold_float, weight},
-    eval::streaming::{Row, SeriesReader, SeriesSource},
+    eval::series::{Row, SeriesReader, SeriesSource},
     functions::range::reduce::{HistogramCandidate, NumericalFold, last_timestamp_seconds},
     functions::range::step::{Output, fold_error},
     histogram::work::HistogramWork,
@@ -18,8 +18,8 @@ use crate::histogram::stats::{Projection, StatisticsDecoder};
 
 enum HeaderKernel {
     Fold(MovingFold),
-    Rate(window_rate::MovingRate),
-    Endpoint(window_endpoint::MovingEndpoint),
+    Rate(window::rate::MovingRate),
+    Endpoint(window::endpoint::MovingEndpoint),
     Instant(Option<AccountedBox<InstantTail>>),
 }
 
@@ -62,7 +62,7 @@ impl HeaderKernel {
     }
 }
 
-pub(super) struct HeaderWindow {
+pub(in super::super) struct HeaderWindow {
     kernel: HeaderKernel,
     input: PrimedWindow,
 }
@@ -75,7 +75,7 @@ enum Prime {
 
 /// A consumed prime owns its operand until the first eligible tick. Header
 /// decoding and full decoding have the same release and end-probe rules.
-pub(super) struct PrimedWindow {
+pub(in super::super) struct PrimedWindow {
     acquisition: Option<StatisticsDecoder>,
     initial_epoch: Option<StatisticsDecoder>,
     initial: Option<(i64, i64, Result<Prime, StorageError>)>,
@@ -88,16 +88,16 @@ pub(super) struct PrimedWindow {
 }
 
 impl HeaderWindow {
-    pub(super) fn new(operator: WindowOperator) -> Option<Self> {
+    pub(in super::super) fn new(operator: WindowOperator) -> Option<Self> {
         let kernel = match operator {
             WindowOperator::Rolling(RollingOperator::Extrapolated {
                 start_timestamps, ..
-            }) => HeaderKernel::Rate(window_rate::MovingRate::new(start_timestamps)),
+            }) => HeaderKernel::Rate(window::rate::MovingRate::new(start_timestamps)),
             WindowOperator::Select(FoldKind::First) => {
-                HeaderKernel::Endpoint(window_endpoint::MovingEndpoint::First(None))
+                HeaderKernel::Endpoint(window::endpoint::MovingEndpoint::First(None))
             }
             WindowOperator::Last => {
-                HeaderKernel::Endpoint(window_endpoint::MovingEndpoint::Last(None))
+                HeaderKernel::Endpoint(window::endpoint::MovingEndpoint::Last(None))
             }
             WindowOperator::Instant { .. } => HeaderKernel::Instant(None),
             _ => HeaderKernel::Fold(MovingFold::new(operator)?),
@@ -108,11 +108,11 @@ impl HeaderWindow {
         Some(Self { kernel, input })
     }
 
-    pub(super) fn seed(&mut self, sample: SampleRef<'_>, row: &Row) {
+    pub(in super::super) fn seed(&mut self, sample: SampleRef<'_>, row: &Row) {
         self.input.seed_header(sample, row);
     }
 
-    pub(super) fn advance<S: SeriesSource>(
+    pub(in super::super) fn advance<S: SeriesSource>(
         &mut self,
         scan: &MovingScan,
         operator: WindowOperator,
@@ -147,7 +147,7 @@ impl HeaderWindow {
 }
 
 impl PrimedWindow {
-    pub(super) fn new(headers: bool) -> Self {
+    pub(in super::super) fn new(headers: bool) -> Self {
         Self {
             acquisition: headers.then(StatisticsDecoder::default),
             initial_epoch: None,
@@ -167,7 +167,7 @@ impl PrimedWindow {
         self.initial = Some((sample.time_ms, sample.start_time_ms, projected));
     }
 
-    pub(super) fn seed(&mut self, sample: SampleRef<'_>, scan: &MovingScan, row: &Row) {
+    pub(in super::super) fn seed(&mut self, sample: SampleRef<'_>, scan: &MovingScan, row: &Row) {
         if sample.time_ms > scan.ticks.end_ms {
             return;
         }
@@ -197,7 +197,7 @@ impl PrimedWindow {
         self.initial = Some((sample.time_ms, sample.start_time_ms, value));
     }
 
-    pub(super) fn visit<S: SeriesSource>(
+    pub(in super::super) fn visit<S: SeriesSource>(
         &mut self,
         scan: &MovingScan,
         reader: &mut SeriesReader<S>,
@@ -325,7 +325,7 @@ impl PrimedWindow {
     }
 }
 
-pub(super) enum MovingFold {
+pub(in super::super) enum MovingFold {
     Count(Option<AccountedBox<WindowUnits<1>>>),
     Present(Option<AccountedBox<WindowUnits>>),
     Number(Option<AccountedBox<LiveSlots<Number>>>),
@@ -334,7 +334,7 @@ pub(super) enum MovingFold {
 }
 
 impl MovingFold {
-    pub(super) fn new(operator: WindowOperator) -> Option<Self> {
+    pub(in super::super) fn new(operator: WindowOperator) -> Option<Self> {
         Some(match operator {
             WindowOperator::Count => Self::Count(None),
             WindowOperator::Present => Self::Present(None),
@@ -347,7 +347,7 @@ impl MovingFold {
         })
     }
 
-    pub(super) fn receive_computed(
+    pub(in super::super) fn receive_computed(
         &mut self,
         scan: &MovingScan,
         operator: WindowOperator,
@@ -394,7 +394,7 @@ impl MovingFold {
         }
     }
 
-    pub(super) fn settle_computed(
+    pub(in super::super) fn settle_computed(
         &mut self,
         operator: WindowOperator,
         final_tick: bool,
@@ -410,7 +410,7 @@ impl MovingFold {
         }
     }
 
-    pub(super) fn advance<S: SeriesSource>(
+    pub(in super::super) fn advance<S: SeriesSource>(
         &mut self,
         scan: &MovingScan,
         operator: WindowOperator,
@@ -550,7 +550,7 @@ impl<const COUNT: usize> FoldSlots for WindowUnits<COUNT> {
     }
 }
 
-pub(super) struct Number {
+pub(in super::super) struct Number {
     fold: NumericalFold,
     units: u64,
     floats: bool,
@@ -608,7 +608,7 @@ impl Slot for Number {
     }
 }
 
-pub(super) struct Extremum {
+pub(in super::super) struct Extremum {
     point: Option<(f64, i64)>,
     units: u64,
     histograms: bool,
@@ -648,7 +648,7 @@ impl Slot for Extremum {
     }
 }
 
-pub(super) struct Timestamp {
+pub(in super::super) struct Timestamp {
     float_or_first: Option<i64>,
     histogram_last: Option<i64>,
     units: u64,

@@ -9,7 +9,7 @@ use crate::{
 pub(crate) struct HistogramWork<'a> {
     control: Option<&'a Control>,
     account: Option<&'a QueryAccounting>,
-    row: Option<&'a crate::eval::streaming::Row<'a>>,
+    row: Option<&'a crate::eval::series::Row<'a>>,
 }
 impl<'a> HistogramWork<'a> {
     pub(crate) fn new(control: &'a Control, account: &'a QueryAccounting) -> Self {
@@ -19,7 +19,7 @@ impl<'a> HistogramWork<'a> {
             row: None,
         }
     }
-    pub(crate) fn streaming(row: &'a crate::eval::streaming::Row<'a>) -> Self {
+    pub(crate) fn streaming(row: &'a crate::eval::series::Row<'a>) -> Self {
         Self {
             control: Some(row.control),
             account: Some(row.account),

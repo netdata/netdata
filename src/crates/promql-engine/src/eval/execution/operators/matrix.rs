@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     base::statistics::{add_units, weight},
     eval::matrix_reader::window_value,
-    eval::streaming::{MatrixInterval, Read, open_matrix, read_matrix},
+    eval::series::{MatrixInterval, Read, open_matrix, read_matrix},
     functions::range::extended::ForwardRange,
     functions::range::float::{RateInput, RateKind, RateWindow},
     model::result::OwnedValue,
@@ -118,7 +118,7 @@ impl MatrixPlan {
             }
         };
         let progress = PrimaryProgress::new(account, 0, true);
-        let mut source_row = crate::eval::streaming::Row::new(control, account);
+        let mut source_row = crate::eval::series::Row::new(control, account);
         source_row.begin()?;
         for ordinal in 0..catalog.len(self.selector) {
             catalog
@@ -209,7 +209,7 @@ impl ExtendedMatrix {
         series: &impl Series,
         plan: &MatrixPlan,
         scope: EvaluationScope<'_>,
-        row: &mut crate::eval::streaming::Row,
+        row: &mut crate::eval::series::Row,
         mut check_statistics: impl FnMut() -> Result<(), ExecutionError>,
         mut emit: impl FnMut(i64, f64) -> Result<(), ExecutionError>,
     ) -> Result<u64, ExecutionError> {

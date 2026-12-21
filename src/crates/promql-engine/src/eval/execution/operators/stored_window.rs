@@ -3,8 +3,8 @@
 use super::*;
 use crate::{
     base::statistics::{ValueParts, add_units, weight},
-    eval::streaming::selector::{SelectorPoint, SelectorValue},
-    eval::streaming::{
+    eval::series::selector::{SelectorPoint, SelectorValue},
+    eval::series::{
         CursorSource, MatrixInterval, MatrixStream, Read, Row, SeriesSource, open_matrix,
         open_matrix_observed,
     },
@@ -192,7 +192,7 @@ where
         series: &impl Series,
         control: &Control,
         account: &QueryAccounting,
-        row: &mut crate::eval::streaming::Row,
+        row: &mut crate::eval::series::Row,
     ) -> Result<(Option<ValueParts>, usize), ExecutionError> {
         let point = SelectorPoint {
             time_ms: time,
@@ -233,7 +233,7 @@ where
         spec: &super::graph::StoredSpec,
         roster: &[crate::plan::query_catalog::OwnedSeries<'_, Q>],
         run: &mut FoldRun<'_>,
-        row: &mut crate::eval::streaming::Row,
+        row: &mut crate::eval::series::Row,
     ) -> Result<super::graph::TickVector, ExecutionError> {
         let physical = Self::physical(spec, run);
         let window = at_time(spec.window, &mut self.operands, run.control, run.account)?;
@@ -261,7 +261,7 @@ where
                 let mut rate = ForwardRange::new(input, kind, smoothed, run.account);
                 let mut native = crate::functions::range::extended::NativeRange::default();
                 let mut units = 0;
-                let Some(reader) = crate::eval::streaming::visit_extended_once(
+                let Some(reader) = crate::eval::series::visit_extended_once(
                     series,
                     run.scope.data_bounds,
                     window.matrix,
@@ -375,7 +375,7 @@ where
         roster: &[crate::plan::query_catalog::OwnedSeries<'_, Q>],
         time: i64,
         run: &mut FoldRun<'_>,
-        row: &mut crate::eval::streaming::Row,
+        row: &mut crate::eval::series::Row,
     ) -> Result<(), ExecutionError> {
         let physical = Self::physical(spec, run);
         let mut window = spec.window;
@@ -468,7 +468,7 @@ where
         roster: &[crate::plan::query_catalog::OwnedSeries<'_, Q>],
         time: i64,
         run: &mut FoldRun<'_>,
-        row: &mut crate::eval::streaming::Row,
+        row: &mut crate::eval::series::Row,
     ) -> Result<(), ExecutionError> {
         if self.changing {
             return self.evaluate_changing(spec, roster, time, run, row);
@@ -499,7 +499,7 @@ impl FoldRun<'_> {
         series: &impl Series,
         row: &mut Row,
     ) -> Result<Option<ValueParts>, ExecutionError> {
-        let mut header = window_fold::HeaderWindow::new(operator).expect("instant header window");
+        let mut header = window::fold::HeaderWindow::new(operator).expect("instant header window");
         let Some(reader) = open_matrix_observed(
             series,
             self.scope.data_bounds,
@@ -571,7 +571,7 @@ impl FoldRun<'_> {
         physical: RateWindow,
         series: &impl Series,
         reader: MatrixStream<impl SeriesSource>,
-        row: &mut crate::eval::streaming::Row,
+        row: &mut crate::eval::series::Row,
     ) -> Result<Option<ValueParts>, ExecutionError> {
         let mut reader = reader;
         let (result, units) =
@@ -587,7 +587,7 @@ impl FoldRun<'_> {
         reader: &mut MatrixStream<impl SeriesSource>,
         read: Read,
         consume_input: bool,
-        row: &mut crate::eval::streaming::Row,
+        row: &mut crate::eval::series::Row,
     ) -> Result<(Output, u64), ExecutionError> {
         if consume_input
             && !self.plan.statistics_only
@@ -618,7 +618,7 @@ impl FoldRun<'_> {
                 kind,
                 start_timestamps: physical.start_timestamps,
             });
-            let mut accumulator = window_rate::MovingRate::new(physical.start_timestamps);
+            let mut accumulator = window::rate::MovingRate::new(physical.start_timestamps);
             let mut fault = None;
             let mut units = 0;
             reader.visit_consuming_members(row, kind != RateKind::Delta, |sample| {
@@ -650,7 +650,7 @@ impl FoldRun<'_> {
             return Ok((result, units));
         }
         let (control, account) = (self.control, self.account);
-        let arithmetic = crate::eval::streaming::Row::new(control, account);
+        let arithmetic = crate::eval::series::Row::new(control, account);
         let outcome = (|| -> Result<(Output, u64), ExecutionError> {
             enum Reducer {
                 Window(Kernel),

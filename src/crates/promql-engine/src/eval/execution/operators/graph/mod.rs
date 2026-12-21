@@ -6,7 +6,7 @@ mod info;
 use crate::{
     base::statistics::ValueParts,
     eval::instant_select::ResumePoint,
-    eval::streaming::{
+    eval::series::{
         Row,
         selector::{SelectorPoint, SelectorValue},
     },
@@ -683,7 +683,7 @@ pub(super) struct SelectorSpec {
 }
 
 pub(super) struct DirectSpec {
-    pub(super) schedule: crate::eval::streaming::selector::SelectorSchedule,
+    pub(super) schedule: crate::eval::series::selector::SelectorSchedule,
     pub(super) offset_ms: i64,
     pub(super) kind: DirectKind,
 }
@@ -700,7 +700,7 @@ impl SelectorSpec {
         let direct = source_clock.then(|| {
             let ticks = plan.source_ticks();
             DirectSpec {
-                schedule: crate::eval::streaming::selector::SelectorSchedule {
+                schedule: crate::eval::series::selector::SelectorSchedule {
                     start_ms: ticks.start_ms,
                     end_ms: ticks.end_ms,
                     step_ms: plan.schedule.step_ms,
@@ -719,7 +719,7 @@ pub(super) struct WindowSpec {
     pub(super) smooth: Option<SmoothSpec>,
     pub(super) computed: bool,
     pub(super) operands: RangeOperands,
-    pub(super) initial_matrix: Option<crate::eval::streaming::MatrixInterval>,
+    pub(super) initial_matrix: Option<crate::eval::series::MatrixInterval>,
 }
 
 pub(super) struct StoredSpec {
@@ -729,10 +729,10 @@ pub(super) struct StoredSpec {
 }
 
 pub(super) struct SmoothSpec {
-    pub(super) schedule: crate::eval::streaming::selector::SelectorSchedule,
+    pub(super) schedule: crate::eval::series::selector::SelectorSchedule,
     pub(super) offset_ms: i64,
     pub(super) lookback_ns: i64,
-    pub(super) moving: Option<(MovingScan, crate::eval::streaming::MatrixInterval)>,
+    pub(super) moving: Option<(MovingScan, crate::eval::series::MatrixInterval)>,
 }
 
 impl WindowSpec {
@@ -752,7 +752,7 @@ impl WindowSpec {
     ) -> Self {
         let initial_matrix = if plan.schedule.width == 0 {
             let tick = plan.source_ticks().start_ms;
-            Some(crate::eval::streaming::MatrixInterval::new(tick, tick))
+            Some(crate::eval::series::MatrixInterval::new(tick, tick))
         } else if plan.aggregate.is_none() {
             match plan.operator {
                 Operator::Window(WindowOperator::Rolling(RollingOperator::Extended {
@@ -773,7 +773,7 @@ impl WindowSpec {
                     if plan.statistics_only
                         || matches!(window, WindowOperator::Transitions { anchored: true, .. }) =>
                 {
-                    Some(crate::eval::streaming::MatrixInterval::new(
+                    Some(crate::eval::series::MatrixInterval::new(
                         plan.first - plan.schedule.width,
                         plan.first,
                     ))
@@ -2704,7 +2704,7 @@ impl<'q> Graph<'q> {
                 {
                     return Ok(None);
                 }
-                let schedule = crate::eval::streaming::selector::SelectorSchedule {
+                let schedule = crate::eval::series::selector::SelectorSchedule {
                     start_ms,
                     end_ms,
                     step_ms: lookup.interval_ms,
@@ -2732,7 +2732,7 @@ impl<'q> Graph<'q> {
                     let Some(seek_ms) = lower_ms.checked_sub(grid.end_ms - grid.start_ms) else {
                         return Ok(None);
                     };
-                    let interval = crate::eval::streaming::MatrixInterval {
+                    let interval = crate::eval::series::MatrixInterval {
                         lower_ms,
                         end_ms: first,
                         seek_ms,

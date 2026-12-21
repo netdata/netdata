@@ -4,7 +4,7 @@ use super::graph::graph_run::{self, GraphRun};
 use super::*;
 use crate::{
     base::statistics::ValueParts,
-    eval::streaming::{DirectValueReader, direct_values},
+    eval::series::{DirectValueReader, direct_values},
     functions::range::step::Output,
     model::result::{OwnedLabels, OwnedValue},
     storage::LabelRef,
@@ -119,10 +119,10 @@ impl ForwardWindow {
     fn state(self) -> Option<WindowState> {
         match self.operator {
             Operator::Window(WindowOperator::Select(FoldKind::First)) => Some(
-                WindowState::Endpoint(window_endpoint::MovingEndpoint::First(None), None),
+                WindowState::Endpoint(window::endpoint::MovingEndpoint::First(None), None),
             ),
             Operator::Window(WindowOperator::Last) => Some(WindowState::Endpoint(
-                window_endpoint::MovingEndpoint::Last(None),
+                window::endpoint::MovingEndpoint::Last(None),
                 None,
             )),
             Operator::Window(WindowOperator::Transitions {
@@ -131,12 +131,12 @@ impl ForwardWindow {
             Operator::Window(WindowOperator::Rolling(RollingOperator::Extrapolated {
                 start_timestamps,
                 ..
-            })) => Some(WindowState::Rate(window_rate::MovingRate::new(
+            })) => Some(WindowState::Rate(window::rate::MovingRate::new(
                 start_timestamps,
             ))),
             Operator::Window(WindowOperator::Instant { .. }) => Some(WindowState::Instant(None)),
             Operator::Window(operator) => {
-                window_fold::MovingFold::new(operator).map(WindowState::Fold)
+                window::fold::MovingFold::new(operator).map(WindowState::Fold)
             }
             Operator::Numeric(NumericWindow {
                 kind: NumericRangeFunction::Deriv | NumericRangeFunction::PredictLinear,
@@ -152,7 +152,7 @@ impl ForwardWindow {
         outer_time: i64,
         request_time: i64,
         mut lanes: impl Iterator<Item = SampleRef<'a>>,
-        row: &crate::eval::streaming::Row,
+        row: &crate::eval::series::Row,
         work: &mut WindowWork,
     ) -> Result<Option<i64>, ExecutionError> {
         let grid = Grid {
@@ -176,7 +176,7 @@ impl ForwardWindow {
                 )?;
             }
             (WindowState::Transition(state, failure), Operator::Window(operator)) => {
-                use window_transitions::Transitions;
+                use window::transitions::Transitions;
                 if failure.is_none() {
                     let first = numeric::first_window_view(first, grid);
                     let result = Transitions::receive(
@@ -307,12 +307,12 @@ fn physical_scan(plan: &Plan, clock: Clock) -> MovingScan {
 
 enum WindowState {
     Replay(Option<crate::histogram::stats::StatisticsDecoder>),
-    Fold(window_fold::MovingFold),
-    Rate(window_rate::MovingRate),
+    Fold(window::fold::MovingFold),
+    Rate(window::rate::MovingRate),
     Instant(Option<AccountedBox<ComputedInstant>>),
-    Endpoint(window_endpoint::MovingEndpoint, Option<ValueParts>),
+    Endpoint(window::endpoint::MovingEndpoint, Option<ValueParts>),
     Transition(
-        Option<AccountedBox<window_transitions::Transitions>>,
+        Option<AccountedBox<window::transitions::Transitions>>,
         Option<(i64, ExecutionError)>,
     ),
     Regression(Option<AccountedBox<numeric::MovingRegression>>),
@@ -328,7 +328,7 @@ impl ComputedInstant {
         &mut self,
         sample: SampleRef<'_>,
         live: usize,
-        row: &crate::eval::streaming::Row,
+        row: &crate::eval::series::Row,
     ) -> Result<(), ExecutionError> {
         self.tails.receive_with(
             &sample,
@@ -348,7 +348,7 @@ impl ComputedInstant {
         physical: i64,
         final_tick: bool,
         companion: Option<SampleRef<'_>>,
-        row: &crate::eval::streaming::Row,
+        row: &crate::eval::series::Row,
         work: &mut WindowWork,
     ) -> Result<(Output, u64), ExecutionError> {
         let (units, _) = self.logical.settle();
@@ -433,7 +433,7 @@ impl WindowNames {
 
 enum InnerValue {
     OutsideWindow(u8),
-    Member(i64, crate::eval::streaming::TickLanes),
+    Member(i64, crate::eval::series::TickLanes),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -677,7 +677,7 @@ impl SubqueryState {
         retain: bool,
         vector: &super::graph::TickVector,
         run: &mut FoldRun<'_>,
-        row: &mut crate::eval::streaming::Row,
+        row: &mut crate::eval::series::Row,
     ) -> Result<(), ExecutionError> {
         let outer_time = self.clock.end(request_time);
         for sample in &vector.samples {
@@ -721,14 +721,14 @@ impl SubqueryState {
             let float_samples = crate::base::statistics::hold_float(run.account, value.as_ref());
             let current = (
                 sample.value.start_ms(),
-                crate::eval::streaming::TickLanes::single(ValueParts {
+                crate::eval::series::TickLanes::single(ValueParts {
                     value,
                     float_samples,
                 }),
             );
             let (start, lanes) = match prior {
                 Some(InnerValue::Member(start, lanes)) => {
-                    crate::eval::streaming::TickLanes::pair((start, lanes), current)?
+                    crate::eval::series::TickLanes::pair((start, lanes), current)?
                 }
                 None => current,
                 Some(InnerValue::OutsideWindow(_)) => {
@@ -754,7 +754,7 @@ impl SubqueryState {
             // A failed consumer can leave its previous window full while the producer
             // still owes later errors. Expire the old prefix before adding a live point.
             if retain_from > self.inner.start_ms && retain_from <= inner_time {
-                crate::eval::streaming::Vector::release(&mut typed.input, retain_from, row)?;
+                crate::eval::series::Vector::release(&mut typed.input, retain_from, row)?;
             }
             typed.input.produce(inner_time, start, value, row)?;
             if let Some(forward) = self.forward_window {
@@ -770,7 +770,7 @@ impl SubqueryState {
                     typed.input.release_inclusive_row(through, row)?;
                 }
             } else if retain_from > inner_time {
-                crate::eval::streaming::Vector::release(&mut typed.input, retain_from, row)?;
+                crate::eval::series::Vector::release(&mut typed.input, retain_from, row)?;
             }
         }
         Ok(())
@@ -796,7 +796,7 @@ impl SubqueryState {
         produced: super::graph::Produced,
         outer_time: i64,
         run: &mut FoldRun<'_>,
-        row: &mut crate::eval::streaming::Row,
+        row: &mut crate::eval::series::Row,
     ) -> Result<(), ExecutionError> {
         let inner_time = self.next_inner;
         let edge = self.clock.end(outer_time);
@@ -1040,7 +1040,7 @@ impl ComputedWindowState {
         spec: &super::graph::WindowSpec,
         time: i64,
         run: &mut FoldRun<'_>,
-        row: &mut crate::eval::streaming::Row,
+        row: &mut crate::eval::series::Row,
     ) -> Result<(), ExecutionError> {
         let plan = &spec.plan;
         if source.discards_matrix() {
@@ -1134,7 +1134,7 @@ impl ComputedWindowState {
                         return Err(error);
                     }
                     let (result, units) =
-                        window_transitions::Transitions::settle(state, &scan, physical, row);
+                        window::transitions::Transitions::settle(state, &scan, physical, row);
                     (result, units, None, None)
                 }
                 WindowState::Regression(_) => unreachable!("numeric computed window"),
@@ -1225,7 +1225,7 @@ impl ComputedWindowState {
                     .keep_from()
                     .is_some_and(|first| first <= released)
             {
-                crate::eval::streaming::Vector::release(
+                crate::eval::series::Vector::release(
                     &mut typed.input,
                     release_from.unwrap_or(released.saturating_add(1)),
                     row,
@@ -1255,7 +1255,7 @@ impl ComputedWindowState {
         spec: &super::graph::WindowSpec,
         time: i64,
         run: &mut FoldRun<'_>,
-        row: &mut crate::eval::streaming::Row,
+        row: &mut crate::eval::series::Row,
     ) -> Result<(), ExecutionError> {
         let plan = &spec.plan;
         let Operator::Numeric(window) = plan.operator else {
@@ -1404,7 +1404,7 @@ impl ComputedWindowState {
 mod tests {
     use super::*;
     use crate::{
-        base::accounting::EngineAccounting, eval::streaming::Row, histogram::FloatHistogram,
+        base::accounting::EngineAccounting, eval::series::Row, histogram::FloatHistogram,
         model::annotations::AnnotationKind, model::value::SampleValueRef,
     };
 

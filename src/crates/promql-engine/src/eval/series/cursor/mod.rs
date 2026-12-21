@@ -558,7 +558,7 @@ pub(crate) fn discard_matrix<S: Series>(
         if let Some(extended) = extended.as_mut()
             && point.time_ms > read.lower_ms
         {
-            // As the main route reads an extended matrix (query/matrix.rs, ExtendedMatrix::visit).
+            // As the main route reads an extended matrix (operators/matrix.rs, ExtendedMatrix::visit).
             if !point.value.is_stale() {
                 let value = crate::eval::matrix_reader::window_value(
                     point.value,

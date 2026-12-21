@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     base::statistics::PrimaryProgress,
-    eval::streaming::selector::SelectorValue,
+    eval::series::selector::SelectorValue,
     functions::pointwise::PointwiseFunction,
     functions::range::numeric::NumericRangeFunction,
     functions::range::rates::RateFunction,
@@ -31,11 +31,6 @@ mod stored_window;
 use stored_window::StoredWindow;
 mod subquery;
 mod window;
-mod window_endpoint;
-mod window_fold;
-mod window_rate;
-mod window_special;
-mod window_transitions;
 
 mod graph_compile;
 use graph_compile::{BinaryParents, Fragment, compile_operands};
@@ -307,7 +302,7 @@ struct FoldRun<'a> {
     work: WindowWork,
     numeric_scratch: AccountedVec<u64>,
     range_failure: Option<AccountedBox<numeric::RangeFailure>>,
-    raw_headers: Option<AccountedBox<AccountedVec<crate::eval::streaming::selector::HeaderValue>>>,
+    raw_headers: Option<AccountedBox<AccountedVec<crate::eval::series::selector::HeaderValue>>>,
 }
 
 impl FoldRun<'_> {

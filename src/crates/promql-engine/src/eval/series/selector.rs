@@ -198,7 +198,7 @@ pub(crate) fn scan_projected<S: SeriesSource>(
         Ok(false)
     };
     if statistics_only {
-        let last = crate::histogram::instant_statistics::visit_scheduled(
+        let last = crate::eval::instant_statistics::visit_scheduled(
             reader, window, control, account, next, earlier,
         )?;
         selected(
@@ -362,7 +362,7 @@ impl<S: SeriesSource> ClockMember<S> {
             self.reader.bounds,
             true,
         );
-        let selected = crate::eval::streaming::visit_selected_row(
+        let selected = crate::eval::series::visit_selected_row(
             &mut self.reader,
             window,
             row,
@@ -435,10 +435,10 @@ impl<S: SeriesSource> ClockMember<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::eval::streaming::{Point, Row, checked_point};
+    use crate::eval::series::{Point, Row, checked_point};
     use crate::{
         base::accounting::EngineAccounting,
-        eval::streaming::computed_floats,
+        eval::series::computed_floats,
         histogram::{IntegerHistogram, Span},
         model::value::{STALE_NAN_BITS, Sample, SampleValue, SampleValueRef},
         plan::evaluator::EvaluationError,

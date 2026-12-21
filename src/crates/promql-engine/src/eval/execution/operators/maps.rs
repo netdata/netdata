@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     base::statistics::ValueParts,
-    eval::streaming::selector::{SelectorPoint, SelectorValue},
+    eval::series::selector::{SelectorPoint, SelectorValue},
     frontend::bytes::Bytes,
     functions::binary::value::Diagnostic,
     functions::pointwise::PointwiseFunction,

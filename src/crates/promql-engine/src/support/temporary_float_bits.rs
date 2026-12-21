@@ -16,7 +16,7 @@ impl RamWriter<'_> {
     pub(crate) fn push_with(
         &mut self,
         bits: u64,
-        row: &crate::eval::streaming::Row,
+        row: &crate::eval::series::Row,
     ) -> Result<(), StorageError> {
         if self.values.len() == self.count {
             return Err(StorageError::Invalid(
@@ -33,7 +33,7 @@ impl RamWriter<'_> {
 pub(crate) fn quantile_ram(
     count: u64,
     plan: Plan,
-    row: &crate::eval::streaming::Row,
+    row: &crate::eval::series::Row,
     account: &QueryAccounting,
     scratch: &mut AccountedVec<u64>,
     materialize: impl FnOnce(&mut RamWriter) -> Result<(), crate::eval::execution::ExecutionError>,
@@ -103,7 +103,7 @@ mod tests {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let row = crate::eval::streaming::Row::new(&control, &account);
+        let row = crate::eval::series::Row::new(&control, &account);
         let mut scratch = AccountedVec::new(&account, MemoryKind::Workspace);
         let actual = quantile_ram(
             bits.len() as u64,

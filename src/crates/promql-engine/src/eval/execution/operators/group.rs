@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     base::statistics::ValueParts,
     eval::instant_select::ProjectedSeed,
-    eval::streaming::{CursorSource, Row, SeriesReader, SeriesSource, Vector},
+    eval::series::{CursorSource, Row, SeriesReader, SeriesSource, Vector},
     functions::aggregate::{FirstPresent, aggregation::Group},
     model::result::{OwnedLabels, OwnedValue},
     plan::evaluator_roster::{GroupDescriptor, group_hash_refs},
@@ -49,18 +49,18 @@ impl RawSelection for ValueParts {
     ) -> Result<ProjectedSeed<Self>, ExecutionError> {
         if let Some(headers) = &mut run.raw_headers {
             let header = &mut headers[ordinal];
-            let state = crate::eval::streaming::visit_once_row(reader, window, row, header, seed)?;
+            let state = crate::eval::series::visit_once_row(reader, window, row, header, seed)?;
             if window.lookup_ms == run.plan.source_ticks().end_ms {
                 // Inference needs the full predecessor only while this member has a future lookup.
                 crate::eval::instant_select::Projector::clear(header);
             }
             Ok(state)
         } else {
-            crate::eval::streaming::visit_once_row(
+            crate::eval::series::visit_once_row(
                 reader,
                 window,
                 row,
-                &mut crate::eval::streaming::selector::FullValue,
+                &mut crate::eval::series::selector::FullValue,
                 seed,
             )
         }
@@ -133,7 +133,7 @@ impl RawSelection for FoldSeed {
                 let (time, _, value) = point.parts();
                 matches!(value, Self::Histogram).then_some(time)
             });
-        let result = crate::eval::streaming::visit_retained_histogram_row(
+        let result = crate::eval::series::visit_retained_histogram_row(
             reader,
             window,
             row,
@@ -175,14 +175,14 @@ pub(super) struct WindowInput {
 enum WindowInputState {
     Read(Option<crate::histogram::stats::StatisticsDecoder>),
     Instant(Option<AccountedBox<window::InstantTail>>),
-    Rate(window_rate::MovingRate),
-    Fold(window_fold::MovingFold),
-    HeaderWindow(AccountedBox<window_fold::HeaderWindow>),
-    Special(AccountedBox<window_special::MovingSpecial>),
-    Anchored(AccountedBox<window_transitions::AnchoredTransitions>),
-    Transition(Option<AccountedBox<window_transitions::Transitions>>),
+    Rate(window::rate::MovingRate),
+    Fold(window::fold::MovingFold),
+    HeaderWindow(AccountedBox<window::fold::HeaderWindow>),
+    Special(AccountedBox<window::special::MovingSpecial>),
+    Anchored(AccountedBox<window::transitions::AnchoredTransitions>),
+    Transition(Option<AccountedBox<window::transitions::Transitions>>),
     Regression(Option<AccountedBox<numeric::MovingRegression>>),
-    Endpoint(window_endpoint::MovingEndpoint),
+    Endpoint(window::endpoint::MovingEndpoint),
 }
 
 pub(super) trait MemberInput: Sized {
@@ -286,10 +286,10 @@ impl MemberInput for WindowInput {
         }) = config
             && moving
         {
-            WindowInputState::Rate(window_rate::MovingRate::new(start_timestamps))
+            WindowInputState::Rate(window::rate::MovingRate::new(start_timestamps))
         } else if moving && matches!(config, WindowOperator::Transitions { anchored: true, .. }) {
             WindowInputState::Anchored(AccountedBox::new(
-                window_transitions::AnchoredTransitions::default(),
+                window::transitions::AnchoredTransitions::default(),
                 &AllocationContext::new(account, MemoryKind::Workspace),
             ))
         } else if plan.fixed.is_none()
@@ -299,10 +299,10 @@ impl MemberInput for WindowInput {
                 WindowOperator::Rolling(RollingOperator::Extended { .. })
             )
             && (!plan.statistics_only
-                || window_special::MovingSpecial::disjoint(&plan.series_scan()))
+                || window::special::MovingSpecial::disjoint(&plan.series_scan()))
         {
             WindowInputState::Special(AccountedBox::new(
-                window_special::MovingSpecial::new(&plan.series_scan()),
+                window::special::MovingSpecial::new(&plan.series_scan()),
                 &AllocationContext::new(account, MemoryKind::Workspace),
             ))
         } else if matches!(config, WindowOperator::Instant { .. }) && overlap {
@@ -310,13 +310,13 @@ impl MemberInput for WindowInput {
         } else if plan.statistics_only
             && plan.fixed.is_none()
             && plan.schedule.width > 0
-            && let Some(window) = window_fold::HeaderWindow::new(config)
+            && let Some(window) = window::fold::HeaderWindow::new(config)
         {
             WindowInputState::HeaderWindow(AccountedBox::new(
                 window,
                 &AllocationContext::new(account, MemoryKind::Workspace),
             ))
-        } else if overlap && let Some(fold) = window_fold::MovingFold::new(config) {
+        } else if overlap && let Some(fold) = window::fold::MovingFold::new(config) {
             WindowInputState::Fold(fold)
         } else if overlap
             && matches!(
@@ -329,9 +329,9 @@ impl MemberInput for WindowInput {
         {
             WindowInputState::Transition(None)
         } else if overlap && config == WindowOperator::Select(FoldKind::First) {
-            WindowInputState::Endpoint(window_endpoint::MovingEndpoint::First(None))
+            WindowInputState::Endpoint(window::endpoint::MovingEndpoint::First(None))
         } else if overlap && config == WindowOperator::Last {
-            WindowInputState::Endpoint(window_endpoint::MovingEndpoint::Last(None))
+            WindowInputState::Endpoint(window::endpoint::MovingEndpoint::Last(None))
         } else {
             read()
         };
@@ -814,7 +814,7 @@ where
         if run.plan.statistics_only && !roster.is_empty() {
             let mut headers = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
             for _ in roster {
-                headers.push(crate::eval::streaming::selector::HeaderValue::default());
+                headers.push(crate::eval::series::selector::HeaderValue::default());
             }
             run.raw_headers = Some(AccountedBox::new(headers, &workspace));
         }
@@ -839,7 +839,7 @@ where
         for (ordinal, row) in roster.iter().enumerate() {
             run.control.check()?;
             let bounds = RawSelector::<T>::reader_bounds(&row.value, bounds, plan.schedule.width);
-            match crate::eval::streaming::open_cursor(&row.value, bounds, run.control, account) {
+            match crate::eval::series::open_cursor(&row.value, bounds, run.control, account) {
                 Ok(reader) => self.readers.push(reader),
                 Err(error) => {
                     return Err(plan.arbitrate_group_failure(
@@ -1144,7 +1144,7 @@ impl SelectionValue for ValueParts {
     }
 }
 
-impl SelectionValue for crate::histogram::instant_statistics::OwnedProjection {
+impl SelectionValue for crate::eval::instant_statistics::OwnedProjection {
     fn tick(
         seed: &mut ProjectedSeed<Self>,
         ordinal: usize,
@@ -1193,7 +1193,7 @@ where
 {
     len: usize,
     members: AccountedVec<ProjectedMember<'r, 'q, Q, P>>,
-    schedule: crate::eval::streaming::selector::SelectorSchedule,
+    schedule: crate::eval::series::selector::SelectorSchedule,
     offset_ms: i64,
     fixed: bool,
     fixed_complete: bool,
@@ -1259,8 +1259,7 @@ where
                 .query()
                 .set_forward_range(schedule.start_ms, schedule.step_ms, width);
             let reader =
-                match crate::eval::streaming::open_cursor(series, bounds, run.control, run.account)
-                {
+                match crate::eval::series::open_cursor(series, bounds, run.control, run.account) {
                     Ok(reader) => reader,
                     Err(error) => {
                         return Err(self.arbitrate(error.into(), self.members.len(), None, run));
@@ -1280,7 +1279,7 @@ where
 
     fn lookup(
         member: &mut ProjectedMember<'r, 'q, Q, P>,
-        schedule: crate::eval::streaming::selector::SelectorSchedule,
+        schedule: crate::eval::series::selector::SelectorSchedule,
         previous: Option<i64>,
         lookup: i64,
         row: &mut Row,
@@ -1302,13 +1301,8 @@ where
             },
             false,
         );
-        let state = crate::eval::streaming::visit_once_row(
-            reader,
-            window,
-            row,
-            &mut member.projector,
-            seed,
-        )?;
+        let state =
+            crate::eval::series::visit_once_row(reader, window, row, &mut member.projector, seed)?;
         let units = state.selected().map_or(0, |point| point.units());
         crate::base::statistics::add_units(&mut member.logical, units, run.account);
         member.seed = Some(state);
@@ -1425,10 +1419,10 @@ where
 }
 
 impl<'r, 'q: 'r, Q: QueryProvider + 'q>
-    ProjectedState<'r, 'q, Q, crate::eval::streaming::selector::FullValue>
+    ProjectedState<'r, 'q, Q, crate::eval::series::selector::FullValue>
 {
     fn resume_member(
-        members: &mut [ProjectedMember<'r, 'q, Q, crate::eval::streaming::selector::FullValue>],
+        members: &mut [ProjectedMember<'r, 'q, Q, crate::eval::series::selector::FullValue>],
         ordinal: usize,
         point: crate::eval::instant_select::ResumePoint<ValueParts>,
     ) -> Result<(), ExecutionError> {
@@ -1469,13 +1463,13 @@ where
     crate::plan::query_catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
-    Full(ProjectedState<'r, 'q, Q, crate::eval::streaming::selector::FullValue>),
+    Full(ProjectedState<'r, 'q, Q, crate::eval::series::selector::FullValue>),
     Statistics(
         ProjectedState<
             'r,
             'q,
             Q,
-            crate::histogram::instant_statistics::ScheduledProjection<ExecutionError>,
+            crate::eval::instant_statistics::ScheduledProjection<ExecutionError>,
         >,
     ),
 }
@@ -1584,7 +1578,7 @@ where
     }
 }
 
-type DirectClock<'r, 'q, Q> = crate::eval::streaming::selector::ClockMember<
+type DirectClock<'r, 'q, Q> = crate::eval::series::selector::ClockMember<
     CursorSource<<crate::plan::query_catalog::SelectedSeries<'q, Q> as Series>::Vector<'r>>,
 >;
 
@@ -1596,7 +1590,7 @@ where
 {
     len: usize,
     members: AccountedVec<(usize, SelectorSpan, Option<DirectClock<'r, 'q, Q>>)>,
-    schedule: crate::eval::streaming::selector::SelectorSchedule,
+    schedule: crate::eval::series::selector::SelectorSchedule,
     offset_ms: i64,
     fixed: bool,
     fixed_complete: bool,
@@ -1669,7 +1663,7 @@ where
                         .set_forward_range(schedule.start_ms, schedule.step_ms, width);
                 }
             }
-            let member = crate::eval::streaming::selector::open_clock_member(
+            let member = crate::eval::series::selector::open_clock_member(
                 series,
                 bounds,
                 schedule,
@@ -1782,7 +1776,7 @@ where
 {
     ordinal: usize,
     reader: Option<RawReader<'r, 'q, Q>>,
-    forward: Option<AccountedBox<window_special::MovingSpecial>>,
+    forward: Option<AccountedBox<window::special::MovingSpecial>>,
     decoder: Option<crate::histogram::stats::StatisticsDecoder>,
 }
 
@@ -1794,11 +1788,11 @@ where
 {
     roster: &'r [crate::plan::query_catalog::OwnedSeries<'q, Q>],
     members: AccountedVec<SmoothMember<'r, 'q, Q>>,
-    schedule: crate::eval::streaming::selector::SelectorSchedule,
+    schedule: crate::eval::series::selector::SelectorSchedule,
     offset_ms: i64,
     lookback_ns: i64,
     scan: Option<MovingScan>,
-    interval: Option<crate::eval::streaming::MatrixInterval>,
+    interval: Option<crate::eval::series::MatrixInterval>,
     statistics_only: bool,
     fixed: bool,
     fixed_complete: bool,
@@ -1845,14 +1839,14 @@ where
         for (ordinal, row) in self.roster.iter().enumerate() {
             run.control.check()?;
             let mut forward = (!self.statistics_only
-                || window_special::MovingSpecial::disjoint(&scan))
+                || window::special::MovingSpecial::disjoint(&scan))
             .then(|| {
                 AccountedBox::new(
-                    window_special::MovingSpecial::new(&scan),
+                    window::special::MovingSpecial::new(&scan),
                     &AllocationContext::new(run.account, MemoryKind::Workspace),
                 )
             });
-            let Some(reader) = crate::eval::streaming::open_window_cursor(
+            let Some(reader) = crate::eval::series::open_window_cursor(
                 &row.value,
                 run.scope.data_bounds,
                 interval,
@@ -2000,7 +1994,7 @@ where
             for (ordinal, series_row) in self.roster.iter().enumerate() {
                 run.control.check()?;
                 run.account.work(1);
-                let result = crate::eval::streaming::selector::smooth_once(
+                let result = crate::eval::series::selector::smooth_once(
                     &series_row.value,
                     input,
                     self.statistics_only,
@@ -2139,7 +2133,7 @@ where
             for (ordinal, row) in roster.iter().enumerate() {
                 run.control.check()?;
                 let bounds = WindowInput::reader_bounds(&row.value, bounds, plan.schedule.width);
-                match crate::eval::streaming::open_window_cursor(
+                match crate::eval::series::open_window_cursor(
                     &row.value,
                     bounds,
                     initial,
@@ -2181,7 +2175,7 @@ where
         for (ordinal, row) in roster.iter().enumerate() {
             run.control.check()?;
             let bounds = WindowInput::reader_bounds(&row.value, bounds, plan.schedule.width);
-            match crate::eval::streaming::open_cursor(&row.value, bounds, run.control, account) {
+            match crate::eval::series::open_cursor(&row.value, bounds, run.control, account) {
                 Ok(reader) => self.readers.push(reader),
                 Err(error) if plan.dynamic_smoothing() => {
                     run.range_error(ordinal, i64::MIN, error.into())?;
@@ -2356,7 +2350,7 @@ where
                             .keep_from()
                             .is_some_and(|first| first <= through)
                         {
-                            crate::eval::streaming::Vector::release(
+                            crate::eval::series::Vector::release(
                                 &mut self.readers[ordinal],
                                 through.saturating_add(1),
                                 row,
@@ -2977,7 +2971,7 @@ impl Plan {
                     None
                 }
                 WindowInputState::Transition(state) => {
-                    Some(window_transitions::Transitions::advance(
+                    Some(window::transitions::Transitions::advance(
                         state,
                         &scan,
                         operator,
@@ -3106,8 +3100,8 @@ impl Plan {
                 && !discard_pending
             {
                 let value = match value {
-                    crate::eval::streaming::selector::SelectorValue::Owned(parts) => parts,
-                    crate::eval::streaming::selector::SelectorValue::Borrowed(_)
+                    crate::eval::series::selector::SelectorValue::Owned(parts) => parts,
+                    crate::eval::series::selector::SelectorValue::Borrowed(_)
                         if run.map_effects.is_empty() =>
                     {
                         ValueParts {
@@ -3115,7 +3109,7 @@ impl Plan {
                             float_samples: result.float_samples.take(),
                         }
                     }
-                    crate::eval::streaming::selector::SelectorValue::Borrowed(value) => {
+                    crate::eval::series::selector::SelectorValue::Borrowed(value) => {
                         let value = OwnedValue::from_sample_with(
                             value,
                             run.account,

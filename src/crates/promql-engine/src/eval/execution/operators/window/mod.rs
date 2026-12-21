@@ -4,13 +4,19 @@ use super::*;
 use crate::{
     base::accounting::AccountedBox,
     base::statistics::{OwnedSamples, add_units, weight},
-    eval::streaming::{Row, SeriesReader, SeriesSource},
+    eval::series::{Row, SeriesReader, SeriesSource},
     functions::range::float::{RateInput, RateKind},
     functions::range::rates::InstantPoint,
     functions::range::reduce::{FoldStep, NumericalFold},
     functions::range::step::{Kernel, Output, Pass},
     histogram::work::HistogramWork,
 };
+
+pub(super) mod endpoint;
+pub(super) mod fold;
+pub(super) mod rate;
+pub(super) mod special;
+pub(super) mod transitions;
 
 fn numerical_member<'a>(
     step: &'a mut FoldStep,

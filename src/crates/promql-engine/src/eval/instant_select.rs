@@ -365,9 +365,9 @@ impl ScheduleRow for CheckedScheduleRow {
     }
 }
 
-impl ScheduleRow for crate::eval::streaming::Row<'_> {
+impl ScheduleRow for crate::eval::series::Row<'_> {
     // The walk owns the checks: each delivered point checks as it is read, and a lookup
-    // that re-uses its held point checks once (`eval/streaming/scheduled.rs`). A check here
+    // that re-uses its held point checks once (`eval/series/scheduled.rs`). A check here
     // would repeat them.
     fn check(&self, _control: &Control, _cancellation_only: bool) -> Result<(), Interrupted> {
         Ok(())
@@ -604,7 +604,7 @@ fn scheduled_values<P: Projector>(
 pub(crate) fn visit_once_with<P: Projector>(
     series: impl ScheduledInput<P::Error>,
     window: InstantWindow,
-    row: &crate::eval::streaming::Row,
+    row: &crate::eval::series::Row,
     projector: &mut P,
     seed: Option<(i64, ProjectedSeed<P::Value>)>,
 ) -> Result<ProjectedSeed<P::Value>, P::Error> {
@@ -633,7 +633,7 @@ pub(crate) fn visit_once_with<P: Projector>(
 pub(crate) fn visit_selected_with<P: Projector>(
     series: impl ScheduledInput<P::Error>,
     window: InstantWindow,
-    row: &crate::eval::streaming::Row,
+    row: &crate::eval::series::Row,
     projector: &mut P,
 ) -> Result<Selected<P::Value>, P::Error> {
     scheduled(

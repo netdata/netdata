@@ -20,7 +20,7 @@ struct Operands<'a, V> {
     input: RateInput,
     control: &'a Control,
     account: &'a QueryAccounting,
-    row: Option<&'a crate::eval::streaming::Row<'a>>,
+    row: Option<&'a crate::eval::series::Row<'a>>,
     visit: V,
 }
 
@@ -307,7 +307,7 @@ impl ForwardRange {
         &mut self,
         native: &mut NativeRange,
         sample: SampleRef<'_>,
-        row: &crate::eval::streaming::Row,
+        row: &crate::eval::series::Row,
     ) {
         self.receive(sample);
         if self.description.floats {
@@ -319,7 +319,7 @@ impl ForwardRange {
 
     pub(crate) fn finish_with<E>(
         self,
-        row: &crate::eval::streaming::Row,
+        row: &crate::eval::series::Row,
         mut visit: impl FnMut(&mut Visit<'_>) -> Result<(), E>,
     ) -> Result<RateOutput, E>
     where
@@ -356,7 +356,7 @@ impl ForwardRange {
 
     pub(crate) fn finish_captured(
         self,
-        row: &crate::eval::streaming::Row,
+        row: &crate::eval::series::Row,
         native: NativeRange,
     ) -> Result<RateOutput, StorageError> {
         let mut output = RateOutput {
@@ -454,7 +454,7 @@ impl NativeRange {
         &mut self,
         rate: &ForwardRange,
         sample: SampleRef<'_>,
-        row: &crate::eval::streaming::Row,
+        row: &crate::eval::series::Row,
     ) {
         let native = self.0.get_or_insert_with(|| {
             AccountedBox::new(
@@ -502,7 +502,7 @@ impl NativeOperands {
     fn correct(
         &mut self,
         current: &OwnedHistogram,
-        row: &crate::eval::streaming::Row,
+        row: &crate::eval::series::Row,
     ) -> Result<(), StorageError> {
         let prior = match &self.prior {
             Prior::First | Prior::LeftReset => return Ok(()),
@@ -529,7 +529,7 @@ impl NativeOperands {
         &mut self,
         rate: &ForwardRange,
         sample: SampleRef<'_>,
-        row: &crate::eval::streaming::Row,
+        row: &crate::eval::series::Row,
     ) -> Result<(), StorageError> {
         let input = rate.input;
         let time = sample.time_ms;
@@ -607,7 +607,7 @@ impl NativeOperands {
     fn finish(
         mut self,
         rate: &ForwardRange,
-        row: &crate::eval::streaming::Row,
+        row: &crate::eval::series::Row,
         output: &mut RateOutput,
     ) -> Result<(), StorageError> {
         let counter = rate.kind != RateKind::Delta;
@@ -1061,7 +1061,7 @@ impl ForwardSmooth {
         &mut self,
         neighbors: &mut SmoothNeighbors,
         sample: SampleRef<'_>,
-        row: &crate::eval::streaming::Row,
+        row: &crate::eval::series::Row,
     ) -> Result<(), StorageError> {
         let index = self.description.count;
         let settled = self.description.at_end.is_some();
@@ -1098,7 +1098,7 @@ impl ForwardSmooth {
 
     pub(crate) fn finish_with<E>(
         self,
-        row: &crate::eval::streaming::Row,
+        row: &crate::eval::series::Row,
         visit: impl FnMut(&mut Visit<'_>) -> Result<(), E>,
     ) -> Result<RateOutput, E>
     where
@@ -1116,7 +1116,7 @@ impl ForwardSmooth {
 
     pub(crate) fn finish_captured(
         self,
-        row: &crate::eval::streaming::Row,
+        row: &crate::eval::series::Row,
         neighbors: SmoothNeighbors,
     ) -> Result<RateOutput, crate::eval::execution::ExecutionError> {
         Operands {

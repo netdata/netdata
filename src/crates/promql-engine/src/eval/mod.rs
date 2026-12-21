@@ -3,6 +3,7 @@
 
 pub mod execution;
 pub(crate) mod instant_select;
+pub(crate) mod instant_statistics;
 pub(crate) mod matrix_reader;
 #[doc(hidden)]
-pub mod streaming;
+pub mod series;

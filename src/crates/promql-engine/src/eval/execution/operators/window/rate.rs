@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::window::LiveSlots;
-use super::*;
+use super::super::window::LiveSlots;
+use super::super::*;
 use crate::{
     base::accounting::AccountedBox,
     base::statistics::{add_units, weight},
-    eval::streaming::{Row, SeriesReader, SeriesSource},
+    eval::series::{Row, SeriesReader, SeriesSource},
     functions::range::float::{
         Extrapolation, Point as FloatPoint, RateInput, RateKind, RateResult, RateValue,
         extrapolated_float, start_time_overlap,
@@ -15,13 +15,13 @@ use crate::{
     support::numerical::{source_add, source_sub},
 };
 
-pub(super) enum MovingRate {
+pub(in super::super) enum MovingRate {
     Plain(Option<AccountedBox<RateSlots<0>>>),
     Started(Option<AccountedBox<RateSlots<1>>>),
 }
 
 impl MovingRate {
-    pub(super) fn new(start_timestamps: bool) -> Self {
+    pub(in super::super) fn new(start_timestamps: bool) -> Self {
         if start_timestamps {
             Self::Started(None)
         } else {
@@ -30,7 +30,7 @@ impl MovingRate {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn receive_computed(
+    pub(in super::super) fn receive_computed(
         &mut self,
         scan: &MovingScan,
         operator: WindowOperator,
@@ -97,7 +97,7 @@ impl MovingRate {
         })
     }
 
-    pub(super) fn settle_at(
+    pub(in super::super) fn settle_at(
         &mut self,
         scan: &MovingScan,
         operator: WindowOperator,
@@ -112,7 +112,7 @@ impl MovingRate {
         }
     }
 
-    pub(super) fn advance<S: SeriesSource>(
+    pub(in super::super) fn advance<S: SeriesSource>(
         &mut self,
         scan: &MovingScan,
         operator: WindowOperator,
@@ -154,7 +154,7 @@ impl<const STARTS: usize> Default for RateSlot<STARTS> {
     }
 }
 
-pub(super) struct RateSlots<const STARTS: usize> {
+pub(in super::super) struct RateSlots<const STARTS: usize> {
     slots: LiveSlots<RateSlot<STARTS>>,
     units: u64,
     float_count: u64,

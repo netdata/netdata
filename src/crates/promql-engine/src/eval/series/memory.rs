@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Fixed-capacity completed float outputs with rotational lower-bound release.
 use super::*;
-use crate::eval::streaming::Point as VectorPoint;
+use crate::eval::series::Point as VectorPoint;
 #[cfg(test)]
 use crate::functions::range::float::Point;
 use crate::{

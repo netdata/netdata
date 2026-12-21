@@ -3200,8 +3200,8 @@ fn disjoint_instant_rate_releases_raw_history_during_acquisition() {
             end_ms: 64000,
         };
         let mut reader =
-            crate::eval::streaming::open_cursor(source, bounds, &control, &account).unwrap();
-        let mut row = crate::eval::streaming::Row::new(&control, &account);
+            crate::eval::series::open_cursor(source, bounds, &control, &account).unwrap();
+        let mut row = crate::eval::series::Row::new(&control, &account);
         let scan = MovingScan {
             ticks: TimeBounds {
                 start_ms: 32000,
@@ -12043,11 +12043,11 @@ fn computed_predict_keeps_request_origin_while_releasing_offset_inner_points() {
 
 #[test]
 fn computed_ring_replays_both_typed_lanes_from_one_fixed_slot() {
-    use crate::eval::streaming::{TickLanes, Vector};
+    use crate::eval::series::{TickLanes, Vector};
     use crate::model::result::OwnedHistogram;
     let account = EngineAccounting::default().query();
     let control = Control::default();
-    let mut row = crate::eval::streaming::Row::new(&control, &account);
+    let mut row = crate::eval::series::Row::new(&control, &account);
     let bounds = TimeBounds {
         start_ms: 0,
         end_ms: 1_000,
@@ -12082,7 +12082,7 @@ fn computed_ring_replays_both_typed_lanes_from_one_fixed_slot() {
         crate::histogram::FloatHistogram::default().as_ref(),
     ));
     for float_first in [true, false] {
-        let mut reader = crate::eval::streaming::direct_values(bounds, 1, &account).unwrap();
+        let mut reader = crate::eval::series::direct_values(bounds, 1, &account).unwrap();
         let (hist_start, lanes) = if float_first {
             TickLanes::pair(float(), histogram())
         } else {
@@ -12135,12 +12135,12 @@ fn disjoint_subquery_ring_rejects_a_sixth_unreleased_point() {
     let capacity = computed_ring_capacity(schedule.width, 1_000).unwrap();
     let account = EngineAccounting::default().query();
     let control = Control::default();
-    let mut row = crate::eval::streaming::Row::new(&control, &account);
+    let mut row = crate::eval::series::Row::new(&control, &account);
     let bounds = TimeBounds {
         start_ms: 0,
         end_ms: 6_000,
     };
-    let mut input = crate::eval::streaming::direct_values(bounds, capacity, &account).unwrap();
+    let mut input = crate::eval::series::direct_values(bounds, capacity, &account).unwrap();
     let point = || {
         Some(crate::base::statistics::ValueParts::new(
             OwnedValue::Float(1.0),
@@ -12153,7 +12153,7 @@ fn disjoint_subquery_ring_rejects_a_sixth_unreleased_point() {
             .produce(
                 second * 1_000,
                 0,
-                point().map(crate::eval::streaming::TickLanes::single),
+                point().map(crate::eval::series::TickLanes::single),
                 &mut row,
             )
             .unwrap();
@@ -12162,7 +12162,7 @@ fn disjoint_subquery_ring_rejects_a_sixth_unreleased_point() {
         input.produce(
             6_000,
             0,
-            point().map(crate::eval::streaming::TickLanes::single),
+            point().map(crate::eval::series::TickLanes::single),
             &mut row
         ),
         Err(ExecutionError::Internal)

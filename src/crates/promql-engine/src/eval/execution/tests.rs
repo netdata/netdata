@@ -20564,7 +20564,7 @@ fn subquery_count_keeps_fixed_float_and_native_children_in_one_slot() {
             // The fixed input participates once per inner second. The count
             // owns only one current producer value and a tally for the one output.
             assert_eq!(peaks[0], peaks[1]);
-            assert!(peaks[0] >= crate::eval::streaming::TYPED_SLOT_BYTES);
+            assert!(peaks[0] >= crate::eval::series::TYPED_SLOT_BYTES);
         }
     }
 }

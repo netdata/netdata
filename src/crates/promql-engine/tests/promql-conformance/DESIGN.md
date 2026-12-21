@@ -276,14 +276,14 @@ and reads one point per call. A replay asks the provider for a window of the cur
 (`cursor_window`, `cursor_window_next`); a release raises the cursor's lower bound (`cursor_release`).
 The computed source serves replays from its fixed-capacity accounted ring. Qualification fixtures drive the same
 operations against a provider that pins pages and one that reloads them.
-[Series reader](../../src/eval/streaming/mod.rs) · [C cursor adapter](../../src/eval/streaming/cursor/mod.rs) · [Computed floats](../../src/eval/streaming/memory.rs)
+[Series reader](../../src/eval/series/mod.rs) · [C cursor adapter](../../src/eval/series/cursor/mod.rs) · [Computed floats](../../src/eval/series/memory.rs)
 
 The query fixture selects the new evaluator per request with `"evaluator": "streaming"` in a qualification
 build. The first parsed chains take `rate` or `avg_over_time` of a named float series on contiguous or
 overlapping windows and apply any outer `abs` calls as each value becomes available. One stored cursor
 scans the source continuously, finishing evaluation times within each borrowed page. A late read or sink
 error aborts the transaction. Concurrent requests can select their own evaluator on the same compiled query.
-[Parsed execution](../../src/eval/execution/query/mod.rs) · [Pinned Prometheus comparison](cases/streaming_chain_cases.py)
+[Parsed execution](../../src/eval/execution/operators/mod.rs) · [Pinned Prometheus comparison](cases/streaming_chain_cases.py)
 
 Across two release profiles and three page sizes, seven queries matched the pinned Prometheus reference in
 all 42 comparisons (1,980 output values). On the same release binary with one-sample fixture pages,
@@ -302,7 +302,7 @@ late or ends early reports the corresponding empty prefix or tail. A group with 
 The fixture's provider opens one cursor per input and advances through complete borrowed pages. The
 private Netdata range endpoint can submit the same roster to the synchronized DBengine reader on a dense,
 single-span schedule. It releases each page on the next delivery and reports the time each member has
-examined. Both routes use the same rolling fold and group reduction. [Grouped reduction](../../src/eval/execution/query/group.rs)
+examined. Both routes use the same rolling fold and group reduction. [Grouped reduction](../../src/eval/execution/operators/group.rs)
 
 Direct ordinary-clock raw-selector `sum` and `avg` now use that same grouped scheduler. Each member resumes the shared
 instant selector with one compact typed predecessor and its physical pause state; the cursor retains any unread page suffix.
@@ -321,7 +321,7 @@ computed-series reader. When a child tick completes, the outer average consumes 
 that tick. Missing child values advance the reader without contributing a sample. In the two-second
 subquery fixture, the successive group values are 2, 6, absent, 10 and 14. Four-second windows ending
 at seconds 5, 8 and 11 return 4, 10 and 12. Starting at second 8 returns the same last two values.
-[Subquery consumer](../../src/eval/execution/query/subquery.rs)
+[Subquery consumer](../../src/eval/execution/operators/subquery.rs)
 
 The 16-query panel matched the pinned Prometheus reference on all 2,544 values across both release profiles
 and three page sizes. With 20 DBengine counters and a 97-second dashboard step, the nested query matched
@@ -373,7 +373,7 @@ Single-argument float functions can consume each fold or rate output immediately
 with its default quantum of one and calendar functions with an explicit input vector. Each additional map
 uses one function slot per query. Mapping does not open a cursor or retain another copy of the input series.
 The private coverage here is for exact-name float inputs and the existing window and name-removal conditions.
-[Planner](../../src/eval/execution/query/mod.rs) · [Numeric folds](../../src/functions/range/reduce.rs) · [Float functions](../../src/functions/float_functions.rs)
+[Planner](../../src/eval/execution/operators/mod.rs) · [Numeric folds](../../src/functions/range/reduce.rs) · [Float functions](../../src/functions/float_functions.rs)
 
 A six-hour query summed one stored gauge in 60-second windows. Native Netdata and both PromQL evaluators
 each read 21,600 tier-0 positions and returned all 360 generated integer sums exactly. The repeat medians
@@ -3561,7 +3561,7 @@ five-day working weeks. Re-estimate from those two checkpoints. The first workin
   and the query's memory controls apply to it. The engine creates no files.
 - **Interface:** the provider supplies no storage for it.
 - **Evidence:** [RAM sort](../../src/support/temporary_float_bits.rs),
-  [window passes](../../src/eval/execution/query/numeric.rs).
+  [window passes](../../src/eval/execution/operators/numeric.rs).
 
 The C page adapter retains a validated immutable pointer/count rather than an owned sample-descriptor array.
 It checks the entire foreign shape and union footprint before cancellable publication, then decodes each requested
@@ -6177,7 +6177,7 @@ the sample where the previous step stopped (`storage/buffer.go`, `Seek`); the se
 window and makes the statistics iterator forget the last histogram. Without a seek every sample is read in order, and
 the first window histogram takes its hint from the previous one, however old.
 
-A header window (`window_fold.rs`, `PrimedWindow`) follows the same rule: when the last sample read sits at the
+A header window (`window/fold.rs`, `PrimedWindow`) follows the same rule: when the last sample read sits at the
 previous tick and that tick is before the window, or when a step reads a sample before its window, the statistics
 decoders forget their histogram before the first sample at or after the window's lower bound. Before this change the
 decoder always kept it, so sums and averages warned "conflicting counter resets" where Prometheus does not, and a

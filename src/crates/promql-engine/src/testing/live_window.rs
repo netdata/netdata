@@ -19,10 +19,10 @@
 //! receives nothing more, and the read finishes, so a later reader or provider error wins; a replay
 //! pass stops at the first kernel error.
 //!
-//! Figures of the product belong in tests through `Engine` (`eval/execution/query/tests`).
+//! Figures of the product belong in tests through `Engine` (`eval/execution/operators/tests`).
 use crate::{
     base::accounting::QueryAccounting,
-    eval::{execution::ExecutionError, matrix_reader::window_value, streaming::open_cursor},
+    eval::{execution::ExecutionError, matrix_reader::window_value, series::open_cursor},
     model::value::{SampleRef, SampleValueRef},
     plan::evaluator::EvaluationError,
     storage::{Control, Series, StorageError, TimeBounds},

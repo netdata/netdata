@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::{
+use super::super::{
     window::{LiveSlots, NativeSuffix},
     *,
 };
 use crate::{
     base::statistics::{add_units, weight},
-    eval::streaming::{Row, SeriesReader, SeriesSource},
+    eval::series::{Row, SeriesReader, SeriesSource},
     functions::range::extended::{ForwardRange, ForwardSmooth, smooth_input},
     functions::range::float::RateInput,
     functions::range::rates::RateOutput,
@@ -64,32 +64,32 @@ struct Seed {
     units: u64,
 }
 
-pub(super) enum MovingSpecial {
-    Disjoint(window_fold::PrimedWindow),
+pub(in super::super) enum MovingSpecial {
+    Disjoint(window::fold::PrimedWindow),
     Overlap(Overlap),
 }
 
 impl MovingSpecial {
-    pub(super) fn disjoint(scan: &MovingScan) -> bool {
+    pub(in super::super) fn disjoint(scan: &MovingScan) -> bool {
         scan.ticks.start_ms == scan.ticks.end_ms || scan.schedule.step_ms >= scan.schedule.width
     }
 
-    pub(super) fn new(scan: &MovingScan) -> Self {
+    pub(in super::super) fn new(scan: &MovingScan) -> Self {
         if Self::disjoint(scan) {
-            Self::Disjoint(window_fold::PrimedWindow::new(scan.statistics_only))
+            Self::Disjoint(window::fold::PrimedWindow::new(scan.statistics_only))
         } else {
             Self::Overlap(Overlap::default())
         }
     }
 
-    pub(super) fn seed(&mut self, sample: SampleRef<'_>, scan: &MovingScan, row: &Row) {
+    pub(in super::super) fn seed(&mut self, sample: SampleRef<'_>, scan: &MovingScan, row: &Row) {
         match self {
             Self::Disjoint(input) => input.seed(sample, scan, row),
             Self::Overlap(overlap) => overlap.seed(sample, scan),
         }
     }
 
-    pub(super) fn advance<S: SeriesSource>(
+    pub(in super::super) fn advance<S: SeriesSource>(
         &mut self,
         scan: &MovingScan,
         operator: WindowOperator,
@@ -133,14 +133,14 @@ impl MovingSpecial {
 }
 
 #[derive(Default)]
-pub(super) struct Overlap {
+pub(in super::super) struct Overlap {
     slots: Option<LiveSlots<Option<Pending>>>,
     seed: Option<Seed>,
     native: NativeSuffix,
 }
 
 impl Overlap {
-    pub(super) fn seed(&mut self, sample: SampleRef<'_>, scan: &MovingScan) {
+    pub(in super::super) fn seed(&mut self, sample: SampleRef<'_>, scan: &MovingScan) {
         if sample.time_ms > scan.ticks.end_ms || sample.value.is_stale() {
             return;
         }
@@ -206,7 +206,7 @@ impl Overlap {
         Ok(())
     }
 
-    pub(super) fn advance<S: SeriesSource>(
+    pub(in super::super) fn advance<S: SeriesSource>(
         &mut self,
         scan: &MovingScan,
         operator: WindowOperator,

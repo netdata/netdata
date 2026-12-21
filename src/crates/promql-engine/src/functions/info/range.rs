@@ -5,7 +5,7 @@ use crate::{
     base::accounting::AccountedBox,
     eval::execution::ExecutionError,
     eval::instant_select::{Plain, ProjectedSeed},
-    eval::streaming::{CursorSource, Row, SeriesReader, open_cursor, visit_once_row},
+    eval::series::{CursorSource, Row, SeriesReader, open_cursor, visit_once_row},
     plan::query_catalog::SelectedSeries,
     storage::VectorCursor,
 };

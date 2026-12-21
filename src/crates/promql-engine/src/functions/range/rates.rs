@@ -794,7 +794,7 @@ impl NativeRateWindow {
         input: RateInput,
         kind: RateKind,
         history: &mut NativeRateEvents,
-        row: &crate::eval::streaming::Row,
+        row: &crate::eval::series::Row,
     ) -> Result<RateOutput, StorageError> {
         let Some(first) = self.first else {
             return Ok(RateOutput::default());
@@ -2471,7 +2471,7 @@ mod tests {
         for counter in [false, true] {
             let account = EngineAccounting::default().query();
             let control = Control::default();
-            let row = crate::eval::streaming::Row::new(&control, &account);
+            let row = crate::eval::series::Row::new(&control, &account);
             let mut step = InstantStep::new(counter, false);
             let (_, owners) = crate::testing::test_storage::observe_sample_owners(
                 &account,
@@ -2510,7 +2510,7 @@ mod tests {
             [(true, true, 5.0), (true, false, 1.0), (false, true, 2.0)]
         {
             let account = EngineAccounting::default().query();
-            let row = crate::eval::streaming::Row::new(&control, &account);
+            let row = crate::eval::series::Row::new(&control, &account);
             let mut step = InstantStep::new(counter, starts);
             for sample in [
                 point(1000, 0, 100.0),
@@ -2541,7 +2541,7 @@ mod tests {
         let b = engine.query();
         let mut step = InstantStep::new(true, false);
         for (time, account) in [(1000, &a), (4000, &b), (6000, &a)] {
-            let row = crate::eval::streaming::Row::new(&control, account);
+            let row = crate::eval::series::Row::new(&control, account);
             step.receive_with(&point(time, 0, 1.0), HistogramWork::streaming(&row))
                 .unwrap();
         }

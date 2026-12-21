@@ -9,7 +9,6 @@ pub(crate) mod classic;
 pub(crate) mod counter;
 mod equality;
 pub(crate) mod functions;
-pub(crate) mod instant_statistics;
 pub(crate) mod iterator;
 pub(crate) mod layout;
 pub(crate) mod stats;

@@ -404,7 +404,7 @@ fn wide_projected_rows_check_deadlines_by_stride_and_preserve_every_label() {
                 .map(|(_, count)| count)
                 .sum()
         };
-        for owner in ["eval/execution/query/mod.rs", "c_abi/output.rs"] {
+        for owner in ["eval/execution/operators/mod.rs", "c_abi/output.rs"] {
             let (reads, checked) = (owned(&clocks, owner), owned(&checks, owner));
             // The owner still observes the deadline through full checks, which read the clock once
             // per CLOCK_CHECKS; reads stay within endpoint checks and two stride boundaries per row.

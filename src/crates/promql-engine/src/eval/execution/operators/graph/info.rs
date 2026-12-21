@@ -196,12 +196,12 @@ fn instant<Q: QueryProvider>(
                 return Ok(None);
             }
             let mut reader =
-                crate::eval::streaming::open_cursor(series, window.data_bounds, control, account)?;
+                crate::eval::series::open_cursor(series, window.data_bounds, control, account)?;
             let mut kind = crate::eval::instant_select::Plain(|value: SampleValueRef<'_>| {
                 Ok(!matches!(value, SampleValueRef::Float(_)))
             });
             let point =
-                crate::eval::streaming::visit_selected_row(&mut reader, window, row, &mut kind)?;
+                crate::eval::series::visit_selected_row(&mut reader, window, row, &mut kind)?;
             reader.close(row)?;
             if let Some((timestamp, _, false)) = point {
                 timestamps.push(timestamp);

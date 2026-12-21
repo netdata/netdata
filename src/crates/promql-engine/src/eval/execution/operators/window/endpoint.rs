@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::{
+use super::super::{
     window::{LiveSlots, WindowUnits},
     *,
 };
@@ -7,20 +7,20 @@ use crate::{
     base::accounting::AccountedBox,
     base::shared::Strong,
     base::statistics::{OwnedSamples, ValueParts, weight},
-    eval::streaming::{Row, SeriesReader, SeriesSource},
+    eval::series::{Row, SeriesReader, SeriesSource},
     functions::range::reduce::SelectedEndpoint,
     functions::range::step::Output,
     histogram::work::HistogramWork,
     model::result::{OwnedHistogram, OwnedValue},
 };
 
-pub(super) enum MovingEndpoint {
+pub(in super::super) enum MovingEndpoint {
     First(Option<AccountedBox<First>>),
     Last(Option<AccountedBox<Last>>),
 }
 
 impl MovingEndpoint {
-    pub(super) fn receive_computed(
+    pub(in super::super) fn receive_computed(
         &mut self,
         scan: &MovingScan,
         tick: i64,
@@ -66,7 +66,7 @@ impl MovingEndpoint {
         Ok(current)
     }
 
-    pub(super) fn settle_computed(
+    pub(in super::super) fn settle_computed(
         &mut self,
         scan: &MovingScan,
         tick: i64,
@@ -91,7 +91,7 @@ impl MovingEndpoint {
         }
     }
 
-    pub(super) fn advance<S: SeriesSource>(
+    pub(in super::super) fn advance<S: SeriesSource>(
         &mut self,
         scan: &MovingScan,
         reader: &mut SeriesReader<S>,
@@ -176,7 +176,7 @@ struct FirstSlot {
     expiry: u64,
 }
 
-pub(super) struct First {
+pub(in super::super) struct First {
     slots: LiveSlots<FirstSlot>,
     floats: OwnedSamples,
     units: u64,
@@ -247,7 +247,7 @@ impl Endpoint for First {
     }
 }
 
-pub(super) struct Last {
+pub(in super::super) struct Last {
     units: WindowUnits,
     last: SelectedEndpoint,
 }

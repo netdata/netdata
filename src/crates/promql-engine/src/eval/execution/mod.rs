@@ -52,7 +52,7 @@ fn emit_series_point<S: OutputSink>(
     .map_err(|error| ExecutionError::output(error, account))
 }
 
-mod query;
+mod operators;
 
 mod scalar;
 
@@ -535,7 +535,7 @@ impl CompiledQuery {
                 control,
                 account,
             )?;
-            let plan = query::PreparedQuery::prepare(self, &prepared, control, account)?;
+            let plan = operators::PreparedQuery::prepare(self, &prepared, control, account)?;
             sink.begin_checked(prepared.header, control, account)
                 .map_err(|error| ExecutionError::output(error, account))?;
             {

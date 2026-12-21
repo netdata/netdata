@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Runtime state for an operand chain on the root evaluation clock.
 use super::*;
-use crate::eval::execution::query::group::LabelChecks;
+use crate::eval::execution::operators::group::LabelChecks;
 use crate::plan::evaluator::is_reserved_name_failure;
 pub(crate) mod binary;
 pub(crate) use binary::BinaryState;
@@ -478,14 +478,13 @@ where
                 .adjusted_offset(plan.selector, &selector.modifiers, tick);
             let end = tick.wrapping_sub(offset / 1_000_000);
             let width = scope.prepared.range(plan.argument, range) / 1_000_000;
-            let interval =
-                crate::eval::streaming::MatrixInterval::new(end.wrapping_sub(width), end);
+            let interval = crate::eval::series::MatrixInterval::new(end.wrapping_sub(width), end);
             // Go's matrixSelector widens an anchored or smoothed window by the lookback, fails on
             // the first series whose window met a histogram and counts the extended matrix,
             // boundary points included (engine.go 2906-2942).
             let modifier = (selector.anchored || selector.smoothed).then(|| {
                 let lookback = scope.prepared.lookback_ms(compiled.options.lookback_ms);
-                let wide = crate::eval::streaming::MatrixInterval::new(
+                let wide = crate::eval::series::MatrixInterval::new(
                     interval.lower_ms.wrapping_sub(lookback),
                     if selector.smoothed {
                         end.wrapping_add(lookback)
@@ -505,7 +504,7 @@ where
             let mut row = Row::new(control, account);
             row.begin()?;
             for member in catalog.roster_view(plan.selector) {
-                let (units, histogram) = crate::eval::streaming::discard_matrix(
+                let (units, histogram) = crate::eval::series::discard_matrix(
                     &member.value,
                     scope.data_bounds,
                     interval,

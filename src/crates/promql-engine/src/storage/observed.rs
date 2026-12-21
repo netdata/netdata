@@ -921,7 +921,7 @@ mod tests {
                 .unwrap();
             let series = selection.next(&control).unwrap().unwrap();
             let reader =
-                crate::eval::streaming::open_cursor(&series, bounds, &control, &account).unwrap();
+                crate::eval::series::open_cursor(&series, bounds, &control, &account).unwrap();
             assert_eq!(held(&account), 16);
             drop(reader);
             assert_eq!(held(&account), if transfer_drop { 16 } else { 0 });
@@ -1144,7 +1144,7 @@ mod tests {
             .unwrap();
         let series = selection.next(&control).unwrap().unwrap();
         let mut reader =
-            crate::eval::streaming::open_cursor(&series, bounds, &control, &account).unwrap();
+            crate::eval::series::open_cursor(&series, bounds, &control, &account).unwrap();
         let mut row = crate::model::point::Row::new(&control, &account);
         assert_eq!(held(&account), 0);
         reader

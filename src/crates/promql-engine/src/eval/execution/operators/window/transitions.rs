@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::{window::LiveSlots, *};
+use super::super::{window::LiveSlots, *};
 use crate::{
     base::accounting::AccountedBox,
     base::statistics::{add_units, hold_float, weight},
-    eval::streaming::{Row, SeriesReader, SeriesSource},
+    eval::series::{Row, SeriesReader, SeriesSource},
     functions::range::reduce::{FoldError, Previous},
     functions::range::step::{Output, fold_error},
     histogram::work::HistogramWork,
@@ -16,14 +16,14 @@ struct Transition {
     changes: i64,
 }
 
-pub(super) struct Transitions {
+pub(in super::super) struct Transitions {
     windows: LiveSlots<Transition>,
     active: Transition,
     previous: Option<Previous>,
 }
 
 impl Transitions {
-    pub(super) fn advance<S: SeriesSource>(
+    pub(in super::super) fn advance<S: SeriesSource>(
         state: &mut Option<AccountedBox<Self>>,
         scan: &MovingScan,
         operator: WindowOperator,
@@ -57,7 +57,7 @@ impl Transitions {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn receive(
+    pub(in super::super) fn receive(
         state: &mut Option<AccountedBox<Self>>,
         scan: &MovingScan,
         operator: WindowOperator,
@@ -140,7 +140,7 @@ impl Transitions {
         Ok(())
     }
 
-    pub(super) fn companion_error(
+    pub(in super::super) fn companion_error(
         scan: &MovingScan,
         operator: WindowOperator,
         tick: i64,
@@ -171,7 +171,7 @@ impl Transitions {
         ))
     }
 
-    pub(super) fn settle(
+    pub(in super::super) fn settle(
         state: &mut Option<AccountedBox<Self>>,
         scan: &MovingScan,
         tick: i64,
@@ -228,14 +228,14 @@ struct AnchoredSeed {
 }
 
 #[derive(Default)]
-pub(super) struct AnchoredTransitions {
+pub(in super::super) struct AnchoredTransitions {
     windows: Option<LiveSlots<AnchoredSlot>>,
     previous: Option<Previous>,
     seed: Option<AnchoredSeed>,
 }
 
 impl AnchoredTransitions {
-    pub(super) fn seed(&mut self, sample: SampleRef<'_>, scan: &MovingScan, row: &Row) {
+    pub(in super::super) fn seed(&mut self, sample: SampleRef<'_>, scan: &MovingScan, row: &Row) {
         if sample.time_ms > scan.ticks.end_ms || sample.value.is_stale() {
             return;
         }
@@ -343,7 +343,7 @@ impl AnchoredTransitions {
         Ok(())
     }
 
-    pub(super) fn advance<S: SeriesSource>(
+    pub(in super::super) fn advance<S: SeriesSource>(
         &mut self,
         scan: &MovingScan,
         operator: WindowOperator,

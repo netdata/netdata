@@ -4,7 +4,7 @@ use crate::{
     base::accounting::AccountedBox,
     base::statistics::add_units,
     eval::matrix_reader::window_value,
-    eval::streaming::{Row, SeriesReader, SeriesSource},
+    eval::series::{Row, SeriesReader, SeriesSource},
     functions::range::numeric::{NumericRangeOutput, Regression},
     functions::range::step::{Kernel, Output, Pass},
     model::annotations::AnnotationKind,
@@ -269,7 +269,7 @@ impl Plan {
             window.kind,
             NumericRangeFunction::Mad | NumericRangeFunction::Quantile
         ) {
-            let reader = crate::eval::streaming::open_cursor(series, bounds, control, account)?;
+            let reader = crate::eval::series::open_cursor(series, bounds, control, account)?;
             return self.reduce_windows(
                 window,
                 reader,
@@ -281,7 +281,7 @@ impl Plan {
                 emit,
             );
         }
-        let reader = crate::eval::streaming::open_cursor(series, bounds, control, account)?;
+        let reader = crate::eval::series::open_cursor(series, bounds, control, account)?;
         self.rank_windows(
             window,
             reader,
@@ -580,7 +580,7 @@ pub(super) fn finish_window(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::eval::streaming::{Row, checked_point};
+    use crate::eval::series::{Row, checked_point};
     use crate::{
         histogram::FloatHistogram,
         model::annotations::AnnotationKind,
@@ -1069,7 +1069,7 @@ mod tests {
             }
         });
         let mut reader =
-            crate::eval::streaming::open_cursor(&input, bounds, &control, &account).unwrap();
+            crate::eval::series::open_cursor(&input, bounds, &control, &account).unwrap();
         let mut row = Row::new(&control, &account);
         let result = ranked_window(
             false,
@@ -1126,7 +1126,7 @@ mod tests {
             }),
         });
         let mut reader =
-            crate::eval::streaming::open_cursor(&input, bounds, &control, &account).unwrap();
+            crate::eval::series::open_cursor(&input, bounds, &control, &account).unwrap();
         let mut row = Row::new(&control, &account);
         let mut scratch = AccountedVec::new(&account, MemoryKind::Workspace);
         let (output, units) = ranked_window(
@@ -1187,7 +1187,7 @@ mod tests {
             }
         });
         let mut reader =
-            crate::eval::streaming::open_cursor(&input, bounds, &control, &account).unwrap();
+            crate::eval::series::open_cursor(&input, bounds, &control, &account).unwrap();
         let mut row = Row::new(&control, &account);
         let result = ranked_window(
             false,
