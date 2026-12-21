@@ -811,9 +811,6 @@ impl storage::SampleCursor for Cursor<'_> {
     fn max_page_samples(&self) -> usize {
         1
     }
-    fn current_page(&self) -> Option<PageSamples<'_>> {
-        self.point.valid.then(|| self.page_samples())
-    }
     fn seek(&mut self, time_ms: i64, control: &Control) -> Result<(), StorageError> {
         let target = time_ms.max(self.bounds.start_ms);
         if self.to.is_some_and(|to| target <= to) {

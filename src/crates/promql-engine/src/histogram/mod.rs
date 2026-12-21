@@ -80,6 +80,7 @@ impl HistogramBounds {
         }
         self.clone()
     }
+    #[cfg(test)]
     pub fn same_allocation(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
             (BoundsOwner::Owned(left), BoundsOwner::Owned(right)) => left.same_allocation(right),
@@ -1039,9 +1040,11 @@ impl IntegerHistogramRef<'_> {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn to_float(self) -> FloatHistogram {
         self.to_float_in(None)
     }
+    #[cfg(test)]
     pub(crate) fn to_float_in(self, context: Option<&AllocationContext>) -> FloatHistogram {
         self.to_float_with(context, HistogramWork::default())
             .expect("inert histogram work")

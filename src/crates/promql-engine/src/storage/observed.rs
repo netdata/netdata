@@ -434,7 +434,7 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection, C: SampleCursor> SampleCur
         self.observe();
         count
     }
-    #[cfg(any(test, feature = "qualification"))]
+    #[cfg(test)]
     fn current_page(&self) -> Option<PageSamples<'_>> {
         self.value.as_ref().expect("live cursor").current_page()
     }

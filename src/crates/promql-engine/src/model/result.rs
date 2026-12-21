@@ -118,6 +118,7 @@ impl OwnedLabels {
     pub fn new(account: &QueryAccounting, kind: MemoryKind) -> Self {
         Self(AccountedVec::new(account, kind))
     }
+    #[cfg(test)]
     pub fn copy_from(labels: LabelsRef<'_>, account: &QueryAccounting, kind: MemoryKind) -> Self {
         Self::copy_labels_with(
             labels.iter().copied(),
@@ -202,6 +203,7 @@ impl OwnedLabels {
         };
         self.0.push_with_capacity_hint(label, capacity_hint);
     }
+    #[cfg(test)]
     pub fn push(&mut self, name: &[u8], value: &[u8], account: &QueryAccounting, kind: MemoryKind) {
         let mut owned_name = AccountedVec::new(account, kind);
         let mut owned_value = AccountedVec::new(account, kind);
@@ -770,6 +772,7 @@ impl OwnedValue {
             Self::Histogram(_) => 2,
         }
     }
+    #[cfg(test)]
     pub fn copy_from(
         value: SampleValueRef<'_>,
         account: &QueryAccounting,

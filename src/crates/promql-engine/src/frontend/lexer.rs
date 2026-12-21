@@ -167,6 +167,7 @@ fn lookup(word: &[u8], table: &[(&[u8], TokenKind)]) -> Option<TokenKind> {
 }
 
 impl<'a, 'w> Lexer<'a, 'w> {
+    #[cfg(test)]
     pub fn new(input: &'a [u8]) -> Self {
         Self::with_series_description(input, false)
     }

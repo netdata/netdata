@@ -397,6 +397,7 @@ impl CompiledQuery {
         }).collect();
         Ok(json!({"bounds": [bounds.start_ms, bounds.end_ms], "selections": selections}))
     }
+    #[cfg(test)]
     pub fn execute<P: Provider, S: OutputSink>(
         &self,
         provider: &P,
@@ -407,6 +408,7 @@ impl CompiledQuery {
         let report = self.execute_reported(provider, request, control, sink);
         report.result.map(|()| report.observations)
     }
+    #[cfg(test)]
     pub fn execute_reported<P: Provider, S: OutputSink>(
         &self,
         provider: &P,
@@ -417,6 +419,7 @@ impl CompiledQuery {
         let account = self.execution_accounting();
         self.execute_reported_in(provider, request, control, sink, &account)
     }
+    #[cfg(test)]
     pub(crate) fn execute_reported_in<P: Provider, S: OutputSink>(
         &self,
         provider: &P,
@@ -449,6 +452,7 @@ impl CompiledQuery {
             annotations,
         }
     }
+    #[cfg(test)]
     pub fn collect<P: Provider>(
         &self,
         provider: &P,

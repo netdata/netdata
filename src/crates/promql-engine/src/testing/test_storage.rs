@@ -1017,7 +1017,6 @@ impl SampleCursor for GeneratedCursor<'_> {
     fn max_page_samples(&self) -> usize {
         self.source.page_size
     }
-    #[cfg(any(test, feature = "qualification"))]
     fn current_page(&self) -> Option<PageSamples<'_>> {
         (!self.values.is_empty()).then(|| PageSamples::Samples(&self.values))
     }

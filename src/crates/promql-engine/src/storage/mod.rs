@@ -644,6 +644,7 @@ pub trait Series {
         control: &Control,
     ) -> Result<Self::Vector<'_>, StorageError>;
 }
+#[cfg(test)]
 pub fn legacy_vector_cursor<'a, S: Series>(
     series: &'a S,
     bounds: TimeBounds,
@@ -658,7 +659,7 @@ pub trait SampleCursor {
     fn resources(&self) -> ProviderResources;
     fn max_page_samples(&self) -> usize;
     /// Reborrow the last successful page without moving the cursor or calling the provider.
-    #[doc(hidden)]
+    #[cfg(test)]
     fn current_page(&self) -> Option<PageSamples<'_>> {
         None
     }
@@ -681,8 +682,8 @@ pub enum CursorNext<'a> {
     End,
 }
 
-/// Test/frozen bridge for legacy page cursors. Production C and PGC fixtures override `Series::vector_cursor`.
-#[doc(hidden)]
+/// Test bridge from page cursors to the streaming cursor. Production providers implement `Series::vector_cursor`.
+#[cfg(test)]
 pub struct PageVector<C> {
     cursor: C,
     forward: PageView,
@@ -690,6 +691,7 @@ pub struct PageVector<C> {
     replay_touched: bool,
 }
 
+#[cfg(test)]
 #[derive(Default)]
 struct PageView {
     from_ms: i64,
@@ -699,6 +701,7 @@ struct PageView {
     acquired: bool,
 }
 
+#[cfg(test)]
 impl<C: SampleCursor> PageVector<C> {
     fn new(cursor: C, bounds: TimeBounds) -> Self {
         Self {
@@ -907,6 +910,7 @@ impl<C: SampleCursor> PageVector<C> {
     }
 }
 
+#[cfg(test)]
 impl<C: SampleCursor> VectorCursor for PageVector<C> {
     type Owner = C::Owner;
     const SNAPSHOT_BEFORE_RELEASE: bool = true;
@@ -1020,6 +1024,7 @@ pub trait VectorCursor {
         Ok(next)
     }
 }
+#[cfg(test)]
 pub fn validate_labels(labels: LabelsRef<'_>) -> Result<(), StorageError> {
     validate_labels_with(labels, None)
 }
