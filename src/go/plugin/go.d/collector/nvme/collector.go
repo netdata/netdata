@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//go:build linux || freebsd || openbsd || netbsd || dragonfly
+
 package nvme
 
 import (
 	"context"
 	_ "embed"
-	"fmt"
 	"sync/atomic"
 	"time"
 
@@ -82,12 +83,7 @@ func (c *Collector) Configuration() any {
 }
 
 func (c *Collector) Init(context.Context) error {
-	cli, err := c.initNVMeCLI()
-	if err != nil {
-		return fmt.Errorf("init nvme-cli exec: %w", err)
-	}
-	c.cli = cli
-
+	c.cli = c.initNVMeCLI()
 	return nil
 }
 
