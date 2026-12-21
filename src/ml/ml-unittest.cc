@@ -2219,7 +2219,12 @@ static void test_memory_accounting_balances()
 
     ::operator delete(plain);                    // unsized
     ::operator delete[](array);                  // unsized array
+#if defined(__cpp_sized_deallocation)
     ::operator delete(sized, (size_t)5000);      // sized
+#else
+    // without -fsized-deallocation (Clang before 19) the sized form is not declared
+    ::operator delete(sized);                    // unsized
+#endif
     delete aligned;                              // over-aligned
     delete[] aligned_array;                      // over-aligned array
 
