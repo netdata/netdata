@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
@@ -18,10 +19,13 @@ import (
 //go:embed "config_schema.json"
 var configSchema string
 
+//go:embed "charts.yaml"
+var chartTemplateYAML string
+
 func init() {
 	collectorapi.Register("hdfs", collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
 	})
 }
@@ -38,8 +42,11 @@ func New() *Collector {
 		},
 	}
 
+	store := metrix.NewCollectorStore()
 	return &Collector{
-		Config: config,
+		Config:  config,
+		store:   store,
+		metrics: newMetrics(store),
 	}
 }
 
@@ -54,9 +61,11 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	httpClient *http.Client
+	store   metrix.CollectorStore
+	metrics metrics
 
-	nodeType string
+	httpClient *http.Client
+	nodeType   string
 }
 
 func (c *Collector) Configuration() any {
@@ -70,7 +79,7 @@ func (c *Collector) Init(ctx context.Context) error {
 
 	httpClient, err := web.NewHTTPClient(ctx, c.ClientConfig)
 	if err != nil {
-		return fmt.Errorf("failed to create HTTP client: %v", err)
+		return fmt.Errorf("failed to create HTTP client: %w", err)
 	}
 	c.httpClient = httpClient
 
@@ -78,44 +87,41 @@ func (c *Collector) Init(ctx context.Context) error {
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	typ, err := c.determineNodeType(ctx)
-	if err != nil {
-		return fmt.Errorf("error on node type determination : %v", err)
-	}
-	c.nodeType = typ
-
-	mx, err := c.collect(ctx)
+	beans, err := c.fetchJMX(ctx)
 	if err != nil {
 		return err
 	}
-
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
+	if beans.processName != nameNodeType && beans.processName != dataNodeType {
+		return errors.New("expected a NameNode or DataNode in JvmMetrics")
 	}
-
+	if _, err := c.decodeMetrics(beans, beans.processName); err != nil {
+		return err
+	}
+	c.nodeType = beans.processName
 	return nil
 }
 
-func (c *Collector) Charts() *Charts {
-	switch c.nodeType {
-	default:
-		return nil
-	case nameNodeType:
-		return nameNodeCharts()
-	case dataNodeType:
-		return dataNodeCharts()
+func (c *Collector) Collect(ctx context.Context) error {
+	if c.nodeType == "" {
+		return errors.New("HDFS node type has not been detected")
 	}
-}
-
-func (c *Collector) Collect(ctx context.Context) map[string]int64 {
-	mx, err := c.collect(ctx)
+	beans, err := c.fetchJMX(ctx)
 	if err != nil {
-		c.Error(err)
-		return nil
+		return err
 	}
-
-	return mx
+	sample, err := c.decodeMetrics(beans, c.nodeType)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return c.metrics.write(sample)
 }
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
 
 func (c *Collector) Cleanup(ctx context.Context) {
 	if c.httpClient != nil {

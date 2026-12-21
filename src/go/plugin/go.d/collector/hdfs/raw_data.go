@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 package hdfs
 
 import (
@@ -5,47 +7,39 @@ import (
 	"strings"
 )
 
-type (
-	rawData map[string]json.RawMessage
-	rawJMX  struct {
-		Beans []rawData
-	}
-)
-
-func (r rawJMX) isEmpty() bool {
-	return len(r.Beans) == 0
+type jmxBeans struct {
+	processName      string
+	jvm              json.RawMessage
+	rpc              json.RawMessage
+	fsNameSystem     json.RawMessage
+	fsDatasetState   json.RawMessage
+	dataNodeActivity json.RawMessage
 }
 
-func (r rawJMX) find(f func(rawData) bool) rawData {
-	for _, v := range r.Beans {
-		if f(v) {
-			return v
+// Keep the first bean of each kind, even when the daemon exposes several RPC ports.
+func selectBeans(beans []json.RawMessage) jmxBeans {
+	var selected jmxBeans
+	for _, data := range beans {
+		var header struct {
+			ModelerType string `json:"modelerType"`
+			ProcessName string `json:"tag.ProcessName"`
+		}
+		if err := json.Unmarshal(data, &header); err != nil {
+			continue
+		}
+		switch {
+		case header.ModelerType == "JvmMetrics" && selected.jvm == nil:
+			selected.jvm = data
+			selected.processName = header.ProcessName
+		case strings.HasPrefix(header.ModelerType, "RpcActivityForPort") && selected.rpc == nil:
+			selected.rpc = data
+		case header.ModelerType == "FSNamesystem" && selected.fsNameSystem == nil:
+			selected.fsNameSystem = data
+		case header.ModelerType == "FSDatasetState" && selected.fsDatasetState == nil:
+			selected.fsDatasetState = data
+		case strings.HasPrefix(header.ModelerType, "DataNodeActivity") && selected.dataNodeActivity == nil:
+			selected.dataNodeActivity = data
 		}
 	}
-	return nil
-}
-
-func (r rawJMX) findJvm() rawData {
-	f := func(data rawData) bool { return string(data["modelerType"]) == "\"JvmMetrics\"" }
-	return r.find(f)
-}
-
-func (r rawJMX) findRPCActivity() rawData {
-	f := func(data rawData) bool { return strings.HasPrefix(string(data["modelerType"]), "\"RpcActivityForPort") }
-	return r.find(f)
-}
-
-func (r rawJMX) findFSNameSystem() rawData {
-	f := func(data rawData) bool { return string(data["modelerType"]) == "\"FSNamesystem\"" }
-	return r.find(f)
-}
-
-func (r rawJMX) findFSDatasetState() rawData {
-	f := func(data rawData) bool { return string(data["modelerType"]) == "\"FSDatasetState\"" }
-	return r.find(f)
-}
-
-func (r rawJMX) findDataNodeActivity() rawData {
-	f := func(data rawData) bool { return strings.HasPrefix(string(data["modelerType"]), "\"DataNodeActivity") }
-	return r.find(f)
+	return selected
 }

@@ -213,7 +213,9 @@ modules:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        Charts appear when the node first reports the corresponding JMX metrics. If a group of metrics is missing
+        from a later response, its charts show a gap until the node reports those metrics again.
       availability:
         - DataNode
         - NameNode
@@ -240,7 +242,7 @@ modules:
               unit: ms
               chart_type: line
               dimensions:
-                - name: ms
+                - name: time
             - name: hdfs.gc_threshold
               description: Number of Times That the GC Threshold is Exceeded
               unit: events/s
