@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Exercise consumed histogram discovery through the paged C provider. */
+/* histogram_quantile over aggregated classic buckets of rate, increase and delta, inside a subquery, streamed through
+ * execute: success, a provider failure after output began, cancellation and an output error. */
 #define main retained_embedding_main
 #include "c_embedding.c"
 #undef main
@@ -7,15 +8,16 @@
 typedef struct {
     fixture source;
     netdata_promql_label_t labels[8][4];
-    uint64_t fail_cursor, failed_cursor;
-} discovery_source;
+    const uint32_t *chunks;
+    unsigned fail_after_output, failed;
+} subquery_source;
 
-static uint32_t discovery_selection(void *context, void *handle,
+static uint32_t subquery_selection(void *context, void *handle,
                                    const netdata_promql_callback_control_t *control,
                                    netdata_promql_series_open_t *out,
                                    netdata_promql_provider_diagnostics_t *diagnostics,
                                    netdata_promql_bytes_t *error) {
-    discovery_source *f = (discovery_source *)context;
+    subquery_source *f = (subquery_source *)context;
     (void)diagnostics;
     uint32_t status = checked_control(control);
     if (status != NETDATA_PROMQL_OK) return status;
@@ -30,12 +32,13 @@ static uint32_t discovery_selection(void *context, void *handle,
     return NETDATA_PROMQL_OK;
 }
 
-static uint32_t discovery_next(void *context, void *handle, int64_t until_ms,
+static uint32_t subquery_next(void *context, void *handle, int64_t until_ms,
                               const netdata_promql_callback_control_t *control,
                               netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
-    discovery_source *f = (discovery_source *)context;
-    if (f->fail_cursor && f->source.opened[3] == f->fail_cursor) {
-        f->failed_cursor = f->fail_cursor;
+    subquery_source *f = (subquery_source *)context;
+    /* The engine opens every cursor before its first output, so the fault goes on the first read after a chunk. */
+    if (f->fail_after_output && *f->chunks > 0) {
+        f->failed = 1;
         f->source.failure = 6;
     }
     return cursor_next(&f->source, handle, until_ms, control, out, error);
@@ -43,26 +46,24 @@ static uint32_t discovery_next(void *context, void *handle, int64_t until_ms,
 
 typedef struct {
     delivery output;
-    discovery_source *source;
-    uint64_t first_cursors;
+    subquery_source *source;
     uint64_t expected_bits;
-} discovery_delivery;
+} subquery_delivery;
 
-static uint32_t discovery_begin(void *context, const netdata_promql_output_header_t *header,
+static uint32_t subquery_begin(void *context, const netdata_promql_output_header_t *header,
                                const netdata_promql_callback_control_t *control,
                                netdata_promql_bytes_t *error) {
-    discovery_delivery *d = (discovery_delivery *)context;
+    subquery_delivery *d = (subquery_delivery *)context;
     assert(header->value_type == NETDATA_PROMQL_TYPE_MATRIX);
     assert(header->start_ms == 4000 && header->end_ms == 5000 && header->step_ms == 1000);
     return output_status(&d->output, 1, control, error);
 }
 
-static uint32_t discovery_chunk(void *context, const netdata_promql_chunk_t *chunk,
+static uint32_t subquery_chunk(void *context, const netdata_promql_chunk_t *chunk,
                                const netdata_promql_callback_control_t *control,
                                netdata_promql_bytes_t *error) {
-    discovery_delivery *d = (discovery_delivery *)context;
+    subquery_delivery *d = (subquery_delivery *)context;
     unsigned index = d->output.calls[1];
-    if (!index) d->first_cursors = d->source->source.opened[3];
     assert(chunk->kind == NETDATA_PROMQL_CHUNK_SERIES);
     const netdata_promql_series_chunk_t *series = &chunk->payload.series;
     assert(series->series_id == index % 2 && series->labels.len == 1 && series->points.len == 1);
@@ -74,10 +75,10 @@ static uint32_t discovery_chunk(void *context, const netdata_promql_chunk_t *chu
     return output_status(&d->output, 2, control, error);
 }
 
-static uint32_t discovery_commit(void *context, const netdata_promql_query_observations_t *observed,
+static uint32_t subquery_commit(void *context, const netdata_promql_query_observations_t *observed,
                                 const netdata_promql_callback_control_t *control,
                                 netdata_promql_bytes_t *error) {
-    discovery_delivery *d = (discovery_delivery *)context;
+    subquery_delivery *d = (subquery_delivery *)context;
     assert(d->output.calls[1] == 4 && observed->output_samples == 4);
     assert(observed->memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
     statistics_valid(&observed->statistics);
@@ -104,12 +105,11 @@ int main(void) {
             assert(length > 0 && (size_t)length < sizeof(expression));
             netdata_promql_query_t *query = compile(engine, expression);
             for (unsigned page = 0; page < 3; page++) {
-                uint64_t first_cursors = 0;
                 for (unsigned arm = 0; arm < 4; arm++) {
-                    discovery_source source;
+                    subquery_source source;
                     memset(&source, 0, sizeof(source));
                     init_fixture(&source.source, 5, pages[page]);
-                    source.fail_cursor = arm == 1 ? first_cursors + 1 : 0;
+                    source.fail_after_output = arm == 1;
                     for (unsigned row = 0; row < 8; row++) {
                         const char *names[] = {"__name__", "job", "le", "member"};
                         const char *values[] = {"m_total", row < 4 ? "a" : "b", row % 4 < 2 ? "1" : "+Inf", row % 2 ? "1" : "0"};
@@ -120,11 +120,12 @@ int main(void) {
                     }
                     netdata_promql_provider_t input = provider(&source.source);
                     input.context = &source;
-                    input.selection_next = discovery_selection;
-                    input.cursor_next = discovery_next;
-                    discovery_delivery output;
+                    input.selection_next = subquery_selection;
+                    input.cursor_next = subquery_next;
+                    subquery_delivery output;
                     memset(&output, 0, sizeof(output));
                     output.source = &source;
+                    source.chunks = &output.output.calls[1];
                     /* Equal contributors give variance buckets with zero total and a NaN quantile. */
                     output.expected_bits = (!strcmp(aggregates[aggregate], "stdvar") || !strcmp(aggregates[aggregate], "stddev"))
                         ? UINT64_C(0x7ff8000000000001) : netdata_promql_double_bits(.5);
@@ -135,9 +136,9 @@ int main(void) {
                     }
                     netdata_promql_output_t table = delivery_table(&output.output);
                     table.context = &output;
-                    table.begin = discovery_begin;
-                    table.chunk = discovery_chunk;
-                    table.commit = discovery_commit;
+                    table.begin = subquery_begin;
+                    table.chunk = subquery_chunk;
+                    table.commit = subquery_commit;
                     netdata_promql_request_t request = instant(4000);
                     request.kind = NETDATA_PROMQL_REQUEST_RANGE;
                     request.end_ms = 5000;
@@ -146,8 +147,7 @@ int main(void) {
                     uint32_t status = netdata_promql_execute(query, &input, &request, output.output.control, &table, &report);
                     const uint32_t expected[] = {NETDATA_PROMQL_OK, NETDATA_PROMQL_PROVIDER_ERROR, NETDATA_PROMQL_CANCELLED, NETDATA_PROMQL_OUTPUT_ERROR};
                     assert(status == expected[arm]);
-                    if (!arm) first_cursors = output.first_cursors;
-                    if (arm == 1) assert(source.failed_cursor == first_cursors + 1 && output.output.calls[1] > 0);
+                    if (arm == 1) assert(source.failed && output.output.calls[1] > 0);
                     assert(report && output.output.calls[0] == 1);
                     assert(output.output.calls[2] == (arm ? 0u : 1u) && output.output.calls[3] == (arm ? 1u : 0u));
                     if (arm >= 2) assert(output.output.calls[1] == 1);
@@ -156,7 +156,7 @@ int main(void) {
                     assert(observed.samples_fetched == source.source.samples_returned);
                     assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
                     released(&source.source);
-                    printf("{\"histogram_discovery\":\"pass\",\"aggregate\":\"%s\",\"function\":\"%s\",\"page\":%" PRIu64 ",\"delayed\":%u,\"arm\":%u,\"fetched\":%" PRIu64 "}\n",
+                    printf("{\"histogram_quantile_subquery\":\"pass\",\"aggregate\":\"%s\",\"function\":\"%s\",\"page\":%" PRIu64 ",\"delayed\":%u,\"arm\":%u,\"fetched\":%" PRIu64 "}\n",
                            aggregates[aggregate], functions[function], pages[page], delayed, arm, observed.samples_fetched);
                     if (output.output.control) assert(netdata_promql_control_release(output.output.control) == NETDATA_PROMQL_OK);
                     assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);

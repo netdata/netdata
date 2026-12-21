@@ -53,10 +53,7 @@ class Program:
 PROGRAMS = [
     Program("histogram_contributors", summary="histogram_contributors"),
     Program("native_group_maps", summary="native_group_maps"),
-    Program("histogram_discovery", summary="histogram_discovery",
-            broken="its provider-failure arm arms the fault on a cursor the engine no longer opens, so the query "
-                   "succeeds instead of failing",
-            symptom=assertion("status == expected[arm]")),
+    Program("histogram_quantile_subquery", summary="histogram_quantile_subquery"),
     Program("literal_rate", summary="literal_rate"),
     Program("native_endpoints", summary="native_endpoints"),
     Program("rank_completion", summary="rank_completion_embedding",
