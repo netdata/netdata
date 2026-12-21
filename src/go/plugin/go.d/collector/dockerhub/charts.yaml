@@ -6,6 +6,7 @@ groups:
   - family: pulls
     metrics: [pull_sum]
     charts:
+      # The Docker Hub badge in the repository README reads this chart ID.
       - id: pulls_sum
         context: pulls_sum
         title: Pulls Summary

@@ -70,8 +70,9 @@ func (c *Collector) Init(ctx context.Context) error {
 	if err := c.validateConfig(); err != nil {
 		return fmt.Errorf("config validation: %w", err)
 	}
+	// initTargets reports an invalid url while it builds the repository URLs from it.
 	if err := c.initTargets(); err != nil {
-		return fmt.Errorf("prepare repositories: %w", err)
+		return fmt.Errorf("config validation: %w", err)
 	}
 	client, err := web.NewHTTPClient(ctx, c.ClientConfig)
 	if err != nil {
@@ -81,6 +82,7 @@ func (c *Collector) Init(ctx context.Context) error {
 	return nil
 }
 
+// Check succeeds when at least one repository answers. It writes no metrics.
 func (c *Collector) Check(ctx context.Context) error {
 	_, err := c.fetchRepositories(ctx)
 	return err
@@ -92,7 +94,7 @@ func (c *Collector) Collect(ctx context.Context) error {
 		return err
 	}
 	c.writeMetrics(results)
-	return ctx.Err()
+	return nil
 }
 
 func (c *Collector) Cleanup(context.Context) {

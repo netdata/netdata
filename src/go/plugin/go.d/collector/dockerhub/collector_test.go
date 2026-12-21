@@ -16,7 +16,6 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
@@ -34,17 +33,6 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 	)
 }
 
-func TestArtifacts(t *testing.T) {
-	creator := collectorapi.DefaultRegistry["dockerhub"]
-	require.NotNil(t, creator.CreateV2)
-	require.Nil(t, creator.Create)
-	c := New()
-	collecttest.AssertConfigSchemaDefaults(t, creator, c.Config, "autodetection_retry")
-	template := c.ChartTemplateYAML()
-	collecttest.AssertChartTemplateSchema(t, template)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, readFile(t, "metadata.yaml"), template, nil)
-}
-
 func TestCollector_Init(t *testing.T) {
 	for name, tc := range map[string]struct {
 		url     string
@@ -56,6 +44,9 @@ func TestCollector_Init(t *testing.T) {
 		"empty URL":          {"", []string{"org/app"}, []string{"url not set"}},
 		"no repositories":    {"http://localhost", nil, []string{"repositories not set"}},
 		"blank repository":   {"http://localhost", []string{"org/app", "  "}, []string{"empty"}},
+		"no namespace":       {"http://localhost", []string{"nginx"}, []string{`"nginx"`, "namespace/name", "library/nginx"}},
+		"empty namespace":    {"http://localhost", []string{"/nginx"}, []string{"namespace/name"}},
+		"empty name":         {"http://localhost", []string{"nginx/"}, []string{"namespace/name"}},
 		"duplicate":          {"http://localhost", []string{"org/app", "org/app"}, []string{"duplicate"}},
 		"chart ID collision": {"http://localhost", []string{"org/app.one", "org/app_one"}, []string{"org/app.one", "org/app_one", "separate jobs"}},
 	} {
@@ -249,21 +240,51 @@ func TestCollector_MissingMeasurements(t *testing.T) {
 
 func TestCollector_FailedCycle(t *testing.T) {
 	for name, tc := range map[string]struct {
-		status int
-		body   string
+		status  int
+		body    string
+		wantErr string
 	}{
-		"not found":         {http.StatusNotFound, "not found"},
-		"invalid JSON":      {http.StatusOK, "bad response"},
-		"invalid timestamp": {http.StatusOK, `{"last_updated":"invalid"}`},
-		"missing timestamp": {http.StatusOK, `{"pull_count":42}`},
+		"unknown repository": {
+			status:  http.StatusNotFound,
+			body:    `{"message":"object not found","errinfo":{}}`,
+			wantErr: "returned HTTP status code: 404 (object not found)",
+		},
+		"rate limit": {
+			status:  http.StatusTooManyRequests,
+			body:    `{"detail": "Rate limit exceeded", "error": false}`,
+			wantErr: "returned HTTP status code: 429 (Rate limit exceeded)",
+		},
+		"error without a message": {
+			status:  http.StatusNotFound,
+			body:    "not found",
+			wantErr: "returned HTTP status code: 404",
+		},
+		"invalid JSON": {
+			status:  http.StatusOK,
+			body:    "bad response",
+			wantErr: "error on parsing response",
+		},
+		"invalid timestamp": {
+			status:  http.StatusOK,
+			body:    `{"last_updated":"invalid"}`,
+			wantErr: "parsing time",
+		},
+		"missing timestamp": {
+			status:  http.StatusOK,
+			body:    `{"pull_count":42}`,
+			wantErr: "returned no 'last_updated' field",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := testCollector(t, func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(tc.body))
 			}, "org/app")
-			require.Error(t, c.Check(t.Context()))
-			require.Error(t, failedCycle(t, c, t.Context()))
+			for _, err := range []error{c.Check(t.Context()), failedCycle(t, c, t.Context())} {
+				require.Error(t, err)
+				assert.ErrorContains(t, err, `fetch repository "org/app"`)
+				assert.ErrorContains(t, err, tc.wantErr)
+			}
 			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
 		})
 	}

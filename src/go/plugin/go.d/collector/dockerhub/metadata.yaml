@@ -11,7 +11,12 @@ modules:
         categories:
           - data-collection.containers-and-vms
       keywords:
+        - docker hub
         - dockerhub
+        - hub.docker.com
+        - docker
+        - docker image
+        - image pulls
       related_resources:
         integrations:
           list: []
@@ -20,14 +25,13 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          Monitor pulls, pull rates, stars, status, and time since the last update for each Docker Hub repository.
-          Use the `repository` label to compare repositories. A separate chart shows total pulls across the job.
-        method_description: |
-          The collector queries the Docker Hub API for each configured repository in parallel. It uses the cumulative
-          pull count for both the total and the rate of pulls per second.
+          Track the pulls, stars, and status of your Docker Hub repositories, and how long ago each one was last updated.
 
-          Each chart appears when its first measurement arrives. Missing values leave gaps. The total requires a
-          pull count from every repository in the same poll. If a request fails, other repositories continue to report.
+          Each repository gets its own charts: the total number of pulls and the pulls per second, the stars, the status that Docker Hub reports, and the time since the last update, such as a push of a new tag. One more chart adds up the pulls of all repositories in the job.
+        method_description: |
+          Every time Netdata collects data, it sends one request per repository to the Docker Hub API, all at the same time: `GET https://hub.docker.com/v2/repositories/namespace/name`. Docker Hub answers these requests for public repositories without a login. Netdata only reads and changes nothing on Docker Hub.
+
+          The Agent host needs HTTPS access to `hub.docker.com`, directly or through the proxy in `proxy_url`.
       supported_platforms:
         include: []
         exclude: []
@@ -39,11 +43,11 @@ modules:
           description: ""
         limits:
           description: |
-            Chart IDs treat dots and underscores alike. Put repositories such as `org/app.one` and `org/app_one`
-            in separate jobs. The collector rejects a job if two repositories produce the same chart ID.
+            - Docker Hub allows 180 API requests a minute from one IP address, shared by every job and tool that uses its API from that address. A job sends one request per repository every `update_every` seconds, so it can poll three repositories per second of `update_every`: 15 at the default of 5 seconds, 180 at 60 seconds. Above the limit, Docker Hub refuses requests for the rest of the minute, and the affected repositories show gaps.
+            - The job refuses to start when two repositories differ only in a dot and an underscore, such as `org/app.one` and `org/app_one`, because their charts would share one ID. Put them in separate jobs.
         performance_impact:
           description: |
-            Each poll sends one request per repository. Increase `update_every` to reduce the request rate.
+            Each collection sends one small HTTPS request per repository, and the Agent host does little work. The requests count against the Docker Hub API rate limit described under Limits. To send fewer, raise `update_every`.
     setup:
       prerequisites:
         list: []
@@ -57,114 +61,102 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 5
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: repositories
-              description: List of Docker Hub repositories to monitor.
+              description: Docker Hub repositories to monitor, each written as `namespace/name`, such as `netdata/netdata`.
               default_value: ""
               required: true
               group: Target
+              detailed_description: |
+                Copy the names from the addresses of the repository pages on Docker Hub: `netdata/netdata` for `https://hub.docker.com/r/netdata/netdata`. Official images, whose pages are under `https://hub.docker.com/_/`, are in the `library` namespace: `library/nginx` for `nginx`. Names are lowercase.
             - name: url
-              description: DockerHub repositories endpoint URL
+              description: URL of the Docker Hub repositories API.
               default_value: https://hub.docker.com/v2/repositories
               required: true
               group: Target
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds.
               default_value: 2
               required: false
               group: Target
 
             - name: username
-              description: Username for Basic HTTP authentication.
+              description: Username for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: Password for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
-            - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
-              default_value: ""
-              required: false
-              group: HTTP Auth
+              group: Auth
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
+              detailed_description: |
+                If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
-            - name: method
-              description: HTTP method to use.
-              default_value: "GET"
-              required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
-              required: false
-              group: Request
             - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
+              description: HTTP headers to add to every request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.
               default_value: ""
               required: false
               group: Request
             - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
-              default_value: no
-              required: false
-              group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
+              description: Treat a redirect as an error instead of following it.
               default_value: no
               required: false
               group: Request
 
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 5
+              required: false
+              group: Collection
+              detailed_description: |
+                Each repository costs one Docker Hub API request per collection. Limits shows how many repositories an interval allows.
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                A job starts when Docker Hub answers for at least one of its repositories. Set a retry if the Agent can start before it can reach Docker Hub, for example before the network is up. Without retries, a job that fails to start stays failed until you restart it.
+
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -181,28 +173,129 @@ modules:
             enabled: true
           list:
             - name: Basic
-              folding:
-                enabled: false
-              description: A basic example configuration.
+              description: One job for two repositories, one of them an official image.
               config: |
                 jobs:
                   - name: dockerhub
                     repositories:
-                      - 'user1/name1'
-                      - 'user2/name2'
-                      - 'user3/name3'
+                      - netdata/netdata
+                      - library/nginx
+            - name: Many repositories
+              description: A job that collects every 60 seconds stays within the Docker Hub rate limit with up to 180 repositories, when nothing else on the same IP address uses the Docker Hub API.
+              config: |
+                jobs:
+                  - name: dockerhub
+                    update_every: 60
+                    repositories:
+                      - netdata/netdata
+                      - library/nginx
+                      - library/redis
+                      - library/postgres
+            - name: Through a proxy
+              description: For an Agent host that reaches the internet only through an HTTP proxy.
+              config: |
+                jobs:
+                  - name: dockerhub
+                    proxy_url: http://proxy.example.com:3128
+                    repositories:
+                      - netdata/netdata
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "config validation: repository \"`name`\" is not in the namespace/name form (official images are in the library namespace, such as library/nginx)"
+            cause: |
+              The repository has no namespace, such as `nginx`. Docker Hub answers a name without a namespace with the list of repositories in that namespace, not with a repository.
+            fix: |
+              Add the namespace. Official images, whose pages are under `https://hub.docker.com/_/`, are in the `library` namespace: write `library/nginx`.
+          - error: "fetch repository \"`repository`\": GET '`url`/`repository`' returned HTTP status code: 404 (object not found)"
+            cause: |
+              Docker Hub has no repository with that name: it is misspelled, or the repository was renamed or deleted.
+            fix: |
+              Find the repository on Docker Hub and copy its name from the address of its page: `netdata/netdata` for `https://hub.docker.com/r/netdata/netdata`.
+          - error: "fetch repository \"`repository`\": GET '`url`/`repository`' returned HTTP status code: 400 (invalid namespace: \"`namespace`\" must contain only lowercase letters, numbers, '.', '_', or '-', and must not start or end with a separator)"
+            cause: |
+              The part of the name before the slash has a character that Docker Hub names cannot have, usually an uppercase letter. When the part after the slash has one too, the message goes on with `invalid repository`.
+            fix: |
+              Write the name in lowercase, as it appears in the address of the repository page on Docker Hub.
+          - error: "fetch repository \"`repository`\": GET '`url`/`repository`' returned HTTP status code: 400 (invalid repository: \"`name`\" may only contain lowercase letters, numbers, '.', '_', or '-', and must not start or end with a separator)"
+            cause: |
+              The part of the name after the slash has a character that Docker Hub names cannot have, usually an uppercase letter.
+            fix: |
+              Write the name in lowercase, as it appears in the address of the repository page on Docker Hub.
+          - error: "fetch repository \"`repository`\": GET '`url`/`repository`' returned HTTP status code: 429 (Rate limit exceeded)"
+            cause: |
+              More than 180 requests reached the Docker Hub API within a minute from the IP address of the Agent host: from this job, from other jobs, or from other tools behind the same address. Docker Hub refuses further requests for the rest of the minute.
+            fix: |
+              Raise `update_every` so that the jobs send fewer requests. A job can poll three repositories per second of `update_every`, fewer when something else on the same address uses the Docker Hub API.
+          - error: "`failed` of `total` repositories failed: `error`"
+            cause: |
+              Docker Hub did not answer for some repositories of the job. Their charts show gaps, and so does the chart of the total; the other repositories keep reporting. Netdata logs this warning at most once an hour, with the first error.
+            fix: |
+              Find the error that follows `failed:` on this page.
+          - error: "fetch repository \"`repository`\": error on HTTP request to '`url`/`repository`': Get \"`url`/`repository`\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
+            cause: |
+              Docker Hub did not answer within `timeout`: the network path is slow, or a firewall drops the requests. The same error can end with `net/http: request canceled (Client.Timeout exceeded while awaiting headers)`.
+            fix: |
+              Send the request from the Agent host, and see how long it takes:
+
+              ```bash
+              curl -sS -o /dev/null -w '%{http_code} %{time_total}\n' https://hub.docker.com/v2/repositories/netdata/netdata
+              ```
+
+              If it succeeds but slowly, increase `timeout`. If it never finishes, allow HTTPS to `hub.docker.com` in the firewall, or set `proxy_url`.
+          - error: "fetch repository \"`repository`\": error on HTTP request to '`url`/`repository`': Get \"`url`/`repository`\": dial tcp: lookup hub.docker.com on `resolver`: no such host"
+            cause: |
+              The Agent host cannot resolve `hub.docker.com`, for example on a network without access to the internet.
+            fix: |
+              Check the name on the Agent host with `getent hosts hub.docker.com`. If the host reaches the internet only through an HTTP proxy, set `proxy_url`: the proxy then resolves the name.
+          - error: "fetch repository \"`repository`\": error on HTTP request to '`url`/`repository`': Get \"`url`/`repository`\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              A proxy or firewall between the Agent host and Docker Hub inspects HTTPS traffic and presents a certificate signed by its own certificate authority, which the Agent host does not trust.
+            fix: |
+              Set `tls_ca` to the certificate of that authority. The administrators of your network can provide it.
+
+              :::caution
+
+              `tls_skip_verify: yes` also removes the error, but then Netdata accepts any server that answers in place of Docker Hub.
+
+              :::
+          - error: "create HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`).
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart the job: it does not try again by itself.
+          - error: "fetch repository \"`repository`\": '`url`/`repository`' returned no 'last_updated' field"
+            cause: |
+              The server at `url` answered with JSON that is not a Docker Hub repository: `url` points at another API.
+            fix: |
+              Remove `url` from the job to use the default, `https://hub.docker.com/v2/repositories`.
+          - error: "config validation: repositories \"`first`\" and \"`second`\" produce the same chart ID, configure them in separate jobs"
+            cause: |
+              The two names differ only in a dot and an underscore, such as `org/app.one` and `org/app_one`. Netdata writes dots in chart IDs as underscores, so both repositories would share one set of charts.
+            fix: |
+              Move one of the two repositories to another job.
+          - error: "config validation: duplicate repository \"`name`\""
+            cause: |
+              The repository is in `repositories` twice.
+            fix: |
+              Remove one of the two entries.
+          - error: "config validation: repositories not set"
+            cause: |
+              The job has no `repositories`.
+            fix: |
+              Add the repositories to monitor, each as `namespace/name`. The stock `go.d/dockerhub.conf` defines no job; see the examples above.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        Docker Hub updates pull counts in batches, so Pulls Rate shows bursts with zeros between them; read it over minutes, not seconds. Current Status is the status code that Docker Hub reports, for example `1` for an active repository, `6` for an archived one and `0` for one that is only initialized.
+
+        A repository that Docker Hub does not answer shows gaps, and so does the chart of the total, which needs the pull count of every repository.
       availability: []
       scopes:
         - name: global
-          description: The total covers all repositories in the job.
+          description: One instance per job, with the pulls of all its repositories together.
           labels: []
           metrics:
             - name: dockerhub.pulls_sum
@@ -213,10 +306,10 @@ modules:
                 - name: sum
 
         - name: repository
-          description: Each configured Docker Hub repository has its own charts.
+          description: One instance per configured repository.
           labels:
             - name: repository
-              description: Full repository name, including the namespace, for example `netdata/netdata`.
+              description: Repository as configured, `namespace/name`, for example `netdata/netdata`.
           metrics:
             - name: dockerhub.pulls
               description: Pulls

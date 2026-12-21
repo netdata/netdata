@@ -18,29 +18,47 @@ type Config struct {
 	Repositories       []string `yaml:"repositories" json:"repositories"`
 }
 
-// Mirror chartengine/identity.go. Repositories with the same chart ID would have their readings added together.
+// chartIDReplacer mirrors the label value sanitizer of the chart engine (chartengine/identity.go). Repositories with
+// the same chart ID would have their readings added together.
 var chartIDReplacer = strings.NewReplacer("\\", "_", "'", "", " ", "_", ".", "_")
 
 func (c *Collector) validateConfig() error {
 	if c.URL == "" {
 		return errors.New("url not set")
 	}
-	if len(c.Repositories) == 0 {
+	return validateRepositories(c.Repositories)
+}
+
+func validateRepositories(names []string) error {
+	if len(names) == 0 {
 		return errors.New("repositories not set")
 	}
-	seen := make(map[string]string, len(c.Repositories))
-	for _, name := range c.Repositories {
-		if strings.TrimSpace(name) == "" {
-			return errors.New("repository name is empty")
+	byChartID := make(map[string]string, len(names))
+	for _, name := range names {
+		if err := validateRepositoryName(name); err != nil {
+			return err
 		}
 		id := chartIDReplacer.Replace(name)
-		if other, ok := seen[id]; ok {
+		if other, ok := byChartID[id]; ok {
 			if other == name {
 				return fmt.Errorf("duplicate repository %q", name)
 			}
 			return fmt.Errorf("repositories %q and %q produce the same chart ID, configure them in separate jobs", other, name)
 		}
-		seen[id] = name
+		byChartID[id] = name
+	}
+	return nil
+}
+
+// validateRepositoryName rejects a name without a namespace: Docker Hub answers it with the repository list of a
+// namespace, never with a repository.
+func validateRepositoryName(name string) error {
+	if strings.TrimSpace(name) == "" {
+		return errors.New("repository name is empty")
+	}
+	namespace, repo, ok := strings.Cut(name, "/")
+	if !ok || namespace == "" || repo == "" {
+		return fmt.Errorf("repository %q is not in the namespace/name form (official images are in the library namespace, such as library/nginx)", name)
 	}
 	return nil
 }
