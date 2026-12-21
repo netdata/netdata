@@ -51,6 +51,7 @@ def fixtures():
                 },
                 "query_options": {"nil": True, "per_step": False, "lookback_ns": 0},
                 "effective_context": {"start_ms": 0, "end_ms": 0, "interval_ns": 0, "lookback_ns": 300_000_000_000},
+                "stats": {"total_queryable_samples": 0, "samples_read": 0, "peak_samples": 0},
                 "result": {
                     "id": ident,
                     "kind": "scalar",
@@ -123,6 +124,25 @@ class EvaluationCaptureMutationTests(unittest.TestCase):
         entries[0]["result"]["rows"] = []
         with self.assertRaises(ValueError):
             validate(metadata, entries, files, expected)
+
+    def test_statistics_belong_to_every_query_that_ran_and_to_no_construction_error(self):
+        metadata, entries, files, expected = fixtures()
+        for change in ("missing", "malformed", "construction"):
+            changed = deepcopy(entries)
+            if change == "missing":
+                del changed[0]["stats"]
+            elif change == "malformed":
+                changed[0]["stats"]["samples_read"] = -1
+            else:
+                changed[0]["result"] = {"id": changed[0]["request"]["id"], "kind": "error", "rows": [],
+                                        "warnings": [], "infos": [],
+                                        "error": {"phase": "construction", "type": "t", "message": "bQ=="}}
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "statistics"):
+                validate(metadata, changed, files, expected)
+        del entries[0]["stats"]
+        entries[0]["result"] = changed[0]["result"]
+        entries[0]["effective_context"] = None
+        self.assertEqual(validate(metadata, entries, files, expected)["evaluation_variants"], 2243)
 
     def test_indented_original_command_is_included(self):
         output = scratch_root()

@@ -7,11 +7,12 @@ import subprocess
 import tempfile
 from collections import Counter, defaultdict
 from copy import deepcopy
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
 from build import directory
-from compare import checked_results, compare
+from compare import STATISTICS, checked_results, compare, engine_statistics
 import layout
 from upstream_capture import oracle_packages, source_commands, validate_evaluation, verify_facade
 from upstream_inventory import REFERENCE, inventory
@@ -310,7 +311,9 @@ def check(capture, upstream, oracle, binary, *, page_size, output):
     acknowledgements = [row for row in responses if "dataset_id" in row]
     if acknowledgements != [{"dataset_id": ident} for ident in grouped]:
         raise ValueError("candidate dataset acknowledgement roster changed")
-    report, actual = qualify_outputs(entries, [row for row in responses if "dataset_id" not in row])
+    outcomes = [row for row in responses if "dataset_id" not in row]
+    report, actual = qualify_outputs(entries, outcomes)
+    report["statistics"], report["statistics_differences"] = statistics_verdict(entries, outcomes, report)
     if verify_facade(upstream, capture / "reference") != hashes:
         raise ValueError("reference source changed during expression qualification")
     report.update(page_size=page_size, counts=counts, binary_sha256=digest(binary),
@@ -326,10 +329,45 @@ def check(capture, upstream, oracle, binary, *, page_size, output):
     reasons = Counter(
         base64.b64decode(reason).decode("utf-8", errors="backslashreplace") for reason in report["open"].values()
     )
+    differences = report["statistics_differences"]
     summary = {key: report[key] for key in ["required", "completed", "passed", "failed"]} | {
         "open": len(report["open"]), "open_reasons": dict(reasons),
-        "bitwise_differences": len(report["bitwise_differences"])}
+        "bitwise_differences": len(report["bitwise_differences"]), "statistics": report["statistics"],
+        "statistics_differences": differences[:10]}
     # An open (unsupported) case fails like a semantic difference.
-    return Verdict.from_report(report, [*report["semantic_failures"], *report["open"]],
-                               [difference["id"] for difference in report["bitwise_differences"]],
-                               cases=report["required"], evidence=task, summary=summary)
+    verdict = Verdict.from_report(report, [*report["semantic_failures"], *report["open"]],
+                                  [difference["id"] for difference in report["bitwise_differences"]],
+                                  cases=report["required"], evidence=task, summary=summary)
+    # This group records no known difference: a different total fails its case as a different answer does.
+    return replace(verdict, failing=verdict.failing + tuple(difference["id"] for difference in differences))
+
+
+def statistics_verdict(entries, outcomes, report):
+    """Compare the total queryable samples of the passing successful answers with Prometheus's, as the case lists do.
+
+    The group has no storage faults and no case of class R. Returns the counts and the cases whose total differs (a
+    case with figures on one side only differs too). Every helper answer of a query that ran must hold statistics.
+    """
+    engine = {outcome["id"]: engine_statistics(outcome) for outcome in outcomes}
+    summary = {"compared": 0, "equal": dict.fromkeys(STATISTICS, 0), "not_compared": {"answer": 0, "error": 0}}
+    differences = []
+    for entry in entries:
+        ident = entry["request"]["id"]
+        if ident in report["semantic_failures"] or ident in report["open"]:
+            summary["not_compared"]["answer"] += 1
+            continue
+        if entry["result"]["kind"] == "error":
+            # A passing answer is the same error on both sides; each engine counts until it stops.
+            summary["not_compared"]["error"] += 1
+            continue
+        summary["compared"] += 1
+        expected = tuple(entry["stats"][figure] for figure in STATISTICS)
+        actual = engine[ident]
+        if actual is not None:
+            for figure, mine, theirs in zip(STATISTICS, actual, expected):
+                summary["equal"][figure] += mine == theirs
+        if actual is None or actual[0] != expected[0]:
+            differences.append({"id": ident, "prometheus": expected, "engine": actual})
+    if not summary["compared"]:
+        raise ValueError(f"upstream_evaluation compares the statistics of no case: {summary['not_compared']}")
+    return summary, differences

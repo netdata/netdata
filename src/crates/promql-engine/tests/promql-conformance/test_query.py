@@ -2,7 +2,7 @@
 import unittest
 from copy import deepcopy
 
-from query import dataset_hex, qualify_outputs, request_hex, result_base64
+from query import dataset_hex, qualify_outputs, request_hex, result_base64, statistics_verdict
 
 
 def fixture(ident="constant", value="3ff0000000000000"):
@@ -97,3 +97,52 @@ class QueryDispositionTests(unittest.TestCase):
             data["series"][0]["points"][0][kind]["negative_spans"][0]["Offset"] = 1
             with self.assertRaises(ValueError):
                 dataset_hex(data)
+
+
+def figures(total, read=1, peak=1):
+    return {"total_queryable_samples": total, "samples_read": read, "peak_samples": peak}
+
+
+class StatisticsTests(unittest.TestCase):
+    """The upstream evaluation compares the total of passing successful answers, as the case lists do."""
+
+    def setUp(self):
+        self.entries, self.outcomes = [], []
+        for ident in "abcd":
+            entry, outcome = fixture(ident)
+            entry["stats"] = figures(3)
+            outcome["observations"] = {"statistics": figures(3)}
+            self.entries.append(entry)
+            self.outcomes.append(outcome)
+
+    def verdict(self):
+        report, _ = qualify_outputs(self.entries, self.outcomes)
+        return statistics_verdict(self.entries, self.outcomes, report)
+
+    def test_equal_totals_pass_and_differences_are_listed(self):
+        self.outcomes[1]["observations"]["statistics"] = figures(4, 9, 9)
+        summary, differences = self.verdict()
+        self.assertEqual(summary["compared"], 4)
+        self.assertEqual(summary["equal"], {"total_queryable_samples": 3, "samples_read": 3, "peak_samples": 3})
+        self.assertEqual(differences, [{"id": "b", "prometheus": (3, 1, 1), "engine": (4, 9, 9)}])
+
+    def test_failing_and_error_answers_are_not_compared(self):
+        self.outcomes[0]["result"]["rows"][0]["points"][0]["float"] = "4000000000000000"
+        self.outcomes[0]["observations"]["statistics"] = figures(99)
+        for side in (self.entries[1]["result"], self.outcomes[1]["result"]):
+            side.update(kind="error", rows=[], error={"phase": "execution", "type": "t", "message": "bQ=="})
+        self.outcomes[1]["result"]["error"]["message"] = b"m".hex()
+        self.outcomes[1]["observations"]["statistics"] = figures(99)
+        summary, differences = self.verdict()
+        self.assertEqual((summary["compared"], summary["not_compared"], differences),
+                         (2, {"answer": 1, "error": 1}, []))
+
+    def test_a_helper_without_statistics_and_a_list_that_compares_nothing_are_refused(self):
+        del self.outcomes[2]["observations"]["statistics"]
+        with self.assertRaisesRegex(ValueError, "c: the query helper prints no sample statistics"):
+            self.verdict()
+        self.setUp()
+        for outcome in self.outcomes:
+            outcome["result"]["rows"][0]["points"][0]["float"] = "4000000000000000"
+        with self.assertRaisesRegex(ValueError, "compares the statistics of no case"):
+            self.verdict()

@@ -7,7 +7,7 @@ import shutil
 import tempfile
 
 from build import directory, oracle_environment, run
-from compare import checked_results
+from compare import checked_results, checked_statistics
 import layout
 from upstream_inventory import inventory
 
@@ -158,6 +158,11 @@ def validate_variant(entry, ordinal):
             or request["lookback_ms"] != 300000 or request["subquery_step_ms"] != 60000):
         raise ValueError("effective query options changed")
     context = entry.get("effective_context")
+    # Prometheus counts the samples of every query that ran; a construction error has no statistics.
+    if (result.get("error", {}).get("phase") == "construction") == ("stats" in entry):
+        raise ValueError("sample statistics belong to every query that ran and to no construction error")
+    if "stats" in entry:
+        checked_statistics(entry["stats"])
     if result.get("error", {}).get("phase") != "construction":
         expected_context = {"start_ms": request["time_ms"], "end_ms": request["time_ms"],
                             "interval_ns": 0, "lookback_ns": 300_000_000_000}

@@ -354,6 +354,37 @@ def difference(expected, actual, ordered=False, exact_numeric=False):
     return failures, bit_differences
 
 
+# The sample statistics of a query, as the oracle, the evaluation capture and the query helper print them.
+STATISTICS = ("total_queryable_samples", "samples_read", "peak_samples")
+
+
+def checked_statistics(value):
+    """The sample statistics (total, read, peak) of an answer: three non-negative integers."""
+    if (type(value) is not dict or value.keys() != set(STATISTICS)
+            or any(type(value[key]) is not int or value[key] < 0 for key in STATISTICS)):
+        raise ValueError("the sample statistics are malformed")
+    return tuple(value[key] for key in STATISTICS)
+
+
+def engine_statistics(outcome):
+    """The engine's sample statistics (total, read, peak) in a query helper answer; None for a query that never ran.
+
+    A query ran when its answer is a success, "unsupported" or an execution error, or when the answer has
+    observations (a construction error found while the query ran). Its answer must hold the statistics. A parse
+    error and a range query of a type that cannot run stop before the query runs: their answers have no observations.
+    """
+    result = outcome.get("result") or {}
+    ran = ("observations" in outcome or "unsupported" in outcome or result.get("kind") != "error"
+           or (result.get("error") or {}).get("phase") == "execution")
+    if not ran:
+        return None
+    if type(outcome.get("observations")) is not dict or "statistics" not in outcome["observations"]:
+        raise ValueError(f"{outcome.get('id')}: the query helper prints no sample statistics "
+                         "(observations.statistics) for a query that ran: it is older than this harness; build it "
+                         "again or give a newer one with --promql-helpers")
+    return checked_statistics(outcome["observations"]["statistics"])
+
+
 def checked_by_id(document):
     """The results of a document checked_results has already accepted, by id, without checking them again."""
     return {result["id"]: result for result in document["results"]}

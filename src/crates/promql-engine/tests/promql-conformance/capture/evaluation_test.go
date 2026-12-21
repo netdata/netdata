@@ -67,6 +67,16 @@ type captureEntry struct {
 	AssertionScope string          `json:"original_assertion_scope"`
 	Result         wire.Result     `json:"result"`
 	ReplayExact    bool            `json:"fixture_replay_exact"`
+	// Prometheus's sample statistics of the replay, which reads the dataset the engine gets; absent when the
+	// query did not construct.
+	Stats *captureStats `json:"stats,omitempty"`
+}
+
+// captureStats has the field names of the oracle's --cases statistics.
+type captureStats struct {
+	TotalQueryableSamples int64 `json:"total_queryable_samples"`
+	SamplesRead           int64 `json:"samples_read"`
+	PeakSamples           int   `json:"peak_samples"`
 }
 
 type captureEngine struct {
@@ -262,6 +272,9 @@ func (c *captureEngine) record(ctx context.Context, entry *captureEntry, opts pr
 		expected = wire.Result{ID: request.ID, Kind: "error", Rows: []wire.Series{}, Warnings: [][]byte{}, Infos: [][]byte{}, Error: codec.Error("construction", err)}
 	} else {
 		expected = codec.Result(request.ID, query, replay.Exec(ctx))
+		if s := replay.Stats(); s != nil && s.Samples != nil {
+			entry.Stats = &captureStats{s.Samples.TotalSamples, s.Samples.SamplesRead, s.Samples.PeakSamples}
+		}
 		replay.Close()
 	}
 	entry.ReplayExact = reflect.DeepEqual(captureCanonical(entry.Result, entry.Command.Ordered), captureCanonical(expected, entry.Command.Ordered))

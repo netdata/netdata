@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 
 from build import directory
-from compare import checked_results
+from compare import STATISTICS, checked_results, checked_statistics
 from histogram_reference import COMMIT, MODULE, input_ledger
 from upstream_capture import verify_facade
 
@@ -32,7 +32,6 @@ CASES_PROFILE = PROFILE | {"schema_version": 4}
 # An answer row of the --cases output: the echoed request and its result, and Prometheus's sample statistics of a
 # query that ran (every answer but a construction error).
 ANSWER_FIELDS = {"request", "result"}
-STATISTICS = ("total_queryable_samples", "samples_read", "peak_samples")
 # An answer of the former one-document format, which stored files keep, also has the query's syntax trees and the
 # evaluation header. Nothing compares them; only their types are checked.
 STORED_SYNTAX_TREES = ("raw_ast", "prepared_ast", "executed_ast")
@@ -123,14 +122,6 @@ def _lines(stream):
         if type(row) is not dict:
             raise ValueError("a row of the oracle's JSON Lines is not a JSON object")
         yield row
-
-
-def checked_statistics(value):
-    """The sample statistics (total, read, peak) of an answer row: three non-negative integers."""
-    if (type(value) is not dict or value.keys() != set(STATISTICS)
-            or any(type(value[key]) is not int or value[key] < 0 for key in STATISTICS)):
-        raise ValueError("the oracle's sample statistics are malformed")
-    return tuple(value[key] for key in STATISTICS)
 
 
 def _constructed(result):

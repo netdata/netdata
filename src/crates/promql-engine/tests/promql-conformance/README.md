@@ -355,8 +355,10 @@ Each test group has a check, which states what it compares. The query comparison
 
 ### Sample statistics
 
-Each case list also compares the sample statistics of the engine with those of Prometheus. The oracle gives the
-statistics of Prometheus (`stats` in its answer lines). The query helper gives the statistics of the engine
+Each case list and the test group `upstream_evaluation` also compare the sample statistics of the engine with those
+of Prometheus. For a case list, the oracle gives the statistics of Prometheus (`stats` in its answer lines). For
+`upstream_evaluation`, the capture gives them (`stats` in the lines of `evaluation.jsonl`): Prometheus runs each
+query again on the same dataset that the engine gets. The query helper gives the statistics of the engine
 (`observations.statistics` in its answer lines). There are three numbers:
 
 | Number | Prometheus | Engine | Part of the verdict |
@@ -379,7 +381,7 @@ helper. When the answer passes, both have the same error. The run does not compa
 because each engine counts the samples until it stops, and the two engines stop at different points. The Agent
 also gives statistics only with a successful answer: an error response of its PromQL API has no `stats`.
 
-This applies at each page size.
+This applies at each page size. `upstream_evaluation` has no storage faults and no case of class `R`.
 
 Each answer of a query that ran must have its statistics, also when the run does not compare them. A query ran
 when its answer is a success, "unsupported" or an execution error. In the answers of the oracle, a construction
@@ -389,9 +391,10 @@ error has no `stats`. In the answers of the query helper, a parse error and a ra
 helper program or the oracle is older than the harness.
 
 A test fails when the total of a compared case is not equal and `known_differences.json` does not record the case
-for its statistics. A test also fails when a recorded case is now equal.
+for its statistics. A test also fails when a recorded case is now equal. `known_differences.json` has no record for
+`upstream_evaluation`: a different total fails its case, as a different answer does.
 
-A case list must compare at least one case at each page size. When it can compare none, its row in `ROWS` gives
+A case list and `upstream_evaluation` must compare at least one case at each page size. When it can compare none, its row in `ROWS` gives
 the reason in `statistics_exempt`. A test fails when a list without this reason compares no case, and when a list
 with this reason compares cases. `logical_bucket` is the only row with a reason: each of its cases is an error
 answer.
@@ -593,8 +596,8 @@ The dataset name, here `dataset-3`, is the name of the dataset line in the `inpu
 A failing test group gives the same command. Its evidence directory holds the files of its check.
 
 Each test of a test group or case list writes the counts `cases`, `failing` and `bit_differences` to its JUnit
-properties. A case list also writes `statistics_compared`, and `total_equal`, `read_equal` and `peak_equal`: the
-number of compared cases where each number of its sample statistics is equal. Add `--junitxml FILE` to keep them.
+properties. A case list and `upstream_evaluation` also write `statistics_compared`, and `total_equal`, `read_equal`
+and `peak_equal`: the number of compared cases where each number of its sample statistics is equal. Add `--junitxml FILE` to keep them.
 
 ## Files
 

@@ -32,7 +32,7 @@ from typing import Callable
 
 import case_capture
 from build import directory
-from compare import checked_results
+from compare import checked_results, engine_statistics
 import layout
 from query import checked_candidate_ids, dataset_hex, qualify_outputs, request_hex
 
@@ -612,25 +612,6 @@ def decide(row, judge, recheck, stored, outcomes, recorded):
     new, fixed = (failing - varies) - expected_failing, expected_failing - (failing - varies)
     varying = recheck.varying(sorted(new | fixed), judge, outcomes) if new or fixed else set()
     return failing, report, new - varying, fixed - varying, varying
-
-
-def engine_statistics(outcome):
-    """The engine's sample statistics (total, read, peak) in a query helper answer; None for a query that never ran.
-
-    A query ran when its answer is a success, "unsupported" or an execution error, or when the answer has
-    observations (a construction error found while the query ran). Its answer must hold the statistics. A parse
-    error and a range query of a type that cannot run stop before the query runs: their answers have no observations.
-    """
-    result = outcome.get("result") or {}
-    ran = ("observations" in outcome or "unsupported" in outcome or result.get("kind") != "error"
-           or (result.get("error") or {}).get("phase") == "execution")
-    if not ran:
-        return None
-    if type(outcome.get("observations")) is not dict or "statistics" not in outcome["observations"]:
-        raise ValueError(f"{outcome.get('id')}: the query helper prints no sample statistics "
-                         "(observations.statistics) for a query that ran: it is older than this harness; build it "
-                         "again or give a newer one with --promql-helpers")
-    return case_capture.checked_statistics(outcome["observations"]["statistics"])
 
 
 def statistics_verdict(row, rows, answers, prometheus, outcomes, failing, varying, recorded, recorded_statistics):

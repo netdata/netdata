@@ -335,6 +335,10 @@ def run_group(toolbox, group, tmp_path, properties, page_size=None):
         pytest.fail(f"{problem}\n{rerun_hint(group, page_size, options)}", pytrace=False)
     properties.extend((("cases", verdict.cases), ("failing", len(verdict.failing)),
                        ("bit_differences", len(verdict.bits))))
+    if "statistics" in verdict.summary:
+        statistics = verdict.summary["statistics"]
+        properties.extend((("statistics_compared", statistics["compared"]),
+                           *((EQUAL_PROPERTIES[figure], count) for figure, count in statistics["equal"].items())))
     if group.cases is not None and verdict.cases != group.cases:
         where = group.name if page_size is None else f"{group.name} at page size {page_size}"
         pytest.fail(f"{where}: expected {group.cases} {group.unit}, compared {verdict.cases}\n"
