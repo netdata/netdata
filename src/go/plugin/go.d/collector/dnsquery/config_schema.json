@@ -217,7 +217,7 @@
       "ui:help": "With `tcp-tls`, also set `port`, usually to 853. The certificate of each server must be valid for its IP address or host name as written in `servers`, and signed by an authority that the Netdata host trusts."
     },
     "timeout": {
-      "ui:help": "Applies to each query. A query without an answer in time counts as a network error. Accepts decimals, for example `1.5`."
+      "ui:help": "Applies separately to connecting and to waiting for the answer. A query without an answer in time counts as a network error. Accepts decimals, for example `1.5`."
     },
     "domains": {
       "ui:listFlavour": "list",

@@ -31,69 +31,85 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 
 func TestCollector_Init(t *testing.T) {
 	for name, tc := range map[string]struct {
-		configure func(*Collector)
-		wantTypes []string
-		wantErr   bool
+		configure   func(*Collector)
+		wantTypes   []string
+		wantNetwork string
+		wantErr     string
 	}{
 		"default settings with a target": {
-			wantTypes: []string{"A"},
+			wantTypes:   []string{"A"},
+			wantNetwork: "udp",
 		},
 		"deprecated record type adds a type": {
-			configure: func(c *Collector) { c.RecordType = "MX" },
-			wantTypes: []string{"A", "MX"},
+			configure:   func(c *Collector) { c.RecordType = "MX" },
+			wantTypes:   []string{"A", "MX"},
+			wantNetwork: "udp",
 		},
 		"deprecated record type already listed": {
-			configure: func(c *Collector) { c.RecordType = "A" },
-			wantTypes: []string{"A"},
+			configure:   func(c *Collector) { c.RecordType = "A" },
+			wantTypes:   []string{"A"},
+			wantNetwork: "udp",
 		},
 		"deprecated record type alone": {
 			configure: func(c *Collector) {
 				c.RecordType = "MX"
 				c.RecordTypes = nil
 			},
-			wantTypes: []string{"MX"},
+			wantTypes:   []string{"MX"},
+			wantNetwork: "udp",
 		},
 		"empty network means udp": {
-			configure: func(c *Collector) { c.Network = "" },
-			wantTypes: []string{"A"},
+			configure:   func(c *Collector) { c.Network = "" },
+			wantTypes:   []string{"A"},
+			wantNetwork: "udp",
+		},
+		"tcp network": {
+			configure:   func(c *Collector) { c.Network = "tcp" },
+			wantTypes:   []string{"A"},
+			wantNetwork: "tcp",
 		},
 		"missing domains": {
 			configure: func(c *Collector) { c.Domains = nil },
-			wantErr:   true,
+			wantErr:   "config validation: no domains specified",
 		},
 		"invalid network": {
 			configure: func(c *Collector) { c.Network = "gcp" },
-			wantErr:   true,
+			wantErr:   `config validation: network: must be "udp", "tcp" or "tcp-tls", got "gcp"`,
 		},
 		"missing record types": {
 			configure: func(c *Collector) { c.RecordTypes = nil },
-			wantErr:   true,
+			wantErr:   "config validation: no record types specified",
 		},
 		"unknown record type": {
 			configure: func(c *Collector) { c.RecordTypes = []string{"B"} },
-			wantErr:   true,
+			wantErr:   `config validation: unknown record type "B"`,
 		},
 		"duplicate record types": {
 			configure: func(c *Collector) { c.RecordTypes = []string{"MX", "MX"} },
-			wantErr:   true,
+			wantErr:   `config validation: record type "MX" is listed twice`,
 		},
 		"duplicate servers": {
 			configure: func(c *Collector) { c.Servers = []string{"ns", "ns"} },
-			wantErr:   true,
+			wantErr:   `config validation: server "ns" is listed twice`,
 		},
 		"servers sharing charts": {
 			configure: func(c *Collector) { c.Servers = []string{"ns.example", "ns_example"} },
-			wantErr:   true,
+			wantErr:   `config validation: servers "ns.example" and "ns_example" would share the same charts`,
 		},
 		"whitespace in server": {
 			configure: func(c *Collector) { c.Servers = []string{"ns example"} },
-			wantErr:   true,
+			wantErr:   `config validation: server "ns example" contains whitespace`,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := New()
 			c.Domains = []string{"example.org"}
 			c.Servers = []string{"192.0.2.1"}
+			var network string
+			c.newDNSClient = func(clientNetwork string, _ time.Duration) dnsClient {
+				network = clientNetwork
+				return &dns.Client{}
+			}
 			if tc.configure != nil {
 				tc.configure(c)
 			}
@@ -101,8 +117,8 @@ func TestCollector_Init(t *testing.T) {
 			err := c.Init(t.Context())
 			defer c.Cleanup(t.Context())
 
-			if tc.wantErr {
-				assert.Error(t, err)
+			if tc.wantErr != "" {
+				assert.EqualError(t, err, tc.wantErr)
 				return
 			}
 			require.NoError(t, err)
@@ -111,6 +127,7 @@ func TestCollector_Init(t *testing.T) {
 				types = append(types, q.recordType)
 			}
 			assert.Equal(t, tc.wantTypes, types)
+			assert.Equal(t, tc.wantNetwork, network)
 		})
 	}
 }

@@ -197,8 +197,12 @@ modules:
             fix: Put one of them in another job.
           - error: "init servers: open /etc/resolv.conf: no such file or directory"
             when: The job has no `servers`.
-            cause: The Netdata host has no `/etc/resolv.conf`, or Netdata runs in a container without one.
+            cause: The Netdata host has no `/etc/resolv.conf`.
             fix: List the DNS servers in `servers`.
+          - error: "init servers: open /run/systemd/resolve/resolv.conf: no such file or directory"
+            when: The job has no `servers`, and `/etc/resolv.conf` lists only `127.0.0.53`.
+            cause: The list of upstream servers of systemd-resolved is missing, for example in a container that shares the `/etc/resolv.conf` of the host but not `/run/systemd/resolve`.
+            fix: List the DNS servers in `servers`, for example `127.0.0.53` to query systemd-resolved itself.
           - error: "init servers: no nameservers in `file`"
             when: The job has no `servers`.
             cause: The file, `/etc/resolv.conf` or `/run/systemd/resolve/resolv.conf`, has no `nameserver` line with a valid IP address. systemd-resolved lists no upstream servers when it has none for any link.
@@ -245,7 +249,7 @@ modules:
             cause: The certificate of the server does not name the address or host name written in `servers`.
             fix: Write the server in `servers` as one of the names that its certificate lists.
           - error: "query `domain` `type` at `host:port`: dial udp: lookup `host` on `resolver`: no such host"
-            when: In debug mode, for a server written as a host name.
+            when: In debug mode, for a server written as a host name. With `tcp` or `tcp-tls`, the line reads `dial tcp`.
             cause: The Netdata host cannot look up the host name in `servers`.
             fix: Correct the host name, or use the IP address of the server.
           - error: The status chart shows `dns_error`
