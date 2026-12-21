@@ -15,9 +15,11 @@ modules:
         - dhcp
       related_resources:
         integrations:
-          list: []
+          list:
+            - plugin_name: go.d.plugin
+              module_name: dnsmasq
       info_provided_to_referring_integrations:
-        description: ""
+        description: Collects the DHCP lease counts and address range utilization of dnsmasq from its leases file and configuration.
     overview:
       data_collection:
         metrics_description: |
