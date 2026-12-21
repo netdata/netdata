@@ -20770,10 +20770,12 @@ fn direct_subquery_keeps_one_raw_page_as_series_cardinality_grows() {
                     (metrics * size_of::<crate::testing::test_storage::GeneratedVector<'static>>())
                         as u64,
                 );
-                assert!(
-                    memory[MemoryKind::SharedCacheReference as usize].peak
-                        <= (metrics * page_size * size_of::<crate::testing::samples::Sample>())
-                            as u64,
+                // The reader samples the provider's resources after `release(t + 1)`. A one-sample page is
+                // trimmed by that release; a larger one still holds later samples and stays pinned.
+                let pinned = if page_size == 1 { 0 } else { page_size };
+                assert_eq!(
+                    memory[MemoryKind::SharedCacheReference as usize].peak,
+                    (metrics * pinned * size_of::<crate::testing::samples::Sample>()) as u64,
                 );
                 provider.assert_closed();
                 drop((report, query, sink));

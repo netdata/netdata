@@ -546,12 +546,10 @@ pub(crate) struct GeneratedSeries {
     /// A replay of the vector that starts at this bound fails.
     #[cfg(test)]
     pub fail_window_ms: Option<i64>,
-    /// The n-th replay of a vector (from 1) cancels the control it is given.
-    #[cfg(test)]
-    pub cancel_replay: Option<usize>,
     pub failure_message: Option<&'static [u8]>,
     pub fail_open: bool,
-    /// Terminal next fails after the opening interval has been consumed.
+    /// Terminal next fails after the opening interval has been consumed. This is the fault of the read that
+    /// finds the end of the data inside a pinned page: that read acquires no page, so `fail_page` cannot reach it.
     pub fail_terminal: bool,
 }
 
@@ -570,8 +568,6 @@ impl GeneratedSeries {
             fail_acquisition: None,
             #[cfg(test)]
             fail_window_ms: None,
-            #[cfg(test)]
-            cancel_replay: None,
             failure_message: None,
             fail_open: false,
             fail_terminal: false,
@@ -627,8 +623,6 @@ pub(crate) struct GeneratedVector<'a> {
     acquisitions: usize,
     #[cfg(test)]
     acquisition: usize,
-    #[cfg(test)]
-    replays: usize,
 }
 
 impl GeneratedVector<'_> {
@@ -684,6 +678,7 @@ impl GeneratedVector<'_> {
 
     /// Finding that no point follows within the opening bounds is a provider read too: it counts and fails
     /// as a page read at the forward position would. The position past the data is the page after the last.
+    /// A pinned page is not read again: the Agent's provider reuses a retained page that covers the position.
     fn probe_end(&self) -> Result<(), StorageError> {
         let (count, page_size) = (self.source.count, self.source.page_size);
         let page = if self.forward < count {
@@ -691,6 +686,9 @@ impl GeneratedVector<'_> {
         } else {
             count.div_ceil(page_size)
         };
+        if self.pins.contains(&page) {
+            return Ok(());
+        }
         self.source
             .counters
             .next_calls
@@ -815,14 +813,7 @@ impl GeneratedVector<'_> {
         Ok(())
     }
 
-    fn window_impl(&mut self, first_ms: i64, control: &Control) -> Result<(), StorageError> {
-        #[cfg(test)]
-        {
-            self.replays += 1;
-            if self.source.cancel_replay == Some(self.replays) {
-                control.cancellation.cancel();
-            }
-        }
+    fn window_impl(&mut self, first_ms: i64) -> Result<(), StorageError> {
         #[cfg(test)]
         if self.source.fail_window_ms == Some(first_ms) {
             return Err(StorageError::Provider(
@@ -923,8 +914,8 @@ impl VectorCursor for GeneratedVector<'_> {
         self.release_impl(from_ms, control, &mut charge)
     }
 
-    fn window(&mut self, first_ms: i64, control: &Control) -> Result<(), StorageError> {
-        self.window_impl(first_ms, control)
+    fn window(&mut self, first_ms: i64, _: &Control) -> Result<(), StorageError> {
+        self.window_impl(first_ms)
     }
 
     fn window_next(
@@ -996,8 +987,6 @@ impl Series for GeneratedSeries {
             acquisitions: 0,
             #[cfg(test)]
             acquisition,
-            #[cfg(test)]
-            replays: 0,
         };
         // The landing reads the generator: a generator that panics does so with the cursor open.
         let start = self.landing(0, bounds.start_ms);

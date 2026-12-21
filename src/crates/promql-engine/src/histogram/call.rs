@@ -1945,6 +1945,132 @@ mod tests {
         account.snapshot().assert_memory_released();
     }
 
+    /// Drive a classic `histogram_quantile` through its count replay, answering each count request. `replay`
+    /// gets the work range (exclusive start, inclusive end) of each step call that continues the count replay
+    /// to its next count request.
+    fn classic_quantile(
+        plan: &Plan,
+        control: &Control,
+        account: &QueryAccounting,
+        replay: &mut Vec<(u64, u64)>,
+    ) -> Result<f64, EvaluationError> {
+        let cache = current_cache(account);
+        let mut step = distribution_step(plan, account);
+        for row in 0..2 {
+            step.active.push(Active {
+                row,
+                kind: 1,
+                skip: false,
+            });
+        }
+        let mut value = None;
+        loop {
+            let preparation = Preparation { cache: &cache };
+            let replaying = matches!(
+                step.phase,
+                Phase::Classic(_)
+                    | Phase::Count {
+                        mutating: false,
+                        ..
+                    }
+            );
+            let before = account.snapshot().work;
+            let action = step.advance(distribution_options(), preparation, b"", control, account);
+            if replaying && matches!(action, Ok(Action::Child { .. })) {
+                replay.push((before, account.snapshot().work));
+            }
+            match action? {
+                Action::Child {
+                    ordinal: Some(&ordinal),
+                    ..
+                } => {
+                    let sample = EvaluatedSample {
+                        ordinal,
+                        labels: crate::model::sample_labels::SampleLabels::Borrowed(
+                            &plan.rows[ordinal].labels,
+                        ),
+                        value: OwnedValue::Float([1.0, 2.0][ordinal]),
+                        float_samples: Some(crate::base::statistics::OwnedSamples::new(account, 1)),
+                        source_time_ms: 2000,
+                        source_start_time_ms: 0,
+                        drop_name: false,
+                    };
+                    step.receive(sample, control, account)?;
+                }
+                Action::Child { ordinal: None, .. } => panic!("no scalar or vector child here"),
+                Action::Sample(sample) => {
+                    let OwnedValue::Float(result) = sample.value else {
+                        panic!("classic quantile is a float");
+                    };
+                    value = Some(result);
+                }
+                Action::Done(_) => return Ok(value.expect("one classic sample")),
+            }
+        }
+    }
+
+    #[test]
+    fn classic_count_replay_stops_at_the_first_poll_after_a_cancellation() {
+        let engine = EngineAccounting::default();
+        let account = engine.query();
+        let control = Control::default();
+        let mut rows = AccountedVec::new(&account, MemoryKind::Workspace);
+        for bound in [b"1".as_slice(), b"+Inf"] {
+            row(&mut rows, 1, &[(b"a", b"same"), (b"le", bound)], &account);
+        }
+        let plan = Plan::new(rows, &control, &account).unwrap();
+        let query = engine.query();
+        let mut replay = Vec::new();
+        let total = {
+            let before = query.snapshot().work;
+            // Half of the two observations fall in the bucket that ends at 1.
+            assert_eq!(
+                classic_quantile(&plan, &control, &query, &mut replay).unwrap(),
+                1.0
+            );
+            for range in &mut replay {
+                *range = (range.0 - before, range.1 - before);
+            }
+            query.snapshot().work - before
+        };
+        query.snapshot().assert_memory_released();
+        let mut cancelled = 0;
+        for budget in 1..total {
+            // The work units charged while the step continues the count replay to a count request; other units
+            // can be followed by work that does not poll (a received count's label comparison, the emission).
+            if !replay
+                .iter()
+                .any(|&(start, end)| start < budget && budget <= end)
+            {
+                continue;
+            }
+            let query = engine.query();
+            let control = Control::default();
+            let before = query.snapshot().work;
+            let outcome = crate::testing::test_storage::interrupt_after_work(
+                &query,
+                &control,
+                budget,
+                || classic_quantile(&plan, &control, &query, &mut Vec::new()),
+            );
+            // Each replay unit is charged right after a poll, so the cancellation it raises ends the step at
+            // the next poll, before any further work.
+            assert!(
+                matches!(
+                    outcome,
+                    Err(EvaluationError::Interrupted(Interrupted::Cancelled))
+                ),
+                "budget={budget}: {outcome:?}"
+            );
+            assert_eq!(query.snapshot().work - before, budget, "budget={budget}");
+            cancelled += 1;
+            query.snapshot().assert_memory_released();
+        }
+        assert!(cancelled > 0);
+        drop(plan);
+        account.snapshot().assert_memory_released();
+    }
+
     #[test]
     fn active_distribution_grouping_work_avoids_all_pairs() {
         let mut measured = Vec::new();

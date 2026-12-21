@@ -14751,10 +14751,13 @@ mod selection_tests {
     #[test]
     fn fixed_clock_faults_follow_the_lookup_and_the_original_storage_bounds() {
         let control = Control::default();
-        for (reference, fail_page, succeeds) in [
-            ("3", 1, true),
-            ("4 offset 1s", 1, false),
-            ("4 offset -8s", 0, false),
+        // The single page stays pinned, so the read past 3s that the lookup at 4s offset 1s makes finds the end
+        // of the data without a page acquisition: its fault is the terminal one. The exact hit at 3 makes no
+        // terminal read, so the same fault leaves it untouched.
+        for (reference, fail_page, fail_terminal, succeeds) in [
+            ("3", 1, true, true),
+            ("4 offset 1s", 1, true, false),
+            ("4 offset -8s", 0, false, false),
         ] {
             let query = Engine::default()
                 .compile(
@@ -14768,6 +14771,7 @@ mod selection_tests {
                 .unwrap();
             let mut provider = FixtureProvider::new(16, 16, 1);
             provider.series[0].source.fail_page = Some(fail_page);
+            provider.series[0].source.fail_terminal = fail_terminal;
             let mut sink = Sink::default();
             let report = query.execute_reported(
                 &provider,
