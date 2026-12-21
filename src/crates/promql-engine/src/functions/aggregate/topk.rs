@@ -466,13 +466,12 @@ impl<'a> Step<'a> {
     ) -> Result<(), EvaluationError> {
         control.check()?;
         account.work(1);
-        if let Some(input) = self.expected {
-            let row = &self.plan.inputs[input];
-            if row.ordinal != sample.ordinal
-                || !binary_labels::same(&row.labels, &sample.labels, control, account)?
-            {
-                return Ok(());
-            }
+        let input = self.expected.expect("requested selection input");
+        let row = &self.plan.inputs[input];
+        if row.ordinal != sample.ordinal
+            || !binary_labels::same(&row.labels, &sample.labels, control, account)?
+        {
+            return Ok(());
         }
         if matches!(self.stage, Stage::Emit) {
             if self.emitted.is_none() {
