@@ -1,0 +1,63 @@
+version: v1
+context_namespace: ethtool
+# IDs are prefixed with iface_<interface>_. Keep the original display order and integer thousandths.
+groups:
+  - family: optical module
+    chart_defaults:
+      label_promotion: [iface]
+    metrics:
+      - module_rx_power
+      - module_tx_power
+      - module_bias_current
+      - module_temperature
+      - module_voltage
+    charts:
+      - id: module_receiver_power_dbm
+        context: optical_module_receiver_signal_power
+        title: Module Receiver Signal Average Optical Power
+        units: dBm
+        dimensions:
+          - selector: module_rx_power
+            name: rx_power
+            options:
+              divisor: 1000
+      - id: module_laser_output_power_dbm
+        context: optical_module_laser_output_power
+        title: Module Laser Output Power
+        units: dBm
+        priority: 70001
+        dimensions:
+          - selector: module_tx_power
+            name: tx_power
+            options:
+              divisor: 1000
+      - id: module_laser_bias_current
+        context: optical_module_laser_bias_current
+        title: Module Laser Bias Current
+        units: mA
+        priority: 70002
+        dimensions:
+          - selector: module_bias_current
+            name: bias_current
+            options:
+              divisor: 1000
+      - id: module_temperature_c
+        context: optical_module_temperature
+        title: Module Temperature
+        units: Celsius
+        priority: 70003
+        dimensions:
+          - selector: module_temperature
+            name: temperature
+            options:
+              divisor: 1000
+      - id: module_voltage
+        context: optical_module_voltage
+        title: Module Voltage
+        units: Volts
+        priority: 70004
+        dimensions:
+          - selector: module_voltage
+            name: voltage
+            options:
+              divisor: 1000
