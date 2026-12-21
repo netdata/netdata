@@ -22,9 +22,9 @@ const (
 	urlPathClusterHealth  = "/_cluster/health"
 	urlPathClusterStats   = "/_cluster/stats"
 
-	// indicesStatsQuery asks for every index of the cluster, as JSON. local=true answers from the cluster state of the
-	// node in url instead of asking the elected master.
-	indicesStatsQuery = "local=true&format=json"
+	// indicesStatsQuery asks for every index of the cluster, as JSON with sizes in bytes. local=true answers from the
+	// cluster state of the node in url instead of asking the elected master.
+	indicesStatsQuery = "local=true&format=json&bytes=b"
 )
 
 func (c *Collector) collect(ctx context.Context) (*esStats, error) {

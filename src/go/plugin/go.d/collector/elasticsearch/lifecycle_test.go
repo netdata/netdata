@@ -139,7 +139,7 @@ func TestCollector_Inventory(t *testing.T) {
 					_, _ = w.Write(dataVer842ClusterHealth)
 				case tt.path:
 					if tt.path == urlPathIndicesStats {
-						assert.Equal(t, "local=true&format=json", r.URL.RawQuery)
+						assert.Equal(t, "local=true&format=json&bytes=b", r.URL.RawQuery)
 					}
 					_, _ = fmt.Fprint(w, body.Load())
 				default:
@@ -253,7 +253,7 @@ func TestCollector_HealthAndIndexValues(t *testing.T) {
 				case urlPathIndicesStats:
 					_, _ = fmt.Fprintf(
 						w,
-						`[{"health":%q,"index":"events","rep":"2","docs.count":"3","store.size":"1.5kb"}]`,
+						`[{"health":%q,"index":"events","pri":"3","rep":"2","docs.count":"3","store.size":"5497558138880"}]`,
 						status,
 					)
 				default:
@@ -271,8 +271,8 @@ func TestCollector_HealthAndIndexValues(t *testing.T) {
 					assert.Equal(t, want[i], values[prefix+color])
 				}
 			}
-			assert.Equal(t, 1536.0, values["index_store_size_in_bytes"])
-			assert.Equal(t, 2.0, values["index_shards_count"])
+			assert.Equal(t, 5497558138880.0, values["index_store_size_in_bytes"]) // 5 TiB, above the 32-bit int range
+			assert.Equal(t, 9.0, values["index_shards_count"])
 			assert.Equal(t, 1.0, values["cluster_stats_indices_shards_replication"])
 		})
 	}

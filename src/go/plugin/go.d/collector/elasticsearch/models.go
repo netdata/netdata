@@ -259,6 +259,7 @@ type esClusterStats struct {
 type esIndexStats struct {
 	Index     string
 	Health    string
+	Pri       string
 	Rep       string
 	DocsCount string `json:"docs.count"`
 	StoreSize string `json:"store.size"`

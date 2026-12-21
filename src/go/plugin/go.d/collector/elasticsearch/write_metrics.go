@@ -5,7 +5,6 @@ package elasticsearch
 import (
 	"math"
 	"strconv"
-	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
@@ -183,9 +182,9 @@ func indexFields(s *esIndexStats) map[string]metrix.SampleValue {
 		"health_green":        flag(s.Health == "green"),
 		"health_red":          flag(s.Health == "red"),
 		"health_yellow":       flag(s.Health == "yellow"),
-		"shards_count":        parseCount(s.Rep),
-		"docs_count":          parseCount(s.DocsCount),
-		"store_size_in_bytes": parseStoreSize(s.StoreSize),
+		"shards_count":        parseNumber(s.Pri) * (1 + parseNumber(s.Rep)), // primaries and their replicas
+		"docs_count":          parseNumber(s.DocsCount),
+		"store_size_in_bytes": parseNumber(s.StoreSize),
 	}
 }
 
@@ -196,32 +195,11 @@ func flag(active bool) float64 {
 	return 0
 }
 
-// storeSizeUnits are the size units of the CAT API, by suffix. Longer suffixes come first: every one ends with "b".
-var storeSizeUnits = []struct {
-	suffix string
-	bytes  float64
-}{
-	{"kb", 1 << 10},
-	{"mb", 1 << 20},
-	{"gb", 1 << 30},
-	{"tb", 1 << 40},
-	{"b", 1},
-}
-
-// parseStoreSize returns the bytes of a CAT API size such as "1.5kb", truncated to an integer; 0 for a size it cannot
-// parse.
-func parseStoreSize(size string) float64 {
-	for _, unit := range storeSizeUnits {
-		if num, ok := strings.CutSuffix(size, unit.suffix); ok {
-			v, _ := strconv.ParseFloat(num, 64)
-			return math.Trunc(v * unit.bytes)
-		}
+// parseNumber returns a CAT API number, such as a count or a size in bytes; 0 for a value it cannot parse.
+func parseNumber(s string) float64 {
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return 0
 	}
-	return 0
-}
-
-// parseCount returns a CAT API count; 0 for a count it cannot parse.
-func parseCount(s string) float64 {
-	v, _ := strconv.Atoi(s)
 	return float64(v)
 }

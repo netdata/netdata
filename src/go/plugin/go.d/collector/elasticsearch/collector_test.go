@@ -579,7 +579,7 @@ func TestCollector_Collect(t *testing.T) {
 					"index_health_green":        0,
 					"index_health_red":          0,
 					"index_health_yellow":       1,
-					"index_shards_count":        1,
+					"index_shards_count":        2,
 					"index_store_size_in_bytes": 208,
 				},
 				"my-index-000002": {
@@ -587,7 +587,7 @@ func TestCollector_Collect(t *testing.T) {
 					"index_health_green":        0,
 					"index_health_red":          0,
 					"index_health_yellow":       1,
-					"index_shards_count":        1,
+					"index_shards_count":        2,
 					"index_store_size_in_bytes": 208,
 				},
 				"my-index-000003": {
@@ -595,7 +595,7 @@ func TestCollector_Collect(t *testing.T) {
 					"index_health_green":        0,
 					"index_health_red":          0,
 					"index_health_yellow":       1,
-					"index_shards_count":        1,
+					"index_shards_count":        2,
 					"index_store_size_in_bytes": 208,
 				},
 			},

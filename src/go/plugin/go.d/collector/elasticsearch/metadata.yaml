@@ -55,7 +55,7 @@ modules:
           | [`/_nodes/stats`](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-nodes-stats) | Node charts of every node | Every data collection, instead of the request above in cluster mode |
           | [`/_cluster/health`](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-cluster-health) | Cluster health charts | Every data collection |
           | [`/_cluster/stats`](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-cluster-stats) | Cluster statistics charts | Every data collection |
-          | [`/_cat/indices?local=true&format=json`](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-cat-indices) | Index charts | Every data collection, when index statistics are on |
+          | [`/_cat/indices?local=true&format=json&bytes=b`](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-cat-indices) | Index charts | Every data collection, when index statistics are on |
           | [`/_tasks?actions=*search&detailed=true`](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-tasks-list) | Top Queries | When you open the Function |
       supported_platforms:
         include: []
@@ -351,7 +351,7 @@ modules:
           - error: "get cluster name: GET '`url`' returned HTTP status code: 403"
             cause: The user of the job lacks the cluster monitoring privilege.
             fix: Give the role of the user the cluster privilege `monitor` in Elasticsearch, or the cluster action group `cluster_monitor` in OpenSearch. See [Create a monitoring user](#create-a-monitoring-user).
-          - error: "request /_cat/indices: GET '`url`/_cat/indices?local=true&format=json' returned HTTP status code: 403"
+          - error: "request /_cat/indices: GET '`url`/_cat/indices?local=true&format=json&bytes=b' returned HTTP status code: 403"
             when: Index statistics are on. The job runs without index charts, and Netdata logs this warning at most once an hour.
             cause: The user of the job lacks the index monitoring privilege on the indices.
             fix: Give the role of the user the index privilege `monitor` in Elasticsearch, or the index action group `indices_monitor` in OpenSearch, on the indices to chart, such as `*`.
@@ -843,7 +843,7 @@ modules:
                 - name: accounting
                 - name: parent
         - name: index
-          description: One index of the cluster, when `collect_indices_stats` is on and `cluster_mode` is off.
+          description: One index of the cluster, when `collect_indices_stats` is on and `cluster_mode` is off. The shard count includes every replica the index is configured with, assigned or not; the store size covers the shard copies the cluster has assigned.
           labels:
             - name: cluster_name
               description: Name of the cluster, from the `cluster.name` setting.
@@ -920,7 +920,7 @@ modules:
           | [`/_nodes/stats`](https://docs.opensearch.org/latest/api-reference/nodes-apis/nodes-stats/) | Node charts of every node | Every data collection, instead of the request above in cluster mode |
           | [`/_cluster/health`](https://docs.opensearch.org/latest/api-reference/cluster-api/cluster-health/) | Cluster health charts | Every data collection |
           | [`/_cluster/stats`](https://docs.opensearch.org/latest/api-reference/cluster-api/cluster-stats/) | Cluster statistics charts | Every data collection |
-          | [`/_cat/indices?local=true&format=json`](https://docs.opensearch.org/latest/api-reference/cat/cat-indices/) | Index charts | Every data collection, when index statistics are on |
+          | [`/_cat/indices?local=true&format=json&bytes=b`](https://docs.opensearch.org/latest/api-reference/cat/cat-indices/) | Index charts | Every data collection, when index statistics are on |
           | [`/_tasks?actions=*search&detailed=true`](https://docs.opensearch.org/latest/api-reference/tasks/list-tasks/) | Top Queries | When you open the Function |
       additional_permissions:
         description: |

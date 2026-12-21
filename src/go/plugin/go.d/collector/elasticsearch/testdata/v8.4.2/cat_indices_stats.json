@@ -8,8 +8,8 @@
     "rep": "1",
     "docs.count": "1",
     "docs.deleted": "1",
-    "store.size": "208b",
-    "pri.store.size": "208b"
+    "store.size": "208",
+    "pri.store.size": "208"
   },
   {
     "health": "yellow",
@@ -20,8 +20,8 @@
     "rep": "1",
     "docs.count": "1",
     "docs.deleted": "1",
-    "store.size": "208b",
-    "pri.store.size": "208b"
+    "store.size": "208",
+    "pri.store.size": "208"
   },
   {
     "health": "yellow",
@@ -32,8 +32,8 @@
     "rep": "1",
     "docs.count": "1",
     "docs.deleted": "1",
-    "store.size": "208b",
-    "pri.store.size": "208b"
+    "store.size": "208",
+    "pri.store.size": "208"
   },
   {
     "health": "yellow",
@@ -44,7 +44,7 @@
     "rep": "1",
     "docs.count": "1",
     "docs.deleted": "1",
-    "store.size": "208b",
-    "pri.store.size": "208b"
+    "store.size": "208",
+    "pri.store.size": "208"
   }
 ]
