@@ -164,7 +164,7 @@ pub(crate) struct Cursor<'a> {
     owner: Owner<'a>,
     point: ValidatedPoint,
     borrowed: MemoryLease,
-    // Frozen comparison adapter state; streaming does not use these fields.
+    // State of the page-cursor (`SampleCursor`) view only; the `VectorCursor` methods do not read it.
     bounds: TimeBounds,
     to: Option<i64>,
     replay: bool,
@@ -789,7 +789,8 @@ impl Drop for Cursor<'_> {
     }
 }
 
-/// Temporary frozen comparison adapter over C cursor points. It owns no sample timeline.
+/// Page-cursor view of the C cursor for page walks, which only tests reach: one point per page, and a
+/// seek at or before the examined position replays through `cursor_window`. It owns no sample timeline.
 impl storage::SampleCursor for Cursor<'_> {
     type Owner = storage::TrackResources;
     fn resources(&self) -> ProviderResources {

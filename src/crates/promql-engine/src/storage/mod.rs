@@ -651,7 +651,7 @@ pub trait Series {
         bounds: TimeBounds,
         control: &Control,
     ) -> Result<Self::Cursor<'_>, StorageError>;
-    /// Open the bounded-point cursor used by the streaming evaluator.
+    /// Open the bounded-point cursor that the series readers use.
     fn vector_cursor(
         &self,
         bounds: TimeBounds,
@@ -985,7 +985,8 @@ impl<C: SampleCursor> VectorCursor for PageVector<C> {
     }
 }
 
-/// Streaming cursor contract. The frozen evaluator retains SampleCursor above through a temporary adapter.
+/// Bounded-point cursor contract of the series readers (`eval::series`). `SampleCursor` above is the
+/// page contract of page walks (`walk_scheduled_pages`), which only tests reach.
 #[doc(hidden)]
 pub trait VectorCursor {
     type Owner: ResourcePolicy;
