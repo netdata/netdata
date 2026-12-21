@@ -1753,5 +1753,38 @@
     "selection-group:topk:raw-empty-aliases:upstream-tests:True:range:26"
    ]
   }
+ },
+ "statistics": {
+  "classes": {
+   "S2": {
+    "figure": "total_queryable_samples",
+    "description": "An anchored or smoothed range selector in parentheses inside an aggregation parameter. Prometheus does not see it as the function's matrix argument (engine.go:2183-2187), so it skips the check that rejects the modifier for that function (2251-2260) and reads the selector with matrixSelector, which counts the window after extendFloats has added the boundary points (engine.go:2895-2944: len(ss.Floats) after extendFloats). The engine counts only the points inside the plain window (lower, end] (discard_matrix, src/eval/streaming/cursor/mod.rs:561-569), one sample fewer per series and step. An engine defect.",
+    "example": "quantile(scalar(sum_over_time((m[2s] anchored))), m) (instant, one sample a second, lookback 1s: Prometheus 4, engine 3)"
+   }
+  },
+  "lists": {
+   "native_matrix[unvisited-supplement]": {
+    "S2": [
+     "unvisited-supplement-0442-extended-acquisition-anchored-sum_over_time-float-only-upstream-tests-instant",
+     "unvisited-supplement-0443-extended-acquisition-anchored-sum_over_time-float-only-upstream-tests-range",
+     "unvisited-supplement-0478-extended-acquisition-anchored-absent_over_time-float-only-upstream-tests-instant",
+     "unvisited-supplement-0479-extended-acquisition-anchored-absent_over_time-float-only-upstream-tests-range",
+     "unvisited-supplement-0562-extended-acquisition-smoothed-sum_over_time-float-only-upstream-tests-instant",
+     "unvisited-supplement-0563-extended-acquisition-smoothed-sum_over_time-float-only-upstream-tests-range",
+     "unvisited-supplement-0598-extended-acquisition-smoothed-absent_over_time-float-only-upstream-tests-instant",
+     "unvisited-supplement-0599-extended-acquisition-smoothed-absent_over_time-float-only-upstream-tests-range",
+     "unvisited-supplement-1046-extended-acquisition-anchored-sum_over_time-widened-late-upstream-tests-instant",
+     "unvisited-supplement-1048-extended-acquisition-anchored-sum_over_time-widened-far-upstream-tests-instant",
+     "unvisited-supplement-1051-extended-acquisition-anchored-sum_over_time-widened-second-upstream-tests-range",
+     "unvisited-supplement-1054-extended-acquisition-anchored-absent_over_time-widened-late-upstream-tests-instant",
+     "unvisited-supplement-1056-extended-acquisition-anchored-absent_over_time-widened-far-upstream-tests-instant",
+     "unvisited-supplement-1059-extended-acquisition-anchored-absent_over_time-widened-second-upstream-tests-range",
+     "unvisited-supplement-1071-extended-acquisition-smoothed-sum_over_time-widened-late-upstream-tests-range",
+     "unvisited-supplement-1072-extended-acquisition-smoothed-sum_over_time-widened-far-upstream-tests-instant",
+     "unvisited-supplement-1079-extended-acquisition-smoothed-absent_over_time-widened-late-upstream-tests-range",
+     "unvisited-supplement-1080-extended-acquisition-smoothed-absent_over_time-widened-far-upstream-tests-instant"
+    ]
+   }
+  }
  }
 }

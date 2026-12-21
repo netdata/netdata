@@ -218,6 +218,7 @@ def family(group, by_name=None):
 
 check_table(GROUPS)
 case_lists.known_differences()
+case_lists.statistics_differences()
 
 
 def parameters(paged):
@@ -356,6 +357,9 @@ def test_group(toolbox, group, tmp_path, request):
 
 
 REPLAYS = {}  # row name -> {page size: summary}, or the replay's failure as text
+# The JUnit property of each sample statistic: how many compared cases have it equal to Prometheus's.
+EQUAL_PROPERTIES = {"total_queryable_samples": "total_equal", "samples_read": "read_equal",
+                    "peak_samples": "peak_equal"}
 
 
 def replayed(toolbox, row, tmp_path):
@@ -393,8 +397,12 @@ def test_case_list(toolbox, row, page_size, tmp_path, request):
     options = rerun_options(toolbox.config)
     if problem is not None:
         pytest.fail(f"{problem}\n{case_lists.rerun_hint(row.name, page_size, options)}", pytrace=False)
+    statistics = summary["statistics"]
     request.node.user_properties.extend((("cases", summary["cases"]), ("failing", summary["failing"]),
-                                         ("bit_differences", summary["bit_differences"])))
+                                         ("bit_differences", summary["bit_differences"]),
+                                         ("statistics_compared", statistics["compared"]),
+                                         *((EQUAL_PROPERTIES[figure], count)
+                                           for figure, count in statistics["equal"].items())))
     if row.cases is not None and summary["cases"] != row.cases:
         pytest.fail(f"{row.name} at page size {page_size}: expected {row.cases} cases, compared {summary['cases']}\n"
                     f"{case_lists.rerun_hint(row.name, page_size, options)}", pytrace=False)

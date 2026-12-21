@@ -10,6 +10,10 @@ The "classes" object of that file describes every class of difference it records
 
 A failing id is a case whose answer differs, a case the helper answers "unsupported", and, for a row with
 `strict_bits`, a case with a paired binary64 difference.
+
+Each replay also compares the engine's sample statistics with Prometheus's for the cases whose answer is a success
+that passes (statistics_verdict): the total queryable samples must be equal, apart from the ids recorded in the
+"statistics" object of `known_differences.json`; read and peak samples are only counted.
 """
 import base64
 import hashlib
@@ -32,6 +36,10 @@ import layout
 from query import checked_candidate_ids, dataset_hex, qualify_outputs, request_hex
 
 KNOWN = layout.ROOT / "known_differences.json"
+# The sample statistics of a query, as the oracle and the query helper print them. Only the total is judged: read
+# and peak follow definitions of each engine's own and are only counted.
+STATISTICS = case_capture.STATISTICS
+JUDGED = "total_queryable_samples"
 # How often, at most, a differing id is asked again before it counts as a real change (see recheck).
 RECHECKS = 24
 
@@ -55,6 +63,8 @@ class Row:
     comparator: Callable = None         # (cases, expected, outcomes) -> report shaped like qualify_outputs
     # The later producers take the first one's cases as `seed` instead of producing them again.
     seeded: bool = False
+    # Why the list does not compare the sample statistics; empty when it does (see statistics_verdict).
+    statistics_exempt: str = ""
     # The cases the list compares (at every page size); None only where the count varies. A changed count fails.
     cases: int = field(kw_only=True)
 
@@ -262,33 +272,60 @@ ROWS = [
 BY_NAME = {row.name: row for row in ROWS}
 
 
+def _checked_record(where, described, known, fields):
+    """Check one record of known_differences.json: classes with `fields`, and lists of ids by row and class."""
+    if type(described) is not dict or type(known) is not dict:
+        raise ValueError(f"known_differences.json: {where}expected the objects \"classes\" and \"lists\"")
+    for name, entry in described.items():
+        if (type(entry) is not dict or set(entry) != fields
+                or type(entry["description"]) is not str or not entry["description"].strip()
+                or not (entry["example"] is None or type(entry["example"]) is str and entry["example"].strip())):
+            raise ValueError(f"known_differences.json: {where}class {name}: expected {', '.join(sorted(fields))}; "
+                             "a description, and an example or null")
+    used = set()
+    for name, classes in known.items():
+        if name not in BY_NAME:
+            raise ValueError(f"known_differences.json: {where}no row named {name}")
+        used |= set(classes)
+        ids = [ident for members in classes.values() for ident in members]
+        if len(ids) != len(set(ids)):
+            raise ValueError(f"known_differences.json: {where}{name}: an id sits under two classes")
+    if used != set(described):
+        raise ValueError(f"known_differences.json: {where}classes used but not described: "
+                         f"{sorted(used - set(described))}; described but not used: {sorted(set(described) - used)}")
+    return known
+
+
+def _record():
+    document = json.loads(KNOWN.read_text())
+    if type(document) is not dict or set(document) != {"classes", "lists", "statistics"}:
+        raise ValueError('known_differences.json: expected the objects "classes", "lists" and "statistics"')
+    if type(document["statistics"]) is not dict or set(document["statistics"]) != {"classes", "lists"}:
+        raise ValueError('known_differences.json: statistics: expected the objects "classes" and "lists"')
+    return document
+
+
 def known_differences():
     """The recorded failing ids of every row ({row: {class: [ids]}}), checked against the table and the classes.
 
     The file's "classes" object describes every class the "lists" object uses, and no other: what Prometheus does,
     what the engine does, and a query that shows it where a short one exists.
     """
-    document = json.loads(KNOWN.read_text())
-    if type(document) is not dict or set(document) != {"classes", "lists"}:
-        raise ValueError('known_differences.json: expected the objects "classes" and "lists"')
-    described, known = document["classes"], document["lists"]
-    for name, entry in described.items():
-        if (type(entry) is not dict or set(entry) != {"description", "example"}
-                or type(entry["description"]) is not str or not entry["description"].strip()
-                or not (entry["example"] is None or type(entry["example"]) is str and entry["example"].strip())):
-            raise ValueError(f"known_differences.json: class {name}: expected a description and an example or null")
-    used = set()
-    for name, classes in known.items():
-        if name not in BY_NAME:
-            raise ValueError(f"known_differences.json: no row named {name}")
-        used |= set(classes)
-        ids = [ident for members in classes.values() for ident in members]
-        if len(ids) != len(set(ids)):
-            raise ValueError(f"known_differences.json: {name}: an id sits under two classes")
-    if used != set(described):
-        raise ValueError(f"known_differences.json: classes used but not described: {sorted(used - set(described))}; "
-                         f"described but not used: {sorted(set(described) - used)}")
-    return known
+    document = _record()
+    return _checked_record("", document["classes"], document["lists"], {"description", "example"})
+
+
+def statistics_differences():
+    """The recorded statistics differences of every row ({row: {class: [ids]}}), checked as known_differences().
+
+    The "statistics" object of the file has its own "classes" and "lists": cases whose answer is equal to
+    Prometheus's but whose JUDGED figure is not. Each class also names that figure.
+    """
+    record = _record()["statistics"]
+    for name, entry in record["classes"].items():
+        if type(entry) is dict and entry.get("figure") != JUDGED:
+            raise ValueError(f"known_differences.json: statistics: class {name}: the figure must be {JUDGED}")
+    return _checked_record("statistics: ", record["classes"], record["lists"], {"figure", "description", "example"})
 
 
 # -- case lists -----------------------------------------------------------------------------------------------------
@@ -573,6 +610,96 @@ def decide(row, judge, recheck, stored, outcomes, recorded):
     return failing, report, new - varying, fixed - varying, varying
 
 
+def engine_statistics(outcome):
+    """The engine's sample statistics (total, read, peak) in a query helper answer; None for a query that never ran."""
+    if "observations" not in outcome:
+        return None
+    if "statistics" not in outcome["observations"]:
+        raise ValueError("the query helper prints no sample statistics (observations.statistics): it is older than "
+                         "this harness; build it again or give a newer one with --promql-helpers")
+    return case_capture.checked_statistics(outcome["observations"]["statistics"])
+
+
+def statistics_verdict(row, rows, answers, prometheus, outcomes, failing, varying, recorded, recorded_statistics):
+    """Compare the sample statistics of one replay with Prometheus's; the verdict judges only the total.
+
+    A case is compared when its answer is a success that passes (it is not in `failing`, and `answers`, Prometheus's
+    answers by id, does not hold an error), it has no storage fault, and it is neither recorded under class R nor
+    found varying in this replay. The figures of a wrong answer, of storage reads that fail at other points, or of a
+    query that stopped at an error describe each engine's own order of work, and the Agent prints statistics only
+    with a successful answer. `prometheus` holds the oracle's figures by id, `outcomes` the helper's answers by id.
+    Returns the summary, with the cases whose total differs and that `recorded_statistics` ({class: [ids]}) does not
+    list, and the listed ones that are equal now. A case with figures on one side only differs too.
+    """
+    by_id = {case["request"]["id"]: case for case in rows}
+    listed = {ident: name for name, members in recorded_statistics.items() for ident in members}
+    stale = [ident for ident in listed if ident not in by_id or by_id[ident]["faults"]
+             or answers[ident]["kind"] == "error" or any(ident in members for members in recorded.values())]
+    if stale:
+        raise ValueError(f"{row.name}: the statistics record names ids that the list never compares (no such case, "
+                         f"a storage fault, an error answer, or an answer difference): {sorted(stale)[:10]}")
+    summary = {"compared": 0, "equal": dict.fromkeys(STATISTICS, 0), "exempt": row.statistics_exempt or None,
+               "not_compared": {"answer": 0, "fault": 0, "R": 0, "error": 0}, "new_failures": [],
+               "now_passing": {}}
+    differences = []
+    if row.statistics_exempt:
+        return summary, differences
+    varies = set(recorded.get("R", ())) | set(varying)
+    for case in rows:
+        ident = case["request"]["id"]
+        reason = ("answer" if ident in failing else "fault" if case["faults"] else "R" if ident in varies else None)
+        if reason is None:
+            # Both sides mark an error with kind "error"; a passing answer makes them agree.
+            errors = (answers[ident]["kind"] == "error", outcomes[ident].get("result", {}).get("kind") == "error")
+            if errors[0] != errors[1]:
+                raise ValueError(f"{row.name}: {ident} passed, but only one engine answered an error")
+            reason = "error" if errors[0] else None
+        if reason is not None:
+            summary["not_compared"][reason] += 1
+            continue
+        expected, actual = prometheus[ident], engine_statistics(outcomes[ident])
+        summary["compared"] += 1
+        if expected is not None and actual is not None:
+            for figure, mine, theirs in zip(STATISTICS, actual, expected):
+                summary["equal"][figure] += mine == theirs
+        if expected is None or actual is None or expected[0] != actual[0]:
+            differences.append({"id": ident, "prometheus": expected, "engine": actual})
+            if ident not in listed:
+                summary["new_failures"].append(ident)
+        elif ident in listed:
+            summary["now_passing"][ident] = listed[ident]
+    return summary, differences
+
+
+def _query_text(request):
+    if "query" in request:
+        return request["query"]
+    return base64.b64decode(request["query_bytes"]).decode("utf-8", "backslashreplace")
+
+
+def statistics_message(rows, statistics, differences, shown=10):
+    """The statistics part of a failure message: every id, and the first `shown` new ones with their figures."""
+    new, now_passing = statistics["new_failures"], statistics["now_passing"]
+    message = (f"statistics: {len(new)} cases whose {JUDGED} differs from Prometheus's that the \"statistics\" "
+               f"record of known_differences.json does not list: {new}; {len(now_passing)} listed cases are now "
+               f"equal: {now_passing}. ")
+    if new:
+        datasets = {rows[index]["request"]["id"]: f"dataset-{number}"
+                    for number, members in enumerate(case_capture.dataset_groups(rows)) for index in members}
+        requests = {case["request"]["id"]: case["request"] for case in rows}
+        figures = {difference["id"]: difference for difference in differences}
+        details = []
+        for ident in new[:shown]:
+            request, difference = requests[ident], figures[ident]
+            when = (f"instant at {request.get('time_ms', 0)} ms" if request["mode"] == "instant" else
+                    f"range {request['start_ms']}..{request['end_ms']} ms step {request['step_ms']} ms")
+            total = [None if side is None else side[0] for side in (difference["prometheus"], difference["engine"])]
+            details.append(f"{ident}: {_query_text(request)!r} ({request['profile']}, {when}, {datasets[ident]}): "
+                           f"Prometheus {total[0]}, engine {total[1]}")
+        message += "First new ones: " + "; ".join(details) + ". "
+    return message
+
+
 def oracle_asker(oracle, rows, task):
     by_id = {case["request"]["id"]: case for case in rows}
     oracle = Path(oracle)
@@ -608,10 +735,16 @@ def rerun_hint(name, page_size, options=()):
             f"{''.join(' ' + word for word in options)} --promql-keep")
 
 
-def failure_message(name, page_size, new, now_passing, evidence, keep, options=()):
-    """The message of a replay whose failing ids differ from the record; it names the evidence when the run keeps it."""
-    message = (f"{name} at page size {page_size}: {len(new)} cases fail that known_differences.json does not list: "
-               f"{sorted(new)}; {len(now_passing)} listed cases now pass: {now_passing}. ")
+def failure_message(name, page_size, new, now_passing, evidence, keep, options=(), statistics=""):
+    """The message of a replay whose failing ids differ from the record; it names the evidence when the run keeps it.
+
+    `statistics` is the statistics part (statistics_message), when the statistics differ from their record.
+    """
+    message = f"{name} at page size {page_size}: "
+    if new or now_passing or not statistics:
+        message += (f"{len(new)} cases fail that known_differences.json does not list: {sorted(new)}; "
+                    f"{len(now_passing)} listed cases now pass: {now_passing}. ")
+    message += statistics
     if keep:
         message += f"Evidence: {evidence} (report.json there names each failing case and where it differs). "
     return message + rerun_hint(name, page_size, options)
@@ -645,14 +778,16 @@ def replay(row, reference, binary, oracle, page_sizes, output, keep=False, optio
     task = directory(tempfile.mkdtemp(prefix="case-list-replay-", dir=directory(output)))
     # The capture binds the cases to Prometheus's answers; regenerating the list here would only repeat that work.
     rows = case_capture.read_inputs(reference)
+    prometheus = {}
     rows, expected = case_capture.load_reference(reference, rows, construction_errors=row.construction_errors,
-                                                 result_validator=row.validator, oracle=oracle)
+                                                 result_validator=row.validator, oracle=oracle, statistics=prometheus)
     stored = stored_answers(row.name, rows, expected["results"])
     judge = Judge(row, rows, stored, oracle, task)
     # A row's own comparator checks the answers it is given; the others rely on the check made on arrival.
     recheck = Recheck(stored, oracle_asker(oracle, rows, task),
                       (lambda document: None) if row.comparator else checked_results)
     recorded = known_differences().get(row.name, {})
+    recorded_statistics = statistics_differences().get(row.name, {})
     classes = {ident: name for name, members in recorded.items() for ident in members}
     summaries, setup, encoded = [], round(time.monotonic() - started, 1), {}
     for page_size in page_sizes:
@@ -662,6 +797,9 @@ def replay(row, reference, binary, oracle, page_sizes, output, keep=False, optio
         outcomes = {outcome["id"]: outcome for outcome in run_helper(binary, rows, page_size, page, encoded)}
         asked = sum(recheck.asked.values())
         failing, report, new, fixed, varying = decide(row, judge, recheck, stored, outcomes, recorded)
+        statistics, differences = statistics_verdict(row, rows, stored, prometheus, outcomes, failing, varying,
+                                                     recorded, recorded_statistics)
+        changed = bool(new or fixed or statistics["new_failures"] or statistics["now_passing"])
         summary = {"list": row.name, "page_size": page_size, "cases": len(rows), "failing": len(failing),
                    "recorded": len(set(classes) - set(recorded.get("R", ()))), "new_failures": sorted(new),
                    "now_passing": {ident: classes[ident] for ident in sorted(fixed)},
@@ -669,16 +807,20 @@ def replay(row, reference, binary, oracle, page_sizes, output, keep=False, optio
                    "oracle_asks": sum(recheck.asked.values()) - asked,
                    "unsupported_reasons": Counter(base64.b64decode(reason).decode("utf-8", "backslashreplace")
                                                   for reason in report["open"].values()),
+                   "statistics": statistics,
                    "seconds": round(time.monotonic() - began, 1), "setup_seconds": setup, "evidence": str(page)}
-        if new or fixed:
-            summary["message"] = failure_message(row.name, page_size, new, summary["now_passing"], page, keep,
-                                                 options)
+        if changed:
+            summary["message"] = failure_message(
+                row.name, page_size, new, summary["now_passing"], page, keep, options,
+                statistics_message(rows, statistics, differences)
+                if statistics["new_failures"] or statistics["now_passing"] else "")
         (page / "report.json").write_text(json.dumps(summary | {"failing_ids": sorted(failing),
                                                                 "semantic_failures": report["semantic_failures"],
                                                                 "open": report["open"],
-                                                                "bitwise_differences": report["bitwise_differences"]},
+                                                                "bitwise_differences": report["bitwise_differences"],
+                                                                "statistics_differences": differences},
                                                      indent=1) + "\n")
-        if not (new or fixed or varying or keep):
+        if not (changed or varying or keep):
             # The helper's input and output of a clean replay are large and tell nothing more than report.json.
             for name in ("requests.jsonl", "candidate.jsonl"):
                 (page / name).unlink(missing_ok=True)

@@ -95,18 +95,44 @@ class KnownDifferenceTests(unittest.TestCase):
 
     def test_an_unknown_row_an_undescribed_class_or_a_doubly_classed_id_is_refused(self):
         described = {"U": {"description": "unsupported", "example": None}}
+        none = {"statistics": {"classes": {}, "lists": {}}}
         for record in ({"lists": {"no-such-row": {"U": []}}, "classes": described},
                        {"lists": {"topk": {"Z9": ["x"]}}, "classes": described},
                        {"lists": {"topk": {"U": ["x"]}}, "classes": described | {"F": described["U"]}},
                        {"lists": {"topk": {"U": ["x"]}}, "classes": {"U": {"description": "", "example": None}}},
                        {"lists": {"topk": {"U": ["x"], "F": ["x"]}}, "classes": described | {"F": described["U"]}},
                        {"topk": {"U": ["x"]}}):
-            with self.subTest(record=record), patch("pathlib.Path.read_text", return_value=json.dumps(record)), \
+            with self.subTest(record=record), patch("pathlib.Path.read_text", return_value=json.dumps(record | none)), \
                     self.assertRaises(ValueError):
                 case_lists.known_differences()
         with patch("pathlib.Path.read_text", return_value=json.dumps({"lists": {"topk": {"U": ["x"]}},
-                                                                      "classes": described})):
+                                                                      "classes": described} | none)):
             self.assertEqual(case_lists.known_differences(), {"topk": {"U": ["x"]}})
+        with patch("pathlib.Path.read_text", return_value=json.dumps({"lists": {}, "classes": {}})), \
+                self.assertRaisesRegex(ValueError, "statistics"):
+            case_lists.known_differences()
+
+    def test_the_statistics_record_is_checked_as_the_answer_record_and_names_the_judged_figure(self):
+        described = {"S1": {"figure": "total_queryable_samples", "description": "d", "example": "q"}}
+        answers = {"lists": {}, "classes": {}}
+        for record in ({"lists": {"no-such-row": {"S1": ["x"]}}, "classes": described},
+                       {"lists": {"topk": {"S2": ["x"]}}, "classes": described},
+                       {"lists": {"topk": {"S1": ["x"]}}, "classes": described | {"S2": described["S1"]}},
+                       {"lists": {"topk": {"S1": ["x"]}}, "classes": {"S1": described["S1"] | {"description": " "}}},
+                       {"lists": {"topk": {"S1": ["x"]}},
+                        "classes": {"S1": described["S1"] | {"figure": "samples_read"}}},
+                       {"lists": {"topk": {"S1": ["x"]}}, "classes": {"S1": {"description": "d", "example": "q"}}},
+                       {"lists": {"topk": {"S1": ["x"], "S2": ["x"]}}, "classes": described | {"S2": described["S1"]}},
+                       {"lists": {"topk": {"S1": ["x"]}}}):
+            with self.subTest(record=record), self.assertRaises(ValueError), patch(
+                    "pathlib.Path.read_text", return_value=json.dumps(answers | {"statistics": record})):
+                case_lists.statistics_differences()
+        with patch("pathlib.Path.read_text", return_value=json.dumps(
+                answers | {"statistics": {"lists": {"topk": {"S1": ["x"]}}, "classes": described}})):
+            self.assertEqual(case_lists.statistics_differences(), {"topk": {"S1": ["x"]}})
+
+    def test_the_stored_statistics_record_is_valid(self):
+        self.assertLessEqual(set(case_lists.statistics_differences()), set(case_lists.BY_NAME))
 
 
 def b64(text):
@@ -189,6 +215,131 @@ class VerdictTests(unittest.TestCase):
         recheck = case_lists.Recheck(stored, lambda ids: {})
         with self.assertRaisesRegex(ValueError, "did not answer every case"):
             case_lists.decide(row, judge, recheck, stored, {"a": helper("a", 2)}, {})
+
+
+def figures(total, read=0, peak=0):
+    return {"total_queryable_samples": total, "samples_read": read, "peak_samples": peak}
+
+
+class StatisticsTests(unittest.TestCase):
+    """statistics_verdict(): the total decides, read and peak are counted; only passing successful answers count."""
+
+    def setUp(self):
+        self.row = case_lists.Row("test", "test_module", (), cases=None)
+        self.rows = [{"request": request(ident), "dataset": DATASET, "faults": {}} for ident in "abcdef"]
+        self.rows[3]["faults"] = {"m": {"set_error": "boom"}}
+        self.answers = {ident: {"id": ident, "kind": "vector"} for ident in "abcdef"}
+        self.prometheus = {ident: (5, 5, 5) for ident in "abcdef"}
+        self.outcomes = {ident: {"id": ident, "result": {"kind": "vector"},
+                                 "observations": {"statistics": figures(5, 5, 5)}} for ident in "abcdef"}
+
+    def verdict(self, failing=(), varying=(), recorded=None, statistics=None, row=None):
+        return case_lists.statistics_verdict(row or self.row, self.rows, self.answers, self.prometheus,
+                                             self.outcomes, set(failing), set(varying), recorded or {},
+                                             statistics or {})
+
+    def error(self, ident, phase="execution"):
+        """Both engines answer the same error, as a passing answer guarantees."""
+        self.answers[ident]["kind"] = self.outcomes[ident]["result"]["kind"] = "error"
+        if phase == "construction":
+            self.prometheus[ident] = None
+            del self.outcomes[ident]["observations"]
+
+    def engine(self, ident, total, read=5, peak=5):
+        self.outcomes[ident]["observations"]["statistics"] = figures(total, read, peak)
+
+    def test_equal_figures_pass_and_faulted_cases_are_left_out(self):
+        summary, differences = self.verdict()
+        self.assertEqual((summary["compared"], summary["new_failures"], summary["now_passing"], differences),
+                         (5, [], {}, []))
+        self.assertEqual(summary["not_compared"], {"answer": 0, "fault": 1, "R": 0, "error": 0})
+        self.assertEqual(summary["equal"], {"total_queryable_samples": 5, "samples_read": 5, "peak_samples": 5})
+
+    def test_a_total_difference_fails_and_names_both_figures(self):
+        self.engine("b", 7, 1, 2)
+        summary, differences = self.verdict()
+        self.assertEqual(summary["new_failures"], ["b"])
+        self.assertEqual(differences, [{"id": "b", "prometheus": (5, 5, 5), "engine": (7, 1, 2)}])
+        self.assertEqual(summary["equal"], {"total_queryable_samples": 4, "samples_read": 4, "peak_samples": 4})
+
+    def test_read_and_peak_differences_are_counted_not_judged(self):
+        self.engine("a", 5, 9, 9)
+        summary, differences = self.verdict()
+        self.assertEqual((summary["new_failures"], differences), ([], []))
+        self.assertEqual(summary["equal"], {"total_queryable_samples": 5, "samples_read": 4, "peak_samples": 4})
+
+    def test_a_recorded_difference_is_expected(self):
+        self.engine("b", 7)
+        summary, differences = self.verdict(statistics={"S1": ["b"]})
+        self.assertEqual((summary["new_failures"], summary["now_passing"], len(differences)), ([], {}, 1))
+
+    def test_a_recorded_difference_that_is_now_equal_is_reported(self):
+        summary, _ = self.verdict(statistics={"S1": ["b"]})
+        self.assertEqual(summary["now_passing"], {"b": "S1"})
+
+    def test_failing_answers_class_r_and_varying_cases_are_not_compared(self):
+        for ident in "abc":
+            self.engine(ident, 99)
+        summary, differences = self.verdict(failing={"a"}, varying={"c"}, recorded={"R": ["b"]})
+        self.assertEqual((summary["new_failures"], differences), ([], []))
+        self.assertEqual(summary["not_compared"], {"answer": 1, "fault": 1, "R": 2, "error": 0})
+        self.assertEqual(summary["compared"], 2)
+
+    def test_an_error_answer_is_not_compared_even_with_a_wrong_total(self):
+        # Each engine counts until it stops at the error, in its own order of work (engine-D26).
+        self.error("a")
+        self.engine("a", 99, 99, 99)
+        self.error("b", "construction")
+        summary, differences = self.verdict()
+        self.assertEqual((summary["new_failures"], differences), ([], []))
+        self.assertEqual(summary["not_compared"], {"answer": 0, "fault": 1, "R": 0, "error": 2})
+        self.assertEqual(summary["compared"], 3)
+
+    def test_an_error_on_one_side_only_is_refused(self):
+        self.answers["a"]["kind"] = "error"
+        with self.assertRaisesRegex(ValueError, "only one engine answered an error"):
+            self.verdict()
+
+    def test_figures_on_one_side_only_fail(self):
+        self.prometheus["b"] = None
+        del self.outcomes["c"]["observations"]
+        summary, differences = self.verdict()
+        self.assertEqual(summary["new_failures"], ["b", "c"])
+        self.assertEqual([(d["prometheus"], d["engine"]) for d in differences], [(None, (5, 5, 5)), ((5, 5, 5), None)])
+
+    def test_an_exempt_list_compares_nothing(self):
+        self.engine("b", 7)
+        row = case_lists.Row("test", "test_module", (), statistics_exempt="its helper runs another request",
+                             cases=None)
+        summary, differences = self.verdict(row=row)
+        self.assertEqual((summary["compared"], summary["new_failures"], differences, summary["exempt"]),
+                         (0, [], [], "its helper runs another request"))
+
+    def test_a_record_the_list_can_never_check_is_refused(self):
+        self.error("e")
+        for statistics, recorded in (({"S1": ["zz"]}, {}), ({"S1": ["d"]}, {}), ({"S1": ["a"]}, {"E3": ["a"]}),
+                                     ({"S1": ["e"]}, {})):
+            with self.subTest(statistics=statistics), self.assertRaisesRegex(ValueError, "never compares"):
+                self.verdict(recorded=recorded, statistics=statistics)
+
+    def test_a_helper_without_statistics_is_refused(self):
+        del self.outcomes["a"]["observations"]["statistics"]
+        with self.assertRaisesRegex(ValueError, "prints no sample statistics"):
+            self.verdict()
+
+    def test_the_message_shows_the_query_the_figures_and_the_dataset(self):
+        self.engine("b", 7)
+        self.rows[1]["request"]["query"] = "irate(m_total[4s])"
+        summary, differences = self.verdict(statistics={"S1": ["c"]})
+        self.engine("c", 7)
+        text = case_lists.statistics_message(self.rows, summary, differences)
+        self.assertIn("1 cases whose total_queryable_samples differs", text)
+        self.assertIn("['b']", text)
+        self.assertIn("{'c': 'S1'}", text)
+        self.assertIn("b: 'irate(m_total[4s])' (server-default, instant at 0 ms, dataset-0): Prometheus 5, engine 7",
+                      text)
+        message = case_lists.failure_message("frame", 17, set(), {}, "/run/page17", False, (), text)
+        self.assertTrue(message.startswith("frame at page size 17: statistics: 1 cases"), message)
 
 
 class ReplayTests(unittest.TestCase):
