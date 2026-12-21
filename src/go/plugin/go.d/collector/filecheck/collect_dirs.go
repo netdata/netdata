@@ -3,67 +3,43 @@
 package filecheck
 
 import (
-	"fmt"
+	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-func (c *Collector) collectDirs(mx map[string]int64) {
-	now := time.Now()
-
-	if c.isTimeToDiscoverDirs(now) {
-		c.lastDiscDirsTime = now
-		c.curDirs = c.discoveryDirs()
-	}
-
-	var infos []*statInfo
-
-	for _, dir := range c.curDirs {
-		si := getStatInfo(dir)
-		infos = append(infos, si)
-
-		c.collectDir(mx, si, now)
-	}
-
-	c.updateDirCharts(infos)
-}
-
-func (c *Collector) collectDir(mx map[string]int64, si *statInfo, now time.Time) {
-	px := fmt.Sprintf("dir_%s_", si.path)
-
-	mx[px+"existence_status_exist"] = 0
-	mx[px+"existence_status_not_exist"] = 0
-	if !si.exists {
-		mx[px+"existence_status_not_exist"] = 1
-	} else {
-		mx[px+"existence_status_exist"] = 1
-	}
-
-	if si.fi == nil || !si.fi.IsDir() {
+func (c *Collector) collectDir(ctx context.Context, dir pathMetrics, now time.Time) {
+	fi := dir.stat()
+	if fi == nil {
 		return
 	}
 
-	mx[px+"mtime_ago"] = int64(now.Sub(si.fi.ModTime()).Seconds())
-
-	if v, err := calcFilesInDir(si.path); err == nil {
-		mx[px+"files_count"] = v
-	}
-	if c.Dirs.CollectDirSize {
-		if v, err := calcDirSize(si.path); err == nil {
-			mx[px+"size_bytes"] = v
+	age, count, size := math.NaN(), math.NaN(), math.NaN()
+	if fi.IsDir() {
+		age = modificationAge(now, fi)
+		if n, err := calcFilesInDir(dir.path); err == nil {
+			count = float64(n)
+		} else {
+			c.Limit("filecheck:count", 1, time.Hour).Warningf("count directory entries: %v", err)
+		}
+		if c.Dirs.CollectDirSize {
+			if n, err := calcDirSize(ctx, dir.path); err == nil {
+				size = float64(n)
+			} else if ctx.Err() == nil {
+				c.Limit("filecheck:size", 1, time.Hour).Warningf("calculate directory size: %v", err)
+			}
 		}
 	}
-}
 
-func (c *Collector) discoveryDirs() (dirs []string) {
-	return discoverFilesOrDirs(c.Dirs.Include, func(v string, fi os.FileInfo) bool {
-		return fi.IsDir() && !c.dirsFilter.MatchString(v)
-	})
-}
-
-func (c *Collector) isTimeToDiscoverDirs(now time.Time) bool {
-	return now.After(c.lastDiscDirsTime.Add(c.DiscoveryEvery.Duration()))
+	values := []float64{age, count, size}
+	if !c.Dirs.CollectDirSize {
+		values = values[:2]
+	}
+	dir.readings.ObservePoint(metrix.MeasureSetPoint{Values: values})
 }
 
 func calcFilesInDir(dirPath string) (int64, error) {
@@ -76,10 +52,13 @@ func calcFilesInDir(dirPath string) (int64, error) {
 	return int64(len(names)), err
 }
 
-func calcDirSize(dirPath string) (int64, error) {
+func calcDirSize(ctx context.Context, dirPath string) (int64, error) {
 	var size int64
 	err := filepath.Walk(dirPath, func(_ string, fi os.FileInfo, err error) error {
 		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if !fi.IsDir() {

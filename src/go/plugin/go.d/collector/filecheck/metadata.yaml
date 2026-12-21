@@ -195,7 +195,7 @@ modules:
               chart_type: line
               dimensions:
                 - name: size
-            - name: filecheck.dir_files count
+            - name: filecheck.dir_files_count
               description: Directory files count
               unit: files
               chart_type: line

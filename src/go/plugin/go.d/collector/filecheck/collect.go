@@ -3,38 +3,44 @@
 package filecheck
 
 import (
-	"errors"
-	"io/fs"
+	"context"
 	"os"
+	"time"
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
-	mx := make(map[string]int64)
-
-	c.collectFiles(mx)
-	c.collectDirs(mx)
-
-	return mx, nil
-}
-
-type statInfo struct {
-	path   string
-	exists bool
-	fi     fs.FileInfo
-}
-
-func getStatInfo(path string) *statInfo {
-	fi, err := os.Stat(path)
-	if err != nil {
-		return &statInfo{
-			path:   path,
-			exists: !errors.Is(err, fs.ErrNotExist),
+func (c *Collector) collect(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	now := c.now()
+	if now.After(c.lastDiscovery.Add(c.DiscoveryEvery.Duration())) {
+		files := discoverFilesOrDirs(c.Files.Include, func(path string, fi os.FileInfo) bool {
+			return fi.Mode().IsRegular() && !c.filesFilter.MatchString(path)
+		})
+		dirs := discoverFilesOrDirs(c.Dirs.Include, func(path string, fi os.FileInfo) bool {
+			return fi.IsDir() && !c.dirsFilter.MatchString(path)
+		})
+		if err := c.setPaths(files, dirs); err != nil {
+			return err
 		}
+		c.lastDiscovery = now
 	}
 
-	return &statInfo{
-		path:   path,
-		exists: true,
-		fi:     fi,
+	for _, file := range c.files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		collectFile(file, now)
 	}
+	for _, dir := range c.dirs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		c.collectDir(ctx, dir, now)
+	}
+	return ctx.Err()
+}
+
+func modificationAge(now time.Time, fi os.FileInfo) float64 {
+	return float64(now.Sub(fi.ModTime()) / time.Second)
 }
