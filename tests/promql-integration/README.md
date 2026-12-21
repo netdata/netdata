@@ -176,6 +176,10 @@ limit of the product.
   series, with resets, gaps and negative legacy values. Each sum must be exact. The memory that the provider holds
   for the longest history must stay within 12 KiB of the memory for 129 pages: a cursor keeps one counter position,
   not one for each page.
+- The moving counter window cases (`prefix_cost`, six repeats each) store 256 one-second points for a native counter,
+  a legacy counter and a gauge, then open 255 cursors in one query, each over a two-point window: every cursor must
+  return two points, a counter must fold from the query's common origin (2 + 3 + ... + 256 positions in all), and the
+  gauge must not fold.
 - The collection checks use real chart and dimension owners, the live contexts bridge, tier seams and replay,
   discovery bounds, form parsing, native handlers and ordinary API dispatch. Output checks cover plain and gzip
   bodies, allocation failures, partial writes, retries and pooled-client release. Controlled MQTT and ACLK sources

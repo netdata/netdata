@@ -168,6 +168,7 @@ API_HANDLER_CASES = {
     "cancel-on-registration",
     "pooled-release",
     "interface-version",
+    "stopping",
     "metadata-alias",
     "metadata-exact",
     "metadata-missing",
@@ -220,7 +221,7 @@ API_HANDLER_CASES |= {
     'names-regex',
     'names-original',
 }
-API_ROUTE_CASES = API_HANDLER_CASES - {"pooled-release", "interface-version"}
+API_ROUTE_CASES = API_HANDLER_CASES - {"pooled-release", "interface-version", "stopping"}
 
 
 def sha256(path):

@@ -798,6 +798,22 @@ fn short_prefixes_and_invalid_deadlines_reject_before_full_access() {
             types::INVALID_ARGUMENT
         );
         assert!(engine_value.is_null());
+        // Engine options of another version are refused before anything past the 8-byte header is read.
+        for version in [0, types::ABI_VERSION + 1] {
+            let prefix = Prefix(types::Header {
+                abi_version: version,
+                struct_size: u32::MAX,
+            });
+            let mut engine_value = ptr::null_mut();
+            assert_eq!(
+                netdata_promql_engine_create(
+                    (&prefix.0 as *const types::Header).cast(),
+                    &mut engine_value
+                ),
+                types::INVALID_ARGUMENT
+            );
+            assert!(engine_value.is_null());
+        }
         let engine_value = engine();
         let mut token = ptr::null_mut();
         let mut options = types::ControlOptions {

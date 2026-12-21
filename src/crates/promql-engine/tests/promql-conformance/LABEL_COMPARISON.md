@@ -24,7 +24,7 @@ timestamp and Float bit, plus annotations, provider releases and engine ownershi
   Compilation and full test suites finish before the timing panel begins.
 - Direct expressions use four and 64 series. The grouped Count timing uses four series. An earlier 64-series
   exploration used older pre-Count libraries; its 40–186-second results are historical observations, not
-  current-source qualification. The fixture does not supply optional completed-value backing.
+  current-source qualification.
 
 Shared-host timings are observations, not a guarantee of live concurrent throughput. Deadline-present and
 deadline-absent cases must be reported separately. Accounted work does not count clock reads, so unchanged work

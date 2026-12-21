@@ -1806,15 +1806,15 @@ static void foreign_early_abort(netdata_promql_engine_t *engine) {
         netdata_promql_provider_t p = provider(&f);
         unsigned old_provider = test == 3 || test == 7 || test == 8;
         unsigned old_output = test == 6 || test == 9 || test == 10;
-        /* Versions other than the header's: 0, 2 and 3. */
-        if (old_provider) p.header.abi_version = test == 3 ? 0 : test - 5;
+        /* Versions other than the header's: 0, and one and two above it. */
+        if (old_provider) p.header.abi_version = test == 3 ? 0 : NETDATA_PROMQL_ABI_VERSION + (test - 6);
         netdata_promql_request_t request = instant(3000);
         if (test == 2) request.kind = UINT32_MAX;
         delivery d;
         memset(&d, 0, sizeof(d));
         d.accounting_engine = engine;
         netdata_promql_output_t output = delivery_table(&d);
-        if (old_output) output.header.abi_version = test == 6 ? 0 : test - 7;
+        if (old_output) output.header.abi_version = test == 6 ? 0 : NETDATA_PROMQL_ABI_VERSION + (test - 8);
         if (test == 4) {
             assert(netdata_promql_control_create(engine, NULL, &d.control) == NETDATA_PROMQL_OK);
             assert(netdata_promql_control_cancel(d.control) == NETDATA_PROMQL_OK);

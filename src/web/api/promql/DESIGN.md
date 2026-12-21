@@ -83,10 +83,10 @@ Alertmanager remains outside this work.
 - Forward evaluation reuses the current page; computed selectors retain bounded streaming state where supported.
   Other replay paths can repeat storage work, which the query observations report.
 - The C provider owns disk position, page retention, counters, stale markers and replay; the engine pulls one point
-  at a time. Each cursor carries the reconstructed counter value in its read position: a native counter page starts
-  from its stored anchor, a legacy one from zero, and the first page read fixes the starting basis that the physical
-  metric's aliases share. A release saves the lower position with its accumulated value, and a replay folds again from
-  there. No per-page record list or file exists, so a longer history does not grow a cursor's state. Failed opens
+  at a time. Each cursor carries the reconstructed counter value in its read position and takes its starting basis
+  from the first page it reads: a native counter page starts from its stored anchor, a legacy one from zero. Aliases
+  at the same bounds read the same first page, so they agree. A release saves the lower position with its accumulated
+  value, and a replay folds again from there. No per-page record list or file exists, so a longer history does not grow a cursor's state. Failed opens
   release their partial cursor/reference owners. DBengine page formats, interpolation, units and streaming are
   unchanged.
 - Provider callbacks receive explicit query-owned allocation handles, including cleanup. This captures temporary

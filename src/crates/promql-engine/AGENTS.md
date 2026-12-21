@@ -50,7 +50,7 @@ Use the Netdata root's review and approval rules; source moves do not requalify 
 - Contain ordinary Rust panics at the C boundary. Every build uses panic=unwind, including release-min, whose workspace profile aborts: set `CARGO_PROFILE_RELEASE_MIN_PANIC=unwind`.
 - Account resource ownership, work, time and concurrency. Implicit caps remain disabled; explicit controls remain active.
 - Preserve the pinned AMD64/FMA-on arithmetic, byte/label/regex behavior and supported-target C interface.
-- The C interface version (`NETDATA_PROMQL_ABI_VERSION`) stays 1 until the first release or merge; after that an incompatible change takes the next number (the header's "Interface version" comment says what is incompatible).
+- The C interface version (`NETDATA_PROMQL_ABI_VERSION`) stays 1 until the first release or merge; after that an incompatible change, including a changed constant or enum value such as `NETDATA_PROMQL_MEMORY_KINDS`, takes the next number (the header's "Interface version" comment says what is incompatible).
 - The crate is a member of the workspace in `src/crates`, which owns its edition, MSRV, profiles and dependency lock. Build output goes to `../target`.
 - Historical receipts retain their actual source/binary identities. IMPORT.json records the earlier extraction.
 

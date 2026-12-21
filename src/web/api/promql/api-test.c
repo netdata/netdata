@@ -113,6 +113,27 @@ static int interface_case(void) {
     return errors;
 }
 
+// A request refused before execution names its cause. A refused library takes the same path, but its version
+// cannot be changed here, so a stopping Agent drives it. Stopping is permanent: this case runs last.
+static int stopping_case(void) {
+    static const char expected[] = "{\"status\":\"error\",\"errorType\":\"canceled\",\"error\":\"query canceled\"}";
+    promql_api_cleanup();
+    size_t native_memory = 0;
+    struct web_client *client = web_client_create(&native_memory);
+    buffer_strcat(client->url_as_received, "/api/v1/query?query=1&time=1700002804");
+    client->mode = HTTP_REQUEST_MODE_GET;
+    client->acl = client->port_acl = HTTP_ACL_METRICS;
+    int code = api_v1_promql_query(localhost, client, NULL);
+    const char *body = buffer_tostring(client->response.data);
+    int errors = code != HTTP_RESP_CLIENT_CLOSED_REQUEST || client->response.code != code ||
+        client->response.promql_body || client->promql_operation_id || strcmp(body, expected) != 0;
+    if(errors) fprintf(stderr, "API handler fixture stopping: code%d body %s\n", code, body);
+    web_client_free(client);
+    errors += native_memory != 0;
+    printf("{\"api_handler_case\":\"stopping\",\"errors\":%d,\"code\":%d}\n", errors, code);
+    return errors;
+}
+
 int promql_api_fixture(void) {
     static const API_CASE tests[] = {
         {"metadata-alias", "/api/v1/metadata?metric=fixture_provider", NULL, NULL, "{\"status\":\"success\",\"data\":{\"fixture_provider\":[{\"type\":\"counter\",\"help\":\"Provider fixture\",\"unit\":\"KiB\"},{\"type\":\"gauge\",\"help\":\"Provider fixture\",\"unit\":\"KiB\"}]}}", PROMQL_API_METADATA, 200},
@@ -264,5 +285,6 @@ int promql_api_fixture(void) {
     }
     errors += cache_release_case();
     errors += interface_case();
+    errors += stopping_case();
     return errors;
 }

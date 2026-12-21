@@ -271,11 +271,12 @@ in its own week. Each retains only its own live interval. Across metrics, reader
 still progress together so DBengine can unpack a shared extent once.
 
 **Implementation status.** The private Rust reader exposes independent forward, replay and release
-operations for stored samples and completed float outputs. Its ABI4 adapter opens one cursor per consumer.
-It can seek that cursor again to replay an interval or resume inside a previously borrowed page.
+operations for stored samples and completed float outputs. Its C cursor adapter opens one cursor per consumer
+and reads one point per call. A replay asks the provider for a window of the cursor's retained interval
+(`cursor_window`, `cursor_window_next`); a release raises the cursor's lower bound (`cursor_release`).
 The computed source serves replays from its fixed-capacity accounted ring. Qualification fixtures drive the same
 operations against a provider that pins pages and one that reloads them.
-[Series reader](../../src/eval/streaming/mod.rs) · [ABI4 adapter](../../src/eval/streaming/cursor/mod.rs) · [Computed floats](../../src/eval/streaming/memory.rs)
+[Series reader](../../src/eval/streaming/mod.rs) · [C cursor adapter](../../src/eval/streaming/cursor/mod.rs) · [Computed floats](../../src/eval/streaming/memory.rs)
 
 The query fixture selects the new evaluator per request with `"evaluator": "streaming"` in a qualification
 build. The first parsed chains take `rate` or `avg_over_time` of a named float series on contiguous or
@@ -298,7 +299,7 @@ an empty interval. It adds the present contributors in provider order, which pre
 floating-point reduction order even when DBengine delivers another metric's page first. A series that starts
 late or ends early reports the corresponding empty prefix or tail. A group with no values emits no point.
 
-The fixture's ABI4 provider opens one cursor per input and advances through complete borrowed pages. The
+The fixture's provider opens one cursor per input and advances through complete borrowed pages. The
 private Netdata range endpoint can submit the same roster to the synchronized DBengine reader on a dense,
 single-span schedule. It releases each page on the next delivery and reports the time each member has
 examined. Both routes use the same rolling fold and group reduction. [Grouped reduction](../../src/eval/execution/query/group.rs)
@@ -421,8 +422,8 @@ two-metric checks above exercised the native group reader.
 The literal median now consumes the common two-anchor reader. On DBengine's qualified tier-zero
 gauge provider, 11 overlapping windows contained 3,311 samples drawn from 601 distinct positions.
 The rank passes made zero new page acquisitions or index lookups. A 1,201-second window also
-replayed correctly across the 1,024-sample batch boundary. The ABI4 adapter serves the same
-operator by seeking its own open cursor. Each provider controls retention and reports its cost.
+replayed correctly across the 1,024-sample batch boundary. The C cursor adapter serves the same
+operator through a replay window of its own open cursor (`cursor_window`). Each provider controls retention and reports its cost.
 
 On one gauge with sixty adjacent one-minute windows, native median took 4.90 ms on first use
 and 1.56 ms on repeat. Streaming PromQL took 11.31 and 8.20 ms. The frozen evaluator took
@@ -560,7 +561,7 @@ in all 792 comparisons covering integer histograms, float histograms, floats and
 
 The 804 focused selector cases in each profile matched the frozen evaluator. Seven
 expressions at each of the two larger page sizes reached the next evaluation inside a live
-page. ABI4 permits this advance without calling the provider's seek callback. Their answers
+page. ABI4 permitted this advance without calling its seek callback; the current interface has none. Their answers
 matched the unarmed Prometheus reference. At page size one all three evaluators observed
 the injected seek failure. The public C control passed all 42 comparisons.
 
@@ -688,8 +689,8 @@ The same range-function plan now serves sum, average, rate, increase, delta,
 quantile and median absolute deviation at an instant or an invariant fixed time.
 Each series keeps its reader until its kernel finishes. A stored sample at the
 exact right endpoint completes the visit, including when that sample is stale.
-A missing endpoint leaves any terminal read error observable. A generic ABI4
-provider can seek on its open handle for a replay. The retained DBengine gauge
+A missing endpoint leaves any terminal read error observable. A C provider
+replays through a window of its open cursor (`cursor_window`). The retained DBengine gauge
 reader revisits the pages between its anchors. Cutover must cover both uses of
 this provider contract, for moving numeric windows and single stored windows.
 
@@ -2199,7 +2200,7 @@ for byte. Each optimized build passed 1,236 unit tests with two ignored.
 The focused reference tests covered 200 expressions in all twelve cells.
 There were also 708 public provider comparisons. A separate pinned
 Prometheus control showed that evaluating a step-wise literal can exhaust
-an explicit sample limit first. ABI4 exposes cancellation and deadlines.
+an explicit sample limit first. The C interface exposes cancellation and deadlines.
 Its options have no sample-limit field.
 
 On real DBengine, both evaluators returned the same HTTP 422 status, error
@@ -3765,7 +3766,7 @@ output identity procedure (old guide, section "Final output identity lookup").
   provider lifetimes and provisional output while opening no sample cursors. It validates every supplied series
   before matching, releases each series promptly and closes provider scopes before final commit. Selector unions,
   final ordering and endpoint limits belong to the caller. Returning END from a label-only metadata row is
-  successful early stop; ordinary expression-output status rules remain unchanged. No ABI4 table layout changes.
+  successful early stop; ordinary expression-output status rules remain unchanged.
 - **Caller preparation:** time, duration and limit parsing return owned reports. A synchronous report callback can
   borrow that report's actual account for preparation and error-body backing, without returning an accounting pointer.
   Allocation handles retain their creator account after the callback/report ends. Limit syntax, width and diagnostics

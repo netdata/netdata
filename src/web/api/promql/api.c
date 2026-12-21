@@ -559,9 +559,21 @@ static int dispatch(struct web_client *client, PROMQL_API_KIND kind) {
         code = request.error || request.body ? HTTP_RESP_INTERNAL_SERVER_ERROR :
             request.failure.code ? request.failure.code : HTTP_RESP_INTERNAL_SERVER_ERROR;
         // The small terminal error fits the web client buffer even if construction failed.
-        buffer_sprintf(client->response.data, "{\"status\":\"error\",\"errorType\":\"%s\",\"error\":\"%s\"}",
-            code == HTTP_RESP_CLIENT_CLOSED_REQUEST ? "canceled" : "internal",
-            "PromQL response construction failed");
+        if(!request.error && !request.body && request.failure.code) {
+            // Nothing was built: the request failed before execution (a refused library, a stopping Agent).
+            char message[256];
+            size_t length = MIN((size_t)request.failure.message.len, sizeof(message) - 1);
+            if(length) memcpy(message, request.failure.message.data, length);
+            message[length] = '\0';
+            buffer_sprintf(client->response.data, "{\"status\":\"error\",\"errorType\":\"%s\",\"error\":\"",
+                request.failure.type ? request.failure.type : "internal");
+            buffer_json_strcat(client->response.data, message);
+            buffer_strcat(client->response.data, "\"}");
+        }
+        else
+            buffer_sprintf(client->response.data, "{\"status\":\"error\",\"errorType\":\"%s\",\"error\":\"%s\"}",
+                code == HTTP_RESP_CLIENT_CLOSED_REQUEST ? "canceled" : "internal",
+                "PromQL response construction failed");
     }
     promql_qualification_phase(request.engine, 4);
 #ifdef NETDATA_PROMQL_QUALIFICATION

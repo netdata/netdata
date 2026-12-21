@@ -28,8 +28,9 @@ _Static_assert(sizeof(double) == 8 && DBL_MANT_DIG == 53 && DBL_MAX_EXP == 1024,
  * change keeps 1. After that every incompatible change takes the next number: a change after which a caller built
  * with the previous header is refused or misread. That is a field removed, reordered, retyped or given another
  * meaning in any table or output struct; a field added to an output struct; a required field added to an input
- * table; a changed function or callback signature or contract. An optional field appended to an input table, which
- * the engine accepts when struct_size leaves it out, is compatible. Input tables start with
+ * table; a changed function or callback signature or contract; a changed constant or enum value (status codes, flag
+ * bits, NETDATA_PROMQL_MEMORY_KINDS, which sizes the memory[] arrays of outputs). An optional field appended to an
+ * input table, which the engine accepts when struct_size leaves it out, is compatible. Input tables start with
  * {abi_version, struct_size}: the engine refuses another version or a smaller size before reading them. Output
  * structs (observations, results) carry no size, so only the version protects their layout.
  */
