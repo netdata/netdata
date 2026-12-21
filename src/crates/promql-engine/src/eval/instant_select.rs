@@ -15,9 +15,7 @@ use crate::{
 pub(crate) struct InstantWindow {
     pub(crate) first_lookup_ms: i64,
     pub(crate) lookup_ms: i64,
-    pub(crate) step_ms: i64,
     pub(crate) lookback_ms: i64,
-    pub(crate) span: SelectorSpan,
     pub(crate) delta_ms: i64,
     pub(crate) data_bounds: TimeBounds,
     pub(crate) unit_weight: bool,
@@ -26,7 +24,6 @@ impl InstantWindow {
     pub(crate) fn for_selector(
         first_lookup_ms: i64,
         lookup_ms: i64,
-        step_ms: i64,
         lookback_ms: i64,
         span: SelectorSpan,
         data_bounds: TimeBounds,
@@ -35,9 +32,7 @@ impl InstantWindow {
         Self {
             first_lookup_ms,
             lookup_ms,
-            step_ms,
             lookback_ms,
-            span,
             delta_ms: span
                 .scan_width(lookback_ms)
                 .wrapping_sub(i64::from(source_clock)),
@@ -51,21 +46,11 @@ impl InstantWindow {
         Self {
             first_lookup_ms: lookup_ms,
             lookup_ms,
-            step_ms: 0,
             lookback_ms,
-            span: SelectorSpan::default(),
             delta_ms: lookback_ms,
             data_bounds,
             unit_weight: false,
         }
-    }
-
-    #[cfg(test)]
-    fn next_lookup(self, current: i64) -> Result<i64, StorageError> {
-        current
-            .checked_add(self.step_ms)
-            .filter(|next| *next > current && *next <= self.lookup_ms)
-            .ok_or(StorageError::Invalid("invalid instant replay schedule"))
     }
 }
 
@@ -447,13 +432,14 @@ pub(crate) fn select<S: Series, T, E: From<StorageError> + From<Interrupted>>(
     account: &QueryAccounting,
     project: impl FnMut(SampleValueRef<'_>) -> Result<T, E>,
 ) -> Result<Selected<T>, E> {
-    select_with(series, window, control, account, Plain(project))
+    select_with(series, window, 0, control, account, Plain(project))
 }
 
 #[cfg(test)]
 pub(crate) fn select_with<S: Series, P: Projector>(
     series: &S,
     window: InstantWindow,
+    step_ms: i64,
     control: &Control,
     account: &QueryAccounting,
     projector: P,
@@ -463,7 +449,10 @@ pub(crate) fn select_with<S: Series, P: Projector>(
         if position_ms == window.lookup_ms {
             Ok(None)
         } else {
-            position_ms = window.next_lookup(position_ms)?;
+            position_ms = position_ms
+                .checked_add(step_ms)
+                .filter(|next| *next > position_ms && *next <= window.lookup_ms)
+                .ok_or(StorageError::Invalid("invalid instant replay schedule"))?;
             Ok(Some(position_ms))
         }
     })
@@ -518,7 +507,8 @@ pub(crate) fn visit_future_floats(
     account: &QueryAccounting,
     mut visit: impl FnMut(i64, i64, i64, Selected<f64>) -> Result<(), StorageError>,
 ) -> Result<(), StorageError> {
-    let width = window.span.scan_width(window.lookback_ms);
+    // The windows of these checks come from `InstantWindow::single`, whose span is the default one.
+    let width = SelectorSpan::default().scan_width(window.lookback_ms);
     if page.is_empty()
         || index < 0
         || !grid.forward_without_wrap()

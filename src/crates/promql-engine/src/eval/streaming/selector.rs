@@ -244,7 +244,6 @@ impl SelectorSchedule {
         crate::eval::instant_select::InstantWindow::for_selector(
             self.start_ms,
             self.end_ms,
-            self.step_ms,
             self.lookback_ms,
             span,
             data_bounds,
@@ -358,7 +357,6 @@ impl<S: SeriesSource> ClockMember<S> {
         let window = crate::eval::instant_select::InstantWindow::for_selector(
             tick,
             tick,
-            0,
             self.lookback_ms,
             span,
             self.reader.bounds,

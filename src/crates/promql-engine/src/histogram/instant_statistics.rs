@@ -136,6 +136,7 @@ pub(crate) fn visit_scheduled<E: From<StorageError> + From<Interrupted>>(
 pub(crate) fn select<S: Series>(
     series: &S,
     window: InstantWindow,
+    step_ms: i64,
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<Option<(i64, i64, crate::base::statistics::ValueParts)>, StorageError> {
@@ -143,6 +144,7 @@ pub(crate) fn select<S: Series>(
         instant_select::select_with(
             series,
             window,
+            step_ms,
             control,
             account,
             StatisticsDecoder::default(),
@@ -215,9 +217,7 @@ mod tests {
         InstantWindow {
             first_lookup_ms: 1000,
             lookup_ms: 5000,
-            step_ms: 4000,
             lookback_ms: 500,
-            span: Default::default(),
             delta_ms: 500,
             unit_weight: false,
             data_bounds: TimeBounds {
@@ -258,7 +258,6 @@ mod tests {
                     &source,
                     InstantWindow {
                         lookup_ms,
-                        step_ms: lookup_ms - 1000,
                         lookback_ms: 1000,
                         delta_ms: 999,
                         data_bounds: TimeBounds {
@@ -267,6 +266,7 @@ mod tests {
                         },
                         ..window()
                     },
+                    lookup_ms - 1000,
                     &Control::default(),
                     &account,
                 )
@@ -305,7 +305,7 @@ mod tests {
             ] {
                 let source = GeneratedSeries::new(count, page, sample);
                 let account = EngineAccounting::default().query();
-                let result = select(&source, window(), &Control::default(), &account)
+                let result = select(&source, window(), 4000, &Control::default(), &account)
                     .unwrap()
                     .unwrap();
                 assert_eq!(result.0, 5000);
@@ -359,6 +359,7 @@ mod tests {
                     },
                     ..window()
                 },
+                4000,
                 &Control::default(),
                 &account,
             )
@@ -386,9 +387,9 @@ mod tests {
                     &source,
                     InstantWindow {
                         lookup_ms,
-                        step_ms: lookup_ms - 1000,
                         ..window()
                     },
+                    lookup_ms - 1000,
                     &Control::default(),
                     &account,
                 )
@@ -417,6 +418,7 @@ mod tests {
                     },
                     ..window()
                 },
+                4000,
                 &Control::default(),
                 &account,
             )
@@ -442,9 +444,7 @@ mod tests {
                     InstantWindow {
                         first_lookup_ms: 1000,
                         lookup_ms: count as i64 * 1000,
-                        step_ms: 1000,
                         lookback_ms: 5000,
-                        span: Default::default(),
                         delta_ms: 5000,
                         unit_weight: false,
                         data_bounds: TimeBounds {
@@ -452,6 +452,7 @@ mod tests {
                             end_ms: count as i64 * 1000,
                         },
                     },
+                    1000,
                     &Control::default(),
                     &account,
                 )
@@ -472,13 +473,13 @@ mod tests {
                     &source,
                     InstantWindow {
                         lookup_ms: 100_000_000,
-                        step_ms: 1000,
                         data_bounds: TimeBounds {
                             start_ms: 501,
                             end_ms: 100_000_000
                         },
                         ..window()
                     },
+                    1000,
                     &Control::default(),
                     &account
                 ),

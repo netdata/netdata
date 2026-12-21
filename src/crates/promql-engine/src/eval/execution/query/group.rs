@@ -1294,7 +1294,6 @@ where
         let window = crate::eval::instant_select::InstantWindow::for_selector(
             lookup,
             lookup,
-            schedule.step_ms,
             schedule.lookback_ms,
             member.span,
             TimeBounds {
@@ -2869,7 +2868,6 @@ impl Plan {
             let window = crate::eval::instant_select::InstantWindow::for_selector(
                 tick,
                 tick,
-                self.schedule.step_ms,
                 self.schedule.width,
                 SelectorSpan {
                     first_ms: 0,

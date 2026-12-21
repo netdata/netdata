@@ -338,6 +338,7 @@ mod tests {
             let point = crate::histogram::instant_statistics::select(
                 &source,
                 InstantWindow::single(100_000, 1, bounds),
+                0,
                 &control,
                 &account,
             )
