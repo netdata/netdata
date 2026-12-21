@@ -11,7 +11,7 @@ Run the commands below from `src/crates/promql-engine` in the Netdata checkout. 
 - Build: `cargo build --locked`.
 - Test: `cargo test --locked --features fixtures`.
 - C interface: [include/netdata-promql.h](include/netdata-promql.h).
-- Design: [approved decisions](tests/promql-conformance/DESIGN.md).
+- Design: [design decisions and contracts](tests/promql-conformance/DESIGN.md).
 - Qualification: [conformance guide](tests/promql-conformance/README.md).
 
 The default feature profile follows the pinned stable Prometheus server. Optional parser and evaluator features

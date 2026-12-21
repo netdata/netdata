@@ -22,8 +22,8 @@ Paths below are relative to the repository root. Run Cargo and conformance comma
 |---|---|
 | `src/crates/promql-engine/tests/promql-conformance/README.md` | how to run, select, read failures, add cases, refresh references; the harness's words |
 | `src/crates/promql-engine/tests/promql-conformance/contract.json` | the reference pin, the profiles, the numerical contract, approved exceptions |
-| `src/crates/promql-engine/tests/promql-conformance/DESIGN.md` | engine decisions; one section per engine change, named after it |
-| topic notes in `src/crates/promql-engine/tests/promql-conformance/` | one engine change each; `src/crates/promql-engine/tests/promql-conformance/README.md#files` lists them |
+| `src/crates/promql-engine/tests/promql-conformance/DESIGN.md` | engine decisions and contracts, one section each, with the code and tests that pin them |
+| `src/crates/promql-engine/tests/promql-conformance/CONTROL_POLLING.md` | control checks and the deadline clock budget, site by site |
 | `src/crates/promql-engine/tests/promql-conformance/known_differences.json` | recorded differences from Prometheus and their classes |
 | `src/crates/promql-engine/include/netdata-promql.h` | the C ABI (`NETDATA_PROMQL_ABI_VERSION`) |
 | `src/crates/promql-engine/src/storage/mod.rs`, `src/crates/promql-engine/src/c_abi/` | provider, ownership, control and accounting contracts |
@@ -39,7 +39,7 @@ Paths below are relative to the repository root. Run Cargo and conformance comma
 | A case list fails on new or now-passing ids | `src/crates/promql-engine/tests/promql-conformance/README.md#known-differences` |
 | Add a case, a case list or a test group | `src/crates/promql-engine/tests/promql-conformance/README.md#add-a-case-or-a-case-list` |
 | Regenerate a stored reference or a generated Rust file | `src/crates/promql-engine/tests/promql-conformance/README.md#refresh-a-stored-reference` |
-| Change an evaluator path | its `DESIGN.md` section or topic note ([Path invariants](#path-invariants) lists some), then [Engine changes](#engine-changes) below |
+| Change an evaluator path | the `DESIGN.md` section that owns its contract ([Path invariants](#path-invariants) lists some), then [Engine changes](#engine-changes) below |
 
 ## Contracts
 
@@ -78,9 +78,10 @@ Rules with no code owner:
   run, `python3 -m pytest tests/promql-conformance --promql-require all` from the crate directory, before you claim it
   works. The controls of every engine path are tests of that run. You MUST NOT weaken a check, a count or a recorded
   difference to make the run pass.
-- Measurements: when a change claims or risks an effect on time or memory, measure it as well. The path's topic note, or
-  its old-guide section (`src/crates/promql-engine/tests/promql-conformance/README.md#related-documents-and-history`),
-  gives the method. Record the next rule's identity with every timing or footprint comparison.
+- Measurements: when a change claims or risks an effect on time or memory, measure it as well, and record the result in
+  the commit message. Earlier methods are in the path's commit messages and the old guide
+  (`src/crates/promql-engine/tests/promql-conformance/README.md#related-documents-and-history`). Record the next rule's
+  identity with every timing or footprint comparison.
 - A timing or footprint comparison MUST record the Cargo profile, the binary and source hashes, the Rust/Cargo
   overrides in effect, the tool versions, the verbose compiler commands and an allowlisted environment. Keep a
   setting you do not know as unknown.
@@ -104,18 +105,21 @@ Rules with no code owner:
 - You MUST NOT replace bounded replay with a complete metric/time array or hidden RAM spill. The approved U2
   exception is an accounted active-window vector, only for raw-bit-ambiguous quantile and MAD.
 - You MUST NOT apply native-host math where it changes the selected portable arithmetic contract.
-- Review fixed executable growth proportionally under
-  `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#proportional-compiled-footprint-review`. Report absolute,
-  relative and cumulative costs separately from runtime memory.
+- Fixed executable growth: no fixed byte threshold vetoes a useful change. Report compiled code, data and BSS separately
+  from runtime allocations and RSS: the sizes before and after, the absolute and relative change, the target and
+  profile, the cumulative growth against a named baseline, and the measured benefit. Discuss a material trade-off with
+  the user.
 - A C consumer linked outside the harness MUST link an archive built with `--lib` from the source it claims; a `--bin`
   build can leave the top-level static archive stale.
 
 ## Engine changes
 
-1. Read `src/crates/promql-engine/tests/promql-conformance/contract.json` and the `DESIGN.md` section or topic note of
-   the path you change. List the `DESIGN.md` sections with
-   `grep -n '^##' src/crates/promql-engine/tests/promql-conformance/DESIGN.md` from the repository root. Their
-   invariants hold unless the user approves a change.
+1. Read `src/crates/promql-engine/tests/promql-conformance/contract.json` and the `DESIGN.md` sections that own the
+   path you change. List them with `grep -n '^##' src/crates/promql-engine/tests/promql-conformance/DESIGN.md` from
+   the repository root. Their contracts hold unless the user approves a change.
+   - A change that alters a decision or a contract MUST update the `DESIGN.md` section that owns it, in the same
+     change. A change that alters neither MUST NOT add text to `DESIGN.md`. Measurements and change records go to
+     the commit message.
 2. Trace the affected core and C callback owners, including error and cancellation cleanup.
 3. Keep these properties on every evaluator path:
    - Callback, error and control phases: a returned provider failure keeps precedence; cancellation is checked
@@ -135,29 +139,26 @@ Rules with no code owner:
 
 ## Path invariants
 
-`DESIGN.md` owns the invariants of each engine path. These sections describe code that exists and hold the ones this
-skill used to repeat:
+`DESIGN.md` owns the contracts of each engine path. These sections hold the ones this skill used to repeat:
 
 | Path | Owner |
 |---|---|
-| Shared UTF-8 validation | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#6-own-go-regex-compatibility-reuse-a-rust-execution-backend` |
-| Native protocol quoting (Unicode printability table) | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#retained-library-qualification` |
-| Metadata discovery | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#20-typed-cursors-and-one-coherent-c-abi-4` |
-| Basic statistics | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#basic-query-statistics` |
-| Observation and layout roster (statistics, histogram visitors) | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#one-coherent-interface-version` |
+| Shared UTF-8 validation | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#an-own-parser-and-regex-frontend` |
+| Native protocol quoting (Unicode printability table) | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#an-own-parser-and-regex-frontend` |
+| Metadata discovery | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#the-c-interface` |
+| Basic statistics | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#query-statistics` |
+| Observation and layout roster (statistics, histogram visitors) | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#the-c-interface` |
 | Callback index sorting, its checks | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#backed-matrix-ordering` |
-| Shared allocation hints | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#ranking-index-capacity-hints` |
-| Common-prefix rank jumps | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#early-completion-of-temporal-ranks` |
-| Copied grouping keys | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#copied-grouping-label-construction` |
-| Float predecessor owner reuse | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#same-query-float-predecessor-ownership` |
-| Resumable grouped raw-selector `sum`/`avg` | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#shared-streaming-api-for-stored-and-computed-series` |
-| Foreign page wrappers | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#13-exact-temporal-sorting-uses-accounted-window-ram` |
+| Shared allocation hints | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#accounting-without-caps` |
+| Common-prefix rank jumps | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#raw-samples-are-paged-across-metrics-and-time` |
+| Copied grouping keys | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#grouping-labels` |
+| Float predecessor owner reuse | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#query-statistics` |
+| Resumable grouped raw-selector `sum`/`avg` | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#how-a-query-runs` |
 
 Rules for your own qualification work:
 
 - Qualify selector backends with anchored-selector originals; unanchored Find endpoints do not establish
   whole-subject acceptance.
-- For fixed-map grouped reuse, trace resolved Call edges and actual Group/Pair completion separately.
 - When observation or layout structures change, the C program tests must rebuild real callers (step 6 above).
 
 ## Update rules

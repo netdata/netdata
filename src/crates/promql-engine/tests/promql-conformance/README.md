@@ -636,7 +636,8 @@ The harness directory, by role:
 | `contract.json` | The pinned reference, the profiles and the numerical contract. |
 | `testdata.sha256` | The SHA-256 of each test data file. |
 | `pytest.ini` | pytest settings. |
-| `DESIGN.md` | The design decisions of the engine. |
+| `DESIGN.md` | The design decisions and contracts of the engine. |
+| `CONTROL_POLLING.md` | The engine's control checks and their deadline clock budget. |
 
 The four tools:
 
@@ -646,18 +647,6 @@ The four tools:
 | `build.py` | Builds the oracle. The test run calls it. |
 | `c_embedding.py` | Checks a static library that was built another way (for example, a release build) with real C and C++ callers. It builds no library. Run `python3 tests/promql-conformance/c_embedding.py --help`. |
 | `sre_inventory.py` | Makes a private list of expressions from private infrastructure sources. Its output stays private. Run `python3 tests/promql-conformance/sre_inventory.py --help`. |
-
-The topic notes describe one engine change each:
-
-| Note | Engine change |
-|---|---|
-| `CONTROL_POLLING.md` | The C control-state exports read the clock once for each check; the evaluator's control checks and their deadline clock budget. |
-| `COUNT_GROUP_LABELS.md` | A direct `count` aggregate reuses the labels of its groups. |
-| `COUNT_SET_DISCOVERY.md` | Grouped counts on both sides of a set operator reuse a completed discovery. |
-| `LABEL_COMPARISON.md` | Control checks during label comparisons. |
-| `MAPPED_GROUP_INTERVALS.md` | Completed intervals through mapped groups. |
-| `MATRIX_PAGE_REUSE.md` | Matrix reads reuse the page that is already borrowed. |
-| `RESOLVED_GROUP_INPUTS.md` | Direct aggregate inputs reuse the resolved group position. |
 
 `../../IMPORT.json` records the original import of this crate into the Netdata repository. It is a record of
 that one time. Many of its paths do not exist now. The qualification record of the move into `src/crates` is in
@@ -669,14 +658,14 @@ git show 62d24e4e1c:src/crates/promql-engine/tests/promql-conformance/extraction
 
 ## Related documents and history
 
-- [DESIGN.md](DESIGN.md): the design decisions of the engine.
+- [DESIGN.md](DESIGN.md): the design decisions and contracts of the engine.
+- [CONTROL_POLLING.md](CONTROL_POLLING.md): the control checks and the deadline clock budget.
 - `contract.json`: the pinned reference, the profiles and the numerical contract.
 - [The crate's README](../../README.md).
 - [PromQL integration tests](../../../../../tests/promql-integration/README.md): tests with a running Agent.
 
 The old guide is the earlier version of this file. It holds the records of past qualification runs: the counts,
-measurements and qualification results of each engine change. `DESIGN.md` names its sections as
-(old guide, section "Heading"). To read it:
+measurements and qualification results of each engine change. To read it:
 
 ```sh
 git show b67e487961:src/crates/promql-engine/tests/promql-conformance/README.md

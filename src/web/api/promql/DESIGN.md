@@ -101,7 +101,7 @@ The target evaluator uses one operator interface for DBengine samples and comput
 Each reader exposes its scan progress and the earliest time its consumer may revisit. DBengine owns page
 residency and I/O for its files. Its existing pinned-window reader supplies forward reads, trimming and
 replay of the retained interval. Its synchronized group reader schedules forward reads across metrics so
-they can share extent expansion. [Shared streaming API design](../../../crates/promql-engine/tests/promql-conformance/DESIGN.md#shared-streaming-api-for-stored-and-computed-series) · [DBengine reader interface](../../../database/engine/demand.h)
+they can share extent expansion. [Series reader contract](../../../crates/promql-engine/tests/promql-conformance/DESIGN.md#the-series-reader) · [DBengine reader interface](../../../database/engine/demand.h)
 
 ### Native float range queries
 
@@ -141,6 +141,22 @@ contexts, routed HTTP and loopback WebRTC independently of the library's same-in
 contained engine hashes and actual binary. Historical receipts preserve their separate-library pins. Controlled
 MQTT/ACLK tests establish bounded source ownership and framing; they do not substitute for a live Cloud connection.
 Distributed Cloud execution and a separate rule evaluation engine remain subsequent targets.
+
+## Metric descriptions
+
+- GET `/api/v1/metadata` (`api_v1_promql_metadata`, `api.c`) reports a `(type, help, unit)` description for each
+  metric name: `help` is the chart instance's title, `unit` its units unchanged, and `type` `counter` or `gauge` from
+  the instance's classification. Each description is reported under the exact context name and, where different, its
+  underscore alias; equal descriptions from several instances or hosts are reported once.
+- `promql_metadata_describe` (`metadata.c`) walks the contexts catalogue of each host and skips deleted entries. It
+  reads the description of each instance (`rrdcontext_promql_description`) and no chart labels, retained spans or
+  samples. A description does not promise that data is retained.
+- The response deduplicates through the discovery output's accounted index and sorts the unique keys with its own
+  fallible heapsort (`description_sort`, `discovery.c`): this runs in a direct accounting callback, which has no
+  engine callback control for `netdata_promql_callback_sort_indices`. Discovery and query output keep the engine's
+  pinned sorter. There is no second catalogue, persistent cache or C interface change.
+- Tests: `promql_description_sort_fixture` (`discovery.c`, run from `provider-test.c`), with its cost and key
+  fixtures.
 
 ## Metric-name discovery
 
