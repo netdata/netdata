@@ -27,12 +27,7 @@ func (m *Membership) verifyAddress(addr string) {
 	if m.stopped || m.aliveAt(addr) {
 		return
 	}
-	a := m.aliases[addr]
-	if a == nil {
-		a = &addressAlias{}
-		m.aliases[addr] = a
-	}
-	m.requestIdentity(addr, a)
+	m.requestIdentity(addr)
 }
 
 // Finish both sides of verification when a member returns, without waiting for the next join round.
@@ -52,15 +47,19 @@ func (m *Membership) verifyReadmission(previous, current *record) {
 				continue
 			}
 			// A send still in flight belongs to the old admission and cannot prove the new one.
-			a = &addressAlias{}
-			m.aliases[addr] = a
-			m.requestIdentity(addr, a)
+			delete(m.aliases, addr)
+			m.requestIdentity(addr)
 		}
 	}
 }
 
 // The caller holds mu.
-func (m *Membership) requestIdentity(addr string, a *addressAlias) {
+func (m *Membership) requestIdentity(addr string) {
+	a := m.aliases[addr]
+	if a == nil {
+		a = &addressAlias{}
+		m.aliases[addr] = a
+	}
 	if a.sending {
 		return
 	}

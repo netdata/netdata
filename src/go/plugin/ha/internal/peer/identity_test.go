@@ -274,8 +274,15 @@ func TestAlternateAddressReadmission(t *testing.T) {
 	assert.False(t, m.aliveAt(addr))
 	msg.token[0]++
 	register()
-	d.NotifyMsg(msg.encode(kindIdentityReply))
+	reply := msg.encode(kindIdentityReply)
+	d.NotifyMsg(reply)
 	assert.True(t, m.aliveAt(addr))
+
+	// Drain the coalesced change and replay while the same member still owns the alias.
+	require.NotEmpty(t, m.Changes())
+	<-m.Changes()
+	d.NotifyMsg(reply)
+	assert.Empty(t, m.Changes(), "a consumed reply must not signal another change")
 
 	metadata, err := encodeMeta(m.records["b"].meta)
 	require.NoError(t, err)
@@ -288,8 +295,6 @@ func TestAlternateAddressReadmission(t *testing.T) {
 	require.Equal(t, []string{"c"}, m.View().ConfiguredPeers[0].Members, "exact live owner supersedes the alias")
 	d.NotifyLeave(&memberlist.Node{Name: "c"})
 	require.False(t, m.aliveAt(addr))
-	d.NotifyMsg(msg.encode(kindIdentityReply))
-	assert.False(t, m.aliveAt(addr), "consumed reply cannot be replayed")
 	msg.token[0]++
 	register()
 	d.NotifyMsg(msg.encode(kindIdentityReply))
