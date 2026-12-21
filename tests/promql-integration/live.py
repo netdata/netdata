@@ -335,7 +335,10 @@ def qualify(binary, codec, run, observe=None, runtime=None):
                       {"query": expr, "start": base + 3, "end": base + 5, "step": 1, "stats": "all"},
                       inspect=lambda doc, expected=count: len(doc["data"]["result"]) == expected and
                       type(doc["data"]["stats"]["timings"]["resultSortTime"]) in (int, float) and
-                      doc["data"]["stats"]["timings"]["resultSortTime"] >= 0)
+                      doc["data"]["stats"]["timings"]["resultSortTime"] >= 0 and
+                      # Both totals contain the sort, as in Prometheus.
+                      all(doc["data"]["stats"]["timings"][total] >= doc["data"]["stats"]["timings"]["resultSortTime"]
+                          for total in ("evalTotalTime", "execTotalTime")))
             # Shifting both the evaluation clock and the storage offset by one second preserves the input.
             for name, leaf, direct, offset in [
                 ("selector", gauge_leaf, "{}", "{} offset 1s"),

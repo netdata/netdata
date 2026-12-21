@@ -232,11 +232,11 @@ Exact `stats=all` adds `data.stats.netdata` to successful query/query_range resp
 - `timings` (also with `stats=true`) has Prometheus's six fields, in seconds:
   - `queryPreparationTime`: the engine prepares the query, opens the storage query and selects the series;
   - `innerEvalTime`: the engine evaluates the expression;
-  - `evalTotalTime`: preparation and evaluation;
+  - `evalTotalTime`: preparation, evaluation and `resultSortTime`;
   - `execTotalTime`: `evalTotalTime` plus the engine's checks and annotation output after evaluation;
   - `execQueueTime`: always 0; the engine times no queue;
   - `resultSortTime`: the Agent sorts the series of a matrix result (`query_range`, or an instant query of a range
-    vector), measured in microseconds; 0 for other results. Unlike Prometheus, the two totals end before this sort.
+    vector), measured in microseconds; 0 for other results. As in Prometheus, both totals include it.
 - `storage.tiers` is ordered by tier index. Each entry reports `pageEncounters` and `points` across storage cursors;
   repeated encounters are counted and cache hits are not distinguished from physical I/O. `reconstructionPoints`
   reports additional counter reconstruction work. Overflow fields are numeric flags.

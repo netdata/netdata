@@ -519,13 +519,23 @@ static bool write_series(PROMQL_OUTPUT *output, OUTPUT_SERIES *series, bool matr
     return promql_json_text(output->body, "}", frame, &output->failure);
 }
 
+static netdata_promql_duration_t duration_sum(netdata_promql_duration_t a, netdata_promql_duration_t b) {
+    uint64_t nanoseconds = (uint64_t)a.nanoseconds + b.nanoseconds;
+    return (netdata_promql_duration_t){
+        .seconds = a.seconds + b.seconds + nanoseconds / NSEC_PER_SEC,
+        .nanoseconds = (uint32_t)(nanoseconds % NSEC_PER_SEC),
+    };
+}
+
 static bool write_stats(PROMQL_OUTPUT *output, const netdata_promql_query_observations_t *observations,
                          netdata_promql_duration_t result_sort_time, PROMQL_READ_FRAME *frame) {
     if(!output->stats) return true;
     const netdata_promql_statistics_timings_t *times = &observations->statistics.timings;
     const char *names[] = {"evalTotalTime", "resultSortTime", "queryPreparationTime", "innerEvalTime", "execQueueTime", "execTotalTime"};
-    netdata_promql_duration_t values[] = {times->eval_total_time, result_sort_time, times->query_preparation_time,
-                                        times->inner_eval_time, times->exec_queue_time, times->exec_total_time};
+    // Prometheus's two totals contain its result sort; the engine's end before the Agent sorts, so add it.
+    netdata_promql_duration_t values[] = {duration_sum(times->eval_total_time, result_sort_time), result_sort_time,
+                                        times->query_preparation_time, times->inner_eval_time, times->exec_queue_time,
+                                        duration_sum(times->exec_total_time, result_sort_time)};
     if(!promql_json_text(output->body, ",\"stats\":{\"timings\":{", frame, &output->failure)) return false;
     for(size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
         netdata_promql_numeric_text_t text;
