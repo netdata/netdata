@@ -6,14 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
+	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/stm"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/oldmetrix"
 )
 
 const (
@@ -24,204 +24,83 @@ const (
 	urlPathClusterStats   = "/_cluster/stats"
 )
 
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
+func (c *Collector) collect(ctx context.Context) (*esMetrics, error) {
 	if c.clusterName == "" {
 		name, err := c.getClusterName(ctx)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("get cluster name: %w", err)
 		}
 		c.clusterName = name
+		c.clusterLabels = c.metrics.meter.LabelSet(metrix.Label{Key: "cluster_name", Value: name})
 	}
 
-	ms := c.scrapeElasticsearch(ctx)
-	if ms.empty() {
-		return nil, nil
-	}
-
-	mx := make(map[string]int64)
-
-	c.collectNodesStats(mx, ms)
-	c.collectClusterHealth(mx, ms)
-	c.collectClusterStats(mx, ms)
-	c.collectLocalIndicesStats(mx, ms)
-
-	return mx, nil
-}
-
-func (c *Collector) collectNodesStats(mx map[string]int64, ms *esMetrics) {
-	if !ms.hasNodesStats() {
-		return
-	}
-
-	seen := make(map[string]bool)
-
-	for nodeID, node := range ms.NodesStats.Nodes {
-		seen[nodeID] = true
-
-		if !c.nodes[nodeID] {
-			c.nodes[nodeID] = true
-			c.addNodeCharts(nodeID, node)
-		}
-
-		merge(mx, stm.ToMap(node), "node_"+nodeID)
-	}
-
-	for nodeID := range c.nodes {
-		if !seen[nodeID] {
-			delete(c.nodes, nodeID)
-			c.removeNodeCharts(nodeID)
-		}
-	}
-}
-
-func (c *Collector) collectClusterHealth(mx map[string]int64, ms *esMetrics) {
-	if !ms.hasClusterHealth() {
-		return
-	}
-
-	c.addClusterHealthChartsOnce.Do(c.addClusterHealthCharts)
-
-	merge(mx, stm.ToMap(ms.ClusterHealth), "cluster")
-
-	mx["cluster_status_green"] = oldmetrix.Bool(ms.ClusterHealth.Status == "green")
-	mx["cluster_status_yellow"] = oldmetrix.Bool(ms.ClusterHealth.Status == "yellow")
-	mx["cluster_status_red"] = oldmetrix.Bool(ms.ClusterHealth.Status == "red")
-}
-
-func (c *Collector) collectClusterStats(mx map[string]int64, ms *esMetrics) {
-	if !ms.hasClusterStats() {
-		return
-	}
-
-	c.addClusterStatsChartsOnce.Do(c.addClusterStatsCharts)
-
-	merge(mx, stm.ToMap(ms.ClusterStats), "cluster")
-}
-
-func (c *Collector) collectLocalIndicesStats(mx map[string]int64, ms *esMetrics) {
-	if !ms.hasLocalIndicesStats() {
-		return
-	}
-
-	seen := make(map[string]bool)
-
-	for _, v := range ms.LocalIndicesStats {
-		seen[v.Index] = true
-
-		if !c.indices[v.Index] {
-			c.indices[v.Index] = true
-			c.addIndexCharts(v.Index)
-		}
-
-		px := fmt.Sprintf("node_index_%s_stats_", v.Index)
-
-		mx[px+"health_green"] = oldmetrix.Bool(v.Health == "green")
-		mx[px+"health_yellow"] = oldmetrix.Bool(v.Health == "yellow")
-		mx[px+"health_red"] = oldmetrix.Bool(v.Health == "red")
-		mx[px+"shards_count"] = strToInt(v.Rep)
-		mx[px+"docs_count"] = strToInt(v.DocsCount)
-		mx[px+"store_size_in_bytes"] = convertIndexStoreSizeToBytes(v.StoreSize)
-	}
-
-	for index := range c.indices {
-		if !seen[index] {
-			delete(c.indices, index)
-			c.removeIndexCharts(index)
-		}
-	}
-}
-
-func (c *Collector) scrapeElasticsearch(ctx context.Context) *esMetrics {
-	ms := &esMetrics{}
-	wg := &sync.WaitGroup{}
-
+	var ms esMetrics
+	var wg sync.WaitGroup
+	// Each request owns one field. Never publish a partially decoded response.
 	if c.DoNodeStats {
-		wg.Go(func() { c.scrapeNodesStats(ctx, ms) })
+		wg.Go(func() {
+			path := urlPathLocalNodeStats
+			if c.ClusterMode {
+				path = urlPathNodesStats
+			}
+			var stats esNodesStats
+			if c.scrape(ctx, path, &stats) {
+				maps.DeleteFunc(stats.Nodes, func(_ string, n *esNodeStats) bool { return n == nil })
+				if len(stats.Nodes) > 0 {
+					ms.NodesStats = &stats
+				}
+			}
+		})
 	}
 	if c.DoClusterHealth {
-		wg.Go(func() { c.scrapeClusterHealth(ctx, ms) })
+		wg.Go(func() {
+			var health *esClusterHealth
+			if c.scrape(ctx, urlPathClusterHealth, &health) {
+				ms.ClusterHealth = health
+			}
+		})
 	}
 	if c.DoClusterStats {
-		wg.Go(func() { c.scrapeClusterStats(ctx, ms) })
+		wg.Go(func() {
+			var stats *esClusterStats
+			if c.scrape(ctx, urlPathClusterStats, &stats) {
+				ms.ClusterStats = stats
+			}
+		})
 	}
 	if !c.ClusterMode && c.DoIndicesStats {
-		wg.Go(func() { c.scrapeLocalIndicesStats(ctx, ms) })
+		wg.Go(func() {
+			var indices []esIndexStats
+			if c.scrape(ctx, urlPathIndicesStats, &indices) {
+				ms.LocalIndicesStats = slices.DeleteFunc(indices, func(v esIndexStats) bool { return strings.HasPrefix(v.Index, ".") })
+			}
+		})
 	}
 	wg.Wait()
-
-	return ms
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if ms.empty() {
+		return nil, errors.New("no metrics collected from the enabled Elasticsearch APIs")
+	}
+	return &ms, nil
 }
 
-func (c *Collector) scrapeNodesStats(ctx context.Context, ms *esMetrics) {
-	var p string
-	if c.ClusterMode {
-		p = urlPathNodesStats
-	} else {
-		p = urlPathLocalNodeStats
+func (c *Collector) scrape(ctx context.Context, path string, dst any) bool {
+	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, path)
+	if err == nil {
+		if path == urlPathIndicesStats {
+			req.URL.RawQuery = "local=true&format=json"
+		}
+		err = web.DoHTTP(c.httpClient).RequestJSON(req, dst)
 	}
-
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, p)
 	if err != nil {
-		c.Warning(err)
-		return
+		if ctx.Err() == nil {
+			c.Limit("elasticsearch:"+path, 1, time.Hour).Warningf("request %s: %v", path, err)
+		}
+		return false
 	}
-
-	var stats esNodesStats
-	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &stats); err != nil {
-		c.Warning(err)
-		return
-	}
-
-	ms.NodesStats = &stats
-}
-
-func (c *Collector) scrapeClusterHealth(ctx context.Context, ms *esMetrics) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathClusterHealth)
-	if err != nil {
-		c.Warning(err)
-		return
-	}
-
-	var health esClusterHealth
-	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &health); err != nil {
-		c.Warning(err)
-		return
-	}
-
-	ms.ClusterHealth = &health
-}
-
-func (c *Collector) scrapeClusterStats(ctx context.Context, ms *esMetrics) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathClusterStats)
-	if err != nil {
-		c.Warning(err)
-		return
-	}
-
-	var stats esClusterStats
-	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &stats); err != nil {
-		c.Warning(err)
-		return
-	}
-
-	ms.ClusterStats = &stats
-}
-
-func (c *Collector) scrapeLocalIndicesStats(ctx context.Context, ms *esMetrics) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathIndicesStats)
-	if err != nil {
-		c.Warning(err)
-		return
-	}
-	req.URL.RawQuery = "local=true&format=json"
-
-	var stats []esIndexStats
-	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &stats); err != nil {
-		c.Warning(err)
-		return
-	}
-
-	ms.LocalIndicesStats = removeSystemIndices(stats)
+	return true
 }
 
 func (c *Collector) getClusterName(ctx context.Context) (string, error) {
@@ -244,40 +123,35 @@ func (c *Collector) getClusterName(ctx context.Context) (string, error) {
 	return info.ClusterName, nil
 }
 
-func convertIndexStoreSizeToBytes(size string) int64 {
-	var num float64
-	switch {
-	case strings.HasSuffix(size, "kb"):
-		num, _ = strconv.ParseFloat(size[:len(size)-2], 64)
-		num *= 1024
-	case strings.HasSuffix(size, "mb"):
-		num, _ = strconv.ParseFloat(size[:len(size)-2], 64)
-		num *= 1024 * 1024
-	case strings.HasSuffix(size, "gb"):
-		num, _ = strconv.ParseFloat(size[:len(size)-2], 64)
-		num *= 1024 * 1024 * 1024
-	case strings.HasSuffix(size, "tb"):
-		num, _ = strconv.ParseFloat(size[:len(size)-2], 64)
-		num *= 1024 * 1024 * 1024 * 1024
-	case strings.HasSuffix(size, "b"):
-		num, _ = strconv.ParseFloat(size[:len(size)-1], 64)
+// Detection and collection both discover charts. As in V1, only a nonempty
+// inventory replaces the previous one. A failed or empty response means gaps.
+func (c *Collector) updateInventory(ms *esMetrics) {
+	c.seenHealth = c.seenHealth || ms.ClusterHealth != nil
+	c.seenStats = c.seenStats || ms.ClusterStats != nil
+	cluster := metrix.Label{Key: "cluster_name", Value: c.clusterName}
+	if ms.NodesStats != nil {
+		nodes := make(map[string]metrix.LabelSet, len(ms.NodesStats.Nodes))
+		for id, node := range ms.NodesStats.Nodes {
+			labels, ok := c.nodes[id]
+			if !ok {
+				labels = c.metrics.meter.LabelSet(cluster,
+					metrix.Label{Key: "node_id", Value: id},
+					metrix.Label{Key: "node_name", Value: node.Name},
+					metrix.Label{Key: "host", Value: node.Host})
+			}
+			nodes[id] = labels
+		}
+		c.nodes = nodes
 	}
-	return int64(num)
-}
-
-func strToInt(s string) int64 {
-	v, _ := strconv.Atoi(s)
-	return int64(v)
-}
-
-func removeSystemIndices(indices []esIndexStats) []esIndexStats {
-	return slices.DeleteFunc(indices, func(stats esIndexStats) bool {
-		return strings.HasPrefix(stats.Index, ".")
-	})
-}
-
-func merge(dst, src map[string]int64, prefix string) {
-	for k, v := range src {
-		dst[prefix+"_"+k] = v
+	if len(ms.LocalIndicesStats) > 0 {
+		indices := make(map[string]metrix.LabelSet, len(ms.LocalIndicesStats))
+		for _, idx := range ms.LocalIndicesStats {
+			labels, ok := c.indices[idx.Index]
+			if !ok {
+				labels = c.metrics.meter.LabelSet(cluster, metrix.Label{Key: "index", Value: idx.Index})
+			}
+			indices[idx.Index] = labels
+		}
+		c.indices = indices
 	}
 }

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package elasticsearch
+package elasticsearchfunc
 
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/url"
 	"sort"
 	"strconv"
@@ -20,6 +21,10 @@ const (
 	topQueriesMethodID      = "top-queries"
 	topQueriesMaxTextLength = 4096
 )
+
+func Methods() []funcapi.FunctionConfig {
+	return []funcapi.FunctionConfig{topQueriesFunctionConfig()}
+}
 
 func topQueriesFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
@@ -92,11 +97,19 @@ type topQueriesRow struct {
 
 // funcTopQueries implements funcapi.MethodHandler for Elasticsearch top-queries.
 type funcTopQueries struct {
-	router *funcRouter
+	deps Deps
 }
 
-func newFuncTopQueries(r *funcRouter) *funcTopQueries {
-	return &funcTopQueries{router: r}
+type Deps interface {
+	TopQueriesEnabled() bool
+	TopQueriesLimit() int
+	TopQueriesTimeout() time.Duration
+	HTTPClient() *http.Client
+	RequestConfig() web.RequestConfig
+}
+
+func New(deps Deps) funcapi.MethodHandler {
+	return &funcTopQueries{deps: deps}
 }
 
 // Compile-time interface check.
@@ -108,7 +121,7 @@ func (f *funcTopQueries) Cleanup(ctx context.Context) {}
 func (f *funcTopQueries) MethodParams(_ context.Context, method string) ([]funcapi.ParamConfig, error) {
 	switch method {
 	case topQueriesMethodID:
-		if f.router.collector.Functions.TopQueries.Disabled {
+		if !f.deps.TopQueriesEnabled() {
 			return nil, fmt.Errorf("top-queries function disabled in configuration")
 		}
 		return []funcapi.ParamConfig{funcapi.BuildSortParam(topQueriesColumns)}, nil
@@ -119,16 +132,16 @@ func (f *funcTopQueries) MethodParams(_ context.Context, method string) ([]funca
 
 // Handle implements funcapi.MethodHandler.
 func (f *funcTopQueries) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
-	if f.router.collector.httpClient == nil {
+	if f.deps.HTTPClient() == nil {
 		return funcapi.UnavailableResponse("collector is still initializing, please retry in a few seconds")
 	}
 
 	switch method {
 	case topQueriesMethodID:
-		if f.router.collector.Functions.TopQueries.Disabled {
+		if !f.deps.TopQueriesEnabled() {
 			return funcapi.UnavailableResponse("top-queries function has been disabled in configuration")
 		}
-		queryCtx, cancel := context.WithTimeout(ctx, f.router.collector.topQueriesTimeout())
+		queryCtx, cancel := context.WithTimeout(ctx, f.deps.TopQueriesTimeout())
 		defer cancel()
 		return f.collectData(queryCtx, params.Column("__sort"))
 	default:
@@ -137,9 +150,9 @@ func (f *funcTopQueries) Handle(ctx context.Context, method string, params funca
 }
 
 func (f *funcTopQueries) collectData(ctx context.Context, sortColumn string) *funcapi.FunctionResponse {
-	limit := f.router.collector.topQueriesLimit()
+	limit := f.deps.TopQueriesLimit()
 
-	req, err := web.NewHTTPRequestWithPath(ctx, f.router.collector.RequestConfig, "/_tasks")
+	req, err := web.NewHTTPRequestWithPath(ctx, f.deps.RequestConfig(), "/_tasks")
 	if err != nil {
 		return &funcapi.FunctionResponse{Status: 500, Message: err.Error()}
 	}
@@ -149,7 +162,7 @@ func (f *funcTopQueries) collectData(ctx context.Context, sortColumn string) *fu
 	req.URL.RawQuery = q.Encode()
 
 	var resp topQueriesResponse
-	if err := web.DoHTTP(f.router.collector.httpClient).RequestJSON(req, &resp); err != nil {
+	if err := web.DoHTTP(f.deps.HTTPClient()).RequestJSON(req, &resp); err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return &funcapi.FunctionResponse{Status: 504, Message: "query timed out"}
 		}

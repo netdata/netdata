@@ -59,6 +59,9 @@ modules:
         limits:
           description: |
             By default, this collector monitors only the node it is connected to. To monitor all cluster nodes, set the `cluster_mode` configuration option to `yes`.
+
+            Per-index charts are available only in local mode with `collect_indices_stats` enabled.
+            Index names that differ only by a dot and an underscore, such as `logs.1` and `logs_1`, can share a chart.
         performance_impact:
           description: ""
     setup:
@@ -295,56 +298,66 @@ modules:
             - Monitor active search workload distribution across cluster nodes
             - Debug slow or stuck search operations in real-time
           parameters:
+            - id: __job
+              name: Instance
+              description: Select the collection job to query.
+              type: select
+              required: false
+              default: First available job
+              options: []
             - id: __sort
               name: Filter By
               description: Select the primary sort column. Options include running time, start time, and task ID. Defaults to running time to show longest-running searches first.
               type: select
               required: true
               default: runningTime
-              options: []
+              options:
+                - {id: taskId, name: Top queries by Task ID}
+                - {id: startTime, name: Top queries by Start Time}
+                - {id: runningTime, name: Top queries by Running Time, default: true}
           returns:
             description: Real-time snapshot of currently executing search tasks across all cluster nodes. Each row represents a single active search operation.
             columns:
-              - name: Task ID
+              - name: taskId
                 type: string
                 unit: ""
                 visibility: hidden
                 description: "Unique identifier for the task in format `nodeId:taskId`. Can be used with the Task Management API to cancel long-running tasks."
-              - name: Node ID
+              - name: node
                 type: string
                 unit: ""
                 description: "Internal identifier of the node executing this search task."
-              - name: Node Name
+              - name: nodeName
                 type: string
                 unit: ""
                 description: "Human-readable name of the node executing the search. Useful for identifying workload distribution across the cluster."
-              - name: Action
+              - name: action
                 type: string
                 unit: ""
                 description: "The search action being performed (e.g., `indices:data/read/search`). Indicates the type of search operation."
-              - name: Type
+              - name: type
                 type: string
                 unit: ""
                 visibility: hidden
                 description: "Task type classification (typically `transport` for search tasks)."
-              - name: Description
+              - name: description
                 type: string
                 unit: ""
                 description: "Detailed description of the search task including indices being searched and query details. Truncated to 4096 characters."
-              - name: Start Time
+              - name: startTime
                 type: timestamp
                 unit: ""
                 description: "Timestamp when the search task started executing."
-              - name: Running Time
+              - name: runningTime
                 type: duration
                 unit: "milliseconds"
                 description: "Time elapsed since the search started. High values indicate long-running searches that may need investigation or cancellation."
-              - name: Cancellable
+              - name: cancellable
                 type: boolean
                 unit: ""
                 visibility: hidden
                 description: "Whether the task supports cancellation via the Task Management API."
-              - name: Cancelled
+              - name: cancelled
                 type: boolean
                 unit: ""
                 visibility: hidden
@@ -396,6 +409,8 @@ modules:
             - name: cluster_name
               description: |
                 Name of the cluster. Based on the [Cluster name setting](https://www.elastic.co/docs/deploy-manage/deploy/self-managed/important-settings-configuration#_cluster_name_setting).
+            - name: node_id
+              description: Persistent node ID from the Nodes stats API. It distinguishes nodes with the same name.
             - name: node_name
               description: |
                 Human-readable identifier for the node. Based on the [Node name setting](https://www.elastic.co/docs/deploy-manage/deploy/self-managed/important-settings-configuration#node-name).
