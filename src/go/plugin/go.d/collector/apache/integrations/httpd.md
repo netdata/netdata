@@ -519,7 +519,7 @@ curl -w '%{time_total}\n' "http://127.0.0.1/server-status?auto"
 If it succeeds but is slow, increase `timeout`. If it never finishes, check the address and the firewall.
 
 
-#### error on HTTP request to '`url`': Get "`url`": dial tcp: lookup `host`: no such host
+#### error on HTTP request to '`url`': Get "`url`": dial tcp: lookup `host` on `resolver`: no such host
 
 **Cause**
 
