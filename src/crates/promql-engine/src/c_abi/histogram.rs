@@ -14,7 +14,7 @@ unsafe fn visit(
     let callback = callback.ok_or(Invalid("missing histogram bucket callback"))?;
     let control = unsafe { checked::callback(raw_control) }?;
     let mut footprint = checked::Footprint::new(control.account);
-    let histogram = unsafe { provider::float_histogram(raw_histogram, Some(&mut footprint)) }?;
+    let histogram = unsafe { provider::float_histogram(raw_histogram, &mut footprint) }?;
     let borrowed = control
         .account
         .hold(MemoryKind::BorrowedView, footprint.bytes()?);

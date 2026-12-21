@@ -547,8 +547,7 @@ impl Cursor<'_> {
         row: Option<&crate::model::point::Row<'_>>,
     ) -> Result<storage::CursorNext<'_>, StorageError> {
         let mut footprint = Footprint::new(callback.account);
-        let value =
-            unsafe { histogram_value(self.point.point.sample.value, Some(&mut footprint)) }?;
+        let value = unsafe { histogram_value(self.point.point.sample.value, &mut footprint) }?;
         self.borrowed.resize(footprint.bytes()?);
         self.finish_point(callback, row, value)
     }
@@ -781,7 +780,7 @@ unsafe fn integers<'a>(value: types::I64Array) -> Result<Option<&'a [i64]>, Inva
 }
 pub(super) unsafe fn float_histogram<'a>(
     pointer: *const types::FloatHistogram,
-    footprint: Option<&mut Footprint>,
+    footprint: &mut Footprint,
 ) -> Result<FloatHistogramRef<'a>, Invalid> {
     let h = unsafe { checked::read(pointer) }?;
     let h = FloatHistogramRef {
@@ -798,19 +797,17 @@ pub(super) unsafe fn float_histogram<'a>(
         negative_buckets: unsafe { floats(h.negative_buckets) }?,
         custom_values: unsafe { floats(h.custom_values) }?,
     };
-    if let Some(footprint) = footprint {
-        footprint.add(pointer, 1)?;
-        footprint.add_slice(h.positive_spans)?;
-        footprint.add_slice(h.negative_spans)?;
-        footprint.add_slice(h.positive_buckets)?;
-        footprint.add_slice(h.negative_buckets)?;
-        footprint.add_slice(h.custom_values)?;
-    }
+    footprint.add(pointer, 1)?;
+    footprint.add_slice(h.positive_spans)?;
+    footprint.add_slice(h.negative_spans)?;
+    footprint.add_slice(h.positive_buckets)?;
+    footprint.add_slice(h.negative_buckets)?;
+    footprint.add_slice(h.custom_values)?;
     Ok(h)
 }
 unsafe fn histogram_value<'a>(
     value: types::Value,
-    mut footprint: Option<&mut Footprint>,
+    footprint: &mut Footprint,
 ) -> Result<SampleValueRef<'a>, Invalid> {
     Ok(match value.kind {
         types::VALUE_INTEGER_HISTOGRAM => {
@@ -830,14 +827,12 @@ unsafe fn histogram_value<'a>(
                 negative_buckets: unsafe { integers(h.negative_buckets) }?,
                 custom_values: unsafe { floats(h.custom_values) }?,
             };
-            if let Some(footprint) = &mut footprint {
-                footprint.add(pointer, 1)?;
-                footprint.add_slice(h.positive_spans)?;
-                footprint.add_slice(h.negative_spans)?;
-                footprint.add_slice(h.positive_buckets)?;
-                footprint.add_slice(h.negative_buckets)?;
-                footprint.add_slice(h.custom_values)?;
-            }
+            footprint.add(pointer, 1)?;
+            footprint.add_slice(h.positive_spans)?;
+            footprint.add_slice(h.negative_spans)?;
+            footprint.add_slice(h.positive_buckets)?;
+            footprint.add_slice(h.negative_buckets)?;
+            footprint.add_slice(h.custom_values)?;
             SampleValueRef::IntegerHistogram(h)
         }
         types::VALUE_FLOAT_HISTOGRAM => {
