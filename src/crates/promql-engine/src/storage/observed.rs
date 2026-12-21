@@ -367,7 +367,6 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection, V: VectorCursor> VectorCur
     for ObservedVectorCursor<'_, '_, Q, S, P, V>
 {
     type Owner = SelfAccounting;
-    const SNAPSHOT_BEFORE_RELEASE: bool = V::SNAPSHOT_BEFORE_RELEASE;
 
     fn resources(&self) -> ProviderResources {
         self.parent.reconcile(

@@ -837,19 +837,11 @@ impl<C: VectorCursor> SeriesSource for CursorSource<C> {
     }
 
     fn release(&mut self, from_ms: i64, row: &mut Row) -> Result<(), ExecutionError> {
-        if C::SNAPSHOT_BEFORE_RELEASE {
-            self.sync_resources();
-        }
         row.provider_call();
-        let result = self
-            .cursor
+        self.cursor
             .value
             .release_with(from_ms, row)
-            .map_err(|error| error.accounted(row.account));
-        if C::SNAPSHOT_BEFORE_RELEASE {
-            self.sync_resources();
-        }
-        result.map_err(Into::into)
+            .map_err(|error| error.accounted(row.account).into())
     }
 
     fn window(&mut self, first_ms: i64, row: &mut Row) -> Result<(), ExecutionError> {
