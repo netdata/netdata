@@ -18,7 +18,7 @@ first with `git fetch <netdata remote> pull/25372/head`.
 
 | Status | Scope |
 | --- | --- |
-| Completed standalone core | Owned parser/type checker, float and native-histogram values, selectors, time/range/subquery evaluation, operators, joins, aggregations, stable and explicitly enabled optional functions, diagnostics, typed storage/output interfaces, C ABI 5, accounting and cooperative control. |
+| Completed standalone core | Owned parser/type checker, float and native-histogram values, selectors, time/range/subquery evaluation, operators, joins, aggregations, stable and explicitly enabled optional functions, diagnostics, typed storage/output interfaces, C ABI 6, accounting and cooperative control. |
 | Qualified evidence | Pinned upstream and required SRE expression panels, source-bound native/foreign checks, ownership/control regressions and actual C/C++ embedding. These finite checks do not prove equivalence for every possible input. |
 | Implemented Netdata integration | Caller-owned contexts metadata, dual metric names, paged dbengine reads, fixed counter origin, endpoint/tier policy, Agent/Parent query/discovery APIs, fleet/explicit-host scope and bounded sealed responses. [Installation and API guide](../../../../../tests/promql-integration/GETTING_STARTED.md). |
 | Approved later integration | Go Cloud distribution and a meta health engine parallel to existing health. |
@@ -3478,9 +3478,8 @@ five-day working weeks. Re-estimate from those two checkpoints. The first workin
 
 ### Completed intermediate values and reader progress
 
-- **Status:** the mechanism below belonged to the removed frozen evaluator. No current path writes provider
-  temporary storage; the C callbacks are reserved and never called (section 13). The text is kept as the record
-  of the earlier qualification.
+- **Status:** the mechanism below belonged to the removed frozen evaluator. No current path keeps values in
+  provider storage (section 13). The text is kept as the record of the earlier qualification.
 - **Choice (70.A, removed):** retain completed grouped Float values and selected evaluated Float points in
   provider-owned temporary backing. Stores start with one 1,024-word RAM page; grouped values and final selector replay can lazily
   retain a second page for adjacent lookups. Values preserve exact bits and
@@ -3559,8 +3558,7 @@ five-day working weeks. Re-estimate from those two checkpoints. The first workin
 - **Reason:** exact sort-dependent outcomes cannot use an approximate quantile.
 - **Consequence:** the scratch holds one current window, never the whole query history; it is Workspace memory
   and the query's memory controls apply to it. The engine creates no files.
-- **Interface:** the provider's five temporary storage callbacks remain in the C interface, reserved: registration
-  requires all or none, and this engine version never calls them; the `temporary_storage` observations stay zero.
+- **Interface:** the provider supplies no storage for it.
 - **Evidence:** [RAM sort](../../src/support/temporary_float_bits.rs),
   [window passes](../../src/eval/execution/query/numeric.rs).
 
@@ -3760,10 +3758,9 @@ output identity procedure (old guide, section "Final output identity lookup").
   actual matcher semantics. Selection, series, cursor and query scopes close through their declared lifecycle.
 - **Reason:** typed cursors avoid caller materialization of the complete query dataset and define callback lifetimes.
 - **Consequence:** borrowing, successful NULL tokens and failed-open cleanup are explicit contracts. Headers,
-  adapters, callers and observations use one coherent ABI (version 5 now, `NETDATA_PROMQL_ABI_VERSION`);
-  incompatible versions are rejected and ABI 2/3/4 consumers must rebuild. The temporary storage callbacks are
-  reserved: registration requires all five or none, and the engine never calls them (section 13). Callers check
-  ABI version before using unprefixed observation layouts.
+  adapters, callers and observations use one coherent ABI (version 6 now, `NETDATA_PROMQL_ABI_VERSION`);
+  incompatible versions are rejected and ABI 2/3/4/5 consumers must rebuild. Callers check ABI version before
+  using unprefixed observation layouts.
 - **Metadata discovery:** the additive `netdata_promql_discover` operation uses the same query accounting,
   provider lifetimes and provisional output while opening no sample cursors. It validates every supplied series
   before matching, releases each series promptly and closes provider scopes before final commit. Selector unions,
@@ -6095,8 +6092,8 @@ checks remain mandatory; unsupported shapes use ordinary evaluation. See the fin
 
 ## Completed Count boundary summaries
 
-Status: removed with the frozen evaluator. The engine keeps no Count boundary summaries and never calls the
-provider's temporary storage callbacks; the C program's `completed_count_windows` checks that no store is acquired.
+Status: removed with the frozen evaluator. The engine keeps no Count boundary summaries; the C program's
+`completed_count_windows` checks the count windows at pages 1, 17 and 1024.
 The text below is kept as the record of the decision.
 
 Ordinary overlapping direct Count windows may store exact integer prefixes at requested lower and upper boundaries

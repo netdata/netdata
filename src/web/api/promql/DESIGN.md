@@ -16,7 +16,7 @@ Alertmanager remains outside this work.
   notices and generic conformance harness ship in the same branch as the C/storage/API integration. There is one
   edited source authority. The engine is a member of the Cargo workspace in `src/crates`, so it shares the
   other crates' dependency lock, toolchain minimum, profiles and CI. The C interface is the library boundary.
-- Netdata supplies the typed storage and output callbacks. ABI 5 tables reject mismatched versions and layouts.
+- Netdata supplies the typed storage and output callbacks. ABI 6 tables reject mismatched versions and layouts.
 - PromQL is enabled by default when DBengine is enabled. Custom CMake or installer builds can explicitly opt out.
 - Rust 1.91 is the minimum. Cargo builds use the workspace lockfile. Every build unwinds on panic, including MinSizeRel.
   Ordinary Rust panics are contained at the C boundary; an actual allocator OOM can remain process-fatal.
@@ -96,9 +96,8 @@ Alertmanager remains outside this work.
   and SQLite's compiler allocations are not an exact whole-process allocation census.
 - Implicit resource caps are disabled pending device-adaptive policy. Explicit deadlines and cancellation remain
   active. Aggregation, matching, metadata references and result indexes can still grow with cardinality.
-- Provider-managed temporary storage supports external computations and large outputs. The C adapter places
-  backing under the configured cache directory or explicit PromQL directory. Unavailable/full backing returns
-  an error; the engine does not silently materialize the complete dataset in RAM.
+- The C adapter places backing under the configured cache directory or explicit PromQL directory.
+  Unavailable/full backing returns an error.
   Counter queries exceeding the short checkpoint prefix can require backing even for a tiny result. This adds
   a reached backing requirement to those queries; short histories remain independent of it.
 

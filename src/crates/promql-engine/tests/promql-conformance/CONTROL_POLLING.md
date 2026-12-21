@@ -167,14 +167,14 @@ a median 26% and up to 66%, with identical answers and work.
 - **Not changed.** The C exports `netdata_promql_control_state` and `netdata_promql_callback_control_state` read the
   clock at every call. The Agent's code in `src/web/api/promql/` calls them through `promql_read_status` and
   `promql_read_poll` (`memory.h:128-143`), not at each per-point `cursor_next`: a point of the page bound to a
-  cursor is read with no read operation and no poll (`provider.c:808-866`, `rrdeng_reader_point` at 825). These are
+  cursor is read with no read operation and no poll (`provider.c:805-863`, `rrdeng_reader_point` at 822). These are
   all its call sites, by caller:
   - Provider callbacks, during a query:
-    - at the entry of the query-open, selection-open, selection-next and cursor-open callbacks (`provider.c:154`,
-      `194`, `224`, `257`), and for each matcher that selection-open reads to decide whether only names are needed
-      (`200`). The temporary-create callback polls at its entry too (`1116`), but the engine never calls it;
+    - at the entry of the query-open, selection-open, selection-next and cursor-open callbacks (`provider.c:151`,
+      `191`, `221`, `254`), and for each matcher that selection-open reads to decide whether only names are needed
+      (`197`);
     - in the page reads of a cursor: `project_next` and `cursor_release_to` give dbengine the read operation of
-      `cursor_operation` (`provider.c:540-546`, `559`, `1005`), whose `poll` is `promql_read_poll`
+      `cursor_operation` (`provider.c:537-543`, `556`, `1002`), whose `poll` is `promql_read_poll`
       (`memory.h:148-152`). dbengine polls it when it opens, positions or advances a reader window and when it
       loads a page (`rrdeng_read_operation_poll` in `src/database/engine/demand.c`), not for each point;
     - before each page acquisition while selection-next freezes the pages of a metric (`metadata.c:482`);

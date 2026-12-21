@@ -195,7 +195,7 @@ until the lower cursor passes them. Both modes use the same samples and windows.
 PromQL keeps provisional output and the finished response in query-accounted RAM. Range results retain timestamps
 and exact float bits until identity checks and sorting finish. The sink releases each series as it writes the
 response. HTTP and ACLK receive only the completed body. Large responses and concurrent requests need more RAM.
-The configured temporary directory serves computations and counter reconstruction that use external backing.
+The configured temporary directory serves counter reconstruction that uses external backing.
 Counter reconstruction keeps 16 page-boundary checkpoints in RAM and spills longer histories into one query-owned
 backing file. Such counter queries need backing even when their final result is small. Checkpoints preserve the
 query's starting basis and exact accumulated bits; copy scratch stays within 8 KiB. DBengine page formats are unchanged.
@@ -229,8 +229,6 @@ Exact `stats=all` adds `data.stats.netdata` to successful query/query_range resp
   `sampleBatches` counts returned provider batches, not disk reads. The existing standard `timings` and `samples`
   fields remain unchanged. On the forward path, `samplesRead` counts a sample once per physical series
   when used. The generic range path counts reads for each window acquisition.
-- `temporaryStorage` reports accounted extent bytes plus read/write calls and bytes. It describes query backing,
-  not total filesystem usage.
 - `storage.tiers` is ordered by tier index. Each entry reports `pageEncounters` and `points` across storage cursors;
   repeated encounters are counted and cache hits are not distinguished from physical I/O. `reconstructionPoints`
   reports additional counter reconstruction work. Overflow fields are numeric flags.

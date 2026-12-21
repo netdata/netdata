@@ -10,15 +10,14 @@ Run the commands below from `src/crates/promql-engine` in the Netdata checkout. 
 
 - Build: `cargo build --locked`.
 - Test: `cargo test --locked --features fixtures`.
-- C interface: [include/netdata-promql.h](include/netdata-promql.h), ABI 5.
+- C interface: [include/netdata-promql.h](include/netdata-promql.h), ABI 6.
 - Design: [approved decisions](tests/promql-conformance/DESIGN.md).
 - Qualification: [conformance guide](tests/promql-conformance/README.md).
 
 The default feature profile follows the pinned stable Prometheus server. Optional parser and evaluator features
 are explicit caller configuration. Raw samples stay paged across metrics and time. Exact `quantile_over_time` and
 `mad_over_time` rank the current window in replay passes. Only when the ranks cannot select the value do they sort
-the float values of the window in accounted memory. The engine does not call the temporary storage callbacks of
-the caller. Resource accounting is enabled; enforcement is disabled by default.
+the float values of the window in accounted memory. Resource accounting is enabled; enforcement is disabled by default.
 
 Precise Rust and C requests preserve the pinned server's nanosecond request clocks alongside its millisecond
 sample grid. Owned selector handles, time/duration parsing and numeric formatting let callers reuse the same
@@ -33,7 +32,7 @@ An allocation-free rune getter shares the pinned Go Unicode17 printability table
 
 Basic query statistics report actual execution phases, logical sample participation, useful source reads and
 the peak of owned sample values. They use fixed-size observations; per-step arrays remain disabled.
-Callers built for ABI 2, 3 or 4 must be rebuilt, and every caller checks the library version before use.
+Callers built for ABI 2, 3, 4 or 5 must be rebuilt, and every caller checks the library version before use.
 
 The C boundary contains ordinary Rust panics. Build the library with `panic=unwind`, including size-optimized builds:
 the workspace's `release-min` profile aborts on panic, so set `CARGO_PROFILE_RELEASE_MIN_PANIC=unwind` for it.
