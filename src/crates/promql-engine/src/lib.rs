@@ -9,7 +9,12 @@
 // build only warns, so a newer compiler that finds more cannot break a packaged build.
 #![cfg_attr(
     all(debug_assertions, not(any(test, feature = "fixtures"))),
-    deny(dead_code, unused_imports, unfulfilled_lint_expectations)
+    deny(
+        dead_code,
+        unused_imports,
+        unused_macros,
+        unfulfilled_lint_expectations
+    )
 )]
 
 #[cfg(panic = "abort")]

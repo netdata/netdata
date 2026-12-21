@@ -30,10 +30,18 @@ Use the Netdata root's review and approval rules; source moves do not requalify 
   hashing, position index.
 - `c_abi/`: the C boundary. `testing/`: test storage and fixtures. `bin/`: the harness helper programs.
 - A test file sits beside the module whose private items it uses; crate-level tests are in `testing/`.
-- Visibility: modules are private; `fixtures` (the helper programs) makes them public. A dev-profile build
-  without `fixtures` fails on code that no C function reaches, on unused imports and on a stale `expect`: remove
-  the code, or for an item only tests or helpers read, add `cfg_attr(not(any(test, feature = "fixtures")),
-  expect(dead_code, reason))`. `abi_layout` in `lib.rs` is public for the C programs' layout probe.
+- Visibility: modules are private; `fixtures` (the helper programs) makes them public; `testing` is public in
+  tests. A dev-profile build of the plain library fails on code that no C function reaches, on unused imports or
+  macros and on an unfulfilled `expect` (a release build only warns). Remove such code, or:
+  - only unit tests use it: `#[cfg(test)]`. A whole function or type only tests and helpers use:
+    `#[cfg(any(test, feature = "fixtures"))]` (never `expect` a function: the code it calls goes unchecked).
+  - product code writes or matches a field or variant that only tests or helpers read or build:
+    `#[cfg_attr(not(any(test, feature = "fixtures")), expect(dead_code, reason = "who reads it"))]`; for a
+    private item a unit test reads, the condition is `not(test)`.
+  - a function written before its caller: add the caller in the same change, or keep the function out of the
+    tree until then. There is no escape hatch, on purpose.
+  - The one exemption: `abi_layout` in `lib.rs` exports `c_abi::types` and `MEMORY_KINDS` to the C programs'
+    layout probe, which compares them with the header in the plain library. Export nothing else there.
 
 ## Runtime contracts
 
