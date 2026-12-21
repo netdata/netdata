@@ -52,6 +52,14 @@ class SourceTest(unittest.TestCase):
                 release.select_build(dict(id=555, run_attempt=3))
         call.assert_called_once_with("555")
 
+    def test_build_ids_are_ascii_numbers_before_accessing_github(self):
+        for value in ("--help", "1/attempts", "1２", "0", "01", True):
+            for field in ("id", "run_attempt"):
+                with self.subTest(field=field, value=value), patch.object(release, "api") as call:
+                    with self.assertRaisesRegex(ValueError, "Build identity"):
+                        release.select_build({"id": 555, "run_attempt": 3, field: value})
+                    call.assert_not_called()
+
     def test_identity(self):
         for version, channel, package, root in (
             ("v2.13.1", "stable", "2.13.1", "netdata-v2.13.1"),
@@ -65,7 +73,7 @@ class SourceTest(unittest.TestCase):
                 self.assertEqual(release.identity(version, COMMIT, "1")["package_version"], package + "_1")
 
     def test_invalid_revision(self):
-        for value in ("", "00", "-1", "4_0", "1\nfoo=bar", "1000000"):
+        for value in ("", "00", "-1", "4_0", "1\nfoo=bar", "1000000", "1２"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 release.identity("v2.13.1", COMMIT, value)
 
@@ -159,7 +167,7 @@ class ExportTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.disk = Path(tmp.name) / "output.tar"
-        self.target = self.disk.parent / "result"
+        self.target = self.disk.parent / "artifacts"
         self.qa = (b"release=v2.13.1\npackage_version=2.13.1_5\nlive_version=v2.13.1\n"
                    b"helper_permissions=pass\npython_d=absent\nservice_upgrade=pass\n"
                    b"service_removal=pass\nintegrity=pass\ndependency_lock=pass\nqa=pass\n")
@@ -179,8 +187,19 @@ class ExportTest(unittest.TestCase):
             add_entry(disk, "qa.txt", self.qa)
             if extra:
                 add_entry(disk, extra, b"unexpected")
-        export(self.disk, self.target, "2.13.1_5", "v2.13.1")
+        with self.disk.open("rb") as stream:
+            export(stream, self.target, "2.13.1_5", "v2.13.1")
         return payload
+
+    def test_export_cli_reads_guest_disk_from_stdin(self):
+        expected = self.run_export()
+        root = self.disk.parent / "checkout"
+        root.mkdir()
+        script = Path(__file__).resolve().parents[1] / "export.py"
+        with self.disk.open("rb") as stream:
+            subprocess.run([sys.executable, "-B", script, "2.13.1_5", "v2.13.1"],
+                           check=True, cwd=root, stdin=stream)
+        self.assertEqual((root / "artifacts/netdata-2.13.1_5.pkg").read_bytes(), expected)
 
     def test_tested_bytes(self):
         expected = self.run_export()
@@ -208,7 +227,7 @@ class ExportTest(unittest.TestCase):
         for event, build in (("workflow_dispatch", None),
                              ("workflow_run", {"id": "7", "attempt": "3", "artifact": "42"})):
             with self.subTest(event=event):
-                subprocess.run([sys.executable, "-B", script, self.target], check=True,
+                subprocess.run([sys.executable, "-B", script], cwd=self.target.parent, check=True,
                                env=dict(env, GITHUB_EVENT_NAME=event))
                 record = json.loads((self.target / "candidate.json").read_bytes())
                 self.assertEqual(record["package_run"], {"repository": "fixture/project", "id": "11", "attempt": "2"})

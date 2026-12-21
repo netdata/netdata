@@ -25,7 +25,8 @@ die() {
 }
 
 source_value() {
-    awk -F= -v key="$1" '
+    local key="$1"
+    awk -F= -v key="$key" '
         $1 == key {
             if (NF != 2 || ++count > 1)
                 exit 1
@@ -47,6 +48,7 @@ show_command() {
             printf '+ %s [arguments redacted]\n' "${1##*/}" >&2
             return 1
             ;;
+        *) : ;;
     esac
     printf '+' >&2
     for argument do
@@ -93,33 +95,35 @@ check_sample() {
     local sample="$smoke_root/usr/local/$1"
     local installed="$smoke_root/usr/local/$2"
     if [ ! -s "$sample" ] || ! cmp -s "$sample" "$installed"; then
-        die "Missing or mismatched installed sample for $2."
+        die "Missing or mismatched installed sample for $installed."
     fi
 }
 
 check_helper() {
     local helper="/usr/local/libexec/netdata/plugins.d/$1"
-    local mode
+    local mode permissions="$2"
     # Include the regular file type and special permission bits in st_mode.
-    mode=$(printf '%o' "$((0100000 | $2))")
+    mode=$(printf '%o' "$((0100000 | permissions))")
     [ "$(jexec "$smoke" stat -f '%Su:%Sg:%Op' "$helper")" = "root:netdata:$mode" ] ||
-        die "Unexpected owner or mode for $1."
+        die "Unexpected owner or mode for $helper."
 }
 
 check_integrity() {
+    local step="$1"
     # pkg 2.9.2 can list missing dependencies and still return success.
-    run "$1" pkg-static -j "$smoke" check -qnds netdata
-    if [ -s "$log_dir/$1.log" ]; then
-        tail -n 20 "$log_dir/$1.log" >&2
-        die "Netdata package integrity diagnostics during $1."
+    run "$step" pkg-static -j "$smoke" check -qnds netdata
+    if [ -s "$log_dir/$step.log" ]; then
+        tail -n 20 "$log_dir/$step.log" >&2
+        die "Netdata package integrity diagnostics during $step."
     fi
 }
 
 check_stopped() {
+    local step="$1"
     local status=0
-    jexec "$smoke" service netdata onestatus > "$log_dir/$1.log" 2>&1 || status=$?
-    if [ "$status" -ne 1 ] || ! grep -Fq 'netdata is not running' "$log_dir/$1.log"; then
-        die "Expected a stopped Netdata service during $1."
+    jexec "$smoke" service netdata onestatus > "$log_dir/$step.log" 2>&1 || status=$?
+    if [ "$status" -ne 1 ] || ! grep -Fq 'netdata is not running' "$log_dir/$step.log"; then
+        die "Expected a stopped Netdata service during $step."
     fi
 }
 
@@ -150,17 +154,19 @@ esac
 pool=$(zpool list -H -o name)
 case "$pool" in
     ''|*[!a-zA-Z0-9_.-]*) die "Expected one ZFS pool inside the build guest." ;;
+    *) : ;;
 esac
 agent_version=$(source_value version) || die "Expected one release version in input/source.txt."
 package_version=$(source_value package_version) || die "Expected one package version in input/source.txt."
 printf '%s\n' "$agent_version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+-nightly)?$' ||
     die "Invalid release version."
-expected_version=${agent_version#v}
 case "$agent_version" in
     *-nightly)
+        expected_version=${agent_version#v}
         expected_version=${expected_version%-nightly}
         expected_version=${expected_version%-*}.${expected_version##*-}
         ;;
+    *) expected_version=${agent_version#v} ;;
 esac
 revision=$(source_value revision) || die "Missing package revision."
 printf '%s\n' "$revision" | grep -Eq '^(0|[1-9][0-9]{0,5})$' || die "Invalid package revision."
@@ -205,6 +211,7 @@ while read -r digest file; do
     esac
     case "$file" in
         ''|*[!a-zA-Z0-9_.-]*|.|..) die "Unexpected distfile name in distinfo." ;;
+        *) : ;;
     esac
     distfile="$input/distfiles/netdata/$file"
     [ -f "$distfile" ] && [ "$(sha256 -q "$distfile")" = "$digest" ] || die "Distfile checksum mismatch for $file."

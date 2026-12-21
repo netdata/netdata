@@ -54,6 +54,9 @@ and stages the verified distfiles. It starts a disposable FreeBSD 15.1 ZFS guest
 
 - [port.py](port.py) creates the overlay from the verified source layout. Older releases require the
   system dlib patch. Releases with the Go implementation omit the retired standalone ioping files.
+  The host reads the SQLite version, archive number, year and SHA-256 from the signed release's
+  `packaging/cmake/Modules/NetdataSQLite.cmake`. It verifies the ZIP from `www.sqlite.org` before
+  generating `distinfo`. The offline build supplies the unpacked sources directly to CMake.
   The recipe keeps the dashboard, ML, Go, scripts.d and native collectors and excludes python.d.
 - [user-data](user-data) reboots the VM once when a first-boot update changes the installed kernel.
   [guest.sh](guest.sh) bootstraps signed quarterly packages and builds with Poudriere in test mode.
@@ -97,12 +100,16 @@ by pkg. The trigger checks pkg's per-package upgrade flag and restricts service 
 | Before a normal `pkg upgrade netdata` or local `pkg install ./netdata-….pkg` | With the default pkg settings |
 |---|---|
 | Fresh install | Leave the service stopped and disabled by default |
-| Running under rc, even if disabled at boot | Restart with `service netdata onerestart`, check for a new PID, CLI pong and the installed version |
+| Running under rc, even if disabled at boot | Run `onestop` then `onestart` only on success. Check for a new PID, CLI pong and the installed version |
 | Stopped, even if enabled at boot | Leave it stopped |
 
 Boot settings are never rewritten. The check uses the local CLI so custom web ports work. Treat forced
 reinstallation as a replacement. A repository upgrade still requires pkg to select a newer package.
 
+- The rc script waits up to 30 seconds for the Agent and its direct children to exit after TERM.
+  Set `netdata_stop_maxwait` in `rc.conf` to a longer interval in seconds if shutdown needs more time.
+  On timeout, rc sends KILL to survivors and waits up to five more seconds. If it cannot confirm exit,
+  the package helper reports failure and skips startup.
 - With `HANDLE_RC_SCRIPTS=yes`, pkg owns service actions and can start a stopped, enabled service.
   The helper reads the standard pkg configuration and inherited overrides via `pkg-static config`.
   A separate configuration file passed only to the outer command with `-C` may differ.
@@ -139,8 +146,8 @@ leave files removed. Check for remaining Agent and collector processes independe
   review key rotation independently before changing the keyring pin. If the triggering artifact has
   expired, use the manual path with the exact source identity.
 - Update the ports commit and archive SHA-256 together. Check the VM digest, Go version and dashboard pin
-  in the host script and workflow, the ports digest in the guest, and the SQLite pin against the release's
-  CMake module. The ports baseline is [freebsd/freebsd-ports at 55f1a4e](https://github.com/freebsd/freebsd-ports/tree/55f1a4e580a762f9c68eaa6fd6ad8dccf708e9a5/net-mgmt/netdata).
+  in the host script and workflow and the ports digest in the guest. If the SQLite declarations change
+  format, update the literal parser and its release fixtures together. The ports baseline is [freebsd/freebsd-ports at 55f1a4e](https://github.com/freebsd/freebsd-ports/tree/55f1a4e580a762f9c68eaa6fd6ad8dccf708e9a5/net-mgmt/netdata).
 - The jail baseline is `15.1-RELEASE-p8`. Review changes in `guest.sh` as FreeBSD updates the base system.
   First-boot guest updates can differ from the jail. A repeatable build does not guarantee identical bytes.
 - Quarterly mirrors rotate packages. If the source queue expands, check the ports snapshot against the

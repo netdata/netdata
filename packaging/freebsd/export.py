@@ -14,7 +14,7 @@ from release import checksum
 
 def read_disk(disk, destination):
     limits = {"netdata.pkg": 480 << 20, "SHA256": 65, "packages.txt": 1 << 20, "qa.txt": 1 << 20}
-    with tarfile.open(disk, "r:") as archive:
+    with tarfile.open(fileobj=disk, mode="r:") as archive:
         for member in archive:
             limit = limits.pop(member.name, 0)
             if not member.isfile() or not 0 < member.size <= limit:
@@ -48,7 +48,7 @@ def verify_qa(destination, package_version, version):
 
 
 def export(disk, destination, package_version, version):
-    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2,3}(?:_[0-9]+)?", package_version):
+    if not re.fullmatch(r"\d+(?:\.\d+){2,3}(?:_\d+)?", package_version, re.ASCII):
         raise ValueError("invalid package version")
     destination.mkdir()
     read_disk(disk, destination)
@@ -65,4 +65,4 @@ def export(disk, destination, package_version, version):
 
 
 if __name__ == "__main__":
-    export(Path(sys.argv[1]), Path("artifacts"), sys.argv[2], sys.argv[3])
+    export(sys.stdin.buffer, Path("artifacts"), sys.argv[1], sys.argv[2])

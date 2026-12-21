@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/freebsd.yml
       - packaging/freebsd/**
+      - packaging/cmake/Modules/NetdataSQLite.cmake
       - packaging/release_info.py
   # Build publishes both channels to versioned artifact paths. Use the default
   # branch recipe even when the release was built from a maintenance tag.
@@ -40,10 +41,12 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 jobs:
   checks:
+    permissions:
+      contents: read
+      actions: read
     if: >-
       github.event_name != 'workflow_run' ||
       (vars.FREEBSD_AUTO_BUILD == 'true' &&
@@ -70,6 +73,7 @@ jobs:
           bash -n packaging/freebsd/build.sh
           sh -n packaging/freebsd/check-dependencies.sh
           sh -n packaging/freebsd/guest.sh
+          sh -n packaging/freebsd/overlay/files/netdata.in
           sh -n packaging/freebsd/overlay/files/pkg-upgrade.in
           sh -n packaging/freebsd/overlay/pkg-pre-deinstall
           sh -n packaging/freebsd/user-data

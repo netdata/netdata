@@ -4,7 +4,6 @@
 import json
 import os
 import re
-import sys
 from pathlib import Path
 
 from export import verify_qa
@@ -14,28 +13,41 @@ EVIDENCE = ("source.txt", "qa.txt", "packages.txt", "distinfo", "Manifest", "Man
 ABI = "FreeBSD:15:amd64"
 
 
-def record(directory, package_run, build, package=None):
+def validate_runs(package_run, build):
     if (set(package_run) != {"repository", "id", "attempt"}
             or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", package_run["repository"])):
         raise ValueError("invalid package run")
     if build is not None and set(build) != {"id", "attempt", "artifact"}:
         raise ValueError("incomplete Build identity")
     for value in (package_run["id"], package_run["attempt"], *(build or {}).values()):
-        if not isinstance(value, str) or not re.fullmatch("[1-9][0-9]*", value):
+        if not isinstance(value, str) or not re.fullmatch(r"[1-9]\d*", value, re.ASCII):
             raise ValueError("invalid run, attempt or artifact ID")
 
+
+def evidence_hashes(directory):
     files = {}
     for name in EVIDENCE:
         path = directory / name
         if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 1 << 20:
             raise ValueError(f"invalid candidate evidence: {name}")
         files[name] = checksum(path)
+    return files
+
+
+def read_source(directory):
     source = {}
     for line in (directory / "source.txt").read_text().splitlines():
         key, value = line.split("=", 1)
         if key in source:
             raise ValueError("duplicate source field")
         source[key] = value
+    return source
+
+
+def record(directory, package_run, build, package=None):
+    validate_runs(package_run, build)
+    files = evidence_hashes(directory)
+    source = read_source(directory)
     info = identity(source["version"], source["source"], source["revision"])
     version = info["package_version"]
     if version != source["package_version"] or info["channel"] != source["channel"]:
@@ -60,11 +72,11 @@ def encode(data):
 
 
 if __name__ == "__main__":
-    directory = Path(sys.argv[1])
-    run = dict(repository=os.environ["GITHUB_REPOSITORY"], id=os.environ["GITHUB_RUN_ID"],
-               attempt=os.environ["GITHUB_RUN_ATTEMPT"])
+    directory = Path("artifacts")
+    run = {"repository": os.environ["GITHUB_REPOSITORY"], "id": os.environ["GITHUB_RUN_ID"],
+           "attempt": os.environ["GITHUB_RUN_ATTEMPT"]}
     upstream = None
     if os.environ["GITHUB_EVENT_NAME"] == "workflow_run":
-        upstream = dict(id=os.environ["BUILD_RUN"], attempt=os.environ["BUILD_ATTEMPT"],
-                        artifact=os.environ["DIST_ARTIFACT"])
+        upstream = {"id": os.environ["BUILD_RUN"], "attempt": os.environ["BUILD_ATTEMPT"],
+                    "artifact": os.environ["DIST_ARTIFACT"]}
     (directory / "candidate.json").write_bytes(encode(record(directory, run, upstream)))

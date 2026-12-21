@@ -8,21 +8,38 @@ import shutil
 from pathlib import Path
 
 OVERLAY = Path(__file__).with_name("overlay")
-SQLITE_VERSION = "3530400"
-SQLITE_SHA256 = "d18fa15aec74d8c17e1463f861095adc01b5ad190256acb4f91d22f0368d232b"
 
 
-def build_port(source: Path, output: Path, version: str, package_version: str) -> None:
+def sqlite_distfile(modules: Path) -> tuple[str, str, str]:
+    # The offline port supplies NETDATA_SQLITE_SOURCE_DIR, bypassing CMake's
+    # download and hash check. Read only literal pins from the signed source.
+    cmake = (modules / "NetdataSQLite.cmake").read_text()
+
+    def literal(name, pattern):
+        assignments = re.findall(rf"^[ \t]*(?i:set)\s*\(\s*{name}\b.*", cmake, re.MULTILINE)
+        if len(assignments) == 1:
+            match = re.fullmatch(rf'set\({name} "({pattern})"\)', assignments[0], re.ASCII)
+            if match:
+                return match[1]
+        raise ValueError(f"Expected one literal SQLite pin for {name}")
+
+    version = literal("SQLITE_VERSION", r"3\.\d{1,2}\.\d{1,2}")
+    number = literal("SQLITE_VERSION_NUMBER", r"3\d{6}")
+    year = literal("SQLITE_VERSION_YEAR", r"20\d{2}")
+    digest = literal("SQLITE_TARBALL_SHA256", r"[a-f0-9]{64}")
+    _, minor, patch = version.split(".")
+    if number != f"3{minor:0>2}{patch:0>2}00" or digest == "0" * 64:
+        raise ValueError("Invalid SQLite version number or SHA-256")
+    return year, number, digest
+
+
+def build_port(source: Path, output: Path, version: str, package_version: str) -> tuple[str, str, str]:
     # The host verifies the release identity. Only interpolate safe make values.
     if not all(re.fullmatch(r"[a-z0-9._-]+", value) for value in (version, package_version, source.name)):
         raise ValueError("Invalid port version or source directory name")
 
-    # NETDATA_SQLITE_SOURCE_DIR bypasses the project's CMake download and hash check.
     modules = source / "packaging/cmake/Modules"
-    sqlite = (modules / "NetdataSQLite.cmake").read_text().splitlines()
-    if (f'set(SQLITE_VERSION_NUMBER "{SQLITE_VERSION}")' not in sqlite
-            or f'set(SQLITE_TARBALL_SHA256 "{SQLITE_SHA256}")' not in sqlite):
-        raise ValueError("Release SQLite version or digest differs from the FreeBSD pin")
+    year, number, digest = sqlite_distfile(modules)
 
     distversion, _, revision = package_version.partition("_")
     release = [
@@ -30,7 +47,7 @@ def build_port(source: Path, output: Path, version: str, package_version: str) -
         f"PORTREVISION=\t{revision or '0'}",
         f"DISTNAME=\tnetdata-{version}",
         f"WRKSRC=\t\t${{WRKDIR}}/{source.name}",
-        f"SQLITE_VERSION_NUMBER=\t{SQLITE_VERSION}",
+        f"SQLITE_VERSION_NUMBER=\t{number}",
     ]
 
     output.mkdir()
@@ -54,14 +71,14 @@ def build_port(source: Path, output: Path, version: str, package_version: str) -
 
     (output / "release.mk").write_text("\n".join(release) + "\n")
     (output / "pkg-plist").write_text(plist)
+    return year, f"sqlite-src-{number}.zip", digest
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
-    parser.add_argument("output", type=Path)
     parser.add_argument("version")
     parser.add_argument("package_version")
     args = parser.parse_args()
-    build_port(args.source, args.output, args.version, args.package_version)
-    print(f"sqlite-src-{SQLITE_VERSION}.zip", SQLITE_SHA256)
+    output = Path("input/overlay/net-mgmt/netdata")
+    print(*build_port(args.source, output, args.version, args.package_version))

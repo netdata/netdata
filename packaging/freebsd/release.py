@@ -25,7 +25,7 @@ def identity(version, source, revision="0"):
     match = VERSION.fullmatch(version)
     if not match or len(version) > 64 or not re.fullmatch(r"[a-f0-9]{40}", source):
         raise ValueError("expected vX.Y.Z or vX.Y.Z-N-nightly and a full lowercase commit SHA")
-    if not re.fullmatch(r"0|[1-9][0-9]{0,5}", revision):
+    if not re.fullmatch(r"0|[1-9]\d{0,5}", revision, re.ASCII):
         raise ValueError("package revision must be a decimal integer from 0 to 999999")
     base, build = match.groups()
     package_version = f"{base}.{build}" if build else base
@@ -79,7 +79,7 @@ def eligible(run, repository, enabled):
 
 def api(path):
     data = subprocess.check_output([
-        "gh", "api", "--paginate", "--slurp", f"repos/netdata/netdata/actions/runs/{path}",
+        "gh", "api", "--paginate", "--slurp", "--", f"repos/netdata/netdata/actions/runs/{path}",
     ], text=True, timeout=90)
     return json.loads(data)
 
@@ -101,16 +101,20 @@ def selection(run, jobs, artifacts):
     archives = [a for a in artifacts if a["name"] == "dist-tarball"]
     if (dist["conclusion"] != "success" or len(archives) != 1 or archives[0]["expired"]
             or not dist["started_at"] <= archives[0]["created_at"] <= dist["completed_at"]
-            or not re.fullmatch(r"[1-9][0-9]*", str(archives[0]["id"]))):
+            or not re.fullmatch(r"[1-9]\d*", str(archives[0]["id"]), re.ASCII)):
         raise ValueError("missing, stale or ambiguous distribution artifact")
     return {"channel": channel, "artifact": archives[0]["id"]}
 
 
 def select_build(run):
-    run_id, attempt = str(run["id"]), str(run["run_attempt"])
-    if not all(re.fullmatch(r"[1-9][0-9]*", v) for v in (run_id, attempt)):
-        raise ValueError("invalid Build identity")
-    current, = api(run_id)
+    def positive_id(value):
+        if not re.fullmatch(r"[1-9]\d*", str(value), re.ASCII):
+            raise ValueError("invalid Build identity")
+        return int(value)
+
+    run_id = positive_id(run["id"])
+    attempt = positive_id(run["run_attempt"])
+    current, = api(str(run_id))
     if current["run_attempt"] != run["run_attempt"] or current.get("conclusion") != "success":
         raise ValueError("Build attempt superseded or incomplete")
     jobs = api(f"{run_id}/attempts/{attempt}/jobs?per_page=100")
@@ -125,7 +129,7 @@ def manifest_entry(manifest, filename):
     if len(entries) != 1 or len(entries[0]) != 3:
         raise ValueError(f"expected exactly one manifest entry for {filename}")
     _, size, digest = entries[0]
-    if not re.fullmatch(r"[1-9][0-9]{0,9}", size) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+    if not re.fullmatch(r"[1-9]\d{0,9}", size, re.ASCII) or not re.fullmatch(r"[a-f0-9]{64}", digest):
         raise ValueError("invalid signed archive size or SHA-256")
     return int(size), digest
 

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -18,9 +19,13 @@ class TestPort(unittest.TestCase):
         self.modules = self.source / "packaging/cmake/Modules"
         self.modules.mkdir(parents=True)
         self.sqlite = self.modules / "NetdataSQLite.cmake"
+        # SQLite metadata from the v2.13.1 release, independent of the current source.
+        self.digest = "d18fa15aec74d8c17e1463f861095adc01b5ad190256acb4f91d22f0368d232b"
         self.sqlite.write_text(
-            f'set(SQLITE_VERSION_NUMBER "{port.SQLITE_VERSION}")\n'
-            f'set(SQLITE_TARBALL_SHA256 "{port.SQLITE_SHA256}")\n'
+            'set(SQLITE_VERSION "3.53.4")\n'
+            'set(SQLITE_VERSION_NUMBER "3530400")\n'
+            'set(SQLITE_VERSION_YEAR "2026")\n'
+            f'set(SQLITE_TARBALL_SHA256 "{self.digest}")\n'
         )
 
     def test_legacy_sources(self):
@@ -52,11 +57,38 @@ class TestPort(unittest.TestCase):
         self.assertNotIn("ioping.plugin", plist)
         self.assertNotIn("anonymous-statistics.sh", plist)
 
-    def test_rejects_sqlite_drift_before_writing(self):
+    def test_checkout_sqlite(self):
+        checkout = Path(__file__).resolve().parents[3]
+        self.sqlite.write_bytes((checkout / "packaging/cmake/Modules/NetdataSQLite.cmake").read_bytes())
+        year, filename, digest = port.build_port(self.source, self.output, "v2.13.1", "2.13.1")
+        release = (self.output / "release.mk").read_text()
+        number = filename.removeprefix("sqlite-src-").removesuffix(".zip")
+        self.assertIn(f"SQLITE_VERSION_NUMBER=\t{number}\n", release)
+        for value in (number, year, digest):
+            self.assertIn(f'"{value}"', self.sqlite.read_text())
+
+    def test_port_cli_uses_release_year_and_fixed_overlay(self):
+        self.sqlite.write_text(self.sqlite.read_text().replace("2026", "2027"))
+        overlay = self.source.parent / "input/overlay/net-mgmt/netdata"
+        overlay.parent.mkdir(parents=True)
+        result = subprocess.check_output(
+            [sys.executable, "-B", port.__file__, self.source, "v2.13.1", "2.13.1_5"],
+            cwd=self.source.parent, text=True,
+        )
+        self.assertEqual(result.split(), ["2027", "sqlite-src-3530400.zip", self.digest])
+        self.assertIn("SQLITE_VERSION_NUMBER=\t3530400\n", (overlay / "release.mk").read_text())
+
+    def test_rejects_invalid_sqlite_before_writing(self):
         original = self.sqlite.read_text()
-        for value in (port.SQLITE_VERSION, port.SQLITE_SHA256):
-            with self.subTest(value=value):
-                self.sqlite.write_text(original.replace(value, "0" * len(value)))
+        for bad in (
+            original.replace("2026", "20２6"), original.replace("2026", "2026/.."),
+            original.replace("3530400", "3540100"), original.replace("3530400", "353040０"),
+            original.replace("3530400", "$(CMD)"), original.replace(self.digest, "0" * 64),
+            original.replace(self.digest, "a" * 63), original.replace("SQLITE_VERSION_YEAR", "OTHER"),
+            original + original, original + 'set(SQLITE_TARBALL_SHA256 "${other}")\n',
+        ):
+            with self.subTest(bad=bad):
+                self.sqlite.write_text(bad)
                 with self.assertRaisesRegex(ValueError, "SQLite"):
                     port.build_port(self.source, self.output, "v2.13.1", "2.13.1_5")
                 self.assertFalse(self.output.exists())

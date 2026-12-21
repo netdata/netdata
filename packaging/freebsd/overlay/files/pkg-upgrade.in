@@ -42,7 +42,9 @@ expected=$(%%PREFIX%%/sbin/netdata -v) || exit 1
 [ -n "$expected" ] || exit 1
 
 echo "Restarting the running Netdata Agent for $expected." >&2
-service netdata onerestart || exit 1
+# rc.subr's restart can proceed to start even after a failed stop.
+service netdata onestop || exit 1
+service netdata onestart || exit 1
 attempt=0
 while [ "$attempt" -lt 30 ]; do
     if current=$(service netdata onestatus) && [ "$current" != "$previous" ] &&

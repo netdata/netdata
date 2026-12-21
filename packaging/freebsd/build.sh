@@ -46,8 +46,8 @@ vendor="netdata-go-vendor-${pkg_version%_*}.tar.gz"
 src="$tmp/source/$root"
 
 printf 'Preparing the FreeBSD overlay and checking patches\n' >&2
-sqlite_pin=$(python3 "$builder/port.py" "$src" "$port" "$VERSION" "$pkg_version")
-read -r sqlite sqlite_sha <<< "$sqlite_pin"
+sqlite_pin=$(python3 "$builder/port.py" "$src" "$VERSION" "$pkg_version")
+read -r sqlite_year sqlite sqlite_sha <<< "$sqlite_pin"
 cp "$builder/check-dependencies.sh" input/
 profile=common
 if [[ -f "$port/files/patch-packaging_cmake_Modules_NetdataDlib.cmake" ]]; then profile=dlib; fi
@@ -58,7 +58,7 @@ for patch_file in "$port"/files/patch-*; do
     patch --directory="$src" --strip=0 --fuzz=0 --batch --forward --dry-run < "$patch_file"
 done
 
-fetch "https://www.sqlite.org/2026/$sqlite" "$distfiles/$sqlite" "$sqlite_sha"
+fetch "https://www.sqlite.org/$sqlite_year/$sqlite" "$distfiles/$sqlite" "$sqlite_sha"
 fetch "https://dl.nkeor.me/freebsd/netdata/$dashboard" "$distfiles/$dashboard" \
     1465fc8a0d28ab841a90d838c8720c162eb912fccbea2f2daab93af5a2538c58
 
@@ -141,9 +141,9 @@ if (( status != 0 )) || ! grep -qx 'NETDATA_FREEBSD_EXIT=0' "$tmp/serial"; then
 fi
 
 printf 'Verifying the tested package and exporting the build evidence\n' >&2
-python3 "$builder/export.py" "$tmp/output.tar" "$pkg_version" "$VERSION"
+python3 "$builder/export.py" "$pkg_version" "$VERSION" < "$tmp/output.tar"
 cp input/source.txt "$port/distinfo" "$tmp/Manifest" "$tmp/Manifest.sig" artifacts/
 cat artifacts/qa.txt
 (cd artifacts && sha256sum --check --strict SHA256)
 printf 'Recording the package, release attempts and QA evidence\n' >&2
-python3 "$builder/candidate.py" artifacts
+python3 "$builder/candidate.py"
