@@ -1,0 +1,63 @@
+{
+  "json-stats-version": "1.7",
+  "version": "9.18.39",
+  "opcodes": {
+    "QUERY": 3,
+    "IQUERY": 0,
+    "STATUS": 0,
+    "RESERVED3": 0,
+    "NOTIFY": 0,
+    "UPDATE": 0,
+    "RESERVED6": 0,
+    "RESERVED7": 0,
+    "RESERVED8": 0,
+    "RESERVED9": 0,
+    "RESERVED10": 0,
+    "RESERVED11": 0,
+    "RESERVED12": 0,
+    "RESERVED13": 0,
+    "RESERVED14": 0,
+    "RESERVED15": 0
+  },
+  "rcodes": {
+    "NOERROR": 2,
+    "FORMERR": 0,
+    "SERVFAIL": 0,
+    "NXDOMAIN": 1,
+    "NOTIMP": 0,
+    "REFUSED": 0,
+    "YXDOMAIN": 0,
+    "YXRRSET": 0,
+    "NXRRSET": 0,
+    "NOTAUTH": 0,
+    "NOTZONE": 0,
+    "RESERVED11": 0,
+    "RESERVED12": 0,
+    "RESERVED13": 0,
+    "RESERVED14": 0,
+    "RESERVED15": 0,
+    "BADVERS": 0,
+    "17": 0,
+    "18": 0,
+    "19": 0,
+    "20": 0,
+    "21": 0,
+    "22": 0,
+    "BADCOOKIE": 0
+  },
+  "qtypes": {
+    "A": 2,
+    "AAAA": 1
+  },
+  "nsstats": {
+    "Requestv4": 3,
+    "ReqEdns0": 3,
+    "Response": 3,
+    "RespEDNS0": 3,
+    "QrySuccess": 1,
+    "QryAuthAns": 3,
+    "QryNxrrset": 1,
+    "QryNXDOMAIN": 1,
+    "QryUDP": 3
+  }
+}

@@ -1,107 +1,38 @@
-# Bind9 collector
+# BIND 9
 
-[`Bind9`](https://www.isc.org/bind/) (or named) is a very flexible, full-featured DNS system.
+Monitor uptime, DNS traffic, response codes, recursion limits, socket failures and stale answers.
+Track zone notifications, full and incremental transfer requests, and dynamic updates.
+Compare upstream latency, quota events, DNSSEC validation and cache memory use across selected views.
 
-This module will monitor one or more `Bind9` servers, depending on your configuration.
+Each poll reads one `/server` snapshot. Use the `transport` label for UDP and TCP, `ip_version` for IPv4 and IPv6,
+and `direction` for sent and received notifications. BIND reports transport and IP version separately.
 
-## Requirements
+## Enable statistics
 
-- `bind` version 9.9+ with configured `statistics-channels`
+For a local Netdata Agent, add a restricted HTTP statistics channel to `named.conf`.
 
-For detail information on how to get your bind installation ready, please refer to the following articles:
-
-- [bind statistics channel developer comments](http://jpmens.net/2013/03/18/json-in-bind-9-s-statistics-server/)
-- [bind documentation](https://ftp.isc.org/isc/bind/9.10.3/doc/arm/Bv9ARM.ch06.html#statistics)
-- [bind Knowledge Base article AA-01123](https://kb.isc.org/article/AA-01123/0).
-
-Normally, you will need something like this in your `named.conf.options`:
-
-```
+```text
 statistics-channels {
-        inet 127.0.0.1 port 8653 allow { 127.0.0.1; };
-        inet ::1 port 8653 allow { ::1; };
+    inet 127.0.0.1 port 8653 allow { 127.0.0.1; };
 };
 ```
 
-## Charts
+Check the configuration with `named-checkconf`, reload BIND and verify that
+`curl -fsS http://127.0.0.1:8653/json/v1/server` returns statistics.
 
-It produces the following charts:
+## Configure Netdata
 
-- Global Received Requests by IP version (IPv4, IPv6) in `requests/s`
-- Global Successful Queries in `queries/s`
-- Global Recursive Clients in `clients`
-- Global Queries by IP Protocol (TCP, UDP) in `queries/s`
-- Global Queries Analysis in `queries/s`
-- Global Received Updates in `updates/s`
-- Global Query Failures in `failures/s`
-- Global Query Failures Analysis in `failures/s`
-- Global Server Statistics in `operations/s`
-- Global Incoming Requests by OpCode in `requests/s`
-- Global Incoming Requests by Query Type in `requests/s`
-
-Per View Statistics (the following set will be added for each bind view):
-
-- Resolver Active Queries in `queries`
-- Resolver Statistics in `operations/s`
-- Resolver Round Trip Time in `queries/s`
-- Resolver Requests by Query Type in `requests/s`
-- Resolver Cache Hits in `operations/s`
-
-## Configuration
-
-Edit the `go.d/bind.conf` configuration file using `edit-config` from the
-Netdata [config directory](/docs/netdata-agent/configuration/README.md), which is typically at `/etc/netdata`.
-
-```bash
-cd /etc/netdata # Replace this path with your Netdata config directory
-sudo ./edit-config go.d/bind.conf
-```
-
-Needs only `url`. Here is an example for several servers:
+Listener discovery creates a JSON job for `named` or `bind` on port 8653. For an XML-only server, a different
+port or a remote server, add a job in `go.d/bind.conf`. Netdata appends `/server` to the URL.
 
 ```yaml
 jobs:
-  - name: local
-    url: http://127.0.0.1:8653/json/v1
-
-  - name: local
-    url: http://127.0.0.1:8653/xml/v3
-
-  - name: remote
-    url: http://203.0.113.10:8653/xml/v3
-
-  - name: local_with_views
-    url: http://127.0.0.1:8653/json/v1
-    permit_view: '!_* *'
+  - name: branch
+    url: http://192.0.2.1:8653/xml/v3
+    permit_view: "internal external"
 ```
 
-View filter syntax: [simple patterns](https://docs.netdata.cloud/libnetdata/simple_pattern/).
+By default, `permit_view` is `"!_bind *"`. This includes the default view and skips BIND's internal view.
+Use `"*"` for all views or `""` for server charts only. The filter leaves server totals unchanged.
 
-For all available options please see
-module [configuration file](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/config/go.d/bind.conf).
-
-## Troubleshooting
-
-To troubleshoot issues with the `bind` collector, run the `go.d.plugin` with the debug option enabled. The output should
-give you clues as to why the collector isn't working.
-
-- Navigate to the `plugins.d` directory, usually at `/usr/libexec/netdata/plugins.d/`. If that's not the case on
-  your system, open `netdata.conf` and look for the `plugins` setting under `[directories]`.
-
-  ```bash
-  cd /usr/libexec/netdata/plugins.d/
-  ```
-
-- Switch to the `netdata` user.
-
-  ```bash
-  sudo -u netdata -s
-  ```
-
-- Run the `go.d.plugin` to debug the collector:
-
-  ```bash
-  ./go.d.plugin -d -m bind
-  ```
-
-
+See [the integration metadata](metadata.yaml) for all settings and charts.
