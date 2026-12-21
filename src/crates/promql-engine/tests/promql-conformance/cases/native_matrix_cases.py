@@ -519,6 +519,41 @@ def _unvisited_supplement():
                     source=["promql/engine.go:2934", "promql/engine.go:4946"],
                     claim="The total counts the extended matrix: its boundary points and its interior.",
                 )
+    # A parenthesized matrix or subquery stays parenthesized inside a parameter, so the call has no
+    # matrix argument: its arguments run in source order, the first failure wins.
+    for name, call, profiles in (
+        ("predict-generic-subquery", "predict_linear(((m+1)[2s:500ms]),scalar(q))", PROFILES),
+        ("predict-generic-bare-subquery", "predict_linear((m[1s:500ms]),scalar(q))", PROFILES),
+        ("predict-generic-offset", "predict_linear((m[2s] offset 1s),scalar(q))", PROFILES),
+        ("quantile-generic-rate-subquery", "quantile_over_time(scalar(q),((rate(m[1s]))[2s:500ms]))", PROFILES),
+        ("quantile-generic-bare-subquery", "quantile_over_time(scalar(q),(m[2s:500ms]))", PROFILES),
+        ("smoothing-generic-subquery", "double_exponential_smoothing(((m+1)[2s:500ms]),scalar(q),scalar(r))",
+         ("upstream-tests",)),
+        ("smoothing-generic-swapped", "double_exponential_smoothing((m[2s]),scalar(r),scalar(q))",
+         ("upstream-tests",)),
+        ("smoothing-generic-bare-subquery", "double_exponential_smoothing((m[1s:500ms]),scalar(q),scalar(r))",
+         ("upstream-tests",)),
+    ):
+        injected = [
+            ("both-selections", {"m": selection("m"), "q": selection("q")}),
+            ("matrix-iterator-q-selection", {"m": iteration("m"), "q": selection("q")}),
+        ]
+        if call.startswith("double"):
+            injected += [
+                ("matrix-r-selections", {"m": selection("m"), "r": selection("r")}),
+                ("q-r-selections", {"q": selection("q"), "r": selection("r")}),
+            ]
+        for fault_name, faults in injected:
+            add(
+                "source-order",
+                name + "-" + fault_name,
+                f"quantile(scalar({call}),n)",
+                base,
+                faults,
+                profiles=profiles,
+                source=["promql/engine.go:2184", "promql/engine.go:2229", "promql/engine.go:1458"],
+                claim="A call without a matrix argument evaluates its arguments left to right.",
+            )
     assert len({row["request"]["id"] for row in rows}) == len(rows)
     assert all(row["request"]["profile"] in PROFILES for row in rows)
     return rows
@@ -1367,8 +1402,8 @@ _INPUTS = {
         "2d87ed65e4cdc9709c6c11f8551927af92b64ce04fcd5ab561717f01ba4f2513",
     ),
     "unvisited-supplement": (
-        1156,
-        "3ef727513bc5d0d39456605fa14b104859789296a6d0eb376656977d7a3e6bd0",
+        1220,
+        "9563af9a38aa28bbed6099fa4d571006be24261e26e479dcdff514e08586f61e",
     ),
     "unvisited-phases": (
         336,

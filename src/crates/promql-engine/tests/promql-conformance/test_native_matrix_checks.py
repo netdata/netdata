@@ -69,7 +69,7 @@ class NativeSourceContractTests(unittest.TestCase):
     def test_all_independent_input_rosters_are_preserved(self):
         counts = {
             "unvisited-primary": 1512,
-            "unvisited-supplement": 1156,
+            "unvisited-supplement": 1220,
             "unvisited-phases": 336,
             "native-valid": 24,
             "native-checked": 123,
@@ -82,8 +82,8 @@ class NativeSourceContractTests(unittest.TestCase):
         for panel, count in counts.items():
             with self.subTest(panel=panel):
                 self.assertEqual(len(cases(panel)), count)
-        self.assertEqual(sum(counts.values()), 3341)
-        self.assertEqual(sum(counts.values()) - counts["native-recovery"], 3215)
+        self.assertEqual(sum(counts.values()), 3405)
+        self.assertEqual(sum(counts.values()) - counts["native-recovery"], 3279)
 
     def test_exact_source_contract_preserves_all_four_malformed_payloads(self):
         self.assertEqual(exact_trim_results(), self.trim)

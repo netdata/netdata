@@ -844,6 +844,13 @@ impl Operation {
     fn parameters_first(&self) -> bool {
         match self {
             Self::Rule | Self::Stored(_) => true,
+            // A parenthesized matrix is no matrix argument to Go: every argument is
+            // evaluated in source order (engine.go 2184-2235). Only quantile_over_time
+            // has its matrix last.
+            Self::Window(spec) if matches!(spec.plan.matrix_call, MatrixCall::Generic(_)) => {
+                spec.plan.matrix_call
+                    == MatrixCall::Generic(RangeFunction::Numeric(NumericRangeFunction::Quantile))
+            }
             Self::Window(spec) => !spec.computed,
             Self::Map(MapOperator::Value(Map::Scalar { scalar_left, .. })) => *scalar_left,
             Self::Map(MapOperator::HistogramCall(function)) => function.vector_argument() != 0,

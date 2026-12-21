@@ -2443,6 +2443,109 @@ fn smoothing_fault_priority_follows_matrix_and_scalar_argument_phases() {
 }
 
 #[test]
+fn parenthesized_matrix_arguments_fail_in_source_order() {
+    // In a parameter, Go keeps `(m[2s])` and `((m+1)[2s:1s])` parenthesized: the call has no
+    // matrix argument and evaluates its arguments left to right (engine.go 2184-2235). The
+    // oracle gives these errors with faults on both selectors.
+    fn half(index: usize) -> Sample {
+        Sample {
+            time_ms: (index as i64 + 1) * 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(0.5),
+        }
+    }
+    const RANGE_MATRIX: &str = "cannot do range evaluation of matrix selector";
+    const EXPANSION: &str = "empty label name";
+    let control = Control::default();
+    let mut options = EngineOptions::default();
+    options.parser.experimental_functions = true;
+    let pl = "predict_linear((m[2s]), scalar(q))";
+    let des = "double_exponential_smoothing((m[2s]), scalar(q), .5)";
+    let qot_sub = "quantile_over_time(scalar(q), ((m+1)[2s:1s]))";
+    // (call, range request, matrix failure: cursor open or expansion, scalar fails, error).
+    let rows = [
+        (pl, false, "open", true, "matrix fault"),
+        (pl, false, "expand", true, EXPANSION),
+        (pl, true, "open", true, RANGE_MATRIX),
+        (pl, true, "", true, RANGE_MATRIX),
+        (des, false, "open", true, "matrix fault"),
+        // Smoothing defers a failed expansion for its parameters; the matrix still runs first.
+        (des, false, "expand", true, EXPANSION),
+        (des, true, "", true, RANGE_MATRIX),
+        (qot_sub, false, "open", true, "scalar fault"),
+        (qot_sub, true, "open", true, "scalar fault"),
+        // Unchanged: quantile_over_time's matrix is its last argument; a subquery
+        // argument of predict_linear is evaluated first either way.
+        (
+            "quantile_over_time(scalar(q), (m[2s]))",
+            false,
+            "open",
+            true,
+            "scalar fault",
+        ),
+        (
+            "predict_linear(((m+1)[2s:1s]), scalar(q))",
+            false,
+            "open",
+            true,
+            "matrix fault",
+        ),
+        // Outside a parameter Go unwraps the parentheses: a real matrix waits for the scalar.
+        (pl, false, "open", true, "scalar fault"),
+    ];
+    for (row, &(call, ranged, matrix, scalar_fails, expected)) in rows.iter().enumerate() {
+        let text = if row + 1 == rows.len() {
+            format!("sum({call})")
+        } else {
+            format!("quantile(scalar({call}), n)")
+        };
+        let query = Engine::default()
+            .compile(text.as_bytes(), options, &control)
+            .unwrap();
+        for page in [1, 17, 1024] {
+            let mut provider = FixtureProvider::new(4, page, 3);
+            provider.filter_selectors = true;
+            provider.series[0].labels[0].1 = b"m".to_vec();
+            provider.series[0].source.fail_open = matrix == "open";
+            provider.series[0].source.failure_message = Some(b"matrix fault");
+            if matrix == "expand" {
+                provider.series[0].labels.insert(0, (vec![], vec![]));
+            }
+            provider.series[1].labels[0].1 = b"q".to_vec();
+            provider.series[1].source.sample = half;
+            provider.series[1].source.fail_open = scalar_fails;
+            provider.series[1].source.failure_message = Some(b"scalar fault");
+            provider.series[2].labels[0].1 = b"n".to_vec();
+            let mut sink = Transaction::default();
+            let account = EngineAccounting::default().query();
+            let request = if ranged {
+                range(2000, 4000, 1000).into()
+            } else {
+                QueryRequest::Instant { time_ms: 4000 }.into()
+            };
+            let report = query
+                .execute_request_reported_in(&provider, request, &control, &mut sink, &account);
+            let error = report.result.as_ref().unwrap_err();
+            let found = match error {
+                ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(
+                    message,
+                ))) => &message[..],
+                ExecutionError::Evaluation(EvaluationError::Runtime(message)) => &message[..],
+                ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Invalid(
+                    message,
+                ))) => message.as_bytes(),
+                other => panic!("{text} page {page}: {other:?}"),
+            };
+            assert_eq!(found, expected.as_bytes(), "{text} {ranged} page {page}");
+            assert_eq!((sink.commits, sink.aborts), (0, 1));
+            provider.assert_closed();
+            drop(report);
+            account.snapshot().assert_memory_released();
+        }
+    }
+}
+
+#[test]
 fn smoothing_computed_matrix_order_and_late_producer_error() {
     fn sparse_a(index: usize) -> Sample {
         Sample {

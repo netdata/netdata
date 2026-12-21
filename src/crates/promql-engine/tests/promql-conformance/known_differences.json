@@ -836,36 +836,8 @@
   },
   "native_matrix[unvisited-supplement]": {
    "N8": [
-    "unvisited-supplement-0032-lexical-predict-generic-raw-both-selections-server-default-instant",
-    "unvisited-supplement-0033-lexical-predict-generic-raw-both-selections-server-default-range",
-    "unvisited-supplement-0034-lexical-predict-generic-raw-both-selections-upstream-tests-instant",
-    "unvisited-supplement-0035-lexical-predict-generic-raw-both-selections-upstream-tests-range",
-    "unvisited-supplement-0036-lexical-predict-generic-raw-matrix-iterator-q-selection-server-default-instant",
-    "unvisited-supplement-0037-lexical-predict-generic-raw-matrix-iterator-q-selection-server-default-range",
-    "unvisited-supplement-0038-lexical-predict-generic-raw-matrix-iterator-q-selection-upstream-tests-instant",
-    "unvisited-supplement-0039-lexical-predict-generic-raw-matrix-iterator-q-selection-upstream-tests-range",
-    "unvisited-supplement-0045-lexical-predict-generic-raw-q-selection-server-default-range",
-    "unvisited-supplement-0047-lexical-predict-generic-raw-q-selection-upstream-tests-range",
-    "unvisited-supplement-0066-lexical-smoothing-generic-raw-both-selections-upstream-tests-instant",
-    "unvisited-supplement-0067-lexical-smoothing-generic-raw-both-selections-upstream-tests-range",
-    "unvisited-supplement-0070-lexical-smoothing-generic-raw-matrix-iterator-q-selection-upstream-tests-instant",
-    "unvisited-supplement-0071-lexical-smoothing-generic-raw-matrix-iterator-q-selection-upstream-tests-range",
-    "unvisited-supplement-0079-lexical-smoothing-generic-raw-q-selection-upstream-tests-range",
-    "unvisited-supplement-0096-lexical-quantile-generic-derived-both-selections-server-default-instant",
-    "unvisited-supplement-0097-lexical-quantile-generic-derived-both-selections-server-default-range",
-    "unvisited-supplement-0098-lexical-quantile-generic-derived-both-selections-upstream-tests-instant",
-    "unvisited-supplement-0099-lexical-quantile-generic-derived-both-selections-upstream-tests-range",
-    "unvisited-supplement-0100-lexical-quantile-generic-derived-matrix-iterator-q-selection-server-default-instant",
-    "unvisited-supplement-0101-lexical-quantile-generic-derived-matrix-iterator-q-selection-server-default-range",
-    "unvisited-supplement-0102-lexical-quantile-generic-derived-matrix-iterator-q-selection-upstream-tests-instant",
-    "unvisited-supplement-0103-lexical-quantile-generic-derived-matrix-iterator-q-selection-upstream-tests-range",
     "unvisited-supplement-0117-lexical-quantile-ordinary-derived-matrix-iterator-q-selection-server-default-range",
-    "unvisited-supplement-0119-lexical-quantile-ordinary-derived-matrix-iterator-q-selection-upstream-tests-range",
-    "unvisited-supplement-0130-lexical-smoothing-generic-all-selections-upstream-tests-instant",
-    "unvisited-supplement-0131-lexical-smoothing-generic-all-selections-upstream-tests-range",
-    "unvisited-supplement-0135-lexical-smoothing-generic-third-selection-upstream-tests-range",
-    "unvisited-supplement-0139-lexical-smoothing-generic-second-third-selections-upstream-tests-range",
-    "unvisited-supplement-0303-warning-transport-smoothing-second-empty-third-fault-third-selection-upstream-tests-range"
+    "unvisited-supplement-0119-lexical-quantile-ordinary-derived-matrix-iterator-q-selection-upstream-tests-range"
    ]
   },
   "quantile_aggregate": {
