@@ -34,11 +34,6 @@ ROWS = re.findall(r'^    \{"(\w+)", (?:RATE_MEMBERS|JOIN|GROUP_VALUES),',
                   (layout.C_SOURCES / "embedding_rows.c").read_text(), re.MULTILINE)
 
 
-def assertion(text):
-    """The failing assert, as the C library prints it."""
-    return re.escape(text)
-
-
 @dataclass(frozen=True)
 class Program:
     name: str

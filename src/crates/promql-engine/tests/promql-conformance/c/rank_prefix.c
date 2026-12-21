@@ -5,6 +5,13 @@
 #include "c_embedding.c"
 #undef main
 
+#define SMALL_ROWS UINT64_C(2048)
+#define LARGE_ROWS UINT64_C(100000)
+/* Bytes of one slot of the computed-series ring: size_of::<Option<TypedPoint>>(), which src/eval/series/memory.rs
+ * asserts to be 48 at compile time on 64-bit targets (its tests name it TYPED_SLOT_BYTES). A change there fails
+ * this program. */
+#define TYPED_RING_SLOT_BYTES UINT64_C(48)
+
 /* The provider contract requires the replay of a window (window_next) to return the bits that next returned, so
  * both callbacks serve the same values. */
 static uint32_t adjacent_point(void *context, uint32_t status, netdata_promql_point_t *out) {
@@ -73,8 +80,6 @@ static netdata_promql_query_observations_t adjacent_window(netdata_promql_engine
     assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
     /* By-value float points expose no borrowed page view. */
     assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].peak == 0);
-    /* The subquery's completed values stay in an accounted ring that holds the window. */
-    if (computed) assert(observed.memory[NETDATA_PROMQL_MEMORY_WORKSPACE].peak >= rows * sizeof(double));
     assert(netdata_promql_result_release(result) == NETDATA_PROMQL_OK);
     assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
     assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
@@ -103,16 +108,28 @@ int main(void) {
     const uint64_t pages[] = {1, 17, 1024};
     for (unsigned computed = 0; computed < 2; computed++) {
         for (unsigned page = 0; page < 3; page++) {
-            netdata_promql_query_observations_t first = adjacent_window(engine, 2048, pages[page], computed);
+            netdata_promql_query_observations_t first = adjacent_window(engine, SMALL_ROWS, pages[page], computed);
             balanced(engine, &idle);
-            netdata_promql_query_observations_t second = adjacent_window(engine, 100000, pages[page], computed);
+            netdata_promql_query_observations_t second = adjacent_window(engine, LARGE_ROWS, pages[page], computed);
             balanced(engine, &idle);
             for (unsigned kind = 0; kind < NETDATA_PROMQL_MEMORY_KINDS; kind++) {
-                /* Raw samples are replayed, never retained; a computed series keeps its window in a ring. */
+                /* Raw samples are replayed, never retained. */
                 if (!computed) assert(first.memory[kind].peak == second.memory[kind].peak);
                 assert(!first.memory[kind].overflowed && !second.memory[kind].overflowed);
             }
-            if (!computed) assert(first.statistics.samples.peak_samples == second.statistics.samples.peak_samples);
+            if (!computed) {
+                assert(first.statistics.samples.peak_samples == second.statistics.samples.peak_samples);
+                continue;
+            }
+            /* The subquery's completed values stay in an accounted ring that holds the window. One more row is one
+             * more ring slot of workspace and two more sample units: the value keeps its own unit in the slot
+             * (eval/series/memory.rs, TickLanes::Float) and the ring charges one more for it
+             * (TypedMemoryVector::push). The rest of the peak does not depend on the window. */
+            assert(second.memory[NETDATA_PROMQL_MEMORY_WORKSPACE].peak -
+                   first.memory[NETDATA_PROMQL_MEMORY_WORKSPACE].peak ==
+                   (LARGE_ROWS - SMALL_ROWS) * TYPED_RING_SLOT_BYTES);
+            assert(second.statistics.samples.peak_samples - first.statistics.samples.peak_samples ==
+                   2 * (LARGE_ROWS - SMALL_ROWS));
         }
     }
     assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);
