@@ -894,16 +894,17 @@ static void xenstat_send_domain_metrics() {
                     if(unlikely(network_m->bytes_chart_generated
                                 || network_m->packets_chart_generated
                                 || network_m->errors_chart_generated
-                                || network_m->drops_chart_generated))
-                    if(unlikely(debug)) fprintf(stderr, "xenstat.plugin: mark charts as obsolete for network %u, domain '%s', id %u, uuid %s\n", network_m->id, d->name, d->id, d->uuid);
-                    print_domain_network_bytes_chart_definition(type, network_m->id, CHART_IS_OBSOLETE);
-                    print_domain_network_packets_chart_definition(type, network_m->id, CHART_IS_OBSOLETE);
-                    print_domain_network_errors_chart_definition(type, network_m->id, CHART_IS_OBSOLETE);
-                    print_domain_network_drops_chart_definition(type, network_m->id, CHART_IS_OBSOLETE);
-                    network_m->bytes_chart_generated   = 0;
-                    network_m->packets_chart_generated = 0;
-                    network_m->errors_chart_generated  = 0;
-                    network_m->drops_chart_generated   = 0;
+                                || network_m->drops_chart_generated)) {
+                        if(unlikely(debug)) fprintf(stderr, "xenstat.plugin: mark charts as obsolete for network %u, domain '%s', id %u, uuid %s\n", network_m->id, d->name, d->id, d->uuid);
+                        print_domain_network_bytes_chart_definition(type, network_m->id, CHART_IS_OBSOLETE);
+                        print_domain_network_packets_chart_definition(type, network_m->id, CHART_IS_OBSOLETE);
+                        print_domain_network_errors_chart_definition(type, network_m->id, CHART_IS_OBSOLETE);
+                        print_domain_network_drops_chart_definition(type, network_m->id, CHART_IS_OBSOLETE);
+                        network_m->bytes_chart_generated   = 0;
+                        network_m->packets_chart_generated = 0;
+                        network_m->errors_chart_generated  = 0;
+                        network_m->drops_chart_generated   = 0;
+                    }
                 }
             }
         }
