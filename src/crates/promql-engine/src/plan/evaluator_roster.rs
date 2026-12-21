@@ -285,26 +285,6 @@ fn group_hash_with<'a>(
 }
 
 #[cfg(test)]
-pub(crate) fn group_position<T>(
-    groups: &[T],
-    hash: u64,
-    hash_of: impl Fn(&T) -> u64,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<Option<usize>, Interrupted> {
-    control.check()?;
-    for (index, group) in groups.iter().enumerate() {
-        control.check()?;
-        account.work(1);
-        if hash_of(group) == hash {
-            return Ok(Some(index));
-        }
-    }
-    control.check()?;
-    Ok(None)
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::base::accounting::EngineAccounting;
@@ -357,14 +337,6 @@ mod tests {
                 );
             }
         }
-        assert_eq!(
-            group_position(&[7, 7, 9], 7, |hash| *hash, &control, &account).unwrap(),
-            Some(0)
-        );
-        assert_eq!(
-            group_position(&[7, 7, 9], 8, |hash| *hash, &control, &account).unwrap(),
-            None
-        );
         account.snapshot().assert_memory_released();
     }
 
@@ -762,31 +734,23 @@ mod tests {
     }
 
     #[test]
-    fn long_grouping_names_and_group_lookup_are_observed_and_cancellable() {
-        for names in [false, true] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let control = Control::default();
-            let result = if names {
-                let name = vec![b'a'; 16_384];
-                let mut labels = OwnedLabels::new(&account, MemoryKind::Workspace);
-                labels.push(&name, b"value", &account, MemoryKind::Workspace);
-                let mut grouping = AccountedVec::new(&account, MemoryKind::Workspace);
-                grouping.extend_from_slice(&name);
-                crate::testing::test_storage::interrupt_during(&account, &control, || {
-                    group_key(&mut labels, Some(&[grouping]), false, &control, &account)
-                })
-            } else {
-                let groups = vec![7u64; 10_000];
-                crate::testing::test_storage::interrupt_during(&account, &control, || {
-                    group_position(&groups, 8, |hash| *hash, &control, &account).map(|_| ())
-                })
-            };
-            assert_eq!(result, Err(Interrupted::Cancelled));
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
-        }
+    fn long_grouping_names_are_observed_and_cancellable() {
+        let engine = EngineAccounting::default();
+        let account = engine.query();
+        let control = Control::default();
+        let name = vec![b'a'; 16_384];
+        let mut labels = OwnedLabels::new(&account, MemoryKind::Workspace);
+        labels.push(&name, b"value", &account, MemoryKind::Workspace);
+        let mut grouping = AccountedVec::new(&account, MemoryKind::Workspace);
+        grouping.extend_from_slice(&name);
+        let result = crate::testing::test_storage::interrupt_during(&account, &control, || {
+            group_key(&mut labels, Some(&[grouping]), false, &control, &account)
+        });
+        assert_eq!(result, Err(Interrupted::Cancelled));
+        drop(labels);
+        account.snapshot().assert_memory_released();
+        drop(account);
+        engine.snapshot().assert_memory_released();
     }
 
     #[test]
