@@ -126,7 +126,7 @@ The following options can be defined globally: update_every, autodetection_retry
 <a id="option-instance-name"></a>
 ##### instance_name
 
-`varnishd -n` takes a name or the path of a working directory, and `instance_name` takes the same value. For Varnish on the host, the value can contain only English letters, digits, spaces, and the characters `_ - . , : / =`.
+`varnishd -n` takes a name or the path of a working directory, and `instance_name` takes the same value. For Varnish on the host, the value can contain only English letters, digits, spaces, and the characters `_ - . , : / =`. It is either a name without `/` (other than `.` or `..`), or an absolute path to the working directory. That directory and its parent directories must not be owned by or writable by the `netdata` user, and the parent directories must be searchable by it (on macOS, none of these directories may have an access control list, and on FreeBSD none may have an NFSv4 access control list beyond the permission bits).
 
 
 
@@ -428,6 +428,20 @@ An earlier `varnishstat` timed out and has not exited yet. Netdata does not run 
 **Fix**
 
 Fix the cause of the previous error. If only this message repeats, find the command with `pgrep -a varnishstat` and stop it with `sudo kill` and its process ID.
+
+#### run varnishstat: RunNDSudo: `ndsudo` varnishstat-stats --instanceName `path`: exit status 2 (stderr: invalid command parameters: varnishstat-stats: --instanceName `message`)
+
+**When**
+
+The job collects from Varnish on the host and `instance_name` is not a plain name.
+
+**Cause**
+
+`instance_name` is a relative path, `.` or `..`, a path that does not exist or that the `netdata` user cannot search (`cannot be resolved`), or a working directory that `ndsudo` does not accept (`is not trusted`, followed by the directory and the reason). See `instance_name` for the rules.
+
+**Fix**
+
+Set `instance_name` to the name of the instance or to the absolute path of its working directory. If the message says `is not trusted`, start `varnishd -n` with a name instead of a path, so that Varnish keeps the working directory in its own state directory, and use the same name in `instance_name`. Otherwise, move the working directory to a location that only root or the Varnish user can change. Change the owner or permissions only of a directory dedicated to Varnish, never of a shared directory such as `/tmp`.
 
 #### run varnishstat: RunNDSudo: `ndsudo` varnishstat-stats --instanceName `name`: exit status 7 (stderr: ndsudo: failed to acquire root privileges (is the binary setuid-root?): `error`)
 
