@@ -7,10 +7,10 @@ package logind
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
@@ -23,20 +23,22 @@ func init() {
 		Defaults: collectorapi.Defaults{
 			Priority: 59999, // copied from the python collector
 		},
-		Create: func() collectorapi.CollectorV1 { return New() },
-		Config: func() any { return &Config{} },
+		CreateV2: func() collectorapi.CollectorV2 { return New() },
+		Config:   func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
 		Config: Config{
 			Timeout: confopt.Duration(time.Second),
 		},
+		store:   store,
+		metrics: newCollectorMetrics(store),
 		newLogindConn: func(cfg Config) (logindConnection, error) {
 			return newLogindConnection(cfg.Timeout.Duration())
 		},
-		charts: charts.Copy(),
 	}
 }
 
@@ -49,7 +51,8 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts *collectorapi.Charts
+	store   metrix.CollectorStore
+	metrics collectorMetrics
 
 	conn          logindConnection
 	newLogindConn func(config Config) (logindConnection, error)
@@ -59,39 +62,31 @@ func (c *Collector) Configuration() any {
 	return c.Config
 }
 
+func (c *Collector) MetricStore() metrix.CollectorStore {
+	return c.store
+}
+
 func (c *Collector) Init(context.Context) error {
 	return nil
 }
 
-func (c *Collector) Check(context.Context) error {
-	mx, err := c.collect()
+func (c *Collector) Check(ctx context.Context) error {
+	_, err := c.collect(ctx)
+	return err
+}
+
+func (c *Collector) Collect(ctx context.Context) error {
+	counts, err := c.collect(ctx)
 	if err != nil {
 		return err
 	}
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-	}
+	c.metrics.observe(counts)
 	return nil
-}
-
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
-
-func (c *Collector) Collect(context.Context) map[string]int64 {
-	mx, err := c.collect()
-	if err != nil {
-		c.Error(err)
-	}
-
-	if len(mx) == 0 {
-		return nil
-	}
-	return mx
 }
 
 func (c *Collector) Cleanup(context.Context) {
 	if c.conn != nil {
 		c.conn.Close()
+		c.conn = nil
 	}
 }

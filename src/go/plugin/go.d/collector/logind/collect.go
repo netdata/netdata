@@ -5,124 +5,112 @@
 package logind
 
 import (
-	"strings"
+	"context"
+	"fmt"
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
+type loginCounts struct {
+	sessionsRemote, sessionsLocal                                        float64
+	sessionsConsole, sessionsGraphical, sessionsOther                    float64
+	sessionsOnline, sessionsClosing, sessionsActive                      float64
+	usersOffline, usersClosing, usersOnline, usersLingering, usersActive float64
+}
+
+func (c *Collector) collect(ctx context.Context) (loginCounts, error) {
+	var counts loginCounts
+	if err := ctx.Err(); err != nil {
+		return counts, err
+	}
 	if c.conn == nil {
 		conn, err := c.newLogindConn(c.Config)
 		if err != nil {
-			return nil, err
+			return counts, fmt.Errorf("connect to logind: %w", err)
 		}
 		c.conn = conn
 	}
 
-	mx := make(map[string]int64)
-
-	// https://www.freedesktop.org/wiki/Software/systemd/logind/ (Session Objects)
-	if err := c.collectSessions(mx); err != nil {
-		return nil, err
+	if err := c.collectSessions(ctx, &counts); err != nil {
+		return counts, err
 	}
-	// https://www.freedesktop.org/wiki/Software/systemd/logind/ (User Objects)
-	if err := c.collectUsers(mx); err != nil {
-		return nil, err
+	if err := c.collectUsers(ctx, &counts); err != nil {
+		return counts, err
 	}
-
-	return mx, nil
+	return counts, ctx.Err()
 }
 
-func (c *Collector) collectSessions(mx map[string]int64) error {
-	sessions, err := c.conn.ListSessions()
+func (c *Collector) collectSessions(ctx context.Context, counts *loginCounts) error {
+	sessions, err := c.conn.ListSessions(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("list sessions: %w", err)
 	}
 
-	mx["sessions_remote"] = 0
-	mx["sessions_local"] = 0
-	mx["sessions_type_graphical"] = 0
-	mx["sessions_type_console"] = 0
-	mx["sessions_type_other"] = 0
-	mx["sessions_state_online"] = 0
-	mx["sessions_state_active"] = 0
-	mx["sessions_state_closing"] = 0
-
 	for _, session := range sessions {
-		props, err := c.conn.GetSessionProperties(session.Path)
+		props, err := c.conn.GetSessionProperties(ctx, session.Path)
 		if err != nil {
-			return err
+			return fmt.Errorf("get session properties: %w", err)
 		}
 
-		if v, ok := props["Remote"]; ok && v.String() == "true" {
-			mx["sessions_remote"]++
+		if remote, _ := props["Remote"].Value().(bool); remote {
+			counts.sessionsRemote++
 		} else {
-			mx["sessions_local"]++
+			counts.sessionsLocal++
 		}
 
 		if v, ok := props["Type"]; ok {
-			typ := strings.Trim(v.String(), "\"")
-			switch typ {
+			switch typ := v.Value(); typ {
 			case "x11", "mir", "wayland":
-				mx["sessions_type_graphical"]++
+				counts.sessionsGraphical++
 			case "tty":
-				mx["sessions_type_console"]++
+				counts.sessionsConsole++
 			case "unspecified":
-				mx["sessions_type_other"]++
+				counts.sessionsOther++
 			default:
-				c.Debugf("unknown session type '%s' for session '%s/%s'", typ, session.User, session.ID)
-				mx["sessions_type_other"]++
+				c.Debugf("unknown session type %q", typ)
+				counts.sessionsOther++
 			}
 		}
 
-		if v, ok := props["State"]; ok {
-			state := strings.Trim(v.String(), "\"")
-			switch state {
-			case "online":
-				mx["sessions_state_online"]++
-			case "active":
-				mx["sessions_state_active"]++
-			case "closing":
-				mx["sessions_state_closing"]++
-			default:
-				c.Debugf("unknown session state '%s' for session '%s/%s'", state, session.User, session.ID)
-			}
+		switch state := props["State"].Value(); state {
+		case "online":
+			counts.sessionsOnline++
+		case "active":
+			counts.sessionsActive++
+		case "closing":
+			counts.sessionsClosing++
+		case nil:
+			// A session without a state still contributes to the other counts.
+		default:
+			c.Debugf("unknown session state %q", state)
 		}
 	}
 	return nil
 }
 
-func (c *Collector) collectUsers(mx map[string]int64) error {
-	users, err := c.conn.ListUsers()
+func (c *Collector) collectUsers(ctx context.Context, counts *loginCounts) error {
+	users, err := c.conn.ListUsers(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("list users: %w", err)
 	}
 
-	// https://www.freedesktop.org/software/systemd/man/sd_uid_get_state.html
-	mx["users_state_offline"] = 0
-	mx["users_state_lingering"] = 0
-	mx["users_state_online"] = 0
-	mx["users_state_active"] = 0
-	mx["users_state_closing"] = 0
-
 	for _, user := range users {
-		v, err := c.conn.GetUserProperty(user.Path, "State")
+		v, err := c.conn.GetUserProperty(ctx, user.Path, "State")
 		if err != nil {
-			return err
+			return fmt.Errorf("get user state: %w", err)
 		}
 
-		state := strings.Trim(v.String(), "\"")
-		switch state {
+		switch state := v.Value(); state {
 		case "offline":
-			mx["users_state_offline"]++
+			counts.usersOffline++
 		case "lingering":
-			mx["users_state_lingering"]++
+			counts.usersLingering++
 		case "online":
-			mx["users_state_online"]++
+			counts.usersOnline++
 		case "active":
-			mx["users_state_active"]++
+			counts.usersActive++
 		case "closing":
-			mx["users_state_closing"]++
+			counts.usersClosing++
 		default:
-			c.Debugf("unknown user state '%s' for user '%s/%d'", state, user.Name, user.UID)
+			c.Debugf("unknown user state %q", state)
 		}
 	}
 	return nil
