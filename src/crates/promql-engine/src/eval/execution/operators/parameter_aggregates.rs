@@ -351,7 +351,7 @@ impl State {
         &mut self,
         node: NodeId,
         input: Option<&TickVector>,
-        key: impl Fn(usize, usize) -> usize,
+        key: impl Fn(usize) -> usize,
         time: i64,
         run: &mut FoldRun<'_>,
     ) -> Result<&mut TickVector, ExecutionError> {
@@ -383,12 +383,13 @@ impl State {
             for (position, sample) in input.samples.iter().enumerate() {
                 self.positions[sample.ordinal] = position;
                 if let Kind::Quantile { plan, .. } = &self.kind {
-                    self.first.reach(plan.input_group(sample.ordinal), || {
-                        key(position, sample.ordinal)
-                    });
+                    let group = plan.input_group(sample.ordinal);
+                    self.first
+                        .reach(group, sample.ordinal, || key(sample.ordinal));
                 }
             }
         }
+        self.first.settle(&key, control)?;
         let options = self.options(time, run);
         let parameter = self.parameter.unwrap_or(0.0);
         let output = self.output.as_mut().expect("rule output");

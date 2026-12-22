@@ -125,3 +125,35 @@ def order_cases():
                 if in_range:
                     _case("order", output, query, "server-default", (6000, 16_000), records)
     return output
+
+
+def nested_group_cases():
+    """The place of a group of groups can fall at a step at which the inner group has no value."""
+    def line(name, group, points):
+        return series({"__name__": "m", "a": name, "g": group}, points)
+
+    # X has its first stored member last of all, when the functions over its earlier points have no value any more.
+    late = [line("a1", "X", [(9000, 9, "float")]), line("a2", "Y", [(t * 1000, 2 * t, "float") for t in range(1, 10)]),
+            line("a3", "X", [(t * 1000, t, "float") for t in range(1, 5)])]
+    # At 2s the group X mixes a float and a histogram, so it has no value there.
+    mixed = [line("a1", "X", [(2000, 4, "histogram")])]
+    ones = [(t * 1000, 1, "float") for t in range(1, 9)]
+    mixed += [line("a2", "Y", ones), line("a3", "X", ones)]
+    inputs = [
+        (late, 9000, ["rate((sum by (g) (m))[2s:1s])", "count by (g) (rate((sum by (g) (m))[2s:1s]))",
+                      "sum by (g) (deriv((max by (g) (m))[2s:1s]))", "max by (g) (-delta((sum by (g) (m))[2s:1s]))",
+                      "quantile by (g) (0.5, delta((sum by (g) (m))[2s:1s]))",
+                      # The parameter moves and the input does not: its rows keep the order of topk.
+                      "quantile by (g) (0.5 * time() / time(), topk(2, m @ 9))"]),
+        (mixed, 2000, ["sum by (g) (m)", "max by (g) (sum by (g) (m))", "count by (g) (max by (g) (sum by (g) (m)))",
+                       "quantile by (g) (0.5, avg by (g) (m))", "max by (g) (-sum by (g) (m))",
+                       "sum by (g) (last_over_time((sum by (g) (m))[1s:1s]))"]),
+    ]
+    output = []
+    for records, time, texts in inputs:
+        for text in texts:
+            for call in ("last_over_time", "count_over_time"):
+                for owner in ("{}", "limitk(1, {})", "sort(0 * {})", "topk(1, 0 * {})"):
+                    query = owner.format(f"{call}(({text})[10s:1s])")
+                    _case("nested", output, query, "upstream-tests", (time, None), records)
+    return output

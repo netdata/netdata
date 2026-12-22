@@ -1079,7 +1079,7 @@ impl<'r, 'q: 'r, Q: QueryProvider + 'q> SelectorState<'r, 'q, Q, FoldSeed> {
             }
             row.absorb(&work_row);
             if effect.is_some() {
-                aggregate.reach(membership.group, || ordinal);
+                aggregate.reach(membership.group, ordinal, || ordinal);
             }
             // The complete selector and its duplicate check precede a reduction diagnostic.
             if let Some(result) = effect {
@@ -2528,11 +2528,11 @@ impl<'d, 'r> AggregateState<'d, 'r> {
         self.descriptors.len()
     }
 
-    fn reach(&mut self, group: usize, key: impl FnOnce() -> usize) {
+    fn reach(&mut self, group: usize, member: usize, key: impl FnOnce() -> usize) {
         if let Some(presence) = &mut self.presence {
             presence.reach(group);
         }
-        self.first.reach(group, key);
+        self.first.reach(group, member, key);
     }
 
     fn add(
@@ -2545,7 +2545,7 @@ impl<'d, 'r> AggregateState<'d, 'r> {
         row: &Row,
     ) -> Result<(), ExecutionError> {
         let member = self.membership.at(ordinal);
-        self.reach(member.group, key);
+        self.reach(member.group, ordinal, key);
         let annotation = self.groups[member.group].add_with(
             self.operator,
             value,
@@ -2558,26 +2558,27 @@ impl<'d, 'r> AggregateState<'d, 'r> {
         Ok(())
     }
 
-    /// `key` gives a member's place in the input matrix from its position and ordinal.
+    /// `key` gives the place of a member in the input matrix.
     pub(super) fn evaluate(
         &mut self,
         input: &super::graph::TickVector,
-        key: impl Fn(usize, usize) -> usize,
+        key: impl Fn(usize) -> usize,
         time: i64,
         run: &mut FoldRun<'_>,
         row: &mut Row,
     ) -> Result<&mut super::graph::TickVector, ExecutionError> {
         self.evaluate_with(time, run, |aggregate, run| {
-            for (position, sample) in input.samples.iter().enumerate() {
+            for sample in &input.samples {
                 aggregate.add(
                     sample.ordinal,
-                    || key(position, sample.ordinal),
+                    || key(sample.ordinal),
                     sample.value.owned(),
                     sample.drop_name,
                     run,
                     row,
                 )?;
             }
+            aggregate.first.settle(&key, run.control)?;
             Ok(())
         })
     }
@@ -2772,7 +2773,7 @@ impl ComputedAggregateState {
     pub(super) fn evaluate(
         &mut self,
         input: &super::graph::TickVector,
-        key: impl Fn(usize, usize) -> usize,
+        key: impl Fn(usize) -> usize,
         time: i64,
         run: &mut FoldRun<'_>,
         row: &mut Row,

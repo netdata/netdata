@@ -391,31 +391,71 @@ impl FirstSeen {
 }
 
 /// The least place in the input matrix of a member that has reached each group so far.
-pub(super) struct FirstMembers(Option<AccountedVec<usize>>);
+pub(super) struct FirstMembers {
+    places: Option<AccountedVec<usize>>,
+    /// The group of each member that has had a point (`usize::MAX`: none yet), kept only where a
+    /// member's place can still fall: the member is a group itself, or a row of a subquery.
+    members: Option<AccountedVec<usize>>,
+}
 
 impl FirstMembers {
-    fn new(order: &MatrixOrder, account: &QueryAccounting) -> Self {
-        Self(
-            matches!(order, MatrixOrder::Groups(order) if *order != GroupOrder::Descriptors)
-                .then(|| AccountedVec::new(account, MemoryKind::Workspace)),
-        )
-    }
-
-    pub(super) fn take(&mut self) -> Self {
-        Self(self.0.take())
-    }
-
-    pub(super) fn reach(&mut self, group: usize, key: impl FnOnce() -> usize) {
-        if let Some(first) = &mut self.0 {
-            if first.len() <= group {
-                first.resize(group + 1, usize::MAX);
-            }
-            first[group] = first[group].min(key());
+    fn new(nodes: &[Node<'_>], node: &Node<'_>, account: &QueryAccounting) -> Self {
+        let tracked =
+            matches!(&node.order, MatrixOrder::Groups(order) if *order != GroupOrder::Descriptors);
+        let moving = tracked
+            && matches!(
+                nodes[Graph::order_source(nodes, node.children[0])].order,
+                MatrixOrder::Groups(_) | MatrixOrder::Subquery
+            );
+        let list = || AccountedVec::new(account, MemoryKind::Workspace);
+        Self {
+            places: tracked.then(list),
+            members: moving.then(list),
         }
     }
 
+    pub(super) fn take(&mut self) -> Self {
+        Self {
+            places: self.places.take(),
+            members: self.members.take(),
+        }
+    }
+
+    /// `member` has a point; `key` gives its place.
+    pub(super) fn reach(&mut self, group: usize, member: usize, key: impl FnOnce() -> usize) {
+        if let Some(places) = &mut self.places {
+            if places.len() <= group {
+                places.resize(group + 1, usize::MAX);
+            }
+            places[group] = places[group].min(key());
+        }
+        if let Some(members) = &mut self.members {
+            if members.len() <= member {
+                members.resize(member + 1, usize::MAX);
+            }
+            members[member] = group;
+        }
+    }
+
+    /// After the input of a step: a member's place can fall at a step where it has no point.
+    pub(super) fn settle(
+        &mut self,
+        key: impl Fn(usize) -> usize,
+        control: &Control,
+    ) -> Result<(), Interrupted> {
+        if let (Some(places), Some(members)) = (&mut self.places, &self.members) {
+            for (member, &group) in members.iter().enumerate() {
+                control.check()?;
+                if group != usize::MAX {
+                    places[group] = places[group].min(key(member));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn key(&self, group: usize) -> usize {
-        self.0
+        self.places
             .as_ref()
             .and_then(|first| first.get(group).copied())
             .unwrap_or(group)
@@ -2410,24 +2450,22 @@ impl<'q> Graph<'q> {
         index
     }
 
-    /// A number that sorts the rows of `index` as Go's matrix does. `position`: the row's place
-    /// in the node's vector.
+    /// A number that sorts the rows of `index` as Go's matrix does.
     fn matrix_key<Q: QueryProvider>(
         nodes: &[Node<'_>],
         states: &[RuntimeState<'_, '_, '_, Q>],
         index: usize,
         ordinal: usize,
-        position: usize,
     ) -> usize {
         let index = Self::order_source(nodes, index);
         match &nodes[index].order {
-            MatrixOrder::Emitted => position,
+            // A node with one step numbers its rows as it emits them.
+            MatrixOrder::Emitted | MatrixOrder::Storage => ordinal,
             MatrixOrder::FirstSeen(order) => {
                 let order = order.borrow();
                 order.ranks.get(ordinal).copied().unwrap_or(ordinal)
             }
             MatrixOrder::Input => unreachable!("resolved matrix order"),
-            MatrixOrder::Storage => ordinal,
             MatrixOrder::Subquery => match &states[nodes[index].children[0]] {
                 RuntimeState::Subquery(source) => source.window_key(ordinal),
                 _ => unreachable!("computed window requires subquery input"),
@@ -2461,7 +2499,7 @@ impl<'q> Graph<'q> {
             MatrixOrder::Groups(GroupOrder::Sorted) => {
                 let mut output = states[owner].take_output();
                 let key =
-                    |sample: &TickSample| Self::matrix_key(nodes, states, index, sample.ordinal, 0);
+                    |sample: &TickSample| Self::matrix_key(nodes, states, index, sample.ordinal);
                 let result = (|| {
                     let mut previous = 0;
                     let mut sorted = true;
@@ -4021,9 +4059,7 @@ impl<'q> Graph<'q> {
                     state.evaluate_selector(selector, &spec.plan, time, run, row)?;
                 } else {
                     let child = nodes[index].children[0];
-                    let key = |position, ordinal| {
-                        Self::matrix_key(nodes, inputs, child, ordinal, position)
-                    };
+                    let key = |ordinal| Self::matrix_key(nodes, inputs, child, ordinal);
                     state.evaluate(inputs[owner].output(), key, time, run, row)?;
                 }
                 Ok(Produced::Vector(index))
@@ -4033,8 +4069,7 @@ impl<'q> Graph<'q> {
                     unreachable!("aggregate requires vector input")
                 };
                 let child = nodes[index].children[0];
-                let key =
-                    |position, ordinal| Self::matrix_key(nodes, inputs, child, ordinal, position);
+                let key = |ordinal| Self::matrix_key(nodes, inputs, child, ordinal);
                 state.evaluate(inputs[owner].output(), key, time, run, row)?;
                 Ok(Produced::Vector(index))
             }
@@ -4046,9 +4081,8 @@ impl<'q> Graph<'q> {
                     }
                     None => None,
                 };
-                let key = |position, ordinal| {
-                    Self::matrix_key(nodes, inputs, nodes[index].children[0], ordinal, position)
-                };
+                let key =
+                    |ordinal| Self::matrix_key(nodes, inputs, nodes[index].children[0], ordinal);
                 state.evaluate(nodes[index].ast, input, key, time, run)?;
                 Ok(Produced::Vector(index))
             }

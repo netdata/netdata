@@ -4488,6 +4488,79 @@ fn a_range_function_reads_the_rows_of_a_subquery_in_the_order_of_its_matrix() {
 }
 
 #[test]
+fn a_group_of_groups_moves_to_the_place_of_its_first_member() {
+    // X has its first stored member at 9s, where the inner functions have no value for X any more:
+    // its place in the outer aggregation falls at a step without a point of X. Expected values:
+    // Prometheus v0.315.0 through the conformance oracle.
+    fn line<const FIRST: i64, const FACTOR: i64>(index: usize) -> Sample {
+        let second = index as i64 + FIRST;
+        Sample {
+            time_ms: second * 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float((second * FACTOR) as f64),
+        }
+    }
+    let members: [(&str, usize, fn(usize) -> Sample); 3] = [
+        ("X", 1, line::<9, 1>),
+        ("Y", 9, line::<1, 2>),
+        ("X", 4, line::<1, 1>),
+    ];
+    let cases: &[(&str, &[&str])] = &[
+        ("rate((sum by (g) (m))[2s:1s])", &["X", "Y"]),
+        ("count by (g) (rate((sum by (g) (m))[2s:1s]))", &["X", "Y"]),
+        ("max by (g) (-delta((sum by (g) (m))[2s:1s]))", &["X", "Y"]),
+        (
+            "quantile by (g) (0.5, delta((sum by (g) (m))[2s:1s]))",
+            &["X", "Y"],
+        ),
+        // The parameter moves and the input does not: its rows keep the order of topk.
+        (
+            "quantile by (g) (0.5 * time() / time(), topk(2, m @ 9))",
+            &["Y", "X"],
+        ),
+    ];
+    let options = EngineOptions {
+        lookback_ms: 1000,
+        ..Default::default()
+    };
+    let control = Control::default();
+    let engine = Engine::default();
+    for page in [1, 17, 1024] {
+        let mut provider = FixtureProvider::new(9, page, 3);
+        for (index, (series, (group, count, sample))) in
+            provider.series.iter_mut().zip(members).enumerate()
+        {
+            series.labels = vec![
+                (b"__name__".to_vec(), b"m".to_vec()),
+                (b"a".to_vec(), index.to_string().into_bytes()),
+                (b"g".to_vec(), group.as_bytes().to_vec()),
+            ];
+            series.source.count = count;
+            series.source.sample = sample;
+        }
+        for (input, expected) in cases {
+            let expression = format!("last_over_time(({input})[10s:1s])");
+            let query = engine
+                .compile(expression.as_bytes(), options, &control)
+                .unwrap();
+            let (answer, _, account) =
+                collect_with_account(&query, &provider, QueryRequest::Instant { time_ms: 9000 });
+            let rows: Vec<_> = answer
+                .series
+                .iter()
+                .map(|series| {
+                    let label = series.labels.0.last().expect("row label");
+                    String::from_utf8(label.value.to_vec()).unwrap()
+                })
+                .collect();
+            assert_eq!(&rows, expected, "{expression}/{page}");
+            drop(answer);
+            account.snapshot().assert_memory_released();
+        }
+    }
+}
+
+#[test]
 fn computed_windows_keep_fixed_and_offset_membership_on_the_prepared_grid() {
     let control = Control::default();
     let engine = Engine::default();

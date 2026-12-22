@@ -871,7 +871,7 @@ where
                             let cleanup =
                                 !nested && index == *root && compiled.options.delayed_name_removal;
                             let one_step = one_step(scope.prepared, map_grid, node);
-                            let first = FirstMembers::new(&node.order, account);
+                            let first = FirstMembers::new(nodes, node, account);
                             if let Some(descriptors) = descriptor_nodes[index].as_deref() {
                                 RuntimeState::Aggregate(group::AggregateState::new(
                                     node.ast,
@@ -908,7 +908,7 @@ where
                                 rows,
                                 node.fixed,
                                 one_step(scope.prepared, map_grid, node),
-                                FirstMembers::new(&node.order, account),
+                                FirstMembers::new(nodes, node, account),
                                 control,
                                 account,
                                 &compiled.expression,
@@ -1240,7 +1240,7 @@ where
     /// A number that sorts the rows of this graph as Go's matrix does.
     pub(in crate::eval::execution) fn matrix_key(&self, ordinal: usize) -> usize {
         debug_assert!(!self.emits_matrix_order());
-        Graph::matrix_key(self.nodes, &self.states, self.root, ordinal, 0)
+        Graph::matrix_key(self.nodes, &self.states, self.root, ordinal)
     }
 
     pub(in crate::eval::execution) fn cardinality(&self) -> usize {
