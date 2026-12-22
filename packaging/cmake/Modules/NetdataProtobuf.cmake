@@ -62,7 +62,7 @@ function(netdata_bundle_protobuf)
                             CMAKE_ARGS ${NETDATA_PROPAGATE_TOOLCHAIN_ARGS}
                     )
                 endif()
-                if(OS_WINDOWS AND NOT TARGET _nd_rt_stub)
+                if(OS_WINDOWS)
                         # MSYS2 UCRT64 sets UNIX=TRUE, so abseil's cmake may add -lrt
                         # to its link options even though no separate librt.a exists on
                         # Windows (clock_gettime is in the main UCRT).  A stale cmake
@@ -70,8 +70,6 @@ function(netdata_bundle_protobuf)
                         # Force the result variable to FALSE before abseil processes it,
                         # and create an empty stub librt.a so the linker never errors on
                         # any -lrt reference that slips through transitive dependencies.
-                        # Guard with NOT TARGET so this block only runs once even when
-                        # netdata_bundle_protobuf() is called more than once.
                         set(HAVE_LIBRT FALSE CACHE BOOL "No separate librt on Windows UCRT64" FORCE)
                         file(WRITE "${CMAKE_BINARY_DIR}/_nd_rt_stub.c"
                              "/* librt stub: clock_gettime is in the UCRT on MSYS2 UCRT64 */\n")
@@ -120,8 +118,7 @@ function(netdata_bundle_protobuf)
 
         if(OS_WINDOWS AND TARGET _nd_rt_stub AND TARGET protoc)
                 # protobuf::protoc is an alias for protoc; add_dependencies() requires
-                # a real (non-alias) target, so we use protoc directly.  Called on both
-                # invocations of this function — adding the same dependency twice is harmless.
+                # a real (non-alias) target, so we use protoc directly.
                 add_dependencies(protoc _nd_rt_stub)
         endif()
 
@@ -131,13 +128,9 @@ endfunction()
 # Handle detection of Protobuf
 macro(netdata_detect_protobuf)
         if(OS_WINDOWS)
-                if(ENABLE_BUNDLED_PROTOBUF)
-                        # Build static protobuf+abseil from source.  The ~30 libabsl_*.dll
-                        # shared libraries from MSYS2 UCRT64 crash before main() due to
-                        # DLL static-initializer ordering; linking abseil statically into
-                        # netdata.exe eliminates all DLL init races.
-                        netdata_bundle_protobuf()
-                endif()
+                # With ENABLE_BUNDLED_PROTOBUF, the top-level CMakeLists.txt has already built
+                # static protobuf+abseil from source: the ~30 libabsl_*.dll shared libraries
+                # from MSYS2 UCRT64 crash before main() due to DLL static-initializer ordering.
 
                 # Resolve protoc.  Priority order (highest first):
                 #  1. PROTOBUF_PROTOC_EXECUTABLE env var — explicit user override.
