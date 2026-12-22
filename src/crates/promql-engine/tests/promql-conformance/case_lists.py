@@ -181,7 +181,7 @@ ROWS = [
       for size, cases in {8: 5, 32: 5}.items()),
     # Lists no script ran.
     *(Row(module[:-len("_cases")], module, producers, cases=cases) for module, (producers, cases) in {
-        "absence_argument_cases": (("cases",), 188),
+        "absence_argument_cases": (("cases",), 212),
         "aligned_merge_cases": (("aligned_merge_cases", "aligned_merge_performance_cases"), 332),
         "atomic_work_cases": (("atomic_work_cases", "atomic_work_performance_cases"), 74),
         "boolean_rate_cases": (("boolean_rate_cases", "boolean_rate_performance_cases"), 624),

@@ -4247,6 +4247,52 @@ fn a_fixed_subquery_reads_nothing_from_windows_beyond_the_data_of_the_query() {
 }
 
 #[test]
+fn absent_over_time_of_a_subquery_accepts_rows_that_differ_only_in_their_name() {
+    // Go answers before it checks the matrix for equal label sets (engine.go:2473, 2512).
+    // Expected answers: Prometheus v0.315.0 through the conformance oracle.
+    let control = Control::default();
+    let engine = Engine::default();
+    let both = r#"{__name__=~"m|n"}"#;
+    let one = |time| Some(vec![(time, 1f64.to_bits())]);
+    for page in [1, 17, 1024] {
+        for (expression, expected) in [
+            (format!("absent_over_time({both}[2s:1s])"), None),
+            (format!("sum(absent_over_time({both}[2s:1s]))"), None),
+            (
+                format!("absent_over_time((last_over_time({both}[1s]))[2s:1s])"),
+                None,
+            ),
+            (
+                format!("absent_over_time({both}[1s:1s] offset 3s)"),
+                one(3000),
+            ),
+            (
+                format!("max_over_time(absent_over_time({both}[1s:1s])[4s:1s])"),
+                one(3000),
+            ),
+        ] {
+            let query = engine
+                .compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
+            let mut provider = FixtureProvider::new(3, page, 2);
+            for (series, name) in provider.series.iter_mut().zip([b"m", b"n"]) {
+                series.labels = vec![(b"__name__".to_vec(), name.to_vec())];
+            }
+            let (answer, cost) =
+                collect(&query, &provider, QueryRequest::Instant { time_ms: 3000 });
+            let rows: Vec<_> = answer.series.iter().map(floats).collect();
+            assert_eq!(
+                rows,
+                expected.into_iter().collect::<Vec<_>>(),
+                "{expression}/{page}"
+            );
+            drop(answer);
+            cost.assert_memory_released();
+        }
+    }
+}
+
+#[test]
 fn computed_windows_keep_fixed_and_offset_membership_on_the_prepared_grid() {
     let control = Control::default();
     let engine = Engine::default();

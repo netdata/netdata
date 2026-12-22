@@ -821,7 +821,8 @@ where
                                 RuntimeState::ComputedWindow(subquery::ComputedWindowState::new(
                                     spec,
                                     !compiled.options.delayed_name_removal
-                                        && (nested || index != *root),
+                                        && (nested || index != *root)
+                                        && !spec.plan.reports_absence(compiled),
                                     account,
                                 ))
                             } else if let Some(smooth) = &spec.smooth {

@@ -543,8 +543,7 @@ pub(super) fn projected_collisions<Q: QueryProvider>(
 ) -> Result<super::graph::CollisionState, ExecutionError> {
     let account = run.account;
     // With delayed removal an intermediate range function leaves duplicate checks to its consumer.
-    if matches!(&run.compiled.expression.arena[plan.fold].expression,
-            Expr::Call { function: Some(function), .. } if function.name == "absent_over_time")
+    if plan.reports_absence(run.compiled)
         || plan.delays_window_group_labels(run.compiled.options.delayed_name_removal)
     {
         return Ok(super::graph::CollisionState::empty(account));
@@ -2820,6 +2819,13 @@ fn group_error_bypasses_arbiter(error: &ExecutionError) -> bool {
 }
 
 impl Plan {
+    /// Go builds the answer of `absent_over_time` from its argument's matchers, before it checks
+    /// the matrix for equal label sets (engine.go:2473), so its members may share labels.
+    pub(super) fn reports_absence(&self, query: &CompiledQuery) -> bool {
+        matches!(&query.expression.arena[self.fold].expression,
+            Expr::Call { function: Some(function), .. } if function.name == "absent_over_time")
+    }
+
     pub(super) fn delays_window_group_labels(&self, delayed: bool) -> bool {
         // The labels kept for a parent can still carry the range function's removal mark.
         delayed

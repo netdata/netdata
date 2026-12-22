@@ -40,13 +40,26 @@ def cases():
         'hour(absent(missing{job="a"} @ 2))',
     )]
     forms += [('absent(missing{job="a"} @ 2) * 3', True), ('-absent(missing{job="a"}) + 1', False)]
+    # Two metrics whose labels are equal without the name: only the present function publishes them, and fails.
+    both = '{__name__=~"m|n"}'
+    forms += [(expression, "n") for expression in (
+        f'absent_over_time({both}[2s:1s])',
+        f'absent_over_time({both}[1s:1s] offset 2s)',
+        f'sum(absent_over_time({both}[2s:1s] offset 1s))',
+        f'absent_over_time((last_over_time({both}[1s]))[2s:1s])',
+        f'max_over_time(absent_over_time({both}[1s:1s])[3s:1s])',
+        f'present_over_time({both}[2s:1s])',
+    )]
     base = [series({'__name__': 'm', 'id': name, 'job': 'worker'},
                    [(1000, value, 'float'), (2000, value, 'float')])
             for name, value in [('a', 1), ('b', 2), ('c', 3)]]
     output = []
     for expression, present in forms:
         records = deepcopy(base)
-        if present:
+        if present == "n":
+            records.append(series({'__name__': 'n', 'id': 'a', 'job': 'worker'},
+                                  [(1000, 1, 'float'), (2000, 1, 'float')]))
+        elif present:
             records.append(series({'__name__': 'missing', 'job': 'a'},
                                   [(1000, 1, 'float'), (2000, 1, 'float')]))
         for profile in ('server-default', 'upstream-tests'):
