@@ -144,9 +144,12 @@ WHERE type = 0 -- data files only
 GROUP BY database_id;
 `
 
+// queryDatabaseStatus uses READPAST because CREATE DATABASE locks the row of the new database
+// until it ends. A plain read, or one with NOLOCK, waits for it and fails the whole cycle.
+// A database that is being restored is not locked, so it stays visible.
 const queryDatabaseStatus = `
 SELECT name, state, is_read_only
-FROM sys.databases;
+FROM sys.databases WITH (READPAST);
 `
 
 const queryDatabaseIOStall = `
@@ -170,13 +173,14 @@ WHERE object_name LIKE '%Databases%'
   AND instance_name NOT IN ('_Total', 'mssqlsystemresource');
 `
 
+// queryDatabaseLogCounters uses READPAST for the reason given at queryDatabaseStatus.
 const queryDatabaseLogCounters = `
 SELECT
   RTRIM(pc.instance_name) AS database_name,
   RTRIM(pc.counter_name) AS counter_name,
   pc.cntr_value
 FROM sys.dm_os_performance_counters AS pc
-INNER JOIN sys.databases AS d
+INNER JOIN sys.databases AS d WITH (READPAST)
   ON d.database_id = DB_ID(RTRIM(pc.instance_name))
 WHERE pc.object_name LIKE '%Databases%'
   AND pc.instance_name NOT IN ('_Total', 'mssqlsystemresource')
