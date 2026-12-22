@@ -539,7 +539,7 @@ of the repository.
   `previous_float_owners_follow_query_state_and_keep_output` and
   `failed_float_predecessor_construction_does_not_raise_sample_peak`.
 - **Failed queries** keep the participation they reached. Pinned by the `failed_statistics_*` and
-  `cancelled_statistics_*` tests in `eval/execution/tests.rs`.
+  `cancelled_statistics_*` tests in `eval/execution/tests/statistics.rs`.
 - These are sample units, not RAM bytes, and no limit uses them.
 
 ## Backed matrix ordering
