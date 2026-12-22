@@ -275,3 +275,61 @@ fn native_vector_aggregations_preserve_owned_payloads_and_ignored_input_infos() 
         }
     }
 }
+
+#[test]
+fn a_group_with_only_ignored_samples_at_one_step_has_a_result_at_the_next() {
+    use crate::histogram::FloatHistogram;
+    use crate::testing::samples::{Sample, SampleValue};
+    fn at(time_ms: i64, value: SampleValue) -> Sample {
+        Sample {
+            time_ms,
+            start_time_ms: 0,
+            value,
+        }
+    }
+    let mut provider = FixtureProvider::new(1, 1, 3);
+    // At the first step the histogram reaches group `a` after a float has reached group `b`.
+    let samples: [(&[u8], fn(usize) -> Sample); 3] = [
+        (b"a", |_| at(1000, SampleValue::Float(5.0))),
+        (b"b", |_| at(0, SampleValue::Float(1.0))),
+        (b"a", |_| {
+            at(0, SampleValue::FloatHistogram(FloatHistogram::default()))
+        }),
+    ];
+    for (index, (series, (group, sample))) in provider.series.iter_mut().zip(samples).enumerate() {
+        series.labels = vec![
+            (b"__name__".to_vec(), b"m".to_vec()),
+            (b"group".to_vec(), group.to_vec()),
+            (b"id".to_vec(), index.to_string().into_bytes()),
+        ];
+        series.source.sample = sample;
+    }
+    let engine = Engine::default();
+    let control = Control::default();
+    for expression in ["min by (group) (m)", "max by (group) (m)"] {
+        let query = engine
+            .compile(expression.as_bytes(), options(false), &control)
+            .unwrap();
+        let request = QueryRequest::Range {
+            start_ms: 0,
+            end_ms: 1000,
+            step_ms: 1000,
+        };
+        let (result, _) = query.collect(&provider, request, &control).unwrap();
+        let points: Vec<Vec<_>> = result
+            .series
+            .iter()
+            .map(|series| {
+                let points = series.points.iter();
+                points.map(|p| (p.time_ms, float_bits(p))).collect()
+            })
+            .collect();
+        let (one, five) = (1.0_f64.to_bits(), 5.0_f64.to_bits());
+        assert_eq!(
+            points,
+            [vec![(1000, five)], vec![(0, one), (1000, one)]],
+            "{expression}"
+        );
+    }
+    provider.assert_closed();
+}

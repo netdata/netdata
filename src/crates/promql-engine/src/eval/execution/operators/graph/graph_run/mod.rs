@@ -843,7 +843,7 @@ where
                                 )?)
                             } else {
                                 RuntimeState::ComputedAggregate(group::ComputedAggregateState::new(
-                                    node.ast, node.fixed, one_step, first, account,
+                                    node.ast, node.fixed, one_step, first, &run,
                                 ))
                             }
                         }

@@ -5,7 +5,7 @@ use crate::{
     base::statistics::ValueParts,
     eval::instant_select::ProjectedSeed,
     eval::series::{CursorSource, Row, SeriesReader, SeriesSource, Vector},
-    functions::aggregate::{FirstPresent, aggregation::Group},
+    functions::aggregate::aggregation::Group,
     model::result::{OwnedLabels, OwnedValue},
     plan::descriptors::{GroupDescriptor, group_hash_refs},
     storage::{LabelRef, SelectorSpan},
@@ -456,43 +456,6 @@ impl Member<'_, RawSelector> {
             .expect("selector resume state")
             .restore_selected(point);
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn finish_groups<'a>(
-    descriptors: &'a [GroupDescriptor],
-    groups: &mut [Group<'a>],
-    presence: Option<&[usize]>,
-    operator: TokenKind,
-    root: NodeId,
-    time: i64,
-    run: &mut FoldRun<'_>,
-    mut publish: impl FnMut(
-        usize,
-        Option<crate::plan::rules::EvaluatedSample<'a>>,
-    ) -> Result<(), ExecutionError>,
-) -> Result<(), ExecutionError> {
-    let mut finish = |i: usize, group: &mut Group<'a>, run: &mut FoldRun<'_>| {
-        let done = std::mem::replace(group, Group::new(&descriptors[i], i));
-        let (sample, annotation) = done.finish(operator, time, run.control, run.account)?;
-        if let Some(kind) = annotation {
-            run.group_annotation(root, kind, b"")?;
-        }
-        publish(i, sample)
-    };
-    // A one-step evaluation publishes its groups in the order present samples reached them;
-    // finishing a group resets it, so the loop below passes over it.
-    for &i in presence.unwrap_or_default() {
-        if groups[i].seen {
-            finish(i, &mut groups[i], run)?;
-        }
-    }
-    for (i, group) in groups.iter_mut().enumerate() {
-        if group.seen {
-            finish(i, group, run)?;
-        }
-    }
-    Ok(())
 }
 
 type RawReader<'r, 'q, Q> =
@@ -986,7 +949,8 @@ impl<'r, 'q: 'r, Q: QueryProvider + 'q> SelectorState<'r, 'q, Q> {
 impl<'r, 'q: 'r, Q: QueryProvider + 'q> SelectorState<'r, 'q, Q, FoldSeed> {
     fn fold_into(
         &mut self,
-        aggregate: &mut AggregateState<'_, '_>,
+        aggregate: &mut GroupFold,
+        memberships: &Memberships<'_>,
         plan: &Plan,
         time: i64,
         run: &mut FoldRun<'_>,
@@ -997,7 +961,7 @@ impl<'r, 'q: 'r, Q: QueryProvider + 'q> SelectorState<'r, 'q, Q, FoldSeed> {
             .map_or_else(|| time + plan.source_shift_ms(), |fixed| fixed.lookup_ms);
         let mut failure = None;
         for ordinal in 0..self.members.len() {
-            let membership = aggregate.membership.at(ordinal);
+            let membership = memberships.at(ordinal);
             let group = &mut aggregate.groups[membership.group];
             let work_row = Row::new(row.control, row.account);
             let work = crate::histogram::work::HistogramWork::streaming(&work_row);
@@ -1027,7 +991,7 @@ impl<'r, 'q: 'r, Q: QueryProvider + 'q> SelectorState<'r, 'q, Q, FoldSeed> {
                     ordinal,
                     &mut self.members,
                     &mut self.readers,
-                    aggregate.membership,
+                    memberships,
                     None,
                     run,
                 ));
@@ -2391,7 +2355,7 @@ where
                     // histogram and the suffix together until the child has completed.
                     if let Some(parent) = aggregate.as_deref_mut() {
                         if matches!(value.value.as_ref(), SampleValueRef::Float(_)) {
-                            parent.add(source, || source, &value.value, drop_name, run, row)?;
+                            parent.add(source, &value.value, drop_name, run, row)?;
                             return Ok(reached);
                         }
                         aggregate = None;
@@ -2462,17 +2426,194 @@ where
     }
 }
 
-pub(super) struct AggregateState<'d, 'r> {
-    pub(super) descriptors: &'d [GroupDescriptor],
-    membership: &'d Memberships<'r>,
-    groups: AccountedVec<Group<'d>>,
+/// The groups of an aggregation and what it keeps from step to step.
+pub(super) struct GroupFold {
     operator: TokenKind,
     root: NodeId,
     fixed: bool,
-    presence: Option<FirstPresent>,
+    one_step: bool,
+    /// One for each descriptor, empty between two steps.
+    groups: AccountedVec<Group>,
+    /// The groups that the samples of this step have reached, in that order. A query can know many
+    /// more groups than have a sample at one step, so a step does not visit the others.
+    reached: AccountedVec<usize>,
     pub(super) first: super::graph::FirstMembers,
-    pub(super) collisions: Option<super::graph::CollisionState>,
     pub(super) output: Option<super::graph::TickVector>,
+}
+
+impl GroupFold {
+    fn new(
+        root: NodeId,
+        fixed: bool,
+        one_step: bool,
+        first: super::graph::FirstMembers,
+        run: &FoldRun<'_>,
+    ) -> Self {
+        let operator = match &run.compiled.expression.arena[root].expression {
+            Expr::Aggregate { operator, .. } => *operator,
+            _ => unreachable!("graph aggregate"),
+        };
+        Self {
+            operator,
+            root,
+            fixed,
+            one_step,
+            groups: AccountedVec::new(run.account, MemoryKind::Workspace),
+            reached: AccountedVec::new(run.account, MemoryKind::Workspace),
+            first,
+            output: None,
+        }
+    }
+
+    fn grow(&mut self, count: usize) {
+        self.groups
+            .extend((self.groups.len()..count).map(|_| Group::new()));
+    }
+
+    fn reach(&mut self, group: usize, member: usize, key: impl FnOnce() -> usize) {
+        if self.groups[group].reach() {
+            self.reached.push(group);
+        }
+        self.first.reach(group, member, key);
+    }
+
+    fn add(
+        &mut self,
+        member: Membership<&[u8]>,
+        ordinal: usize,
+        key: impl FnOnce() -> usize,
+        value: &OwnedValue,
+        drop_name: bool,
+        run: &mut FoldRun<'_>,
+        row: &Row,
+    ) -> Result<(), ExecutionError> {
+        self.reach(member.group, ordinal, key);
+        let annotation = self.groups[member.group].add_with(
+            self.operator,
+            value,
+            drop_name,
+            crate::histogram::work::HistogramWork::streaming(row),
+        )?;
+        if let Some(kind) = annotation {
+            let name = run.member_name(member.name, drop_name);
+            run.group_annotation(self.root, kind, name)?;
+        }
+        Ok(())
+    }
+
+    /// `key` gives the place of a member in the input matrix.
+    fn evaluate(
+        &mut self,
+        descriptors: &[GroupDescriptor],
+        membership: &Memberships<'_>,
+        input: &super::graph::TickVector,
+        key: impl Fn(usize) -> usize,
+        time: i64,
+        run: &mut FoldRun<'_>,
+        row: &mut Row,
+    ) -> Result<(), ExecutionError> {
+        self.evaluate_with(descriptors, time, run, |fold, run| {
+            for sample in &input.samples {
+                fold.add(
+                    membership.at(sample.ordinal),
+                    sample.ordinal,
+                    || key(sample.ordinal),
+                    sample.value.owned(),
+                    sample.drop_name,
+                    run,
+                    row,
+                )?;
+            }
+            fold.first.settle(&key, run.control)?;
+            Ok(())
+        })
+    }
+
+    fn evaluate_with(
+        &mut self,
+        descriptors: &[GroupDescriptor],
+        time: i64,
+        run: &mut FoldRun<'_>,
+        fold: impl FnOnce(&mut Self, &mut FoldRun<'_>) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        if !self.fixed || self.output.is_none() {
+            let mut reuse = self.output.take();
+            if let Some(output) = &mut reuse {
+                output.samples.clear();
+            }
+            fold(self, run)?;
+            let mut output = reuse.unwrap_or_else(|| {
+                super::graph::TickVector::with_capacity(time, self.groups.len(), run.account)
+            });
+            self.finish(descriptors, time, run, &mut output)?;
+            self.output = Some(output);
+        }
+        self.output
+            .as_mut()
+            .expect("evaluated aggregate")
+            .set_computed_time(time);
+        Ok(())
+    }
+
+    /// Publishes the groups that have a result, and empties all that a sample has reached.
+    fn finish(
+        &mut self,
+        descriptors: &[GroupDescriptor],
+        time: i64,
+        run: &mut FoldRun<'_>,
+        output: &mut super::graph::TickVector,
+    ) -> Result<(), ExecutionError> {
+        // Go numbers groups by their first series in the input matrix (`rangeEvalAgg`), which on a
+        // one-step grid holds only the series with a sample at that step. Descriptors follow storage
+        // order, so there a group whose first stored series is absent would move ahead.
+        if !self.one_step && !self.reached.is_sorted() {
+            // One pass over all groups costs less than a sort, unless few of them have a sample.
+            if self.reached.len() >= self.groups.len() / 16 {
+                self.reached.clear();
+                self.reached
+                    .extend((0..self.groups.len()).filter(|&i| self.groups[i].is_reached()));
+            } else {
+                crate::support::heap_sort::sort(
+                    &mut self.reached,
+                    run.control,
+                    run.account,
+                    Ord::cmp,
+                )?;
+            }
+        }
+        for &i in &self.reached {
+            let group = std::mem::replace(&mut self.groups[i], Group::new());
+            if !group.seen {
+                continue;
+            }
+            let (sample, annotation) = group.finish(
+                &descriptors[i].labels,
+                i,
+                self.operator,
+                time,
+                run.control,
+                run.account,
+            )?;
+            if let Some(kind) = annotation {
+                run.group_annotation(self.root, kind, b"")?;
+            }
+            if let Some(sample) = sample {
+                output
+                    .samples
+                    .push(super::graph::TickSample::computed(sample));
+            }
+        }
+        self.reached.clear();
+        Ok(())
+    }
+}
+
+/// An aggregation whose groups are known before the first step.
+pub(super) struct AggregateState<'d, 'r> {
+    pub(super) descriptors: &'d [GroupDescriptor],
+    membership: &'d Memberships<'r>,
+    pub(super) fold: GroupFold,
+    pub(super) collisions: Option<super::graph::CollisionState>,
 }
 
 impl<'d, 'r> AggregateState<'d, 'r> {
@@ -2490,15 +2631,8 @@ impl<'d, 'r> AggregateState<'d, 'r> {
         membership: &'d Memberships<'r>,
         run: &mut FoldRun<'_>,
     ) -> Result<Self, ExecutionError> {
-        let workspace = AllocationContext::new(run.account, MemoryKind::Workspace);
-        let mut groups = AccountedVec::with_capacity_in(descriptors.len(), Some(&workspace));
-        for (i, descriptor) in descriptors.iter().enumerate() {
-            groups.push(Group::new(descriptor, i));
-        }
-        let operator = match &run.compiled.expression.arena[root].expression {
-            Expr::Aggregate { operator, .. } => *operator,
-            _ => unreachable!("graph aggregate"),
-        };
+        let mut fold = GroupFold::new(root, fixed, one_step, first, run);
+        fold.grow(descriptors.len());
         let collisions = cleanup
             .then(|| {
                 super::graph::CollisionState::new(
@@ -2520,14 +2654,8 @@ impl<'d, 'r> AggregateState<'d, 'r> {
         Ok(Self {
             descriptors,
             membership,
-            groups,
-            operator,
-            root,
-            fixed,
-            presence: one_step.then(|| FirstPresent::new(run.account)),
-            first,
+            fold,
             collisions,
-            output: None,
         })
     }
 
@@ -2535,38 +2663,25 @@ impl<'d, 'r> AggregateState<'d, 'r> {
         self.descriptors.len()
     }
 
-    fn reach(&mut self, group: usize, member: usize, key: impl FnOnce() -> usize) {
-        if let Some(presence) = &mut self.presence {
-            presence.reach(group);
-        }
-        self.first.reach(group, member, key);
-    }
-
     fn add(
         &mut self,
         ordinal: usize,
-        key: impl FnOnce() -> usize,
         value: &OwnedValue,
         drop_name: bool,
         run: &mut FoldRun<'_>,
         row: &Row,
     ) -> Result<(), ExecutionError> {
-        let member = self.membership.at(ordinal);
-        self.reach(member.group, ordinal, key);
-        let annotation = self.groups[member.group].add_with(
-            self.operator,
+        self.fold.add(
+            self.membership.at(ordinal),
+            ordinal,
+            || ordinal,
             value,
             drop_name,
-            crate::histogram::work::HistogramWork::streaming(row),
-        )?;
-        if let Some(kind) = annotation {
-            let name = run.member_name(member.name, drop_name);
-            run.group_annotation(self.root, kind, name)?;
-        }
-        Ok(())
+            run,
+            row,
+        )
     }
 
-    /// `key` gives the place of a member in the input matrix.
     pub(super) fn evaluate(
         &mut self,
         input: &super::graph::TickVector,
@@ -2574,21 +2689,16 @@ impl<'d, 'r> AggregateState<'d, 'r> {
         time: i64,
         run: &mut FoldRun<'_>,
         row: &mut Row,
-    ) -> Result<&mut super::graph::TickVector, ExecutionError> {
-        self.evaluate_with(time, run, |aggregate, run| {
-            for sample in &input.samples {
-                aggregate.add(
-                    sample.ordinal,
-                    || key(sample.ordinal),
-                    sample.value.owned(),
-                    sample.drop_name,
-                    run,
-                    row,
-                )?;
-            }
-            aggregate.first.settle(&key, run.control)?;
-            Ok(())
-        })
+    ) -> Result<(), ExecutionError> {
+        self.fold.evaluate(
+            self.descriptors,
+            self.membership,
+            input,
+            key,
+            time,
+            run,
+            row,
+        )
     }
 
     pub(super) fn evaluate_selector<Q: QueryProvider>(
@@ -2598,58 +2708,17 @@ impl<'d, 'r> AggregateState<'d, 'r> {
         time: i64,
         run: &mut FoldRun<'_>,
         row: &mut Row,
-    ) -> Result<&mut super::graph::TickVector, ExecutionError> {
-        self.evaluate_with(time, run, |aggregate, run| {
-            input.fold_into(aggregate, plan, time, run, row)?;
-            if aggregate.fixed
-                || (plan.fixed.is_none() && time + plan.source_shift_ms() == plan.last)
-            {
-                input.close_readers(run.account);
-            }
-            Ok(())
-        })
-    }
-
-    fn evaluate_with(
-        &mut self,
-        time: i64,
-        run: &mut FoldRun<'_>,
-        fold: impl FnOnce(&mut Self, &mut FoldRun<'_>) -> Result<(), ExecutionError>,
-    ) -> Result<&mut super::graph::TickVector, ExecutionError> {
-        if !self.fixed || self.output.is_none() {
-            let mut reuse = self.output.take();
-            if let Some(output) = &mut reuse {
-                output.samples.clear();
-            }
-            fold(self, run)?;
-            let mut output = reuse.unwrap_or_else(|| {
-                super::graph::TickVector::with_capacity(time, self.groups.len(), run.account)
-            });
-            finish_groups(
-                self.descriptors,
-                &mut self.groups,
-                self.presence.as_ref().map(FirstPresent::order),
-                self.operator,
-                self.root,
-                time,
-                run,
-                |_, sample| {
-                    if let Some(sample) = sample {
-                        output
-                            .samples
-                            .push(super::graph::TickSample::computed(sample));
-                    }
-                    Ok(())
-                },
-            )?;
-            if let Some(presence) = &mut self.presence {
-                presence.clear();
-            }
-            self.output = Some(output);
-        }
-        let output = self.output.as_mut().expect("evaluated aggregate");
-        output.set_computed_time(time);
-        Ok(output)
+    ) -> Result<(), ExecutionError> {
+        self.fold
+            .evaluate_with(self.descriptors, time, run, |fold, run| {
+                input.fold_into(fold, self.membership, plan, time, run, row)?;
+                if fold.fixed
+                    || (plan.fixed.is_none() && time + plan.source_shift_ms() == plan.last)
+                {
+                    input.close_readers(run.account);
+                }
+                Ok(())
+            })
     }
 }
 
@@ -2691,16 +2760,12 @@ fn same_group_key<'a>(
     }
 }
 
+/// An aggregation whose input finds its series during the evaluation.
 pub(super) struct ComputedAggregateState {
     pub(super) descriptors: AccountedVec<GroupDescriptor>,
     membership: Memberships<'static>,
     positions: crate::support::position_index::PositionIndex,
-    pub(super) output: Option<super::graph::TickVector>,
-    root: NodeId,
-    fixed: bool,
-    one_step: bool,
-    pub(super) first: super::graph::FirstMembers,
-    fixed_complete: bool,
+    pub(super) fold: GroupFold,
 }
 
 impl ComputedAggregateState {
@@ -2713,18 +2778,14 @@ impl ComputedAggregateState {
         fixed: bool,
         one_step: bool,
         first: super::graph::FirstMembers,
-        account: &QueryAccounting,
+        run: &FoldRun<'_>,
     ) -> Self {
+        let account = run.account;
         Self {
             descriptors: AccountedVec::new(account, MemoryKind::Workspace),
             membership: Memberships::Owned(AccountedVec::new(account, MemoryKind::Workspace)),
             positions: crate::support::position_index::PositionIndex::new(account),
-            output: None,
-            root,
-            fixed,
-            one_step,
-            first,
-            fixed_complete: false,
+            fold: GroupFold::new(root, fixed, one_step, first, run),
         }
     }
 
@@ -2749,7 +2810,7 @@ impl ComputedAggregateState {
                 continue;
             }
             Plan::append_computed_group_member(
-                self.root,
+                self.fold.root,
                 &GroupDescriptor {
                     hash: child.hash,
                     labels: child.labels,
@@ -2760,6 +2821,7 @@ impl ComputedAggregateState {
                 run,
             )?;
         }
+        self.fold.grow(self.descriptors.len());
         Ok(())
     }
 
@@ -2771,30 +2833,15 @@ impl ComputedAggregateState {
         run: &mut FoldRun<'_>,
         row: &mut Row,
     ) -> Result<(), ExecutionError> {
-        if self.fixed && self.fixed_complete {
-            self.output
-                .as_mut()
-                .expect("computed aggregate output")
-                .set_computed_time(time);
-            return Ok(());
-        }
-        let mut tick = AggregateState::new(
-            self.root,
-            false,
-            self.one_step,
-            self.first.take(),
-            false,
+        self.fold.evaluate(
             &self.descriptors,
             &self.membership,
+            input,
+            key,
+            time,
             run,
-        )?;
-        tick.output = self.output.take();
-        let result = tick.evaluate(input, key, time, run, row).map(|_| ());
-        self.output = tick.output.take();
-        self.first = tick.first.take();
-        result?;
-        self.fixed_complete = self.fixed;
-        Ok(())
+            row,
+        )
     }
 }
 

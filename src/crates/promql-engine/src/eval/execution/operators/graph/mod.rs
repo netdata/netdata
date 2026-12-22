@@ -420,13 +420,6 @@ impl FirstMembers {
         }
     }
 
-    pub(super) fn take(&mut self) -> Self {
-        Self {
-            places: self.places.take(),
-            members: self.members.take(),
-        }
-    }
-
     /// `member` has a point; `key` gives its place.
     pub(super) fn reach(&mut self, group: usize, member: usize, key: impl FnOnce() -> usize) {
         if let Some(places) = &mut self.places {
@@ -1203,10 +1196,12 @@ where
             Self::Smooth(state) => state.output(),
             Self::Window(state) => state.output.as_ref().expect("window output"),
             Self::Stored(state) => state.output.as_ref().expect("stored output"),
-            Self::Aggregate(state) => state.output.as_ref().expect("aggregate output"),
-            Self::ComputedAggregate(state) => {
-                state.output.as_ref().expect("computed aggregate output")
-            }
+            Self::Aggregate(state) => state.fold.output.as_ref().expect("aggregate output"),
+            Self::ComputedAggregate(state) => state
+                .fold
+                .output
+                .as_ref()
+                .expect("computed aggregate output"),
             Self::Rule(state) => state.output.as_ref().expect("rule output"),
             Self::Absence(state) => state.output.as_ref().expect("absence output"),
             Self::Conversion(state) => state.output.as_ref().expect("conversion output"),
@@ -1230,10 +1225,12 @@ where
             Self::Smooth(state) => state.output_mut(),
             Self::Window(state) => state.output.as_mut().expect("window output"),
             Self::Stored(state) => state.output.as_mut().expect("stored output"),
-            Self::Aggregate(state) => state.output.as_mut().expect("aggregate output"),
-            Self::ComputedAggregate(state) => {
-                state.output.as_mut().expect("computed aggregate output")
-            }
+            Self::Aggregate(state) => state.fold.output.as_mut().expect("aggregate output"),
+            Self::ComputedAggregate(state) => state
+                .fold
+                .output
+                .as_mut()
+                .expect("computed aggregate output"),
             Self::Rule(state) => state.output.as_mut().expect("rule output"),
             Self::Absence(state) => state.output.as_mut().expect("absence output"),
             Self::Conversion(state) => state.output.as_mut().expect("conversion output"),
@@ -1272,8 +1269,9 @@ where
             Self::Smooth(state) => state.take_output(),
             Self::Window(state) => state.output.take().expect("produced window vector"),
             Self::Stored(state) => state.output.take().expect("produced stored vector"),
-            Self::Aggregate(state) => state.output.take().expect("produced aggregate vector"),
+            Self::Aggregate(state) => state.fold.output.take().expect("produced aggregate vector"),
             Self::ComputedAggregate(state) => state
+                .fold
                 .output
                 .take()
                 .expect("produced computed aggregate vector"),
@@ -1300,8 +1298,8 @@ where
             Self::Smooth(state) => state.restore_output(output),
             Self::Window(state) => state.output = Some(output),
             Self::Stored(state) => state.output = Some(output),
-            Self::Aggregate(state) => state.output = Some(output),
-            Self::ComputedAggregate(state) => state.output = Some(output),
+            Self::Aggregate(state) => state.fold.output = Some(output),
+            Self::ComputedAggregate(state) => state.fold.output = Some(output),
             Self::Rule(state) => state.output = Some(output),
             Self::Map(state) => state.output = Some(output),
             Self::Info(state) => state.output = Some(output),
@@ -2752,8 +2750,8 @@ impl<'q> Graph<'q> {
                 _ => unreachable!("computed window requires subquery input"),
             },
             MatrixOrder::Groups(_) => match &states[index] {
-                RuntimeState::Aggregate(state) => state.first.key(ordinal),
-                RuntimeState::ComputedAggregate(state) => state.first.key(ordinal),
+                RuntimeState::Aggregate(state) => state.fold.first.key(ordinal),
+                RuntimeState::ComputedAggregate(state) => state.fold.first.key(ordinal),
                 RuntimeState::Rule(state) => state.first.key(ordinal),
                 _ => unreachable!("group order"),
             },

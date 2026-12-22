@@ -1086,7 +1086,23 @@ fn a_group_first_productive_later_still_precedes_a_first_step_group() {
             value: crate::testing::samples::SampleValue::Float(0.0),
         }
     }
-    let mut provider = FixtureProvider::new(1, 1, 3);
+    fn last(_: usize) -> crate::testing::samples::Sample {
+        crate::testing::samples::Sample {
+            time_ms: 1000,
+            start_time_ms: 0,
+            value: crate::testing::samples::SampleValue::Float(1.0),
+        }
+    }
+    // The other 62 groups have no sample at the first step. Few groups are put in order in another
+    // way than many.
+    let mut provider = FixtureProvider::new(1, 1, 65);
+    for (index, series) in provider.series.iter_mut().enumerate() {
+        series.labels = vec![
+            (b"__name__".to_vec(), b"m".to_vec()),
+            (b"group".to_vec(), format!("other{index}").into_bytes()),
+        ];
+        series.source.sample = last;
+    }
     for (series, (group, id, sample)) in provider.series.iter_mut().zip([
         (
             b"a",
@@ -1106,7 +1122,13 @@ fn a_group_first_productive_later_still_precedes_a_first_step_group() {
     let engine = Engine::default();
     let control = Control::default();
     for (delayed, inner) in [false, true].into_iter().flat_map(|delayed| {
-        ["min by(group)(m)", "quantile by(group)(0.5, m)"].map(|q| (delayed, q))
+        [
+            "min by(group)(m)",
+            "min by(group)(m{id!=\"\"})",
+            "quantile by(group)(0.5, m)",
+            "quantile by(group)(0.5, m{id!=\"\"})",
+        ]
+        .map(|q| (delayed, q))
     }) {
         let query = engine
             .compile(

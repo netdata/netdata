@@ -10,7 +10,6 @@ use crate::{
     model::result::{OwnedHistogram, OwnedLabels, OwnedValue},
     model::sample_labels::SampleLabels,
     model::value::SampleValueRef,
-    plan::descriptors::GroupDescriptor,
     plan::rules::EvaluatedSample,
     storage::{Control, Interrupted, StorageError},
     support::numerical::{compensated_add, source_add, source_div, source_mul, source_sub, sqrt},
@@ -34,9 +33,10 @@ pub(crate) fn ordinary(operator: TokenKind) -> bool {
 }
 
 #[derive(Debug)]
-pub(crate) struct Group<'a> {
-    labels: &'a OwnedLabels,
-    pub(crate) ordinal: usize,
+pub(crate) struct Group {
+    /// A sample of this step has reached the group. An ignored one does so too.
+    reached: bool,
+    /// The group has a result.
     pub(crate) seen: bool,
     value: f64,
     value_samples: Option<crate::base::statistics::OwnedSamples>,
@@ -51,11 +51,10 @@ pub(crate) struct Group<'a> {
     native: Option<AccountedBox<NativeAccumulator>>,
 }
 
-impl<'a> Group<'a> {
-    pub(crate) fn new(group: &'a GroupDescriptor, ordinal: usize) -> Self {
+impl Group {
+    pub(crate) fn new() -> Self {
         Self {
-            labels: &group.labels,
-            ordinal,
+            reached: false,
             seen: false,
             value: 0.0,
             value_samples: None,
@@ -69,6 +68,13 @@ impl<'a> Group<'a> {
             incompatible: false,
             native: None,
         }
+    }
+    /// Whether this is the first sample that reaches the group.
+    pub(crate) fn reach(&mut self) -> bool {
+        !std::mem::replace(&mut self.reached, true)
+    }
+    pub(crate) fn is_reached(&self) -> bool {
+        self.reached
     }
     #[cfg(test)]
     pub(crate) fn add(
@@ -276,8 +282,10 @@ impl<'a> Group<'a> {
         }
         Ok(None)
     }
-    pub(crate) fn finish(
+    pub(crate) fn finish<'a>(
         mut self,
+        labels: &'a OwnedLabels,
+        ordinal: usize,
         operator: TokenKind,
         time_ms: i64,
         control: &Control,
@@ -338,8 +346,8 @@ impl<'a> Group<'a> {
         account.work(1);
         Ok((
             Some(EvaluatedSample {
-                ordinal: self.ordinal,
-                labels: SampleLabels::Borrowed(self.labels),
+                ordinal,
+                labels: SampleLabels::Borrowed(labels),
                 float_samples: self
                     .value_samples
                     .take()
@@ -369,11 +377,7 @@ mod tests {
         for operator in [TokenKind::COUNT, TokenKind::MIN, TokenKind::SUM] {
             let engine = EngineAccounting::default();
             let account = engine.query();
-            let descriptor = GroupDescriptor {
-                hash: 0,
-                labels: OwnedLabels::new(&account, MemoryKind::Workspace),
-            };
-            let mut group = Group::new(&descriptor, 0);
+            let mut group = Group::new();
             let input = crate::testing::samples::IntegerHistogram {
                 count: 160,
                 sum: 160.0,
@@ -407,7 +411,6 @@ mod tests {
                 assert_eq!(after.acquired, before.acquired);
             }
             drop(group);
-            drop(descriptor);
             account.snapshot().assert_memory_released();
         }
     }
@@ -416,19 +419,16 @@ mod tests {
     fn each_finished_group_checks_for_a_cancelled_query() {
         let account = EngineAccounting::default().query();
         let control = Control::default();
-        let descriptor = GroupDescriptor {
-            hash: 0,
-            labels: OwnedLabels::new(&account, MemoryKind::Workspace),
-        };
+        let labels = OwnedLabels::new(&account, MemoryKind::Workspace);
         let work = HistogramWork::new(&control, &account);
-        let mut group = Group::new(&descriptor, 0);
+        let mut group = Group::new();
         let one = SampleValueRef::Float(1.0);
         group
             .add_sample_with(TokenKind::SUM, one, false, work)
             .unwrap();
         control.cancellation.cancel();
         assert!(matches!(
-            group.finish(TokenKind::SUM, 0, &control, &account),
+            group.finish(&labels, 0, TokenKind::SUM, 0, &control, &account),
             Err(StorageError::Interrupted(Interrupted::Cancelled))
         ));
     }
@@ -437,10 +437,7 @@ mod tests {
     fn sequential_schema_failure_and_mixed_kind_precedence_match_source() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let group = GroupDescriptor {
-            hash: 0,
-            labels: OwnedLabels::copy_from(&[], &account, MemoryKind::Workspace),
-        };
+        let labels = OwnedLabels::new(&account, MemoryKind::Workspace);
         let exponential = FloatHistogram {
             count: 1.0,
             sum: 2.0,
@@ -480,7 +477,7 @@ mod tests {
                 ([0, 2, 1], true, true),
                 ([2, 0, 1], false, true),
             ] {
-                let mut state = Group::new(&group, 0);
+                let mut state = Group::new();
                 let notes: Vec<_> = order
                     .into_iter()
                     .filter_map(|index| {
@@ -504,7 +501,7 @@ mod tests {
                     }
                 );
                 let (result, note) = state
-                    .finish(operator, 1000, &Control::default(), &account)
+                    .finish(&labels, 0, operator, 1000, &Control::default(), &account)
                     .unwrap();
                 assert!(result.is_none());
                 assert_eq!(
@@ -514,7 +511,7 @@ mod tests {
             }
         }
         drop(values);
-        drop(group);
+        drop(labels);
         account.snapshot().assert_memory_released();
     }
 }

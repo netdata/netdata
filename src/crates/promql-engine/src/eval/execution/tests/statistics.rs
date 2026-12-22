@@ -1126,7 +1126,7 @@ fn the_work_of_a_query_does_not_grow_with_the_square_of_the_series() {
 }
 
 #[test]
-fn the_work_of_a_query_does_not_grow_with_the_square_of_the_steps() {
+fn the_cost_of_a_query_does_not_grow_with_the_square_of_the_steps() {
     // Every step has a new value: a new row of count_values, or a note with a new parameter.
     let mut provider = FixtureProvider::new(801, 1024, 1);
     provider.series[0].labels[0].1 = b"m".to_vec();
@@ -1138,6 +1138,8 @@ fn the_work_of_a_query_does_not_grow_with_the_square_of_the_steps() {
         "topk(2, count_values('v', m))",
         "topk by (v) (2, count_values('v', m))",
         "limitk by (v) (1, count_values('v', m))",
+        "sum by (v) (count_values('v', m))",
+        "min by (v) (-count_values('v', m))",
         "quantile(0.5, count_values('v', m))",
         "quantile by (v) (0.5, count_values('v', m))",
         "quantile_over_time(time(), m[2s])",
@@ -1145,7 +1147,7 @@ fn the_work_of_a_query_does_not_grow_with_the_square_of_the_steps() {
     ] {
         let expression = format!("count({expression})");
         for delayed in [false, true] {
-            let work = [100, 800].map(|steps| {
+            let cost = [100, 800].map(|steps| {
                 let engine = Engine::default();
                 let control = Control::default();
                 let mut settings = options(delayed);
@@ -1164,10 +1166,16 @@ fn the_work_of_a_query_does_not_grow_with_the_square_of_the_steps() {
                     steps as usize,
                     "{expression}"
                 );
-                observed.work
+                let acquired: u64 = observed.memory.iter().map(|memory| memory.acquired).sum();
+                [observed.work, acquired]
             });
-            // Eight times the steps. A scan of the rows or the notes at each step takes 64 times.
-            assert!(work[1] < 14 * work[0], "{expression}: {work:?}");
+            // Eight times the steps. A scan of the rows or the notes at each step takes 64 times the
+            // work, and a structure for all of them that each step makes, 64 times the memory.
+            assert!(cost[1][0] < 14 * cost[0][0], "{expression}: work {cost:?}");
+            assert!(
+                cost[1][1] < 14 * cost[0][1],
+                "{expression}: memory {cost:?}"
+            );
         }
     }
 }
