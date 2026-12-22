@@ -27,6 +27,7 @@ ONE_TYPE_AFTER_THE_OTHER = [*floats('m{__type__="gauge",a="x"} 1@9', 'm{__type__
                             Series("h", {"__type__": "counter", "a": "x"}, [histogram(10000, {0: 2})])]
 FLOAT_AND_HISTOGRAM_TYPES = [*floats('h{__type__="gauge",a="x"} 1@8 1@9'),
                              Series("h", {"__type__": "counter", "a": "x"}, [histogram(9000, {0: 1})])]
+JOINED_BY_A_LATER_SERIES = floats('m{a="x"} 1@5 1@6 1@7', 'm{a="y"} 2@2 2@3', 'm{a="z"} 4@2 4@3 4@4 4@5 4@6 4@7')
 TWO_NAMES = floats('m{a="x"} 1@9 1@10', 'n{a="x"} 2@9 2@10')
 SAME_AFTER_NAME = floats('m{a="x"} 1@10', 'm{a="y"} 1@10', 'n{a="x"} 1@10')
 FIRST_SERIES_LATE = floats('m{a="x"} 1@10', 'm{a="y"} 1@8')
@@ -133,6 +134,10 @@ STANDARD = [
     ("filter-above-a-label-function-that-joins-windows", 'label_replace(last_over_time(m[1s]), "a", "z", "", "") > 0',
      FIRST_SERIES_LATE, RANGE),
     ("float-and-histogram-row-joined-by-two-negations", "sum(-(-h))", FLOAT_AND_HISTOGRAM_TYPES, RANGE),
+    ("row-of-a-subquery-that-a-later-series-gives-its-mark",
+     'sum(last_over_time(label_replace(label_replace(label_replace(-m, "__name__", "", "a", "x"), '
+     '"__type__", "g", "a", "x|y"), "a", "", "", "")[8s:1s]))',
+     JOINED_BY_A_LATER_SERIES, RANGE | {"start_ms": 2000, "end_ms": 7000, "lookback_ms": 900}),
 ]
 # The same for the profile upstream-tests.
 UPSTREAM = [

@@ -6,7 +6,7 @@ use crate::{
     base::statistics::ValueParts,
     eval::series::{DirectValueReader, direct_values},
     functions::range::step::Output,
-    model::result::{OwnedLabels, OwnedValue},
+    model::result::{OwnedLabel, OwnedLabels, OwnedValue},
     storage::LabelRef,
 };
 
@@ -1003,157 +1003,88 @@ impl SubqueryState {
     }
 }
 
-// Go checks a range function's matrix once it has evaluated the whole range (engine.go:2512): two
-// productive rows with equal labels fail, at any ticks. The rows of a subquery differ, so only a
-// row that loses its reserved labels here can repeat another one. The index exists only once this
-// is possible: when two productive rows of a name-dropping function differ in those labels, or
-// when a function that keeps the name has a productive row that is marked to lose them.
-struct SeriesCheck {
+/// Go checks a range function's matrix once it has evaluated the whole range (engine.go:2512): two
+/// productive rows with equal labels fail, at any ticks. The rows of a subquery differ, so only a
+/// row that loses its reserved labels here can repeat another one. The mark of a row is final only
+/// after the last tick: a series that joins the row later can replace it.
+fn repeats_series(
+    rows: &[TypedRow],
     drops_name: bool,
-    first: Option<usize>,
-    index: Option<AccountedBox<ProjectedRows>>,
-}
-
-struct ProjectedRows {
-    drops_name: bool,
-    positions: crate::support::position_index::PositionIndex,
-    rows: AccountedVec<(u64, usize)>,
-}
-
-impl SeriesCheck {
-    fn reserved(label: &crate::model::result::OwnedLabel) -> bool {
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<bool, ExecutionError> {
+    fn is_reserved(label: &OwnedLabel) -> bool {
         !LabelProjection::DropReserved.keeps(&label.name)
     }
-
-    fn reserved_labels(row: &TypedRow) -> impl Iterator<Item = (&[u8], &[u8])> {
-        let labels = row.labels.0.iter().filter(|label| Self::reserved(label));
+    fn views<'a>(
+        row: &'a TypedRow,
+        keeps: impl Fn(&OwnedLabel) -> bool,
+    ) -> impl Iterator<Item = (&'a [u8], &'a [u8])> {
+        let labels = row.labels.0.iter().filter(move |label| keeps(label));
         labels.map(|label| (&label.name[..], &label.value[..]))
     }
-
-    /// Whether `ring`, productive now, repeats the projected labels of another productive row.
-    fn duplicate(
-        &mut self,
-        rows: &mut [TypedRow],
-        ring: usize,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<bool, ExecutionError> {
-        if std::mem::replace(&mut rows[ring].produced, true) {
-            return Ok(false);
-        }
-        let Some(first) = self.first else {
-            self.first = Some(ring);
-            return Ok(false);
+    let mut first = None;
+    let mut possible = false;
+    for row in rows.iter().filter(|row| row.produced) {
+        control.check()?;
+        possible |= if drops_name {
+            !views(first.get_or_insert(row), is_reserved).eq(views(row, is_reserved))
+        } else {
+            row.drop_name && views(row, is_reserved).next().is_some()
         };
-        if self.index.is_none() {
-            control.check()?;
-            let distinct = if self.drops_name {
-                Self::reserved_labels(&rows[first]).eq(Self::reserved_labels(&rows[ring]))
-            } else {
-                [first, ring].iter().all(|&row| {
-                    !rows[row].drop_name || Self::reserved_labels(&rows[row]).next().is_none()
-                })
-            };
-            if distinct {
-                return Ok(false);
-            }
-            let mut index = ProjectedRows {
-                drops_name: self.drops_name,
-                positions: crate::support::position_index::PositionIndex::new(account),
-                rows: AccountedVec::new(account, MemoryKind::Workspace),
-            };
-            for prior in 0..rows.len() {
-                if prior != ring && rows[prior].produced {
-                    index.insert(rows, prior, control, account)?;
-                }
-            }
-            self.index = Some(AccountedBox::new(
-                index,
-                &AllocationContext::new(account, MemoryKind::Workspace),
-            ));
-        }
-        let index = self.index.as_deref_mut().expect("projected rows");
-        index.insert(rows, ring, control, account)
     }
-}
-
-impl ProjectedRows {
-    /// Whether the function's result has `label` of `row`.
-    fn keeps(&self, row: &TypedRow, label: &crate::model::result::OwnedLabel) -> bool {
-        !(self.drops_name || row.drop_name) || !SeriesCheck::reserved(label)
+    if !possible {
+        return Ok(false);
     }
-
-    fn labels<'a>(&self, row: &'a TypedRow) -> impl Iterator<Item = (&'a [u8], &'a [u8])> {
-        let labels = row.labels.0.iter().filter(|label| self.keeps(row, label));
-        labels.map(|label| (&label.name[..], &label.value[..]))
-    }
-
-    /// Adds `ring` unless a row with the same projected labels is present.
-    fn insert(
-        &mut self,
-        rows: &[TypedRow],
-        ring: usize,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<bool, ExecutionError> {
-        let row = &rows[ring];
+    let result = |row| {
+        let row: &TypedRow = row;
+        let drops = drops_name || row.drop_name;
+        views(row, move |label| !drops || !is_reserved(label))
+    };
+    let mut positions = crate::support::position_index::PositionIndex::new(account);
+    let mut seen = AccountedVec::new(account, MemoryKind::Workspace);
+    for row in rows.iter().filter(|row| row.produced) {
+        let drops = drops_name || row.drop_name;
         let hash =
             crate::model::label_hash::full_filtered(&row.labels, control, account, |label| {
-                Ok(self.keeps(row, label))
+                Ok(!drops || !is_reserved(label))
             })?;
-        if self
-            .positions
-            .find(
-                hash,
-                |position| {
-                    let (other, prior) = self.rows[position];
-                    Ok(other == hash && self.labels(&rows[prior]).eq(self.labels(row)))
-                },
-                control,
-                account,
-            )?
-            .is_some()
-        {
+        let same = |position: usize| {
+            let (other, prior): (u64, &TypedRow) = seen[position];
+            Ok(other == hash && result(prior).eq(result(row)))
+        };
+        if positions.find(hash, same, control, account)?.is_some() {
             return Ok(true);
         }
-        let position = self.rows.len();
-        self.rows.push((hash, ring));
-        self.positions.insert_new(
-            hash,
-            position,
-            |position| Ok(self.rows[position].0),
-            control,
-            account,
-        )?;
-        Ok(false)
+        let position = seen.len();
+        seen.push((hash, row));
+        let hash_at = |position: usize| Ok(seen[position].0);
+        positions.insert_new(hash, position, hash_at, control, account)?;
     }
+    Ok(false)
 }
 
 pub(super) struct ComputedWindowState {
     fixed_complete: bool,
     pub(super) operands: RangeOperands,
     output: Option<super::graph::TickVector>,
-    check: Option<SeriesCheck>,
+    checks_series: bool,
     pub(super) duplicate: bool,
 }
 
 impl ComputedWindowState {
-    /// `check`: whether this window owns Go's matrix check. A top-level root leaves it to the
+    /// `checks_series`: whether this window owns Go's matrix check. A top-level root leaves it to the
     /// publication, and delayed name removal has none.
     pub(super) fn new(
         spec: &super::graph::WindowSpec,
-        check: bool,
+        checks_series: bool,
         account: &QueryAccounting,
     ) -> Self {
         Self {
             fixed_complete: false,
             operands: spec.operands.clone(),
             output: Some(super::graph::TickVector::with_capacity(0, 0, account)),
-            check: check.then_some(SeriesCheck {
-                drops_name: spec.plan.operator.labels() != LabelProjection::All,
-                first: None,
-                index: None,
-            }),
+            checks_series,
             duplicate: false,
         }
     }
@@ -1203,8 +1134,7 @@ impl ComputedWindowState {
         source.arrange(runs, run.control, run.account)?;
         for position in 0..source.rows.len() {
             let (ordinal, _) = source.row_at(position);
-            let rows = &mut source.rows;
-            let typed = &mut rows[ordinal];
+            let typed = &mut source.rows[ordinal];
             let (mut result, units, released, release_from) = match &mut typed.window {
                 WindowState::Fold(fold) => {
                     let (result, units) = fold.settle_computed(operator, final_tick, row)?;
@@ -1312,12 +1242,7 @@ impl ComputedWindowState {
                 )?;
             }
             run.window_notes(&result.annotations, typed.metric())?;
-            if result.value.is_some()
-                && let Some(check) = &mut self.check
-            {
-                self.duplicate |= check.duplicate(rows, ordinal, run.control, run.account)?;
-            }
-            let typed = &mut rows[ordinal];
+            typed.produced |= result.value.is_some();
             let produced = run.value(
                 ordinal,
                 time,
@@ -1374,6 +1299,10 @@ impl ComputedWindowState {
                 sample.ordinal = names.by_ring[sample.ordinal][usize::from(sample.drop_name)];
             }
         }
+        if final_tick && self.checks_series {
+            let drops_name = plan.operator.labels() != LabelProjection::All;
+            self.duplicate = repeats_series(&source.rows, drops_name, run.control, run.account)?;
+        }
         if self.duplicate {
             output.samples.clear();
         }
@@ -1399,6 +1328,7 @@ impl ComputedWindowState {
         let window = numeric::at_time(window, time, &mut self.operands, run.control, run.account)?;
         let clock = source.clock;
         let physical = clock.end(time);
+        let final_tick = plan.fixed.is_some() || time == plan.last;
         let mut output = self.output.take().expect("computed numeric output");
         output.samples.clear();
         source.arrange(runs, run.control, run.account)?;
@@ -1462,13 +1392,7 @@ impl ComputedWindowState {
             }
             run.smoothing_units(order, units);
             run.annotations(&result, Some(window.parameters[0]), typed.metric())?;
-            if result.value.is_some()
-                && let Some(check) = &mut self.check
-            {
-                self.duplicate |=
-                    check.duplicate(&mut source.rows, ordinal, run.control, run.account)?;
-            }
-            let typed = &mut source.rows[ordinal];
+            typed.produced |= result.value.is_some();
             let produced = run.value(
                 ordinal,
                 time,
@@ -1506,7 +1430,7 @@ impl ComputedWindowState {
                 output.samples.push(sample);
             }
             if let Some(scanned) = typed.input.scanned_to() {
-                let through = if plan.fixed.is_some() || time == plan.last {
+                let through = if final_tick {
                     Some(scanned)
                 } else {
                     (!clock.fixed)
@@ -1520,6 +1444,10 @@ impl ComputedWindowState {
             }
         }
         run.credit_smoothing_prefix();
+        if final_tick && self.checks_series {
+            let drops_name = plan.operator.labels() != LabelProjection::All;
+            self.duplicate = repeats_series(&source.rows, drops_name, run.control, run.account)?;
+        }
         if self.duplicate {
             output.samples.clear();
         }
