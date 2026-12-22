@@ -184,35 +184,17 @@ impl<C: VectorCursor> Range<C> {
         };
         let labels = labels()?;
         let hash = label_hash::full(&labels, control, account)?;
-        let name = labels.get_checked(NAME, account, control)?;
-        let mut ignore = true;
-        for matcher in self.name_matchers.iter().flatten() {
-            ignore &= matcher.matches_with(name, Some(account), Some(control))?;
-        }
-        if ignore {
-            self.plan.ignore.push(hash);
-        }
         let position = self.plan.rows.len();
-        let mut owner = position;
-        for (i, row) in self.plan.rows.iter().enumerate() {
-            control.check()?;
-            if row.hash == hash && row.ordinal > ordinal {
-                owner = self.plan.base_owners[i];
-            }
-        }
         self.plan.rows.push(Descriptor {
             labels,
             ordinal,
             hash,
             kinds: 0,
         });
-        self.plan.base_owners.push(owner);
-        for (i, row) in self.plan.rows.iter().enumerate() {
-            control.check()?;
-            if row.hash == hash {
-                self.plan.base_owners[i] = owner;
-            }
-        }
+        // The rows come as they appear. Go's map keeps the last series of the matrix.
+        let replaces = |owner: &Descriptor| owner.ordinal < ordinal;
+        self.plan
+            .bind_base(position, &self.name_matchers, replaces, control, account)?;
         self.bases.insert(slot, (ordinal, position));
         Ok(())
     }
@@ -293,8 +275,9 @@ impl<C: VectorCursor> Range<C> {
         let mut step = Step::new(&self.plan, account);
         for (i, member) in self.members.iter_mut().enumerate() {
             control.check()?;
+            account.work(1);
             if let Some(timestamp) = member.timestamp()
-                && let Some((existing, timestamp)) = step.choose(i, timestamp, control, account)?
+                && let Some((existing, timestamp)) = step.choose(i, timestamp)
                 && member.tie.is_none()
             {
                 member.tie = Some(AccountedBox::new(

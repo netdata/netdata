@@ -1083,6 +1083,8 @@ fn the_work_of_a_query_does_not_grow_with_the_square_of_the_series() {
         "histogram_fraction(0, 1, bucket)",
         "histogram_quantiles(native, 'q', 0.1, 0.9)",
         "histogram_quantiles(bucket, 'q', 0.1, 0.9)",
+        "info(m)",
+        "info(m, {version='1'})",
     ] {
         // The aggregation keeps the collector of these tests out of the figure.
         let expression = format!("count({expression})");

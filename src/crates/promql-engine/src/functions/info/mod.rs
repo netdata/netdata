@@ -21,7 +21,7 @@ use crate::{
         Control, Interrupted, QueryProvider, SelectionHints, SelectionRequest, Series,
         StorageError, TimeBounds,
     },
-    support::heap_sort,
+    support::{heap_sort, position_index::PositionIndex},
 };
 use std::fmt::Write;
 
@@ -35,19 +35,110 @@ struct InfoRow {
     hash: u64,
     signature: usize,
 }
+/// Distinct label hashes, numbered in the order of their first use. Go keys its maps by them.
+struct Hashes {
+    values: AccountedVec<u64>,
+    index: PositionIndex,
+}
+impl Hashes {
+    fn new(account: &QueryAccounting) -> Self {
+        Self {
+            values: AccountedVec::new(account, MemoryKind::Workspace),
+            index: PositionIndex::new(account),
+        }
+    }
+
+    fn find(
+        &self,
+        hash: u64,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Option<usize>, Interrupted> {
+        let matches = |position: usize| Ok(self.values[position] == hash);
+        self.index.find(hash, matches, control, account)
+    }
+
+    /// The number of the hash: the count of the hashes before, if it is new.
+    fn add(
+        &mut self,
+        hash: u64,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<usize, Interrupted> {
+        if let Some(position) = self.find(hash, control, account)? {
+            return Ok(position);
+        }
+        let position = self.values.len();
+        self.values.push(hash);
+        let values = &self.values;
+        self.index
+            .insert_new(hash, position, |prior| Ok(values[prior]), control, account)?;
+        Ok(position)
+    }
+}
+
+/// Distinct byte strings, numbered in the order of their first use.
+struct Texts {
+    values: AccountedVec<AccountedVec<u8>>,
+    index: PositionIndex,
+}
+impl Texts {
+    fn new(account: &QueryAccounting) -> Self {
+        Self {
+            values: AccountedVec::new(account, MemoryKind::Workspace),
+            index: PositionIndex::new(account),
+        }
+    }
+
+    fn find(
+        &self,
+        text: &[u8],
+        hash: u64,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Option<usize>, Interrupted> {
+        let matches =
+            |position: usize| label_sets::equal(&self.values[position], text, control, account);
+        self.index.find(hash, matches, control, account)
+    }
+
+    fn add(
+        &mut self,
+        text: &[u8],
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<usize, Interrupted> {
+        let hash = label_hash::bytes(text, control, account)?;
+        if let Some(position) = self.find(text, hash, control, account)? {
+            return Ok(position);
+        }
+        let position = self.values.len();
+        let mut copy = AccountedVec::new(account, MemoryKind::Workspace);
+        append_bytes_checked(&mut copy, text, account, control)?;
+        self.values.push(copy);
+        let values = &self.values;
+        let hash_of = |prior: usize| label_hash::bytes(&values[prior], control, account);
+        self.index
+            .insert_new(hash, position, hash_of, control, account)?;
+        Ok(position)
+    }
+}
+
 struct Binding {
-    hash: u64,
     labels: OwnedLabels,
     drop_name: bool,
     source: usize,
 }
 pub(crate) struct Cache {
+    /// By the number of the hash of their labels.
     bindings: AccountedVec<Binding>,
+    hashes: Hashes,
 }
 impl Cache {
     pub(crate) fn new(account: &QueryAccounting) -> Self {
         Self {
             bindings: AccountedVec::new(account, MemoryKind::Workspace),
+            hashes: Hashes::new(account),
         }
     }
 
@@ -60,16 +151,14 @@ impl Cache {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<usize, Interrupted> {
-        if let Some(ordinal) = binding(&self.bindings, hash, control, account)? {
-            return Ok(ordinal);
+        let ordinal = self.hashes.add(hash, control, account)?;
+        if ordinal == self.bindings.len() {
+            self.bindings.push(Binding {
+                labels,
+                drop_name,
+                source,
+            });
         }
-        let ordinal = self.bindings.len();
-        self.bindings.push(Binding {
-            hash,
-            labels,
-            drop_name,
-            source,
-        });
         Ok(ordinal)
     }
 
@@ -88,11 +177,15 @@ impl Cache {
 }
 pub(crate) struct Plan {
     rows: AccountedVec<Descriptor>,
+    base_hashes: Hashes,
+    /// The number of the hash of each base row.
+    base_ids: AccountedVec<usize>,
+    /// By hash: the base row whose labels Go matches for all rows with the hash.
     base_owners: AccountedVec<usize>,
-    ignore: AccountedVec<u64>,
+    ignore: Hashes,
     info: AccountedVec<InfoRow>,
-    signatures: AccountedVec<AccountedVec<u8>>,
-    names: AccountedVec<AccountedVec<u8>>,
+    signatures: Texts,
+    names: Texts,
     data_matchers: AccountedVec<Option<Matcher>>,
     reference: SelectorReference,
 }
@@ -109,11 +202,13 @@ impl Plan {
         let reference = prepared.info_reference(expression, arguments[0], control, account)?;
         let mut result = Self {
             rows,
+            base_hashes: Hashes::new(account),
+            base_ids: AccountedVec::new(account, MemoryKind::Workspace),
             base_owners: AccountedVec::new(account, MemoryKind::Workspace),
-            ignore: AccountedVec::new(account, MemoryKind::Workspace),
+            ignore: Hashes::new(account),
             info: AccountedVec::new(account, MemoryKind::Workspace),
-            signatures: AccountedVec::new(account, MemoryKind::Workspace),
-            names: AccountedVec::new(account, MemoryKind::Workspace),
+            signatures: Texts::new(account),
+            names: Texts::new(account),
             data_matchers: AccountedVec::new(account, MemoryKind::Workspace),
             reference,
         };
@@ -176,24 +271,9 @@ impl Plan {
         let (scope, data_bounds, progress) = scope;
         let (mut result, name_matchers) = Self::setup(rows, call, control, account)?;
         let reference = result.reference;
-        for (position, row) in result.rows.iter().enumerate() {
-            let name = row.labels.get_checked(NAME, account, control)?;
-            let mut ignore = true;
-            for matcher in name_matchers.iter().flatten() {
-                ignore &= matcher.matches_with(name, Some(account), Some(control))?;
-            }
-            if ignore {
-                result.ignore.push(row.hash);
-            }
-            let mut owner = position;
-            for (candidate, later) in result.rows.iter().enumerate().skip(position + 1) {
-                control.check()?;
-                account.work(1);
-                if later.hash == row.hash {
-                    owner = candidate;
-                }
-            }
-            result.base_owners.push(owner);
+        for position in 0..result.rows.len() {
+            // Go's map keeps the last row with a hash.
+            result.bind_base(position, &name_matchers, |_| true, control, account)?;
         }
         let mut sites = AccountedVec::new(account, MemoryKind::Workspace);
         let mut notes = AnnotationBuilder::new(account);
@@ -263,32 +343,64 @@ impl Plan {
                 }
             }
         }
-        for position in 0..result.info.len() {
-            let mut owner = position;
-            for candidate in position + 1..result.info.len() {
-                control.check()?;
-                account.work(1);
-                if result.info[candidate].hash == result.info[position].hash {
-                    owner = candidate;
-                }
+        let mut hashes = Hashes::new(account);
+        let mut ids = AccountedVec::new(account, MemoryKind::Workspace);
+        let mut owners = AccountedVec::new(account, MemoryKind::Workspace);
+        for (position, row) in result.info.iter().enumerate() {
+            let id = hashes.add(row.hash, control, account)?;
+            ids.push(id);
+            if id == owners.len() {
+                owners.push(position);
+            } else {
+                owners[id] = position;
             }
-            result.bind_signature(position, owner, control, account)?;
+        }
+        for (position, id) in ids.into_iter().enumerate() {
+            result.bind_signature(position, owners[id], control, account)?;
         }
         Ok((result, notes))
     }
+    /// Bind the next base row to its hash. `replaces`: whether the row takes the place of the owner
+    /// that the hash has.
+    fn bind_base(
+        &mut self,
+        position: usize,
+        name_matchers: &[Option<Matcher>],
+        replaces: impl FnOnce(&Descriptor) -> bool,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), EvaluationError> {
+        let row = &self.rows[position];
+        let name = row.labels.get_checked(NAME, account, control)?;
+        let mut ignore = true;
+        for matcher in name_matchers.iter().flatten() {
+            ignore &= matcher.matches_with(name, Some(account), Some(control))?;
+        }
+        if ignore {
+            self.ignore.add(row.hash, control, account)?;
+        }
+        let id = self.base_hashes.add(row.hash, control, account)?;
+        self.base_ids.push(id);
+        if id == self.base_owners.len() {
+            self.base_owners.push(position);
+        } else if replaces(&self.rows[self.base_owners[id]]) {
+            self.base_owners[id] = position;
+        }
+        Ok(())
+    }
+
     fn identifying_matchers(
         &self,
         presence: u8,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Option<AccountedVec<Option<Matcher>>>, EvaluationError> {
-        let mut values: [AccountedVec<AccountedVec<u8>>; 2] =
-            std::array::from_fn(|_| AccountedVec::new(account, MemoryKind::Workspace));
+        let mut values: [Texts; 2] = std::array::from_fn(|_| Texts::new(account));
         let mut found = false;
         for row in &*self.rows {
             control.check()?;
             account.work(1);
-            if ignored(row.hash, &self.ignore, control, account)? {
+            if self.ignore.find(row.hash, control, account)?.is_some() {
                 continue;
             }
             let instance = row.labels.get_checked(IDS[0], account, control)?;
@@ -299,10 +411,8 @@ impl Plan {
             }
             found = true;
             for (set, value) in values.iter_mut().zip([instance, job]) {
-                if !value.is_empty() && !label_sets::named(value, set, control, account)? {
-                    let mut copy = AccountedVec::new(account, MemoryKind::Workspace);
-                    append_bytes_checked(&mut copy, value, account, control)?;
-                    set.push(copy);
+                if !value.is_empty() {
+                    set.add(value, control, account)?;
                 }
             }
         }
@@ -310,8 +420,8 @@ impl Plan {
             return Ok(None);
         }
         let mut matchers = AccountedVec::new(account, MemoryKind::Workspace);
-        for (name, values) in IDS.into_iter().zip(&mut values) {
-            heap_sort::sort_by_with(values, Some(control), Some(account), |a, b| {
+        for (name, mut values) in IDS.into_iter().zip(values.map(|set| set.values)) {
+            heap_sort::sort_by_with(&mut values, Some(control), Some(account), |a, b| {
                 label_sets::compare(a, b, control, account)
             })?;
             let mut pattern = AccountedVec::new(account, MemoryKind::Workspace);
@@ -341,25 +451,11 @@ impl Plan {
         let row = &self.info[owner];
         let name = row.labels.get_checked(NAME, account, control)?;
         let key = signature(&row.labels, name, control, account)?;
-        let mut id = self.signatures.len();
-        for (index, existing) in self.signatures.iter().enumerate() {
-            if label_sets::equal(existing, &key, control, account)? {
-                id = index;
-                break;
-            }
-        }
-        if id == self.signatures.len() {
-            self.signatures.push(key);
-        }
-        self.info[position].signature = id;
+        self.info[position].signature = self.signatures.add(&key, control, account)?;
         let name = self.info[position]
             .labels
             .get_checked(NAME, account, control)?;
-        if !label_sets::named(name, &self.names, control, account)? {
-            let mut copy = AccountedVec::new(account, MemoryKind::Workspace);
-            append_bytes_checked(&mut copy, name, account, control)?;
-            self.names.push(copy);
-        }
+        self.names.add(name, control, account)?;
         Ok(())
     }
 
@@ -445,22 +541,6 @@ fn info_type_error(
     )?;
     append_bytes_checked(&mut error, &rendered, account, control)?;
     Ok(EvaluationError::Runtime(error))
-}
-
-fn ignored(
-    hash: u64,
-    values: &[u64],
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<bool, Interrupted> {
-    for value in values {
-        control.check()?;
-        account.work(1);
-        if *value == hash {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 fn matcher(
@@ -583,24 +663,28 @@ fn info_window(
     }
 }
 
+#[derive(Clone, Copy)]
 struct Winner {
     row: usize,
     timestamp: i64,
 }
 pub(crate) struct Step<'a> {
     plan: &'a Plan,
-    winners: AccountedVec<Winner>,
+    /// By signature.
+    winners: AccountedVec<Option<Winner>>,
     matches: AccountedVec<usize>,
-    seen: AccountedVec<u64>,
+    seen: Hashes,
     duplicate: bool,
 }
 impl<'a> Step<'a> {
     pub(crate) fn new(plan: &'a Plan, account: &QueryAccounting) -> Self {
+        let mut winners = AccountedVec::new(account, MemoryKind::Workspace);
+        winners.resize(plan.signatures.values.len(), None);
         Self {
             plan,
-            winners: AccountedVec::new(account, MemoryKind::Workspace),
+            winners,
             matches: AccountedVec::new(account, MemoryKind::Workspace),
-            seen: AccountedVec::new(account, MemoryKind::Workspace),
+            seen: Hashes::new(account),
             duplicate: false,
         }
     }
@@ -614,8 +698,8 @@ impl<'a> Step<'a> {
             return Ok(None);
         };
         let hash = label_hash::full(&labels, control, account)?;
-        self.duplicate |= ignored(hash, &self.seen, control, account)?;
-        self.seen.push(hash);
+        let prior = self.seen.values.len();
+        self.duplicate |= self.seen.add(hash, control, account)? < prior;
         Ok(Some((labels, hash)))
     }
 
@@ -635,7 +719,9 @@ impl<'a> Step<'a> {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
-        if let Some((existing, time)) = self.choose(position, timestamp, control, account)? {
+        control.check()?;
+        account.work(1);
+        if let Some((existing, time)) = self.choose(position, timestamp) {
             return Err(self
                 .plan
                 .tie_error(existing, position, time, control, account)?);
@@ -643,42 +729,22 @@ impl<'a> Step<'a> {
         Ok(())
     }
 
-    fn choose(
-        &mut self,
-        position: usize,
-        timestamp: i64,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Option<(usize, i64)>, EvaluationError> {
-        let row = &self.plan.info[position];
+    fn choose(&mut self, position: usize, timestamp: i64) -> Option<(usize, i64)> {
         let timestamp = number::go_i64(timestamp as f64);
-        let mut found = None;
-        for (index, previous) in self.winners.iter().enumerate() {
-            control.check()?;
-            account.work(1);
-            if self.plan.info[previous.row].signature == row.signature {
-                found = Some(index);
-                break;
+        let winner = &mut self.winners[self.plan.info[position].signature];
+        match winner {
+            Some(previous) if previous.timestamp == timestamp => {
+                return Some((previous.row, timestamp));
             }
-        }
-        if let Some(index) = found {
-            let previous = &mut self.winners[index];
-            if previous.timestamp == timestamp {
-                return Ok(Some((previous.row, timestamp)));
-            }
-            if previous.timestamp < timestamp {
-                *previous = Winner {
+            Some(previous) if previous.timestamp > timestamp => {}
+            _ => {
+                *winner = Some(Winner {
                     row: position,
                     timestamp,
-                };
+                });
             }
-        } else {
-            self.winners.push(Winner {
-                row: position,
-                timestamp,
-            });
         }
-        Ok(None)
+        None
     }
 
     fn enrich(
@@ -688,27 +754,22 @@ impl<'a> Step<'a> {
         account: &QueryAccounting,
     ) -> Result<Option<OwnedLabels>, EvaluationError> {
         let base = &self.plan.rows[row];
-        if ignored(base.hash, &self.plan.ignore, control, account)? {
+        let plan = self.plan;
+        if plan.ignore.find(base.hash, control, account)?.is_some() {
             return Ok(Some(base.labels.copy_checked(
                 account,
                 MemoryKind::Workspace,
                 control,
             )?));
         }
-        let owner = &self.plan.rows[self.plan.base_owners[row]].labels;
+        let owner = &plan.rows[plan.base_owners[plan.base_ids[row]]].labels;
         self.matches.clear();
-        for name in &*self.plan.names {
+        for name in &*plan.names.values {
             let signature = signature(owner, name, control, account)?;
-            for winner in &*self.winners {
-                if label_sets::equal(
-                    &signature,
-                    &self.plan.signatures[self.plan.info[winner.row].signature],
-                    control,
-                    account,
-                )? {
-                    self.matches.push(winner.row);
-                    break;
-                }
+            let hash = label_hash::bytes(&signature, control, account)?;
+            let id = plan.signatures.find(&signature, hash, control, account)?;
+            if let Some(winner) = id.and_then(|id| self.winners[id]) {
+                self.matches.push(winner.row);
             }
         }
         heap_sort::sort_by_with(&mut self.matches, Some(control), Some(account), |a, b| {
@@ -774,20 +835,4 @@ impl<'a> Step<'a> {
         }
         Ok(Some(labels))
     }
-}
-
-fn binding(
-    bindings: &[Binding],
-    hash: u64,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<Option<usize>, Interrupted> {
-    for (position, binding) in bindings.iter().enumerate() {
-        control.check()?;
-        account.work(1);
-        if binding.hash == hash {
-            return Ok(Some(position));
-        }
-    }
-    Ok(None)
 }
