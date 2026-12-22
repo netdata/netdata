@@ -404,7 +404,11 @@ modules:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        The waiters chart counts connections at the time of the collection:
+
+        - A read waiter is a connection on which the server waits for the next request. Idle clients count too, so this number is usually close to the number of connections.
+        - A write waiter is a connection whose client does not accept the data that the server sends. A number that stays above zero points to a slow client or network.
       availability: []
       scopes:
         - name: global
@@ -462,7 +466,7 @@ modules:
                 - name: compare
             - name: openldap.waiters
               description: Waiters
-              unit: "waiters/s"
+              unit: "waiters"
               chart_type: line
               dimensions:
                 - name: read

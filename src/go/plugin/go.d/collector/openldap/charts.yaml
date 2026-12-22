@@ -110,9 +110,8 @@ groups:
       - id: waiters
         context: waiters
         title: Waiters
-        units: waiters/s
+        units: waiters
         priority: 70007
-        algorithm: incremental
         dimensions:
           - selector: monitor_read_waiters
             name: read
