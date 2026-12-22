@@ -249,7 +249,6 @@ For persistent storage and historical analysis, export metrics to a database:
 | InfluxDB | Graphite or Prometheus remote write |
 | Elasticsearch | Graphite or Prometheus remote write |
 | Google BigQuery | Prometheus remote write |
-| AWS services | AWS Kinesis Data Streams |
 | Azure services | Prometheus remote write |
 
 See [Export Metrics to External Time-Series Databases](/docs/exporting-metrics/README.md) for full connector documentation.
