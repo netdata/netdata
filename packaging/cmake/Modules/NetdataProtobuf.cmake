@@ -167,7 +167,8 @@ function(netdata_protoc_generate_cpp PROTO_ROOT_DIR OUTPUT_ROOT_DIR GENERATED_SO
     # Setup include paths for protoc
     set(protoc_include_paths ${PROTO_ROOT_DIR})
     if(ENABLE_BUNDLED_PROTOBUF)
-        list(APPEND protoc_include_paths ${CMAKE_BINARY_DIR}/_deps/protobuf-src/src/)
+        FetchContent_GetProperties(protobuf)
+        list(APPEND protoc_include_paths "${protobuf_SOURCE_DIR}/src")
     endif()
 
     # Process each proto file
