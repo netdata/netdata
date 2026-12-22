@@ -1126,22 +1126,17 @@ impl Plan {
                     || !prepared.preprocessing.visited[selector.0]);
             let root_invariant = prepared.flags().invariants[root_ast.0];
             let dynamic_range = parameter_nodes.iter().any(Option::is_some);
-            let request_maps = if fixed && dynamic_range {
-                0
-            } else if fixed && !root_invariant && !per_tick {
-                // The maps above the invariant part run on every request tick.
-                invariant_depth.ok_or_else(unsupported)?
+            let invariant = fixed && !dynamic_range && (root_invariant || !per_tick);
+            // The maps above the invariant part run on every request tick. The graph maps also hold
+            // sorts and the other operators that take a whole vector.
+            let (request_maps, request_graph_maps) = if invariant && !root_invariant {
+                (
+                    invariant_depth.ok_or_else(unsupported)?,
+                    invariant_graph_depth,
+                )
             } else {
-                0
+                (0, 0)
             };
-            // The same request maps among the graph maps, which also hold sorts and the other
-            // operators that take a whole vector.
-            let request_graph_maps = if request_maps == 0 {
-                0
-            } else {
-                invariant_graph_depth
-            };
-            let invariant = fixed && !dynamic_range && (root_invariant || request_maps != 0);
             if aggregate.is_some() || range_ns <= 0 || !grid.steps().is_ok_and(|steps| steps > 0) {
                 return Err(unsupported().into());
             }

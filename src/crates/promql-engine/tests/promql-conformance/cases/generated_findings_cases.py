@@ -31,6 +31,7 @@ MIXED = [Series("h", {"a": "x"}, [number(8000, 1.0), histogram(9000, {0: 1}), hi
 FLOAT_THEN_MIXED = [*floats('m{a="x"} 1@9 1@10'),
                     Series("h", {"a": "x"}, [number(8000, 1.0), histogram(10000, {0: 1})])]
 FLOAT_THEN_HISTOGRAM = [*floats('h{a="x"} 1@8'), Series("h", {"a": "y"}, [histogram(10000, {0: 2})])]
+BUCKETS_FROM_ZERO = floats('b{le="0.1"} 0@8 4@9', 'b{le="1"} 4@8 8@9', 'b{le="+Inf"} 4@8 8@9')
 HISTOGRAM_AT_THE_END = [Series("h", {}, [histogram(15000, {0: 1}), histogram(16000, {0: 2})])]
 CUSTOM_BUCKETS = [Series("h", {}, [histogram(10000, {0: 1, 1: 2}, bounds=[1, 2])])]
 
@@ -92,6 +93,8 @@ UPSTREAM = [
     ("histogram-count-of-anchored-resets", "histogram_count(resets(m[2s] anchored))", COUNT, RANGE),
     ("histogram-quantiles-of-a-fixed-window-and-a-clock", 'histogram_quantiles(last_over_time(b[1s] @ 9), "q", time())',
      BUCKETS, INSTANT),
+    ("histogram-quantiles-of-a-fixed-rate-and-a-clock", 'histogram_quantiles(rate(b[2s] @ 9), "q", time() * 0 + 0.7)',
+     BUCKETS_FROM_ZERO, RANGE),
     ("subquery-row-order-limitk", "limitk(1, last_over_time(m[5s:]))", FIRST_SERIES_LATE, INSTANT),
     ("or-drops-the-name-below-topk", "topk(1, abs(m) or n)", TWO_NAMES, INSTANT),
     ("or-drops-the-name-below-a-filter", "(abs(m) or n) > 0", TWO_NAMES, INSTANT),
