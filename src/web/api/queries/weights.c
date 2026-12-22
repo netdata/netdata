@@ -1729,14 +1729,17 @@ NETDATA_DOUBLE *rrd2rrdr_ks2(
     if(!r)
         goto cleanup;
 
-    if(r->view.flags & RRDR_RESULT_FLAG_OUT_OF_MEMORY)
-        stats->out_of_memory++;
-
     stats->db_queries++;
     stats->result_points += r->stats.result_points_generated;
     stats->db_points += r->stats.db_points_read;
     for(size_t tr = 0; tr < nd_profile.storage_tiers; tr++)
         stats->db_points_per_tier[tr] += r->internal.qt->db.tiers[tr].points;
+
+    // the request will be refused: do not copy the points or run the baseline query and kstwo
+    if(r->view.flags & RRDR_RESULT_FLAG_OUT_OF_MEMORY) {
+        stats->out_of_memory++;
+        goto cleanup;
+    }
 
     if(!r->d || !r->internal.qt->query.used) {
         // the result is empty - no data to query for this metric
